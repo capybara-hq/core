@@ -34,6 +34,7 @@ import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
 import { SetupGuideSection } from "../../../../components/SetupGuideSection";
+import { navLevelOf } from "../../../../components/shell/nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useRouter } from "../../../../i18n/navigation";
 import type { Agent } from "../../../../lib/agents";
@@ -88,13 +89,30 @@ type Update = (input: UpdateChannelInput) => Promise<ChannelConnection>;
  * not-found state. A change the kernel answers with the connection replaces it in the cache.
  */
 export default function ChannelView({ channelId }: { channelId: string }) {
-  const ws = useWorkspace({ min: "admin", setup: "step" });
+  // members open the connections they made (workspace nav spec §4.1); the kernel checks the rest
+  const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <Channel key={channelId} orgId={ws.orgId} channelId={channelId} />;
+  return (
+    <Channel
+      key={channelId}
+      orgId={ws.orgId}
+      channelId={channelId}
+      // null: an org admin, who manages every connection
+      member={navLevelOf(ws.me) === "admin" ? null : ws.me.account.id}
+    />
+  );
 }
 
-function Channel({ orgId, channelId }: { orgId: string; channelId: string }) {
+function Channel({
+  orgId,
+  channelId,
+  member,
+}: {
+  orgId: string;
+  channelId: string;
+  member: string | null;
+}) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("channels");
@@ -143,6 +161,8 @@ function Channel({ orgId, channelId }: { orgId: string; channelId: string }) {
       />
     );
   }
+  // another person's connection: a member sees it only in the list
+  if (member !== null && read.data.createdBy !== member) return <NoAccess need="admin" />;
   const data: ChannelData = {
     channel: read.data,
     schema: schema.data !== undefined ? schema.data : schema.error !== null ? null : undefined,
@@ -164,7 +184,13 @@ function Channel({ orgId, channelId }: { orgId: string; channelId: string }) {
       facts={<ChannelFacts data={data} />}
     >
       {tab === "overview" ? (
-        <OverviewTab orgId={orgId} channel={data.channel} schema={data.schema} update={update} />
+        <OverviewTab
+          orgId={orgId}
+          channel={data.channel}
+          schema={data.schema}
+          update={update}
+          manage={member === null}
+        />
       ) : tab === "credentials" ? (
         <CredentialsTab
           key={data.channel.updatedAt}
@@ -177,8 +203,12 @@ function Channel({ orgId, channelId }: { orgId: string; channelId: string }) {
           key={data.channel.updatedAt}
           orgId={orgId}
           channel={data.channel}
-          agents={data.agents}
+          // a member moves their connection only to an agent they own
+          agents={
+            member === null ? data.agents : data.agents.filter((a) => a.ownerAccountId === member)
+          }
           update={update}
+          manage={member === null}
         />
       )}
     </DetailPage>
@@ -213,11 +243,14 @@ function OverviewTab({
   channel,
   schema,
   update,
+  manage,
 }: {
   orgId: string;
   channel: ChannelConnection;
   schema: JsonSchema | null | undefined;
   update: Update;
+  /** An org admin: the inbound mode and the setup guide (a member's connection keeps the defaults). */
+  manage: boolean;
 }) {
   const t = useTranslations("channels");
   const toast = useToast();
@@ -267,8 +300,10 @@ function OverviewTab({
           </Stack>
         </Stack>
       </Card>
-      <InboundCard key={channel.inboundMode} channel={channel} schema={schema} update={update} />
-      {channel.setupGuide ? (
+      {manage ? (
+        <InboundCard key={channel.inboundMode} channel={channel} schema={schema} update={update} />
+      ) : null}
+      {manage && channel.setupGuide ? (
         <GuideSection
           // a mode switch renders the guide of the new mode
           key={`${channel.inboundMode}-${channel.setupGuide.version}`}
@@ -571,11 +606,14 @@ function SettingsTab({
   channel,
   agents,
   update,
+  manage,
 }: {
   orgId: string;
   channel: ChannelConnection;
   agents: Agent[];
   update: Update;
+  /** An org admin: the unbound policy too (a member's connection keeps the org's default). */
+  manage: boolean;
 }) {
   const t = useTranslations("channels");
   const router = useRouter();
@@ -627,7 +665,7 @@ function SettingsTab({
             <Input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
           </Field>
           <AgentSelect agents={agents} value={agentId} onChange={setAgentId} />
-          <PolicyRadio value={policy} onChange={setPolicy} />
+          {manage ? <PolicyRadio value={policy} onChange={setPolicy} /> : null}
           <Field label={t("processDisplayLabel")} help={t("processDisplayHint")}>
             <Select
               value={process ?? ""}

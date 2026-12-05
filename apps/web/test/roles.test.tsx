@@ -163,18 +163,19 @@ const PAGES: [string, ComponentType | RoutePage, "member" | "admin", string][] =
     "admin",
     zh.roles.need.admin,
   ],
-  ["/channels", route("/channels", () => ChannelsPage()), "admin", zh.roles.need.admin],
+  // members use the channel pages (workspace nav spec §4.1)
+  ["/channels", route("/channels", () => ChannelsPage()), "member", zh.roles.need.member],
   [
     "/channels/new",
     route("/channels/new", () => NewChannelPage({ searchParams: Promise.resolve({}) })),
-    "admin",
-    zh.roles.need.admin,
+    "member",
+    zh.roles.need.member,
   ],
   [
     "/channels/x1",
     route("/channels/x1", () => ChannelDetailPage(params({ id: "x1" }))),
-    "admin",
-    zh.roles.need.admin,
+    "member",
+    zh.roles.need.member,
   ],
   ["/evals", route("/evals", () => EvalsPage()), "admin", zh.roles.need.admin],
   ["/evals/new", route("/evals/new", () => NewEvalSetPage({})), "admin", zh.roles.need.admin],
@@ -240,9 +241,9 @@ const PAGES: [string, ComponentType | RoutePage, "member" | "admin", string][] =
     "member",
     zh.roles.need.member,
   ],
-  // The Plugins surface is the org admin's (org usability spec): members and guests get the
-  // no-access state and the route table reads nothing for them
-  ["/plugins", route("/plugins", () => PluginsPage()), "admin", zh.roles.need.admin],
+  // Members read the plugins list (workspace nav spec §4.2); a plugin's detail, its extension
+  // page and enabling stay the org admin's: below them the no-access state and no reads
+  ["/plugins", route("/plugins", () => PluginsPage()), "member", zh.roles.need.member],
   [
     "/plugins/i1",
     route("/plugins/i1", () => PluginItemPage(params({ itemId: "i1" }))),
@@ -294,10 +295,10 @@ describe("NoAccess names the page by its nav label", () => {
   });
 });
 
-describe("a super admin who is only a member of the org has no Plugins surface", () => {
+describe("a super admin who is only a member of the org has no plugin management", () => {
   // The kernel's org guard checks only the org role (no super admin bypass), so the UI gates the
-  // same way: the no-access state and no reads
-  const surface = PAGES.filter(([path]) => path.startsWith("/plugins"));
+  // same way: the no-access state and no reads (the list itself is readable by members)
+  const surface = PAGES.filter(([path]) => path.startsWith("/plugins/"));
   for (const [path, Page] of surface) {
     it(`${path} · member + super admin → no access, nothing loaded`, async () => {
       resetNavigation(path);

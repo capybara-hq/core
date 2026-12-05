@@ -458,7 +458,12 @@ export class ChannelConnections implements OnApplicationShutdown {
   }
 
   /** Refuses an agent the account does not own in the org (`channel.not_owner`). */
-  private async assertOwnAgent(orgId: string, agentId: string, accountId: string): Promise<void> {
+  private async assertOwnAgent(
+    orgId: string,
+    agentId: string,
+    accountId: string,
+    current = false,
+  ): Promise<void> {
     const a = await this.db
       .selectFrom("agents")
       .select("owner_account_id")
@@ -466,6 +471,8 @@ export class ChannelConnections implements OnApplicationShutdown {
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
       .executeTakeFirst();
+    // the connection's current agent deleted: it is no longer theirs (disable and delete stay)
+    if (!a && current) throw notOwner("The connection's agent is no longer one the member owns");
     if (!a) throw new ApiError("agent.not_found", "Agent not found");
     if (a.owner_account_id !== accountId) {
       throw notOwner("A member connects channels only to agents they own");
@@ -524,7 +531,7 @@ export class ChannelConnections implements OnApplicationShutdown {
         "This organization does not let members connect channels; a member may only disable or delete their connection",
       );
     }
-    await this.assertOwnAgent(orgId, row.agent_id, caller.accountId);
+    await this.assertOwnAgent(orgId, row.agent_id, caller.accountId, true);
     if (change === "ack") return;
     if (change.unboundPolicy !== undefined) throw adminOnly("unboundPolicy");
     if (change.inboundMode === "webhook") throw adminOnly("inboundMode");

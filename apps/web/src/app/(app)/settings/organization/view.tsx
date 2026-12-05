@@ -94,7 +94,13 @@ export default function OrganizationSettingsView() {
  */
 type OrgDraft = Pick<
   Partial<OrgSettings>,
-  "toolSearch" | "locale" | "platformTool" | "timeZone" | "externalSharing" | "promptSuggestions"
+  | "toolSearch"
+  | "locale"
+  | "platformTool"
+  | "timeZone"
+  | "externalSharing"
+  | "promptSuggestions"
+  | "channelsMemberConnect"
 > & {
   budgets?: Partial<Record<(typeof orgBudgetKeys)[number], BudgetDraft>>;
   cap?: string;
@@ -189,6 +195,12 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
           loading={{ fields: [{ control: "switch" }] }}
         />
         <FormSection
+          id="member-channels"
+          title={t("memberChannels.title")}
+          description={t("memberChannels.description")}
+          loading={{ fields: [{ control: "switch" }] }}
+        />
+        <FormSection
           id="compaction"
           title={tcp("title")}
           description={tcp("description")}
@@ -253,6 +265,9 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
   const platformSuggestionsOff = read.data.deployment.promptSuggestions === "off";
   const savedSuggestions = saved.promptSuggestions ?? "on";
   const promptSuggestions = draft.promptSuggestions ?? savedSuggestions;
+  // Members' channel connections (workspace nav spec §4.1): on unless the org turned them off
+  const savedMemberChannels = saved.channelsMemberConnect ?? "on";
+  const memberChannels = draft.channelsMemberConnect ?? savedMemberChannels;
   // The org's compaction override: absent follows the platform, null (an explicit choice) too.
   // The draft holds only the fields the admin set, merged over the stored override, so fields
   // left alone keep following the platform; the fields show the values the org actually gets.
@@ -310,6 +325,10 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
     // on is the default: turning it back on clears the setting (following the platform again)
     ...(promptSuggestions !== savedSuggestions
       ? { promptSuggestions: promptSuggestions === "on" ? null : "off" }
+      : {}),
+    // on is the default: turning it back on clears the setting
+    ...(memberChannels !== savedMemberChannels
+      ? { channelsMemberConnect: memberChannels === "on" ? null : "off" }
       : {}),
     ...(compactionPatch !== undefined ? { compaction: compactionPatch } : {}),
     ...(promptCachePatch !== undefined ? { promptCache: promptCachePatch } : {}),
@@ -467,6 +486,18 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
             </Text>
           )}
         </Stack>
+      </FormSection>
+      <FormSection
+        id="member-channels"
+        title={t("memberChannels.title")}
+        description={t("memberChannels.description")}
+      >
+        <SwitchField
+          label={t("memberChannels.label")}
+          checked={memberChannels === "on"}
+          disabled={!manage}
+          onChange={(on) => setDraft((d) => ({ ...d, channelsMemberConnect: on ? "on" : "off" }))}
+        />
       </FormSection>
       <CompactionSection
         value={compaction}

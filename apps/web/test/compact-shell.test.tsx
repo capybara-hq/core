@@ -345,7 +345,8 @@ describe("back closes the overlays first (Decision 25)", () => {
 });
 
 describe("management pages on touch (Task 29)", () => {
-  const MANAGEMENT = ["插件", "渠道", "评测与运行", "组织设置"];
+  // Channels and Plugins are readable on touch (workspace nav spec §5)
+  const MANAGEMENT = ["评测与运行", "组织设置"];
   // the More flyout's management entry (Channels, Plugins and the org settings left it)
   const MORE_MANAGEMENT = ["评测与运行"];
   const MembersPage = () => {
@@ -387,7 +388,7 @@ describe("management pages on touch (Task 29)", () => {
     const flagged = (name: string) =>
       items.find((i) => i.textContent?.includes(name))?.hasAttribute("data-desktop-only");
     for (const label of [...MANAGEMENT, "管理后台"]) expect(flagged(label), label).toBe(true);
-    for (const label of ["智能体", "技能", "连接器", "设备", "收件箱"])
+    for (const label of ["智能体", "技能", "连接器", "渠道", "插件", "设备", "收件箱"])
       expect(flagged(label), label).toBe(false);
   });
 
@@ -478,7 +479,8 @@ describe("management pages on touch (Task 29)", () => {
       (i) => i.textContent,
     );
     expect(labels.some((l) => l?.includes("智能体"))).toBe(true);
-    for (const l of ["插件", "扩展", "组织设置", "管理后台"])
+    expect(labels.some((l) => l?.includes("插件"))).toBe(true);
+    for (const l of ["扩展", "组织设置", "管理后台"])
       expect(
         labels.some((x) => x?.includes(l)),
         l,

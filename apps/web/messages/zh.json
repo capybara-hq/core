@@ -3107,6 +3107,11 @@
     "saved": "沙箱设置已保存。"
   },
   "orgSettings": {
+    "memberChannels": {
+      "title": "渠道",
+      "description": "成员能否把自己拥有的智能体接入 Slack、飞书、Telegram 等 IM。关闭后成员不能新建渠道连接，已有的连接照常运行，成员仍可删除自己的连接。",
+      "label": "成员可以接入渠道"
+    },
     "title": "组织设置",
     "save": "保存",
     "saved": "组织设置已保存。",

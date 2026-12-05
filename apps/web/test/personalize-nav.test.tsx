@@ -9,7 +9,7 @@ import { activeNavOf, personalizePageOf, personalizePagesOf } from "../src/compo
 describe("个性化", () => {
   it("lists the sub-pages by level", () => {
     expect(personalizePagesOf("admin")).toEqual(["skills", "connectors", "channels", "plugins"]);
-    expect(personalizePagesOf("member")).toEqual(["skills", "connectors"]);
+    expect(personalizePagesOf("member")).toEqual(["skills", "connectors", "channels", "plugins"]);
     expect(personalizePagesOf("guest")).toEqual(["connectors"]);
   });
 

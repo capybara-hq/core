@@ -162,12 +162,11 @@ export type PersonalizePage = "skills" | "connectors" | "channels" | "plugins";
 
 /**
  * The pages of Customize a nav level sees (workspace nav spec §3; cosmetic, the kernel decides):
- * admins all four; members Skills and Connectors (Channels and Plugins join with the member views,
- * plan wave W2); guests Connectors.
+ * members and admins all four (members read Plugins and connect their own channels); guests
+ * Connectors.
  */
 export function personalizePagesOf(level: "guest" | "member" | "admin"): PersonalizePage[] {
-  if (level === "admin") return ["skills", "connectors", "channels", "plugins"];
-  return level === "member" ? ["skills", "connectors"] : ["connectors"];
+  return level === "guest" ? ["connectors"] : ["skills", "connectors", "channels", "plugins"];
 }
 
 /** The Customize page a path is under (`skills`, `connectors`, `channels`, `plugins`), if any. */
@@ -483,15 +482,10 @@ export function useNav(
   const admin = superAdmin
     ? [{ id: "admin", label: t("nav.admin"), href: "/admin", desktopOnly: true }]
     : [];
-  // ⌘K reaches the Customize pages one by one and the org settings (the gear): Channels and Plugins
-  // are management pages for now (desktop-only on touch), as are the org settings
+  // ⌘K reaches the Customize pages one by one (readable on touch) and the org settings (the gear,
+  // desktop-only on touch)
   const subPages = [
-    ...personalizePagesOf(level).map((id) => ({
-      id,
-      label: t(`nav.${id}`),
-      href: `/${id}`,
-      ...(id === "channels" || id === "plugins" ? { desktopOnly: true } : {}),
-    })),
+    ...personalizePagesOf(level).map((id) => ({ id, label: t(`nav.${id}`), href: `/${id}` })),
     ...(level === "guest"
       ? []
       : [

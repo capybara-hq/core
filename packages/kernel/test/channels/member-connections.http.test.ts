@@ -377,6 +377,21 @@ describe("a member's own connection after the switch or its agent changes", () =
     expect((await alice({ method: "DELETE", url: `${base()}/${mine.id}` })).statusCode).toBe(204);
   });
 
+  it("when its agent is deleted, the maker may only disable or delete it (not_owner)", async () => {
+    const agent = await createAgent(alice, orgId);
+    const mine = await connect(alice, agent, "Alice agent gone");
+    await db
+      .updateTable("agents")
+      .set({ deleted_at: new Date() })
+      .where("id", "=", agent)
+      .execute();
+    const res = await patch(alice, mine.id, { name: "Renamed after delete" });
+    expect(res.statusCode).toBe(403);
+    expect(errCode(res)).toBe("channel.not_owner");
+    expect((await patch(alice, mine.id, { status: "disabled" })).statusCode).toBe(200);
+    expect((await alice({ method: "DELETE", url: `${base()}/${mine.id}` })).statusCode).toBe(204);
+  });
+
   it("when the agent changes owner, the maker may no longer rotate or re-enable it", async () => {
     const agent = await createAgent(alice, orgId);
     const mine = await connect(alice, agent, "Alice handed over");

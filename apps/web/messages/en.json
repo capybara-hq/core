@@ -3119,6 +3119,11 @@
     "saved": "Sandbox settings saved."
   },
   "orgSettings": {
+    "memberChannels": {
+      "title": "Channels",
+      "description": "Whether members may connect agents they own to Slack, Lark, Telegram and other IM platforms. Turned off, members cannot add channel connections; existing ones keep running and members can still remove their own.",
+      "label": "Members can connect channels"
+    },
     "title": "Organization settings",
     "save": "Save",
     "saved": "Organization settings saved.",

@@ -882,6 +882,8 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
           ...agentFormQueries(orgId, id),
           ...agentConnectorQueries(orgId, agent),
           q(channelsQuery(orgId)),
+          // whether the agent's owner may connect it to a channel (the channels section)
+          q(orgSettingsQuery(orgId)),
           q(attachmentLimitsQuery(orgId)),
           // the avatar choices (the shell's read too; Basics' picker)
           q(orgThemesQuery(orgId)),
@@ -962,16 +964,17 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/channels",
-    // Org admins; the agents name the connections' agents (a section).
+    // Members up (workspace nav spec §4.1); the agents name the connections' agents and the org
+    // settings say whether members may connect channels (sections).
     queries: ({ orgId, me }) =>
-      orgId === null || !atLeast(me, "admin")
+      orgId === null || !atLeast(me, "member")
         ? []
-        : [q(channelsQuery(orgId)), q(agentsQuery(orgId))],
+        : [q(channelsQuery(orgId)), q(agentsQuery(orgId)), q(orgSettingsQuery(orgId))],
   },
   {
     pattern: "/channels/[id]",
     queries: ({ orgId, me, params }) =>
-      orgId === null || params.id === undefined || !atLeast(me, "admin")
+      orgId === null || params.id === undefined || !atLeast(me, "member")
         ? []
         : [q(channelQuery(orgId, params.id)), q(agentsQuery(orgId))],
     // The connection's plugin names its schema.
@@ -987,7 +990,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/channels/new",
     queries: ({ orgId, me }) =>
-      orgId === null || !atLeast(me, "admin")
+      orgId === null || !atLeast(me, "member")
         ? []
         : [q(orgExtensionsQuery(orgId)), q(agentsQuery(orgId))],
   },
@@ -1341,20 +1344,21 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/plugins",
-    // Org admins (members and guests have no Plugins surface and read nothing here): the catalog,
-    // the org's extensions (the deployment extensions, an old `#plugin=` link), the marketplace
-    // entries (the Marketplace tab; a 404 when browsing is off), the default providers and the file
-    // previewers (sections).
+    // Members read the catalog and the org's extensions (workspace nav spec §4.2); org admins also
+    // the marketplace entries (the Marketplace tab; a 404 when browsing is off), the default
+    // providers and the file previewers (sections). Guests read nothing here.
     queries: ({ orgId, me }) =>
-      orgId === null || !atLeast(me, "admin")
+      orgId === null || !atLeast(me, "member")
         ? []
-        : [
-            q(orgCatalogQuery(orgId)),
-            q(orgExtensionsQuery(orgId)),
-            q(orgMarketplaceEntriesQuery(orgId, "", "")),
-            q(extensionPointDefaultsQuery(orgId)),
-            q(orgFilePreviewersQuery(orgId)),
-          ],
+        : !atLeast(me, "admin")
+          ? [q(orgCatalogQuery(orgId)), q(orgExtensionsQuery(orgId))]
+          : [
+              q(orgCatalogQuery(orgId)),
+              q(orgExtensionsQuery(orgId)),
+              q(orgMarketplaceEntriesQuery(orgId, "", "")),
+              q(extensionPointDefaultsQuery(orgId)),
+              q(orgFilePreviewersQuery(orgId)),
+            ],
   },
   {
     pattern: "/plugins/[itemId]",
@@ -1735,12 +1739,14 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
 ];
 
 /**
- * The route prefixes that are desktop-only on touch: plugins, channels, organization settings,
- * evals and runs, and the admin console (mobile layout spec §15, decision 4).
+ * The route prefixes that are desktop-only on touch: a plugin's detail, enabling and extension
+ * pages (management), organization settings, evals and runs, and the admin console (mobile layout
+ * spec §15, decision 4). The plugins list and the channel pages are readable on touch (workspace
+ * nav spec §5, decision 5).
  */
 export const DESKTOP_ONLY_PREFIXES = [
-  "/plugins",
-  "/channels",
+  "/plugins/[itemId]",
+  "/plugins/extensions",
   "/settings",
   "/evals",
   "/trajectories",
