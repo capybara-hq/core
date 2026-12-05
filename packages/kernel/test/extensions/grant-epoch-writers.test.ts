@@ -15,14 +15,17 @@ import {
 } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ScopeWriter } from "../../src/catalog/scope-writer.js";
+import { killedBuildCondition } from "../../src/client/browser-kill.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { writeSnapshot } from "../../src/extensions/approvals.js";
+import { approvedClientBuild } from "../../src/extensions/approved-permissions.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { readIsolatedGrant } from "../../src/extensions/isolated/authorization.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import type { PermissionSet } from "../../src/extensions/permission-set.js";
+import { readGrantSurfacesBySha256 } from "../../src/extensions/revocation-leases.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
@@ -130,16 +133,29 @@ describe("trigger coverage", () => {
         queries.push(event.query.sql);
       },
     });
+    const compileDb = compiler as unknown as KernelSchemaDb;
     for (const scope of [undefined, "org"])
       for (const installedSha of [undefined, "sha"])
-        await readIsolatedGrant(compiler as unknown as KernelSchemaDb, {
+        await readIsolatedGrant(compileDb, {
           plugin: "p",
           installedSha,
           permissions: [] as unknown as PermissionSet,
           orgId: scope,
         });
+    const isolatedQueries = [...queries];
+    await readGrantSurfacesBySha256(compileDb, ["sha"]);
+    await compileDb
+      .selectFrom("extension_client_builds as build")
+      .select("build.plugin")
+      .where((eb) => approvedClientBuild(eb, "build.plugin", "build.package_sha256"))
+      .execute();
+    await compileDb
+      .selectFrom("extension_packages as killed_pkg")
+      .select(killedBuildCondition("killed_pkg").as("killed"))
+      .execute();
+
     const named = new Set<string>();
-    for (const query of queries)
+    for (const query of isolatedQueries)
       for (const match of query.matchAll(
         /\b(?:from|join)\s+(?:"?capybara"?\.)?"?([a-z_]+)"?|,\s*(?:"?capybara"?\.)?"([a-z_]+)"/gi,
       )) {
@@ -173,10 +189,26 @@ describe("trigger coverage", () => {
     expect(read).toContain("orgs");
     expect(read).toContain("extension_revision_grants");
     expect(read.filter((name) => !byTable.has(name))).toEqual([]);
-    const text = queries.join("\n");
-    const packageColumns = new Set(
-      [...text.matchAll(/"p"\."([a-z_]+)"/g)].map((match) => match[1]),
-    );
+    const text = isolatedQueries.join("\n");
+    const packageColumns = new Set<string>();
+    for (const query of queries) {
+      const aliases = new Set(
+        [
+          ...query.matchAll(
+            /\b(?:from|join)\s+(?:"capybara"\.)?"extension_packages"\s+as\s+"([a-z_][a-z0-9_]*)"/gi,
+          ),
+        ].map((match) => match[1]),
+      );
+      // Kysely quotes identifiers. The client predicates also write qualified columns directly.
+      for (const [, quotedAlias, bareAlias, quotedColumn, bareColumn] of query.matchAll(
+        /(?:"([a-z_][a-z0-9_]*)"|\b([a-z_][a-z0-9_]*))\.(?:"([a-z_][a-z0-9_]*)"|([a-z_][a-z0-9_]*)\b)/g,
+      )) {
+        const column = quotedColumn ?? bareColumn;
+        if (column !== undefined && aliases.has(quotedAlias ?? bareAlias))
+          packageColumns.add(column);
+      }
+    }
+    expect([...packageColumns].sort()).toEqual(["name", "section", "sha256", "sha512", "version"]);
     for (const table of read) {
       const trigger = byTable.get(table);
       if (!trigger) continue;
@@ -200,11 +232,17 @@ describe("trigger coverage", () => {
             : new RegExp(`"?${column}"?\\b`).test(text);
         expect({ table, column, read: isRead }).toEqual({ table, column, read: false });
       }
-      if (table === "extension_packages")
-        expect(
-          [...packageColumns].filter((column) => !trigger.columns.includes(column ?? "")),
-        ).toEqual([]);
     }
+    const packageTrigger = byTable.get("extension_packages");
+    expect(packageTrigger).toBeDefined();
+    const packageSchema = (
+      await sql<{ column_name: string }>`
+        SELECT column_name FROM information_schema.columns
+        WHERE table_schema = 'capybara' AND table_name = 'extension_packages'`.execute(raw)
+    ).rows.map((row) => row.column_name);
+    expect([...(packageTrigger?.columns ?? []), ...(packageTrigger?.args ?? [])].sort()).toEqual(
+      packageSchema.sort(),
+    );
     const truncating = (
       await sql<{ name: string }>`
         SELECT c.relname AS name FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
@@ -219,7 +257,7 @@ describe("trigger coverage", () => {
         }),
       ),
     ).toEqual({
-      extension_packages: ["section", "sha256", "sha512", "version"],
+      extension_packages: [...packageColumns].sort(),
       orgs: ["deleted_at"],
     });
   });
@@ -253,6 +291,13 @@ describe("table semantics", () => {
     expect(
       await moved(() => writePackage().set({ sha512, source_ref: "updated again" }).execute()),
     ).toBe(0n);
+    expect(
+      await moved(() =>
+        writePackage()
+          .set({ name: `${name}-renamed` })
+          .execute(),
+      ),
+    ).toBe(1n);
   });
 
   it("bumps for a TRUNCATE, which fires no row triggers", async () => {
