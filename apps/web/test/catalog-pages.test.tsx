@@ -6250,6 +6250,36 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     expect(bodyOf(put)).toEqual({ scope: "named", orgs: ["o2"], scopeHash: "sh1" });
   });
 
+  it("detail: a scope beyond the grant links to the target permission review", async () => {
+    params.current = { itemId: ID };
+    const calls = stubApi({
+      ...listRoutes,
+      [`GET /api/v1/admin/catalog/items/${ID}`]: () => json(200, detail(item())),
+      [`POST /api/v1/admin/catalog/items/${ID}/scope/preview`]: () =>
+        json(200, {
+          affected: [],
+          needsConfig: [],
+          scopeHash: "sh1",
+          scopeReview: { plugin: "jina-web", approvalScope: { mode: "all" } },
+        }),
+    });
+    await renderRouteWithCache(adminItemPath(), lastStubRoutes());
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: P.detail.actions.scope }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("radio", { name: new RegExp(en.catalog.scope.all) }));
+    await user.click(within(dialog).getByRole("button", { name: P.scopeDialog.next }));
+    const review = await within(dialog).findByRole("link", { name: P.scopeDialog.scopeReviewLink });
+    expect(review.getAttribute("href")).toBe(
+      "/admin/plugins/extensions/jina-web/permissions?scope=all",
+    );
+    expect(
+      (within(dialog).getByRole("button", { name: P.scopeDialog.confirm }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(calls.some((c) => c.method === "PUT" && c.url.endsWith("/scope"))).toBe(false);
+  });
+
   it("detail: a builtin plugin has the 内置 chip and no 设置范围 or 停用", async () => {
     params.current = { itemId: BUILTIN.id };
     stubApi({

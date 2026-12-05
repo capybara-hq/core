@@ -11,6 +11,7 @@ import {
   Stack,
   SwitchField,
   Text,
+  TextLink,
   useToast,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
@@ -33,6 +34,7 @@ import {
   shareGated,
   type ThemePreview,
 } from "../lib/catalog";
+import { extensionPermissionConfirmHref } from "../lib/permission-review";
 import { adminOrgsQuery } from "../lib/query/admin";
 import { pluginScopeChangeKeys } from "../lib/query/catalog";
 import { retryOnMountOf } from "../lib/query/client";
@@ -322,7 +324,7 @@ export function PluginScopeDialog({
     }
   };
   const confirm = async () => {
-    if (preview === null) return;
+    if (preview === null || preview.scopeReview !== undefined) return;
     setError(undefined);
     setNotice(undefined);
     try {
@@ -334,7 +336,10 @@ export function PluginScopeDialog({
       toast.success(t("saved", { name: displayNameOf(item, locale) }));
       onClose();
     } catch (e) {
-      if (e instanceof ApiClientError && e.code === "plugin.scope_stale") {
+      if (
+        e instanceof ApiClientError &&
+        (e.code === "plugin.scope_stale" || e.code === "plugin.scope_review_required")
+      ) {
         // The impact moved on: show the new one and let the person confirm again
         await next();
         setNotice(t("stale"));
@@ -381,7 +386,7 @@ export function PluginScopeDialog({
             <Button
               variant="primary"
               loading={saveScope.isPending || saveShown.isPending}
-              disabled={saving || hasConflicts(preview)}
+              disabled={saving || hasConflicts(preview) || preview.scopeReview !== undefined}
               onClick={() => void confirm()}
             >
               {t("confirm")}
@@ -418,6 +423,19 @@ export function PluginScopeDialog({
         ) : (
           <>
             {notice !== undefined && <Callout tone="warn">{notice}</Callout>}
+            {preview.scopeReview && (
+              <Callout tone="warn">
+                {t("scopeReviewRequired")}{" "}
+                <TextLink
+                  href={extensionPermissionConfirmHref(
+                    preview.scopeReview.plugin,
+                    preview.scopeReview.approvalScope,
+                  )}
+                >
+                  {t("scopeReviewLink")}
+                </TextLink>
+              </Callout>
+            )}
             <ScopeImpact preview={preview} />
           </>
         )}

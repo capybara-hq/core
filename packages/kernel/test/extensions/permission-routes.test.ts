@@ -19,6 +19,7 @@ import {
   ReplicaIsolationStore,
 } from "../../src/extensions/isolated/status.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
+import type { PermissionReviewView } from "../../src/extensions/permissions.schemas.js";
 import { ExtensionPermissions } from "../../src/extensions/permissions.service.js";
 import {
   ExtensionRevisionGrants,
@@ -874,6 +875,98 @@ describe("catalog: the org disclosure and the scope edit", () => {
     });
     expect(viaToken.statusCode, viaToken.body).toBe(403);
     expect(viaToken.json()).toMatchObject({ error: { code: "plugin.scope_widening_not_allowed" } });
+  });
+  it("requires a new scoped review before widening a catalog item's live grant", async () => {
+    const scopeUrl = `/api/v1/admin/catalog/items/${itemId}/scope`;
+    const target = { scope: "named", orgs: [orgA, orgB] };
+    const preview = await admin({ method: "POST", url: `${scopeUrl}/preview`, payload: target });
+    expect(preview.statusCode, preview.body).toBe(200);
+    const orgs = [orgA, orgB].sort();
+    expect(preview.json().scopeReview).toEqual({
+      plugin: "pr-catalog",
+      approvalScope: { mode: "named", orgs },
+    });
+    const payload = { ...target, scopeHash: preview.json().scopeHash };
+    const save = () => admin({ method: "PUT", url: scopeUrl, payload });
+    const refused = await save();
+    expect(refused.statusCode, refused.body).toBe(409);
+    expect(refused.json()).toMatchObject({ error: { code: "plugin.scope_review_required" } });
+    const item = () => admin({ method: "GET", url: `/api/v1/admin/catalog/items/${itemId}` });
+    expect((await item()).json().item.scopeOrgs).toEqual([orgA]);
+
+    const query = new URLSearchParams([
+      ["scope", "named"],
+      ["orgs", orgA],
+      ["orgs", orgB],
+    ]);
+    const reviewed = await admin({ method: "GET", url: `${reviewUrl("pr-catalog")}?${query}` });
+    expect(reviewed.statusCode, reviewed.body).toBe(200);
+    const view = reviewed.json() as PermissionReviewView;
+    expect(view.review.display.approvalScope).toEqual({ mode: "named", orgs });
+    expect(view.review.acknowledge).toEqual(["server"]);
+    const body = approveBody(view);
+    const approve = (scopeOrgs: string[]) =>
+      admin({
+        method: "POST",
+        url: approveUrl("pr-catalog"),
+        payload: { ...body, approvalScope: { mode: "named", orgs: scopeOrgs } },
+      });
+    const tokenResponse = await admin({
+      method: "POST",
+      url: "/api/v1/me/tokens",
+      payload: { name: "scoped grant PAT" },
+    });
+    expect([200, 201]).toContain(tokenResponse.statusCode);
+    const headers = { authorization: `Bearer ${tokenResponse.json().token}` };
+    const tokenReview = await k.http.inject({
+      method: "GET",
+      url: `${reviewUrl("pr-catalog")}?${query}`,
+      headers,
+    });
+    expect(tokenReview.statusCode, tokenReview.body).toBe(403);
+    const noAck = {
+      revision: body.revision,
+      reviewHash: body.reviewHash,
+      approvalScope: { mode: "named", orgs },
+    };
+    const tokenApproval = await k.http.inject({
+      method: "POST",
+      url: approveUrl("pr-catalog"),
+      payload: noAck,
+      headers,
+    });
+    expect(tokenApproval.statusCode, tokenApproval.body).toBe(403);
+    expect(tokenApproval.json().error.code).toBe("forbidden");
+    const missingConsent = await admin({
+      method: "POST",
+      url: approveUrl("pr-catalog"),
+      payload: noAck,
+    });
+    expect(missingConsent.statusCode, missingConsent.body).toBe(409);
+    expect(missingConsent.json().error.code).toBe("plugin.full_access_ack_invalid");
+    expect((await item()).json().item.scopeOrgs).toEqual([orgA]);
+
+    const mismatch = await approve([orgA]);
+    expect(mismatch.statusCode, mismatch.body).toBe(409);
+    expect(mismatch.json()).toMatchObject({ error: { code: "extension.permission_review_stale" } });
+    const ok = await approve(orgs);
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(ok.json()).toMatchObject({ grant: { status: "granted", generation: 2 } });
+    expect((await item()).json().item.scopeOrgs).toEqual([orgA]);
+    const history = await k.app.get(ExtensionRevisionGrants).history({
+      plugin: "pr-catalog",
+      ...view.revision,
+    });
+    expect(
+      history.map(({ generation, state, approvalScope }) => ({ generation, state, approvalScope })),
+    ).toEqual([
+      { generation: 1, state: "retired", approvalScope: { mode: "named", orgs: [orgA] } },
+      { generation: 2, state: "approved", approvalScope: { mode: "named", orgs } },
+    ]);
+
+    const saved = await save();
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(saved.json().scopeOrgs).toEqual(orgs);
   });
 });
 

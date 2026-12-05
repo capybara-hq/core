@@ -13,6 +13,8 @@ export const REVIEW_RISKS = [
 ] as const;
 
 type Scope = { mode: "named" | "optional" | "all"; orgs: string[] };
+
+export type TargetApprovalScope = { mode: "all" | "optional" } | { mode: "named"; orgs: string[] };
 type PublisherIdentity = {
   issuer: string;
   identity: string;
@@ -69,6 +71,7 @@ export interface ExtensionPermissionReview {
   revision: { version: string; sha512: string };
   review: RevisionPermissionReview;
   confirmUrl: string;
+  scopeOrgNames?: string[];
   clientFiles?: { path: string; size: number }[];
   isolation: "not_configured" | "available" | "failing" | "unknown";
   /** Where each realm runs on the host now (live isolation; not bound by the review hash). */
@@ -94,6 +97,7 @@ export const PRIVATE_ENDPOINT_FAMILY = "permissions.net.privateendpoints";
 export interface ExtensionPermissionApproval {
   revision: ExtensionPermissionReview["revision"];
   reviewHash: string;
+  approvalScope?: TargetApprovalScope;
   fullAccessAcknowledgement?: FullAccessAcknowledgement;
 }
 
@@ -107,8 +111,27 @@ export type ExtensionPermissionApprovalResult = Pick<
     | { status: "skipped"; reason: string };
 };
 
-export const extensionPermissionConfirmHref = (name: string) =>
-  `/admin/plugins/extensions/${encodeURIComponent(name)}/permissions`;
+export function scopeReviewSearch(scope: TargetApprovalScope | undefined): string {
+  if (scope === undefined) return "";
+  const search = new URLSearchParams({ scope: scope.mode });
+  if (scope.mode === "named") {
+    for (const org of [...new Set(scope.orgs)].sort()) search.append("orgs", org);
+  }
+  return `?${search}`;
+}
+
+export function targetApprovalScope(
+  search: Pick<URLSearchParams, "get" | "getAll">,
+): TargetApprovalScope | undefined {
+  const mode = search.get("scope");
+  if (mode === "all" || mode === "optional") return { mode };
+  const orgs = search.getAll("orgs");
+  if (mode === "named" && orgs.length > 0) return { mode, orgs };
+  return undefined;
+}
+
+export const extensionPermissionConfirmHref = (name: string, scope?: TargetApprovalScope) =>
+  `/admin/plugins/extensions/${encodeURIComponent(name)}/permissions${scopeReviewSearch(scope)}`;
 
 export interface FullAccessAcknowledgement {
   reviewHash: string;
