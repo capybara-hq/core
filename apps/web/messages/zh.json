@@ -177,6 +177,7 @@
       "network_allowance_not_found": "该组织没有这个内部端点（可能已被移除）。",
       "network_allowance_widen_not_allowed": "只有超级管理员能在 Web 上的管理控制台里放行内部端点，API 令牌或 Platform 工具不可以。",
       "external_sharing_not_allowed": "无法开启对外分享：平台不允许，或这次修改来自 API 令牌或平台工具。超级管理员允许后，由组织管理员在 Web 上的组织设置里开启。",
+      "member_channels_not_allowed": "通过令牌或平台工具只能关闭成员接入渠道；要开启，请在组织设置里操作。",
       "device_provider_not_available": "该设备提供方未在本组织开启，请先开启它或选择其他提供方。"
     },
     "setup": {
@@ -405,7 +406,10 @@
       "webhook_unavailable": "该渠道无法使用 Webhook：扩展不支持，或部署未配置回调地址。",
       "webhook_not_found": "这个地址没有注册 Webhook。",
       "webhook_retry": "事件暂时无法接收，请稍后重试。",
-      "guide_changed": "接入指南在你查看后又变了，请先看新的指南再确认。"
+      "guide_changed": "接入指南在你查看后又变了，请先看新的指南再确认。",
+      "not_owner": "只能修改你自己接入的渠道，并且只能接到你拥有的智能体。",
+      "member_connect_off": "本组织已关闭成员接入渠道，请联系组织管理员。",
+      "admin_only_field": "未绑定用户的处理方式和 Webhook 接入只能由组织管理员设置。"
     },
     "identity": {
       "taken": "这个 IM 账号已绑定到另一个 {product} 账号。",

@@ -177,6 +177,7 @@
       "network_allowance_not_found": "The organization has no such internal endpoint (it may have been removed already).",
       "network_allowance_widen_not_allowed": "Only a super admin in the admin console on the web can allow an internal endpoint, not an API token or the Platform tool.",
       "external_sharing_not_allowed": "External sharing cannot be turned on: the platform does not allow it, or the change was made with an API token or the Platform tool. An org admin turns it on in the organization settings on the web once a super admin allows it.",
+      "member_channels_not_allowed": "An API token or the Platform tool can only turn member channel connections off; turn them on in the organization settings.",
       "device_provider_not_available": "This device provider is not on in this organization. Switch it on first or choose another."
     },
     "setup": {
@@ -405,7 +406,10 @@
       "webhook_unavailable": "Webhooks are not available for this channel: the extension does not support them or the deployment has no webhook address.",
       "webhook_not_found": "No webhook is registered at this address.",
       "webhook_retry": "The event could not be accepted; retry later.",
-      "guide_changed": "The setup guide changed after you opened it. Review the new guide before confirming."
+      "guide_changed": "The setup guide changed after you opened it. Review the new guide before confirming.",
+      "not_owner": "You can change only the channels you connected, and connect them only to agents you own.",
+      "member_connect_off": "This organization has turned off channel connections by members. Ask an org admin.",
+      "admin_only_field": "Only org admins set the policy for unbound people and webhook inbound."
     },
     "identity": {
       "taken": "This IM account is already linked to another {product} account.",

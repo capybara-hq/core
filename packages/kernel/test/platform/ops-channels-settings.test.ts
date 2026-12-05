@@ -174,15 +174,53 @@ describe("channels", () => {
     expect(JSON.stringify([list, got])).not.toContain(SECRET);
   });
 
-  it("refuses a member and an unknown connection with the next step", async () => {
+  it("refuses a guest and an unknown connection with the next step", async () => {
+    // members use the channel operations (their own connections; the service checks the rest)
     for (const id of ["channels.list", "channels.get", "channels.update", "channels.delete"]) {
-      const a = availability(op(id), await facts("member"));
-      expect(a.ok, id).toBe(false);
+      expect(availability(op(id), await facts("guest")).ok, id).toBe(false);
+      expect(availability(op(id), await facts("member")).ok, id).toBe(true);
     }
     expect(availability(op("channels.update"), await facts("admin")).ok).toBe(true);
     await expect(run("channels.get", { connectionId: "nope" })).rejects.toThrow(/channels\.list/);
     const pre = await updatePrecheck({ connectionId: "nope", status: "disabled" });
     expect(pre).toMatchObject({ ok: false, code: "channel.not_found" });
+  });
+
+  it("a member reads another person's connection projected and is told who changes it", async () => {
+    await db
+      .updateTable("channel_connections")
+      .set({ last_error: "invalid_auth: token for cli_1" })
+      .where("id", "=", id)
+      .execute();
+    try {
+      const list = (await run("channels.list", {}, memberId)) as {
+        items: Record<string, unknown>[];
+      };
+      expect(list.items).toEqual([expect.objectContaining({ id, agentId, failing: true })]);
+      expect(list.items[0]).not.toHaveProperty("reason");
+      const got = (await run("channels.get", { connectionId: id }, memberId)) as {
+        channel: Record<string, unknown>;
+      };
+      expect(got.channel).toMatchObject({
+        lastError: null,
+        hasError: true,
+        config: {},
+        secrets: [],
+      });
+      const admin = (await run("channels.get", { connectionId: id })) as {
+        channel: Record<string, unknown>;
+      };
+      expect(admin.channel).toMatchObject({ lastError: "invalid_auth: token for cli_1" });
+    } finally {
+      await db
+        .updateTable("channel_connections")
+        .set({ last_error: null })
+        .where("id", "=", id)
+        .execute();
+    }
+    await expect(
+      run("channels.update", { connectionId: id, name: "Taken over" }, memberId),
+    ).rejects.toThrow(/ask an org admin/);
   });
 
   it("denies the known failures before the card", async () => {

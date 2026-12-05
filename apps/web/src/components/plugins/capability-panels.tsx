@@ -259,7 +259,12 @@ function OrgChannelPanel(parts: OrgCapabilityParts) {
             k: c.name,
             v: (
               <Stack gap={4}>
-                <Text>{t("boundTo", { agent: agentName(c.agentId), state: stateOf(c) })}</Text>
+                <Text>
+                  {t("boundTo", {
+                    agent: c.agentId === null ? "—" : agentName(c.agentId),
+                    state: stateOf(c),
+                  })}
+                </Text>
                 {channelFailing(c) && (
                   <Text variant="small" tone="fail">
                     {c.lastError}

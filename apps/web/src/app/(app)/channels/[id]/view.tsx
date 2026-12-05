@@ -582,7 +582,7 @@ function SettingsTab({
   const toast = useToast();
   const errorMessage = useErrorMessage();
   const [name, setName] = useState(channel.name);
-  const [agentId, setAgentId] = useState(channel.agentId);
+  const [agentId, setAgentId] = useState(channel.agentId ?? "");
   const [policy, setPolicy] = useState<UnboundPolicy>(channel.unboundPolicy);
   // null: the default by chat type
   const [process, setProcess] = useState<ProcessDisplay | null>(channel.processDisplay ?? null);
@@ -597,7 +597,7 @@ function SettingsTab({
   });
   const dirty =
     name.trim() !== channel.name ||
-    agentId !== channel.agentId ||
+    agentId !== (channel.agentId ?? "") ||
     policy !== channel.unboundPolicy ||
     process !== (channel.processDisplay ?? null);
 
@@ -607,7 +607,7 @@ function SettingsTab({
     try {
       await update({
         ...(name.trim() !== channel.name ? { name: name.trim() } : {}),
-        ...(agentId !== channel.agentId ? { agentId } : {}),
+        ...(agentId !== "" && agentId !== channel.agentId ? { agentId } : {}),
         ...(policy !== channel.unboundPolicy ? { unboundPolicy: policy } : {}),
         ...(process !== (channel.processDisplay ?? null) ? { processDisplay: process } : {}),
       });

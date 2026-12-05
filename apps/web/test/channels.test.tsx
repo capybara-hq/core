@@ -76,6 +76,7 @@ const CHANNEL = {
   webhookSupported: true,
   webhookUrl: "https://hooks.example/channels/webhook/ch1",
   lastError: "connect failed with status 503",
+  hasError: true,
   botUserId: "bot-cli_acme",
   tenantId: "t1",
   config: { platformUrl: "http://im.test", appId: "cli_acme", tenant: "t1" },
@@ -179,6 +180,7 @@ describe("the channels page is a card list (maintainer decision 2026-11-08)", ()
     unboundPolicy: "anonymous",
     status: "active",
     lastError: null,
+    hasError: false,
   };
 
   it.each(["zh", "en"] as const)(
@@ -499,7 +501,7 @@ describe("渠道连接详情（DetailPage）", () => {
     const calls = routes({
       [`PATCH ${BASE}/channels/ch1`]: (c) =>
         json(200, {
-          channel: { ...CHANNEL, ...(bodyOf(c) as object), lastError: null },
+          channel: { ...CHANNEL, ...(bodyOf(c) as object), lastError: null, hasError: false },
         }),
     });
     const { container } = await renderDetail();
@@ -938,7 +940,9 @@ describe("channel mutations update the cache", () => {
     const calls = stubApi({
       ...read,
       [`PATCH ${BASE}/channels/ch1`]: (c) =>
-        json(200, { channel: { ...CHANNEL, ...(bodyOf(c) as object), lastError: null } }),
+        json(200, {
+          channel: { ...CHANNEL, ...(bodyOf(c) as object), lastError: null, hasError: false },
+        }),
     });
     const { client } = await renderDetail();
     // the list is cached (as after a visit to /channels)
