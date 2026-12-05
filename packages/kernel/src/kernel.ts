@@ -7,6 +7,8 @@ import {
   assertDatabaseMode,
   assertPersistedMode,
   assertSplitRolesServer,
+  type DatabaseMode,
+  readDatabaseMode,
 } from "./db/database-mode.js";
 import { extensionDbIdentity, extensionDbLoginReader } from "./db/extension-db.js";
 import type { SplitConversionReport } from "./db/extension-login-conversion.js";
@@ -104,6 +106,7 @@ export async function migrateAll(
   const migrationUrl = config.db.migrationUrl ?? config.db.url;
   const pool = createDb(migrationUrl, 1, undefined, { connectTimeoutMs });
   let kernel: { applied: string[] };
+  let persisted: DatabaseMode = "single";
   try {
     // Before any migration: split mode needs PostgreSQL 16 and no database of the cluster open to
     // PUBLIC, and a database persisted in split mode never runs single again. A single database
@@ -113,6 +116,7 @@ export async function migrateAll(
     });
     kernel = await migrate(migrationUrl, coreMigrations, { connectTimeoutMs });
     await runMigrationBackfill(pool, initializeCatalogDependencyEdges);
+    persisted = await readDatabaseMode(pool);
   } finally {
     await pool.destroy();
   }
@@ -122,6 +126,15 @@ export async function migrateAll(
       ? createDb(config.db.url, 1, undefined, { connectTimeoutMs })
       : undefined;
   let plugins: { plugin: string; schema: string; applied: string[] }[];
+  if (persisted === "split" && config.db.extensionProvisioningUrl !== undefined) {
+    opts.onConversion?.({
+      alreadySplit: true,
+      extensions: [],
+      revokedForeignGrants: [],
+      revokedSchemaGrants: [],
+      revokedMembers: [],
+    });
+  }
   try {
     plugins = await ExtensionHost.migrateOnly(config.extensions, {
       ...(opts[KERNEL_FIXTURE_TRUST] && { [KERNEL_FIXTURE_TRUST]: true }),
@@ -135,7 +148,11 @@ export async function migrateAll(
           ),
           ...(opts.onSecrets && { onSecrets: opts.onSecrets }),
         }),
-        extensionProvisioning: config.db,
+        // Only a database still in single mode needs the conversion and so the bootstrap
+        // administrator; a converted one never connects with that URL (it may be unset, stale or
+        // a default that does not reach this cluster).
+        extensionProvisioning:
+          persisted === "split" ? { ...config.db, extensionProvisioningUrl: undefined } : config.db,
       }),
       connectTimeoutMs,
       migrationTimeoutMs: config.extensionHost.migrationTimeoutSeconds * 1000,

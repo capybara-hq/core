@@ -208,7 +208,7 @@ never read.
    pw="$(envget CAPYBARA_DB_OWNER_PASSWORD /opt/capybara/secrets/rls.env)"
    printf 'CAPYBARA_DB__MIGRATION_URL=postgres://capybara_owner:%s@<pghost>:5432/<db>\n' \
      "$(urienc "$pw")" >> .env
-   # the bootstrap administrator, for this run only (step 10 removes it before the final up)
+   # the bootstrap administrator, for this run only (step 10 empties it before the final up)
    pw="$(docker exec pgvector printenv POSTGRES_PASSWORD)"
    printf 'CAPYBARA_DB__EXTENSION_PROVISIONING_URL=postgres://<admin>:%s@<pghost>:5432/<db>\n' \
      "$(urienc "$pw")" >> .env
@@ -770,10 +770,16 @@ optional hardening: `REVOKE CONNECT ON DATABASE template1 FROM PUBLIC;` (superus
 
 ## 10. Start the deployment
 
-First remove `CAPYBARA_DB__EXTENSION_PROVISIONING_URL` (the superuser URL) from `<dir>/.env`: the
-database is converted and no later `init` needs it, and no container created from here on carries
-it in its environment (`sed -i '/^CAPYBARA_DB__EXTENSION_PROVISIONING_URL=/d' <dir>/.env`;
-`docker compose config --quiet`). Then:
+First set `CAPYBARA_DB__EXTENSION_PROVISIONING_URL` (the superuser URL) to an **empty** value in
+`<dir>/.env`; do not delete the line. The database is converted and no later `init` needs it (an
+`init` on a converted database never connects with that URL), no container created from here on
+carries it, and an empty value also keeps a default a later release's `compose.yaml` might give
+this variable from applying
+(`sed -i 's/^CAPYBARA_DB__EXTENSION_PROVISIONING_URL=.*/CAPYBARA_DB__EXTENSION_PROVISIONING_URL=/' <dir>/.env`;
+`docker compose config --quiet`). A later release makes split roles the Compose default; a
+Compose deployment on an external database, like prod, keeps its own overrides for the `db-roles`
+service (point it at the external cluster, or keep it in a profile that never runs) when it
+upgrades: see [the upgrade guide](../upgrade.md). Then:
 
 ```sh
 docker compose up -d                 # runs init once more: converts nothing, reconciles again
@@ -866,7 +872,7 @@ Only after step 10 is green:
    ```sh
    docker compose rm -f init
    docker compose ps -aq | xargs -r docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' \
-     | grep -c '^CAPYBARA_DB__EXTENSION_PROVISIONING_URL=.'      # 0
+     | grep -c '^CAPYBARA_DB__EXTENSION_PROVISIONING_URL=.'      # 0 (the empty value matches nothing)
    ```
 
 3. Images: keep the previous release's images until the rollback window closes (the old `init`
