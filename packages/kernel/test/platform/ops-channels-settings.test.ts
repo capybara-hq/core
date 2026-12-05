@@ -639,3 +639,50 @@ describe("org settings", () => {
     });
   });
 });
+
+// Last: its audit rows would shift the audit reads of the tests above
+describe("the member switch through the tool", () => {
+  it("with the member switch off a member does not re-enable their connection through the tool", async () => {
+    const member = await session(k, "member");
+    const own = await createAgent(member, orgId);
+    const made = await member({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/channels`,
+      payload: {
+        plugin: "chan-mini",
+        name: "Member bot",
+        agentId: own,
+        config: { platformUrl: im.url, appId: "cli_m", appSecret: SECRET },
+      },
+    });
+    expect(made.statusCode, made.body).toBe(201);
+    const mine = (made.json() as { channel: { id: string } }).channel.id;
+    const setSwitch = async (value: "off" | null) => {
+      const res = await owner({
+        method: "PATCH",
+        url: `/api/v1/orgs/${orgId}/settings`,
+        payload: { channelsMemberConnect: value },
+      });
+      expect(res.statusCode).toBe(200);
+    };
+    await setSwitch("off");
+    try {
+      // disabling stays allowed; re-enabling is refused, in the precheck and in the run
+      await run("channels.update", { connectionId: mine, status: "disabled" }, memberId);
+      const update = op("channels.update");
+      const pre = await withOrgScope(orgId, () =>
+        update.precheck?.(
+          update.input.parse({ connectionId: mine, status: "active" }),
+          ctxOf(memberId),
+        ),
+      );
+      expect(pre).toMatchObject({ ok: false, code: "channel.member_connect_off" });
+      await expect(
+        run("channels.update", { connectionId: mine, status: "active" }, memberId),
+      ).rejects.toThrow(/turned off member channel connections/);
+      await run("channels.delete", { connectionId: mine }, memberId);
+    } finally {
+      await setSwitch(null);
+    }
+  });
+});
