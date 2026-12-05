@@ -102,8 +102,24 @@ const IMAGE_SIZES: ImageSize[] = [
 ];
 
 const CHUNK_CHARS = 4;
-/** 多块输出时块间默认间隔，保证调用方能在流进行中中止。 */
+/** The default pause between chunks, so a caller can abort while the stream is in progress. */
 const DEFAULT_CHUNK_DELAY_MS = 2;
+/**
+ * A standard text reply streams in at most this many chunks: a long reply (an echoed 100k-character
+ * brief) grows its chunks instead of its chunk count, so its stream time stays bounded on a busy
+ * machine. Replies up to 1024 characters keep 4-character chunks.
+ */
+const MAX_STD_CHUNKS = 256;
+
+/** A standard text reply: small chunks with the default pause, at most MAX_STD_CHUNKS of them. */
+function stdText(text: string): Plan {
+  return {
+    kind: "text",
+    text,
+    chunk: Math.max(CHUNK_CHARS, Math.ceil(text.length / MAX_STD_CHUNKS)),
+    delayMs: DEFAULT_CHUNK_DELAY_MS,
+  };
+}
 
 /**
  * The parameters every model declares: the three-step effort (recorded only; it does not change the
@@ -291,17 +307,11 @@ function plan(req: ModelRequest): Plan {
   const t = text.startsWith("tool:")
     ? `Tool calls are disabled; would call ${p.name}.`
     : `You said: ${text}`;
-  return { kind: "text", text: t, chunk: CHUNK_CHARS, delayMs: DEFAULT_CHUNK_DELAY_MS };
+  return stdText(t);
 }
 
 function scripted(req: ModelRequest): Plan {
   const { text, hasToolResult, result } = lastUser(req);
-  const std = (t: string): Plan => ({
-    kind: "text",
-    text: t,
-    chunk: CHUNK_CHARS,
-    delayMs: DEFAULT_CHUNK_DELAY_MS,
-  });
 
   // The prompt suggestion call: its instruction is the last user message, so the script lines are
   // read from the earlier ones. `suggest-fail:<kind>` fails the call, `suggest:<text>` is the exact
@@ -328,9 +338,9 @@ function scripted(req: ModelRequest): Plan {
           messages: [{ role: "user", content: [{ type: "text", text: reply }] }],
         });
       }
-      return std(reply);
+      return stdText(reply);
     }
-    return std(`Suggestion: ${(userTexts(req)[0] ?? "").slice(0, 40)}`);
+    return stdText(`Suggestion: ${(userTexts(req)[0] ?? "").slice(0, 40)}`);
   }
   // The summary call. Directives are user messages of their own, so they act only on the
   // in-context form (the conversation's own messages); the transcript form wraps every message in
@@ -380,11 +390,11 @@ function scripted(req: ModelRequest): Plan {
         };
       }
     }
-    return std(`Summary: ${text.slice(0, 200)}`);
+    return stdText(`Summary: ${text.slice(0, 200)}`);
   }
-  if (text.startsWith("echo:")) return std(text.slice(5));
+  if (text.startsWith("echo:")) return stdText(text.slice(5));
   // media:：回显收到的媒体块（类型、mediaType、字节数），供 e2e 核对模型确实收到了字节
-  if (text.startsWith("media:")) return std(`Media: ${mediaSummary(req)}`);
+  if (text.startsWith("media:")) return stdText(`Media: ${mediaSummary(req)}`);
   const slow = /^slow:(\d+):([\s\S]*)$/.exec(text);
   if (slow) {
     return { kind: "text", text: slow[2] as string, chunk: CHUNK_CHARS, delayMs: Number(slow[1]) };
@@ -478,13 +488,13 @@ function scripted(req: ModelRequest): Plan {
     const words = Array.from({ length: Number(long[1]) }, (_, i) => `word${i + 1}`);
     return { kind: "text", text: words.join(" "), chunk: 64, delayMs: 0 };
   }
-  if (hasToolResult) return std(`Tool result: ${result}`);
+  if (hasToolResult) return stdText(`Tool result: ${result}`);
   // a request offering exactly one tool, with no script directive: call it with an empty input
   // (the conformance suite's tool round trip). Agents have every tool by default (tools default-on
   // spec), so with several tools an ordinary message gets an ordinary reply.
   const only = req.tools.length === 1 ? req.tools[0] : undefined;
   if (only !== undefined) return { kind: "tool", name: only.name, input: {} };
-  return std(`You said: ${text}`);
+  return stdText(`You said: ${text}`);
 }
 
 /** A deterministic vector of `dim` values in [-1, 1], seeded by the sha256 of the text. */
