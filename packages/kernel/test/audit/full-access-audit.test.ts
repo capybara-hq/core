@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
+import { prepareRlsTestDb, startTestPostgres, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AuditLogService } from "../../src/admin/audit-log.service.js";
 import { BROWSER_KILLED_ACTION, orgDetail } from "../../src/audit/full-access.js";
+import { KernelConfigSchema } from "../../src/config/schema.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
-import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import {
   type ExecutionRealm,
@@ -15,7 +15,7 @@ import {
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
 import { audit } from "../../src/identity/audit.js";
-import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { databaseHandles } from "../helpers/database.js";
 
@@ -25,10 +25,16 @@ import { databaseHandles } from "../helpers/database.js";
  * exactly the events that affect it, never another org's, and its copy carries an allowlisted
  * detail with no secret, session material, payload or free-text reason. The enablement disclosure
  * runs through the real install and switch in `catalog/plugin-install.test.ts`.
+ *
+ * The code under test runs as the runtime login (`capybara_runtime`, not the owner) with
+ * `db.rls: enforce`, as production does; fixtures are seeded and inspected through the admin pool.
  */
 
 let pgc: TestContainer;
+/** The admin connection: seeds fixtures and reads every row, bypassing RLS. */
 let raw: ReturnType<typeof createDb>;
+/** The runtime login with RLS enforced: every write and read under test goes through it. */
+let app: ReturnType<typeof createDb>;
 let handles: ReturnType<typeof databaseHandles>;
 let grants: ExtensionRevisionGrants;
 let logs: AuditLogService;
@@ -66,7 +72,7 @@ const record = (
 
 /** The revision-grant audit an emit site writes (1.3a's shape). */
 const granted = (grant: RevisionGrant, extra: Record<string, unknown> = {}) =>
-  audit(kernelDb(raw), {
+  platformAudit({
     actorAccountId: "admin",
     action: "extension.revision_granted",
     target: grant.revision.plugin,
@@ -80,6 +86,10 @@ const granted = (grant: RevisionGrant, extra: Record<string, unknown> = {}) =>
       ...extra,
     },
   });
+
+/** An audit write as a super admin's request makes it: in the platform scope, as the runtime login. */
+const platformAudit = (e: Parameters<typeof audit>[1]) =>
+  asPlatform("test: a super admin's write", () => audit(kernelDb(app), e));
 
 const rowsOf = (action: string, plugin: string) =>
   kernelDb(raw)
@@ -96,9 +106,16 @@ const switchOn = (orgId: string, plugin: string) =>
 
 beforeAll(async () => {
   pgc = await startTestPostgres();
-  await migrate(pgc.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+  // migrates as the owner and provisions the runtime login; forced even when RLS is off locally
+  const runtime = await prepareRlsTestDb(
+    KernelConfigSchema.shape.db.parse({ url: pgc.url }),
+    async () => {},
+  );
+  expect(runtime.rls).toBe("enforce");
+  expect(new URL(runtime.url).username).toBe("capybara_runtime");
   raw = createDb(pgc.url, 4);
-  handles = databaseHandles(raw, createLogger("error"));
+  app = createDb(runtime.url, 4, undefined, { rls: "enforce" });
+  handles = databaseHandles(app, createLogger("error"));
   grants = new ExtensionRevisionGrants(handles.db, handles.txHost);
   logs = new AuditLogService(handles.db);
   await sql`INSERT INTO capybara.accounts (id, display_name) VALUES ('admin', 'Admin')`.execute(
@@ -112,6 +129,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await app?.destroy();
   await raw?.destroy();
   await pgc?.stop();
 });
@@ -161,7 +179,7 @@ describe("full-access events in the affected orgs", () => {
 
   it("an org's log shows exactly its own events, never another org's", async () => {
     const pageOf = async (orgId: string) =>
-      (await logs.list({ orgId }, { page: 1, size: 100 })).items
+      (await withOrgScope(orgId, () => logs.list({ orgId }, { page: 1, size: 100 }))).items
         .filter((e) => e.target?.startsWith("fa-"))
         .map((e) => e.target)
         .sort();
@@ -208,7 +226,7 @@ describe("full-access events in the affected orgs", () => {
       ],
       [BROWSER_KILLED_ACTION, base],
     ] as const) {
-      await audit(kernelDb(raw), {
+      await platformAudit({
         actorAccountId: "admin",
         action,
         target: "fa-events",
@@ -229,7 +247,7 @@ describe("full-access events in the affected orgs", () => {
 
   it("a revocation of a grant without full access stays in the deployment audit", async () => {
     await switchOn("org-a", "plain-revoked");
-    await audit(kernelDb(raw), {
+    await platformAudit({
       actorAccountId: "admin",
       action: "extension.grant_revoked",
       target: "plain-revoked",
@@ -247,21 +265,95 @@ describe("full-access events in the affected orgs", () => {
     });
     await expect(
       handles.db.db.transaction().execute(async (trx) => {
-        await audit(trx, {
+        await asPlatform("test: a super admin's write", () =>
+          audit(trx, {
+            action: "extension.revision_granted",
+            target: "fa-rollback",
+            detail: {
+              plugin: "fa-rollback",
+              version: grant.revision.version,
+              sha512: grant.revision.sha512,
+              generation: grant.generation,
+              realms: grant.realms,
+            },
+          }),
+        );
+        throw new Error("abort");
+      }),
+    ).rejects.toThrow("abort");
+    expect(await rowsOf("extension.revision_granted", "fa-rollback")).toEqual([]);
+  });
+});
+
+describe("RLS: each copy is admitted for exactly its org", () => {
+  it("writes every copy in its own org's scope, whatever scope the caller is in", async () => {
+    // records the scope each audit row is inserted under (a trigger owned by the admin)
+    await sql`CREATE TABLE IF NOT EXISTS capybara.test_audit_scopes
+        (row_org text, scope text, scope_org text)`.execute(raw);
+    await sql`CREATE OR REPLACE FUNCTION capybara.test_audit_scope() RETURNS trigger
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path = capybara AS $$
+      BEGIN
+        INSERT INTO capybara.test_audit_scopes VALUES (NEW.org_id,
+          current_setting('capybara.scope', true), current_setting('capybara.org_id', true));
+        RETURN NEW;
+      END $$`.execute(raw);
+    await sql`CREATE TRIGGER test_audit_scope BEFORE INSERT ON capybara.audit_events
+        FOR EACH ROW EXECUTE FUNCTION capybara.test_audit_scope()`.execute(raw);
+    try {
+      const grant = await record(
+        revision("fa-rls"),
+        { server: ["host.no-isolation"] },
+        { mode: "named", orgs: ["org-b", "org-c"] },
+      );
+      await sql`TRUNCATE capybara.test_audit_scopes`.execute(raw);
+      // the event is raised from inside org-a's scope: the copies for org-b and org-c are still
+      // admitted, each in its own scope (under org-a's scope rls_admits would refuse them)
+      await withOrgScope("org-a", () =>
+        audit(kernelDb(app), {
           action: "extension.revision_granted",
-          target: "fa-rollback",
+          target: "fa-rls",
           detail: {
-            plugin: "fa-rollback",
+            plugin: "fa-rls",
             version: grant.revision.version,
             sha512: grant.revision.sha512,
             generation: grant.generation,
             realms: grant.realms,
           },
-        });
-        throw new Error("abort");
-      }),
-    ).rejects.toThrow("abort");
-    expect(await rowsOf("extension.revision_granted", "fa-rollback")).toEqual([]);
+        }),
+      );
+      const scopes = await sql<{ row_org: string | null; scope: string; scope_org: string }>`
+        SELECT row_org, scope, scope_org FROM capybara.test_audit_scopes ORDER BY row_org`.execute(
+        raw,
+      );
+      expect(scopes.rows).toEqual([
+        { row_org: "org-b", scope: "org", scope_org: "org-b" },
+        { row_org: "org-c", scope: "org", scope_org: "org-c" },
+        { row_org: null, scope: "platform", scope_org: "" },
+      ]);
+    } finally {
+      await sql`DROP TRIGGER IF EXISTS test_audit_scope ON capybara.audit_events`.execute(raw);
+      await sql`DROP FUNCTION IF EXISTS capybara.test_audit_scope()`.execute(raw);
+      await sql`DROP TABLE IF EXISTS capybara.test_audit_scopes`.execute(raw);
+    }
+  });
+
+  it("the runtime login cannot write org-b's audit row in org-a's scope, nor read it", async () => {
+    await expect(
+      withOrgScope("org-a", () =>
+        kernelDb(app)
+          .insertInto("audit_events")
+          .values({ org_id: "org-b", action: "extension.revision_granted", detail: "{}" })
+          .execute(),
+      ),
+    ).rejects.toThrow(/row-level security/);
+    const seen = await withOrgScope("org-a", () =>
+      kernelDb(app)
+        .selectFrom("audit_events")
+        .select("org_id")
+        .where("target", "like", "fa-%")
+        .execute(),
+    );
+    expect(new Set(seen.map((row) => row.org_id))).toEqual(new Set(["org-a"]));
   });
 });
 

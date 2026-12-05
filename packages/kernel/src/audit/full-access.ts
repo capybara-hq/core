@@ -5,7 +5,7 @@ import {
   isExtensionEnabled,
 } from "../extensions/enabled.js";
 import { extensionSourcesQuery } from "../extensions/plugin-items.js";
-import { asPlatform } from "../infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 
 /**
  * Full-access audit in the affected orgs (extension permission model spec, "Revocation, audit and
@@ -130,7 +130,12 @@ export function orgDetail(
   return out;
 }
 
-/** Inserts one audit row as given (no fan-out); returns its id. */
+/**
+ * Inserts one audit row as given (no fan-out); returns its id. A deployment row (no org) is written
+ * in the platform scope; an org's row only in that org's own scope, so `rls_admits` admits it for
+ * exactly that org and the write never relies on the caller's scope (an org's, or the platform's
+ * unrestricted one).
+ */
 async function insertRow(db: KernelSchemaDb, e: AuditEventInput): Promise<string> {
   const query = db
     .insertInto("audit_events")
@@ -149,7 +154,7 @@ async function insertRow(db: KernelSchemaDb, e: AuditEventInput): Promise<string
         await asPlatform("Record an audit event without an org", () =>
           query.executeTakeFirstOrThrow(),
         )
-      : await query.executeTakeFirstOrThrow();
+      : await withOrgScope(e.orgId, () => query.executeTakeFirstOrThrow());
   return String(row.id);
 }
 
@@ -181,22 +186,17 @@ async function copyToAffectedOrgs(
   const orgs = await affectedOrgs(db, plugin, detail);
   if (orgs.length === 0) return;
   const copy = orgDetail(detail, deploymentEventId);
-  // org-filter: deployment-wide: one platform event is copied into each org it affects.
-  await asPlatform("Copy a full-access audit event into the orgs it affects", () =>
-    db
-      .insertInto("audit_events")
-      .values(
-        orgs.map((orgId) => ({
-          actor_account_id: e.actorAccountId ?? null,
-          actor_token_id: e.actorTokenId ?? null,
-          org_id: orgId,
-          action: e.action,
-          target: e.target ?? plugin,
-          detail: JSON.stringify(copy),
-        })),
-      )
-      .execute(),
-  );
+  // one insert per org, each in that org's own scope: a copy is admitted for exactly its org
+  for (const orgId of orgs) {
+    await insertRow(db, {
+      actorAccountId: e.actorAccountId ?? null,
+      ...(e.actorTokenId !== undefined && { actorTokenId: e.actorTokenId }),
+      orgId,
+      action: e.action,
+      target: e.target ?? plugin,
+      detail: copy,
+    });
+  }
 }
 
 /**

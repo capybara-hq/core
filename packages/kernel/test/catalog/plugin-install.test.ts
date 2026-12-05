@@ -407,6 +407,19 @@ describe("full-access disclosure on enablement (plan task 1.4c)", () => {
       rows = await disclosures();
       expect(rows.filter((row) => row.org_id === env.orgId)).toHaveLength(2);
       expect(rows.filter((row) => row.org_id === null)).toHaveLength(2);
+
+      // the org's audit log shows it to its admins only; a member without audit rights gets 403
+      const url = `/api/v1/orgs/${env.orgId}/audit?action=extension.full_access_enabled`;
+      const asAdmin = await env.boss({ method: "GET", url });
+      expect(asAdmin.statusCode, asAdmin.body).toBe(200);
+      const items = (asAdmin.json() as { items: { action: string; target: string }[] }).items;
+      expect(items.map((item) => [item.action, item.target])).toEqual([
+        ["extension.full_access_enabled", "fake-tools-ui"],
+        ["extension.full_access_enabled", "fake-tools-ui"],
+      ]);
+      expect(JSON.stringify(asAdmin.json())).not.toContain("deploymentEventId");
+      const asMember = await env.mem({ method: "GET", url });
+      expect(asMember.statusCode, asMember.body).toBe(403);
     } finally {
       await cleanup();
     }
