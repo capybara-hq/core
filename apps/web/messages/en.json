@@ -340,7 +340,9 @@
       "no_org_override": "This organization follows the platform configuration and has none of its own.",
       "tool_not_found": "This extension has no such tool",
       "needs_config": "This extension needs to be configured in this organization first",
-      "purge_incomplete": "The extension was turned off, but its uninstall and data deletion did not finish. Run Uninstall and delete data again to resume."
+      "purge_incomplete": "The extension was turned off, but its uninstall and data deletion did not finish. Run Uninstall and delete data again to resume.",
+      "full_access_ack_token_refused": "A personal access token cannot acknowledge full access. Acknowledge it in the web console as a super admin.",
+      "permission_review_blocked": "This version's permission review lacks purposes or has unrecognized permissions, so it cannot be approved. Republish the plugin."
     },
     "bootstrap": {
       "extra_conflict": "A plugin in the deployment's extra bootstrap manifest has the same name as a built-in one.",

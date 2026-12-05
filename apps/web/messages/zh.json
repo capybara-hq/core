@@ -340,7 +340,9 @@
       "no_org_override": "本组织正在跟随平台的配置，没有自己的配置。",
       "tool_not_found": "这个扩展没有这个工具",
       "needs_config": "这个扩展需要先在本组织完成配置",
-      "purge_incomplete": "扩展已停用，但卸载和删除数据没有完成。再次执行“卸载并删除数据”即可继续。"
+      "purge_incomplete": "扩展已停用，但卸载和删除数据没有完成。再次执行“卸载并删除数据”即可继续。",
+      "full_access_ack_token_refused": "个人访问令牌不能确认完全访问权限，请登录网页管理后台，由超级管理员确认。",
+      "permission_review_blocked": "这个版本的权限审阅缺少用途或包含无法识别的权限，不能批准，请重新发布插件。"
     },
     "bootstrap": {
       "extra_conflict": "部署的额外引导清单里有插件与内置插件重名。",
