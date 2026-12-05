@@ -49,12 +49,11 @@ For a local Linux host with a dedicated sandbox Engine, see the
 [isolated extension development host setup](../tools/dev/isolation-vm/README.md). It covers Ubuntu
 24.04 and 26.04, including arm64 Parallels guests, and the isolation-load harness.
 
-Extension permissions: an extension is **not loaded** (the startup log has a warn) when it appears for the first time, or when an upgrade makes its manifest request any permission beyond what was approved; extensions that depend on it are not loaded either.
-If permissions shrink or stay the same, it loads directly. In production, don't enable `autoApprove`; instead the super admin reviews and approves in the web app on the plugin's Extension tab ("Admin → Plugins"), or uses the CLI (it connects to PG directly and runs the kernel migrations first). After approval, running replicas load the extension **without a restart** (the CLI writes to PG and notifies the replicas through Redis; if the notification fails, the next reconcile cycle picks it up):
+Extension permissions: an extension loads only when its exact revision (version and package digest) has a live revision grant; extensions that depend on it are not loaded either. A new extension, or an upgrade that asks for a new or broadened permission, waits for a review. An upgrade that asks for the same or fewer permissions, with the same purposes and publisher, continues the earlier grant and loads directly. A required bootstrap or config-declared revision without a grant stops the kernel from starting: run `capybara bootstrap review` and approve the batch hash it prints. In production, don't enable `autoApprove`; instead the super admin reviews and approves in the web app on the plugin's Extension tab ("Admin → Plugins"), or uses the CLI (it connects to PG directly and runs the kernel migrations first). After approval, running replicas load the extension **without a restart** (the CLI writes to PG and notifies the replicas through Redis; if the notification fails, the next reconcile cycle picks it up):
 
 ```bash
-pnpm capybara extensions review                    # list extensions pending approval and their newly requested permissions
-pnpm capybara extensions approve <name>   # confirm in the terminal, then write the snapshot and an audit record; --yes skips the confirmation
+pnpm capybara extensions review                    # list extensions pending approval, each review and the exact approve command
+pnpm capybara extensions approve <name> --review-hash <hash>   # confirm in the terminal, then record the revision grant and an audit record; --yes skips the confirmation
 ```
 
 Verify from another terminal with `curl localhost:8080/healthz`.
