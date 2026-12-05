@@ -21,8 +21,8 @@ import pg from "pg";
 import {
   isDisposableTestDatabase,
   sharedPgAdminUrl,
+  sharedRedisUrl,
   startTestRedis,
-  type TestContainer,
 } from "./containers.js";
 
 const PASSWORD = "disposable-db-role-test";
@@ -129,12 +129,24 @@ function provisionerClone(role: string): string {
 
 type AfterMigrate = (runtime: RuntimeDb) => Promise<void>;
 
+/** The fallback Valkey of a process without the run's shared one, kept across module reloads. */
+const RECONCILE_REDIS = Symbol.for("capybara.testing.reconcile-redis");
+
 /**
- * The Valkey database of this process's login reconciles (their `LockService` lock and bus): a
- * database of the run's shared Valkey, or one container for the process when sharing is off.
- * Never a test kernel's own: a reconcile here publishes nothing a kernel under test sees.
+ * The Valkey of the login reconciles (their `LockService` lock `lock:extension-db-login:<name>`):
+ * database 0 of the run's shared Valkey, which the allocator never hands out or flushes, so a test
+ * file adds no container and no logical database (two files reconciling one name at once only take
+ * turns on its short lock). Without the shared Valkey (sharing off, where every file starts its own
+ * containers anyway) one container per worker process, cached on `globalThis`. Never a test
+ * kernel's own: the reconciles' bus publishes reach no kernel under test.
  */
-let reconcileRedis: Promise<TestContainer> | undefined;
+function reconcileRedisUrl(): Promise<string> {
+  const shared = sharedRedisUrl();
+  if (shared !== undefined) return Promise.resolve(shared);
+  const cache = globalThis as { [RECONCILE_REDIS]?: Promise<string> };
+  cache[RECONCILE_REDIS] ??= startTestRedis().then((redis) => redis.url);
+  return cache[RECONCILE_REDIS];
+}
 
 /**
  * Provisions `names` the way the worker does: init's reconcile path (`ExtensionDbLoginReconciler`
@@ -148,11 +160,9 @@ async function reconcileThroughWorkerPath(
   masterKey: string,
   names: string[],
 ): Promise<void> {
-  reconcileRedis ??= startTestRedis({ shared: true });
-  const redis = await reconcileRedis;
   const config = KernelConfigSchema.parse({
     db: { ...runtime, poolMax: 2 },
-    redis: { url: redis.url },
+    redis: { url: await reconcileRedisUrl() },
     masterKey,
     extensions: [],
     marketplaces: { official: { enabled: false } },
@@ -248,7 +258,8 @@ async function prepare(
       const connection = new pg.Client({ connectionString: adminUrl });
       try {
         await connection.connect();
-        // An approval's desired state; the reconcile seals and provisions everything else.
+        // An approval's desired state, written directly rather than through `desire()`: no outbox
+        // row, so a test kernel's worker never runs a redundant reconcile. The reconcile does the rest.
         await connection.query(
           `INSERT INTO capybara.extension_db_logins (name, desired)
            SELECT unnest($1::text[]), 'active' ON CONFLICT (name) DO NOTHING`,
