@@ -398,7 +398,7 @@ export const catalogItemQuery = (itemId: string) =>
 
 export const catalogPermissionReviewQuery = (itemId: string) =>
   defineQuery({
-    key: [...d().catalogItem(itemId), "permissionReview"],
+    key: d().catalogPermissionReview(itemId),
     fn: () => getCatalogPermissionReview(itemId),
     freshness: "deployment",
   });
@@ -406,8 +406,7 @@ export const catalogPermissionReviewQuery = (itemId: string) =>
 /** A staged import's review (`plugin.staging_not_found` once expired or confirmed). */
 export const stagedImportQuery = (stagingId: string, target?: ImportScopeTarget) =>
   defineQuery({
-    key:
-      target === undefined ? d().stagedImport(stagingId) : [...d().stagedImport(stagingId), target],
+    key: d().stagedImport(stagingId, target),
     fn: () => getStagedImport(stagingId, target),
     freshness: "deployment",
   });
