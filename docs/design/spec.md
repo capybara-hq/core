@@ -4753,8 +4753,9 @@ there (the 个性化 pages). It extends §6.57, where whole pages are desktop-on
     "no menu of one" rule (§6.7) see only what remains.
   - The server render and the hydration render draw desktop-only actions and `DesktopOnly`
     content inside `data-desktop-only` wrappers, which `touch.css` hides under `TOUCH_QUERY`.
-    Fallbacks sit inside `data-touch-only` wrappers, shown only there. Neither wrapper draws a box
-    (`display: contents`).
+    The wrapper draws no box (`display: contents`). A touch device mounts the fallback once
+    hydrated, so the two forms are never in the document together: a reader or a test meets
+    one text, not two.
   - Card and row actions are dropped on hydration; their menu items are hidden by CSS before that.
 - **Where it is decided.** Only here. A page marks an action or wraps content; it never branches
   on a size class or the pointer (`web-ui-size-branch`). It is presentation only: the kernel

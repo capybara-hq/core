@@ -13,24 +13,18 @@ export type DesktopOnlyProps = {
  * Content that is absent on a touch device (spec §6.72, workspace nav decision 2026-12-05: on a
  * phone or tablet the admins' configuration actions are not there, not disabled). The pointer
  * decides (`TOUCH_QUERY`), never the width: a narrow desktop window keeps it. The server render
- * and the hydration render draw both forms and CSS shows one (`data-desktop-only` /
- * `data-touch-only`, no box of their own); after hydration only one is mounted.
+ * and the hydration render draw only the desktop form, in a `data-desktop-only` wrapper of no box
+ * of its own that the touch query hides; a touch device mounts the fallback once hydrated. The
+ * two forms are never in the document together (one text, one match for a reader or a test).
  */
 export function DesktopOnly({ children, fallback }: DesktopOnlyProps) {
   const touch = useTouch();
   if (touch === true) return fallback === undefined ? null : <>{fallback}</>;
   if (touch === false) return <>{children}</>;
   return (
-    <>
-      <span className="cb-desktop-only" data-desktop-only="">
-        {children}
-      </span>
-      {fallback === undefined ? null : (
-        <span className="cb-touch-only" data-touch-only="">
-          {fallback}
-        </span>
-      )}
-    </>
+    <span className="cb-desktop-only" data-desktop-only="">
+      {children}
+    </span>
   );
 }
 

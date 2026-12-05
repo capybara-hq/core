@@ -575,21 +575,14 @@
   outline: none;
 }
 
-/* DesktopOnly (§6.72): its wrappers draw no box; before hydration CSS picks the form. */
-.cb-desktop-only,
-.cb-touch-only {
+/* DesktopOnly (§6.72): its wrapper (before hydration) draws no box. */
+.cb-desktop-only {
   display: contents;
 }
-[data-touch-only] {
-  display: none;
-}
-/* An entry of a desktop-only page (plan Task 29) and DesktopOnly content (§6.72): not offered on
-   touch (the pointer, not the width); DesktopOnly's fallback shows there instead. */
+/* An entry of a desktop-only page (plan Task 29) and DesktopOnly content before hydration
+   (§6.72): not offered on touch (the pointer, not the width). */
 @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   [data-desktop-only] {
     display: none;
-  }
-  [data-touch-only] {
-    display: contents;
   }
 }

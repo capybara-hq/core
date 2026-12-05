@@ -110,7 +110,7 @@ describe("DesktopOnly", () => {
     expect(screen.queryByText("On")).toBeNull();
   });
 
-  it("the server render holds both forms, each marked for the touch query", () => {
+  it("the server render holds only the desktop form, marked for the touch query", () => {
     const html = renderToString(
       <DesignProvider locale="en">
         <DesktopOnly fallback={<span>On</span>}>
@@ -119,10 +119,11 @@ describe("DesktopOnly", () => {
       </DesignProvider>,
     );
     expect(html).toMatch(/data-desktop-only=""[^>]*>.*Turn off/);
-    expect(html).toMatch(/data-touch-only=""[^>]*>.*On/);
+    // never both forms in the document: one text, one match
+    expect(html).not.toContain(">On<");
   });
 
-  it("the touch query hides desktop-only content and shows the fallback; neither draws a box", () => {
+  it("the touch query hides desktop-only content; its wrapper draws no box", () => {
     const rules = parseCss(css("touch.css"));
     const at = (sel: string, query: string | null) =>
       rules.filter(
@@ -133,8 +134,6 @@ describe("DesktopOnly", () => {
             .includes(sel) && r.at === query,
       );
     expect(at("[data-desktop-only]", TOUCH_QUERY).at(-1)?.decls.display).toBe("none");
-    expect(at("[data-touch-only]", TOUCH_QUERY).at(-1)?.decls.display).toBe("contents");
-    expect(at("[data-touch-only]", null).at(-1)?.decls.display).toBe("none");
     expect(at(".cb-desktop-only", null).at(-1)?.decls.display).toBe("contents");
   });
 });
