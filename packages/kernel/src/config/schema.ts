@@ -830,7 +830,7 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             description:
-              "Bootstrap review hashes the operator approves in advance (printed by `capybara bootstrap review --print-review`, published in the release notes for the shipped pins). When the review of this deployment's bootstrap pins and config-declared extensions has one of these hashes, `capybara bootstrap approve` and the kernel start grant its revisions, audited as operator (config). The hash binds this deployment's previous approvals (a live grant on an earlier approved revision of a pinned plugin), so a published hash matches only deployments without one; recompute it with `capybara bootstrap review --print-review`. A hash only becomes consent once it is recorded here; a stale hash grants nothing and the start logs a warning naming the current hash",
+              "Bootstrap review hashes the operator approves in advance (printed by `capybara bootstrap review --print-review`, published in the release notes for the shipped pins). When the review of this deployment's bootstrap pins and config-declared extensions has one of these hashes, `capybara bootstrap approve` and the kernel start grant its revisions, audited as operator (config). The hash binds this deployment's previous approvals (a live grant on another revision of a pinned plugin), so a published hash matches only deployments without one; recompute it with `capybara bootstrap review --print-review`. A hash only becomes consent once it is recorded here; a stale hash grants nothing and the start logs a warning naming the current hash",
           }),
         ),
     })

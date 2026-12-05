@@ -32,6 +32,7 @@ import {
   type ApprovalScope,
   ExtensionRevisionGrants,
   type GrantAuthority,
+  isLive,
   type NewRevisionGrant,
   type RevisionGrant,
   RevisionGrantError,
@@ -62,7 +63,8 @@ import {
  *   1.5a: it is logged with the batch hash and the approve command, and never refuses.
  *
  * The batch hash is deployment-specific where approvals exist: each display binds its previous
- * approval (the live grant of the install's earlier approved revision). A preseed hash published
+ * approval (the live grant of the install's approved revision, else of another revision of the
+ * plugin). A preseed hash published
  * for a release (plan task 1.3f) therefore matches deployments without such a grant (fresh
  * installs); an existing deployment recomputes it (`--print-review`, the P1.4 runbook).
  *
@@ -218,6 +220,103 @@ export function bootstrapRevisionDisplay(
     publisher: { evidence: input.origin === "config" ? "none" : "pin_only" },
     previous: o.previous,
   });
+}
+
+/** The batch inputs of the manifest's pins, from what was read of each (by name). */
+function pinInputs(
+  pins: readonly MergedBootstrapEntry[],
+  extra: ReadonlySet<string>,
+  read: ReadonlyMap<string, BootstrapArtifact>,
+  missingProblem: string,
+): BootstrapRevisionInput[] {
+  return pins.map((e) => ({
+    name: e.name,
+    version: e.version,
+    origin: extra.has(e.name) ? "extra" : "manifest",
+    required: e.required,
+    builtin: e.required || e.builtin === true,
+    scope: e.required || e.builtin === true ? "all" : (e.scope ?? "optional"),
+    sha512: integrityHex(e.integrity),
+    artifact: read.get(e.name) ?? { kind: "unavailable", problem: missingProblem },
+  }));
+}
+
+/**
+ * The batch inputs of a manifest's pins from their archives (by entry name), without a database:
+ * what a fresh deployment's review reads (plan task 1.3f, the release-time preseed). An archive
+ * whose sha512 is not its pin's is refused like a missing one.
+ */
+export async function bootstrapPinInputs(
+  manifest: MergedBootstrapManifest,
+  archives: ReadonlyMap<string, Uint8Array>,
+  maxBytes: number,
+): Promise<BootstrapRevisionInput[]> {
+  const read = new Map<string, BootstrapArtifact>();
+  for (const e of manifest.plugins) {
+    const bytes = archives.get(e.name);
+    if (!bytes) continue;
+    read.set(
+      e.name,
+      createHash("sha512").update(bytes).digest("hex") === integrityHex(e.integrity)
+        ? await classifyBootstrapArchive(e, bytes, maxBytes)
+        : { kind: "unavailable", problem: "the archive does not match its pinned sha512" },
+    );
+  }
+  return pinInputs(
+    manifest.plugins,
+    new Set(manifest.extra?.plugins),
+    read,
+    "the archive was not given",
+  );
+}
+
+/**
+ * The review of a fresh deployment (no grants, no previous approval), without a database: its
+ * hash is the one {@link BootstrapReviewService.review} computes for the same inputs and host on
+ * a deployment where no pinned plugin has a live grant on another revision. The
+ * release publishes it as the quickstart's `bootstrap.approvedReviews` preseed (plan task 1.3f).
+ */
+export function freshBootstrapReview(
+  inputs: readonly BootstrapRevisionInput[],
+  host: HostIsolation,
+): BootstrapReview {
+  const entries: BootstrapReviewEntry[] = inputs.map((input) => {
+    const base = {
+      name: input.name,
+      version: input.version,
+      sha512: input.sha512,
+      origin: input.origin,
+      required: input.required,
+      builtin: input.builtin,
+      scope: input.scope,
+    };
+    const { artifact } = input;
+    if (artifact.kind === "declarative") return { ...base, status: "declarative" };
+    if (artifact.kind === "unavailable") {
+      return { ...base, status: "unavailable", problem: artifact.problem };
+    }
+    const display = bootstrapRevisionDisplay(
+      { ...input, artifact },
+      { host, authority: "operator", previous: undefined },
+    );
+    const status = ungrantedStatus(display);
+    return { ...base, status, display, reviewHash: revisionReviewHash(display) };
+  });
+  return {
+    hash: bootstrapBatchHash(host, entries),
+    host,
+    entries,
+    complete: entries.every((e) => e.status !== "unavailable"),
+  };
+}
+
+/** The status of a reviewed revision without a grant of its own (the live and fresh reviews share it). */
+function ungrantedStatus(display: ReviewDisplay): BootstrapEntryStatus {
+  return display.missingPurposes.length > 0
+    ? "missing_purposes"
+    : !display.execution.confirmable
+      ? "unconfirmable"
+      : "approvable";
 }
 
 /** The batch hash: the ordered batch, each revision's identity and display hash, the host. */
@@ -402,19 +501,12 @@ export class BootstrapReviewService {
         }
       }
     }
-    const out: BootstrapRevisionInput[] = pins.map((e) => ({
-      name: e.name,
-      version: e.version,
-      origin: extra.has(e.name) ? "extra" : "manifest",
-      required: e.required,
-      builtin: e.required || e.builtin === true,
-      scope: e.required || e.builtin === true ? "all" : (e.scope ?? "optional"),
-      sha512: integrityHex(e.integrity),
-      artifact: read.get(e.name) ?? {
-        kind: "unavailable",
-        problem: `not in the package store or the bootstrap directory${o.network ? "" : " (run capybara bootstrap review)"}`,
-      },
-    }));
+    const out = pinInputs(
+      pins,
+      extra,
+      read,
+      `not in the package store or the bootstrap directory${o.network ? "" : " (run capybara bootstrap review)"}`,
+    );
     return [...out, ...declared];
   }
 
@@ -510,31 +602,37 @@ export class BootstrapReviewService {
         terminal: { generation: newest.generation, state: newest.state },
       };
     }
-    const status: BootstrapEntryStatus =
-      display.missingPurposes.length > 0
-        ? "missing_purposes"
-        : !display.execution.confirmable
-          ? "unconfirmable"
-          : "approvable";
+    const status = ungrantedStatus(display);
     return { ...base, status, display, reviewHash };
   }
 
   /** The live grant of the install's approved revision when that is another revision. */
+  /**
+   * The previous approval a revision's display binds: the live grant of the install's approved
+   * revision when that is another revision, else the newest live grant of another revision of the
+   * plugin. Bootstrap pins are granted without being promoted (and installs from before the grant
+   * store have no approved revision), so without the fallback an upgraded pin would review like a
+   * fresh one and match the release's fresh-deployment preseed (plan task 1.3f).
+   */
   private async previous(revision: RevisionIdentity): Promise<RevisionGrant | undefined> {
+    const isThis = (r: { version: string; sha512: string }) =>
+      r.version === revision.version && r.sha512 === revision.sha512;
     const row = await this.kdb.db
       .selectFrom("extension_installs")
       .select(["approved_version", "approved_sha512"])
       .where("name", "=", revision.plugin)
       .executeTakeFirst();
-    if (!row?.approved_version || !row.approved_sha512) return undefined;
-    if (row.approved_version === revision.version && row.approved_sha512 === revision.sha512) {
-      return undefined;
+    if (row?.approved_version && row.approved_sha512) {
+      const approved = { version: row.approved_version, sha512: row.approved_sha512 };
+      if (!isThis(approved)) {
+        const live = await this.grants.live({ plugin: revision.plugin, ...approved });
+        if (live) return live;
+      }
     }
-    return this.grants.live({
-      plugin: revision.plugin,
-      version: row.approved_version,
-      sha512: row.approved_sha512,
-    });
+    // newest approval first
+    return (await this.grants.forPlugin(revision.plugin)).find(
+      (g) => isLive(g.state) && !isThis(g.revision),
+    );
   }
 
   /**
@@ -676,9 +774,11 @@ export class BootstrapReviewService {
           ...(done.skipped.length > 0 && { skipped: done.skipped }),
         });
         review = withGranted(review, done);
-      } else if (preseeded.length > 0 && pending()) {
-        // A preseed that matches nothing is never silent, optional pins included (plan task 1.3f)
-        this.log.warn(
+      } else if (preseeded.length > 0 && !preseeded.includes(review.hash)) {
+        // A preseed that matches nothing is never silent (plan task 1.3f): a warning while
+        // something is pending or required is missing, else a note (nothing left to approve)
+        const missing = (await this.gate(review)).missingRequired.length > 0;
+        this.log[pending() || missing ? "warn" : "info"](
           "bootstrap review: no hash in bootstrap.approvedReviews matches this deployment's review; the preseed is stale and nothing was approved from it",
           {
             preseeded,

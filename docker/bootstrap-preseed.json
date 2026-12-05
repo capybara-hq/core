@@ -1,0 +1,10 @@
+{
+  "manifestSha256": "89a440959da91b675e7bbedc6683fbff286b40f5aa8959778d165b3b26a90f19",
+  "batchContract": 1,
+  "reviewContract": 1,
+  "catalog": 2,
+  "reviews": {
+    "not_configured": "bootstrap:v1:db537a5625574333076acc8a7f870c1fa48c023f7cf5d639eb8ae76f5f27aee6",
+    "available": "bootstrap:v1:1135da12ba2baadd175ba5c6a77d067adb44419938d3f0eb63321a67e17609bd"
+  }
+}

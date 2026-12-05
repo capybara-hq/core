@@ -2,5 +2,9 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "rootDir": "src", "outDir": "dist", "types": ["node"] },
   "include": ["src"],
-  "references": [{ "path": "../../packages/plugin-tools" }]
+  "references": [
+    { "path": "../../packages/plugin-tools" },
+    { "path": "../../packages/kernel" },
+    { "path": "../../packages/plugin-sdk" }
+  ]
 }

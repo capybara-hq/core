@@ -367,6 +367,25 @@ sync:image-tag`) for the Version Packages PR, so the PR rewrites both to the new
 version. `check:release-metadata` fails when they differ, for example after running `changeset
 version` by hand: run `pnpm sync:image-tag`.
 
+### The bootstrap review preseed
+
+`docker/compose.yaml` preseeds `bootstrap.approvedReviews` with the bootstrap batch hashes a fresh
+deployment of this release's pins has: one without the isolation host settings (`not_configured`), one
+with it (`available`). `docker/bootstrap-preseed.json` records them with the sha256 of
+`packages/kernel/bootstrap.json` and the kernel's review contracts and permission catalog version.
+Compose init runs `capybara bootstrap approve`, which applies the preseed when the deployment's own
+review has one of these hashes (audited as operator (config)), so the quickstart needs no approval
+step.
+
+`pnpm version-packages` ends with `pnpm release:bootstrap-preseed --write`, which downloads the pins
+(or reads `--dir`), recomputes both hashes and rewrites the two files, so the Version Packages PR
+carries the hashes of the release's own pins. **Review them like the pin diff**: run
+`capybara bootstrap review` against a scratch database to see what each hash approves.
+`pnpm check` (rule `bootstrap-preseed`) fails when the pins, the review contracts or the catalog
+version changed since the preseed was computed: run `pnpm release:bootstrap-preseed --write`. The
+compose smoke test proves the hash matches a fresh `up` and that a stale preseed grants nothing.
+Publish both hashes in the release notes for operators who preseed them themselves.
+
 ### The device package's bundled dependencies
 
 `@capybara-hq/device` declares no dependencies. Its `prepack` (`packages/device/tools/runtime-manifest.ts`)

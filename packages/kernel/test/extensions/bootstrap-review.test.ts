@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
@@ -13,6 +13,8 @@ import { ExtensionBlobs } from "../../src/extensions/blobs.js";
 import {
   BootstrapReviewError,
   BootstrapReviewService,
+  bootstrapPinInputs,
+  freshBootstrapReview,
 } from "../../src/extensions/bootstrap-review.js";
 import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
@@ -141,6 +143,17 @@ describe("bootstrap review and approve", () => {
       ["rv-alpha", "approvable", true],
       ["rv-beta", "approvable", false],
     ]);
+    // the release-time preseed (plan task 1.3f): the same hash, computed from the archives alone
+    const archives = new Map<string, Uint8Array>();
+    for (const f of await readdir(fx.dir)) {
+      const pin = fx.manifest.plugins.find((p) => f.startsWith(`${p.name}-`));
+      if (pin) archives.set(pin.name, new Uint8Array(await readFile(join(fx.dir, f))));
+    }
+    const pure = freshBootstrapReview(
+      await bootstrapPinInputs(fx.manifest, archives, 64 * 1024 * 1024),
+      r.host,
+    );
+    expect(pure.hash).toBe(r.hash);
     const [gate] = gateLogs(logs);
     expect(gate).toMatchObject({
       level: "warn",
@@ -306,6 +319,37 @@ describe("revocation, offline archives and config-declared extensions", () => {
       service.approve(after.inputs, after.review.hash, "cli"),
     );
     expect(cli.granted).toEqual([{ name: "rv-alpha", version: "1.0.0", generation: 2 }]);
+  });
+
+  it("binds an upgraded pin to the earlier grant: the fresh-deployment preseed does not match", async () => {
+    const { k } = await boot();
+    const { service, inputs, review: r } = await review(k);
+    await asPlatform("test approves", () => service.approve(inputs, r.hash, "cli"));
+    const next = await bootstrapFixture([
+      {
+        bytes: await pluginTgz({ manifest: { name: "rv-alpha", version: "1.1.0" }, extension: {} }),
+        required: true,
+      },
+    ]);
+    try {
+      const upgraded = await asPlatform("test reviews", async () => {
+        const nextInputs = await service.collect({
+          manifest: next.manifest,
+          dir: next.dir,
+          network: false,
+          declared: false,
+        });
+        return { inputs: nextInputs, review: await service.review(nextInputs) };
+      });
+      const [alpha] = upgraded.review.entries;
+      // the install was never promoted: the earlier grant is found by the plugin's grants
+      expect(alpha?.display?.previous?.revision.version).toBe("1.0.0");
+      expect(upgraded.review.hash).not.toBe(
+        freshBootstrapReview(upgraded.inputs, upgraded.review.host).hash,
+      );
+    } finally {
+      await next.cleanup();
+    }
   });
 
   it("reads a pin from the offline directory, and refuses to approve an incomplete review", async () => {

@@ -153,6 +153,7 @@ export {
 } from "./extensions/bootstrap-packages.js";
 export {
   type ApprovalVia,
+  BOOTSTRAP_REVIEW_CONTRACT,
   type BootstrapApproval,
   type BootstrapEntryStatus,
   type BootstrapReview,
@@ -162,7 +163,9 @@ export {
   type BootstrapRevisionInput,
   type BootstrapStartGate,
   bootstrapBatchHash,
+  bootstrapPinInputs,
   bootstrapRevisionDisplay,
+  freshBootstrapReview,
   integrityHex,
 } from "./extensions/bootstrap-review.js";
 export { type ExtensionCli, openExtensionCli } from "./extensions/cli.js";

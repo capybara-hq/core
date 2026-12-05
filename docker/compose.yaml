@@ -74,6 +74,15 @@ x-kernel-env: &kernel-env
   # An unset value selects the bundled proxy. An explicitly empty value leaves the plugin unconfigured.
   CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__ENDPOINT: "${CAPYBARA_DEVICE_DOCKER_ENDPOINT-tcp://sandbox-proxy:2375}"
 
+  # The permission review of this release's bootstrap plugins, approved in advance: the batch hashes
+  # a fresh deployment of these pins has without and with the isolation host settings (generated at release
+  # time from docker/bootstrap-preseed.json; `capybara bootstrap review` shows what they approve).
+  # init applies it (`capybara bootstrap approve`, audited as operator config), so a fresh `up -d`
+  # needs no approval step. A deployment whose plugins were approved at an earlier revision has
+  # another hash: the start logs it with the command to approve it (docs/deploy/upgrade.md). Set
+  # CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS='[]' in .env to approve the batch yourself instead.
+  CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS: '${CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS:-["bootstrap:v1:db537a5625574333076acc8a7f870c1fa48c023f7cf5d639eb8ae76f5f27aee6","bootstrap:v1:1135da12ba2baadd175ba5c6a77d067adb44419938d3f0eb63321a67e17609bd"]}'
+
 x-kernel: &kernel
   # An init process forwards signals to node and reaps zombies; the grace period outlasts the
   # kernel's drain of in-flight work (extensionHost.drainSeconds, default 30).
@@ -287,6 +296,18 @@ services:
         # the pinned sha512, else downloaded from npm (checked against the pin); done once per
         # manifest, so a later start does nothing and needs no network
         node /app/bin/capybara.mjs bootstrap
+        # Grant the bootstrap plugins' reviewed permissions from the preseed (bootstrap.approvedReviews
+        # above). A preseed that does not match this deployment's review grants nothing: the reason
+        # and the command to approve are printed, and the kernel start logs them again. Skipped when
+        # the preseed is off ('[]'), and on an isolation host (CAPYBARA_INIT_BOOTSTRAP_APPROVE=false:
+        # the review depends on the host profile, so the kernel start applies it there instead)
+        if [ "$${CAPYBARA_INIT_BOOTSTRAP_APPROVE:-true}" != "true" ]; then
+          echo "init: the bootstrap preseed is applied by the kernel start on this host"
+        elif [ "$${CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS}" = "[]" ]; then
+          echo "init: the bootstrap preseed is off; approve the batch with capybara bootstrap review and capybara bootstrap approve --review-hash <hash>"
+        else
+          node /app/bin/capybara.mjs bootstrap approve || echo "init: the bootstrap approval preseed was not applied; approve the batch with capybara bootstrap review and capybara bootstrap approve --review-hash <hash>"
+        fi
         pw=/run/secrets/admin_password
         if [ -f "$$pw" ]; then
           exec node /app/bin/capybara.mjs admin create --if-none --login "$$CAPYBARA_INIT_ADMIN_LOGIN" --display-name "$$CAPYBARA_INIT_ADMIN_NAME" --password-file "$$pw"
