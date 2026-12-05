@@ -858,15 +858,16 @@ runtime:
 
   ```bash
   docker compose exec api node /app/bin/capybara.mjs extensions install npm:@capybara-hq/plugin-slack --yes
-  docker compose exec api node /app/bin/capybara.mjs extensions approve slack --yes
+  docker compose exec api node /app/bin/capybara.mjs extensions review slack
+  docker compose exec api node /app/bin/capybara.mjs extensions approve slack --yes --review-hash <hash>
   docker compose exec api node /app/bin/capybara.mjs extensions enable slack
   docker compose exec api node /app/bin/capybara.mjs extensions list
   ```
 
   `docker compose run --rm api extensions ...` works too: the image's entrypoint is the CLI. `--yes` on
   `install` only skips the install confirmation. A new extension still needs `approve`, and a new install
-  starts disabled. `approve` without `--review-hash` records the legacy approval only; see
-  **Extension permissions** below for recording a revision grant.
+  starts disabled. `approve` needs the `--review-hash` that `extensions review` prints (and
+  `--acknowledge-full-access` for each full-access realm it lists); see **Extension permissions** below.
 - **Where packages are stored:** packages installed through the admin console go to object storage
   (`deployment/plugins/blobs/`). Packages installed with the CLI, and the bootstrap packages, are stored
   in PostgreSQL (the object store may itself be a bootstrap plugin). Each replica unpacks them into its local `extensionHost.dir`,
