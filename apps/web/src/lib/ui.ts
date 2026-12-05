@@ -246,6 +246,75 @@ export const getAdminUiArrangement = () =>
 export const UI_VIEW_TIMEOUT_MS = 10_000;
 
 /**
+ * Plugins whose client code the kernel killed in this document (the browser kill switch, plan task
+ * 1.5b): their view, action and query calls are refused here at once, until the reload the client
+ * host starts replaces the document. The kernel refuses them too; this is the host's own fence.
+ */
+const fencedPlugins = new Set<string>();
+
+/** Fences the kernel bridge of `plugin` for the rest of this document ({@link fencedPlugins}). */
+export function fenceClientPlugin(plugin: string): void {
+  fencedPlugins.add(plugin);
+}
+
+/** Whether `plugin`'s bridge is fenced in this document. */
+export const isClientPluginFenced = (plugin: string): boolean => fencedPlugins.has(plugin);
+
+/** The refusal of a fenced plugin's call: the same answer as a contribution that is not there. */
+const fenced = () => new ApiClientError(404, "ui.not_found", "UI contribution not found");
+
+/**
+ * The client build of each plugin this document runs (set once by the client host): the view,
+ * action and query calls of such a plugin carry it in `x-capybara-client-build`, so the kernel
+ * bridge refuses a killed build's calls even while another build of the plugin serves.
+ */
+const documentBuilds = new Map<string, string>();
+
+/** Records the client builds this document runs (the client host, at its first load). */
+export function setDocumentClientBuilds(items: readonly { plugin: string; build: string }[]): void {
+  documentBuilds.clear();
+  for (const i of items) documentBuilds.set(i.plugin, i.build);
+}
+
+/** Listeners of a document plugin's UI call the kernel refused as not found. */
+const refusalListeners = new Set<(plugin: string) => void>();
+
+/**
+ * Calls `listener` when the kernel refuses a UI call of a plugin this document runs as not found
+ * (the bridge of a killed build, or a plugin switched off): the client host re-reads the client
+ * set then. Returns the unsubscribe.
+ */
+export function onClientBridgeRefused(listener: (plugin: string) => void): () => void {
+  refusalListeners.add(listener);
+  return () => refusalListeners.delete(listener);
+}
+
+/** `call`, reporting a not-found refusal of a document plugin's call to the client host. */
+async function bridged<T>(plugin: string, call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (e) {
+    if (
+      documentBuilds.has(plugin) &&
+      e instanceof ApiClientError &&
+      (e.code === "ui.not_found" || e.code === "ui.query_not_found")
+    ) {
+      for (const l of [...refusalListeners]) l(plugin);
+    }
+    throw e;
+  }
+}
+
+/** The header naming the calling page's client build (`views.controller.ts` on the kernel). */
+export const CLIENT_BUILD_HEADER = "x-capybara-client-build";
+
+/** The request headers of a UI call of `plugin`: its document build, when the page runs one. */
+const buildHeaders = (plugin: string): Record<string, string> => {
+  const build = documentBuilds.get(plugin);
+  return build === undefined ? {} : { [CLIENT_BUILD_HEADER]: build };
+};
+
+/**
  * 取视图：对话视图带 `conversationId`，组织页面不带。`item` is the open target's item (a panel
  * scrolled to it); `card` names the tool call an inline card hangs off. Gives up after
  * {@link UI_VIEW_TIMEOUT_MS} with `ui.timeout`, and on `signal` (an unmount).
@@ -264,6 +333,7 @@ export async function getUiView(
     signal?: AbortSignal;
   },
 ) {
+  if (fencedPlugins.has(plugin)) throw fenced();
   const q = new URLSearchParams();
   if (opts.conversationId !== undefined) q.set("conversationId", opts.conversationId);
   if (opts.agentId !== undefined) q.set("agentId", opts.agentId);
@@ -276,9 +346,13 @@ export async function getUiView(
   const timeout = AbortSignal.timeout(UI_VIEW_TIMEOUT_MS);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   try {
-    return await apiFetch<{ view: UiView }>(`${base(orgId)}/views/${target(plugin, id)}?${q}`, {
-      signal,
-    });
+    return await bridged(
+      plugin,
+      apiFetch<{ view: UiView }>(`${base(orgId)}/views/${target(plugin, id)}?${q}`, {
+        signal,
+        headers: buildHeaders(plugin),
+      }),
+    );
   } catch (e) {
     if (timeout.aborted && !opts.signal?.aborted)
       throw new ApiClientError(504, "ui.timeout", "The view took too long");
@@ -292,10 +366,16 @@ export const postUiAction = (
   id: string,
   body: UiActionRequest & { conversationId?: string; agentId?: string; locale: UiLocale },
 ) =>
-  apiFetch<UiActionResult>(`${base(orgId)}/actions/${target(plugin, id)}`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  fencedPlugins.has(plugin)
+    ? Promise.reject(fenced())
+    : bridged(
+        plugin,
+        apiFetch<UiActionResult>(`${base(orgId)}/actions/${target(plugin, id)}`, {
+          method: "POST",
+          body: JSON.stringify(body),
+          headers: buildHeaders(plugin),
+        }),
+      );
 
 /**
  * Runs a component's named query (`POST .../ui/query/:plugin/:id`, plugin full pages spec §4.1;
@@ -315,24 +395,33 @@ export const postUiQuery = (
   },
   signal?: AbortSignal,
 ) => {
+  if (fencedPlugins.has(plugin)) return Promise.reject(fenced());
   if (orgId === null) {
-    return apiFetch<{ data: unknown }>(`/api/v1/admin/ui/query/${target(plugin, id)}`, {
-      method: "POST",
-      body: JSON.stringify({
-        query: body.query,
-        ...(body.params !== undefined && { params: body.params }),
-        locale: body.locale,
+    return bridged(
+      plugin,
+      apiFetch<{ data: unknown }>(`/api/v1/admin/ui/query/${target(plugin, id)}`, {
+        method: "POST",
+        body: JSON.stringify({
+          query: body.query,
+          ...(body.params !== undefined && { params: body.params }),
+          locale: body.locale,
+        }),
+        headers: buildHeaders(plugin),
+        ...(signal !== undefined && { signal }),
       }),
-      ...(signal !== undefined && { signal }),
-    });
+    );
   }
-  return apiFetch<{ data: unknown }>(
-    `/api/v1/orgs/${encodeURIComponent(orgId)}/ui/query/${target(plugin, id)}`,
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-      ...(signal !== undefined && { signal }),
-    },
+  return bridged(
+    plugin,
+    apiFetch<{ data: unknown }>(
+      `/api/v1/orgs/${encodeURIComponent(orgId)}/ui/query/${target(plugin, id)}`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: buildHeaders(plugin),
+        ...(signal !== undefined && { signal }),
+      },
+    ),
   );
 };
 
@@ -379,10 +468,10 @@ export const requestShareEmbedToken = (code: string, plugin: string, previewerId
     { method: "POST" },
   );
 
-/** 组织级刷新流的 URL（SSE，经同源代理）。 */
+/** The URL of the org (or platform) UI refresh stream (SSE, through the same-origin proxy). */
 export const uiStreamUrl = (orgId: string | null) => `${base(orgId)}/stream`;
 
-/** 解析 `event: ui` 帧的 data；形状不对返回 undefined。 */
+/** Parses the data of an `event: ui` frame; undefined when the shape is wrong. */
 export function parseUiRefresh(data: unknown): UiRefresh | undefined {
   if (typeof data !== "object" || data === null) return undefined;
   const { plugin, contribution, queries } = data as Record<string, unknown>;
@@ -391,8 +480,32 @@ export function parseUiRefresh(data: unknown): UiRefresh | undefined {
     : undefined;
 }
 
+/**
+ * The SSE `event: client-kill` frame (the browser kill switch, plan task 1.5b): the revision
+ * `sha512` of `plugin` lost browser full access in grant generation `generation`; a page running
+ * one of its client `builds` (package sha256s) must stop it and reload.
+ */
+export interface ClientKill {
+  plugin: string;
+  sha512: string;
+  generation: number;
+  builds: string[];
+}
+
+/** Parses the data of an `event: client-kill` frame; undefined when the shape is wrong. */
+export function parseClientKill(data: unknown): ClientKill | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { plugin, sha512, generation, builds } = data as Record<string, unknown>;
+  if (typeof plugin !== "string" || typeof sha512 !== "string") return undefined;
+  if (typeof generation !== "number") return undefined;
+  if (!Array.isArray(builds) || !builds.every((b) => typeof b === "string")) return undefined;
+  return { plugin, sha512, generation, builds: builds as string[] };
+}
+
 export interface UiStreamHandlers {
-  onUi(r: UiRefresh): void;
+  onUi?(r: UiRefresh): void;
+  /** A browser kill ({@link ClientKill}). */
+  onClientKill?(k: ClientKill): void;
   /** The first successful open (a caller that read before subscribing reads once more). */
   onOpen?(): void;
   onReconnect?(): void;
@@ -457,7 +570,22 @@ function connectUiStream(entry: SharedUiStream): void {
     }
     if (!r) return;
     for (const sub of [...entry.subscribers]) {
-      if (!sub.closed) sub.handlers.onUi(r);
+      if (!sub.closed) sub.handlers.onUi?.(r);
+    }
+  });
+
+  es.addEventListener("client-kill", (e) => {
+    if (entry.es !== es || !(e instanceof MessageEvent) || typeof e.data !== "string") return;
+    let k: ClientKill | undefined;
+    try {
+      k = parseClientKill(JSON.parse(e.data));
+    } catch {
+      // Non-JSON frame: ignore.
+      return;
+    }
+    if (!k) return;
+    for (const sub of [...entry.subscribers]) {
+      if (!sub.closed) sub.handlers.onClientKill?.(k);
     }
   });
 
@@ -498,6 +626,7 @@ function connectUiStream(entry: SharedUiStream): void {
  * the underlying connection closes when the last subscriber unsubscribes or the stream ends.
  * A superseded connection retains its subscribers and reconnects when the page returns to view.
  * - `onUi`: receives parsed `event: ui` frames.
+ * - `onClientKill`: receives parsed `event: client-kill` frames (the browser kill switch).
  * - `onOpen`: fires once when the stream first opens (or on a microtask if already open).
  * - `onReconnect`: fires after the browser reconnects (callers refetch in case frames were missed).
  * - `onError`: fires when the stream terminates (`code` from server `event: error`, empty if the

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openUiStream, type UiRefresh } from "../src/lib/ui";
+import { type ClientKill, openUiStream, type UiRefresh } from "../src/lib/ui";
 
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
@@ -51,6 +51,19 @@ describe("openUiStream (shared ref-counted stream)", () => {
   afterEach(() => {
     while (activeClosers.length > 0) activeClosers.pop()?.();
     vi.unstubAllGlobals();
+  });
+
+  it("delivers event: client-kill frames to the kill handlers, never to the refresh handlers", () => {
+    const kills: ClientKill[] = [];
+    const refreshes: UiRefresh[] = [];
+    subscribe("org-1", { onUi: (r) => refreshes.push(r), onClientKill: (k) => kills.push(k) });
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    const frame = { plugin: "p", sha512: "f".repeat(128), generation: 2, builds: ["a".repeat(64)] };
+    es.emit("client-kill", frame);
+    es.emit("client-kill", { ...frame, builds: [1] });
+    es.emit("client-kill", "not json");
+    expect(kills).toEqual([frame]);
+    expect(refreshes).toEqual([]);
   });
 
   it("shares one EventSource across subscribers of the same org and closes when the last unsubscribes", () => {

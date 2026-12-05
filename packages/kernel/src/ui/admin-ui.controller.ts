@@ -21,7 +21,7 @@ import {
   PlatformViewQuery,
 } from "./ui.schemas.js";
 import { OrgUiStreams } from "./ui-stream.js";
-import { BEARER_RE, embedSrc } from "./views.controller.js";
+import { BEARER_RE, clientBuildOf, embedSrc } from "./views.controller.js";
 import { type UiArrangementSlot, type UiContributionItem, UiViews } from "./views.js";
 
 class AdminUiContributionParamsDto extends createZodDto(
@@ -86,9 +86,11 @@ export class AdminUiController {
     @CurrentPrincipal() principal: Principal,
     @ZParam(AdminUiContributionParamsDto) { plugin, id }: z.infer<typeof ContributionParams>,
     @ZQuery(AdminUiViewQueryDto) q: z.infer<typeof PlatformViewQuery>,
+    @Req() req: FastifyRequest,
   ): Promise<{ view: UiView }> {
     const p = requireUser(principal);
     const view = await this.views.render({
+      ...clientBuildOf(req),
       scope: "platform",
       accountId: p.account.id,
       plugin,
@@ -104,10 +106,18 @@ export class AdminUiController {
     @CurrentPrincipal() principal: Principal,
     @ZParam(AdminUiContributionParamsDto) { plugin, id }: z.infer<typeof ContributionParams>,
     @ZBody(AdminUiActionBodyDto) body: z.infer<typeof PlatformActionBody>,
+    @Req() req: FastifyRequest,
   ): Promise<UiActionResult> {
     const p = requireUser(principal);
     return this.views.act(
-      { scope: "platform", accountId: p.account.id, plugin, id, locale: body.locale },
+      {
+        ...clientBuildOf(req),
+        scope: "platform",
+        accountId: p.account.id,
+        plugin,
+        id,
+        locale: body.locale,
+      },
       {
         actionId: body.actionId,
         ...(body.payload !== undefined && { payload: body.payload }),
@@ -122,10 +132,18 @@ export class AdminUiController {
     @CurrentPrincipal() principal: Principal,
     @ZParam(AdminUiContributionParamsDto) { plugin, id }: z.infer<typeof ContributionParams>,
     @ZBody(AdminUiQueryBodyDto) body: z.infer<typeof PlatformQueryBody>,
+    @Req() req: FastifyRequest,
   ): Promise<{ data: JsonValue }> {
     const p = requireUser(principal);
     return this.views.query(
-      { scope: "platform", accountId: p.account.id, plugin, id, locale: body.locale },
+      {
+        ...clientBuildOf(req),
+        scope: "platform",
+        accountId: p.account.id,
+        plugin,
+        id,
+        locale: body.locale,
+      },
       { query: body.query, ...(body.params !== undefined && { params: body.params }) },
     );
   }

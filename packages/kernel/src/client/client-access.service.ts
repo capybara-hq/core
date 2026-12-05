@@ -6,13 +6,14 @@ import {
   type UiSlotSpec,
   validateUiContributions,
 } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { approvedClientBuild } from "../extensions/approved-permissions.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { STALE_RECONCILE_PERIODS } from "../extensions/lifecycle-topics.js";
+import { REVOCATION_ENFORCED, REVOCATION_ENFORCEMENT } from "../extensions/revocation-leases.js";
 import {
   CLIENT_EXTENSIONS_SETTING,
   type ClientExtensionsKillSwitch,
@@ -27,6 +28,7 @@ import type { KernelLogger } from "../log.js";
 import type { OrgRole } from "../orgs/roles.js";
 import { StorageService } from "../storage/storage.service.js";
 import { canUseSlot } from "../ui/registry.js";
+import { killedBuildCondition } from "./browser-kill.js";
 import type {
   ClientExtensionItem,
   ClientExtensionsResponse,
@@ -153,6 +155,12 @@ const supported = (r: { api_version: number }) => r.api_version === CLIENT_API_V
  * one is not, until a replica serves it; with no live replica nothing is (fails closed). An org
  * upload awaiting the super admin has no install, so nothing of it is served. The kill switch
  * (`clientExtensions`) then stops all builds or those of the listed plugins.
+ *
+ * A build whose revision lost browser full access (the browser kill switch, plan task 1.5b,
+ * `browser-kill.ts`) is not served either, once revocation is enforced (plan task 1.5a, or the
+ * `REVOCATION_ENFORCEMENT` test seam). The condition is part of the query every read already runs,
+ * so a reload right after the kill, a reconnect's set read or a navigation never loads the revoked
+ * code, with no extra round trip.
  */
 @Injectable()
 export class ClientAccess {
@@ -161,7 +169,14 @@ export class ClientAccess {
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(StorageService) private readonly storage: StorageService,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
-  ) {}
+    /** Kernel tests only: enforce revocation before plan task 1.5a (`REVOCATION_ENFORCEMENT`). */
+    @Optional() @Inject(REVOCATION_ENFORCEMENT) revocationEnforcement?: boolean,
+  ) {
+    this.enforced = REVOCATION_ENFORCED || revocationEnforcement === true;
+  }
+
+  /** Whether a browser kill stops serving a build (revocation enforced). */
+  private readonly enforced: boolean;
 
   /**
    * The client file a delivery request names (`path`: the raw path after `/api/v1/client/`, see
@@ -191,7 +206,7 @@ export class ClientAccess {
   private served(db: KernelSchemaDb) {
     const staleSeconds =
       STALE_RECONCILE_PERIODS * this.config.get().extensionHost.reconcileIntervalSeconds;
-    return db
+    const query = db
       .selectFrom("extension_installs as i")
       .innerJoin("extension_client_builds as b", "b.plugin", "i.name")
       .innerJoin("extension_packages as p", "p.sha256", "b.package_sha256")
@@ -222,6 +237,8 @@ export class ClientAccess {
         "b.object_prefix as object_prefix",
         "b.api_version as api_version",
       ]);
+    // the browser kill switch: a revision that lost browser full access is not served
+    return this.enforced ? query.where(sql<boolean>`not ${killedBuildCondition("p")}`) : query;
   }
 
   /**
@@ -296,6 +313,47 @@ export class ClientAccess {
   }
 
   /**
+   * Whether the client build `build` of `plugin` was killed (the browser kill switch, plan task
+   * 1.5b): its revision lost browser full access ({@link killedBuildCondition}), or the plugin has
+   * no package `build` (a build no host could run). False in shadow mode (until plan task 1.5a).
+   * The kernel bridge asks it only for a page whose build is not the serving instance's (an
+   * upgrade in progress), so the common call reads no table.
+   */
+  async buildKilled(plugin: string, build: string): Promise<boolean> {
+    if (!this.enforced) return false;
+    const row = await this.db.db
+      .selectFrom("extension_packages as p")
+      .select(killedBuildCondition("p").as("killed"))
+      .where("p.name", "=", plugin)
+      .where("p.sha256", "=", build)
+      .executeTakeFirst();
+    return row === undefined || row.killed === true;
+  }
+
+  /**
+   * The killed client builds of the installed extensions `plugins` selects (the browser kill
+   * switch, plan task 1.5b): the shell reads' `killed`. None in shadow mode.
+   */
+  private async killedBuilds(
+    plugins: (
+      q: ReturnType<ClientAccess["killedQuery"]>,
+    ) => ReturnType<ClientAccess["killedQuery"]>,
+  ): Promise<string[]> {
+    if (!this.enforced) return [];
+    const rows = await plugins(this.killedQuery()).execute();
+    return rows.map((r) => r.build).sort();
+  }
+
+  private killedQuery() {
+    return this.db.db
+      .selectFrom("extension_installs as i")
+      .innerJoin("extension_client_builds as b", "b.plugin", "i.name")
+      .innerJoin("extension_packages as p", "p.sha256", "b.package_sha256")
+      .where(killedBuildCondition("p"))
+      .select("b.package_sha256 as build");
+  }
+
+  /**
    * The org's shell read: every extension enabled in the org (`enabled.ts`) with a served client
    * build ({@link listed}: one per extension), in name order, minus the stopped ones; `components`
    * are those whose slot the role may use (`canUseSlot`: its `minRole`, never `platform.page`). An
@@ -308,11 +366,14 @@ export class ClientAccess {
     signInId: (plugin: string) => string,
   ): Promise<ClientExtensionsResponse> {
     const db = this.db.db;
-    const [kill, rows] = await Promise.all([
+    const [kill, rows, killed] = await Promise.all([
       readClientExtensions(db, this.log),
       this.listed(db).where("i.name", "in", enabledExtensionsQuery(db, orgId)).execute(),
+      this.killedBuilds((q) => q.where("i.name", "in", enabledExtensionsQuery(db, orgId))),
     ]);
-    if (!kill.enabled) return { enabled: false, apiVersion: CLIENT_API_VERSION, items: [] };
+    if (!kill.enabled) {
+      return { enabled: false, apiVersion: CLIENT_API_VERSION, items: [], killed };
+    }
     const items = rows
       .filter((r) => !stopped(kill, r.plugin) && supported(r))
       .map(
@@ -327,7 +388,7 @@ export class ClientAccess {
           signInId: signInId(r.plugin),
         }),
       );
-    return { enabled: true, apiVersion: CLIENT_API_VERSION, items };
+    return { enabled: true, apiVersion: CLIENT_API_VERSION, items, killed };
   }
 
   /**
@@ -342,8 +403,14 @@ export class ClientAccess {
     const db = this.db.db;
     let q = this.listed(db);
     if (plugin !== undefined) q = q.where("i.name", "=", plugin);
-    const [kill, rows] = await Promise.all([readClientExtensions(db, this.log), q.execute()]);
-    if (!kill.enabled) return { enabled: false, apiVersion: CLIENT_API_VERSION, items: [] };
+    const [kill, rows, killed] = await Promise.all([
+      readClientExtensions(db, this.log),
+      q.execute(),
+      this.killedBuilds((k) => (plugin === undefined ? k : k.where("i.name", "=", plugin))),
+    ]);
+    if (!kill.enabled) {
+      return { enabled: false, apiVersion: CLIENT_API_VERSION, items: [], killed };
+    }
     const items = rows.flatMap((r): ClientExtensionItem[] => {
       if (stopped(kill, r.plugin) || !supported(r) || r.entry === null) return [];
       const components = componentsOf(r.section)
@@ -361,6 +428,6 @@ export class ClientAccess {
         },
       ];
     });
-    return { enabled: true, apiVersion: CLIENT_API_VERSION, items };
+    return { enabled: true, apiVersion: CLIENT_API_VERSION, items, killed };
   }
 }

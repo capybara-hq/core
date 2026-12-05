@@ -276,6 +276,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
         writeFetchSummaries: async (runId) =>
           void calls.push(["git-fetch-audit", runId, currentScope()]),
       },
+      { run: async (data) => void calls.push(["client-kill", data]) },
     );
     const job = (name: string, data: unknown) => ({ name, data, id: `${name}-1` }) as never;
     await processor.process(job("retention-batch", { workId: "row" }));
@@ -321,6 +322,8 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     const hostStop = { orgId: "o", extension: "local-agents" };
     await processor.process(job("device-host-services-stop", hostStop));
     await processor.process(job("git-fetch-audit", { runId: run }));
+    const kill = { plugin: "p", version: "1.0.0", sha512: "f".repeat(128), generation: 2 };
+    await processor.process(job("client-kill", kill));
     await processor.process(job("sandbox-suspend-idle", {}));
     // an unknown name fails (BullMQ retries it, a newer replica knows it), never completes unrun
     for (const name of ["no-such-job", "share-object-delete", "file-library-backfill"]) {
@@ -360,6 +363,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       ["host-services-stop", hostStop],
       // in the run's org scope, read from the run
       ["git-fetch-audit", run, { kind: "org", orgId: seed.orgId }],
+      ["client-kill", kill],
       ["periodic", "sandbox-suspend-idle"],
     ]);
     expect(warned).toEqual([]);

@@ -30,6 +30,8 @@ let revocations: ExtensionRevocations;
 const fenceRevocation = vi.fn(async (_plugin: string) => {});
 const publish = vi.fn(async (_topic: string, _payload: unknown) => {});
 const desire = vi.fn(async (_name: string, _desired: "active" | "disabled") => {});
+const owe = vi.fn(async (_job: unknown) => true);
+let enforcing: ExtensionRevocations;
 let hint: ((payload: unknown) => void) | undefined;
 
 const revision = (plugin: string): RevisionIdentity => ({
@@ -96,6 +98,19 @@ beforeAll(async () => {
     },
     log,
     { desire },
+    { add: owe },
+  );
+  // the enforcing branch through the kernel test seam (`REVOCATION_ENFORCEMENT`)
+  enforcing = new ExtensionRevocations(
+    handles.db,
+    handles.txHost,
+    grants,
+    { fenceRevocation },
+    { publish, subscribe: async () => async () => {} },
+    log,
+    { desire },
+    { add: owe },
+    true,
   );
   await revocations.start();
   await sql`INSERT INTO capybara.accounts (id, display_name) VALUES ('admin', 'Admin')`.execute(
@@ -224,4 +239,70 @@ it("refuses a partial revocation of a key no running surface can withdraw", asyn
   ).rejects.toMatchObject({ code: "unknown_keys" });
   expect(await epoch()).toBe(before);
   expect((await grants.live(rev))?.state).toBe("approved");
+});
+
+const browserGrant = (rev: RevisionIdentity) =>
+  grants.record({
+    revision: rev,
+    purposes: [
+      { key: "permissions.client", zh: "加载界面代码", en: "Loads client code" },
+      { key: "permissions.kv", zh: "缓存结果", en: "Caches results" },
+      { key: fullAccessKey("browser"), zh: "在浏览器中运行", en: "Runs in the browser" },
+    ],
+    realms: { browser: ["permissions.client"] },
+    reviewHash: `review-${rev.plugin}`,
+    approvalScope: { mode: "all" },
+    source: "review",
+    publisher: { evidence: "none" },
+    approvedBy: "admin",
+  });
+
+const kills = (plugin: string) =>
+  kernelDb(raw)
+    .selectFrom("audit_events")
+    .select(["org_id", "detail"])
+    .where("target", "=", plugin)
+    .where("action", "=", "extension.browser_killed")
+    .execute();
+
+it("computes a browser kill in shadow mode without auditing or owing the fan-out", async () => {
+  const rev = revision("kill-shadow");
+  await browserGrant(rev);
+  owe.mockClear();
+  await revocations.revokeKeys(rev, [fullAccessKey("browser")], { accountId: "admin" });
+  expect(await kills(rev.plugin)).toEqual([]);
+  expect(owe).not.toHaveBeenCalled();
+});
+
+it("kills the browser code when enforcing: the audit and the fan-out job in the revocation", async () => {
+  const rev = revision("kill-enforced");
+  await browserGrant(rev);
+  owe.mockClear();
+  const outcome = await enforcing.revoke(rev, { accountId: "admin" });
+  const data = { ...rev, generation: outcome.grant.generation };
+  expect(await kills(rev.plugin)).toEqual([
+    {
+      org_id: null,
+      detail: {
+        ...data,
+        state: "revoked",
+        keys: [fullAccessKey("browser")],
+        realms: { browser: ["permissions.client"] },
+      },
+    },
+  ]);
+  expect(owe).toHaveBeenCalledWith({
+    queue: "cap-kernel-maintenance",
+    name: "client-kill",
+    jobId: `client-kill-${rev.plugin}-${rev.sha512.slice(0, 32)}-${outcome.grant.generation}`,
+    data,
+  });
+
+  // a revocation that leaves browser full access serving kills nothing
+  const other = revision("kill-other");
+  await browserGrant(other);
+  owe.mockClear();
+  await enforcing.revokeKeys(other, ["permissions.kv"], { accountId: "admin" });
+  expect(await kills(other.plugin)).toEqual([]);
+  expect(owe).not.toHaveBeenCalled();
 });

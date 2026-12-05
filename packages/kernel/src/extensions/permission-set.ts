@@ -13,7 +13,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import type { core } from "zod";
 import { configFields } from "../config/fields.js";
-import { pluginSchemaName } from "../ctx/create-ctx.js";
+import { pluginSchemaName } from "../db/extension-db.js";
 import { MIGRATION_FILE_RE } from "../db/migrator.js";
 
 export {

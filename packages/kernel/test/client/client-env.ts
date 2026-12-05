@@ -1,11 +1,17 @@
 import { createHash } from "node:crypto";
 import { request } from "node:http";
+import { permissionKeys } from "@capybara-hq/plugin-sdk";
 import { expect } from "vitest";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import {
+  ExtensionRevisionGrants,
+  fullAccessKey,
+  type RevisionIdentity,
+} from "../../src/extensions/revision-grants.js";
 import { importPlugin, type OrgEnv } from "../catalog/org-env.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
-import { PW, type Req, waitFor } from "../helpers/runs.js";
+import { enableExtensions, PW, type Req, waitFor } from "../helpers/runs.js";
 
 /**
  * Shared setup of the client delivery and shell tests (client extensions spec §9): plugin packages
@@ -37,6 +43,8 @@ export async function clientPlugin(o: {
   inlinePurposes?: boolean;
   /** The extension's setup throws (its load fails after approval). */
   setupThrows?: boolean;
+  /** Registers a `ctx.ui.query` handler (answers `{ ok: true }`) for this component id. */
+  query?: string;
 }): Promise<Uint8Array> {
   const version = o.version ?? "1.0.0";
   const files: Record<string, Uint8Array> = {};
@@ -97,8 +105,12 @@ export async function clientPlugin(o: {
       },
       entry: [
         'import { defineExtension } from "@capybara-hq/plugin-sdk";',
-        `export default defineExtension({ ...${JSON.stringify(base)}, setup() { ${
+        `export default defineExtension({ ...${JSON.stringify(base)}, setup(ctx) { ${
           o.setupThrows ? 'throw new Error("setup failed on purpose");' : ""
+        }${
+          o.query !== undefined
+            ? `ctx.ui.query(${JSON.stringify(o.query)}, async () => ({ ok: true }));`
+            : ""
         } } });`,
       ].join("\n"),
     },
@@ -251,4 +263,50 @@ export async function setKillSwitch(
     payload: { clientExtensions: value },
   });
   expect(r.statusCode, r.body).toBe(200);
+}
+
+/**
+ * Imports a client plugin with the `org.page` component `board` (and its `ctx.ui.query`), turns it
+ * on in the env's org and records the review that granted its revision browser full access (client
+ * code needs it: no isolated client realm exists). For the browser kill switch tests (plan task
+ * 1.5b). Returns the build (package sha256) and the revision.
+ */
+export async function importGrantedClientPlugin(
+  env: OrgEnv,
+  name: string,
+  /** An upgrade: this version of a plugin already on in the org (default 1.0.0, turned on). */
+  version?: string,
+): Promise<{ build: string; revision: RevisionIdentity }> {
+  const bytes = await clientPlugin({
+    name,
+    ...(version !== undefined && { version }),
+    components: [{ id: "board", slot: "org.page" }],
+    query: "board",
+  });
+  const build = sha256(bytes);
+  await importClientPlugin(env, bytes, name, version);
+  if (version === undefined) await enableExtensions(env.db, env.orgId, name);
+  const pkg = await env.db
+    .selectFrom("extension_packages")
+    .select(["version", "sha512"])
+    .where("sha256", "=", build)
+    .executeTakeFirstOrThrow();
+  if (pkg.sha512 === null) throw new Error("The package digest is recorded at ingest");
+  const revision: RevisionIdentity = { plugin: name, version: pkg.version, sha512: pkg.sha512 };
+  const keys = permissionKeys({ permissions: { client: true, ui: { components: ["board"] } } });
+  await env.k.app.get(ExtensionRevisionGrants).record({
+    revision,
+    purposes: [...keys, fullAccessKey("browser")].map((key) => ({
+      key,
+      zh: `用途 ${key}`,
+      en: `Purpose of ${key}`,
+    })),
+    realms: { browser: ["permissions.client"] },
+    reviewHash: `review-${name}-${version ?? "1.0.0"}`,
+    approvalScope: { mode: "all" },
+    source: "review",
+    publisher: { evidence: "none" },
+    approvedBy: env.rootId,
+  });
+  return { build, revision };
 }

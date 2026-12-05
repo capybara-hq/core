@@ -7784,6 +7784,7 @@
     "budget": "The interface code of “{plugin}” failed and is off for this session.",
     "safeReload": "Reload in safe mode",
     "changed": "New plugin interface code is ready. Reload the page to use it.",
+    "stale": "A plugin was updated. Reload the page to keep using it.",
     "reload": "Reload",
     "componentFailed": "Its interface code did not load or failed. Reload the page to try again; if it keeps failing, reload in safe mode.",
     "componentEmpty": "Nothing to show in this conversation.",

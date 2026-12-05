@@ -29,7 +29,16 @@ import { retryOnMountOf } from "../../lib/query/client";
 import {
   adminClientExtensionsQuery,
   clientExtensionsQuery,
+  invalidateClientSets,
 } from "../../lib/query/client-extensions";
+import { isVisibleReturn, onForeground } from "../../lib/sse";
+import {
+  type ClientKill,
+  fenceClientPlugin,
+  onClientBridgeRefused,
+  openUiStream,
+  setDocumentClientBuilds,
+} from "../../lib/ui";
 import { useClientBoundary } from "./boundary";
 import { createCrashCounter, disableForSession, isDisabledForSession } from "./crash-budget";
 import { type CapybaraEvent, subscribeClientEvents } from "./events";
@@ -290,6 +299,75 @@ export function ClientHost({
     };
   }, [loaded, docItems]);
 
+  // The browser kill switch (plan task 1.5b). Code that already ran cannot be unloaded, so a
+  // document build that must stop is stopped like this, once per document: its plugin's kernel
+  // bridge is fenced (`lib/ui.ts`), the plugin and its sheets go off, and the page reloads; the new
+  // document's shell read no longer lists the build, so its code never loads again.
+  const stoppedRef = useRef(false);
+  const stop = useCallback((items: readonly ClientExtensionItem[]) => {
+    if (items.length === 0 || stoppedRef.current) return;
+    stoppedRef.current = true;
+    const hrefs = new Set(items.flatMap((i) => i.styles.map((st) => st.url)));
+    for (const i of items) fenceClientPlugin(i.plugin);
+    for (const link of document.querySelectorAll<HTMLLinkElement>(EXTENSION_SHEETS)) {
+      if (hrefs.has(link.getAttribute("href") ?? "")) link.disabled = true;
+    }
+    setRegistry((r) => {
+      const next = { ...r };
+      for (const i of items) next[i.plugin] = { status: "disabled" };
+      return next;
+    });
+    ClientHost.reload();
+  }, []);
+
+  // The UI calls of the document's plugins name the build the page runs, so the bridge refuses a
+  // killed build's calls even while another build of the plugin serves.
+  useLayoutEffect(() => {
+    if (loaded) setDocumentClientBuilds(docItems);
+  }, [loaded, docItems]);
+
+  // The kernel announces a kill on the UI stream (the org's, or the platform's in the admin
+  // console): a frame naming a document build stops it at once. The stream's open and every
+  // reconnect re-read the client set; a stream that ends (an access error, the browser giving up)
+  // re-reads it and subscribes again when the page returns to view. A guest holds no org stream
+  // (member and above): the set reads alone stop a guest's page.
+  const [streamRound, setStreamRound] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: streamRound subscribes again after the stream ended
+  useEffect(() => {
+    if (!loaded || (scope === "org" && orgId === null)) return;
+    const recheck = () => void invalidateClientSets(qc);
+    let stopWaiting: (() => void) | undefined;
+    const close = openUiStream(scope === "admin" ? null : orgId, {
+      onOpen: recheck,
+      onReconnect: recheck,
+      onClientKill: (k: ClientKill) =>
+        stop(docItems.filter((i) => i.plugin === k.plugin && k.builds.includes(i.build))),
+      onError: () => {
+        recheck();
+        stopWaiting = onForeground((e) => {
+          if (!isVisibleReturn(e)) return;
+          stopWaiting?.();
+          stopWaiting = undefined;
+          setStreamRound((r) => r + 1);
+        });
+      },
+    });
+    return () => {
+      stopWaiting?.();
+      close();
+    };
+  }, [loaded, scope, orgId, docItems, qc, stop, streamRound]);
+
+  // A page restored from the back-forward cache missed every frame while frozen: re-read the set.
+  useEffect(() => {
+    if (!loaded) return;
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) void invalidateClientSets(qc);
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, [loaded, qc]);
+
   // Only the stylesheets of active plugins of the document's set apply. React never removes a
   // hoisted sheet itself, and a later layout render (a `router.refresh()`) can hoist new ones: a
   // newly listed or upgraded build's sheet, or any sheet once the URL has lost `safe-ui=1`. So every
@@ -333,12 +411,58 @@ export function ClientHost({
       .sort()
       .join("\n");
   }, [safe, set, docItems]);
+  // Every live read of the client set (the stream's open and reconnects below, the bfcache
+  // restore, a refused bridge call, a guest's next read, the 30 s freshness, a navigation) compares
+  // the document's builds with the set. A build whose entry ran and that the set no longer serves:
+  // - killed (`killed`: its revision lost browser full access; a frame missed while the stream was
+  //   down or superseded, or a guest without a stream): stops as above, the page reloads;
+  // - only no longer served (an upgrade, a switch-off): one notice offers the reload, never forced,
+  //   since a reload would lose what the person is typing (composer drafts and unsaved forms are
+  //   not kept); an upgraded build keeps working until then, a switched-off one is refused.
+  // Otherwise client code the document lacks gets the "client set changed" notice. Not in safe mode.
   const notified = useRef("");
+  const staleNotified = useRef("");
   useEffect(() => {
+    if (safe || set === null) return;
+    if (set !== doc) {
+      const served = new Set(set.enabled ? set.items.map((i) => `${i.plugin}/${i.build}`) : []);
+      const killed = new Set(set.killed ?? []);
+      const gone = docItems.filter(
+        (i) => i.entry !== null && !served.has(`${i.plugin}/${i.build}`),
+      );
+      const killedGone = gone.filter((i) => killed.has(i.build));
+      if (killedGone.length > 0) {
+        stop(killedGone);
+        return;
+      }
+      const stale = gone
+        .map((i) => `${i.plugin}/${i.build}`)
+        .sort()
+        .join("\n");
+      if (stale !== "") {
+        if (stale !== staleNotified.current) {
+          staleNotified.current = stale;
+          // one notice: the new build of an upgrade is the addition this reload brings too
+          notified.current = added;
+          toast.success(t("stale"), {
+            actionLabel: t("reload"),
+            onAction: () => ClientHost.reload(),
+          });
+        }
+        return;
+      }
+    }
     if (added === "" || added === notified.current) return;
     notified.current = added;
     toast.success(t("changed"), { actionLabel: t("reload"), onAction: () => ClientHost.reload() });
-  }, [added, toast, t]);
+  }, [safe, set, doc, docItems, stop, added, toast, t]);
+
+  // A refused bridge call of a document plugin (a killed build, a switched-off plugin) re-reads
+  // the client set, so the notice or the stop above follows at once.
+  useEffect(() => {
+    if (!loaded) return;
+    return onClientBridgeRefused(() => void invalidateClientSets(qc));
+  }, [loaded, qc]);
 
   const controls = useMemo<ClientHostControls>(
     () => ({

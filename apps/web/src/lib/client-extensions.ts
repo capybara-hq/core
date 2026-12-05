@@ -33,6 +33,11 @@ export interface ClientExtensionsResponse {
   /** The kernel's `CLIENT_API_VERSION`, echoed for diagnostics. */
   apiVersion: number;
   items: ClientExtensionItem[];
+  /**
+   * The killed client builds of the set's extensions (the browser kill switch): a page running one
+   * stops it and reloads; a build only no longer served gets a reload notice.
+   */
+  killed?: string[];
 }
 
 /** `GET /api/v1/orgs/:orgId/ui/client`: the org's client extensions for the viewer. */

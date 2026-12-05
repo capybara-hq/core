@@ -1,5 +1,6 @@
 import type { Logger } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
+import { clientKillFrame, isClientKillBusMessage } from "../client/browser-kill.js";
 import { currentPlatformAccount } from "../ctx/create-ctx.js";
 import { ApiError, type ErrorCode } from "../errors.js";
 import type { CredentialCheck } from "../identity/credential-check.js";
@@ -95,11 +96,14 @@ async function authorize(d: OrgUiStreamsDeps, p: UiStreamParams): Promise<ErrorC
 const MAX_BACKLOG_BYTES = 1024 * 1024;
 
 /**
- * 组织级界面刷新流（SSE）：订阅内核主题 `org-ui.<orgId>`，把插件 `ctx.ui.invalidate`（不带对话）的刷新
- * 转发为 `event: ui`（`data: {"plugin","contribution"}`）。The platform variant subscribes
- * `platform-ui` (`invalidate` of a `platform.page`, no org) for a super admin, re-checked on the
- * same interval (losing super admin ends it with `event: error`, code `forbidden`).跨副本只经 Redis bus；进程内只持有连接本身的资源
- * （订阅、心跳与复核定时器），停机时一并关闭。
+ * The org UI refresh stream (SSE): subscribes the kernel topic `org-ui.<orgId>` and forwards a
+ * plugin's `ctx.ui.invalidate` without a conversation as `event: ui`
+ * (`data: {"plugin","contribution"}`); a browser kill (plan task 1.5b, `client/browser-kill.ts`)
+ * becomes `event: client-kill` (`data: {"plugin","sha512","generation","builds"}`). The platform
+ * variant subscribes `platform-ui` (`invalidate` of a `platform.page`, no org) for a super admin,
+ * re-checked on the same interval (losing super admin ends it with `event: error`, code
+ * `forbidden`). Across replicas only through the Redis bus; the process holds only the
+ * connection's own resources (subscription, heartbeat and recheck timers), closed at shutdown.
  */
 @Injectable()
 export class OrgUiStreams {
@@ -187,8 +191,12 @@ class OrgUiConnection implements StreamHandle {
   async subscribe(): Promise<void> {
     const topic = this.p.scope === "platform" ? PLATFORM_UI_TOPIC : orgUiTopic(this.p.orgId);
     const un = await this.d.bus.subscribe(topic, (m) => {
-      // begin() 之前（响应头还没写）到达的刷新丢掉：网页连上后会先取一次视图
-      if (this.begun && isUiBusMessage(m)) this.write(uiFrame(m));
+      // A refresh before begin() (no headers written yet) is dropped: the page reads the view once
+      // connected. A browser kill before begin() is dropped too: the page reads its client set
+      // when the stream opens, and that read no longer lists a killed build.
+      if (!this.begun) return;
+      if (isUiBusMessage(m)) this.write(uiFrame(m));
+      else if (isClientKillBusMessage(m)) this.write(clientKillFrame(m));
     });
     if (this.closed) await un();
     else this.unsubscribe = un;

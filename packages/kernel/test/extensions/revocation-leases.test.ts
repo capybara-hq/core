@@ -385,3 +385,105 @@ it("unloads the generation when the whole grant is revoked", async () => {
   expect(onFullAccessRevoked).toHaveBeenCalledWith("p");
   expect(await lease?.check("permissions.kv")).toBe(false);
 });
+
+it("checks a key across every lease of a plugin: all must allow, none allows, any failure refuses", async () => {
+  const browser = "execution.full-access:browser";
+  const full = grant({ keys: ["permissions.client", browser], realms: { browser: ["c"] } });
+  const killed = grant({ ...full, state: "partially_revoked", disabledKeys: [browser] });
+  const states = new Map<string, LeaseState>([
+    ["a".repeat(64), leaseStateOf(full)],
+    ["b".repeat(64), leaseStateOf(full)],
+  ]);
+  let epoch: string | undefined = "1";
+  const failing = new Set<string>();
+  const owner = new RevisionLeases({
+    epochs: { start: () => {}, fresh: () => epoch, ensureFresh: async () => epoch },
+    read: async (sha256s) => {
+      if (sha256s.some((s) => failing.has(s))) throw new Error("database unavailable");
+      return new Map(sha256s.map((s) => [s, states.get(s) ?? NO_GRANT]));
+    },
+    onUnload: () => {},
+    onRestored: () => {},
+    enforce: true,
+    now: () => 0,
+  });
+  // no lease: no instance of the plugin runs here, nothing of it can be dispatched
+  expect(owner.check("p", browser)).toBe(true);
+  const one = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: true });
+  const two = owner.open({ plugin: "p", sha256: "b".repeat(64), inProcess: true });
+  await Promise.all([one?.revalidate(), two?.revalidate()]);
+  expect(await owner.check("p", browser)).toBe(true);
+  // another plugin's leases never answer for this one
+  expect(owner.check("other", browser)).toBe(true);
+
+  // one lease refuses: the check refuses whatever the other answers
+  states.set("b".repeat(64), leaseStateOf(killed));
+  await owner.fence("p");
+  expect(await owner.check("p", browser)).toBe(false);
+
+  // one lease cannot be confirmed (its revalidation read fails at a new epoch): refused, not
+  // outvoted by the lease that still allows
+  states.set("b".repeat(64), leaseStateOf(full));
+  await owner.fence("p");
+  expect(await owner.check("p", browser)).toBe(true);
+  epoch = "2";
+  failing.add("b".repeat(64));
+  expect(await owner.check("p", browser)).toBe(false);
+  failing.clear();
+  expect(await owner.check("p", browser)).toBe(true);
+
+  // the epoch cannot be read at all: refused
+  epoch = undefined;
+  owner.fenceAll();
+  expect(await owner.check("p", browser)).toBe(false);
+});
+
+it("allows every key in shadow mode and only reports the computed refusal", async () => {
+  const browser = "execution.full-access:browser";
+  const { owner, onShadow } = leases(
+    leaseStateOf(grant({ keys: [browser], state: "partially_revoked", disabledKeys: [browser] })),
+    false,
+  );
+  const lease = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: true });
+  await lease?.revalidate();
+  expect(await owner.check("p", browser)).toBe(true);
+  expect(onShadow).toHaveBeenCalledWith("p", { refusedCall: browser });
+});
+
+it("checks only the leases of one package when given, and leaves no rejection unhandled", async () => {
+  const browser = "execution.full-access:browser";
+  const full = grant({ keys: [browser], realms: { browser: ["c"] } });
+  const killed = grant({ ...full, state: "revoked" });
+  const states = new Map<string, LeaseState>([
+    ["a".repeat(64), leaseStateOf(killed)],
+    ["b".repeat(64), leaseStateOf(full)],
+  ]);
+  const owner = new RevisionLeases({
+    epochs: { start: () => {}, fresh: () => "1", ensureFresh: async () => "1" },
+    read: async (sha256s) => new Map(sha256s.map((s) => [s, states.get(s) ?? NO_GRANT])),
+    onUnload: () => {},
+    onRestored: () => {},
+    enforce: true,
+    now: () => 0,
+  });
+  const draining = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: true });
+  const serving = owner.open({ plugin: "p", sha256: "b".repeat(64), inProcess: true });
+  await Promise.all([draining?.revalidate(), serving?.revalidate()]);
+  // the serving package alone decides; a draining killed revision does not refuse it
+  expect(await owner.check("p", browser, "b".repeat(64))).toBe(true);
+  expect(await owner.check("p", browser, "a".repeat(64))).toBe(false);
+  // without a package, every lease of the plugin
+  expect(await owner.check("p", browser)).toBe(false);
+  // no lease of that package here: nothing of it can be dispatched
+  expect(owner.check("p", browser, "c".repeat(64))).toBe(true);
+
+  // an early refusal while another lease's check is pending: a handler is attached to the
+  // pending answer before returning, so its later rejection is never unhandled
+  if (!draining || !serving) throw new Error("Both instances get a lease");
+  vi.spyOn(draining, "check").mockReturnValue(false);
+  const pending = new Promise<boolean>(() => {});
+  const handled = vi.spyOn(pending, "catch");
+  vi.spyOn(serving, "check").mockReturnValue(pending);
+  expect(owner.check("p", browser)).toBe(false);
+  expect(handled).toHaveBeenCalledTimes(1);
+});
