@@ -1,9 +1,11 @@
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
-import { cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import type { ExtensionPermissionReview } from "../src/lib/permission-review";
+import { extensionPermissionReviewQuery } from "../src/lib/query/admin";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi as stubFetch } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
@@ -40,11 +42,14 @@ const PERMISSION_API = "/api/v1/admin/extension-permissions/demo";
 const revision = { version: "1.0.0", sha512: "a".repeat(128) };
 const permissionHash = `review:v1:${"b".repeat(64)}`;
 
-function permissionReview(acknowledge: string[] = []) {
+function permissionReview(
+  acknowledge: ExtensionPermissionReview["review"]["acknowledge"] = [],
+): ExtensionPermissionReview {
   return {
     plugin: "demo",
     revision,
     confirmUrl: APPROVE_PAGE,
+    isolation: "available",
     review: {
       hash: permissionHash,
       acknowledge,
@@ -999,6 +1004,13 @@ describe("/admin/plugins/extensions/[name]: the Extension tab's content", () => 
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 
+  it("shows the operator command when a startup-config extension needs approval", async () => {
+    detailRoutes(plugin({ source: "config", status: "pending_approval", snapshot: null }));
+    await renderRouteWithCache(detailPage(), lastStubRoutes());
+    expect(await screen.findByText("capybara extensions approve demo")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: en.admin.extensions.approve.title })).toBeNull();
+  });
+
   it("at 390 the page holds no box inside a box and its switch is usable", async () => {
     stubWindowWidth(390);
     detailRoutes(plugin());
@@ -1455,7 +1467,7 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
       [`POST ${PERMISSION_API}/approve`]: () =>
         json(200, { plugin: "demo", revision, grant: { status: "granted", generation: 1 } }),
     });
-    await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
+    const { client } = await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
     const submit = await screen.findByRole("button", { name: en.admin.extensions.approve.submit });
     const user = userEvent.setup();
     const checks = screen.getAllByRole("checkbox");
@@ -1463,6 +1475,19 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     await user.click(checks[0] as HTMLElement);
     expect(submit).toHaveProperty("disabled", true);
     await user.click(checks[1] as HTMLElement);
+    const isolation = en.catalog.admin.permissionReview.liveIsolation;
+    expect(screen.getByText(isolation.available)).toBeTruthy();
+    for (const state of ["failing", "unknown", "not_configured"] as const) {
+      await act(async () => {
+        client.setQueryData(extensionPermissionReviewQuery("demo").queryKey, {
+          ...permissionReview(["server", "device"]),
+          isolation: state,
+        });
+      });
+      expect(await screen.findByText(isolation[state])).toBeTruthy();
+      expect(checks.every((check) => (check as HTMLInputElement).checked)).toBe(true);
+      expect(submit).toHaveProperty("disabled", false);
+    }
     await user.click(submit);
     await vi.waitFor(() => {
       expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({

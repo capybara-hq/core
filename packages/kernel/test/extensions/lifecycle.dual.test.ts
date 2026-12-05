@@ -16,12 +16,14 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { openExtensionCli } from "../../src/extensions/cli.js";
+import { createLogger } from "../../src/log.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { lifePkg } from "../helpers/plugin-packages.js";
 import { revisionApprovalBody } from "../helpers/revision-approval.js";
-import { enableExtensions, eventsOf, PW, waitFor } from "../helpers/runs.js";
+import { enableExtensions, eventsOf, PW, runConfig, waitFor } from "../helpers/runs.js";
 
 /**
  * 插件免重启生命周期的双副本验收（T14，C16）：两个独立进程的副本共享 PG / Redis 与插件目录；
@@ -190,12 +192,31 @@ describe("插件生命周期双副本验收", () => {
       100,
     );
 
-    // 配置声明的 model-fake 同样待批准：在一个副本上网页批准，另一个副本经 plugins.changed 收敛
+    // Startup-config extensions are approved by the operator and both replicas converge.
     const mf = (await ok(0, "GET", "/api/v1/admin/extensions/model-fake")) as unknown as View;
     expect(mf.status).toBe("pending_approval");
-    const url = "/api/v1/admin/extension-permissions/model-fake";
-    const review = await ok(0, "GET", `${url}/review`);
-    await ok(1, "POST", `${url}/approve`, revisionApprovalBody(review));
+    const cli = await openExtensionCli(
+      runConfig(
+        { pg: h.dbUrl, redis: h.redisUrl },
+        { extensions: [MODEL_FAKE], extensionHost: { dir: pluginsDir } },
+      ),
+      createLogger("error"),
+    );
+    try {
+      const declared = cli.inspected.find((item) => item.manifest.name === "model-fake");
+      if (!declared) throw new Error("The model-fake startup declaration is missing");
+      await cli.approvals.approve(
+        declared.manifest.name,
+        declared.manifest.version,
+        declared.permissions,
+        {
+          source: "cli",
+        },
+      );
+      expect(await cli.publishChanged(declared.manifest.name)).toBe(true);
+    } finally {
+      await cli.close();
+    }
     await waitFor(
       async () => {
         const v = (await ok(1, "GET", "/api/v1/admin/extensions/model-fake")) as unknown as View;

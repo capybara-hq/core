@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  CodeBlock,
   formatDateTime,
   LinkButton,
   Stack,
@@ -118,9 +119,16 @@ export function AdminExtensionPermissions({ plugin }: { plugin: AdminExtension }
         warnings={plugin.warnings}
         {...(plugin.client != null && { clientFiles: plugin.client.files })}
       />
-      <Stack direction="row">
-        <LinkButton href={extensionPermissionConfirmHref(plugin.name)}>{t("title")}</LinkButton>
-      </Stack>
+      {plugin.source === "config" ? (
+        <Stack gap={8}>
+          <Text variant="prose">{t("configuredApproval")}</Text>
+          <CodeBlock text={`capybara extensions approve ${plugin.name}`} language="sh" copyable />
+        </Stack>
+      ) : (
+        <Stack direction="row">
+          <LinkButton href={extensionPermissionConfirmHref(plugin.name)}>{t("title")}</LinkButton>
+        </Stack>
+      )}
     </Stack>
   );
 }

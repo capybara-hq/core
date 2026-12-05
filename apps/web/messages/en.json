@@ -5489,6 +5489,7 @@
         "rawDetail": "Raw error"
       },
       "approve": {
+        "configuredApproval": "An operator approves extensions declared in the startup configuration on the deployment.",
         "title": "Approve permissions",
         "hint": "This version asks for more than what was approved (or was never approved). The extension loads only after approval.",
         "ack": "I understand the sensitive items",
@@ -6322,6 +6323,12 @@
       },
       "permissionReview": {
         "title": "Permissions by risk",
+        "liveIsolation": {
+          "available": "Server isolation is available.",
+          "not_configured": "Server isolation is unconfigured on this deployment.",
+          "failing": "Server isolation is failing. Extensions that need an isolated process are unavailable while it fails.",
+          "unknown": "Server isolation status is unknown."
+        },
         "changes": "Changes since the last approval",
         "broadened": "New or broadened access",
         "publisherChanged": "The publisher or its verification changed.",

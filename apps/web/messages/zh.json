@@ -5477,6 +5477,7 @@
         "rawDetail": "原始错误"
       },
       "approve": {
+        "configuredApproval": "在启动配置中声明的扩展由运维人员在平台部署环境中批准。",
         "title": "批准权限",
         "hint": "这个版本的权限超出已批准的范围（或还没有批准过），批准后扩展才会加载。",
         "ack": "我已了解敏感项",
@@ -6310,6 +6311,12 @@
       },
       "permissionReview": {
         "title": "按风险查看权限",
+        "liveIsolation": {
+          "available": "服务器隔离当前可用。",
+          "not_configured": "平台还没有配置服务器隔离。",
+          "failing": "服务器隔离出现故障。需要在隔离进程中运行的扩展暂时不可用。",
+          "unknown": "服务器隔离的当前状态未知。"
+        },
         "changes": "与上次批准相比的变化",
         "broadened": "新增或扩大的权限",
         "publisherChanged": "发布者或其验证状态已变更。",

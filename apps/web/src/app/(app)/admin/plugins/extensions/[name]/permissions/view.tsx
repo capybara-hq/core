@@ -1,6 +1,14 @@
 "use client";
 
-import { Button, Checkbox, Stack, useToast, versionLabel, WizardPage } from "@capybara-hq/design";
+import {
+  Button,
+  Callout,
+  Checkbox,
+  Stack,
+  useToast,
+  versionLabel,
+  WizardPage,
+} from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
@@ -39,6 +47,7 @@ export default function ExtensionPermissionConfirmView({ name }: { name: string 
 
 function Review({ name, orgId }: { name: string; orgId: string | null }) {
   const t = useTranslations("admin.extensions.approve");
+  const reviewCopy = useTranslations("catalog.admin.permissionReview");
   const common = useTranslations("common");
   const path = usePagePath("admin");
   const pw = usePathWord("admin");
@@ -135,8 +144,9 @@ function Review({ name, orgId }: { name: string; orgId: string | null }) {
       }}
       {...(data === undefined && { loading: { content: [{ kind: "lines" as const, lines: 4 }] } })}
     >
-      {review && (
+      {data && review && (
         <Stack gap={16}>
+          <Callout tone="info">{reviewCopy(`liveIsolation.${data.isolation}`)}</Callout>
           {error && <FormError message={error.message} />}
           {stale && (
             <Stack direction="row">
