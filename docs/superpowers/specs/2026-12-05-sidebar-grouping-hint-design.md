@@ -1,6 +1,9 @@
 # Conversation sidebar on the account invalidation stream
 
-Date: 2026-12-05. Status: draft for maintainer review. Issue:
+Date: 2026-12-05. Status: draft for maintainer review. The maintainer's answers of 2026-12-05 are
+folded in (section 9). Depends on the
+[run state events spec](2026-12-05-run-state-events-design.md) (#1451) and its shared run helper
+`insertRunIn`, so this PR merges after #1451. Issue:
 [#1434](https://github.com/capybara-hq/core/issues/1434) (Wave A). This is the sidebar part that
 remains of finding `no-member-event-stream` from the 2026-11-30 design review. The inbox part
 was closed by [#1336](https://github.com/capybara-hq/core/issues/1336) (#1361 #1363 #1364 #1366).
@@ -57,15 +60,46 @@ A fifth hint kind, `conversations`, joins `HINT_KINDS` (`invalidation/hints.ts`)
   Inside a transaction it runs once per kind after the commit, and a rollback publishes nothing.
   Outside one it publishes at once. This is a hint whose loss is harmless: the web refetches on every
   (re)connect.
+- **Topic: org-qualified.** A new topic `acct-org.<orgId>.<accountId>` (`acctOrgTopic`, in
+  `invalidation/hints.ts`).
+  - `streamTopics` adds it for every stream from its verified identity, guests included.
+  - It is cheap: one more topic per stream and one function.
+  - The plain `acct.<accountId>` topic reaches every org stream of the account. With it, a person in
+    two orgs would refetch both sidebars when only one changed. `conversations` hints use only the
+    new topic; the existing kinds keep theirs.
 - **Audience:**
-  - A conversation's change goes to `acct.<account_id>`, its owner, taken from the row the writer
-    already holds. The writer runs no extra query.
-  - An agent-level change (name, avatar, visibility, members, deletion, owner) can change the groups
-    of every member who has a conversation with that agent. Finding them would take a query, so it
-    goes to `org-role.<orgId>.member`, which every member and above subscribes to. These writes are
-    rare admin actions, so an org-wide refetch is cheap.
-- **New helper** in `invalidation/audiences.ts`: `publishConversations(hints, accountIds)` and
-  `publishOrgConversations(hints, orgId)`, beside `publishAccountInbox`.
+  - A conversation's change goes to `acct-org.<org_id>.<account_id>`, its owner, taken from the row
+    the writer already holds. The writer runs no extra query.
+  - An agent-level change (name, avatar, visibility, members, deletion, owner) goes only to the
+    accounts that own a listed conversation with that agent. One indexed query in the writer's
+    transaction finds them:
+
+    ```sql
+    SELECT DISTINCT account_id FROM capybara.conversations
+    WHERE org_id = $1 AND agent_id = $2 AND kind = 'chat' AND deleted_at IS NULL
+    ```
+
+    Each of those accounts gets its `acct-org` topic. These writes are rare admin actions, so one
+    query is cheap.
+  - This query is used rather than the org-role topic for two reasons. Guests are not on org-role
+    topics but can own conversations (IM guests). And members without a conversation with the agent
+    would refetch for nothing.
+- **Index.** No existing index serves the query exactly:
+  - `conversations_agent_idx` (0027) is `(org_id, agent_id, updated_at DESC)` with no `account_id`.
+  - `conversations_account_agent_idx` (0052) leads with `account_id`.
+
+  A new migration adds a partial index that the query reads as an index-only scan:
+
+  ```sql
+  CREATE INDEX IF NOT EXISTS conversations_agent_account_idx
+    ON capybara.conversations (org_id, agent_id, account_id)
+    WHERE kind = 'chat' AND deleted_at IS NULL;
+  ```
+
+  It needs no RLS change: it is an index on an existing table.
+- **New helpers** in `invalidation/audiences.ts`, beside `publishAccountInbox`:
+  - `publishConversations(hints, orgId, accountIds)`
+  - `agentConversationOwners(db, orgId, agentId)`: the query above.
 
 ## 4. Writers
 
@@ -79,13 +113,14 @@ Each row is one chokepoint, so the many callers above it publish through it.
 | Generated title | `TitleGenerator.writeResult` (`conversations/titles.ts`) | owner |
 | Archive / unarchive | `ConversationsService.setArchived`; the auto-unarchive in `postUserMessage` and in `appendQueuedIn` (`conversations/queue.ts`) | owner |
 | Delete (person, erasure, retention) | `ConversationsService.markDeleted` | owner |
-| Activity and order | The run lifecycle: run insert (`RunQueue`, the `insertRunIn` helper of the run state events spec), `running` (`run-worker.ts`, where `run_started` is written), `waiting` (`runtime/waits.ts`), every terminal end (`RunFinish.finishIn`). Only for kinds that list, so not `subagent` and not `eval`. | owner |
+| Activity and order | The run lifecycle: run insert (`insertRunIn`, the shared helper of #1451), `running` (`run-worker.ts`, where `run_started` is written), `waiting` (`runtime/waits.ts`), the resume from `waiting` back to `queued` (the `runs` update in `runtime/run-jobs.ts`), every terminal end (`RunFinish.finishIn`). Only for kinds that list, so not `subagent` and not `eval`. | owner |
+| A project removed from a device | `DeviceProjectsService.removeIn` (`devices/device-projects.service.ts`). It already reads the conversations bound to the removed project, so the owner comes from the row it holds. There is no project rename path today. When one lands, it publishes the same hint. | owner (the device's account) |
 | External state | `ExternalConversationsService.setStateIn` / `dropIn` | owner |
 | Device binding | `ConversationDevices.bind` (`devices/conversation-devices.ts`) | owner |
-| Agent name, visibility, current version | `AgentsService.update` | org members |
-| Agent members | `AgentsService.setMembers` | org members |
-| Agent avatar | `AgentProfileService.updateIn` | org members |
-| Agent deletion, owner reassignment | `AgentsService.softDeleteLocked`, `reassignOwnerLocked`, `orgs/offboarding.ts` | org members |
+| Agent name, visibility, current version | `AgentsService.update` | owners of its conversations |
+| Agent members | `AgentsService.setMembers` | owners of its conversations |
+| Agent avatar | `AgentProfileService.updateIn` | owners of its conversations |
+| Agent deletion, owner reassignment | `AgentsService.softDeleteLocked`, `reassignOwnerLocked`, `orgs/offboarding.ts` | owners of its conversations |
 
 Not hinted, and why:
 
@@ -114,7 +149,7 @@ the writer holds.
   - Plus one per title, create, archive or delete.
   - A person with ten automation runs in parallel stays under one hint a second on average.
 - Web: hints already coalesce over `HINT_COALESCE_MS` (250 ms). `conversations` adds a floor of one
-  groups refetch per 2 s, with a trailing refetch so the last hint is never lost. The groups query is
+  groups refetch per 2 s (a web constant, `CONVERSATIONS_HINT_FLOOR_MS`), with a trailing refetch so the last hint is never lost. The groups query is
   the heaviest live read (a CTE over conversations and runs), and the sidebar is always mounted, so
   `invalidateQueries` always refetches it. A refetch already in flight is not cancelled
   (`cancelRefetch: false`).
@@ -147,8 +182,9 @@ the writer holds.
 
 ## 8. Tests
 
-- `test/invalidation/hints.unit.test.ts`: `conversations` is a valid kind. A payload with any other
-  field is still rejected.
+- `test/invalidation/hints.unit.test.ts`:
+  - `conversations` is a valid kind, and a payload with any other field is still rejected.
+  - `streamTopics` includes `acct-org.<orgId>.<accountId>`, guests included.
 - Kernel integration, `test/invalidation/conversation-hints.test.ts` (one app, a recording bus):
   - One case per chokepoint in section 4. Each case checks the publish on the right topic after the
     commit.
@@ -156,6 +192,12 @@ the writer holds.
   - An event append inside a run publishes nothing.
   - A sub-agent's run publishes nothing.
   - Another account in the org gets no `conversations` hint for someone else's conversation.
+  - The same account's stream in another org gets no hint.
+  - An agent rename reaches exactly the owners of its live chat conversations, a guest owner
+    included, and no other member.
+  - The resume from `waiting` to `queued` publishes.
+  - Removing a project publishes.
+  - The schema drift test covers the new index.
 - `me-stream.dual.test.ts`: a rename on replica A reaches the owner's stream on replica B as
   `event: hint` `{"kind":"conversations"}`.
 - Web: `apps/web/test/me-stream.test.tsx`:
@@ -163,14 +205,23 @@ the writer holds.
   - The 2 s floor collapses a burst into one refetch, followed by a trailing one.
   - The sidebar does not poll while connected, and polls again after a drop.
 
-## 9. Open questions
+## 9. Decisions (formerly open questions)
 
-1. **Agent changes org-wide.** Is the member-role topic acceptable for agent edits, or should the
-   writer find the accounts with conversations on that agent (one indexed query) and hint only
-   them?
-2. **Order within a run.** Is it acceptable that the order of conversations that are running at the
-   same time catches up only at run transitions (section 4)?
-3. **The 2 s floor.** Should it be a config value, or is a constant in the web enough?
+The maintainer decided these on 2026-12-05.
+
+1. **Agent changes.** A targeted, indexed query finds the accounts that own conversations with the
+   agent. They are hinted on their `acct-org` topics, not through an org-wide topic: guests are not
+   on org-role topics, and other members would refetch for nothing (section 3,
+   `conversations_agent_account_idx`).
+2. **Order within a run.** Order that catches up only at run transitions is accepted.
+3. **The 2 s floor.** It is a web constant.
+
+The maintainer also asked for these fixes, all folded in above:
+
+- the resume from `waiting` to `queued` and project removal are hinted writers (there is no rename
+  path today);
+- the run lifecycle hints sit on #1451's `insertRunIn`, so this spec merges after #1451;
+- the org-qualified `acct-org` topic is recommended and adopted.
 
 ## AGENTS.md rules touched
 
@@ -179,4 +230,6 @@ the writer holds.
   (`useInvalidationStream`, one per browser per org); they stay `live` as the fallback."
 - **Multi-replica discipline:** applied as written. The hints are kind-only, published after the
   commit, and harmless to lose. No rule text changes.
+- **Migrations:** one new index (`IF NOT EXISTS`) on an existing table. No new table and no RLS
+  change. No rule text changes.
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
