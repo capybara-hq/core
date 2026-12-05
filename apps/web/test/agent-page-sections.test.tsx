@@ -645,6 +645,7 @@ describe("the agent page lists its channels (spec 3.3.1)", () => {
     webhookSupported: false,
     webhookUrl: null,
     lastError: null,
+    hasError: false,
     botUserId: null,
     tenantId: null,
     config: {},
@@ -661,7 +662,7 @@ describe("the agent page lists its channels (spec 3.3.1)", () => {
         channel("c1", "Team Slack", "ag1"),
         channel("c2", "Other bot", "ag2"),
         // failing: a last error on a connection not switched off (the kernel keeps it active)
-        { ...channel("c3", "Broken bot", "ag1"), lastError: "invalid_auth" },
+        { ...channel("c3", "Broken bot", "ag1"), lastError: "invalid_auth", hasError: true },
       ],
     }),
   });
