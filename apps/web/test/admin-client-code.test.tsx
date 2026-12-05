@@ -8,7 +8,7 @@ import { declaredPermissions, type StaticExtensionManifest } from "../src/lib/ca
 import type { ExtensionPermissionReview } from "../src/lib/permission-review";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
-import { resetNavigation } from "./support/navigation";
+import { resetNavigation, router } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -514,7 +514,11 @@ describe("客户端代码 with sizes in the reviews", () => {
     async (scoped) => {
       const scopeOrg = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
       const query = scoped ? `?scope=named&orgs=${scopeOrg}` : "";
-      const page = "/admin/plugins/extensions/theme-neon/permissions" + query;
+      const back = "/admin/plugins/pending";
+      const page =
+        "/admin/plugins/extensions/theme-neon/permissions" +
+        query +
+        (scoped ? `&back=${encodeURIComponent(back)}` : "");
       const review: ExtensionPermissionReview = {
         plugin: "theme-neon",
         confirmUrl: page,
@@ -590,6 +594,7 @@ describe("客户端代码 with sizes in the reviews", () => {
           fullAccessAcknowledgement: { reviewHash: review.review.hash, realms: ["browser"] },
         }),
       );
+      await waitFor(() => expect(router.replace).toHaveBeenCalledWith(back));
     },
   );
 

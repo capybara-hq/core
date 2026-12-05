@@ -6435,6 +6435,7 @@
         "confirm": "停用"
       },
       "pending": {
+        "reviewRequired": "需要审阅范围",
         "listLabel": "待确认",
         "empty": "没有待确认的事项。",
         "emptyHint": "待确认权限的插件，以及组织的申请，会出现在这里。",

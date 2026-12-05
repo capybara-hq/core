@@ -3485,6 +3485,7 @@ The list covers only the theme-art states; the built-in line art is unchanged an
 On compact windows (below 600 px), a Callout with actions gives the sentence the full
 line beside its icon. The actions start on the next line, aligned with the sentence,
 and wrap if they need more room. This applies to the tinted bar and the unboxed line.
+The buttons have `space.4` inline padding and the warning icon uses `warn` in both forms.
 On medium and expanded windows the actions stay beside the sentence.
 
 <!-- states: callout -->
@@ -3507,9 +3508,13 @@ States: `warn`, `info`, `in-box`, `compact`, `compact-in-box`
 | callout | compact | row-gap | space.2 |
 | callout | compact | column-gap | space.3 |
 | button | compact | margin-inline-start | 0 |
+| button | compact | padding-left | space.4 |
+| icon | compact | color | color.warn |
 | callout | compact-in-box | row-gap | space.2 |
 | callout | compact-in-box | column-gap | space.1 |
 | button | compact-in-box | margin-inline-start | 0 |
+| button | compact-in-box | padding-left | space.4 |
+| icon | compact-in-box | color | color.warn |
 | callout-text | compact-in-box | padding-top | 0 |
 
 ### 6.21 DangerZone

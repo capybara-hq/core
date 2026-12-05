@@ -1,3 +1,5 @@
+import { ApiClientError } from "./api";
+
 // The web projection of the draft permission review contract in core #1474.
 export type ReviewRealm = "server" | "browser" | "device";
 export const REVIEW_REALMS = ["server", "browser", "device"] as const;
@@ -130,8 +132,50 @@ export function targetApprovalScope(
   return undefined;
 }
 
-export const extensionPermissionConfirmHref = (name: string, scope?: TargetApprovalScope) =>
-  `/admin/plugins/extensions/${encodeURIComponent(name)}/permissions${scopeReviewSearch(scope)}`;
+export function scopeReviewRequired(
+  error: unknown,
+): { plugin: string; approvalScope: TargetApprovalScope } | undefined {
+  if (
+    !(error instanceof ApiClientError) ||
+    error.status !== 409 ||
+    error.code !== "plugin.scope_review_required"
+  )
+    return;
+  const detail = error.rawDetails[0];
+  if (
+    typeof detail !== "object" ||
+    detail === null ||
+    !("plugin" in detail) ||
+    typeof detail.plugin !== "string" ||
+    detail.plugin === "" ||
+    !("approvalScope" in detail)
+  )
+    return;
+  const { plugin, approvalScope } = detail;
+  if (typeof approvalScope !== "object" || approvalScope === null || !("mode" in approvalScope))
+    return;
+  const { mode } = approvalScope;
+  if (mode === "all" || mode === "optional") return { plugin, approvalScope: { mode } };
+  if (mode !== "named" || !("orgs" in approvalScope)) return;
+  const { orgs } = approvalScope;
+  if (
+    Array.isArray(orgs) &&
+    orgs.length > 0 &&
+    orgs.every((org) => typeof org === "string" && org !== "")
+  ) {
+    return { plugin, approvalScope: { mode, orgs } };
+  }
+}
+
+export function extensionPermissionConfirmHref(
+  name: string,
+  scope?: TargetApprovalScope,
+  back?: string,
+): string {
+  const search = new URLSearchParams(scopeReviewSearch(scope));
+  if (back !== undefined) search.set("back", back);
+  return `/admin/plugins/extensions/${encodeURIComponent(name)}/permissions${search.size > 0 ? `?${search}` : ""}`;
+}
 
 export interface FullAccessAcknowledgement {
   reviewHash: string;

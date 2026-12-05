@@ -348,10 +348,13 @@ export class CatalogScopeService {
   ): Promise<Pick<ScopePreview, "grantScope" | "scopeReview"> | undefined> {
     const current: ApprovalScope = { mode: item.scope, orgs: from } as ApprovalScope;
     const proposed: ApprovalScope = { mode: target.scope, orgs: target.orgs } as ApprovalScope;
-    if (!scopeWider(proposed, current)) return;
+    const widensCatalog = scopeWider(proposed, current);
+    if (!widensCatalog && !scopeWider(current, proposed)) return;
+    // A narrower catalog scope can still name organizations outside an older grant.
     const grant = await approvedGrant(this.db, this.grants, item.name);
     if (grant && !scopeWider(proposed, grant.approvalScope)) return;
     if (!grant) {
+      if (!widensCatalog) return;
       const reviewed = await this.db
         .selectFrom("extension_installs")
         .select("name")
@@ -384,7 +387,8 @@ export class CatalogScopeService {
     target: Pick<Target, "scope" | "orgs">,
   ): Promise<void> {
     const current = { mode: item.scope, orgs: from } as ApprovalScope;
-    if (!scopeWider({ mode: target.scope, orgs: target.orgs } as ApprovalScope, current)) return;
+    const proposed = { mode: target.scope, orgs: target.orgs } as ApprovalScope;
+    if (!scopeWider(proposed, current) && !scopeWider(current, proposed)) return;
     await this.installLock.lock(item.name);
     const review = (await this.scopeReview(item, from, target))?.scopeReview;
     if (review) {
@@ -664,8 +668,15 @@ export class CatalogScopeService {
     opts: ActorOpts & { requestId?: string } = {},
   ): Promise<boolean> {
     const item = await this.item(itemId, true);
-    if (item.scope === "named") {
+    if (!item.builtin && item.scope === "named") {
       const from = await this.listed(itemId);
+      if (from.includes(orgId)) return false;
+      if (opts.actorTokenId !== undefined) {
+        throw new ApiError(
+          "plugin.scope_widening_not_allowed",
+          `Approving this request widens who can use plugin ${item.name}; approve it in the admin console`,
+        );
+      }
       await this.assertScopeGranted(item, from, { scope: "named", orgs: [...from, orgId] });
     }
     const changed = await addScopeOrg(this.db, this.hints, actor, item, orgId, opts);

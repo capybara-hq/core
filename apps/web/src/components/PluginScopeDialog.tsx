@@ -11,7 +11,6 @@ import {
   Stack,
   SwitchField,
   Text,
-  TextLink,
   useToast,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
@@ -34,7 +33,7 @@ import {
   shareGated,
   type ThemePreview,
 } from "../lib/catalog";
-import { extensionPermissionConfirmHref } from "../lib/permission-review";
+import { extensionPermissionConfirmHref, scopeReviewRequired } from "../lib/permission-review";
 import { adminOrgsQuery } from "../lib/query/admin";
 import { pluginScopeChangeKeys } from "../lib/query/catalog";
 import { retryOnMountOf } from "../lib/query/client";
@@ -336,11 +335,10 @@ export function PluginScopeDialog({
       toast.success(t("saved", { name: displayNameOf(item, locale) }));
       onClose();
     } catch (e) {
-      if (
-        e instanceof ApiClientError &&
-        (e.code === "plugin.scope_stale" || e.code === "plugin.scope_review_required")
-      ) {
-        // The impact moved on: show the new one and let the person confirm again
+      const review = scopeReviewRequired(e);
+      if (review !== undefined) {
+        setPreview({ ...preview, scopeReview: review });
+      } else if (e instanceof ApiClientError && e.code === "plugin.scope_stale") {
         await next();
         setNotice(t("stale"));
       } else setError(errorMessage(e));
@@ -424,16 +422,18 @@ export function PluginScopeDialog({
           <>
             {notice !== undefined && <Callout tone="warn">{notice}</Callout>}
             {preview.scopeReview && (
-              <Callout tone="warn">
-                {t("scopeReviewRequired")}{" "}
-                <TextLink
-                  href={extensionPermissionConfirmHref(
+              <Callout
+                tone="warn"
+                action={{
+                  label: t("scopeReviewLink"),
+                  href: extensionPermissionConfirmHref(
                     preview.scopeReview.plugin,
                     preview.scopeReview.approvalScope,
-                  )}
-                >
-                  {t("scopeReviewLink")}
-                </TextLink>
+                    `/admin/plugins/${encodeURIComponent(item.id)}`,
+                  ),
+                }}
+              >
+                {t("scopeReviewRequired")}
               </Callout>
             )}
             <ScopeImpact preview={preview} />

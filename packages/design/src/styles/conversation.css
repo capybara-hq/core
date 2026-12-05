@@ -2339,6 +2339,11 @@ button.cb-file-card:focus-visible {
 .cb-composer-field > .cb-callout {
   margin: 0 var(--cb-space-2) var(--cb-space-2);
 }
+@media not all and (min-width: 600px) {
+  .cb-composer-field > .cb-callout:has(> .cb-callout-actions) {
+    row-gap: var(--cb-space-1);
+  }
+}
 @media (min-width: 600px) {
   .cb-composer-field > .cb-callout {
     flex-wrap: wrap;

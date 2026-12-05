@@ -1460,6 +1460,7 @@ a.cb-object-name:hover {
     height: auto;
     min-height: var(--cb-control-dense);
     max-width: 100%;
+    padding-inline: var(--cb-space-4);
     white-space: normal;
     overflow-wrap: anywhere;
   }

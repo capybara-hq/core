@@ -6271,13 +6271,44 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     await user.click(within(dialog).getByRole("button", { name: P.scopeDialog.next }));
     const review = await within(dialog).findByRole("link", { name: P.scopeDialog.scopeReviewLink });
     expect(review.getAttribute("href")).toBe(
-      "/admin/plugins/extensions/jina-web/permissions?scope=all",
+      `/admin/plugins/extensions/jina-web/permissions?scope=all&back=%2Fadmin%2Fplugins%2F${ID}`,
     );
     expect(
       (within(dialog).getByRole("button", { name: P.scopeDialog.confirm }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
     expect(calls.some((c) => c.method === "PUT" && c.url.endsWith("/scope"))).toBe(false);
+  });
+
+  it("detail: a scope review required at save time replaces confirmation with a review link", async () => {
+    params.current = { itemId: ID };
+    stubApi({
+      ...listRoutes,
+      [`GET /api/v1/admin/catalog/items/${ID}`]: () => json(200, detail(item())),
+      [`POST /api/v1/admin/catalog/items/${ID}/scope/preview`]: () =>
+        json(200, { affected: [], needsConfig: [], scopeHash: "sh1" }),
+      [`PUT /api/v1/admin/catalog/items/${ID}/scope`]: () =>
+        json(409, {
+          error: {
+            code: "plugin.scope_review_required",
+            message: "Review the wider scope",
+            details: [{ plugin: "jina-web", approvalScope: { mode: "all", orgs: [] } }],
+          },
+        }),
+    });
+    await renderRouteWithCache(adminItemPath(), lastStubRoutes());
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: P.detail.actions.scope }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await user.click(dialog.getByRole("radio", { name: new RegExp(en.catalog.scope.all) }));
+    await user.click(dialog.getByRole("button", { name: P.scopeDialog.next }));
+    await user.click(await dialog.findByRole("button", { name: P.scopeDialog.confirm }));
+    const review = await dialog.findByRole("link", { name: P.scopeDialog.scopeReviewLink });
+    expect(review.getAttribute("href")).toBe(
+      `/admin/plugins/extensions/jina-web/permissions?scope=all&back=%2Fadmin%2Fplugins%2F${ID}`,
+    );
+    expect(dialog.getByText(P.scopeDialog.scopeReviewRequired)).toBeTruthy();
+    expect(dialog.queryByText(P.scopeDialog.stale)).toBeNull();
   });
 
   it("detail: a builtin plugin has the 内置 chip and no 设置范围 or 停用", async () => {
@@ -6593,6 +6624,41 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
       // not shown here: marked stale
       expect(client.getQueryState(["deployment", "catalogPending"])?.isInvalidated).toBe(true);
     });
+  });
+
+  it("pending: a blocked request links to its scope review and back to the request list", async () => {
+    let reviewed = false;
+    const calls = stubApi({
+      ...listRoutes,
+      "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [REQUEST] }),
+      "POST /api/v1/admin/catalog/requests/r1/decide": () =>
+        reviewed
+          ? json(200, { request: { ...REQUEST, status: "approved" } })
+          : json(409, {
+              error: {
+                code: "plugin.scope_review_required",
+                message: "Review the wider scope",
+                details: [{ plugin: "jina", approvalScope: { mode: "named", orgs: ["o2", "o1"] } }],
+              },
+            }),
+    });
+    await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: P.pending.approve }));
+    const review = await screen.findByRole("link", { name: P.scopeDialog.scopeReviewLink });
+    expect(review.getAttribute("href")).toBe(
+      "/admin/plugins/extensions/jina/permissions?scope=named&orgs=o1&orgs=o2&back=%2Fadmin%2Fplugins%2Fpending",
+    );
+    expect(screen.getByText(P.pending.reviewRequired)).toBeTruthy();
+    reviewed = true;
+    const row = review.closest("li");
+    if (!row) throw new Error("Missing the request row");
+    await user.click(within(row).getByRole("button", { name: en.common.moreActions }));
+    await user.click(await screen.findByRole("menuitem", { name: P.pending.approve }));
+    expect(calls.filter((call) => call.url.endsWith("/decide")).map(bodyOf)).toEqual([
+      { approve: true },
+      { approve: true },
+    ]);
   });
 
   it("pending: approving an import request opens the import review of its staging", async () => {

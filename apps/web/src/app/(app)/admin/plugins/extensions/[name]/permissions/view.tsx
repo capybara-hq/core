@@ -29,6 +29,7 @@ import { usePagePath, usePathWord } from "../../../../../../../components/shell/
 import { useRouter, useSearchParams } from "../../../../../../../i18n/navigation";
 import { approveExtension } from "../../../../../../../lib/admin-extensions";
 import { ApiClientError } from "../../../../../../../lib/api";
+import { safeReturnTo } from "../../../../../../../lib/auth-sources";
 import {
   type ExtensionPermissionApproval,
   type FullAccessAcknowledgement,
@@ -51,7 +52,9 @@ import NotFound from "../../../../../not-found";
 
 export default function ExtensionPermissionConfirmView({ name }: { name: string }) {
   const gate = useAdmin();
-  const scope = targetApprovalScope(useSearchParams());
+  const search = useSearchParams();
+  const scope = targetApprovalScope(search);
+  const back = safeReturnTo(search.get("back"));
   if (gate.kind === "pending") return null;
   if (gate.kind === "noAccess") return <NoAccess need={gate.need} />;
   return (
@@ -60,6 +63,7 @@ export default function ExtensionPermissionConfirmView({ name }: { name: string 
       name={name}
       orgId={gate.me.currentOrgId}
       target={scope}
+      returnTo={/^\/admin\/plugins\/[\w-]+$/.test(back) ? back : undefined}
     />
   );
 }
@@ -68,10 +72,12 @@ function Review({
   name,
   orgId,
   target,
+  returnTo,
 }: {
   name: string;
   orgId: string | null;
   target: TargetApprovalScope | undefined;
+  returnTo: string | undefined;
 }) {
   const t = useTranslations("admin.extensions.approve");
   const common = useTranslations("common");
@@ -138,7 +144,7 @@ function Review({
         ...(acknowledgement === undefined ? {} : { fullAccessAcknowledgement: acknowledgement }),
       });
       toast.success(t("done"));
-      router.replace(back);
+      router.replace(returnTo ?? back);
     } catch (cause) {
       const code = cause instanceof ApiClientError ? cause.code : "unknown";
       setError({
@@ -185,7 +191,7 @@ function Review({
             ],
           }),
         ...(blocked && { note: t("blockedNote") }),
-        cancel: { label: common("cancel"), onSelect: () => router.push(back) },
+        cancel: { label: common("cancel"), onSelect: () => router.push(returnTo ?? back) },
         primary: {
           label: t("submit"),
           onSelect: () => void submit(),

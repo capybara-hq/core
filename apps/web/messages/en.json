@@ -6447,6 +6447,7 @@
         "confirm": "Disable"
       },
       "pending": {
+        "reviewRequired": "Scope review required",
         "listLabel": "Pending",
         "empty": "Nothing is waiting.",
         "emptyHint": "Plugins whose permissions need confirming and organizations' requests appear here.",
