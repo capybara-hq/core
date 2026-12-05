@@ -4,7 +4,11 @@ import type { SuggestedAppearance } from "./appearance";
 import type { Owner, PlatformComponentKind } from "./components";
 import type { ExtensionUnavailableReason, PermissionGroup, PermissionItem } from "./extensions";
 import type { PersonRef } from "./people";
-import type { FullAccessAcknowledgement, RevisionPermissionReview } from "./permission-review";
+import type {
+  FullAccessAcknowledgement,
+  ReviewRealm,
+  RevisionPermissionReview,
+} from "./permission-review";
 
 /**
  * The platform catalog (kernel `catalog/*.controller.ts`). Every catalog item is a plugin: an
@@ -1205,6 +1209,23 @@ export interface PlatformUpdatePreview {
     to: string | null;
     orgs: string[];
     needsApproval: boolean;
+    /**
+     * The permission review the target revision gets once installed (`items/:id/update/preview`
+     * only): a full-access acknowledgement sent with the update names its hash and realms (#1512).
+     */
+    review?: {
+      hash: string;
+      acknowledge: ReviewRealm[];
+      consent:
+        | { kind: "granted"; generation: number }
+        | { kind: "continuity" }
+        | { kind: "review"; reason: string };
+      blocked?: string;
+      /** What the person reads before acknowledging (the confirm page's display). */
+      display: RevisionPermissionReview["display"];
+      /** The target package's risky migration statements, read before acknowledging. */
+      warnings: PackageWarning[];
+    };
   } | null;
   connectorOrgs: PlatformUpdateConnectorOrg[];
   /**
@@ -1235,6 +1256,13 @@ export interface PlatformUpdateResult {
    * provides is held by another enabled extension (`required`: by a required plugin).
    */
   extensionLeftDisabled?: SingleProviderNote;
+  /** The moved revision still waits for a person's permission review. */
+  permissionReviewPending?: true;
+  /** What the update did with the target revision's grant (sent with an acknowledgement). */
+  grant?:
+    | { status: "granted" | "kept"; generation: number }
+    | { status: "continued"; generation: number; fullAccess: ReviewRealm[] }
+    | { status: "skipped"; reason: string };
 }
 
 export const KEPT_REASONS = [
@@ -1299,8 +1327,14 @@ export const previewPlatformUpdate = (id: string, version: string) =>
   apiFetch<PlatformUpdatePreview>(`${admin}/items/${enc(id)}/update/preview`, post({ version }));
 
 /** Updates the platform plugin with the preview's `diffHash` (409 `plugin.upgrade_stale` once it changed). */
-export const updatePlatformPlugin = (id: string, body: { version: string; diffHash: string }) =>
-  apiFetch<PlatformUpdateResult>(`${admin}/items/${enc(id)}/update`, put(body));
+export const updatePlatformPlugin = (
+  id: string,
+  body: {
+    version: string;
+    diffHash: string;
+    fullAccessAcknowledgement?: FullAccessAcknowledgement;
+  },
+) => apiFetch<PlatformUpdateResult>(`${admin}/items/${enc(id)}/update`, put(body));
 
 /** Confirms the item's extension permissions (`permissionsHash` from the item view). */
 export const confirmPending = (id: string, body: { permissionsHash: string }) =>

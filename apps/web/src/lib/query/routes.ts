@@ -323,6 +323,8 @@ async function prefetchPlatformExtensionTab(
   const guidesQuery = deploymentGuidesQuery(name, labelLocale(locale));
   await Promise.all([
     qc.prefetchQuery({ ...adminExtensionOrgCountsQuery([name]), retry: false }),
+    // the revision's grant state: the callout leading to the confirm page (#1512)
+    qc.prefetchQuery({ ...permissionInventoryQuery(), retry: false }),
     ...(pointsOf(ext.permissions).includes("identity-source")
       ? [qc.prefetchQuery({ ...loginSourcesQuery(), retry: false })]
       : []),

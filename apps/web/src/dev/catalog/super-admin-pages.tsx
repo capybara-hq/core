@@ -481,6 +481,7 @@ const decision = (status: PermissionStatus, wouldServe: boolean) => ({
   legacy: "approved" as const,
   wouldServe,
   diverges: !wouldServe,
+  missingPurposes: status === "missing_purposes" ? ["permissions.tools:summarize"] : [],
 });
 
 const revision = { version: "1.2.0", sha512: "a".repeat(128) };
@@ -489,6 +490,7 @@ const inventoryBase = {
   catalogItemId: null,
   source: "npm",
   required: false,
+  approved: null,
   candidate: null,
   grant: null,
   executions: [],

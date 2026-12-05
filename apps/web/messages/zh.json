@@ -340,7 +340,9 @@
       "no_org_override": "本组织正在跟随平台的配置，没有自己的配置。",
       "tool_not_found": "这个扩展没有这个工具",
       "needs_config": "这个扩展需要先在本组织完成配置",
-      "purge_incomplete": "扩展已停用，但卸载和删除数据没有完成。再次执行“卸载并删除数据”即可继续。"
+      "purge_incomplete": "扩展已停用，但卸载和删除数据没有完成。再次执行“卸载并删除数据”即可继续。",
+      "full_access_ack_token_refused": "个人访问令牌不能确认完全访问权限，请登录网页管理后台，由超级管理员确认。",
+      "permission_review_blocked": "这个版本的权限审阅缺少用途或包含无法识别的权限，不能批准，请重新发布插件。"
     },
     "bootstrap": {
       "extra_conflict": "部署的额外引导清单里有插件与内置插件重名。",
@@ -5534,7 +5536,11 @@
           "web": "网页",
           "bootstrap": "预装（npm）"
         },
-        "pendingShort": "等待确认权限"
+        "pendingShort": "等待确认权限",
+        "descriptionBlocked": "补充用途前不能批准；下面的内容只供查看。",
+        "descriptionFullAccess": "这个版本需要完全访问权限。阅读运行位置和需要注意的权限后确认。",
+        "descriptionIsolated": "阅读下面列出的权限后批准。",
+        "blockedNote": "此版本不能批准"
       },
       "config": {
         "none": "这个扩展没有部署级配置",
@@ -6297,7 +6303,6 @@
         "unavailable": "无法读取权限清单。",
         "required": "必需",
         "requiredWaiting": "以下必需插件将等待审批：{plugins}",
-        "pendingRevision": "等待权限审阅的版本",
         "candidate": "待确认版本 {version}",
         "legacy": "现行审批：{status}",
         "legacyApproved": "已批准",
@@ -6341,6 +6346,16 @@
           "pending_review": "待审阅",
           "client_only": "仅客户端",
           "declarative": "仅声明"
+        },
+        "need": {
+          "fullAccess": "需要确认{realms}完全访问权限",
+          "fullAccessAny": "需要确认完全访问权限",
+          "review": "需要审阅权限",
+          "republish": "{count} 项权限缺少用途，需重新发布",
+          "callout": "{version} {need}。",
+          "keepsRunning": "确认前继续运行已批准的 {approved}。",
+          "confirm": "确认权限",
+          "view": "查看"
         }
       },
       "search": "搜索插件",
@@ -6452,13 +6467,6 @@
         }
       },
       "permissionReview": {
-        "title": "按风险查看权限",
-        "liveIsolation": {
-          "available": "服务器隔离当前可用。",
-          "not_configured": "平台还没有配置服务器隔离。",
-          "failing": "服务器隔离出现故障。需要在隔离进程中运行的扩展暂时不可用。",
-          "unknown": "服务器隔离的当前状态未知。"
-        },
         "changes": "与上次批准相比的变化",
         "broadened": "新增或扩大的权限",
         "publisherChanged": "发布者或其验证状态已变更。",
@@ -6468,8 +6476,6 @@
         "unchanged": "权限、发布者和适用组织都与上次批准时相同。",
         "missingPurposes": "有 {count} 项权限缺少中英文用途。请重新发布插件后再授予权限。",
         "unknownKeys": "有 {count} 项权限无法识别。此版本无法获得权限。",
-        "offeredTo": "本次审查的适用组织：{scope}",
-        "publisherEvidence": "发布者验证：{evidence}",
         "publisher": {
           "verified": "已验证",
           "pin_only": "已校验安装包完整性",
@@ -6480,8 +6486,6 @@
           "optional": "由组织选择",
           "all": "所有组织"
         },
-        "realmTitle": "完全访问：{realm}",
-        "acknowledge": "我确认授予{realm}完全访问权限。",
         "realm": {
           "server": "服务器",
           "browser": "浏览器",
@@ -6501,6 +6505,108 @@
           "custodian": "资源管理",
           "fullAccess": "完全访问",
           "unknown": "无法识别"
+        },
+        "placementTitle": "运行位置",
+        "attentionTitle": "需要注意的权限",
+        "otherTitle": "其他权限",
+        "permissionsTitle": "权限",
+        "sourceTitle": "来源",
+        "tierSummary": "{tier} · {count} 项，{purposes} 种用途",
+        "entries": "{count} 项",
+        "publisherKey": "发布者",
+        "scopeKey": "适用组织",
+        "clientKey": "客户端代码",
+        "clientValue": "{files} 个文件 · {kb} KB",
+        "versionKey": "版本",
+        "isolatedMark": "隔离",
+        "unavailableMark": "不可用",
+        "placement": {
+          "server": {
+            "none": "没有服务端代码",
+            "isolated": "在隔离进程中运行",
+            "full-access": "在内核进程中运行，未隔离",
+            "unavailable": "隔离进程当前不可用，修复前不会运行"
+          },
+          "browser": {
+            "none": "没有客户端代码",
+            "isolated": "在隔离环境中运行",
+            "full-access": "在应用页面中运行，未隔离",
+            "unavailable": "隔离环境当前不可用"
+          },
+          "device": {
+            "none": "不在设备上运行",
+            "isolated": "在设备沙箱中运行",
+            "full-access": "在设备沙箱之外运行",
+            "unavailable": "设备沙箱当前不可用"
+          }
+        },
+        "realmWhy": {
+          "server": "它拥有内核的权限，可以访问服务器能访问的数据和服务。原因是它声明了隔离进程还不支持的能力：",
+          "browser": "它以正在查看页面的已登录用户的浏览器会话运行。原因是它带有在页面中运行的代码：",
+          "device": "它以设备用户的权限在设备沙箱之外运行。原因是它声明了沙箱之外的服务："
+        },
+        "hostAvailableInProcess": "平台的服务器隔离可用，但这个插件仍会在内核进程中运行。",
+        "reason": {
+          "familyCount": "{family} · {count} 项",
+          "provider": "提供 {point}（该扩展点还没有隔离形式）",
+          "config": "部署配置超出隔离进程支持的范围"
+        },
+        "acknowledgeAll": "我确认授予{realms}完全访问权限。",
+        "realmAck": {
+          "server": "服务器",
+          "browser": "浏览器",
+          "device": "设备"
+        },
+        "family": {
+          "provides": "提供扩展点",
+          "provides_standard": "提供标准扩展点",
+          "requires": "使用扩展点",
+          "optional": "可选使用扩展点",
+          "requires_custodian": "管理扩展点的资源",
+          "optional_custodian": "可选管理扩展点的资源",
+          "config_deployment": "部署配置",
+          "config_deployment_secret": "部署配置中的密钥",
+          "table": "数据表",
+          "permissions_secrets": "读取密钥",
+          "permissions_storage": "对象存储",
+          "permissions_kv": "键值存储",
+          "permissions_lock": "分布式锁",
+          "permissions_bus": "消息总线",
+          "permissions_queue": "任务队列",
+          "permissions_outbox": "事务发件箱",
+          "permissions_http": "HTTP 路由",
+          "permissions_tools": "工具",
+          "permissions_hooks_observe": "观察钩子",
+          "permissions_hooks_sensitive": "敏感钩子",
+          "permissions_hooks_policy": "策略钩子",
+          "permissions_models": "模型",
+          "permissions_network": "网络访问",
+          "permissions_client": "客户端代码",
+          "client": "客户端代码",
+          "ui_view": "界面视图",
+          "ui_embed": "嵌入页面",
+          "ui_component": "界面组件",
+          "ui_query": "界面查询",
+          "ui_action": "界面操作",
+          "setup_check": "配置检查",
+          "permissions_dialin": "设备拨入",
+          "permissions_deviceaccess": "设备访问",
+          "permissions_deviceaccess_loopbackports": "设备本机端口",
+          "permissions_deviceaccess_siteaccess": "设备站点访问",
+          "permissions_deviceaccess_host": "设备上的主机服务",
+          "permissions_triggers": "触发器",
+          "permissions_inbox": "收件箱",
+          "permissions_agents": "智能体",
+          "permissions_conversations": "会话",
+          "permissions_people": "成员信息",
+          "migration_warnings": "数据库迁移警告",
+          "permissions_fullaccess_rawegress": "不经代理的出站网络",
+          "unknown": "无法识别的权限"
+        },
+        "realmName": {
+          "server": "服务器",
+          "browser": "浏览器",
+          "device": "设备"
         }
       }
     },
@@ -6704,7 +6810,9 @@
       "impactNone": "其他都不变。",
       "ack": "我已看过新增的敏感权限和警告",
       "ackHint": "这次更新新增了敏感权限或迁移警告，确认前请看一下。",
-      "importedNotUpdated": "{version} 已加入插件的版本，但平台没能更新到它，错误码 {code}。平台仍在 {from}，扩展和权限没有变，可以在插件页重试「更新到 {version}」。"
+      "importedNotUpdated": "{version} 已加入插件的版本，但平台没能更新到它，错误码 {code}。平台仍在 {from}，扩展和权限没有变，可以在插件页重试「更新到 {version}」。",
+      "fullAccess": "新版本需要{realms}完全访问权限。勾选确认后，更新会同时批准它的权限。",
+      "fullAccessBlocked": "新版本的权限缺少用途，更新后它会等待重新发布的版本才能获得批准。"
     },
     "errorDetail": {
       "host": "主机：{host}",

@@ -1,0 +1,125 @@
+import { describe, expect, it } from "vitest";
+import {
+  type PermissionReviewRow,
+  permissionReviewModel,
+  type RevisionPermissionReview,
+  shortKey,
+} from "../src/lib/permission-review";
+
+/** The confirm page's view model (option A, #1512): realms with reasons, tiers grouped. */
+
+const row = (
+  key: string,
+  family: string,
+  risk: PermissionReviewRow["risk"],
+  en = "Drives the browser",
+): PermissionReviewRow => ({
+  key,
+  family,
+  zh: en,
+  en,
+  risk,
+  reason: null,
+  change: "added",
+});
+
+const review = (
+  rows: PermissionReviewRow[],
+  realms: RevisionPermissionReview["display"]["execution"]["realms"],
+): RevisionPermissionReview => ({
+  hash: `review:v1:${"1".repeat(64)}`,
+  acknowledge: Object.keys(realms) as RevisionPermissionReview["acknowledge"],
+  display: {
+    rows,
+    missingPurposes: [],
+    unknownKeys: [],
+    removed: [],
+    execution: { realms },
+    approvalScope: { mode: "optional", orgs: [] },
+    publisher: { evidence: "none" },
+    previous: null,
+  },
+});
+
+describe("permissionReviewModel", () => {
+  it("groups by family and identical purpose, folds standard and leaves the full-access rows out", () => {
+    const r = review(
+      [
+        row("execution.full-access:server", "execution.full-access", "fullAccess"),
+        row("permissions.tools:browser_click", "permissions.tools", "standard"),
+        row("permissions.tools:browser_type", "permissions.tools", "standard"),
+        row("permissions.tools:browser_shot", "permissions.tools", "standard", "Takes screenshots"),
+        row("permissions.http:POST /ui/stream-ticket", "permissions.http", "sensitive", "Streams"),
+        row("permissions.http:GET /ui/state", "permissions.http", "sensitive", "Streams"),
+      ],
+      { server: ["permissions.http:POST /ui/stream-ticket", "permissions.http:GET /ui/state"] },
+    );
+    const model = permissionReviewModel(r);
+    expect(model.attention.map((t) => t.risk)).toEqual(["sensitive"]);
+    expect(model.attention[0]?.groups).toEqual([
+      {
+        family: "permissions.http",
+        zh: "Streams",
+        en: "Streams",
+        reason: null,
+        keys: ["POST /ui/stream-ticket", "GET /ui/state"],
+      },
+    ]);
+    const standard = model.quiet[0];
+    expect(standard).toMatchObject({ risk: "standard", count: 3, purposes: 2 });
+    expect(standard?.groups.map((g) => g.keys)).toEqual([
+      ["browser_click", "browser_type"],
+      ["browser_shot"],
+    ]);
+  });
+
+  it("names where each realm runs and counts the forcing keys by family", () => {
+    const r = review(
+      [
+        row("permissions.http:GET /a", "permissions.http", "sensitive"),
+        row("permissions.http:GET /b", "permissions.http", "sensitive"),
+      ],
+      {
+        server: [
+          "host.no-isolation",
+          "execution.provider.unsupported:context@1",
+          "permissions.http:GET /a",
+          "permissions.http:GET /b",
+        ],
+      },
+    );
+    const [server, browser] = permissionReviewModel(r, {
+      server: "full-access",
+      browser: "none",
+      device: "none",
+    }).realms;
+    expect(server).toEqual({
+      realm: "server",
+      placement: "full-access",
+      reasons: [
+        { kind: "host" },
+        { kind: "provider", point: "context@1" },
+        { kind: "family", family: "permissions.http", count: 2 },
+      ],
+    });
+    expect(browser).toEqual({ realm: "browser", placement: "none", reasons: [] });
+  });
+
+  it("lists the device only with full access; without a live placement reads the display's", () => {
+    const realms = permissionReviewModel(review([], {})).realms;
+    expect(realms.map((r) => [r.realm, r.placement])).toEqual([
+      ["server", "none"],
+      ["browser", "none"],
+    ]);
+    const device = permissionReviewModel(
+      review([], { device: ["permissions.deviceaccess.host:svc"] }),
+    ).realms;
+    expect(device.map((r) => r.realm)).toEqual(["server", "browser", "device"]);
+  });
+
+  it("shortKey drops the family prefix only", () => {
+    expect(shortKey("permissions.tools:browser_click")).toBe("browser_click");
+    expect(shortKey("permissions.http:POST /a:b")).toBe("POST /a:b");
+    expect(shortKey("permissions.secrets")).toBe("permissions.secrets");
+  });
+});

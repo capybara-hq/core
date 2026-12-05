@@ -217,3 +217,63 @@ describe("ObjectRow compact styles", () => {
     expect(decl('.cb-object-row:not([data-skeleton="true"]) .cb-object-text').gap).toBe("0");
   });
 });
+
+describe("ObjectRow compact meta line", () => {
+  // jsdom draws no pseudo-elements, so the phone line is composed here the way the browser lays out
+  // the flex row: items sorted by `order` (default 0), then by source position (`::before` first,
+  // the meta text, `::after` last), each pseudo drawn only when its compact rule matches the meta.
+  const rules = parseCss(css("templates.css")).filter(
+    (r) => r.at === "not all and (min-width: 600px)",
+  );
+  const pseudo = (meta: HTMLElement, which: "::before" | "::after") =>
+    rules
+      .flatMap((r) => r.selector.split(",").map((s) => ({ s: s.trim(), d: r.decls })))
+      .filter(({ s, d }) => s.endsWith(which) && d.content !== undefined)
+      .filter(({ s }) => meta.matches(s.slice(0, -which.length)))
+      .map(({ d }) => d);
+  const drawn = (meta: HTMLElement) => {
+    const items: { order: number; source: number; text: string }[] = [
+      { order: 0, source: 0, text: meta.querySelector(".cb-object-meta-text")?.textContent ?? "" },
+    ];
+    for (const which of ["::before", "::after"] as const) {
+      for (const d of pseudo(meta, which)) {
+        const content = d.content ?? "";
+        const text =
+          content === "attr(data-state)"
+            ? (meta.getAttribute("data-state") ?? "")
+            : content.replace(/^"(.*)"$/, "$1");
+        items.push({
+          order: Number(d.order ?? "0"),
+          source: which === "::before" ? -1 : 1,
+          text,
+        });
+      }
+    }
+    return items
+      .sort((a, b) => a.order - b.order || a.source - b.source)
+      .map((it) => it.text)
+      .join("");
+  };
+
+  it("puts one separator between the meta and the state, none before the meta", () => {
+    renderAtClass(
+      390,
+      list([
+        without(row({ meta: ["v0.1.0"], state: { label: "待确认", tone: "warn" } }), "description"),
+      ]),
+    );
+    const meta = screen.getByRole("listitem").querySelector(".cb-object-meta") as HTMLElement;
+    const line = drawn(meta);
+    expect(line).toBe("v0.1.0 · 待确认");
+    expect(line.trimStart().startsWith("·")).toBe(false);
+  });
+
+  it("a state alone draws no separator", () => {
+    renderAtClass(
+      390,
+      list([without(row({ state: { label: "待确认", tone: "warn" } }), "description")]),
+    );
+    const meta = screen.getByRole("listitem").querySelector(".cb-object-meta") as HTMLElement;
+    expect(drawn(meta)).toBe("待确认");
+  });
+});

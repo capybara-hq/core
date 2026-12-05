@@ -427,6 +427,11 @@
     if (o.compact) {
       return `<div class="r-actionrow" data-part="action-row" data-compact><span class="r-actionrow-text"><span class="r-dot" aria-hidden="true"></span> ${esc(A.unsaved)}</span><div class="r-actionrow-line"><button class="r-btn" data-variant="default" data-part="action-secondary">${esc(A.discard)}</button></div><div class="r-actionrow-line"><button class="r-btn" data-variant="primary" data-part="action-primary">${esc(A.save)}</button></div></div>`;
     }
+    // Consent (spec §4.4): the acknowledgement checkbox in ink in the info slot, the row growing
+    // only when the sentence wraps; Cancel · the primary (disabled until it is checked).
+    if (o.consent) {
+      return `<div class="r-actionrow" data-part="action-row" data-consent><span class="r-actionrow-consent" data-part="action-row-consent"><span class="r-tp-check"><span class="r-tp-box" data-state="unchecked"></span><span>${esc(A.consent)}</span></span></span><button class="r-btn" data-variant="default" data-part="action-secondary">${esc(A.cancel)}</button><button class="r-btn" data-variant="primary" data-part="action-primary" disabled>${esc(A.approve)}</button></div>`;
+    }
     if (o.clean) {
       return `<div class="r-actionrow"><span class="r-actionrow-text">${esc(A.clean)}</span><button class="r-btn" data-variant="primary" disabled>${esc(A.save)}</button></div>`;
     }

@@ -9,10 +9,29 @@ import {
   StatusMark,
   Text,
 } from "@capybara-hq/design";
+import { useState } from "react";
 import { DETAIL_KPIS } from "../fixtures";
 import { Row, Section } from "../frame";
 
 const noop = () => {};
+
+/** The consent state (§4.4): the primary waits on the acknowledgement. */
+function ConsentActionRow() {
+  const [checked, setChecked] = useState(false);
+  return (
+    <ActionRow
+      consent={[
+        {
+          label: "我已了解此扩展可读写工作区文件并访问 api.github.com，同意授予以上权限",
+          checked,
+          onChange: setChecked,
+        },
+      ]}
+      cancel={{ label: "取消", onSelect: noop }}
+      primary={{ label: "批准", disabled: !checked, onSelect: noop }}
+    />
+  );
+}
 
 /** Spec §4: the App Shell layers on their own (the template routes show them together). */
 export function ShellSection() {
@@ -60,6 +79,20 @@ export function ShellSection() {
       <Row label="ActionRow · 无改动">
         <Grid columns={1}>
           <ActionRow unsaved={0} primary={{ label: "保存", disabled: true, onSelect: noop }} />
+        </Grid>
+      </Row>
+      <Row label="ActionRow · 确认（勾选后才能批准）">
+        <Grid columns={1}>
+          <ConsentActionRow />
+        </Grid>
+      </Row>
+      <Row label="ActionRow · 说明（无可确认项）">
+        <Grid columns={1}>
+          <ActionRow
+            note="此版本不能批准"
+            cancel={{ label: "取消", onSelect: noop }}
+            primary={{ label: "批准", disabled: true, onSelect: noop }}
+          />
         </Grid>
       </Row>
       <Row label="SafeModeBanner">

@@ -14,13 +14,24 @@ export const CatalogItemsQuery = z.object({
 
 const CatalogVersion = z.string().min(1).max(256);
 export const CatalogUpdatePreviewBody = z.object({ version: CatalogVersion }).strict();
-export const CatalogUpdateBody = z
-  .object({ version: CatalogVersion, diffHash: CatalogHash })
-  .strict();
 /** The per-realm full-access acknowledgement of a confirm (plan task 1.3d; shared with 1.4a). */
 export { FullAccessAcknowledgementBody } from "../extensions/permissions.schemas.js";
 
 import { FullAccessAcknowledgementBody } from "../extensions/permissions.schemas.js";
+
+/**
+ * `PUT items/:id/update`: the preview's `diffHash`, and optionally the full-access
+ * acknowledgement of the target revision's review (the preview's `extension.review`, #1512): with
+ * it the update approves that revision in its own transaction, as the confirm page would. A human
+ * security consent: the Platform operation never passes it.
+ */
+export const CatalogUpdateBody = z
+  .object({
+    version: CatalogVersion,
+    diffHash: CatalogHash,
+    fullAccessAcknowledgement: FullAccessAcknowledgementBody.optional(),
+  })
+  .strict();
 
 /** `POST imports/:stagingId/update`: the import review's hash and the update preview's. */
 export const CatalogImportUpdateBody = z

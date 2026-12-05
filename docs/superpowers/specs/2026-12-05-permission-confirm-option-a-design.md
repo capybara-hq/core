@@ -132,9 +132,13 @@ is needed for it.
 update (`imports/:stagingId/update`) and the import confirm already take.
 
 - **Preview.** `POST items/:id/update/preview` adds `extension.review` when the update moves the
-  extension to a new revision: `{ hash, acknowledge, consent, blocked? }`, the permission review the
-  target revision gets once installed, computed by `ExtensionPermissions` from the target package
-  (by sha256), the item's scope and the target version's catalog evidence, the same review
+  extension to a new revision: `{ hash, acknowledge, consent, blocked?, display, warnings }`, the
+  permission review the target revision gets once installed (its display, and the package's risky
+  migration statements), computed by `ExtensionPermissions` from the package the diff installs
+  (its sha256, never looked up by version: a `+git.<sha12>` re-import shares its manifest
+  version), the item's scope and the publisher evidence the update records (verified for an
+  official marketplace revision the update proves, whose proof it writes in its transaction), the
+  same review
   `GET …/extension-permissions/:name/review` returns after the install. It is not in `diffHash`
   (display only, like `guideChanges`). The staged-import preview leaves it out (its import review
   carries the review).
@@ -158,18 +162,29 @@ update (`imports/:stagingId/update`) and the import confirm already take.
 
   Without an acknowledgement nothing changes: the revision waits for the confirm page when it
   needs action (section 3 leads there).
-- **Who may acknowledge.** Exactly as the staged-import update: the HTTP route takes it from the
-  super admin's session or personal token (the route is `@SuperAdmin()`, the audit records the
-  token id); the Platform tool never does. `plugins.update` lists `fullAccessAcknowledgement` in
-  its `omits` (the parity test then accepts the route field it leaves out), never passes one, and
-  gains a handoff link card to the plugin's Extension tab (whose callout leads to the confirm
-  page) when its result's extension still needs approval.
+- **Who may acknowledge.** Only a super admin's web session. A request authenticated by a
+  personal access token that carries `fullAccessAcknowledgement` is refused (403
+  `extension.full_access_ack_token_refused`, "acknowledge full access in the web console") on
+  every route that takes one: `PUT items/:id/update`, `POST imports/:stagingId/confirm`,
+  `POST imports/:stagingId/update` and `POST extension-permissions/:name/approve` (token writes
+  may only narrow). The same calls without an acknowledgement keep working from a token. The
+  Platform tool never sends one: `plugins.update` lists `fullAccessAcknowledgement` in its `omits`
+  (the parity test then accepts the route field it leaves out), and hands off to the plugin's
+  Extension tab (whose callout leads to the confirm page) when its result's extension still needs
+  the legacy approval or `permissionReviewPending` (the moved revision's review is not a
+  continuation and this update recorded no grant).
+- **Blocked reviews.** A review blocked by missing purposes or unknown keys mints no grant, so a
+  full-access acknowledgement of it is refused (409 `extension.permission_review_blocked`) on the
+  update and on the approve route. A plain approve (no acknowledgement) of a blocked review keeps
+  writing the legacy snapshot with the grant skipped: it governs admission until plan task 1.5a,
+  and the fake extensions and purpose-less plugins rely on it. (The import confirm keeps
+  completing a blocked import with its grant skipped.)
   Approving permissions stays a human security consent: no agent or unattended path writes a
   grant. `imports/:stagingId/update` and `imports/:stagingId/confirm` stay `human-only`
   exclusions.
 
-A revision's publisher evidence is read from its catalog version row (item, version, extension
-package), for the installed revision and for an update's target alike; it was read from the
+A revision's publisher evidence is read from its catalog version row (item and extension package,
+the newest import of that package), for the installed revision and for an update's target alike; it was read from the
 enabled installs only, so a disabled install read `none`.
 
 ### 4.3 Errors and audit
@@ -205,9 +220,12 @@ No other new component: the page uses `Card`, `ItemList` / `ItemListItem`, `Badg
   consent into its ActionRow.
 - The confirm page view, the 待确认 page and the 扩展 tab as in sections 2 and 3.
 - `PlatformUpdateDialog` (the plugin page's 更新到): when `preview.extension.review` needs
-  acknowledging (non-empty `acknowledge`, not blocked, consent `review`) it shows a `warn` Callout
-  naming the realms and the acknowledgement checkbox; 更新 stays disabled until it is checked and
-  the body sends `fullAccessAcknowledgement`. A blocked target says it will wait for a republished
+  acknowledging (non-empty `acknowledge`, not blocked, consent `review`) the confirmation happens
+  in the dialog, as on the confirm page: a `warn` Callout naming the realms, the review's parts
+  from the same view model (`PermissionReviewSections`: the cards' parts under headings, since the
+  dialog is a box), the target's risky migration statements with their 我已了解敏感项 checkbox, and
+  the acknowledgement checkbox; 更新 stays disabled until both are checked and the body sends
+  `fullAccessAcknowledgement`. A blocked target says it will wait for a republished
   version. Otherwise unchanged.
 - i18n zh and en for every string; zh says 平台 / 超级管理员 / 智能体.
 

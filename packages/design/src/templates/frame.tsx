@@ -326,10 +326,10 @@ export function LoadingInspector({
 
 /**
  * The action row of a loading page: the row stays, nothing is known to save or cancel yet, so its
- * buttons are disabled and it says nothing about unsaved changes (spec §5.3).
+ * buttons are disabled and it says nothing about unsaved changes, consent or a note (spec §5.3).
  */
 export function loadingActionRow(row: ActionRowProps): ActionRowProps {
-  const { unsaved: _u, errors: _e, ...rest } = row;
+  const { unsaved: _u, errors: _e, consent: _c, note: _n, ...rest } = row;
   return {
     ...rest,
     ...(row.cancel ? { cancel: { ...row.cancel, disabled: true } } : {}),
