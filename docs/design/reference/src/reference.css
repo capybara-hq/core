@@ -5862,39 +5862,41 @@ textarea {
   margin-top: calc((var(--cb-control-dense) - 12px) / 2);
 }
 
-@media not all and (min-width: 600px) {
-  .r-callout:has(> .r-callout-actions) {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: flex-start;
-    row-gap: var(--cb-space-2);
-  }
-  .r-callout:has(> .r-callout-actions) > i {
-    margin-top: calc((var(--cb-type-body-line) - 16px) / 2);
-  }
-  .r-callout[data-framed="false"]:has(> .r-callout-actions) > i {
-    margin-top: calc((var(--cb-type-prose-small-line) - 12px) / 2);
-  }
-  .r-callout[data-framed="false"]:has(> .r-callout-actions) > .r-callout-text {
-    padding-block: 0;
-  }
-  .r-callout-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--cb-space-2);
-    grid-column: 2;
-    min-width: 0;
-  }
-  .r-callout > .r-callout-actions > .r-btn {
-    height: auto;
-    min-height: var(--cb-control-dense);
-    max-width: 100%;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-  .r-callout[data-framed="false"] > .r-callout-actions > .r-btn {
-    margin-inline-start: 0;
-  }
+[data-mobile-sizes] .r-callout:has(> .r-callout-actions) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: flex-start;
+  row-gap: var(--cb-space-2);
+}
+[data-mobile-sizes] .r-callout:has(> .r-callout-actions) > svg {
+  margin-top: calc((var(--cb-type-body-line) - 16px) / 2);
+}
+[data-mobile-sizes] .r-callout[data-framed="false"]:has(> .r-callout-actions) > svg {
+  margin-top: calc((var(--cb-type-prose-small-line) - 12px) / 2);
+}
+[data-mobile-sizes] .r-callout[data-framed="false"]:has(> .r-callout-actions) > .r-callout-text {
+  padding-block: 0;
+}
+[data-mobile-sizes] .r-callout-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--cb-space-2);
+  grid-column: 2;
+  min-width: 0;
+}
+[data-mobile-sizes] .r-callout > .r-callout-actions > .r-btn {
+  height: auto;
+  min-height: var(--cb-control-dense);
+  max-width: 100%;
+  padding-inline: var(--cb-space-4);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+[data-mobile-sizes] .r-callout[data-framed="false"] > .r-callout-actions > .r-btn {
+  margin-inline-start: 0;
+}
+[data-mobile-sizes] .r-callout[data-tone="warn"] > svg {
+  color: var(--cb-warn);
 }
 
 /* CardGrid and ObjectCard (spec §6.34, ruling P4-15): cards on the page ground, one box each. */
