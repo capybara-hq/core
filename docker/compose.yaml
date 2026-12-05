@@ -10,8 +10,8 @@
 # CAPYBARA_DB_*_PASSWORD values in .env and stop api, worker and gateway before that init, which
 # converts it to split roles (docs/deploy/upgrade.md).
 #
-# This file and .env are all you need on the host. Conversation sandboxes use the host Docker
-# socket through sandbox-proxy and pull their images from ghcr.io on first use.
+# This file, db-roles.sql beside it and .env are all you need on the host. Conversation sandboxes
+# use the host Docker socket through sandbox-proxy and pull their images from ghcr.io on first use.
 # Local build from a checkout instead of pulling:
 #   docker compose -f compose.yaml -f compose.build.yaml build
 # Needs Docker Compose v2.23 or newer (inline `configs: content:`).
@@ -54,8 +54,10 @@ x-images:
   api: &api-image ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-api:${CAPYBARA_VERSION:-0.1.0-rc.175}
 
 x-kernel-env: &kernel-env
-  # The serving login (no ownership, no RLS bypass); passwords are hex: they go into URLs.
-  CAPYBARA_DB__URL: postgres://capybara_runtime:${CAPYBARA_DB_RUNTIME_PASSWORD:?set CAPYBARA_DB_RUNTIME_PASSWORD in .env (openssl rand -hex 24)}@postgres:5432/capybara
+  # The serving login (no ownership, no RLS bypass); passwords are hex: they go into URLs. No
+  # `:?` here, so an override that sets the whole URL needs no password variable: db-roles and
+  # init refuse to run with a missing one instead.
+  CAPYBARA_DB__URL: postgres://capybara_runtime:${CAPYBARA_DB_RUNTIME_PASSWORD:-}@postgres:5432/capybara
   CAPYBARA_DB__MODE: split
   CAPYBARA_DB__RLS: enforce
   CAPYBARA_REDIS__URL: redis://valkey:6379
@@ -141,9 +143,10 @@ services:
   # passwords alone and re-applies the grants (idempotent). It also closes the bundled cluster's
   # maintenance database "postgres" to PUBLIC: split roles refuse to start while any database of
   # the cluster admits PUBLIC (nothing here connects to it; the superuser needs no grant).
-  # Pointing this service at a cluster whose other databases belong to someone else (an override
-  # of PGHOST), set CAPYBARA_DB_CLOSE_POSTGRES_DATABASE to false there and close them with their
-  # owners (docs/deploy/README.md, the cluster rule).
+  # It does so only on the bundled host (PGHOST postgres) with CAPYBARA_DB_CLOSE_POSTGRES_DATABASE
+  # true: an override that points it at another cluster never touches that cluster's databases;
+  # their owners close them (docs/deploy/README.md, the cluster rule; docs/deploy/upgrade.md,
+  # External PostgreSQL and overrides).
   db-roles:
     image: pgvector/pgvector:pg17
     depends_on:
@@ -168,6 +171,10 @@ services:
       - |
         set -eu
         test -f /db-roles.sql || { echo "Place db-roles.sql next to compose.yaml" >&2; exit 1; }
+        missing() { echo "db-roles: set $$1 in .env (openssl rand -hex 24)" >&2; exit 1; }
+        [ -n "$${CAPYBARA_DB_OWNER_PASSWORD}" ] || missing CAPYBARA_DB_OWNER_PASSWORD
+        [ -n "$${CAPYBARA_DB_RUNTIME_PASSWORD}" ] || missing CAPYBARA_DB_RUNTIME_PASSWORD
+        [ -n "$${CAPYBARA_DB_PROVISIONER_PASSWORD}" ] || missing CAPYBARA_DB_PROVISIONER_PASSWORD
         {
           cat <<'PSQL'
         \getenv legacy_role CAPYBARA_DB_LEGACY_ROLE
@@ -182,7 +189,7 @@ services:
         SELECT pg_catalog.set_config('capybara.bootstrap_provisioner_password', :'provisioner_pw', true) IS NOT NULL AS configured \gset
         SELECT pg_catalog.set_config('capybara.bootstrap_provisioner_connection_limit', :'provisioner_limit', true) IS NOT NULL AS configured \gset
         PSQL
-          if [ "$${CAPYBARA_DB_CLOSE_POSTGRES_DATABASE}" = "true" ]; then
+          if [ "$${CAPYBARA_DB_CLOSE_POSTGRES_DATABASE}" = "true" ] && [ "$${PGHOST}" = "postgres" ]; then
             cat <<'PSQL'
         DO $$bundled$$
         BEGIN
@@ -316,14 +323,14 @@ services:
     environment:
       <<: *kernel-env
       # The schema owner, for capybara migrate only.
-      CAPYBARA_DB__MIGRATION_URL: ${CAPYBARA_DB__MIGRATION_URL:-postgres://capybara_owner:${CAPYBARA_DB_OWNER_PASSWORD:?set CAPYBARA_DB_OWNER_PASSWORD in .env (openssl rand -hex 24)}@postgres:5432/capybara}
+      CAPYBARA_DB__MIGRATION_URL: ${CAPYBARA_DB__MIGRATION_URL:-postgres://capybara_owner:${CAPYBARA_DB_OWNER_PASSWORD:-}@postgres:5432/capybara}
       # The bootstrap administrator (the bundled superuser), for the one-shot conversion of a
       # database that still runs one login; on a converted database migrate only checks the
       # persisted mode with it. Set CAPYBARA_DB__EXTENSION_PROVISIONING_URL= (empty) in .env to
       # leave it out once the database is converted.
-      CAPYBARA_DB__EXTENSION_PROVISIONING_URL: ${CAPYBARA_DB__EXTENSION_PROVISIONING_URL-postgres://capybara:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/capybara}
+      CAPYBARA_DB__EXTENSION_PROVISIONING_URL: ${CAPYBARA_DB__EXTENSION_PROVISIONING_URL-postgres://capybara:${POSTGRES_PASSWORD:-}@postgres:5432/capybara}
       # The provisioner login init converts and reconciles with (the worker has it too).
-      CAPYBARA_DB__PROVISIONER_URL: &provisioner-url ${CAPYBARA_DB__PROVISIONER_URL:-postgres://capybara_provisioner:${CAPYBARA_DB_PROVISIONER_PASSWORD:?set CAPYBARA_DB_PROVISIONER_PASSWORD in .env (openssl rand -hex 24)}@postgres:5432/capybara}
+      CAPYBARA_DB__PROVISIONER_URL: &provisioner-url ${CAPYBARA_DB__PROVISIONER_URL:-postgres://capybara_provisioner:${CAPYBARA_DB_PROVISIONER_PASSWORD:-}@postgres:5432/capybara}
       CAPYBARA_INIT_ADMIN_LOGIN: ${CAPYBARA_INIT_ADMIN_LOGIN:-admin}
       CAPYBARA_INIT_ADMIN_NAME: ${CAPYBARA_INIT_ADMIN_NAME:-Administrator}
     secrets:
@@ -335,6 +342,15 @@ services:
       - -c
       - |
         set -e
+        # A URL built from a password missing in .env has an empty password: refuse before
+        # anything connects (an override's own URLs pass)
+        empty_password() {
+          case "$$1" in *://*:@*) echo "init: set $$2 in .env (openssl rand -hex 24)" >&2; exit 1 ;; esac
+        }
+        empty_password "$${CAPYBARA_DB__URL}" CAPYBARA_DB_RUNTIME_PASSWORD
+        empty_password "$${CAPYBARA_DB__MIGRATION_URL:-}" CAPYBARA_DB_OWNER_PASSWORD
+        empty_password "$${CAPYBARA_DB__PROVISIONER_URL:-}" CAPYBARA_DB_PROVISIONER_PASSWORD
+        empty_password "$${CAPYBARA_DB__EXTENSION_PROVISIONING_URL:-}" POSTGRES_PASSWORD
         if [ -z "$${CAPYBARA_DB__MIGRATION_URL}" ]; then
           unset CAPYBARA_DB__MIGRATION_URL
         fi

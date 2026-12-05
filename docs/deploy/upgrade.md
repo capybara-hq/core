@@ -236,7 +236,8 @@ didn't change; otherwise take the compose file of the release too. `db-roles.sql
 became the Compose default, `compose.yaml` needs three more values in `.env`, and the first `up`
 with it converts a database the earlier default ran with one login (the `capybara` superuser):
 
-1. Add the three login passwords to `.env` (`config` fails without them, naming each):
+1. Add the three login passwords to `.env` (`db-roles` and `init` refuse to run without them,
+   naming each):
 
    ```bash
    {
@@ -267,6 +268,69 @@ The database needs PostgreSQL 16 or newer for split roles (the bundled image is 
 passwords: later starts leave them in the database as they are, so a changed value in `.env` alone
 breaks the connections. To keep the superuser out of later `init` runs, set
 `CAPYBARA_DB__EXTENSION_PROVISIONING_URL=` (empty) in `.env` once the database is converted.
+
+**External PostgreSQL and overrides.** A deployment whose `compose.override.yaml` points the
+kernel at another database (prod's layout) gets these changes from the same release:
+
+- `db-roles` now starts on every `up`, against the bundled `postgres` service (`PGHOST: postgres`),
+  and `init` waits for it. Either run `db-roles.sql` yourself as that cluster's bootstrap
+  administrator ([Prepare separate PostgreSQL logins](README.md#prepare-separate-postgresql-logins))
+  and profile the service out, relaxing `init`'s dependencies:
+
+  ```yaml
+  # compose.override.yaml
+  services:
+    postgres:
+      profiles: ["bundled-postgres"]    # when you don't run the bundled database either
+    db-roles:
+      profiles: ["db-roles"]
+    init:
+      depends_on:
+        postgres: { condition: service_healthy, required: false }
+        db-roles: { condition: service_completed_successfully, required: false }
+  ```
+
+  or point the service at your cluster (`PGHOST`, `PGUSER`, `PGPASSWORD` of its bootstrap
+  administrator, and `postgres: { required: false }` as above). With another `PGHOST` it never
+  closes that cluster's `postgres` database (only the bundled one, and only while
+  `CAPYBARA_DB_CLOSE_POSTGRES_DATABASE` is `"true"`); close the other databases with their owners
+  (the cluster rule).
+- The database URLs: set `CAPYBARA_DB__URL` (the runtime login) in the override's environment of
+  `init`, `api`, `worker` and `gateway`, and `CAPYBARA_DB__MIGRATION_URL` and
+  `CAPYBARA_DB__PROVISIONER_URL` as whole URLs in `.env` (or in the override for `init` and the
+  worker). URLs you supply need no `CAPYBARA_DB_*_PASSWORD` variables: interpolation never requires
+  them, and `init` refuses only a URL Compose built from a missing password. `POSTGRES_PASSWORD`
+  still needs a value, as before (the `postgres` and `db-roles` services interpolate it).
+- `CAPYBARA_DB__MODE=split` and `CAPYBARA_DB__RLS=enforce` are now the defaults of every kernel role.
+  A deployment that ran `db.rls` off or scoped, or still one login, starts in enforce (and split mode
+  refuses a database that was not converted) unless it keeps its values in the override:
+
+  ```yaml
+  x-db-mode: &db-mode
+    CAPYBARA_DB__MODE: single         # until you convert
+    CAPYBARA_DB__RLS: "off"           # or scoped: the value you ran
+  services:
+    init:
+      environment:
+        <<: *db-mode
+        CAPYBARA_DB__PROVISIONER_URL: ""             # init's shell unsets empty URLs
+        CAPYBARA_DB__EXTENSION_PROVISIONING_URL: ""
+    api: { environment: *db-mode }
+    worker:
+      environment:
+        <<: *db-mode
+        CAPYBARA_DB__PROVISIONER_URL: !reset null    # block style: !reset needs it
+    gateway: { environment: *db-mode }
+  ```
+
+  Single mode refuses a provisioner URL, hence the `!reset` (Compose 2.24.4 or newer). Keep all
+  of this in the one override file that also sets the URLs: tested with Compose 5.8, a `!reset` in
+  a later `-f` file does not remove a key when an earlier override also sets that service's
+  `environment`.
+- `CAPYBARA_DB__EXTENSION_PROVISIONING_URL` defaults to the bundled superuser. On an external
+  database, after the conversion, set it **empty** in `.env`
+  (`CAPYBARA_DB__EXTENSION_PROVISIONING_URL=`); removing the line brings that default back, which
+  points `init` at the `postgres` service.
 
 **Split database roles: init converts once, then reconciles every login.** In split mode
 (`db.mode: split`, PostgreSQL 16 or newer) `init` needs `CAPYBARA_DB__PROVISIONER_URL` (the

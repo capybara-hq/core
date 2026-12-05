@@ -56,7 +56,7 @@ cd docker
   echo "CAPYBARA_SETUP_TOKEN=$(openssl rand -hex 16)"     # the setup page asks for it
 } > .env
 docker compose up -d
-docker compose ps -a     # createbuckets and init exit 0; the other services stay running
+docker compose ps -a     # db-roles, createbuckets and init exit 0; the other services stay running
 ```
 
 1. Open <http://localhost:3000> (use `localhost`: over plain http on another host name, browsers

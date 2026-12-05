@@ -18,7 +18,7 @@ BEGIN
     coalesce(current_setting('capybara.bootstrap_provisioner_password', true), '') <> ''
     OR EXISTS (SELECT FROM pg_roles WHERE rolname = 'capybara_provisioner')
   ) THEN
-    RAISE EXCEPTION 'capybara_provisioner and split extension logins need PostgreSQL 16 or newer (server is %); upgrade PostgreSQL or leave capybara.bootstrap_provisioner_password unset to prepare only the owner and runtime logins',
+    RAISE EXCEPTION 'capybara_provisioner and split extension logins need PostgreSQL 16 or newer (server is %); upgrade PostgreSQL or leave capybara.bootstrap_provisioner_password unset to prepare only the owner and runtime logins (Docker Compose: PostgreSQL 16 or newer; the bundled image is 17)',
       current_setting('server_version');
   END IF;
   IF provisioner_limit NOT BETWEEN 1 AND 1000 THEN

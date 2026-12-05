@@ -31,10 +31,10 @@ Compose v2.23 or newer (the file uses inline `configs: content:`).
 
 ### First start
 
-You need only `docker/compose.yaml` and `docker/.env.example` from the repository. The default
-deployment includes conversation sandbox support and needs the host Docker socket at
-`/var/run/docker.sock`. See [Conversation sandboxes](#conversation-sandboxes) for offline builds
-and deployments without a Docker socket.
+You need only `docker/compose.yaml`, `docker/db-roles.sql` (beside it) and `docker/.env.example`
+from the repository. The default deployment includes conversation sandbox support and needs the
+host Docker socket at `/var/run/docker.sock`. See [Conversation sandboxes](#conversation-sandboxes)
+for offline builds and deployments without a Docker socket.
 
 ```bash
 git clone https://github.com/capybara-hq/core.git
@@ -84,7 +84,7 @@ Then start:
 
 ```bash
 docker compose up -d
-docker compose ps -a     # createbuckets and init exit 0; the other services stay running
+docker compose ps -a     # db-roles, createbuckets and init exit 0; the other services stay running
 ```
 
 Open `http://localhost:3000` (`CAPYBARA_WEB_PORT` changes the port).
@@ -437,7 +437,10 @@ init, so the passwords stay in `.env`. Setting `CAPYBARA_DB__MIGRATION_URL`,
 `CAPYBARA_DB__PROVISIONER_URL` or `CAPYBARA_DB__EXTENSION_PROVISIONING_URL` in `.env` to a whole URL
 replaces the one Compose builds (an external database); an empty
 `CAPYBARA_DB__EXTENSION_PROVISIONING_URL=` leaves the superuser out of `init` once the database is
-converted. Use `docker compose config --quiet` to validate interpolation without printing the URLs.
+converted. A missing password does not fail interpolation (so an override with its own URLs needs
+none of them): `db-roles` refuses to run without the three, and `init` refuses a URL Compose built
+from a missing one, each naming the variable. Use `docker compose config --quiet` to validate
+interpolation without printing the URLs.
 
 With split roles, `CAPYBARA_DB__URL` is the runtime URL and `CAPYBARA_DB__MODE=split` is set for
 every process (`init`, `api`, `worker`, `gateway` and the CLI). `CAPYBARA_DB__MODE` alone declares

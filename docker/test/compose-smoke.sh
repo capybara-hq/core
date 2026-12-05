@@ -25,9 +25,9 @@
 #      only the kernel roles (api, worker, gateway) reach it;
 #   7. PostgreSQL 14 on fresh volumes: db-roles fails with a clear error, so init and api never
 #      start;
-#   8. a volume of the earlier single-login layout (one superuser login, no db-roles) converts on
-#      the next `up` with the defaults: db-roles, then init's conversion; the database records
-#      split mode and every extension login is ready;
+#   8. a volume of the earlier single-login layout (one superuser login, no db-roles) with an org
+#      converts on the next `up` with the defaults: db-roles, then init's conversion; the database
+#      records split mode, every extension login is ready, the org reads as capybara_runtime;
 #   and db-roles reruns on every `up` (2, 4) leave the effect relay's grants on extension schemas,
 #   for an enabled and a disabled extension;
 #   and the bootstrap review preseed (plan task 1.3f): the first up applies the release's preseed
@@ -277,6 +277,13 @@ for (const [name, service] of Object.entries(services)) {
 }
 ' "$TMP/isolation-config.json" "$TAG"
 
+
+# A quickstart .env without a login password fails loudly at db-roles, before anything connects
+# (not in interpolation, so an override that sets whole URLs needs no password variables)
+code=0
+missing_out="$(dc run --rm --no-deps -T -e CAPYBARA_DB_RUNTIME_PASSWORD= db-roles 2>&1)" || code=$?
+[ "$code" = "1" ] && grep -qF "db-roles: set CAPYBARA_DB_RUNTIME_PASSWORD in .env" <<<"$missing_out" \
+  || fail "db-roles did not refuse a missing password ($code): $missing_out"
 
 if [ "${ISOLATION_CONFIG_ONLY:-}" = "1" ]; then
   echo "==> validate the base sandbox proxy's inline configuration"
@@ -631,8 +638,11 @@ for _ in $(seq 1 90); do
   sleep 1
 done
 [ "$st" = "disabled" ] || fail "the database login of model-fake was not disabled ($st)"
+DB_ROLES_RUN="$(docker inspect -f '{{.State.StartedAt}}' "$(dc ps -a -q db-roles)")"
 dc up -d --scale worker=2
 wait_healthy api worker gateway web
+[ "$(docker inspect -f '{{.State.StartedAt}}' "$(dc ps -a -q db-roles)")" != "$DB_ROLES_RUN" ] \
+  || fail "the third up did not run db-roles again"
 [ "$(db_roles_exit)" = "0" ] || fail "db-roles exited with $(db_roles_exit) on the third up"
 [ "$(init_exit)" = "0" ] || fail "init exited with $(init_exit) on the third up"
 init_log_has "already exists; skipped" || fail "init did not skip the admin"
@@ -722,11 +732,32 @@ done
 [ "$(docker inspect -f '{{.State.Health.Status}}' "$(dc_old ps -q api)")" = "healthy" ] \
   || fail "the single-login layout did not start"
 old_q() { dc_old exec -T postgres psql -U capybara -d capybara -tAc "$1" | tr -d '[:space:]'; }
+# old_api create NAME | get ID: as the super admin init created (the password file is in .env by
+# now), straight to api inside its container; prints the new org's id, or the org's name.
+old_api() {
+  dc_old exec -T api node -e '
+const [action, arg, login, password] = process.argv.slice(1);
+const base = "http://127.0.0.1:8080";
+const headers = { "content-type": "application/json", "x-capybara-csrf": "1" };
+(async () => {
+  const r = await fetch(`${base}/api/v1/auth/login`, { method: "POST", headers, body: JSON.stringify({ login, password }) });
+  if (!r.ok) throw new Error(`login ${r.status} ${await r.text()}`);
+  headers.cookie = r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+  const res = action === "create"
+    ? await fetch(`${base}/api/v1/orgs`, { method: "POST", headers, body: JSON.stringify({ name: arg }) })
+    : await fetch(`${base}/api/v1/orgs/${arg}`, { headers });
+  const body = await res.json();
+  if (!res.ok) throw new Error(`${action} ${res.status} ${JSON.stringify(body)}`);
+  console.log(action === "create" ? body.org.id : body.org.name);
+})().catch((e) => { console.error(String(e)); process.exit(1); });' "$1" "$2" "$ADMIN" "$PW"
+}
 [ "$(old_q "SELECT mode FROM capybara.database_mode")" = "single" ] || fail "the old layout is not single"
 [ "$(old_q "SELECT tableowner FROM pg_tables WHERE schemaname = 'capybara' AND tablename = 'orgs'")" = "capybara" ] \
   || fail "the old layout's kernel tables do not belong to the single login"
 [ "$(old_q "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'capybara\_%' OR rolname LIKE 'cap\_ext\_%'")" = "0" ] \
   || fail "the old layout has split logins"
+# Data written in the old layout: an org of the super admin
+OLD_ORG="$(old_api create "Before split")" || fail "could not create an org in the single-login layout"
 # The upgrade: the writers stop, then a plain up with the defaults (db-roles, init's conversion)
 dc_old stop api worker gateway
 dc_old up -d api worker gateway
@@ -751,6 +782,8 @@ split_roles "conversion" dc_old
 [ "$(old_q "SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'plugin\_%' AND pg_get_userbyid(nspowner) NOT LIKE 'cap\_ext\_%'")" = "0" ] \
   || fail "a plugin schema does not belong to its extension's login"
 relay_kept plugin_object_store_s3 dc_old || fail "the relay cannot read object-store-s3's handoff after the conversion"
+# The org from before reads through the kernel, now as capybara_runtime under enforce
+[ "$(old_api get "$OLD_ORG")" = "Before split" ] || fail "the org from before the conversion is not readable"
 echo "    converted on up: split mode recorded, every login ready, schemas owned by the extension logins"
 
 echo "PASS: compose smoke"
