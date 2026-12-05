@@ -15,7 +15,8 @@ import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { EmbedTokens } from "../../src/ui/embed-token.js";
-import { approvalsFor, testHost } from "../helpers/extensions.js";
+import { grantDeclaredRevision } from "../helpers/approve-configured-fixture.js";
+import { testHost } from "../helpers/extensions.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;
 let rd: Awaited<ReturnType<typeof startTestRedis>>;
@@ -37,13 +38,13 @@ const host = (opts: { autoApprove?: boolean } = {}) => {
   hosts.push(h);
   return h;
 };
-const approvals = () => approvalsFor(deps.db);
-const snapshot = async (plugin: string) =>
+const grants = async (plugin: string) =>
   kernelDb(deps.db)
-    .selectFrom("extension_permission_snapshots")
+    .selectFrom("extension_revision_grants")
     .selectAll()
     .where("plugin", "=", plugin)
-    .executeTakeFirst();
+    .orderBy("version")
+    .execute();
 const schemaExists = async (schema: string) =>
   (
     await sql<{
@@ -51,12 +52,10 @@ const schemaExists = async (schema: string) =>
     }>`SELECT count(*)::int AS n FROM pg_namespace WHERE nspname = ${schema}`.execute(deps.db)
   ).rows[0]?.n === 1;
 
-/** 用 inspect 计算的权限集合直接批准各插件（模拟 `capybara extensions approve`）。 */
+/** Grants each config-declared fixture's revision (as `capybara bootstrap approve` would). */
 async function approve(...specs: string[]): Promise<void> {
   for (const p of await ExtensionHost.inspect(specs, { [KERNEL_FIXTURE_TRUST]: true })) {
-    await approvals().approve(p.manifest.name, p.manifest.version, p.permissions, {
-      source: "cli",
-    });
+    await grantDeclaredRevision(deps.db, p.facts);
   }
 }
 
@@ -91,7 +90,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   warned.length = 0;
-  await sql`TRUNCATE capybara.extension_permission_snapshots, capybara.audit_events`.execute(
+  await sql`TRUNCATE capybara.extension_revision_grants, capybara.audit_events CASCADE`.execute(
     deps.db,
   );
   await sql`DROP SCHEMA IF EXISTS plugin_perm_a CASCADE`.execute(deps.db);
@@ -100,8 +99,8 @@ afterEach(async () => {
   await Promise.all(hosts.splice(0).map((h) => h.close()));
 });
 
-describe("the permission snapshot gate of ExtensionHost.load", () => {
-  it("无快照 → 待批准、不迁移不加载，warn 日志点名插件与新增项", async () => {
+describe("ExtensionHost.load admits each revision by its own grant", () => {
+  it("no grant → pending, not migrated or loaded; the warning names the plugin and the review", async () => {
     const h = host();
     await h.load([fx("perm-a")]);
     expect(h.manifests()).toEqual([]);
@@ -109,17 +108,17 @@ describe("the permission snapshot gate of ExtensionHost.load", () => {
       {
         plugin: "perm-a",
         version: "0.1.0",
-        reason: "new",
-        added: ["permissions.network:a.example.com", "provides:counter@1", "table:perm_items"],
-        removed: [],
+        reason: "grant",
+        status: "missing_grant",
+        detail: expect.stringContaining("perm-a@0.1.0 has no live grant"),
       },
     ]);
     expect(await schemaExists("plugin_perm_a")).toBe(false);
-    expect(warned.some((w) => w.fields?.plugin === "perm-a" && /approv/i.test(w.msg))).toBe(true);
-    expect(await snapshot("perm-a")).toBeUndefined();
+    expect(warned.some((w) => w.fields?.plugin === "perm-a" && /grant/i.test(w.msg))).toBe(true);
+    expect(await grants("perm-a")).toEqual([]);
   });
 
-  it("批准后加载（迁移照常执行）", async () => {
+  it("loads once granted (its migrations run)", async () => {
     await approve(fx("perm-a"));
     const h = host();
     await h.load([fx("perm-a")]);
@@ -128,111 +127,137 @@ describe("the permission snapshot gate of ExtensionHost.load", () => {
     expect(await schemaExists("plugin_perm_a")).toBe(true);
   });
 
-  it("升级后多一项权限 → 待批准；requires 它的插件不加载并写明原因；optional 它的照常加载", async () => {
+  it("an upgrade without its own grant waits; requires-dependents wait with the reason, optional ones load", async () => {
     await approve(fx("perm-a"), fx("perm-dep"), fx("perm-opt"));
     const h = host();
     await h.load([fx("perm-a-more"), fx("perm-dep"), fx("perm-opt")]);
     expect(h.manifests().map((m) => m.name)).toEqual(["perm-opt"]);
     expect(h.pending()).toEqual([
-      {
-        plugin: "perm-a",
-        version: "0.2.0",
-        reason: "added",
-        added: ["permissions.network:b.example.com"],
-        removed: [],
-      },
+      expect.objectContaining({ plugin: "perm-a", version: "0.2.0", reason: "grant" }),
       {
         plugin: "perm-dep",
         version: "0.1.0",
         reason: "dependency",
-        added: [],
-        removed: [],
         blockedBy: [{ extensionPoint: "counter@1", providers: ["perm-a"] }],
       },
     ]);
     expect(
       warned.some((w) => w.fields?.plugin === "perm-dep" && JSON.stringify(w).includes("perm-a")),
     ).toBe(true);
-    // 快照不变
-    expect((await snapshot("perm-a"))?.version).toBe("0.1.0");
   });
 
-  it("升级后权限变少 → 直接加载并更新快照（批准来源保持）", async () => {
-    await approve(fx("perm-a"));
-    const h = host();
-    await h.load([fx("perm-a-less")]);
-    expect(h.manifests().map((m) => m.name)).toEqual(["perm-a"]);
-    expect(h.pending()).toEqual([]);
-    const snap = await snapshot("perm-a");
-    expect(snap?.version).toBe("0.3.0");
-    expect(snap?.source).toBe("cli");
-    expect(JSON.stringify(snap?.permissions)).not.toContain("a.example.com");
-  });
+  it.each([
+    ["fewer", "perm-a-less", "0.3.0"],
+    ["the same", "perm-a-same", "0.1.1"],
+  ])(
+    "an upgrade with %s permissions is a new revision: no grant of the older one carries over",
+    async (_, fixture, version) => {
+      await approve(fx("perm-a"));
+      const h = host();
+      await h.load([fx(fixture)]);
+      expect(h.manifests()).toEqual([]);
+      expect(h.pending()).toEqual([
+        expect.objectContaining({ plugin: "perm-a", version, reason: "grant" }),
+      ]);
+      await approve(fx(fixture));
+      expect(await h.activatePending()).toEqual(["perm-a"]);
+      expect(h.manifests().map((m) => m.version)).toEqual([version]);
+    },
+  );
 
-  it("升级版本、权限完全相同 → 不需批准直接加载，快照版本跟上", async () => {
-    await approve(fx("perm-a"));
-    const h = host();
-    await h.load([fx("perm-a-same")]);
-    expect(h.manifests().map((m) => m.version)).toEqual(["0.1.1"]);
-    expect(h.pending()).toEqual([]);
-    const snap = await snapshot("perm-a");
-    expect(snap?.version).toBe("0.1.1");
-    expect(snap?.source).toBe("cli");
-  });
-
-  it("滚动升级中旧版本副本重启（权限是快照子集）→ 照常加载但不缩减快照，新版本之后仍直接加载", async () => {
+  it("an older revision (a rollback, an old replica restarted) is not served under the newer one's grant", async () => {
     await approve(fx("perm-a-more"));
     const old = host();
     await old.load([fx("perm-a")]);
-    expect(old.manifests().map((m) => m.version)).toEqual(["0.1.0"]);
-    expect(old.pending()).toEqual([]);
-    const snap = await snapshot("perm-a");
-    expect(snap?.version).toBe("0.2.0");
-    expect(JSON.stringify(snap?.permissions)).toContain("b.example.com");
-    // 并发场景下的兜底：直接调用 refresh 也不会用旧版本覆盖
-    const [v1] = await ExtensionHost.inspect([fx("perm-a")], { [KERNEL_FIXTURE_TRUST]: true });
-    expect(await approvals().refresh("perm-a", "0.1.0", v1?.permissions as never)).toBe(false);
-    expect((await snapshot("perm-a"))?.version).toBe("0.2.0");
+    expect(old.manifests()).toEqual([]);
+    expect(old.pending()).toEqual([
+      expect.objectContaining({ plugin: "perm-a", version: "0.1.0", reason: "grant" }),
+    ]);
     const next = host();
     await next.load([fx("perm-a-more")]);
     expect(next.manifests().map((m) => m.version)).toEqual(["0.2.0"]);
-    expect(next.pending()).toEqual([]);
   });
 
-  it("autoApprove：自动写快照（source auto）并加载，启动日志醒目提示", async () => {
+  it("a revoked grant is not served, a partially revoked one is", async () => {
+    await approve(fx("perm-a"));
+    await kernelDb(deps.db)
+      .updateTable("extension_revision_grants")
+      .set({
+        state: "partially_revoked",
+        disabled_keys: JSON.stringify(["permissions.network:a.example.com"]),
+      })
+      .where("plugin", "=", "perm-a")
+      .execute();
+    const partial = host();
+    await partial.load([fx("perm-a")]);
+    expect(partial.manifests().map((m) => m.name)).toEqual(["perm-a"]);
+    await Promise.all(hosts.splice(0).map((x) => x.close()));
+    await kernelDb(deps.db)
+      .updateTable("extension_revision_grants")
+      .set({ state: "revoked" })
+      .where("plugin", "=", "perm-a")
+      .execute();
+    const revoked = host();
+    await revoked.load([fx("perm-a")]);
+    expect(revoked.manifests()).toEqual([]);
+    expect(revoked.pending()).toEqual([
+      expect.objectContaining({ plugin: "perm-a", reason: "grant", status: "missing_grant" }),
+    ]);
+  });
+
+  it("autoApprove records an auto grant for a fixture and loads it, with the banner; once only", async () => {
     const h = host({ autoApprove: true });
     await h.load([fx("perm-a"), fx("perm-dep")]);
     expect(h.manifests().map((m) => m.name)).toEqual(["perm-a", "perm-dep"]);
     expect(h.pending()).toEqual([]);
-    expect((await snapshot("perm-a"))?.source).toBe("auto");
-    expect((await snapshot("perm-dep"))?.approved_by).toBeNull();
+    expect(await grants("perm-a")).toEqual([
+      expect.objectContaining({ source: "auto", authority: "auto", approved_by: null }),
+    ]);
     expect(warned.some((w) => /autoApprove/.test(w.msg))).toBe(true);
-    // 再次启动：已有快照，不再重写
-    const before = (await snapshot("perm-a"))?.approved_at;
     const h2 = host({ autoApprove: true });
     await h2.load([fx("perm-a")]);
-    expect((await snapshot("perm-a"))?.approved_at).toEqual(before);
+    expect(await grants("perm-a")).toHaveLength(1);
+  });
+
+  it("refuses a live auto grant with NODE_ENV=production and reports it", async () => {
+    await approve(fx("perm-a"));
+    await kernelDb(deps.db)
+      .updateTable("extension_revision_grants")
+      .set({ source: "auto", authority: "auto" })
+      .where("plugin", "=", "perm-a")
+      .execute();
+    const before = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const h = host();
+      await h.load([fx("perm-a")]);
+      expect(h.manifests()).toEqual([]);
+      expect(h.pending()).toEqual([
+        expect.objectContaining({ plugin: "perm-a", reason: "grant", status: "auto_refused" }),
+      ]);
+    } finally {
+      process.env.NODE_ENV = before;
+    }
   });
 });
 
-describe("the permission snapshot gate of ExtensionHost.migrateOnly", () => {
-  it("待批准的插件不迁移，经 onPending 报告；autoApprove 时照常迁移", async () => {
+describe("ExtensionHost.migrateOnly admits by the revision's own grant", () => {
+  it("does not migrate a revision without a grant and reports it; migrates it once granted", async () => {
     const seen: string[] = [];
     const r = await ExtensionHost.migrateOnly([fx("perm-a")], {
       [KERNEL_FIXTURE_TRUST]: true,
       dbUrl: deps.dbUrl,
-      onPending: (p) => seen.push(...p.map((x) => x.plugin)),
+      onPending: (p) => seen.push(...p.map((x) => `${x.plugin}:${x.status}`)),
     });
     expect(r).toEqual([]);
-    expect(seen).toEqual(["perm-a"]);
+    expect(seen).toEqual(["perm-a:missing_grant"]);
     expect(await schemaExists("plugin_perm_a")).toBe(false);
+    await approve(fx("perm-a"));
     const r2 = await ExtensionHost.migrateOnly([fx("perm-a")], {
       [KERNEL_FIXTURE_TRUST]: true,
       dbUrl: deps.dbUrl,
-      autoApprove: true,
     });
     expect(r2.map((x) => x.plugin)).toEqual(["perm-a"]);
-    expect(await snapshot("perm-a")).toBeUndefined();
   });
 });
 

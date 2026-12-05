@@ -18,7 +18,7 @@ import { ScopeWriter } from "../../src/catalog/scope-writer.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
-import { ExtensionApprovals, writeSnapshot } from "../../src/extensions/approvals.js";
+import { writeSnapshot } from "../../src/extensions/approvals.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { readIsolatedGrant } from "../../src/extensions/isolated/authorization.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
@@ -343,8 +343,13 @@ describe("existing revoking writers", () => {
       });
     });
     expect(
+      // the legacy relation's trigger, until it is dropped (plan task 1.5a, PR6)
       await moved(() =>
-        k.app.get(ExtensionApprovals).refresh(name, "1.0.0", [] as unknown as PermissionSet),
+        db
+          .updateTable("extension_permission_snapshots")
+          .set({ permissions: JSON.stringify([]) })
+          .where("plugin", "=", name)
+          .execute(),
       ),
     ).toBe(1n);
     expect(

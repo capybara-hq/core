@@ -103,7 +103,7 @@ it("refuses the next warm isolated callback on another replica after the catalog
       const review = await cli.installs.ingest(null, bytes, { source: "file", ref: "revocation" });
       await cli.ops.install(name, review.sha256, null, undefined, { catalogItemId: itemId });
       // admission reads the revision's own grant
-        await grantPackageRevision(cli.app as never, bytes, { host: "available" });
+      await grantPackageRevision(cli.app as never, bytes, { host: "available" });
       await cli.ops.enable(name, null);
     });
 
