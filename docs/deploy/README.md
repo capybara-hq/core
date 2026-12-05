@@ -1459,8 +1459,10 @@ these modes, and the backup and restore requirements above still apply.
 In `scoped` and `enforce` modes, the kernel sets scope for each transaction and reuses prepared
 reads on the same session. Give its pool direct connections or a session-mode proxy.
 The integration and container tests apply the same owner migration to disposable databases
-and use the restricted runtime login. Set `CAPYBARA_TEST_RLS=off` for the control run of
-those test projects.
+and use the restricted runtime login. They run split roles: each extension's login is
+provisioned through the worker's reconcile path by a non-superuser provisioner of that test
+database, as in production. Set `CAPYBARA_TEST_RLS=off` for the control run of those test
+projects.
 
 The Collab, Memory, Todo and Device Local plugin policies stay dark until their two-org
 enforce tests pass. Keep Device Local trusted and its policies dark until a release ships the
