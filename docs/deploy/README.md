@@ -326,7 +326,9 @@ Use this on a dedicated Capybara database. The bootstrap administrator creates
 `capybara_owner`, `capybara_runtime` and `capybara_provisioner`. Reruns validate existing roles
 and leave their passwords in place. There is no shared extension login: in split mode each
 extension gets a dedicated login (below). An existing `capybara_extensions` role from an earlier
-release is no longer used; drop it with the database administrator once nothing uses it.
+release is no longer used but still has `LOGIN`, `CONNECT` and `CREATE`: remove it when you convert
+(check it owns nothing, revoke its database and `public` privileges, `DROP ROLE`; the
+[conversion runbook](runbooks/2026-12-extension-login-conversion.md) step 5 has the statements).
 
 `capybara_provisioner` is the login that manages extension logins, and exists only on
 PostgreSQL 16 or newer. On PostgreSQL 15 the script prepares the owner and runtime logins
@@ -342,9 +344,10 @@ it refuses wider attributes, membership in any role other than a restricted, mar
 extension login, roles that can act as it, objects it owns other than extension handoff tables
 (and anything it owns in another database), and any privilege in the `capybara` schema. Because `CREATEROLE` can create login roles
 cluster-wide, the script revokes `CONNECT` on the Capybara database from PUBLIC and grants it
-explicitly to the Capybara roles, the previous application login and existing dedicated extension
-logins the provisioner does not administer. Grant `CONNECT` yourself to any other login that must reach the database (a watchdog or
-monitoring login). The script refuses independently owned objects in the kernel
+explicitly to the Capybara roles and the previous application login. It grants extension logins
+nothing: the provisioner grants each login it administers `CONNECT` itself, and a login it does
+not administer (from an older release, or an orphan) is not reopened. Grant `CONNECT` yourself to
+any other login that must reach the database (a watchdog or monitoring login). The script refuses independently owned objects in the kernel
 schema other than relations, sequences, routines and installed extension members. It also
 refuses objects owned by a role other than `capybara_owner` or the previous application login
 (`CAPYBARA_DB_LEGACY_ROLE`, default `capybara`). The owner owns `capybara` and the journal.
@@ -370,6 +373,9 @@ statement (`REVOKE CONNECT ON DATABASE "postgres" FROM PUBLIC;`; grant `CONNECT`
 roles that use it first). For the Capybara database itself the fix is a `db-roles.sql` run. There
 is no setting to skip the check: `pg_hba.conf` rules are additional hardening, but the check reads
 the ACL, so the `REVOKE` is required. `db-roles.sql` prints a warning for each other open database.
+The check skips template databases; as optional hardening, also run
+`REVOKE CONNECT ON DATABASE template1 FROM PUBLIC;` (`template1` accepts connections, though new
+databases do not inherit its ACL).
 This query lists them:
 
 ```sql
@@ -459,20 +465,21 @@ releases before this one did) to split roles. It is a one-time step:
    earlier install). For each it creates the login, or adopts the existing `cap_ext_…` role whose
    comment marks it as this database's login of that extension, re-asserts its restricted
    attributes and grants it to `capybara_provisioner` `WITH ADMIN TRUE, INHERIT FALSE, SET TRUE`.
-   For an adopted login it revokes every database privilege another role granted (the
-   provisioner grants `CONNECT` itself; a foreign grant would block the login's purge). It transfers
+   For an adopted login it revokes every other role's membership in it (nobody else may act as
+   it) and every database privilege another role granted (the provisioner grants `CONNECT` itself;
+   a foreign grant would block the login's purge). It transfers
    the existing plugin schema, its objects and journal to the login, hands the handoff table (its
    owed rows kept) to the provisioner with the append-only grants, revokes foreign grants on the
    schema, writes the `extension_db_logins` rows (desired `active` for a declared extension or an
    enabled install, `disabled` otherwise) with their owed reconciles, and records `split`. Then
    `init` reconciles every active login: each gets a fresh password sealed in PostgreSQL, so any
    password from before (a password file) stops working. A database without the mode marker (one
-migrated by a release before the marker existed, prod included) counts as one login, so its first
-`init` on this release converts it. A role of the derived name with another
-   marker, an object of an unexpected owner in a plugin schema, or a handoff relation that is not a
-   plain table of the administrator, a previous kernel login or the provisioner stops the
-   conversion with nothing changed; review the named object first. A database already in split
-   mode is left alone.
+   migrated by a release before the marker existed, prod included) counts as one login, so its
+   first `init` on this release converts it. A role of the derived name with another marker, an
+   object of an unexpected owner in a plugin schema, or a handoff relation that is not a plain
+   table of the administrator, a previous kernel login or the provisioner stops the conversion
+   with nothing of it changed; review the named object first. A database already in split mode is
+   left alone.
 5. Start the deployment (`docker compose up -d`), then remove the bootstrap administrator URL and,
    if any, the old credentials directory.
 

@@ -248,7 +248,9 @@ Moving a deployment from one login to split roles is a supported transition, run
 
 1. Stop the writers (`docker compose stop api worker gateway`): replicas of the old release keep
    using the old logins.
-2. Run [`docker/db-roles.sql`](README.md#prepare-separate-postgresql-logins) as the bootstrap
+2. Install the new release's `compose.yaml` and `db-roles.sql` (keep the old ones for a
+   rollback), set `CAPYBARA_VERSION` and pull. Run the new
+   [`docker/db-roles.sql`](README.md#prepare-separate-postgresql-logins) as the bootstrap
    administrator with the owner, runtime and provisioner passwords. It creates
    `capybara_provisioner` and revokes `CONNECT` on the Capybara database from PUBLIC. Every other
    database of the cluster must refuse PUBLIC too (`postgres` included): the split preflight of

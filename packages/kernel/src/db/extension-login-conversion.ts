@@ -41,6 +41,8 @@ export interface SplitConversionReport {
   revokedForeignGrants: { login: string; grantor: string }[];
   /** Foreign grants on extension schemas, revoked. */
   revokedSchemaGrants: string[];
+  /** Roles other than the provisioner that were members of an adopted login, revoked. */
+  revokedMembers: { login: string; member: string }[];
 }
 
 /** The login of a PostgreSQL URL. */
@@ -267,7 +269,11 @@ async function createOrAdoptLogin(
     provisioner: string;
     connectionLimit: number;
   },
-): Promise<{ adopted: boolean; revoked: { login: string; grantor: string }[] }> {
+): Promise<{
+  adopted: boolean;
+  revoked: { login: string; grantor: string }[];
+  members: { login: string; member: string }[];
+}> {
   const { database, name, login, provisioner } = input;
   const marker = extensionLoginMarker(database, name);
   const {
@@ -293,6 +299,20 @@ async function createOrAdoptLogin(
   await client.query(
     `grant ${id(login)} to ${id(provisioner)} with admin true, inherit false, set true`,
   );
+  // Nobody but the provisioner may act as the login or inherit its privileges: every other
+  // membership in it goes, revoked as the grantor that made it.
+  const { rows: members } = await client.query<{ member: string; grantor: string }>(
+    `select pg_catalog.pg_get_userbyid(m.member) as member,
+       pg_catalog.pg_get_userbyid(m.grantor) as grantor
+     from pg_catalog.pg_auth_members m
+     where m.roleid = (select oid from pg_catalog.pg_roles where rolname = $1)
+       and m.member <> (select oid from pg_catalog.pg_roles where rolname = $2)
+     order by 1, 2`,
+    [login, provisioner],
+  );
+  for (const { member, grantor } of members) {
+    await client.query(`revoke ${id(login)} from ${id(member)} granted by ${id(grantor)} cascade`);
+  }
   // A database privilege another role granted would block the login's purge, and provisioning
   // refuses it (connect_foreign): each grantor's grants are revoked as that grantor. The
   // reconcile then grants CONNECT again as the provisioner.
@@ -327,6 +347,7 @@ async function createOrAdoptLogin(
   return {
     adopted: role !== undefined,
     revoked: foreign.map(({ grantor }) => ({ login, grantor })),
+    members: [...new Set(members.map(({ member }) => member))].map((member) => ({ login, member })),
   };
 }
 
@@ -337,8 +358,9 @@ async function createOrAdoptLogin(
  * server code the kernel knows (`declaredNames` from the startup config, plus every install and
  * every name an install ever owned, bootstrap installs included):
  * - creates its login, or adopts the existing `cap_ext_*` role whose marker names it, and grants
- *   it to the provisioner (`ADMIN`, `SET`, no `INHERIT`); for an adopted login, revokes database
- *   privileges granted by any other role than the provisioner;
+ *   it to the provisioner (`ADMIN`, `SET`, no `INHERIT`); for an adopted login, revokes every
+ *   other role's membership in it and database privileges granted by any other role than the
+ *   provisioner;
  * - transfers its existing schema to the login and hands its handoff table to the provisioner
  *   with the append-only grants, revoking foreign schema grants;
  * - writes its `extension_db_logins` row (`active` when it is declared or its install is enabled,
@@ -369,6 +391,7 @@ export async function convertToSplitRoles(
     extensions: [],
     revokedForeignGrants: [],
     revokedSchemaGrants: [],
+    revokedMembers: [],
   };
   try {
     const {
@@ -451,7 +474,7 @@ export async function convertToSplitRoles(
         const login = extensionLoginName(database, name);
         const schema = pluginSchemaName(name);
         const desired = enabled.get(name) ? "active" : "disabled";
-        const { adopted, revoked } = await createOrAdoptLogin(owner, {
+        const { adopted, revoked, members } = await createOrAdoptLogin(owner, {
           database,
           name,
           login,
@@ -459,6 +482,7 @@ export async function convertToSplitRoles(
           connectionLimit: db.extensionConnectionLimit,
         });
         report.revokedForeignGrants.push(...revoked);
+        report.revokedMembers.push(...members);
         if (await transferExtensionSchema(owner, schema, login, legacyOwners)) {
           await handOverHandoff(owner, schema, login, provisioner, relay, legacyOwners);
           report.revokedSchemaGrants.push(

@@ -85,6 +85,9 @@ export async function runMigrate(
             grantor,
           });
         }
+        for (const { login, member } of report.revokedMembers) {
+          log.info("revoked another role's membership in an adopted login", { login, member });
+        }
         for (const message of report.revokedSchemaGrants) log.info(message);
       },
       onLoginPending: (plugins) => {

@@ -87,24 +87,14 @@ BEGIN
     -- Nothing an extension creates in its schema can capture a provisioner call.
     ALTER ROLE capybara_provisioner SET search_path TO pg_catalog, pg_temp;
   END IF;
-  -- Logins that relied on PUBLIC's CONNECT: the previous application login and the dedicated
-  -- extension logins of this database. A login the provisioner administers has its CONNECT from
-  -- the provisioner, which must be able to revoke it on purge.
+  -- The previous application login relied on PUBLIC's CONNECT. Dedicated extension logins get
+  -- none here: a login the provisioner administers has its CONNECT from the provisioner (a grant
+  -- by another role would block its purge and its reconcile refuses it), and a login it does not
+  -- administer is either a file-era login of an older release, which already holds the operator's
+  -- explicit grant until the conversion replaces it, or an orphan that must not be reopened.
   IF EXISTS (SELECT FROM pg_roles WHERE rolname = legacy_role) THEN
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), legacy_role);
   END IF;
-  FOR identity IN
-    SELECT rolname AS name FROM pg_roles r
-    WHERE rolname ~ '^cap_ext_[0-9a-f]{40}$'
-      AND starts_with(shobj_description(oid, 'pg_authid'),
-        'Capybara extension login for ' || current_database() || '/')
-      AND NOT EXISTS (
-        SELECT FROM pg_auth_members m
-        WHERE m.roleid = r.oid AND m.member = to_regrole('capybara_provisioner') AND m.admin_option
-      )
-  LOOP
-    EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), identity.name);
-  END LOOP;
 
   IF has_database_privilege('capybara_runtime', current_database(), 'CREATE,TEMPORARY') THEN
     RAISE EXCEPTION 'The kernel runtime must not have database CREATE or TEMPORARY';

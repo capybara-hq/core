@@ -250,6 +250,7 @@ describe("the conversion to split roles", () => {
           revokedSchemaGrants: [
             'Revoked foreign USAGE on schema "plugin_db_identity" from "capybara_owner"',
           ],
+          revokedMembers: [],
         },
       ]);
       // the login has no password yet: the migration waits for the reconcile
@@ -358,7 +359,13 @@ describe("the conversion to split roles", () => {
       const again: unknown[] = [];
       await migrateAll(config, { ...trust, onConversion: (report) => again.push(report) });
       expect(again).toEqual([
-        { alreadySplit: true, extensions: [], revokedForeignGrants: [], revokedSchemaGrants: [] },
+        {
+          alreadySplit: true,
+          extensions: [],
+          revokedForeignGrants: [],
+          revokedSchemaGrants: [],
+          revokedMembers: [],
+        },
       ]);
       const before = (
         await sql`select name, generation, password_revision from capybara.extension_db_logins
@@ -408,13 +415,14 @@ describe("the conversion to split roles", () => {
           insert into capybara.extension_handoff_tables (schema_name) values ('plugin_db_identity');
           reset search_path`)
         .execute(db.adminDb);
-      // a second grantor of the login's CONNECT
+      // a second grantor of the login's CONNECT, and a role that may act as the login
       await sql`create role ${sql.id(grantor)} nologin;
         grant connect on database ${sql.id(db.name)} to ${sql.id(grantor)} with grant option;
         set role ${sql.id(grantor)};
         grant connect on database ${sql.id(db.name)} to ${sql.id(login)};
-        reset role`.execute(db.adminDb);
-      // the runbook's db-roles.sql rerun grants the file-era login CONNECT too
+        reset role;
+        grant ${sql.id(login)} to ${sql.id(grantor)}`.execute(db.adminDb);
+      // the runbook's db-roles.sql rerun leaves extension logins' CONNECT alone
       await runRolesSql(db, superuser());
       expect(await databaseGrants(db, login)).toEqual([
         `${grantor} CONNECT`,
@@ -423,7 +431,11 @@ describe("the conversion to split roles", () => {
       expect(await canLogin(db.as(login, filePassword))).toBe(true);
 
       const config = splitConfig(db, { convert: true });
-      const reports: { revokedForeignGrants: unknown[]; extensions: unknown[] }[] = [];
+      const reports: {
+        revokedForeignGrants: unknown[];
+        extensions: unknown[];
+        revokedMembers: unknown[];
+      }[] = [];
       await migrateAll(config, { ...trust, onConversion: (report) => reports.push(report) });
       expect(reports[0]?.extensions).toEqual([
         { name: "db-identity", login, desired: "active", adopted: true },
@@ -432,7 +444,14 @@ describe("the conversion to split roles", () => {
         { login, grantor },
         { login, grantor: superuser() },
       ]);
+      expect(reports[0]?.revokedMembers).toEqual([{ login, member: grantor }]);
       expect(await databaseGrants(db, login)).toEqual([]);
+      expect(
+        (
+          await sql`select pg_get_userbyid(member) as member from pg_auth_members
+            where roleid = to_regrole(${login})`.execute(db.adminDb)
+        ).rows,
+      ).toEqual([{ member: "capybara_provisioner" }]);
       expect(await handoffOwner(db, "plugin_db_identity")).toBe("capybara_provisioner");
 
       expect((await reconcileAll(config)).map(({ name, outcome }) => ({ name, outcome }))).toEqual([
@@ -469,6 +488,84 @@ describe("the conversion to split roles", () => {
       await dropLogins(db.name, ["db-identity"]);
       const root = createDb(server.url, 1);
       await sql`drop role if exists ${sql.id(grantor)}`.execute(root);
+      await root.destroy();
+    }
+  });
+
+  it("hands a renamed previous login's handoff table to the provisioner, its owed rows and no legacy grant", async () => {
+    const db = await freshDatabase();
+    const legacy = `conversion_legacy_${db.name}`;
+    try {
+      // The previous application login was renamed (capybara.bootstrap_legacy_role): it owns the
+      // kernel schema, the extension schema and the handoff with an owed row and a column grant.
+      await sql`create role ${sql.id(legacy)} login password ${sql.lit(PASSWORD)};
+        grant connect, create on database ${sql.id(db.name)} to ${sql.id(legacy)}`.execute(
+        db.adminDb,
+      );
+      const legacyDb = createDb(db.as(legacy), 1);
+      try {
+        await migrate(db.as(legacy), { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+        await ensureLocalExtensionHandoff(legacyDb, db.as(legacy), "plugin_db_identity", undefined);
+        await sql`insert into plugin_db_identity._capybara_effect_handoff (id, envelope, attempts)
+          values (${PENDING_ID}, '{"keyId":"legacy","payload":"owed"}', 2)`.execute(legacyDb);
+        await sql`grant select (envelope) on plugin_db_identity._capybara_effect_handoff
+          to public`.execute(legacyDb);
+      } finally {
+        await legacyDb.destroy();
+      }
+      await runRolesSql(db, legacy);
+      const config = splitConfig(db, { convert: true, legacy });
+      await migrateAll(config, trust);
+      expect(await handoffOwner(db, "plugin_db_identity")).toBe("capybara_provisioner");
+      expect(
+        (
+          await sql`select pg_get_userbyid(nspowner) as owner from pg_namespace
+            where nspname = 'plugin_db_identity'`.execute(db.adminDb)
+        ).rows,
+      ).toEqual([{ owner: extensionLoginName(db.name, "db-identity") }]);
+      // only the append-only grants are left on the table, column ACLs included
+      const identityLogin = extensionLoginName(db.name, "db-identity");
+      expect(
+        (
+          await sql`select distinct
+              case when a.grantee = 0 then 'PUBLIC' else pg_get_userbyid(a.grantee) end as grantee,
+              a.privilege_type as privilege
+            from (
+              select c.relacl as acl from pg_class c
+              where c.oid = 'plugin_db_identity._capybara_effect_handoff'::regclass
+              union all
+              select att.attacl from pg_attribute att
+              where att.attrelid = 'plugin_db_identity._capybara_effect_handoff'::regclass
+            ) x, aclexplode(x.acl) a
+            where a.grantee <> to_regrole('capybara_provisioner')
+            order by 1, 2`.execute(db.adminDb)
+        ).rows,
+      ).toEqual(
+        [
+          { grantee: "capybara_runtime", privilege: "DELETE" },
+          { grantee: "capybara_runtime", privilege: "SELECT" },
+          { grantee: "capybara_runtime", privilege: "UPDATE" },
+          { grantee: identityLogin, privilege: "INSERT" },
+        ].sort((a, b) => (a.grantee + a.privilege).localeCompare(b.grantee + b.privilege)),
+      );
+      expect((await reconcileAll(config)).map((r) => r.outcome)).toEqual(["ready"]);
+      const runtime = createDb(config.db.url, 1);
+      try {
+        expect(
+          (
+            await sql`select id, attempts from plugin_db_identity._capybara_effect_handoff`.execute(
+              runtime,
+            )
+          ).rows,
+        ).toEqual([{ id: PENDING_ID, attempts: 2 }]);
+      } finally {
+        await runtime.destroy();
+      }
+    } finally {
+      await db.drop();
+      await dropLogins(db.name, ["db-identity"]);
+      const root = createDb(server.url, 1);
+      await sql`drop role if exists ${sql.id(legacy)}`.execute(root);
       await root.destroy();
     }
   });
@@ -612,6 +709,21 @@ describe("the conversion to split roles", () => {
       expect(await relayUsage()).toBe(false);
       await reconcileAll(config);
       expect(await relayUsage()).toBe(true);
+      // a role made a member of a login (it could act as it) makes its reconcile refuse
+      const zeta = extensionLoginName(db.name, "db-zeta");
+      const member = `conversion_member_${db.name}`;
+      await sql`create role ${sql.id(member)} nologin;
+        grant ${sql.id(zeta)} to ${sql.id(member)}`.execute(db.adminDb);
+      try {
+        const refused = await reconcileAll(config);
+        expect(refused.find((r) => r.name === "db-zeta")).toMatchObject({
+          outcome: "failed",
+          code: "role_attributes",
+        });
+      } finally {
+        await sql`drop role ${sql.id(member)}`.execute(db.adminDb);
+      }
+      expect((await reconcileAll(config)).find((r) => r.name === "db-zeta")?.outcome).toBe("ready");
     } finally {
       await db.drop();
       await dropLogins(db.name, ["db-a-broken", "db-identity", "db-zeta"]);
@@ -656,6 +768,39 @@ describe("the split-mode cluster preflight", () => {
         await expect(assertDatabaseMode(pool, split, { converting: true })).rejects.toThrow(
           `The Capybara database "${db.name}" still grants CONNECT to PUBLIC: run docker/db-roles.sql as the bootstrap administrator, or run REVOKE CONNECT ON DATABASE "${db.name}" FROM PUBLIC; GRANT CONNECT ON DATABASE "${db.name}" TO "capybara_owner", "capybara_runtime"; GRANT CONNECT ON DATABASE "${db.name}" TO "capybara_provisioner" WITH GRANT OPTION;`,
         );
+        // a database created plainly (NULL ACL: the default one admits PUBLIC) and a PUBLIC grant
+        // made by a role other than the owner both count
+        const plain = `conversion_plain_${db.name}`;
+        const grantorRole = `conversion_public_grantor_${db.name}`;
+        await sql`revoke connect on database ${sql.id(db.name)} from public`.execute(root);
+        await sql`create database ${sql.id(plain)}`.execute(root);
+        try {
+          expect(
+            (
+              await sql`select datacl is null as unset from pg_database where datname = ${plain}`.execute(
+                root,
+              )
+            ).rows,
+          ).toEqual([{ unset: true }]);
+          await expect(assertDatabaseMode(pool, split, { converting: true })).rejects.toThrow(
+            `REVOKE CONNECT ON DATABASE "${plain}" FROM PUBLIC;`,
+          );
+          await sql`revoke connect on database ${sql.id(plain)} from public`.execute(root);
+          await assertDatabaseMode(pool, split, { converting: true });
+          await sql`create role ${sql.id(grantorRole)} nologin;
+            grant connect on database ${sql.id(plain)} to ${sql.id(grantorRole)} with grant option;
+            set role ${sql.id(grantorRole)};
+            grant connect on database ${sql.id(plain)} to public;
+            reset role`.execute(root);
+          await expect(assertDatabaseMode(pool, split, { converting: true })).rejects.toThrow(
+            `REVOKE CONNECT ON DATABASE "${plain}" FROM PUBLIC;`,
+          );
+        } finally {
+          await sql`drop database if exists ${sql.id(plain)} with (force)`.execute(root);
+          await sql`drop role if exists ${sql.id(grantorRole)}`.execute(root);
+        }
+        await assertDatabaseMode(pool, split, { converting: true });
+        await sql`grant connect on database ${sql.id(db.name)} to public`.execute(root);
         // single mode never checks
         await assertDatabaseMode(pool, { mode: "single" });
         await sql`revoke connect on database ${sql.id(db.name)} from public`.execute(root);

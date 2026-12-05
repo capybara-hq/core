@@ -317,6 +317,11 @@ async function lookupRole(
          and r.rolconnlimit = coalesce($2::int, r.rolconnlimit)
          and coalesce(r.rolvaliduntil, 'infinity') = 'infinity'
          and not exists (select from pg_catalog.pg_auth_members m where m.member = r.oid)
+         and not exists (
+           select from pg_catalog.pg_auth_members m
+           where m.roleid = r.oid
+             and m.member <> (select oid from pg_catalog.pg_roles where rolname = current_user)
+         )
          as restricted
      from pg_catalog.pg_roles r where r.rolname = $1`,
     [target.login, limits?.extensionConnectionLimit ?? null],
@@ -343,7 +348,7 @@ function assertOwnRole(role: RoleRow, target: Target): void {
 function attributesError(target: Target): ExtensionLoginError {
   return new ExtensionLoginError(
     "role_attributes",
-    `Extension login ${target.login} has unexpected attributes (SUPERUSER, CREATEDB, REPLICATION, BYPASSRLS, CREATEROLE, INHERIT, connection limit, expiry or membership options)`,
+    `Extension login ${target.login} has unexpected attributes (SUPERUSER, CREATEDB, REPLICATION, BYPASSRLS, CREATEROLE, INHERIT, connection limit, expiry, membership options, a membership in another role, or a member other than the provisioner)`,
   );
 }
 
