@@ -1,5 +1,12 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.59
+
+### Patch Changes
+
+- 4111814: A policy.json.lock written before the current boot is now stale whatever its pid, so a pid reused
+  after a reboot no longer blocks `capybara-device login` and the device service.
+
 ## 0.1.0-rc.58
 
 ### Patch Changes

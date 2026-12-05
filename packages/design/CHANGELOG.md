@@ -1,5 +1,12 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.67
+
+### Patch Changes
+
+- 3d2c9fa: The Extension tab of an extension is split by capability (acceptance item #46): 运行状态 (the switch, state, `n / n 正常` replicas in a list open only on trouble, upgrade, uninstall and 清空配置), one section per capability with its own fields and save (渠道 with the connections across orgs, 登录 with the login switch and settings, 通讯录 with the platform defaults and the orgs needing attention), 共用设置 and 扩展详情. The org tab shows this org's connections, a read-only login line and its directory sync with 立即同步; the org copy is drawn per section. A login method on 部署设置 › 登录方式 opens its 登录 Sheet in place, the plugin's 组织 tab carries each org's directory sync, and a failing channel is one with a last error that is not switched off. The design package adds the jsdom guard `findMixedSections` (one section kind per page or tab).
+- b885a3a: From 600 up the search on every page with tabs leads the filter row under the description, left-aligned, and the tabs stand alone on their row with the divider across the whole content column (option A, #54 acceptance; it replaces the search at the tabs row's right end). The plugins page drops its pointer to 组织设置 → 外观, and 文件预览 moves to 组织设置 → 外观 as its own section: org admins reorder and switch previewers there, members read the order. Members may now read the org's file previewer order (`GET /api/v1/orgs/:orgId/file-previewers` and the Platform `extensions.previewers` need `ui.use`); changing it stays with org admins.
+
 ## 0.2.0-rc.66
 
 ### Patch Changes

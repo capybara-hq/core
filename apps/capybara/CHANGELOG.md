@@ -1,5 +1,85 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.180
+
+### Minor Changes
+
+- cf260ab: Docker Compose runs split database roles with row level security enforced by default
+  (`CAPYBARA_DB__MODE=split`, `CAPYBARA_DB__RLS=enforce`; closes #1175). The quickstart's `.env`
+  gains three generated passwords (`CAPYBARA_DB_OWNER_PASSWORD`, `CAPYBARA_DB_RUNTIME_PASSWORD`,
+  `CAPYBARA_DB_PROVISIONER_PASSWORD`) and needs no other step. The `db-roles` service is no longer a
+  profile: it runs `db-roles.sql` on every `up`, before `init`, and closes the bundled cluster's
+  `postgres` database to PUBLIC. The kernel roles serve as `capybara_runtime`; `init` migrates as
+  `capybara_owner` and gets the provisioner URL and the bundled superuser for the conversion, the
+  worker gets the provisioner URL, `api` and `gateway` neither. An existing single-login Compose
+  volume converts on its next `up` once the three passwords are in `.env`. `db-roles.sql` reruns
+  keep the effect relay's grants on handoff tables the provisioner owns (and on their schemas), for
+  disabled extensions too, and reach the PostgreSQL version check on PostgreSQL 14.
+  `@capybara-hq/testing` ships that `db-roles.sql`.
+- 8b436c3: Extensions declare the `net.privateEndpoints` aliases they may use:
+  `permissions.net.privateEndpoints: [{ alias, purpose: { zh, en } }]` (at most 10 aliases; the
+  purpose is required). Each alias matches the new `PRIVATE_ENDPOINT_ALIAS_RE`: lower-case words of
+  letters and digits joined by single hyphens, at most 63 characters. The kernel config's alias rule
+  is now the same, so an alias such as `a-` or `a--b`, which has no environment form, is refused
+  there too. Each alias is one sensitive, isolatable, blocking permission key
+  `permissions.net.privateendpoints:<alias>` (new catalog family; `PERMISSION_CATALOG_VERSION` is 3,
+  so every review hash and the Compose bootstrap preseed change), shown as sensitive in the legacy
+  approval views too (its own "privateEndpoints" group, reason `private_endpoint`).
+  
+  The permission review route and `capybara extensions review` show, beside the review, each
+  declared alias with the origin this deployment's alias of that name grants the plugin, and every
+  alias that lists the plugin without its declaring it (admitted in shadow mode only). That
+  deployment config is not part of the review hash. The admin overview's private endpoint list
+  reports such undeclared aliases too (kind `undeclared`, never blocking yet).
+  
+  Shadow mode: aliases still admit the plugins they list; the enforcing cutover (plan task 1.5a)
+  admits only a plugin whose revision grant holds the alias key. The manifest fixes the alias name:
+  configure exactly `object-store`, `llm-gateway`, `e2b`, `telegram-api` or `web-gateway`
+  (docs/deploy/upgrade.md).
+  
+  Upgrade notes: a kernel without this release refuses a plugin version that declares an alias, so
+  upgrade the kernel before such plugins. Upgrading a plugin that is not a bootstrap plugin to the
+  version that declares an alias needs a new approval even when the deployment configures no alias:
+  the new key holds the upgrade until a super admin approves it.
+
+### Patch Changes
+
+- e0b6dad: The super admin's extension permission confirm page follows option A (#1512): where each realm
+  runs and why, permissions grouped by purpose and family with the standard ones folded, and one
+  acknowledgement in the action row beside 批准. The plugin's Extension tab and the 待确认 page lead
+  held-back revisions straight to it. The kernel's review answers each realm's `placement`, and
+  `PUT /api/v1/admin/catalog/items/:id/update` takes `fullAccessAcknowledgement`, approving the
+  target revision in the update's transaction (更新到 asks for it when the target needs full access;
+  the Platform tool never sends it, and a personal access token carrying an acknowledgement is
+  refused with `extension.full_access_ack_token_refused` on every route that takes one; an
+  acknowledgement of a blocked review is refused with `extension.permission_review_blocked`). The
+  design `ActionRow` gains `consent` and `note`; a compact object row's meta line no longer starts
+  with a stray separator.
+- 7340310: On a phone or tablet an org admin's new channel form shows "Manage this on a computer", and the
+  agent page offers admins no "Connect channel"; members still connect their own agents there.
+- b05b8b9: Channels and Plugins move under Customize. Members read the plugins list and the channel
+  connections, and connect channels to agents they own when the org allows it (organization settings
+  → Channels). The plugins list and channel pages are readable on touch.
+- cd5154d: Members can connect channels to agents they own: they see every channel connection of the org
+  (others' without config or secrets), change and remove only their own, and never set the unbound
+  policy or webhook inbound. The org switch `channelsMemberConnect` (on by default; an API token or
+  the Platform tool may only turn it off) stops new member connections.
+- fa4cd0c: The workspace sidebar reads 新会话 · 智能体 · 自动化 · 个性化 (Customize) · the org's plugin pages · 更多:
+  个性化 opens Skills and Connectors under one section sub-nav (Channels and Plugins follow), More
+  keeps Files, Devices and Evals & runs, and the org settings are a gear after the org switcher
+  (members read, admins change; guests have none). On phones 个性化 is a row on the drawer's first
+  level.
+- b140780: On a phone or tablet the Customize pages no longer offer the admins' configuration actions
+  (plugin upload, switches, connector configuration, channel connection settings). Members' own
+  actions stay.
+- Updated dependencies [2517f96]
+- Updated dependencies [8b436c3]
+- Updated dependencies [31fc65b]
+- Updated dependencies [9be6b61]
+- Updated dependencies [cd5154d]
+- Updated dependencies [b885a3a]
+  - @capybara-hq/kernel@0.1.0-rc.152
+
 ## 0.1.0-rc.179
 
 ### Minor Changes
