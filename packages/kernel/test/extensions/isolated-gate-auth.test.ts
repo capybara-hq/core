@@ -50,6 +50,25 @@ let gate: PostgresGate;
 let credential: IsolatedDbCredential;
 let childDir: string;
 const relayed = new Set<Socket>();
+/** The connection slots the gate's sessions hold (`onSlots`), and who waits for fewer. */
+let slots = 0;
+const slotWaiters = new Set<{ atMost: number; resolve: () => void }>();
+
+/**
+ * Resolves once the gate's sessions hold at most `atMost` slots. The lane admits two connections
+ * and a closed session keeps its slot until its backend cancel finished, so a connect made right
+ * after another connection ended can find the lane full and be dropped before its startup.
+ */
+function slotsAtMost(atMost: number): Promise<void> {
+  if (slots <= atMost) return Promise.resolve();
+  return new Promise((resolve) => slotWaiters.add({ atMost, resolve }));
+}
+
+/** Ends `client`, then waits until the gate's sessions hold at most `atMost` slots. */
+async function endAndRelease(client: pg.Client, atMost: number): Promise<void> {
+  await client.end();
+  await slotsAtMost(atMost);
+}
 const passwords: string[] = [];
 
 /** The upstream socket the deployment mounts: here a Unix socket relayed to the container's port. */
@@ -137,6 +156,15 @@ beforeAll(async () => {
     login: connection.login,
     database,
     credential,
+    onSlots: (held) => {
+      slots = held;
+      for (const waiter of [...slotWaiters]) {
+        if (held <= waiter.atMost) {
+          slotWaiters.delete(waiter);
+          waiter.resolve();
+        }
+      }
+    },
   });
   // the sandbox sees the gate socket as `<dir>/.s.PGSQL.5432`
   childDir = join(root, "child");
@@ -211,7 +239,7 @@ it("logs in upstream as the provisioned login for a child session that holds no 
     const { rows } = await client.query("select current_user as login");
     expect(rows).toEqual([{ login: credential.login }]);
   } finally {
-    await client.end();
+    await endAndRelease(client, 0);
   }
 });
 
@@ -233,7 +261,7 @@ it("keeps the lane working across a rotation: new logins use it, an open one fin
         { login: credential.login },
       ]);
     } finally {
-      await rotated.end();
+      await endAndRelease(rotated, 1);
     }
 
     // the 28P01 path: a rotation in progress that this replica missed (current 2, pending 3)
@@ -245,7 +273,7 @@ it("keeps the lane working across a rotation: new logins use it, an open one fin
       await recovered.connect();
       expect(credential.revision).toBe(3);
     } finally {
-      await recovered.end();
+      await endAndRelease(recovered, 1);
     }
 
     // the password replaced outside a rotation (as the extension itself can) inside the recovery
