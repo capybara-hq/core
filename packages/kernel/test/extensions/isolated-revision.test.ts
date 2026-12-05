@@ -7,6 +7,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import type { ExtensionDbCredentials } from "../../src/db/extension-db-pool.js";
 import type {
   BrokerCall,
   Invocation,
@@ -98,7 +99,10 @@ const call: Parameters<ToolHandler>[1] = {
   signal: new AbortController().signal,
 };
 
-async function fixture(roles: ServingRole[] = ["api", "worker"]) {
+async function fixture(
+  roles: ServingRole[] = ["api", "worker"],
+  credentials?: ExtensionDbCredentials,
+) {
   let current = true;
   let handler: ToolHandler | undefined;
   let setupCheck: SetupCheckDefinition | undefined;
@@ -149,6 +153,7 @@ async function fixture(roles: ServingRole[] = ["api", "worker"]) {
       packageRoot: "/package",
     },
     runtimeUrl: "postgresql://runtime:runtime-password@localhost/db",
+    credentials,
     socketDir: "/socket",
     signal: new AbortController().signal,
     quota: new IsolatedExtensionQuota(),
@@ -172,6 +177,7 @@ async function fixture(roles: ServingRole[] = ["api", "worker"]) {
   });
   return {
     setup: () => adapter.setup(ctx),
+    dispose: () => adapter.dispose?.(ctx),
     replace: () => {
       current = false;
     },
@@ -324,6 +330,31 @@ it("hands the lanes a password-free child endpoint and keeps the password for th
   );
   expect(JSON.stringify({ ...credential, source: undefined })).not.toContain("dedicated-password");
   expect(credential?.source.current().password).toBe("dedicated-password");
+});
+
+it("tracks the revision's gate credential for rotation hints until it is disposed", async () => {
+  const untrack = vi.fn();
+  const track = vi.fn<NonNullable<ExtensionDbCredentials["track"]>>(() => untrack);
+  const candidates = vi.fn(async () => [
+    {
+      login: "extension_login",
+      url: "postgresql://extension_login:rotated-password@localhost/db",
+      separate: true,
+      dedicated: true as const,
+      revision: 2,
+    },
+  ]);
+  const { setup, dispose } = await fixture(["api", "worker"], { candidates, track });
+  await setup();
+  expect(track).toHaveBeenCalledTimes(1);
+  const control = track.mock.calls[0]?.[0];
+  // the hint's refresh reaches the credential the lanes' gates read
+  await control?.refresh(2);
+  expect(control?.revision).toBe(2);
+  expect(transport.options?.credential.source.current().password).toBe("rotated-password");
+  expect(untrack).not.toHaveBeenCalled();
+  await dispose();
+  expect(untrack).toHaveBeenCalledTimes(1);
 });
 
 it("redacts isolated config and dedicated login credentials before logging", async () => {

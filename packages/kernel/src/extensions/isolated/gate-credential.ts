@@ -6,6 +6,12 @@ import {
 } from "../../db/extension-db-pool.js";
 import type { GateCredentialSource, GateSecret } from "./postgres-gate.js";
 
+/** At most one recovery per revision credential in this window (plus up to {@link JITTER_MS}). */
+export const RECOVERY_WINDOW_MS = 30_000;
+const JITTER_MS = 5_000;
+/** The probes of one recovery share this deadline, whichever session started it. */
+const RECOVERY_DEADLINE_MS = 10_000;
+
 function secretOf(login: string, connection: ExtensionDbConnection): GateSecret {
   const url = URL.canParse(connection.url) ? new URL(connection.url) : undefined;
   if (!url?.password || connection.login !== login || !connection.dedicated) {
@@ -19,10 +25,16 @@ function secretOf(login: string, connection: ExtensionDbConnection): GateSecret 
  * lanes' PostgreSQL gates. The host tracks it like a `ctx.db` pool, so the
  * `extension-db-login-changed` hint pushes a promoted password here; new upstream connections
  * use it and open ones finish. Split mode passes `credentials`; without them it never rotates.
+ *
+ * Recovery (a refused password or a replaced verifier) runs at most once per
+ * {@link RECOVERY_WINDOW_MS} with jitter: a child can make its own logins fail (it can change its
+ * login's password), and every recovery reads the row and logs in upstream. Within the window a
+ * failing secret gets the cached failure, without a row read or a probe.
  */
 export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPoolControl {
-  private secret: GateSecret;
+  private secret: GateSecret | undefined;
   private recovering: Promise<GateSecret | undefined> | undefined;
+  private nextRecovery = Number.NEGATIVE_INFINITY;
   private untrack: (() => void) | undefined;
   private closed = false;
 
@@ -30,15 +42,21 @@ export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPo
     readonly login: string,
     connection: ExtensionDbConnection,
     private readonly credentials?: ExtensionDbCredentials,
+    // tests only: the clock and jitter of the recovery window
+    private readonly clock: { now(): number; jitter(): number } = {
+      now: () => performance.now(),
+      jitter: () => Math.random() * JITTER_MS,
+    },
   ) {
     this.secret = secretOf(login, connection);
   }
 
   get revision(): number | undefined {
-    return this.secret.revision;
+    return this.secret?.revision;
   }
 
   current(): GateSecret {
+    if (!this.secret) throw new Error("The isolated extension credential is closed");
     return this.secret;
   }
 
@@ -50,6 +68,7 @@ export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPo
 
   close(): void {
     this.closed = true;
+    this.secret = undefined;
     this.untrack?.();
     this.untrack = undefined;
   }
@@ -57,31 +76,43 @@ export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPo
   async refresh(revision: number): Promise<void> {
     if (!this.credentials || this.closed || (this.revision ?? 0) >= revision) return;
     const [current] = await this.credentials.candidates();
-    if (current && (current.revision ?? 0) > (this.revision ?? 0)) {
+    if (current && !this.closed && (current.revision ?? 0) > (this.revision ?? 0)) {
       this.secret = secretOf(this.login, current);
     }
   }
 
-  /** One shared recovery at a time; a password another session already replaced is not retried. */
+  /** One shared, bounded recovery at a time; a password already replaced is not retried. */
   recover(
     failed: GateSecret,
-    authenticates: (secret: GateSecret) => Promise<boolean>,
+    authenticates: (secret: GateSecret, signal: AbortSignal) => Promise<boolean>,
   ): Promise<GateSecret | undefined> {
     const credentials = this.credentials;
     if (!credentials || this.closed) return Promise.resolve(undefined);
     if (this.secret !== failed) return Promise.resolve(this.secret);
-    this.recovering ??= recoverExtensionCredential(credentials, (candidate) =>
-      authenticates(secretOf(this.login, candidate)),
-    )
+    if (this.recovering) return this.recovering;
+    const now = this.clock.now();
+    if (now < this.nextRecovery) return Promise.resolve(undefined);
+    this.nextRecovery = now + RECOVERY_WINDOW_MS + this.clock.jitter();
+    const signal = AbortSignal.timeout(RECOVERY_DEADLINE_MS);
+    // the probed secret objects: the one that authenticated keeps its derived keys
+    const probed = new Map<ExtensionDbConnection, GateSecret>();
+    const recovering = recoverExtensionCredential(credentials, (candidate) => {
+      const secret = secretOf(this.login, candidate);
+      probed.set(candidate, secret);
+      return authenticates(secret, signal);
+    })
       .then((found) => {
-        if (!found) return undefined;
-        const secret = secretOf(this.login, found);
-        if (!this.closed) this.secret = secret;
-        return secret;
+        const secret = found && probed.get(found);
+        if (!secret || this.closed) return undefined;
+        // never back to an older revision than one a concurrent refresh installed; the same
+        // revision re-verified replaces a secret whose verifier changed
+        if ((secret.revision ?? 0) >= (this.revision ?? 0)) this.secret = secret;
+        return this.secret === secret ? secret : this.secret;
       })
       .finally(() => {
-        this.recovering = undefined;
+        if (this.recovering === recovering) this.recovering = undefined;
       });
-    return this.recovering;
+    this.recovering = recovering;
+    return recovering;
   }
 }

@@ -5,21 +5,25 @@ import { createConnection, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExtensionDbConnection } from "../../src/db/extension-db.js";
-import { IsolatedDbCredential } from "../../src/extensions/isolated/gate-credential.js";
+import {
+  IsolatedDbCredential,
+  RECOVERY_WINDOW_MS,
+} from "../../src/extensions/isolated/gate-credential.js";
 import {
   GateTokenLimitError,
+  MAX_SCRAM_ITERATIONS,
   type PostgresGate,
+  scramDerivation,
   startPostgresGate,
 } from "../../src/extensions/isolated/postgres-gate.js";
 
-type Mode = "scram" | "bad-signature" | "trust" | "md5" | "cleartext" | "plus-only";
+type Mode = "scram" | "bad-signature" | "extension" | "trust" | "md5" | "cleartext" | "plus-only";
 
 const LOGIN = "extension_alpha";
 const DB = "capybara";
 const FIRST = "first-dedicated-password";
 const SECOND = "second-dedicated-password";
 const THIRD = "third-dedicated-password";
-const SALT = randomBytes(16);
 const BACKEND_KEY = Buffer.from([0, 0, 0, 42, 1, 2, 3, 4]);
 
 let directory: string;
@@ -30,6 +34,9 @@ let credential: IsolatedDbCredential;
 let candidates: ExtensionDbConnection[];
 let candidateReads: number;
 let mode: Mode;
+let salt: Buffer;
+let iterations: number;
+let refusals: string[];
 let accepted: Set<string>;
 let startupMessages: string[];
 let activeUpstream: Set<Socket>;
@@ -132,7 +139,7 @@ function serve(socket: Socket) {
         if (mechanism !== "SCRAM-SHA-256" || !first.startsWith("n,,")) throw new Error(first);
         firstBare = first.slice(3);
         const nonce = /r=([^,]+)/.exec(firstBare)?.[1] ?? "";
-        serverFirst = `r=${nonce}${randomBytes(12).toString("base64")},s=${SALT.toString("base64")},i=4096`;
+        serverFirst = `${mode === "extension" ? "m=required," : ""}r=${nonce}${randomBytes(12).toString("base64")},s=${salt.toString("base64")},i=${iterations}`;
         socket.write(auth(11, serverFirst));
         phase = "final";
         continue;
@@ -142,7 +149,7 @@ function serve(socket: Socket) {
       const proof = Buffer.from(final.slice(final.indexOf(",p=") + 3), "base64");
       const message = `${firstBare},${serverFirst},${withoutProof}`;
       const password = [...accepted].find((candidate) => {
-        const salted = pbkdf2Sync(candidate, SALT, 4096, 32, "sha256");
+        const salted = pbkdf2Sync(candidate, salt, iterations, 32, "sha256");
         const stored = createHash("sha256").update(hmac(salted, "Client Key")).digest();
         const signature = hmac(stored, message);
         const key = Buffer.from(proof.map((byte, i) => byte ^ (signature[i] as number)));
@@ -159,7 +166,7 @@ function serve(socket: Socket) {
         return;
       }
       logins.ok++;
-      const salted = pbkdf2Sync(password, SALT, 4096, 32, "sha256");
+      const salted = pbkdf2Sync(password, salt, iterations, 32, "sha256");
       const verifier =
         mode === "bad-signature" ? randomBytes(32) : hmac(hmac(salted, "Server Key"), message);
       socket.write(Buffer.concat([auth(12, `v=${verifier.toString("base64")}`), ready()]));
@@ -173,6 +180,9 @@ beforeEach(async () => {
   directory = await mkdtemp(join("/tmp", "cap-pg-gate-"));
   upstreamSocket = join(directory, ".s.PGSQL.5432");
   mode = "scram";
+  salt = randomBytes(16);
+  iterations = 4096;
+  refusals = [];
   accepted = new Set([FIRST]);
   startupMessages = [];
   cancelled = [];
@@ -195,11 +205,13 @@ beforeEach(async () => {
     login: LOGIN,
     database: DB,
     credential,
+    onRefusal: (reason) => refusals.push(reason),
   });
 });
 
 afterEach(async () => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   await Promise.all([gate?.close(), ...extraGates.splice(0).map((other) => other.close())]);
   for (const socket of activeUpstream) socket.destroy();
   await new Promise<void>((resolve) => upstream.close(() => resolve()));
@@ -358,15 +370,15 @@ it("refuses a forged, a replayed and another lane's token without an upstream co
 });
 
 it("bounds a lane's unused tokens and expires them", async () => {
+  // the monotonic clock: a wall clock change neither expires nor revives a token
+  vi.useFakeTimers({ toFake: ["performance"] });
   const tokens = Array.from({ length: 4 }, () => gate.issueToken());
   expect(new Set(tokens).size).toBe(4);
   expect(() => gate.issueToken()).toThrow(GateTokenLimitError);
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(Date.now() + 10_001);
+  vi.advanceTimersByTime(10_001);
   expect((await child(tokens[0])).error?.code).toBe("28000");
   // expired tokens no longer count against the bound
   const fresh = gate.issueToken();
-  vi.useRealTimers();
   expect((await child(fresh)).outcome).toBe("ready");
 });
 
@@ -383,14 +395,113 @@ it.each(["trust", "md5", "cleartext", "plus-only"] as const)(
     expect(
       refused.messages.some(({ type, body }) => type === "R" && body.readUInt32BE(0) === 0),
     ).toBe(false);
+    expect(refusals).toEqual(["unsupported_method"]);
   },
 );
 
-it("stops before relaying when the server cannot prove the password verifier", async () => {
-  mode = "bad-signature";
+it.each([
+  ["bad-signature", "server_signature"],
+  ["extension", "scram_extension"],
+] as const)(
+  "refuses before relaying when the SCRAM exchange fails (%s)",
+  async (server, reason) => {
+    mode = server;
+    const refused = await child(gate.issueToken());
+    expect(refused.outcome).toBe("error");
+    expect(refused.error).toEqual({
+      code: "28000",
+      message: "The isolated PostgreSQL gate refused the upstream login",
+    });
+    expect(refused.messages.map(({ type }) => type)).toEqual(["R", "E"]);
+    expect(refusals).toEqual([reason]);
+    // the server, not the credential: nothing to recover
+    expect(candidateReads).toBe(0);
+  },
+);
+
+it("refuses a verifier above the iteration cap without deriving a key", async () => {
+  const derive = vi.spyOn(scramDerivation, "derive");
+  // ALTER ROLE CURRENT_USER PASSWORD 'SCRAM-SHA-256$1000000:…' by the extension itself
+  iterations = 1_000_000;
   const refused = await child(gate.issueToken());
-  expect(refused.outcome).toBe("closed");
-  expect(refused.messages.map(({ type }) => type)).toEqual(["R"]);
+  expect(refused.error).toEqual({
+    code: "28000",
+    message: "The isolated PostgreSQL gate refused the upstream login",
+  });
+  expect(derive).not.toHaveBeenCalled();
+  // one bounded recovery read the row; its probe was refused the same way
+  expect(candidateReads).toBe(1);
+  expect(refusals).toEqual(["iterations", "iterations"]);
+  expect(logins).toEqual({ ok: 0, refused: 0 });
+  expect(MAX_SCRAM_ITERATIONS).toBe(16_384);
+});
+
+it("derives a stable verifier once and refuses a replaced one without deriving", async () => {
+  const derive = vi.spyOn(scramDerivation, "derive");
+  for (let i = 0; i < 3; i++) {
+    const session = await child(gate.issueToken());
+    expect(session.outcome).toBe("ready");
+    session.socket.destroy();
+    await once(session.socket, "close");
+  }
+  expect(derive).toHaveBeenCalledTimes(1);
+  // the verifier changed without a rotation (the extension or a reconcile reset it): refused
+  // without deriving, then one recovery re-reads the row and derives the re-verified secret
+  salt = randomBytes(16);
+  const healed = await child(gate.issueToken());
+  expect(healed.outcome).toBe("ready");
+  expect(refusals).toEqual(["verifier_changed"]);
+  expect(candidateReads).toBe(1);
+  expect(derive).toHaveBeenCalledTimes(2);
+  healed.socket.destroy();
+  await once(healed.socket, "close");
+  // a second change inside the recovery window gets the cached failure: no row read, no derivation
+  salt = randomBytes(16);
+  const refused = await child(gate.issueToken());
+  expect(refused.error?.code).toBe("28000");
+  expect(candidateReads).toBe(1);
+  expect(derive).toHaveBeenCalledTimes(2);
+});
+
+it("bounds recoveries to one per window for each revision credential", async () => {
+  let now = 0;
+  const bounded = new IsolatedDbCredential(
+    LOGIN,
+    connection(FIRST, 1),
+    {
+      candidates: async () => {
+        candidateReads++;
+        return candidates;
+      },
+    },
+    { now: () => now, jitter: () => 1_000 },
+  );
+  const other = await startPostgresGate({
+    directory,
+    upstreamSocket,
+    login: LOGIN,
+    database: DB,
+    credential: bounded,
+  });
+  extraGates.push(other);
+  accepted = new Set();
+  candidates = [connection(SECOND, 2)];
+  const attempt = async () => {
+    const session = await child(other.issueToken(), other);
+    session.socket.destroy();
+    await once(session.socket, "close");
+    return session;
+  };
+  for (let i = 0; i < 4; i++) expect((await attempt()).error?.code).toBe("28P01");
+  // four failed logins, one row read and one probe
+  expect(candidateReads).toBe(1);
+  expect(logins.refused).toBe(4 + 1);
+  now += RECOVERY_WINDOW_MS + 999;
+  await attempt();
+  expect(candidateReads).toBe(1);
+  now += 2;
+  await attempt();
+  expect(candidateReads).toBe(2);
 });
 
 it("opens new connections with a pushed rotation while an open one finishes", async () => {
@@ -457,6 +568,9 @@ it("never recovers without a credential source (single mode)", async () => {
   await fixed.refresh(5);
   expect(fixed.revision).toBe(1);
   await expect(fixed.recover(fixed.current(), async () => true)).resolves.toBeUndefined();
+  fixed.close();
+  expect(() => fixed.current()).toThrow("closed");
+  expect(fixed.revision).toBeUndefined();
   expect(() => new IsolatedDbCredential("another_login", connection(FIRST, 1))).toThrow();
   expect(
     () =>

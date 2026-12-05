@@ -988,7 +988,8 @@ Isolated extensions need a dedicated database login, which only split mode gives
 never holds that login's password: the child authenticates to its lane's gate with a single-use
 token from the kernel, and the gate logs in to PostgreSQL by SCRAM-SHA-256 with the sealed
 password, following rotations. The upstream socket must ask for SCRAM-SHA-256; the gate refuses
-trust, password, MD5 and other methods. Without a healthy supervisor or a verified dedicated
+trust, password, MD5 and other methods, and verifiers above 16384 iterations (each refusal is a
+warning naming the plugin and the reason). Without a healthy supervisor or a verified dedicated
 database identity it remains unavailable too. The bundled bootstrap pins and verified official marketplace packages run through
 the existing trusted path. An approved policy remains required even when its extension cannot
 activate. A newly enabled policy denies protected calls during the extension's cold isolated

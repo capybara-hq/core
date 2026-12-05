@@ -248,7 +248,8 @@ it("keeps the lane working across a rotation: new logins use it, an open one fin
       await recovered.end();
     }
 
-    // neither password authenticates: PostgreSQL's refusal reaches the child, no password with it
+    // the password replaced outside a rotation (as the extension itself can) inside the recovery
+    // window: the gate sees a changed verifier and refuses without deriving or reading the row
     await setRolePassword(generateExtensionDbPassword());
     const refused = childClient();
     const error = await refused.connect().then(
@@ -256,7 +257,10 @@ it("keeps the lane working across a rotation: new logins use it, an open one fin
       (failure: unknown) => failure,
     );
     await refused.end().catch(() => {});
-    expect(error).toMatchObject({ code: "28P01" });
+    expect(error).toMatchObject({
+      code: "28000",
+      message: "The isolated PostgreSQL gate refused the upstream login",
+    });
     for (const password of passwords)
       expect(String((error as Error).message)).not.toContain(password);
 

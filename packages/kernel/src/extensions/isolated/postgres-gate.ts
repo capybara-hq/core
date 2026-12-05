@@ -29,8 +29,12 @@ const TOKEN_BYTES = 32;
 const MAX_PASSWORD_MESSAGE = 4 + 128;
 /** A backend message during the upstream login (ParameterStatus, notices, errors). */
 const MAX_UPSTREAM_MESSAGE = 64 * 1024;
-/** Upper bound of the SCRAM iteration count the gate computes (PostgreSQL's default is 4096). */
-const MAX_SCRAM_ITERATIONS = 1_000_000;
+/**
+ * Upper bound of the SCRAM iteration count the gate derives keys for. Provisioning sets 4096; an
+ * extension can set its own verifier (`ALTER ROLE CURRENT_USER PASSWORD`), and the derivation runs
+ * on the shared libuv pool and cannot be cancelled, so anything above this is refused unhashed.
+ */
+export const MAX_SCRAM_ITERATIONS = 16_384;
 const SOCKET_NAME = /^\.s\.PGSQL\.([1-9][0-9]{0,4})$/;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -49,18 +53,87 @@ export interface GateSecret {
 }
 
 /**
+ * Why the gate refused an upstream login it could have attempted. `iterations` and
+ * `verifier_changed` concern the login's verifier (an extension can replace its own), the others
+ * the server.
+ */
+export type GateRefusal =
+  | "unsupported_method"
+  | "invalid_challenge"
+  | "scram_extension"
+  | "server_signature"
+  | "iterations"
+  | "verifier_changed";
+
+/** An upstream login the gate refused itself; its message names the reason, never the secret. */
+export class GateAuthError extends Error {
+  constructor(readonly reason: GateRefusal) {
+    super(`The isolated PostgreSQL gate refused the upstream login: ${reason}`);
+  }
+
+  /** The login's verifier is not the one the gate expects: worth re-reading the credentials. */
+  get credential(): boolean {
+    return this.reason === "iterations" || this.reason === "verifier_changed";
+  }
+}
+
+/**
+ * SCRAM key derivation (tests spy on it). Each secret is derived once per salt and iteration count:
+ * see {@link scramKeys}.
+ */
+export const scramDerivation = {
+  derive: (password: string, salt: Buffer, iterations: number): Promise<Buffer> =>
+    pbkdf2(password, salt, iterations, 32, "sha256"),
+};
+
+interface ScramKeys {
+  clientKey: Buffer;
+  serverKey: Buffer;
+}
+
+/** Derived keys per secret object: a stable verifier costs one derivation per password. */
+const derivedKeys = new WeakMap<
+  GateSecret,
+  { salt: Buffer; iterations: number; keys: Promise<ScramKeys> }
+>();
+
+/**
+ * The keys of `secret` for this salt and iteration count. A different salt or count for a secret
+ * already derived means the verifier was replaced without a rotation: refused without deriving.
+ */
+function scramKeys(secret: GateSecret, salt: Buffer, iterations: number): Promise<ScramKeys> {
+  if (iterations > MAX_SCRAM_ITERATIONS) throw new GateAuthError("iterations");
+  const known = derivedKeys.get(secret);
+  if (known) {
+    if (known.iterations !== iterations || !known.salt.equals(salt)) {
+      throw new GateAuthError("verifier_changed");
+    }
+    return known.keys;
+  }
+  // The password is kernel-generated base64url: SASLprep leaves it unchanged.
+  const keys = scramDerivation.derive(secret.password, salt, iterations).then((salted) => ({
+    clientKey: hmac(salted, "Client Key"),
+    serverKey: hmac(salted, "Server Key"),
+  }));
+  derivedKeys.set(secret, { salt: Buffer.from(salt), iterations, keys });
+  keys.catch(() => derivedKeys.delete(secret));
+  return keys;
+}
+
+/**
  * Where a gate reads the login's password. The host owns it (the isolated revision's credential)
  * and pushes rotations into it; the gate only reads it for each new upstream connection.
  */
 export interface GateCredentialSource {
   current(): GateSecret;
   /**
-   * PostgreSQL refused `failed` (`28P01`): re-read the candidates once, the current password and
-   * then the pending one, and return the first that `authenticates`; `undefined` when none does.
+   * PostgreSQL refused `failed` (`28P01`), or its verifier is not the expected one: re-read the
+   * candidates once, the current password and then the pending one, and return the first that
+   * `authenticates` (probes bound by the recovery's own `signal`); `undefined` when none does.
    */
   recover(
     failed: GateSecret,
-    authenticates: (secret: GateSecret) => Promise<boolean>,
+    authenticates: (secret: GateSecret, signal: AbortSignal) => Promise<boolean>,
   ): Promise<GateSecret | undefined>;
 }
 
@@ -72,6 +145,8 @@ export interface PostgresGateOptions {
   login: string;
   database: string;
   credential: GateCredentialSource;
+  /** A refused upstream login, for the host's warning log (the reason only, never the secret). */
+  onRefusal?: (reason: GateRefusal) => void;
   signal?: AbortSignal;
 }
 
@@ -213,7 +288,7 @@ class ScramClient {
   private readonly firstBare = `n=*,r=${this.nonce}`;
   private serverSignature: Buffer | undefined;
 
-  constructor(private readonly password: string) {}
+  constructor(private readonly secret: GateSecret) {}
 
   initial(): Buffer {
     const first = Buffer.from(`n,,${this.firstBare}`);
@@ -223,6 +298,8 @@ class ScramClient {
   }
 
   async continue(serverFirst: string): Promise<Buffer> {
+    // RFC 5802: a mandatory extension the client does not know fails the exchange.
+    if (serverFirst.startsWith("m=")) throw new GateAuthError("scram_extension");
     const attributes = new Map<string, string>();
     for (const part of serverFirst.split(",")) {
       const at = part.indexOf("=");
@@ -237,14 +314,11 @@ class ScramClient {
       /[^\x21-\x2b\x2d-\x7e]/.test(nonce) ||
       salt.length === 0 ||
       !Number.isInteger(iterations) ||
-      iterations < 1 ||
-      iterations > MAX_SCRAM_ITERATIONS
+      iterations < 1
     ) {
-      throw new Error("Invalid SCRAM server challenge");
+      throw new GateAuthError("invalid_challenge");
     }
-    // The password is kernel-generated base64url: SASLprep leaves it unchanged.
-    const salted = await pbkdf2(this.password, salt, iterations, 32, "sha256");
-    const clientKey = hmac(salted, "Client Key");
+    const { clientKey, serverKey } = await scramKeys(this.secret, salt, iterations);
     const storedKey = createHash("sha256").update(clientKey).digest();
     const withoutProof = `c=biws,r=${nonce}`;
     const authMessage = `${this.firstBare},${serverFirst},${withoutProof}`;
@@ -253,7 +327,7 @@ class ScramClient {
     for (let i = 0; i < proof.length; i++) {
       proof[i] = (clientKey[i] as number) ^ (signature[i] as number);
     }
-    this.serverSignature = hmac(hmac(salted, "Server Key"), authMessage);
+    this.serverSignature = hmac(serverKey, authMessage);
     return message("p", Buffer.from(`${withoutProof},p=${proof.toString("base64")}`));
   }
 
@@ -263,7 +337,7 @@ class ScramClient {
     const match = /^v=([A-Za-z0-9+/]+={0,2})$/.exec(serverFinal);
     const received = match ? Buffer.from(match[1] as string, "base64") : Buffer.alloc(0);
     if (!expected || received.length !== expected.length || !timingSafeEqual(received, expected)) {
-      throw new Error("The PostgreSQL server signature did not verify");
+      throw new GateAuthError("server_signature");
     }
   }
 }
@@ -278,13 +352,12 @@ type UpstreamLogin =
       backendKey?: Buffer;
     }
   /** PostgreSQL refused the login with this ErrorResponse; `28P01` is a refused password. */
-  | { kind: "refused"; error: Buffer; code: string | undefined }
-  /** The server asked for something other than SCRAM-SHA-256. */
-  | { kind: "unsupported" };
+  | { kind: "refused"; error: Buffer; code: string | undefined };
 
 /**
  * Opens an upstream connection and logs in as `login` with `secret` by SCRAM-SHA-256. The upstream
- * is a Unix socket, where PostgreSQL negotiates no TLS (libpq ignores `sslmode` there too).
+ * is a Unix socket, where PostgreSQL negotiates no TLS (libpq ignores `sslmode` there too). The
+ * gate's own refusals reject with a {@link GateAuthError}.
  */
 function loginUpstream(
   upstreamSocket: string,
@@ -296,7 +369,7 @@ function loginUpstream(
   return new Promise<UpstreamLogin>((resolve, reject) => {
     const socket = createConnection(upstreamSocket);
     const reader = new MessageReader(MAX_UPSTREAM_MESSAGE);
-    const scram = new ScramClient(secret.password);
+    const scram = new ScramClient(secret);
     const startup: Buffer[] = [];
     let backendKey: Buffer | undefined;
     let state: "start" | "sasl" | "final" | "verified" | "ok" = "start";
@@ -339,10 +412,7 @@ function loginUpstream(
           const code = body.readUInt32BE(0);
           if (code === AUTH_SASL && state === "start") {
             const mechanisms = body.toString("utf8", 4).split("\0");
-            if (!mechanisms.includes(SCRAM)) {
-              finish({ kind: "unsupported" });
-              return;
-            }
+            if (!mechanisms.includes(SCRAM)) throw new GateAuthError("unsupported_method");
             state = "sasl";
             socket.write(scram.initial());
           } else if (code === AUTH_SASL_CONTINUE && state === "sasl") {
@@ -362,8 +432,7 @@ function loginUpstream(
           } else {
             // Trust (AuthenticationOk without a verified SCRAM exchange), cleartext, MD5, GSS or
             // SSPI: refused, never answered.
-            finish({ kind: "unsupported" });
-            return;
+            throw new GateAuthError("unsupported_method");
           }
           continue;
         }
@@ -431,7 +500,7 @@ class GateTokens {
     this.prune();
     if (this.issued.size >= MAX_TOKENS) throw new GateTokenLimitError();
     const token = randomBytes(TOKEN_BYTES).toString("base64url");
-    this.issued.set(createHash("sha256").update(token).digest(), Date.now() + TOKEN_TTL_MS);
+    this.issued.set(createHash("sha256").update(token).digest(), performance.now() + TOKEN_TTL_MS);
     return token;
   }
 
@@ -453,7 +522,7 @@ class GateTokens {
   }
 
   private prune(): void {
-    const now = Date.now();
+    const now = performance.now();
     for (const [digest, expires] of this.issued) if (expires <= now) this.issued.delete(digest);
   }
 }
@@ -505,33 +574,50 @@ function forwardSession(
   };
   client.once("close", stop);
   client.on("error", stop);
-  const login = (secret: GateSecret) =>
-    loginUpstream(options.upstreamSocket, options.login, options.database, secret, abandon.signal);
+  const login = (secret: GateSecret, signal = abandon.signal) =>
+    loginUpstream(options.upstreamSocket, options.login, options.database, secret, signal);
+  /** A login whose gate refusal is reported to the host and returned instead of thrown. */
+  const attempt = async (secret: GateSecret, signal?: AbortSignal) => {
+    try {
+      return await login(secret, signal);
+    } catch (error) {
+      if (!(error instanceof GateAuthError)) throw error;
+      options.onRefusal?.(error.reason);
+      return { kind: "gate" as const, error };
+    }
+  };
   const authenticated = async () => {
     const first = options.credential.current();
-    let result = await login(first);
-    if (result.kind === "refused" && result.code === INVALID_PASSWORD) {
-      // A rotation this replica has not seen yet: re-read the row once, current then pending.
-      const fresh = await options.credential.recover(first, async (candidate) => {
-        const probe = await login(candidate);
+    let result = await attempt(first);
+    if (
+      (result.kind === "refused" && result.code === INVALID_PASSWORD) ||
+      (result.kind === "gate" && result.error.credential)
+    ) {
+      // A rotation this replica has not seen yet, or a replaced verifier: re-read the row once,
+      // current then pending, under the credential's own bound and deadline.
+      const fresh = await options.credential.recover(first, async (candidate, signal) => {
+        const probe = await attempt(candidate, signal);
         if (probe.kind === "ready") {
           probe.socket.end(message("X", Buffer.alloc(0)));
           return true;
         }
         if (probe.kind === "refused" && probe.code === INVALID_PASSWORD) return false;
+        if (probe.kind === "gate" && probe.error.credential) return false;
         throw new Error("PostgreSQL refused the upstream login");
       });
-      if (fresh) result = await login(fresh);
+      if (fresh) result = await attempt(fresh);
     }
     if (closing) {
       if (result.kind === "ready") result.socket.destroy();
       return;
     }
-    if (result.kind === "unsupported") {
+    if (result.kind === "gate") {
       refuse(
         errorResponse(
           "28000",
-          "The isolated PostgreSQL gate supports only SCRAM-SHA-256 authentication upstream",
+          result.error.reason === "unsupported_method"
+            ? "The isolated PostgreSQL gate supports only SCRAM-SHA-256 authentication upstream"
+            : "The isolated PostgreSQL gate refused the upstream login",
         ),
       );
       return;

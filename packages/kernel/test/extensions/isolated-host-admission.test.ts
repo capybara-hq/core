@@ -172,6 +172,16 @@ writeFileSync(${JSON.stringify(evaluated)}, "loaded");`,
     expect(options?.identity).toMatchObject({ dedicated: true, separate: true, revision: 1 });
     // the revision's gate credential follows the login's rotations through the host
     await expect(options?.credentials?.candidates()).resolves.toEqual([options?.identity]);
+    // and the host's rotation hint reaches what it tracks (the revision's gate credential)
+    const host = app.get(ExtensionHost);
+    const tracked = host.trackedDbPools(name);
+    const control = { revision: 1, refresh: vi.fn(async () => {}) };
+    const untrack = options?.credentials?.track?.(control);
+    expect(host.trackedDbPools(name)).toBe(tracked + 1);
+    host.refreshExtensionDbLogin(name, 2);
+    expect(control.refresh).toHaveBeenCalledWith(2);
+    untrack?.();
+    expect(host.trackedDbPools(name)).toBe(tracked);
     await expect(readFile(evaluated)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     if (app) await closeKernelApp(app);

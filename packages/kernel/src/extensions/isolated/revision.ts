@@ -51,6 +51,7 @@ import {
   type ServingRole,
 } from "./lanes.js";
 import type { IsolationObserver } from "./metrics.js";
+import type { GateRefusal } from "./postgres-gate.js";
 import { IsolatedRpcError } from "./rpc.js";
 import { type ExtensionSandboxOptions, SANDBOX_POSTGRES_DIR } from "./sandbox.js";
 
@@ -186,6 +187,8 @@ interface RevisionOptions {
   signal: AbortSignal;
   quota: IsolatedExtensionQuota;
   cleanupFault: () => void;
+  /** A lane's gate refused an upstream login (the reason only, never the secret). */
+  onGateRefusal?: ((reason: GateRefusal) => void) | undefined;
   onCrash?: ((retryAfterMs: number, cause: "exited" | "start_failed") => void) | undefined;
   onLanes?: ((lanes: IsolatedLanes) => void) | undefined;
   /** Metrics and usage counters of this revision. */
@@ -270,6 +273,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         quota: options.quota,
         cleanupFault: options.cleanupFault,
         ...(options.onCrash && { onCrash: options.onCrash }),
+        ...(options.onGateRefusal && { onGateRefusal: options.onGateRefusal }),
         observer: options.observer,
         broker: createIsolatedBroker({
           ...options.broker,

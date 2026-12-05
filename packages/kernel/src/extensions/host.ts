@@ -2987,6 +2987,12 @@ export class ExtensionHost {
               )
               .catch(() => {});
           },
+          onGateRefusal: (reason) => {
+            this.log.warn("Isolated PostgreSQL gate refused an upstream login", {
+              plugin: name,
+              reason,
+            });
+          },
           cleanupFault: () => {
             this.log.error("Isolated extension sandbox removal could not be confirmed", {
               plugin: name,

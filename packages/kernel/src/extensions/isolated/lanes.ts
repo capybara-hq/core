@@ -14,6 +14,7 @@ import type {
 } from "./metrics.js";
 import {
   type GateCredentialSource,
+  type GateRefusal,
   GateTokenLimitError,
   type PostgresGate,
   startPostgresGate,
@@ -85,6 +86,8 @@ export interface IsolatedLaneOptions {
    */
   onCrash?: ((retryAfterMs: number, cause: "exited" | "start_failed") => void) | undefined;
   cleanupFault: () => void;
+  /** The lane's gate refused an upstream login (host warning log; the reason only). */
+  onGateRefusal?: ((reason: GateRefusal) => void) | undefined;
   /** Metrics and usage counters of this revision; absent in tests that do not measure. */
   observer?: IsolationObserver | undefined;
 }
@@ -952,6 +955,7 @@ export class IsolatedLanes {
           login: this.options.credential.login,
           database: this.options.credential.database,
           credential: this.options.credential.source,
+          ...(this.options.onGateRefusal && { onRefusal: this.options.onGateRefusal }),
           signal: end,
         });
       }
