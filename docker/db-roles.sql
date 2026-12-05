@@ -459,3 +459,26 @@ BEGIN
   END IF;
 END
 $provisioner$;
+
+-- Split roles also need every other database of the cluster closed to PUBLIC: extension logins
+-- are cluster-wide roles, and the kernel's split-mode preflight refuses to start while any
+-- database that accepts connections still grants CONNECT to PUBLIC. This script closes only the
+-- Capybara database; the others belong to their administrators, so it names them here.
+DO $cluster$
+DECLARE
+  target name;
+BEGIN
+  FOR target IN
+    SELECT d.datname FROM pg_database d
+    WHERE NOT d.datistemplate AND d.datallowconn AND d.datname <> current_database()
+      AND EXISTS (
+        SELECT FROM aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) acl
+        WHERE acl.grantee = 0 AND acl.privilege_type = 'CONNECT'
+      )
+    ORDER BY d.datname
+  LOOP
+    RAISE WARNING 'Database % still grants CONNECT to PUBLIC; split roles refuse to start until its administrator grants CONNECT to the roles that use it and runs: REVOKE CONNECT ON DATABASE % FROM PUBLIC;',
+      quote_ident(target), quote_ident(target);
+  END LOOP;
+END
+$cluster$;

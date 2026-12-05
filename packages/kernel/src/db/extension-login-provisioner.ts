@@ -9,7 +9,6 @@ import {
   HANDOFF_INDEX_NAMES,
 } from "./extension-handoff-ddl.js";
 import { extensionLoginName } from "./extension-login-name.js";
-import { EMPTY_EXTENSION_SCHEMA_COMMENT } from "./extension-role-provision.js";
 import { lockMigrationSchema, unlockMigrationSchema } from "./migrator.js";
 import { passwordDerivedScramSalt, SCRAM_ITERATIONS, scramVerifier } from "./scram-verifier.js";
 
@@ -73,6 +72,12 @@ export class ExtensionLoginError extends Error {
     this.retryable = RETRYABLE.has(code);
   }
 }
+
+/**
+ * The comment of an extension schema the provisioner created empty: no retained data, so an install
+ * of the name may follow.
+ */
+export const EMPTY_EXTENSION_SCHEMA_COMMENT = "Capybara provisioned empty extension schema";
 
 /** How long one attempt waits for the schema migration lock (default 30 s). */
 export type SchemaLockWait = { schemaLockTimeoutMs?: number };
@@ -566,8 +571,8 @@ export async function provisionExtensionLogin(
       const namespace = await lookupSchema(client, target.schema);
       if (!namespace) {
         await client.query(`create schema ${schema} authorization ${login}`);
-        // An empty provisioned schema is no retained data (an install of the name may follow),
-        // like the operator-provisioned one; only its owner, the login, may comment on it.
+        // An empty provisioned schema is no retained data (an install of the name may follow);
+        // only its owner, the login, may comment on it.
         await asLogin(client, target, () =>
           client.query(`comment on schema ${schema} is ${literal(EMPTY_EXTENSION_SCHEMA_COMMENT)}`),
         );

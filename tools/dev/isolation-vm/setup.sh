@@ -443,13 +443,17 @@ done
       "$role" "${!key}"
   done
   cat docker/db-roles.sql
+  # Split roles refuse a cluster with another database open to PUBLIC (extension logins are
+  # cluster-wide roles): this disposable cluster's maintenance database too.
+  printf 'REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;\n'
 } | base_compose exec -T postgres psql -X -q -U capybara -d capybara \
   --set=ON_ERROR_STOP=1 --set=VERBOSITY=terse --single-transaction --file=- \
   >"$work_dir/db-roles.log" 2>&1 || die "Database bootstrap failed. Inspect $work_dir/db-roles.log privately."
 
-# Extension logins and their sealed passwords are the kernel's (extension_db_logins); the
-# reconcile that provisions them follows in the extension login provisioning plan. The isolated
-# gate authenticates upstream for the child, which never holds the password.
+# Extension logins and their sealed passwords are the kernel's (extension_db_logins): migrate
+# converts the database to split roles and the reconcile below provisions each login through
+# capybara_provisioner. The isolated gate authenticates upstream for the child, which never holds
+# the password.
 mkdir -p "$work_dir/archives"
 fixture=isolation-load-connector
 pnpm exec tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source \
@@ -462,6 +466,7 @@ kernel_env="$work_dir/kernel.env"
 cat >"$kernel_env" <<ENV
 CAPYBARA_DB__URL=postgres://capybara_runtime:$runtime_password@127.0.0.1:$pg_port/capybara
 CAPYBARA_DB__MODE=split
+CAPYBARA_DB__PROVISIONER_URL=postgres://capybara_provisioner:$provisioner_password@127.0.0.1:$pg_port/capybara
 CAPYBARA_DB__RLS=enforce
 CAPYBARA_REDIS__URL=redis://127.0.0.1:$redis_port
 CAPYBARA_MASTER_KEY=$master_key
@@ -496,6 +501,8 @@ CAPYBARA_DB__EXTENSION_PROVISIONING_URL=postgres://capybara:$pg_admin@127.0.0.1:
 ENV
   env -i PATH="$PATH" HOME="$HOME" pnpm capybara --env-file "$migrate_env" migrate
 )
+# Init's last database step: every active extension login provisioned and ready.
+env -i PATH="$PATH" HOME="$HOME" pnpm capybara --env-file "$kernel_env" extensions db-login reconcile
 cat >"$work_dir/test.env" <<ENV
 unset DOCKER_CONTEXT CAPYBARA_TEST_PG_ADMIN_URL CAPYBARA_TEST_REDIS_URL
 export DOCKER_HOST=unix:///run/docker.sock

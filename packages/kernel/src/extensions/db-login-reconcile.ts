@@ -50,6 +50,16 @@ export type ExtensionDbReconcileOutcome =
   | { outcome: "skipped" | "absent" | "ready" | "disabled" | "settling" | "purged" }
   | { outcome: "failed"; code: string };
 
+/**
+ * One extension of init's pass ({@link ExtensionDbLoginReconciler.reconcileAllActive}): the
+ * reconcile's outcome, or `error` when every attempt threw (the row stays as it was and the
+ * worker's job, when one is owed, tries again).
+ */
+export type InitReconcileResult = { name: string; attempts: number } & (
+  | ExtensionDbReconcileOutcome
+  | { outcome: "error"; message: string }
+);
+
 type LoginRow = ExtensionDbLoginRow & {
   desired: "active" | "disabled" | "purged";
   generation: number;
@@ -121,6 +131,56 @@ export class ExtensionDbLoginReconciler {
       { ttlMs: 30_000, waitMs: 60_000, retryMs: 100 },
       ({ lost }) => this.reconcileLocked(name, lost, opts.lastAttempt === true),
     );
+  }
+
+  /**
+   * Init's synchronous pass (provisioning spec, "Bootstrap at init"): reconciles every login
+   * desired `active`, one extension at a time (concurrent `GRANT CONNECT`s on the database hit
+   * "tuple concurrently updated"), so the first replicas serve with every login ready and the
+   * grants a db-roles.sql rerun revoked are restored. A retryable failure (a thrown error) is
+   * retried up to `attempts` times in all, `backoffMs` doubling between tries; a typed failure is
+   * recorded on the row by the reconcile and reported. One extension's failure never stops the
+   * others. Never a password in the results.
+   */
+  async reconcileAllActive(
+    opts: {
+      attempts?: number;
+      backoffMs?: number;
+      onResult?: (result: InitReconcileResult) => void;
+    } = {},
+  ): Promise<InitReconcileResult[]> {
+    const attempts = Math.max(1, opts.attempts ?? 3);
+    const rows = await this.db
+      .selectFrom("extension_db_logins")
+      .select("name")
+      .where("desired", "=", "active")
+      .orderBy("name")
+      .execute();
+    const results: InitReconcileResult[] = [];
+    for (const { name } of rows) {
+      let result: InitReconcileResult | undefined;
+      for (let attempt = 1; result === undefined; attempt++) {
+        try {
+          const outcome = await this.reconcile(name);
+          result = { name, attempts: attempt, ...outcome };
+        } catch (error) {
+          if (attempt >= attempts) {
+            result = {
+              name,
+              attempts: attempt,
+              outcome: "error",
+              message: error instanceof Error ? error.message : String(error),
+            };
+          } else {
+            const wait = (opts.backoffMs ?? 2_000) * 2 ** (attempt - 1);
+            await new Promise((resolve) => setTimeout(resolve, wait));
+          }
+        }
+      }
+      results.push(result);
+      opts.onResult?.(result);
+    }
+    return results;
   }
 
   private async reconcileLocked(

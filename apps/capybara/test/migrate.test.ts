@@ -72,6 +72,22 @@ describe("capybara migrate: PostgreSQL version check", () => {
     expect(await kernelSchemaExists(pg.url)).toBe(false);
   }, 120_000);
 
+  it("refuses split database roles without the provisioner URL before running any migration", async () => {
+    const pg = await freshPg();
+    const { log, lines } = captureLog();
+    const serverVersion = vi.fn(async () => ({ num: 170_002, text: "17.2" }));
+    const code = await runMigrate(
+      log,
+      { ...testEnv(pg.url), CAPYBARA_DB__MODE: "split" },
+      { serverVersion },
+    );
+    expect(code).toBe(1);
+    expect(lines.join("\n")).toContain(
+      "db.provisionerUrl is required for init in split mode: init converts the database and reconciles the extension logins",
+    );
+    expect(await kernelSchemaExists(pg.url)).toBe(false);
+  });
+
   it("migrates on PostgreSQL 15 or newer", async () => {
     const pg = await freshPg();
     const { log } = captureLog();

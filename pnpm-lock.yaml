@@ -94,6 +94,9 @@ importers:
       '@capybara-hq/testing':
         specifier: workspace:*
         version: link:../../packages/testing
+      kysely:
+        specifier: ^0.29.6
+        version: 0.29.6
       tsx:
         specifier: ^4.23.15
         version: 4.23.15

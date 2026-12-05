@@ -4,6 +4,10 @@ import {
   blockingKeys,
   diffPermissions,
   type ExtensionCli,
+  ExtensionDbLoginReconcileModule,
+  ExtensionDbLoginReconciler,
+  type InitReconcileResult,
+  initProvisionerUrlProblem,
   isSensitivePermissionKey,
   type KernelConfig,
   KernelConfigSchema,
@@ -660,6 +664,63 @@ export async function runExtensionsDbLoginRotate(
     });
   } catch (e) {
     io.stderr.write(`capybara: extensions db-login rotate failed: ${errMsg(e)}\n`);
+    return 1;
+  }
+}
+
+/** One line of init's reconcile pass (never a password). */
+function reconcileLine(result: InitReconcileResult): string {
+  if (result.outcome === "failed") return `${result.name}: failed: ${result.code}\n`;
+  if (result.outcome === "error") {
+    return `${result.name}: not reconciled after ${result.attempts} attempts (the worker retries): ${result.message}\n`;
+  }
+  return `${result.name}: ${result.outcome}\n`;
+}
+
+/**
+ * `capybara extensions db-login reconcile`, init's last database step in split mode: reconciles every
+ * login desired `active` through `db.provisionerUrl` (required), one extension at a time, retrying
+ * transient failures a few times; one extension's failure never stops the others. Prints a line per
+ * extension. Exit code 0 when every active login is ready (or in single mode, where there are none),
+ * 1 otherwise.
+ */
+export async function runExtensionsDbLoginReconcile(
+  log: KernelLogger,
+  env: NodeJS.ProcessEnv,
+  io: Pick<ExtensionsIo, "stdout" | "stderr"> = defaultIo(),
+): Promise<number> {
+  try {
+    return await withOpened(
+      log,
+      env,
+      (config) => {
+        const problem = initProvisionerUrlProblem(config.db);
+        if (problem !== undefined) throw new Error(problem);
+        return openExtensionCli(config, log, {
+          ...(config.db.mode === "split" && { modules: [ExtensionDbLoginReconcileModule] }),
+        });
+      },
+      async (cli) => {
+        if (cli.config.db.mode !== "split") {
+          io.stdout.write("Single database mode: there are no extension logins to reconcile.\n");
+          return 0;
+        }
+        const results = await cli.app
+          .get(ExtensionDbLoginReconciler)
+          .reconcileAllActive({ onResult: (result) => io.stdout.write(reconcileLine(result)) });
+        const unready = results.filter(
+          (r) => r.outcome === "failed" || r.outcome === "error" || r.outcome === "settling",
+        );
+        io.stdout.write(
+          unready.length === 0
+            ? `Every active extension login is ready (${results.length}).\n`
+            : `${unready.length} of ${results.length} active extension logins are not ready: ${unready.map((r) => r.name).join(", ")}. Those extensions stay off until their login is ready (retry on the admin extension page, or rerun this command).\n`,
+        );
+        return unready.length === 0 ? 0 : 1;
+      },
+    );
+  } catch (e) {
+    io.stderr.write(`capybara: extensions db-login reconcile failed: ${errMsg(e)}\n`);
     return 1;
   }
 }

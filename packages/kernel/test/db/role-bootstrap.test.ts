@@ -7,9 +7,9 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { extensionConnectionUrl } from "../../src/db/extension-db.js";
 import { extensionLoginName } from "../../src/db/extension-login-name.js";
 import {
-  createProvisionedExtensionSchema,
-  provisionExtensionRole,
-} from "../../src/db/extension-role-provision.js";
+  provisionExtensionLogin,
+  purgeExtensionLogin,
+} from "../../src/db/extension-login-provisioner.js";
 import { createDb } from "../../src/db/pool.js";
 import { AccountsModule, AccountsService } from "../../src/identity/accounts.js";
 import { openKernelCli } from "../../src/infra/cli/kernel-cli.module.js";
@@ -559,72 +559,86 @@ describe.each([
         ).toEqual([{ distance: 0 }]);
     });
 
-    it("lets a dedicated extension login use its own schema and store embeddings", async () => {
-      const {
-        rows: [current],
-      } = await sql<{ database: string }>`SELECT current_database() AS database`.execute(admin);
-      if (!current) throw new Error("No fixture database");
-      const name = "db-future";
-      const login = extensionLoginName(current.database, name);
-      const loginUrl = extensionConnectionUrl(runtimeUrl, login, `${password}-${name}`);
-      const provisioner = new postgres.Client({ connectionString: pg.url });
-      try {
-        await provisioner.connect();
-        await provisioner.query("BEGIN");
-        await provisionExtensionRole(
-          provisioner,
-          name,
-          { login, url: loginUrl, separate: true, dedicated: true },
-          config({ url: runtimeUrl }).db,
-        );
-        await createProvisionedExtensionSchema(provisioner, "plugin_future", login);
-        await provisioner.query("COMMIT");
-      } finally {
-        await provisioner.end();
-      }
-      const extension = createDb(loginUrl, 1);
-      try {
-        for (const statement of [
-          "SELECT * FROM capybara.orgs",
-          "SELECT capybara.rls_admits('old')",
-          "SELECT nextval('capybara.org_tool_policy_row_revision_seq')",
-          "SELECT * FROM capybara._migrations",
-          "CREATE SCHEMA plugin_other",
-        ]) {
-          await expect(sql.raw(statement).execute(extension)).rejects.toThrow("permission denied");
+    // Dedicated extension logins exist only in split mode, which needs PostgreSQL 16.
+    (provisioned ? it : it.skip)(
+      "lets a dedicated extension login use its own schema and store embeddings",
+      async () => {
+        const name = "db-future";
+        const {
+          rows: [current],
+        } = await sql<{ database: string }>`SELECT current_database() AS database`.execute(admin);
+        if (!current) throw new Error("No fixture database");
+        const login = extensionLoginName(current.database, name);
+        const secret = `${password}-${name}`;
+        const loginUrl = extensionConnectionUrl(runtimeUrl, login, secret);
+        // the non-superuser provisioner creates the login, its schema and handoff
+        const provisioner = new postgres.Client({
+          connectionString: identity(pg.url, "capybara_provisioner"),
+        });
+        try {
+          await provisioner.connect();
+          await provisionExtensionLogin(provisioner, {
+            name,
+            password: secret,
+            limits: config({ url: runtimeUrl }).db,
+            relayLogin: "capybara_runtime",
+          });
+        } finally {
+          await provisioner.end();
         }
-        expect((await sql`SHOW search_path`.execute(extension)).rows).toEqual([
-          { search_path: "public" },
-        ]);
-        expect((await sql`SHOW search_path`.execute(runtime)).rows).toEqual([
-          { search_path: "capybara, public" },
-        ]);
-        await expect(sql`CREATE TABLE public.forbidden (x int)`.execute(extension)).rejects.toThrow(
-          "permission denied",
-        );
-        await sql`CREATE TABLE plugin_future.embeddings (embedding real[]);
-        INSERT INTO plugin_future.embeddings VALUES (ARRAY[1, 2, 3]::real[])`.execute(extension);
-        expect(
-          (await sql`SELECT embedding FROM plugin_future.embeddings`.execute(extension)).rows,
-        ).toEqual([{ embedding: [1, 2, 3] }]);
-        if (vector) {
-          await sql`ALTER TABLE plugin_future.embeddings ADD COLUMN indexed public.vector(3);
-          UPDATE plugin_future.embeddings SET indexed = '[1,2,3]'`.execute(extension);
+        const extension = createDb(loginUrl, 1);
+        try {
+          for (const statement of [
+            "SELECT * FROM capybara.orgs",
+            "SELECT capybara.rls_admits('old')",
+            "SELECT nextval('capybara.org_tool_policy_row_revision_seq')",
+            "SELECT * FROM capybara._migrations",
+            "CREATE SCHEMA plugin_other",
+          ]) {
+            await expect(sql.raw(statement).execute(extension)).rejects.toThrow(
+              "permission denied",
+            );
+          }
+          expect((await sql`SHOW search_path`.execute(extension)).rows).toEqual([
+            { search_path: "public" },
+          ]);
+          expect((await sql`SHOW search_path`.execute(runtime)).rows).toEqual([
+            { search_path: "capybara, public" },
+          ]);
+          await expect(
+            sql`CREATE TABLE public.forbidden (x int)`.execute(extension),
+          ).rejects.toThrow("permission denied");
+          await sql`CREATE TABLE plugin_db_future.embeddings (embedding real[]);
+        INSERT INTO plugin_db_future.embeddings VALUES (ARRAY[1, 2, 3]::real[])`.execute(extension);
           expect(
-            (
-              await sql`SELECT indexed <=> '[1,2,3]' AS distance FROM plugin_future.embeddings`.execute(
-                extension,
-              )
-            ).rows,
-          ).toEqual([{ distance: 0 }]);
+            (await sql`SELECT embedding FROM plugin_db_future.embeddings`.execute(extension)).rows,
+          ).toEqual([{ embedding: [1, 2, 3] }]);
+          if (vector) {
+            await sql`ALTER TABLE plugin_db_future.embeddings ADD COLUMN indexed public.vector(3);
+          UPDATE plugin_db_future.embeddings SET indexed = '[1,2,3]'`.execute(extension);
+            expect(
+              (
+                await sql`SELECT indexed <=> '[1,2,3]' AS distance FROM plugin_db_future.embeddings`.execute(
+                  extension,
+                )
+              ).rows,
+            ).toEqual([{ distance: 0 }]);
+          }
+        } finally {
+          await extension.destroy();
+          // the provisioner removes what it provisioned (its CONNECT grant included)
+          const cleanup = new postgres.Client({
+            connectionString: identity(pg.url, "capybara_provisioner"),
+          });
+          try {
+            await cleanup.connect();
+            await purgeExtensionLogin(cleanup, { name });
+          } finally {
+            await cleanup.end();
+          }
         }
-      } finally {
-        await extension.destroy();
-        await sql`DROP SCHEMA plugin_future CASCADE;
-          DROP OWNED BY ${sql.id(login)};
-          DROP ROLE ${sql.id(login)}`.execute(admin);
-      }
-    });
+      },
+    );
 
     it("rejects unsupported independently owned objects in capybara", async () => {
       await sql`CREATE TYPE capybara.unexpected_status AS ENUM ('new');

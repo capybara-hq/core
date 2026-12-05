@@ -11,7 +11,7 @@ import { oweDeployedExtensionSync } from "../catalog/effect-work.js";
 import { itemRemovedError } from "../catalog/ownership.js";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
 import { ConfiguredExtensionDbIdentity, type ExtensionDbIdentity } from "../db/extension-db.js";
-import { EMPTY_EXTENSION_SCHEMA_COMMENT } from "../db/extension-role-provision.js";
+import { EMPTY_EXTENSION_SCHEMA_COMMENT } from "../db/extension-login-provisioner.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { oweHostServicesStop } from "../device-access/host-service-stop.js";
 import { revokeSiteGrantsOfExtensionEverywhere } from "../device-access/site-grants.js";

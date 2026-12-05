@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
-import { databaseModeProblem, splitRolesVersionMessage } from "../../src/db/database-mode.js";
+import {
+  databaseModeProblem,
+  initProvisionerUrlProblem,
+  publicConnectMessage,
+  splitRolesVersionMessage,
+} from "../../src/db/database-mode.js";
 
 const parse = (db: Record<string, unknown>) =>
   KernelConfigSchema.safeParse({
@@ -51,6 +56,38 @@ describe("databaseModeProblem", () => {
   it("names the server version in the PostgreSQL 16 refusal", () => {
     expect(splitRolesVersionMessage("15.8")).toBe(
       "Split database roles need PostgreSQL 16 or newer (server is 15.8); upgrade PostgreSQL or set db.mode to single to run with one login",
+    );
+  });
+});
+
+describe("the split-mode cluster preflight message", () => {
+  it("names every open database with its exact, quoted statements and no way around the REVOKE", () => {
+    const message = publicConnectMessage([
+      { name: "argus", capybara: false },
+      { name: "capybara", capybara: true },
+      { name: 'odd"name', capybara: false },
+    ]);
+    expect(message).toContain(
+      'The Capybara database "capybara" still grants CONNECT to PUBLIC: run docker/db-roles.sql as the bootstrap administrator, or run REVOKE CONNECT ON DATABASE "capybara" FROM PUBLIC; GRANT CONNECT ON DATABASE "capybara" TO "capybara_owner", "capybara_runtime"; GRANT CONNECT ON DATABASE "capybara" TO "capybara_provisioner" WITH GRANT OPTION;',
+    );
+    expect(message).toContain(
+      'then run: REVOKE CONNECT ON DATABASE "argus" FROM PUBLIC; REVOKE CONNECT ON DATABASE "odd""name" FROM PUBLIC;',
+    );
+    expect(message).toMatch(
+      /pg_hba\.conf rules are additional hardening, but this check reads the database ACL, so the REVOKE is required\.$/,
+    );
+    expect(publicConnectMessage([{ name: "postgres", capybara: false }])).not.toContain(
+      "The Capybara database",
+    );
+  });
+
+  it("requires the provisioner URL for init in split mode only", () => {
+    expect(initProvisionerUrlProblem({ mode: "single" })).toBeUndefined();
+    expect(
+      initProvisionerUrlProblem({ mode: "split", provisionerUrl: "postgres://p@db/capybara" }),
+    ).toBeUndefined();
+    expect(initProvisionerUrlProblem({ mode: "split" })).toMatch(
+      /db.provisionerUrl is required for init in split mode/,
     );
   });
 });

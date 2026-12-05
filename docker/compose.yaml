@@ -15,7 +15,8 @@
 #
 # Services: postgres (17; 15 or newer is required), valkey, seaweedfs + seaweedfs-s3 (S3 for the
 # object-store-s3 plugin, proxied by web on its own origin) and createbuckets; init (one-shot:
-# migrate, bootstrap the plugins pinned in bootstrap.json, then create the super admin if needed);
+# migrate, bootstrap the plugins pinned in bootstrap.json, reconcile the extension logins in split
+# mode, then create the super admin if needed);
 # api, worker and gateway (the three kernel roles); sandbox-proxy; web (the only published port).
 # Scale workers with `docker compose up -d --scale worker=N`.
 #
@@ -276,6 +277,8 @@ services:
       <<: *kernel-env
       CAPYBARA_DB__MIGRATION_URL: ${CAPYBARA_DB__MIGRATION_URL:-}
       CAPYBARA_DB__EXTENSION_PROVISIONING_URL: ${CAPYBARA_DB__EXTENSION_PROVISIONING_URL:-}
+      # Split roles (db.mode split): the provisioner login init converts and reconciles with.
+      CAPYBARA_DB__PROVISIONER_URL: ${CAPYBARA_DB__PROVISIONER_URL:-}
       CAPYBARA_INIT_ADMIN_LOGIN: ${CAPYBARA_INIT_ADMIN_LOGIN:-admin}
       CAPYBARA_INIT_ADMIN_NAME: ${CAPYBARA_INIT_ADMIN_NAME:-Administrator}
     secrets:
@@ -292,6 +295,9 @@ services:
         fi
         if [ -z "$${CAPYBARA_DB__EXTENSION_PROVISIONING_URL}" ]; then
           unset CAPYBARA_DB__EXTENSION_PROVISIONING_URL
+        fi
+        if [ -z "$${CAPYBARA_DB__PROVISIONER_URL}" ]; then
+          unset CAPYBARA_DB__PROVISIONER_URL
         fi
         node /app/bin/capybara.mjs migrate
         unset CAPYBARA_DB__MIGRATION_URL CAPYBARA_DB__EXTENSION_PROVISIONING_URL
@@ -311,11 +317,19 @@ services:
         else
           node /app/bin/capybara.mjs bootstrap approve || echo "init: the bootstrap approval preseed was not applied; approve the batch with capybara bootstrap review and capybara bootstrap approve --review-hash <hash>"
         fi
+        # Split roles: reconcile every extension login desired active, one at a time, so the
+        # replicas start with each login ready (the conversion's logins get fresh sealed passwords).
+        # A login that is not ready keeps only its extension off; init still exits non-zero after
+        # the admin step, with each failed extension and its code printed. Single mode: nothing.
+        logins=0
+        node /app/bin/capybara.mjs extensions db-login reconcile || logins=$$?
         pw=/run/secrets/admin_password
         if [ -f "$$pw" ]; then
-          exec node /app/bin/capybara.mjs admin create --if-none --login "$$CAPYBARA_INIT_ADMIN_LOGIN" --display-name "$$CAPYBARA_INIT_ADMIN_NAME" --password-file "$$pw"
+          node /app/bin/capybara.mjs admin create --if-none --login "$$CAPYBARA_INIT_ADMIN_LOGIN" --display-name "$$CAPYBARA_INIT_ADMIN_NAME" --password-file "$$pw"
+        else
+          echo "init: no admin password file (CAPYBARA_INIT_ADMIN_PASSWORD_FILE is not set or not a regular file); create the super admin on the web setup page (enter CAPYBARA_SETUP_TOKEN from .env as the setup token)"
         fi
-        echo "init: no admin password file (CAPYBARA_INIT_ADMIN_PASSWORD_FILE is not set or not a regular file); create the super admin on the web setup page (enter CAPYBARA_SETUP_TOKEN from .env as the setup token)"
+        exit "$$logins"
 
   api:
     <<: *kernel

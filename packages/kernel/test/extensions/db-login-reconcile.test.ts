@@ -23,10 +23,10 @@ import {
 } from "../../src/db/extension-db-pool.js";
 import { extensionLoginName } from "../../src/db/extension-login-name.js";
 import {
+  EMPTY_EXTENSION_SCHEMA_COMMENT,
   extensionLoginMarker,
   provisionExtensionLogin,
 } from "../../src/db/extension-login-provisioner.js";
-import { EMPTY_EXTENSION_SCHEMA_COMMENT } from "../../src/db/extension-role-provision.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionApprovals } from "../../src/extensions/approvals.js";

@@ -9,6 +9,7 @@ import {
   assertSplitRolesServer,
 } from "./db/database-mode.js";
 import { extensionDbIdentity, extensionDbLoginReader } from "./db/extension-db.js";
+import type { SplitConversionReport } from "./db/extension-login-conversion.js";
 import { canMigrateKernel, migrate, verifyMigrations } from "./db/migrator.js";
 import { createDb } from "./db/pool.js";
 import type { PendingExtension } from "./extensions/approvals.js";
@@ -87,18 +88,26 @@ export async function migrateAll(
     onPending?: (pending: PendingExtension[]) => void;
     /** Each unsealed extension password and URL, for log redaction (`KernelLogger.addSecrets`). */
     onSecrets?: (values: string[]) => void;
+    /** The one-shot conversion to split roles ran (`db.extensionProvisioningUrl`). */
+    onConversion?: (report: SplitConversionReport) => void;
+    /** Split mode: extensions not migrated because their login is not ready yet. */
+    onLoginPending?: (plugins: string[]) => void;
   } = {},
 ): Promise<{ schema: string; plugin?: string; applied: string[] }[]> {
   const connectTimeoutMs = config.db.connectTimeoutMs;
   if (config.db.extensionProvisioningUrl !== undefined && config.db.mode !== "split")
     throw new Error("db.extensionProvisioningUrl requires db.mode split");
+  if (config.db.extensionProvisioningUrl !== undefined && config.db.provisionerUrl === undefined)
+    throw new Error(
+      "db.extensionProvisioningUrl converts to split roles, which also needs db.provisionerUrl",
+    );
   const migrationUrl = config.db.migrationUrl ?? config.db.url;
   const pool = createDb(migrationUrl, 1, undefined, { connectTimeoutMs });
   let kernel: { applied: string[] };
   try {
-    // Before any migration: split mode needs PostgreSQL 16, and a database persisted in split
-    // mode never runs single again. A single database may only meet split mode here when this
-    // run converts it (the one-shot transfer with the provisioning URL writes the marker).
+    // Before any migration: split mode needs PostgreSQL 16 and no database of the cluster open to
+    // PUBLIC, and a database persisted in split mode never runs single again. A single database
+    // may only meet split mode here when this run converts it (the conversion writes the marker).
     await assertDatabaseMode(pool, config.db, {
       converting: config.db.extensionProvisioningUrl !== undefined,
     });
@@ -135,6 +144,8 @@ export async function migrateAll(
       autoApprove: config.extensionPermissions.autoApprove,
       ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
       ...(opts.onPending !== undefined && { onPending: opts.onPending }),
+      ...(opts.onConversion !== undefined && { onConversion: opts.onConversion }),
+      ...(opts.onLoginPending !== undefined && { onLoginPending: opts.onLoginPending }),
     });
   } finally {
     await logins?.destroy();

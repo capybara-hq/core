@@ -9,16 +9,14 @@ import {
   startKernelApp,
 } from "../../../packages/kernel/src/app.ts";
 import { KernelConfigSchema } from "../../../packages/kernel/src/config/schema.ts";
-import {
-  createKeyring,
-  generateExtensionDbPassword,
-  sealExtensionDbPassword,
-} from "../../../packages/kernel/src/ctx/secrets.ts";
-import {
-  extensionConnectionUrl,
-  extensionDbIdentity,
-} from "../../../packages/kernel/src/db/extension-db.ts";
+import { createKeyring } from "../../../packages/kernel/src/ctx/secrets.ts";
+import { extensionDbIdentity } from "../../../packages/kernel/src/db/extension-db.ts";
 import { migrate } from "../../../packages/kernel/src/db/migrator.ts";
+import { openExtensionCli } from "../../../packages/kernel/src/extensions/cli.ts";
+import {
+  ExtensionDbLoginReconcileModule,
+  ExtensionDbLoginReconciler,
+} from "../../../packages/kernel/src/extensions/db-login-reconcile.ts";
 import { AccountsService } from "../../../packages/kernel/src/identity/accounts.ts";
 import { ApiTokenService } from "../../../packages/kernel/src/identity/api-tokens.ts";
 import { LockedIntervalScheduler } from "../../../packages/kernel/src/infra/schedule/locked-interval.ts";
@@ -44,6 +42,8 @@ const conn = (role: string, db = name) =>
 const admin = new pg.Client({ connectionString: conn("postgres", "postgres") });
 await admin.connect();
 await admin.query(`CREATE DATABASE "${name}"`);
+// Split roles refuse a cluster with a database open to PUBLIC (extension logins are cluster-wide).
+await admin.query("REVOKE CONNECT ON DATABASE postgres FROM PUBLIC");
 await admin.end();
 const probe = new pg.Client({ connectionString: conn("postgres") });
 await probe.connect();
@@ -61,6 +61,7 @@ const config = KernelConfigSchema.parse({
   db: {
     url: runtimeUrl,
     mode: "split",
+    provisionerUrl: conn("capybara_provisioner"),
     rls: mode === "enforce" ? "enforce" : "off",
     poolMax: 10,
   },
@@ -78,25 +79,8 @@ const config = KernelConfigSchema.parse({
 });
 // Use the test harness trust path for the two repository source fixtures.
 const fixtureTrust = { [KERNEL_FIXTURE_TRUST]: true } as const;
-// Stage a sealed login row per extension; the one-shot conversion below provisions the roles.
+// The database starts with one login; init converts it to split roles and reconciles each login.
 await migrate(conn("capybara_owner"), { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
-const keyring = createKeyring(Buffer.from(masterKey, "base64"), []);
-const passwords = new Map<string, string>();
-for (const extension of ["model-fake", "tools-count"]) {
-  const password = generateExtensionDbPassword();
-  passwords.set(extension, password);
-  const { sealed, masterKeyId } = sealExtensionDbPassword(
-    keyring,
-    { database: name, name: extension, revision: 1 },
-    password,
-  );
-  await probe.query(
-    `INSERT INTO capybara.extension_db_logins (name, desired, password_revision,
-       password_master_key_id, password_sealed, state)
-     VALUES ($1, 'active', 1, $2, $3, 'ready')`,
-    [extension, masterKeyId, sealed],
-  );
-}
 await migrateAll(
   {
     ...config,
@@ -108,6 +92,34 @@ await migrateAll(
   },
   fixtureTrust,
 );
+const cli = await openExtensionCli({ ...config, extensions: [] }, createLogger("error"), {
+  modules: [ExtensionDbLoginReconcileModule],
+});
+try {
+  const results = await cli.app.get(ExtensionDbLoginReconciler).reconcileAllActive();
+  const unready = results.filter((result) => result.outcome !== "ready");
+  if (unready.length > 0) throw new Error(`extension logins not ready: ${JSON.stringify(unready)}`);
+} finally {
+  await cli.close();
+}
+await migrateAll(
+  { ...config, db: { ...config.db, migrationUrl: conn("capybara_owner") } },
+  fixtureTrust,
+);
+const loginRows = new pg.Pool({ connectionString: runtimeUrl, max: 1 });
+const modelFake = await extensionDbIdentity(config.db, {
+  rows: async (extension) =>
+    (
+      await loginRows.query(
+        `SELECT state, password_revision, password_master_key_id, password_sealed, pending_revision,
+           pending_master_key_id, pending_password_sealed
+         FROM capybara.extension_db_logins WHERE name = $1`,
+        [extension],
+      )
+    ).rows[0],
+  keyring: createKeyring(Buffer.from(masterKey, "base64"), []),
+}).resolve("model-fake");
+await loginRows.end();
 if (mode === "off") {
   // The #1279 control had dark policies. Reproduce that state in this disposable database.
   await probe.query(`
@@ -130,13 +142,7 @@ if (mode === "off") {
   `);
 }
 const runtimeProbe = new pg.Client({ connectionString: runtimeUrl });
-const extensionProbe = new pg.Client({
-  connectionString: extensionConnectionUrl(
-    runtimeUrl,
-    extensionDbIdentity(config.db).login("model-fake").login,
-    passwords.get("model-fake") as string,
-  ),
-});
+const extensionProbe = new pg.Client({ connectionString: modelFake.url });
 for (const client of [runtimeProbe, extensionProbe]) {
   await client.connect();
   console.error(
@@ -286,4 +292,10 @@ try {
 } finally {
   await closeKernelApp(app);
   await probe.end();
+  // capybara_provisioner owns handoff tables in one database at a time: the next mode's
+  // database runs db-roles.sql again.
+  const cleanup = new pg.Client({ connectionString: conn("postgres", "postgres") });
+  await cleanup.connect();
+  await cleanup.query(`DROP DATABASE "${name}" WITH (FORCE)`);
+  await cleanup.end();
 }
