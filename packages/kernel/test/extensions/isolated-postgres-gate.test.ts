@@ -9,8 +9,10 @@ import {
   IsolatedDbCredential,
   RECOVERY_WINDOW_MS,
   refusalWarnings,
+  TRANSIENT_BACKOFF_MS,
 } from "../../src/extensions/isolated/gate-credential.js";
 import {
+  type GateSecret,
   GateTokenLimitError,
   MAX_SCRAM_ITERATIONS,
   type PostgresGate,
@@ -662,19 +664,65 @@ it("tries the pending password after a transient error on the current one", asyn
   expect(credential.revision).toBe(3);
 });
 
-it("leaves the recovery window open when the probes only erred", async () => {
-  candidates = [connection(SECOND, 2)];
-  const erring = async () => {
-    throw new Error("timeout");
+it("backs off briefly, not for the full window, when the probes only erred", async () => {
+  let now = 0;
+  const timed = new IsolatedDbCredential(
+    LOGIN,
+    connection(FIRST, 1),
+    {
+      candidates: async () => {
+        candidateReads++;
+        return candidates;
+      },
+    },
+    { now: () => now, jitter: () => 1_000 },
+  );
+  candidates = [connection(SECOND, 2), connection(THIRD, 3)];
+  const tried: (number | undefined)[] = [];
+  // e.g. 53300: the child exhausted its own connection limit
+  const erring = async (secret: GateSecret) => {
+    tried.push(secret.revision);
+    throw new Error("too many connections");
   };
-  await expect(credential.recover(credential.current(), erring)).resolves.toBeUndefined();
+  await expect(timed.recover(timed.current(), erring)).resolves.toBeUndefined();
+  // both candidates were tried, then a short backoff (5 s plus a fifth of the jitter)
+  expect(tried).toEqual([2, 3]);
   expect(candidateReads).toBe(1);
-  // no verdict: the next failing login recovers again at once, and this time succeeds
-  await expect(credential.recover(credential.current(), async () => true)).resolves.toMatchObject({
+  for (let i = 0; i < 5; i++) {
+    await expect(timed.recover(timed.current(), erring)).resolves.toBeUndefined();
+  }
+  expect(candidateReads).toBe(1);
+  now += TRANSIENT_BACKOFF_MS + 199;
+  await timed.recover(timed.current(), erring);
+  expect(candidateReads).toBe(1);
+  now += 2;
+  // after the backoff a verdict (authenticated) arms the full window
+  await expect(timed.recover(timed.current(), async () => true)).resolves.toMatchObject({
     revision: 2,
   });
   expect(candidateReads).toBe(2);
-  // a verdict consumed the window
-  await expect(credential.recover(credential.current(), async () => true)).resolves.toBeUndefined();
+  now += TRANSIENT_BACKOFF_MS + 1_000;
+  await expect(timed.recover(timed.current(), async () => true)).resolves.toBeUndefined();
   expect(candidateReads).toBe(2);
+  now += RECOVERY_WINDOW_MS;
+  await timed.recover(timed.current(), async () => false);
+  expect(candidateReads).toBe(3);
+  // a failed row read backs off briefly too
+  const unreadable = new IsolatedDbCredential(
+    LOGIN,
+    connection(FIRST, 1),
+    {
+      candidates: async () => {
+        candidateReads++;
+        throw new Error("connection terminated");
+      },
+    },
+    { now: () => now, jitter: () => 0 },
+  );
+  await expect(unreadable.recover(unreadable.current(), async () => true)).rejects.toThrow();
+  await expect(unreadable.recover(unreadable.current(), async () => true)).resolves.toBeUndefined();
+  expect(candidateReads).toBe(4);
+  now += TRANSIENT_BACKOFF_MS;
+  await expect(unreadable.recover(unreadable.current(), async () => true)).rejects.toThrow();
+  expect(candidateReads).toBe(5);
 });

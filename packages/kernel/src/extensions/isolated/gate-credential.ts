@@ -9,6 +9,12 @@ import type { GateCredentialSource, GateRefusal, GateSecret } from "./postgres-g
 /** At most one recovery per revision credential in this window (plus up to {@link JITTER_MS}). */
 export const RECOVERY_WINDOW_MS = 30_000;
 const JITTER_MS = 5_000;
+/**
+ * After a recovery with no verdict (its probes only erred, or the row read failed): a short
+ * backoff, so errors a child can provoke (exhausting its own connection limit) do not buy an
+ * unbounded stream of row reads and probes. Its jitter is a fifth of {@link JITTER_MS}.
+ */
+export const TRANSIENT_BACKOFF_MS = 5_000;
 /** The probes of one recovery share this deadline, whichever session started it. */
 const RECOVERY_DEADLINE_MS = 10_000;
 
@@ -50,9 +56,9 @@ function secretOf(login: string, connection: ExtensionDbConnection): GateSecret 
  * Recovery (a refused password or a replaced verifier) runs at most once per
  * {@link RECOVERY_WINDOW_MS} with jitter: a child can make its own logins fail (it can change its
  * login's password), and every recovery reads the row and logs in upstream. Within the window a
- * failing secret gets the cached failure, without a row read or a probe. Only verdicts consume
- * the window: a recovery whose probes merely erred (connection, timeout, another server error)
- * or whose row read failed leaves it open.
+ * failing secret gets the cached failure, without a row read or a probe. Only verdicts arm that
+ * window: a recovery whose probes merely erred (connection, timeout, another server error) or
+ * whose row read failed arms the short {@link TRANSIENT_BACKOFF_MS} instead.
  */
 export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPoolControl {
   private secret: GateSecret | undefined;
@@ -119,7 +125,7 @@ export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPo
     const now = this.clock.now();
     if (now < this.nextRecovery) return Promise.resolve(undefined);
     // a probe that errs (connection, timeout, another SQLSTATE) is no verdict on the password:
-    // the next candidate is still tried, and the window is consumed only by verdicts
+    // the next candidate is still tried, and only verdicts arm the full window
     let transient = false;
     const signal = AbortSignal.any([
       AbortSignal.timeout(RECOVERY_DEADLINE_MS),
@@ -135,9 +141,21 @@ export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPo
         return false;
       });
     })
+      .then(
+        (found) => {
+          this.nextRecovery =
+            found || !transient
+              ? now + RECOVERY_WINDOW_MS + this.clock.jitter()
+              : now + TRANSIENT_BACKOFF_MS + this.clock.jitter() / 5;
+          return found;
+        },
+        (error: unknown) => {
+          // the row could not be read: no verdict either
+          this.nextRecovery = now + TRANSIENT_BACKOFF_MS + this.clock.jitter() / 5;
+          throw error;
+        },
+      )
       .then((found) => {
-        // a row that could not be read rejects before this: no verdict either
-        if (found || !transient) this.nextRecovery = now + RECOVERY_WINDOW_MS + this.clock.jitter();
         const secret = found && probed.get(found);
         if (!secret || this.closed) return undefined;
         // never back to an older revision than one a concurrent refresh installed; the same

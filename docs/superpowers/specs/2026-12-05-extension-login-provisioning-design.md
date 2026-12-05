@@ -319,7 +319,8 @@ route to PostgreSQL other than its gate.
   refused password (`28P01`) or a replaced verifier re-reads the row once, the current password
   and then the pending one, under its own deadline. Recovery runs at most once per revision per
   30 s with jitter; inside that window a failing login gets the cached failure without a row read
-  or a probe (task 4's shared bound replaces this one).
+  or a probe. A recovery without a verdict (probes that only erred, a failed row read) still tries
+  the pending password and arms a 5 s backoff instead (task 4's shared bound replaces this one).
 - `initialize`, `childUrl`, the child's pool and environment carry no password; the child's pool
   asks for a fresh token per connection. `isolated_auth` is gone: split mode runs the isolated
   tier through the gate.
