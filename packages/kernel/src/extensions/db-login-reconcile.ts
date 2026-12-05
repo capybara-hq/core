@@ -33,7 +33,6 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
-import { WithLock } from "../infra/lock/with-lock.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER, KEYRING } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
@@ -58,6 +57,11 @@ type LoginRow = ExtensionDbLoginRow & {
 
 interface Publisher {
   publish(topic: string, payload: unknown): Promise<void>;
+}
+
+/** Refuses to record anything once the reconcile's lock was lost (another worker may hold it). */
+function held(lost: AbortSignal): void {
+  if (lost.aborted) throw new Error("The extension login lock was lost; the reconcile retries");
 }
 
 /** The login of a PostgreSQL URL (the relay login is `db.url`'s). */
@@ -101,42 +105,67 @@ export class ExtensionDbLoginReconciler {
   }
 
   /**
-   * Reconciles `name` to its row's current desired state, under `extension-db-login:<name>`.
-   * Throws when the job should retry. Single mode: `skipped`.
+   * Reconciles `name` to its row's current desired state, under the `LockService` lock
+   * `extension-db-login:<name>`; a record transaction never runs after the lock was lost (the run
+   * throws instead and the job retries). Throws when the job should retry, except on its
+   * `lastAttempt`: then a retryable outcome is recorded as `failed: <code>` (`reconcile_exhausted`
+   * for an untyped error) and the generation counts as reconciled, so the cause shows and the relay
+   * and the 28P01 path may owe again. Single mode: `skipped`.
    */
-  @WithLock({ key: "extension-db-login:#{0}", waitTimeout: 60_000 })
-  async reconcile(name: string): Promise<ExtensionDbReconcileOutcome> {
-    return this.reconcileLocked(name);
+  reconcile(
+    name: string,
+    opts: { lastAttempt?: boolean } = {},
+  ): Promise<ExtensionDbReconcileOutcome> {
+    return this.lockService.run(
+      `extension-db-login:${name}`,
+      { ttlMs: 30_000, waitMs: 60_000, retryMs: 100 },
+      ({ lost }) => this.reconcileLocked(name, lost, opts.lastAttempt === true),
+    );
   }
 
-  private async reconcileLocked(name: string): Promise<ExtensionDbReconcileOutcome> {
+  private async reconcileLocked(
+    name: string,
+    lost: AbortSignal,
+    lastAttempt: boolean,
+  ): Promise<ExtensionDbReconcileOutcome> {
     if (this.config.get().db.mode !== "split") return { outcome: "skipped" };
     let row = await this.read(name);
     if (!row) return { outcome: "absent" };
     if (row.desired === "active" && !row.password_sealed && !row.pending_password_sealed) {
       // the first password, sealed as pending revision 1 before anything is provisioned
+      held(lost);
       await this.sealInitial(name);
       row = await this.read(name);
       if (!row) return { outcome: "absent" };
     }
     const seen = row.generation;
     try {
-      if (row.desired === "active") return await this.activate(name, row);
-      if (row.desired === "disabled") return await this.disable(name, seen);
-      return await this.purge(name, seen);
+      if (row.desired === "active") return await this.activate(name, row, lost);
+      if (row.desired === "disabled") return await this.disable(name, seen, lost);
+      return await this.purge(name, seen, lost);
     } catch (error) {
-      if (!(error instanceof ExtensionLoginError) || error.retryable) throw error;
-      await this.recordFailed(name, seen, error.code);
+      const typed = error instanceof ExtensionLoginError;
+      if (typed && !error.retryable) {
+        held(lost);
+      } else if (!lastAttempt || lost.aborted) {
+        throw error;
+      }
+      const code = typed ? error.code : "reconcile_exhausted";
+      await this.recordFailed(name, seen, code);
       this.log.warn("extension database login reconcile failed", {
         plugin: name,
-        code: error.code,
-        message: error.message,
+        code,
+        message: error instanceof Error ? error.message : String(error),
       });
-      return { outcome: "failed", code: error.code };
+      return { outcome: "failed", code };
     }
   }
 
-  private async activate(name: string, row: LoginRow): Promise<ExtensionDbReconcileOutcome> {
+  private async activate(
+    name: string,
+    row: LoginRow,
+    lost: AbortSignal,
+  ): Promise<ExtensionDbReconcileOutcome> {
     const url = this.config.get().db.url;
     const database = databaseOf(url);
     const passwords = unsealExtensionDbPasswords(this.keyring, database, name, row);
@@ -148,6 +177,7 @@ export class ExtensionDbLoginReconciler {
       // Rotation step 4: the pending password wins. After a crash between ALTER ROLE and the
       // promotion it already works: promote it first; otherwise apply its verifier below.
       if (await this.authenticates(name, passwords.pending.password)) {
+        held(lost);
         await this.promote(name, passwords.pending.revision);
       } else {
         promote = passwords.pending.revision;
@@ -166,6 +196,7 @@ export class ExtensionDbLoginReconciler {
         relayLogin: urlLogin(url),
       }),
     );
+    held(lost);
     await this.recordReady(name, row.generation, {
       schema: result.schema,
       handoff: result.handoff,
@@ -175,14 +206,24 @@ export class ExtensionDbLoginReconciler {
     return { outcome: "ready" };
   }
 
-  private async disable(name: string, seen: number): Promise<ExtensionDbReconcileOutcome> {
+  private async disable(
+    name: string,
+    seen: number,
+    lost: AbortSignal,
+  ): Promise<ExtensionDbReconcileOutcome> {
     const result = await this.withProvisioner((client) => disableExtensionLogin(client, { name }));
+    held(lost);
     await this.recordDisabled(name, seen, result.changed);
     return { outcome: "disabled" };
   }
 
-  private async purge(name: string, seen: number): Promise<ExtensionDbReconcileOutcome> {
+  private async purge(
+    name: string,
+    seen: number,
+    lost: AbortSignal,
+  ): Promise<ExtensionDbReconcileOutcome> {
     if (!(await this.purgeConfirmed(name, seen))) {
+      held(lost);
       await this.recordFailed(name, seen, "purge_unconfirmed");
       this.log.warn("extension data purge refused: no confirmation for this generation", {
         plugin: name,
@@ -191,6 +232,7 @@ export class ExtensionDbLoginReconciler {
       return { outcome: "failed", code: "purge_unconfirmed" };
     }
     const result = await this.withProvisioner((client) => purgeExtensionLogin(client, { name }));
+    held(lost);
     if (result.outcome === "settling") {
       await this.recordSettling(name, seen);
       return { outcome: "settling" };
@@ -203,8 +245,11 @@ export class ExtensionDbLoginReconciler {
    * The durable confirmation (provisioning spec, "Purge needs a separate durable confirmation"):
    * the extension is gone from the installs, the catalog and the startup config, and an
    * `extension_data_purges` row bound to this generation names an audit event that exists, is the
-   * confirmation action for this extension and was written by a super admin. A forged
-   * `desired = purged` alone never purges.
+   * confirmation action for this extension, records the generation the purge was confirmed at
+   * (`confirmed_generation`, which settling and retries leave alone; it must be the generation that
+   * set `desired = purged`) and was written by a super admin who is the row's `requested_by`; and
+   * no later confirmation event of this extension exists, so an old genuine event cannot be reused. A forged `desired = purged` alone never
+   * purges.
    */
   private async purgeConfirmed(name: string, generation: number): Promise<boolean> {
     if ((await purgeBlockers(this.db, this.registry.declared(), name)).length > 0) return false;
@@ -214,14 +259,37 @@ export class ExtensionDbLoginReconciler {
         .selectFrom("extension_data_purges as p")
         .innerJoin("audit_events as a", "a.id", "p.audit_id")
         .innerJoin("accounts as acc", "acc.id", "a.actor_account_id")
-        .select(["p.generation", "a.action", "a.target", "a.org_id", "acc.is_super_admin"])
+        .innerJoin("extension_db_logins as l", "l.name", "p.name")
+        .select([
+          "p.generation",
+          "p.confirmed_generation",
+          "l.desired_generation",
+          "p.requested_by",
+          "a.actor_account_id",
+          "a.action",
+          "a.target",
+          "a.org_id",
+          "acc.is_super_admin",
+        ])
         .select(sql<string | null>`a.detail->>'name'`.as("detail_name"))
+        .select(sql<string | null>`a.detail->>'generation'`.as("detail_generation"))
+        .select(
+          sql<boolean>`exists (select from capybara.audit_events later
+            where later.action = ${EXTENSION_DATA_PURGE_AUDIT} and later.target = ${name}
+              and later.id > a.id)`.as("superseded"),
+        )
         .where("p.name", "=", name)
         .executeTakeFirst(),
     );
     return (
       confirmation !== undefined &&
       confirmation.generation === generation &&
+      confirmation.confirmed_generation !== null &&
+      confirmation.confirmed_generation === confirmation.desired_generation &&
+      confirmation.detail_generation === String(confirmation.confirmed_generation) &&
+      confirmation.actor_account_id !== null &&
+      confirmation.actor_account_id === confirmation.requested_by &&
+      !confirmation.superseded &&
       confirmation.action === EXTENSION_DATA_PURGE_AUDIT &&
       confirmation.target === name &&
       confirmation.detail_name === name &&

@@ -3,7 +3,6 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import {
   createKeyring,
-  EMPTY_EXTENSION_SCHEMA_COMMENT,
   extensionConnectionUrl,
   extensionLoginName,
   generateExtensionDbPassword,
@@ -213,10 +212,6 @@ async function prepare(
             try {
               await connection.connect();
               await connection.query("BEGIN");
-              // an empty provisioned schema is no retained data (a later install may take the name)
-              await connection.query(
-                `COMMENT ON SCHEMA ${pg.escapeIdentifier(provisioned.schema)} IS ${pg.escapeLiteral(EMPTY_EXTENSION_SCHEMA_COMMENT)}`,
-              );
               const { sealed, masterKeyId } = seal(name, password);
               await connection.query(
                 `INSERT INTO capybara.extension_db_logins (name, desired, generation,

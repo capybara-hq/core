@@ -9,6 +9,7 @@ import {
   HANDOFF_INDEX_NAMES,
 } from "./extension-handoff-ddl.js";
 import { extensionLoginName } from "./extension-login-name.js";
+import { EMPTY_EXTENSION_SCHEMA_COMMENT } from "./extension-role-provision.js";
 import { lockMigrationSchema, unlockMigrationSchema } from "./migrator.js";
 import { passwordDerivedScramSalt, SCRAM_ITERATIONS, scramVerifier } from "./scram-verifier.js";
 
@@ -565,6 +566,11 @@ export async function provisionExtensionLogin(
       const namespace = await lookupSchema(client, target.schema);
       if (!namespace) {
         await client.query(`create schema ${schema} authorization ${login}`);
+        // An empty provisioned schema is no retained data (an install of the name may follow),
+        // like the operator-provisioned one; only its owner, the login, may comment on it.
+        await asLogin(client, target, () =>
+          client.query(`comment on schema ${schema} is ${literal(EMPTY_EXTENSION_SCHEMA_COMMENT)}`),
+        );
       } else if (namespace.owner !== target.login) {
         throw new ExtensionLoginError(
           "schema_owner",

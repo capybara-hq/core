@@ -112,7 +112,6 @@ export {
 } from "./db/extension-login-provisioner.js";
 export {
   createProvisionedExtensionSchema,
-  EMPTY_EXTENSION_SCHEMA_COMMENT,
   provisionExtensionRole,
 } from "./db/extension-role-provision.js";
 export { type KernelDatabase, type KernelSchemaDb, kernelDb } from "./db/kernel-schema.js";

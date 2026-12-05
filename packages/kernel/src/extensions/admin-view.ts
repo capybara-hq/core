@@ -297,7 +297,7 @@ export class ExtensionAdmin {
       audit: { added, removed, sha256: s.install?.sha256 ?? null },
     });
     // the approval wants its database login active (split mode)
-    await this.dbLogins.desire(name, "active");
+    await this.dbLogins.desireOnGrant(name);
     // Approving an enabled (or config-declared) extension lets replicas load it: a deploy, which
     // owes its plugin's scope sync
     if (enabled) await oweDeployedExtensionSync(this.outbox, db, name);

@@ -164,6 +164,9 @@ export class ExtensionEffectRelay {
         if (active.aborted) continue;
         const failure = classifyEffectFailure(error);
         if (failure.code === "handoff_missing" || failure.code === "handoff_foreign") {
+          // split mode: a login not ready yet (a new extension before its first reconcile, a
+          // disabled or failed one) has no provisioned handoff to fault on; its reconcile records it
+          if (this.identity.login(plugin).separate && !(await this.loginReady(plugin))) continue;
           if (await this.handoffHealth(schema, plugin, failure.code)) {
             this.log.error("Extension handoff health fault", {
               plugin,
@@ -185,6 +188,16 @@ export class ExtensionEffectRelay {
         await lease.release();
       }
     }
+  }
+
+  /** Whether the extension's split-mode login row is desired active and ready. */
+  private async loginReady(plugin: string): Promise<boolean> {
+    const row = await this.db.db
+      .selectFrom("extension_db_logins")
+      .select(["desired", "state"])
+      .where("name", "=", plugin)
+      .executeTakeFirst();
+    return row?.desired === "active" && row.state === "ready";
   }
 
   /**

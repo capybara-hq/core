@@ -7,7 +7,7 @@ import {
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import pg from "pg";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { ExtensionEffectRelay } from "../../src/ctx/durable-relay.js";
 import type { Keyring } from "../../src/ctx/secrets.js";
 import {
@@ -26,6 +26,7 @@ import {
   extensionLoginMarker,
   provisionExtensionLogin,
 } from "../../src/db/extension-login-provisioner.js";
+import { EMPTY_EXTENSION_SCHEMA_COMMENT } from "../../src/db/extension-role-provision.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionApprovals } from "../../src/extensions/approvals.js";
@@ -34,6 +35,7 @@ import {
   extensionDbReconcileJobId,
 } from "../../src/extensions/db-login-jobs.js";
 import { ExtensionDbLoginReconciler } from "../../src/extensions/db-login-reconcile.js";
+import { ExtensionDbLoginSweep } from "../../src/extensions/db-login-reconcile.processor.js";
 import { EXTENSION_DATA_PURGE_AUDIT, ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
@@ -288,6 +290,15 @@ it("provisions a new login through the provisioner, records its handoff and audi
     { name, login: extensionLoginName(database, name), revision: 1 },
   ]);
   expect(JSON.stringify(events)).not.toContain(new URL(connection.url).password);
+  // the schema it created is marked empty: no retained data until the first migration
+  expect(
+    (
+      await sql<{ comment: string | null }>`select pg_catalog.obj_description(n.oid, 'pg_namespace')
+        as comment from pg_catalog.pg_namespace n where n.nspname = ${pluginSchemaName(name)}`.execute(
+        raw,
+      )
+    ).rows,
+  ).toEqual([{ comment: EMPTY_EXTENSION_SCHEMA_COMMENT }]);
   // a stale job converges to the same state and changes nothing
   expect(await reconciler.reconcile(name)).toEqual({ outcome: "ready" });
   expect(await audits(name, "extension.db_login.provisioned")).toHaveLength(1);
@@ -301,7 +312,7 @@ it("runs the owed reconcile on the worker", async () => {
     await db
       .updateTable("outbox")
       .set({ next_attempt_at: sql<Date>`now()` })
-      .where("queue", "=", EXTENSION_DB_RECONCILE_QUEUE)
+      .where("job_id", "=", extensionDbReconcileJobId(name, 1))
       .execute();
     await drainOutbox(k.app, { jobId: extensionDbReconcileJobId(name, 1) });
     await waitFor(async () => (await row(name))?.state === "ready", 30_000, "the job's reconcile");
@@ -328,19 +339,35 @@ it("converges out-of-order revoke and re-approve, and approve then uninstall", a
   const sealed = await row(name);
   if (!sealed) throw new Error("missing row");
   const plain = unsealExtensionDbPasswords(k.app.get<Keyring>(KEYRING), database, name, sealed);
-  const client = new pg.Client({
-    connectionString: extensionConnectionUrl(
-      dbUrl,
-      extensionLoginName(database, name),
-      plain.current?.password ?? "",
-    ),
+  const connectWith = async (password: string) => {
+    const client = new pg.Client({
+      connectionString: extensionConnectionUrl(dbUrl, extensionLoginName(database, name), password),
+    });
+    client.on("error", () => {});
+    try {
+      await client.connect();
+    } finally {
+      await client.end().catch(() => {});
+    }
+  };
+  await expect(connectWith(plain.current?.password ?? "")).rejects.toMatchObject({
+    code: "28000",
   });
-  client.on("error", () => {});
-  await expect(client.connect()).rejects.toMatchObject({ code: "28000" });
-  await client.end().catch(() => {});
+  // re-enabling rotates (spec "Rotation"): a new pending revision, sealed with the change; the row
+  // reads pending until the reconcile, so the start gate stays shut meanwhile
   await desire(name, "active");
+  expect(await row(name)).toMatchObject({
+    desired: "active",
+    state: "pending",
+    password_revision: 1,
+    pending_revision: 2,
+  });
   expect(await reconciler.reconcile(name)).toEqual({ outcome: "ready" });
+  expect(await row(name)).toMatchObject({ password_revision: 2, pending_revision: null });
   expect(await asLogin(name, async () => true)).toBe(true);
+  await expect(connectWith(plain.current?.password ?? "")).rejects.toMatchObject({
+    code: "28P01",
+  });
 });
 
 it("re-asserts the verifier and the role defaults when an extension changes its own (28P01 path)", async () => {
@@ -365,7 +392,14 @@ it("re-asserts the verifier and the role defaults when an extension changes its 
   expect(await defaults()).toEqual(expect.arrayContaining(["work_mem=64MB", "lock_timeout=0"]));
   const before = (await row(name))?.generation ?? 0;
   const recovery = k.app.get(ExtensionHost).credentialRecovery(name);
-  const credentials = { candidates: () => identity.candidates(name), recovery };
+  let reads = 0;
+  const credentials = {
+    candidates: () => {
+      reads++;
+      return identity.candidates(name);
+    },
+    recovery,
+  };
   const check = (connection: Parameters<typeof authenticatesExtensionCredential>[0]) =>
     authenticatesExtensionCredential(connection);
   expect(await recoverExtensionCredential(credentials, check)).toBeUndefined();
@@ -376,11 +410,17 @@ it("re-asserts the verifier and the role defaults when an extension changes its 
   expect(
     (await audits(name, "extension.db_login.verifier_reasserted")).map((e) => e.detail),
   ).toEqual([{ name, login: extensionLoginName(database, name), revision: 1 }]);
-  // past the per-replica bound: nothing is tried and nothing more is owed
+  expect(reads).toBe(1);
+  // past the per-replica bound: nothing is even read, tried or owed
   expect(await recoverExtensionCredential(credentials, check)).toBeUndefined();
+  expect(reads).toBe(1);
   expect(await row(name)).toMatchObject({ generation: before + 1 });
   expect(await reconciler.reconcile(name)).toEqual({ outcome: "ready" });
   expect(await asLogin(name, async () => true)).toBe(true);
+  // the reconcile reopened the generation gate, yet within 30 s this replica still tries nothing:
+  // the bound, not the deduplication, holds it back
+  expect(await recoverExtensionCredential(credentials, check)).toBeUndefined();
+  expect(reads).toBe(1);
   // the owed reconcile reset every default the login set on itself and re-applied the four
   expect(await defaults()).toEqual(asserted);
   expect(asserted).toHaveLength(4);
@@ -642,9 +682,119 @@ it("drops the purge confirmation when the desired state leaves purged", async ()
   expect(
     await db.selectFrom("extension_data_purges").select("name").where("name", "=", name).execute(),
   ).toEqual([{ name }]);
+  const [event] = await db
+    .selectFrom("audit_events")
+    .select("id")
+    .where("action", "=", EXTENSION_DATA_PURGE_AUDIT)
+    .where("target", "=", name)
+    .execute();
+  const confirmed = (await row(name))?.generation ?? 0;
   await desire(name, "active");
-  expect(await row(name)).toMatchObject({ desired: "active" });
+  expect(await row(name)).toMatchObject({ desired: "active", state: "pending" });
   expect(
     await db.selectFrom("extension_data_purges").select("name").where("name", "=", name).execute(),
   ).toEqual([]);
+  // the old genuine confirmation reused by a forged row and desired = purged written directly:
+  // it confirmed an earlier generation than the one that set purged now, so nothing is purged
+  await db
+    .updateTable("extension_db_logins")
+    .set({ desired: "purged" })
+    .where("name", "=", name)
+    .execute();
+  await db
+    .insertInto("extension_data_purges")
+    .values({
+      name,
+      generation: (await row(name))?.generation ?? 0,
+      confirmed_generation: confirmed,
+      requested_by: adminId,
+      audit_id: event?.id ?? "0",
+    })
+    .execute();
+  expect(await reconciler.reconcile(name)).toEqual({
+    outcome: "failed",
+    code: "purge_unconfirmed",
+  });
+});
+
+it("records a retryable outcome as failed on the job's last attempt, and only then", async () => {
+  const name = "dbr-exhaust";
+  await desire(name, "active");
+  const generation = (await row(name))?.generation ?? 0;
+  // the provisioner cannot log in: a plain (retryable) error
+  await sql`alter role ${sql.id(provisioner())} nologin`.execute(raw);
+  try {
+    await expect(reconciler.reconcile(name)).rejects.toThrow();
+    expect(await row(name)).toMatchObject({ state: "pending", reconciled_generation: 0 });
+    expect(await reconciler.reconcile(name, { lastAttempt: true })).toEqual({
+      outcome: "failed",
+      code: "reconcile_exhausted",
+    });
+    expect(await row(name)).toMatchObject({
+      state: "failed",
+      error_code: "reconcile_exhausted",
+      reconciled_generation: generation,
+    });
+  } finally {
+    await sql`alter role ${sql.id(provisioner())} login`.execute(raw);
+  }
+  await logins.retry(name, adminId);
+  expect(await reconciler.reconcile(name)).toEqual({ outcome: "ready" });
+});
+
+it("records nothing once the reconcile's lock was lost", async () => {
+  const name = "dbr-lost";
+  await desire(name, "active");
+  const locks = reconciler.lockService;
+  const run = vi
+    .spyOn(locks, "run")
+    .mockImplementationOnce(async (_key, _opts, fn) =>
+      fn({ lost: AbortSignal.abort() } as Parameters<typeof fn>[0]),
+    );
+  try {
+    await expect(reconciler.reconcile(name)).rejects.toThrow(/lock was lost/);
+  } finally {
+    run.mockRestore();
+  }
+  expect(await row(name)).toMatchObject({
+    state: "pending",
+    reconciled_generation: 0,
+    pending_revision: null,
+  });
+});
+
+it("owes an overdue reconcile again (the sweep)", async () => {
+  const name = "dbr-overdue";
+  await desire(name, "active");
+  await db.deleteFrom("outbox").where(sql<boolean>`data->>'name' = ${name}`).execute();
+  const sweep = k.app.get(ExtensionDbLoginSweep);
+  expect(await sweep.oweOverdue()).not.toContain(name);
+  await db
+    .updateTable("extension_db_logins")
+    .set({ updated_at: sql<Date>`now() - interval '1 hour'` })
+    .where("name", "=", name)
+    .execute();
+  expect(await sweep.oweOverdue()).toContain(name);
+  expect((await owed(name)).map((o) => o.job_id)).toEqual([extensionDbReconcileJobId(name, 1)]);
+  // once owed again it waits another bound
+  expect(await sweep.oweOverdue()).not.toContain(name);
+});
+
+it("raises no handoff fault for a login that is not ready yet", async () => {
+  const name = "dbr-unready";
+  await desire(name, "active");
+  await db
+    .insertInto("extension_handoff_tables")
+    .values({ schema_name: pluginSchemaName(name) })
+    .execute();
+  const generation = (await row(name))?.generation;
+  await k.app.get(ExtensionEffectRelay).relayOnce();
+  expect(
+    await db
+      .selectFrom("extension_handoff_tables")
+      .select("missing")
+      .where("schema_name", "=", pluginSchemaName(name))
+      .executeTakeFirst(),
+  ).toEqual({ missing: false });
+  expect((await row(name))?.generation).toBe(generation);
 });

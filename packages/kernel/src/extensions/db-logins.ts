@@ -103,8 +103,12 @@ export class ExtensionDbLogins {
    * Sets `desired` in the caller's transaction: `active` when the extension gains a grant (an
    * approval, a bootstrap approve) or the deployment enables it again; `disabled` on an uninstall
    * that keeps data and on a deployment-wide disable. A change bumps `generation` and owes the
-   * reconcile; leaving `purged` deletes the purge confirmation in the same transaction, so a stale
-   * confirmation never applies to a later purge. The same desired state again changes nothing.
+   * reconcile, and the row reads `pending` until the reconcile finishes (the start gate never
+   * passes a login whose desired state moved on). Leaving `purged` deletes the purge confirmation
+   * in the same transaction, so a stale confirmation never applies to a later purge. Re-enabling a
+   * disabled login rotates its password (spec "Rotation"): a new pending revision is sealed in the
+   * same transaction, and the reconcile applies and promotes it. The same desired state again
+   * changes nothing.
    */
   @Transactional({ propagation: "mandatory" })
   async desire(name: string, desired: ExtensionDbLoginDesire): Promise<void> {
@@ -122,12 +126,37 @@ export class ExtensionDbLogins {
       generation = inserted.generation;
     } else {
       if (row.desired === desired) return;
-      generation = await this.bump(name, { desired });
+      const rotate =
+        row.desired === "disabled" &&
+        desired === "active" &&
+        row.password_sealed !== null &&
+        row.pending_revision === null;
+      generation = await this.bump(name, {
+        desired,
+        state: "pending",
+        ...(rotate && this.sealPending(name, row.password_revision + 1)),
+      });
       if (row.desired === "purged") {
         await this.db.deleteFrom("extension_data_purges").where("name", "=", name).execute();
       }
     }
     await oweExtensionDbReconcile(this.outbox, name, generation);
+  }
+
+  /**
+   * An extension gained a grant (an approval, a bootstrap approve): its login is desired active,
+   * unless the deployment keeps its install disabled (its enable will ask for the login then).
+   */
+  @Transactional({ propagation: "mandatory" })
+  async desireOnGrant(name: string): Promise<void> {
+    if (!this.split) return;
+    const install = await this.db
+      .selectFrom("extension_installs")
+      .select("desired_state")
+      .where("name", "=", name)
+      .executeTakeFirst();
+    if (install && install.desired_state !== "enabled") return;
+    await this.desire(name, "active");
   }
 
   /**
@@ -204,7 +233,7 @@ export class ExtensionDbLogins {
         .executeTakeFirstOrThrow();
       generation = inserted.generation;
     } else {
-      generation = await this.bump(name, { desired: "purged" });
+      generation = await this.bump(name, { desired: "purged", state: "pending" });
     }
     // org-filter: deployment-wide: the confirmation's audit event has no org.
     const event = await asPlatform("Record the confirmation of an extension data purge", () =>
@@ -223,10 +252,17 @@ export class ExtensionDbLogins {
     );
     await this.db
       .insertInto("extension_data_purges")
-      .values({ name, generation, requested_by: actor, audit_id: event.id })
+      .values({
+        name,
+        generation,
+        confirmed_generation: generation,
+        requested_by: actor,
+        audit_id: event.id,
+      })
       .onConflict((oc) =>
         oc.column("name").doUpdateSet({
           generation,
+          confirmed_generation: generation,
           requested_by: actor,
           audit_id: event.id,
           confirmed_at: sql<Date>`now()` as unknown as Date,
@@ -264,16 +300,7 @@ export class ExtensionDbLogins {
       );
     }
     const revision = row.password_revision + 1;
-    const sealed = sealExtensionDbPassword(
-      this.keyring,
-      { database: databaseOf(this.config.get().db.url), name, revision },
-      generateExtensionDbPassword(),
-    );
-    const generation = await this.bump(name, {
-      pending_revision: revision,
-      pending_master_key_id: sealed.masterKeyId,
-      pending_password_sealed: sealed.sealed,
-    });
+    const generation = await this.bump(name, this.sealPending(name, revision));
     await audit(this.db, {
       action: "extension.db_login.rotation_requested",
       target: name,
@@ -314,8 +341,10 @@ export class ExtensionDbLogins {
    * may have changed its own): owes one reconcile, deduplicated by generation (only when none is
    * outstanding), that re-asserts the verifier from the sealed password. Audited
    * `extension.db_login.verifier_reasserted` with name, login and revision. Returns whether it owed.
+   * Only for a `ready` login, so a failed reconcile is never re-owed in a loop. Its own transaction:
+   * called from a connection attempt, it never joins (or rolls back with) a caller's transaction.
    */
-  @Transactional()
+  @Transactional({ propagation: "requires_new" })
   async oweVerifierReassert(name: string): Promise<boolean> {
     if (!this.split) return false;
     const row = await this.db
@@ -326,6 +355,7 @@ export class ExtensionDbLogins {
       })
       .where("name", "=", name)
       .where("desired", "=", "active")
+      .where("state", "=", "ready")
       .whereRef("generation", "=", "reconciled_generation")
       .returning(["generation", "password_revision"])
       .executeTakeFirst();
@@ -348,10 +378,24 @@ export class ExtensionDbLogins {
     }
   }
 
+  /** A new password sealed as pending `revision` (the columns of a bump). */
+  private sealPending(name: string, revision: number) {
+    const sealed = sealExtensionDbPassword(
+      this.keyring,
+      { database: databaseOf(this.config.get().db.url), name, revision },
+      generateExtensionDbPassword(),
+    );
+    return {
+      pending_revision: revision,
+      pending_master_key_id: sealed.masterKeyId,
+      pending_password_sealed: sealed.sealed,
+    };
+  }
+
   private lockRow(name: string) {
     return this.db
       .selectFrom("extension_db_logins")
-      .select(["desired", "generation"])
+      .select(["desired", "generation", "password_revision", "password_sealed", "pending_revision"])
       .where("name", "=", name)
       .forUpdate()
       .executeTakeFirst();
@@ -362,6 +406,7 @@ export class ExtensionDbLogins {
     name: string,
     set: {
       desired?: "active" | "disabled" | "purged";
+      state?: "pending";
       pending_revision?: number;
       pending_master_key_id?: string;
       pending_password_sealed?: Buffer;
@@ -372,6 +417,9 @@ export class ExtensionDbLogins {
       .set({
         ...set,
         generation: sql<number>`generation + 1`,
+        ...(set.desired !== undefined && {
+          desired_generation: sql<number>`generation + 1`,
+        }),
         updated_at: sql<Date>`now()` as unknown as Date,
       })
       .where("name", "=", name)

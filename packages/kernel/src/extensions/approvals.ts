@@ -273,7 +273,7 @@ export class ExtensionApprovals {
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** An approval wants the extension's login active (split mode). */
-    @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desire">,
+    @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desireOnGrant">,
   ) {}
 
   /** Every snapshot, by extension name. */
@@ -285,7 +285,8 @@ export class ExtensionApprovals {
    * Approves (adds or overwrites) a snapshot: writes the current permission set and version,
    * approved_at is now. With `audit`, the `extension.permissions_approved` audit is written in the
    * same transaction (actor is `approvedBy`, empty for the CLI). In split mode the extension's
-   * login is desired active in the same transaction (the reconcile is owed with it).
+   * login is desired active in the same transaction (the reconcile is owed with it), unless its
+   * install is disabled on the deployment.
    */
   @Transactional()
   async approve(
@@ -299,7 +300,7 @@ export class ExtensionApprovals {
     },
   ): Promise<void> {
     await writeSnapshot(this.db.db, plugin, version, permissions, opts);
-    await this.dbLogins.desire(plugin, "active");
+    await this.dbLogins.desireOnGrant(plugin);
   }
 
   /**

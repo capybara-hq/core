@@ -250,7 +250,7 @@ export class BootstrapService {
     @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
     @Inject(ExtensionAdminOps) private readonly ops: ExtensionAdminOps,
     /** A bootstrap approve wants the extension's login active (split mode). */
-    @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desire">,
+    @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desireOnGrant">,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
     /**
      * Config-declared extension names (an entry of the same name is kept, config wins, and no
@@ -1191,7 +1191,7 @@ export class BootstrapService {
       audit: { added, removed, sha256 },
     });
     // the bootstrap approve wants its database login active (split mode)
-    await this.dbLogins.desire(e.name, "active");
+    await this.dbLogins.desireOnGrant(e.name);
   }
 
   /**

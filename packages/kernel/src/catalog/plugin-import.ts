@@ -647,7 +647,7 @@ export class PluginImport {
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
     /** An approval wants the extension's login active (split mode). */
-    @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desire">,
+    @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desireOnGrant">,
   ) {
     this.files = storage;
   }
@@ -1805,7 +1805,7 @@ export class PluginImport {
       },
     });
     // the approval wants its database login active (split mode)
-    await this.dbLogins.desire(p.name, "active");
+    await this.dbLogins.desireOnGrant(p.name);
     return snapRow
       ? {
           version: snapRow.version,

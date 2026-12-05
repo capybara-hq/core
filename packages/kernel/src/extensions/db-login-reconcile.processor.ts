@@ -1,13 +1,22 @@
 import { OnWorkerEvent, Processor, WorkerHost } from "@nestjs/bullmq";
 import { Inject, Injectable, Module } from "@nestjs/common";
 import { type Job, UnrecoverableError, type Worker } from "bullmq";
+import { sql } from "kysely";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
+import { LockService } from "../infra/lock/lock.service.js";
+import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { runJob } from "../infra/queue/run-job.js";
+import { LockedInterval } from "../infra/schedule/locked-interval.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import {
   EXTENSION_DB_RECONCILE_JOB,
   EXTENSION_DB_RECONCILE_QUEUE,
   type ExtensionDbReconcileJobData,
+  oweExtensionDbReconcile,
 } from "./db-login-jobs.js";
 import {
   ExtensionDbLoginReconcileModule,
@@ -41,7 +50,9 @@ export class ExtensionDbReconcileProcessor extends WorkerHost<Worker<ExtensionDb
         if (job.name !== EXTENSION_DB_RECONCILE_JOB) {
           throw new UnrecoverableError(`unknown extension login job ${job.name}`);
         }
-        const outcome = await this.reconciler.reconcile(job.data.name);
+        // the last attempt records a retryable outcome as failed instead of leaving the row stuck
+        const lastAttempt = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+        const outcome = await this.reconciler.reconcile(job.data.name, { lastAttempt });
         this.log.info("extension database login reconciled", {
           plugin: job.data.name,
           jobId: job.id,
@@ -83,10 +94,63 @@ export class ExtensionDbReconcileProcessor extends WorkerHost<Worker<ExtensionDb
   }
 }
 
-/** The reconcile queue's consumer; imported only by the worker role (`WorkerModule`). */
+/** A reconcile outstanding this long is owed again by {@link ExtensionDbLoginSweep}. */
+export const EXTENSION_DB_RECONCILE_OVERDUE_MS = 15 * 60_000;
+export const EXTENSION_DB_LOGIN_SWEEP_JOB = "extension-db-login-sweep";
+
+/**
+ * Belt and braces for lost reconcile jobs (a lost outbox row, a dead job): every 5 minutes, once
+ * across replicas, the rows whose generation has been outstanding (`generation >
+ * reconciled_generation`) for {@link EXTENSION_DB_RECONCILE_OVERDUE_MS} owe their reconcile again
+ * under the same id, which BullMQ ignores while that job still exists. Worker role only.
+ */
+@Injectable()
+export class ExtensionDbLoginSweep {
+  constructor(
+    @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
+    @Inject(KernelConfigService) readonly config: KernelConfigService,
+    @Inject(LockService) readonly lockService: LockService,
+    @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
+  ) {}
+
+  @LockedInterval(EXTENSION_DB_LOGIN_SWEEP_JOB, () => 5 * 60_000)
+  async sweep(): Promise<void> {
+    const owed = await this.oweOverdue();
+    if (owed.length > 0) this.log.warn("overdue extension login reconciles owed again", { owed });
+  }
+
+  /** One pass: re-owes the overdue rows (at most 100) and returns their names. */
+  @Transactional()
+  async oweOverdue(overdueMs = EXTENSION_DB_RECONCILE_OVERDUE_MS): Promise<string[]> {
+    const rows = await this.kdb.db
+      .updateTable("extension_db_logins")
+      .set({ updated_at: sql<Date>`now()` as unknown as Date })
+      .where(
+        "name",
+        "in",
+        this.kdb.db
+          .selectFrom("extension_db_logins")
+          .select("name")
+          .whereRef("generation", ">", "reconciled_generation")
+          .where("updated_at", "<", sql<Date>`now() - make_interval(secs => ${overdueMs / 1000})`)
+          .orderBy("updated_at")
+          .limit(100)
+          .forUpdate()
+          .skipLocked(),
+      )
+      .returning(["name", "generation"])
+      .execute();
+    for (const row of rows) await oweExtensionDbReconcile(this.outbox, row.name, row.generation);
+    return rows.map((row) => row.name);
+  }
+}
+
+/** The reconcile queue's consumer and its sweep; imported only by the worker role (`WorkerModule`). */
 @Module({
   imports: [ExtensionDbLoginReconcileModule],
-  providers: [ExtensionDbReconcileProcessor],
-  exports: [ExtensionDbReconcileProcessor],
+  providers: [ExtensionDbReconcileProcessor, ExtensionDbLoginSweep],
+  exports: [ExtensionDbReconcileProcessor, ExtensionDbLoginSweep],
 })
 export class ExtensionDbReconcileWorkersModule {}
