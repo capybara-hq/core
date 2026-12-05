@@ -356,23 +356,24 @@ describe("AppFrame（(app) 布局的 App Shell）", () => {
     expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
       // A new conversation starts at the composer (UI refresh B)
       ["新会话", "/"],
-      // no home item; Skills · Connectors is one entry under Agents (option B, 2026-11-29)
+      // no home item; 个性化 after Automations (workspace nav spec §1, 2026-12-05)
       [zh.nav.agents, "/agents"],
-      [zh.nav.skillsConnectors, "/skills"],
       [zh.nav.automations, "/automations"],
+      [zh.nav.personalize, "/skills"],
     ]);
+    // the org settings are the gear after the org switcher
+    expect(document.querySelector('[data-part="org-settings"]')?.getAttribute("href")).toBe(
+      "/settings/organization",
+    );
     // the inbox is the brand row's icon button
     expect(screen.getByRole("link", { name: zh.nav.inbox }).getAttribute("href")).toBe("/inbox");
     const menu = await openMore(nav);
     const items = within(menu).getAllByRole("menuitem");
     expect(items.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
-      // More (option B): Files, Devices, Channels and Plugins (org admins), Evals, Settings
+      // More: Files, Devices, Evals & runs (org admins)
       [zh.nav.files, "/files"],
       [zh.nav.devices, "/devices"],
-      [zh.nav.channels, "/channels"],
-      [zh.nav.plugins, "/plugins"],
       [zh.nav.evals, "/evals"],
-      [zh.nav.settings, "/settings/organization"],
     ]);
     await userEvent.setup().keyboard("{Escape}");
     // 超级管理员（与组织角色无关）看得到管理后台的入口，在账户行之上
@@ -384,14 +385,16 @@ describe("AppFrame（(app) 布局的 App Shell）", () => {
     expect(screen.queryByRole("contentinfo")).toBeNull();
   });
 
-  it("普通成员的顶栏不显示管理员才能用的「渠道」", async () => {
+  it("普通成员的顶栏不显示管理员才能用的「评测与运行」; 渠道 and 插件 are not in 更多", async () => {
     renderFrame(shellOf(as("member")));
     const nav = screen.getByRole("navigation", { name: "主导航" });
-    expect(within(nav).getByRole("link", { name: zh.nav.skillsConnectors })).toBeTruthy();
+    expect(within(nav).getByRole("link", { name: zh.nav.personalize })).toBeTruthy();
+    // members read the org settings too: the gear shows
+    expect(document.querySelector('[data-part="org-settings"]')).not.toBeNull();
     const menu = await openMore(nav);
     expect(within(menu).queryByRole("menuitem", { name: zh.nav.channels })).toBeNull();
     expect(within(menu).queryByRole("menuitem", { name: zh.nav.evals })).toBeNull();
-    // 技能 and 连接器 are top-level items, not in the flyout; members browse skills
+    // 技能 and 连接器 are 个性化 pages, not in the flyout
     expect(within(menu).queryByRole("menuitem", { name: zh.nav.connectors })).toBeNull();
     expect(within(menu).queryByRole("menuitem", { name: zh.nav.skills })).toBeNull();
   });
@@ -515,14 +518,15 @@ describe("AppFrame（(app) 布局的 App Shell）", () => {
     expect(within(nav).getByRole("link", { name: zh.nav.agents })).toBeTruthy();
   });
 
-  it("访客的「技能 · 连接器」进入连接器", () => {
+  it("访客的「个性化」进入连接器; no gear", () => {
     renderFrame(shellOf(as("guest")));
     const nav = screen.getByRole("navigation", { name: "主导航" });
     expect(within(nav).getByRole("link", { name: zh.nav.agents })).toBeTruthy();
     // guests don't browse skills: the entry opens the connectors tab
-    expect(
-      within(nav).getByRole("link", { name: zh.nav.skillsConnectors }).getAttribute("href"),
-    ).toBe("/connectors");
+    expect(within(nav).getByRole("link", { name: zh.nav.personalize }).getAttribute("href")).toBe(
+      "/connectors",
+    );
+    expect(document.querySelector('[data-part="org-settings"]')).toBeNull();
     // a guest's 更多 holds only 设备 (acceptance 2026-11-12)
     expect(within(nav).getByRole("button", { name: "更多" })).toBeTruthy();
   });
@@ -541,7 +545,7 @@ describe("AppFrame（(app) 布局的 App Shell）", () => {
         }),
       ).toBeTruthy();
       const menu = await openMore(nav, locale === "zh" ? "更多" : "More");
-      expect(within(menu).getByRole("menuitem", { name: m.nav.plugins })).toBeTruthy();
+      expect(within(menu).getByRole("menuitem", { name: m.nav.evals })).toBeTruthy();
     },
   );
 
@@ -626,31 +630,31 @@ describe("AppFrame（(app) 布局的 App Shell）", () => {
 });
 
 describe("activeNavOf", () => {
-  it("技能 · 连接器 lights on both tabs (/skills*, /connectors*); every /settings page is Settings; a conversation is none", () => {
+  it("个性化 lights on its four pages and their details; every /settings page is Settings; a conversation is none", () => {
     for (const p of [
       "/skills",
       "/skills/s1",
       "/connectors",
       "/connectors/x",
       "/connectors/install",
+      "/channels",
+      "/channels/new",
+      "/plugins",
+      "/plugins/x/enable",
+      "/plugins/extensions/web-search",
     ])
-      expect(activeNavOf(p)).toBe("skills-connectors");
+      expect(activeNavOf(p)).toBe("personalize");
     for (const p of ["/settings", "/settings/organization", "/settings/sandbox"]) {
       expect(activeNavOf(p)).toBe("settings");
     }
     expect(activeNavOf("/settingsx")).toBe("");
     expect(activeNavOf("/appsx")).toBe("");
     expect(activeNavOf("/inbox")).toBe("inbox");
-    expect(activeNavOf("/channels")).toBe("channels");
-    expect(activeNavOf("/channels/new")).toBe("channels");
     expect(activeNavOf("/chat/c1")).toBe("");
     // the new conversation is the home: 新会话 is current there
     expect(activeNavOf("/")).toBe("new");
     // the old `/chat` never renders (next.config redirects it to `/`); admin pages are not 新会话
     expect(activeNavOf("/chat")).toBe("");
     expect(activeNavOf("/admin/plugins")).not.toBe("new");
-    expect(activeNavOf("/plugins")).toBe("plugins");
-    expect(activeNavOf("/plugins/x/enable")).toBe("plugins");
-    expect(activeNavOf("/plugins/extensions/web-search")).toBe("plugins");
   });
 });

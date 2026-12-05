@@ -31,7 +31,8 @@ export {
   type OverviewSectionState,
 } from "./overview-section";
 export { formSectionLayout, SECTION_COLUMNS_MIN } from "./section-layout";
-export { SettingsPage } from "./settings-page";
+export { SectionNav } from "./section-nav";
+export { type SettingsNavGroup, SettingsPage } from "./settings-page";
 export { SetupPage, type SetupPageProps } from "./setup-page";
 export { SharedFilePage, type SharedFilePageProps } from "./shared-file-page";
 export { StatusPage } from "./status-page";

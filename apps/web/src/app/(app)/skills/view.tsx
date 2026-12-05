@@ -20,6 +20,7 @@ import { ErrorFrame } from "../../../components/ErrorFrame";
 import { FormError } from "../../../components/form-error";
 import { NoAccess } from "../../../components/NoAccess";
 import { cardActions, useOnStateLabel } from "../../../components/PluginSwitch";
+import { usePersonalizeNav } from "../../../components/personalize-nav";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
 import { useSession } from "../../../components/shell/session";
 import { type OwnerSide, ownerSide } from "../../../lib/catalog";
@@ -32,7 +33,6 @@ import { orgComponentsQuery } from "../../../lib/query/components";
 import { usePageQuery } from "../../../lib/query/page-query";
 import { skillsQuery } from "../../../lib/query/skills";
 import { useWorkspace } from "../../../lib/query/workspace";
-import { skillsConnectorsTabs } from "../../../lib/skills-connectors-tabs";
 import NotFound from "../not-found";
 import { type SkillUpload, useSkillUpload } from "./use-skill-upload";
 
@@ -62,7 +62,7 @@ function Skills({ orgId }: { orgId: string }) {
   const pw = usePathWord("org");
   const t = useTranslations("skills");
   const locale = labelLocale(useLocale());
-  const tnav = useTranslations();
+  const personalize = usePersonalizeNav();
   const tc = useTranslations("orgComponents");
   const { me } = useSession();
   const admin = canUpdateOrg(me);
@@ -144,12 +144,11 @@ function Skills({ orgId }: { orgId: string }) {
           path: [...scope, pw("skills")],
           title: t("title"),
           description: t("description"),
-          // one sidebar entry, two routed tabs (option B)
-          tabs: skillsConnectorsTabs(tnav),
-          activeTab: "skills",
           ...(admin ? { actions: [upload] } : {}),
         }}
         variant="cards"
+        // one of the 个性化 pages (workspace nav spec §3)
+        sectionNav={{ nav: personalize, active: "skills" }}
         listLabel={t("listLabel")}
         {...(scopeFilter !== undefined ? { scope: scopeFilter } : {})}
         {...(error !== undefined

@@ -2222,6 +2222,7 @@
     "channels": "渠道",
     "skills": "技能",
     "skillsConnectors": "技能 · 连接器",
+    "personalize": "个性化",
     "evals": "评测与运行",
     "settings": "组织设置",
     "admin": "管理后台",
@@ -2309,7 +2310,7 @@
     "back": "回到对话"
   },
   "drawer": {
-    "more": "技能、连接器、设备…",
+    "more": "文件、设备…",
     "switchOrg": "切换组织",
     "allConversations": "全部会话"
   },

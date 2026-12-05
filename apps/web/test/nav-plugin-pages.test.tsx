@@ -139,13 +139,13 @@ describe("the compact drawer", () => {
       item("plain", "more"),
       item("wide", "primary", "hidden"),
     ]);
-    expect(d.primaryExtensions?.map((x) => x.href)).toEqual(["/p/acme/board"]);
+    // 个性化 first, then the primary plugin pages
+    expect(d.primaryExtensions?.map((x) => x.href)).toEqual(["/skills", "/p/acme/board"]);
     // a primary entry carries its own icon; the More group keeps the extension icon
-    expect(d.primaryExtensions?.map((x) => x.icon)).toEqual(["user"]);
+    expect(d.primaryExtensions?.map((x) => x.icon)).toEqual(["sliders", "user"]);
     expect(d.more.find((m) => m.href === "/p/acme/plain")?.icon).toBe("extension");
-    // the sidebar's order (option B): the main nav's Skills · Connectors, More's plugin pages, then
-    // More's built-in items
-    expect(d.more.map((m) => m.href)).toEqual(["/skills", "/p/acme/plain", "/files", "/devices"]);
+    // the more level: More's plugin pages, then More's built-in items
+    expect(d.more.map((m) => m.href)).toEqual(["/p/acme/plain", "/files", "/devices"]);
   });
 });
 

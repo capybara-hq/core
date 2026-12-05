@@ -39,6 +39,8 @@ import {
   WithStats,
 } from "./frame";
 import { useScrollRestore } from "./list-scroll";
+import { SectionNav } from "./section-nav";
+import type { SettingsNavGroup } from "./settings-page";
 
 /**
  * What `ListPage.loading` takes besides `true`: `rows` (objects: the row count, default 3; cards:
@@ -151,6 +153,7 @@ export function ListPage({
   filterCount,
   scope,
   more,
+  sectionNav,
   children,
 }: {
   header: PageHeaderProps;
@@ -177,6 +180,14 @@ export function ListPage({
    * comes into view below 600 and shows Load more from 600 (see `ListMoreProps`).
    */
   more?: ListMoreProps;
+  /**
+   * The page is one of several sibling pages under a section sub-nav (workspace nav spec §3, the
+   * 个性化 pages): the {@link SectionNav} beside the content from 841 up, above it from 600, a
+   * scrolling row below 600. The head keeps the path, the title and the actions; the head's
+   * description, callout, tabs (with the search at the row's right end) and the scope and filters
+   * open the content column beside the nav.
+   */
+  sectionNav?: { nav: SettingsNavGroup[]; active: string };
   children?: ReactNode;
 }) {
   assertScope(scope, filters);
@@ -236,12 +247,20 @@ export function ListPage({
         }
       : {}),
   });
-  const head = callout ? { ...onePrimary, notice: <Callout {...callout} /> } : onePrimary;
+  const sectioned = sectionNav !== undefined;
+  const head =
+    callout && !sectioned ? { ...onePrimary, notice: <Callout {...callout} /> } : onePrimary;
   // A head without tabs and without a scope keeps no tab row from 600: its search leads the filter
   // row above the list (design spec §4.2, §5.1 "Filters"; maintainer decision 2026-12-05). Below
   // 600 the search stays in the quick-return bar, as on every list.
-  const searchInRow = scope === undefined && tabsOf(header) === 0 && head.search !== undefined;
-  const wideHead = searchInRow ? (({ search: _s, ...rest }) => rest)(head) : head;
+  const searchInRow =
+    (sectioned || scope === undefined) && tabsOf(header) === 0 && head.search !== undefined;
+  // With a section nav the head keeps the path, title and actions; the rest opens the column
+  const wideHead = sectioned
+    ? (({ search: _s, tabs: _t, activeTab: _a, description: _d, ...rest }) => rest)(head)
+    : searchInRow
+      ? (({ search: _s, ...rest }) => rest)(head)
+      : head;
 
   // One Select for a scope of more than SEGMENTED_MAX options, wide and compact alike (its filter
   // input from ten options); a scope whose options carry avatars stays chips (§6.63).
@@ -306,7 +325,9 @@ export function ListPage({
   const firstTab = tabItems[0];
   const tabCount = firstTab && !firstTab.pending ? firstTab.count : undefined;
   const compactHead = (): PageHeaderProps => {
-    const { tabs: _t, search: _s, activeTab: _a, loading: headLoading, ...rest } = head;
+    const { tabs: _t, search: _s, activeTab: _a, loading: headLoading, ...withDescription } = head;
+    const { description: _d, ...withoutDescription } = withDescription;
+    const rest = sectioned ? withoutDescription : withDescription;
     const count = head.count ?? tabCount;
     const keep = headLoading ? (({ tabs: _x, ...l }) => l)(headLoading) : undefined;
     return {
@@ -391,31 +412,45 @@ export function ListPage({
         {...(hasFilters ? { filters } : {})}
         {...(hasFilters && filterCount !== undefined ? { filterCount } : {})}
       >
-        <WithStats header={header}>
-          <LoadingStats count={slots} />
-          {wideScope ? (
-            // The scope and the field filters share one row (they wrap when it is too narrow)
-            <ClassForms
-              compact={null}
-              wide={
-                <div
-                  className="cb-list-filters cb-list-scope"
-                  data-part="list-scope"
-                  data-filters={hasFilters ? "true" : undefined}
-                >
-                  {wideScope}
-                  {hasFilters ? filters : null}
-                </div>
-              }
-            />
-          ) : hasFilters || searchInRow ? (
-            <WideFilters
-              {...(hasFilters ? { filters } : {})}
-              {...(searchInRow && search ? { search } : {})}
-            />
-          ) : null}
-          {content}
-        </WithStats>
+        <SectionColumn
+          {...(sectionNav ? { sectionNav } : {})}
+          tabs={sectioned ? head.tabs : undefined}
+          activeTab={head.activeTab}
+          search={sectioned && !searchInRow ? head.search : undefined}
+          description={sectioned ? header.description : undefined}
+          callout={sectioned ? callout : undefined}
+        >
+          <WithStats header={header}>
+            <LoadingStats count={slots} />
+            {wideScope ? (
+              // The scope and the field filters share one row (they wrap when it is too narrow)
+              <ClassForms
+                compact={null}
+                wide={
+                  <div
+                    className="cb-list-filters cb-list-scope"
+                    data-part="list-scope"
+                    data-filters={hasFilters ? "true" : undefined}
+                  >
+                    {sectioned && searchInRow && search ? (
+                      <div className="cb-list-search" data-part="list-search">
+                        <HeadSearch search={search} />
+                      </div>
+                    ) : null}
+                    {wideScope}
+                    {hasFilters ? filters : null}
+                  </div>
+                }
+              />
+            ) : hasFilters || searchInRow ? (
+              <WideFilters
+                {...(hasFilters ? { filters } : {})}
+                {...(searchInRow && search ? { search } : {})}
+              />
+            ) : null}
+            {content}
+          </WithStats>
+        </SectionColumn>
       </Body>
       {actionRow ? <ActionRow {...(loading ? loadingActionRow(actionRow) : actionRow)} /> : null}
     </>
@@ -432,5 +467,67 @@ export function ListPage({
         {page}
       </SkeletonGroup>
     </TemplateFrame>
+  );
+}
+
+/**
+ * A sectioned list's content column (`ListPage.sectionNav`): the section nav, then the head's tabs
+ * with the search at the row's right end (from 600; below 600 the compact bar holds them), the
+ * description, the callout and the list. Without `sectionNav` the children as they are.
+ */
+function SectionColumn({
+  sectionNav,
+  tabs,
+  activeTab,
+  search,
+  description,
+  callout,
+  children,
+}: {
+  sectionNav?: { nav: SettingsNavGroup[]; active: string };
+  tabs: PageHeaderProps["tabs"] | undefined;
+  activeTab: string | undefined;
+  search: PageHeaderProps["search"] | undefined;
+  description: string | undefined;
+  callout: CalloutProps | undefined;
+  children: ReactNode;
+}) {
+  const t = useDesignT();
+  if (sectionNav === undefined) return <>{children}</>;
+  const items = tabs ?? [];
+  return (
+    <div className="cb-settings-grid">
+      <SectionNav nav={sectionNav.nav} activeNav={sectionNav.active} />
+      <div className="cb-settings-content">
+        {items.length > 0 ? (
+          <ClassForms
+            compact={null}
+            wide={
+              <div className="cb-settings-tabs" data-part="settings-tabs">
+                <Tabs
+                  look="segmented-compact"
+                  label={t("shell.pageViews")}
+                  items={items.map(({ onSelect: _o, ...it }) => it)}
+                  value={activeTab ?? items[0]?.id ?? ""}
+                  onChange={(id) => items.find((x) => x.id === id)?.onSelect?.()}
+                />
+                {search ? (
+                  <div className="cb-settings-tabs-search" data-part="settings-tabs-search">
+                    <HeadSearch search={search} />
+                  </div>
+                ) : null}
+              </div>
+            }
+          />
+        ) : null}
+        {description ? (
+          <p className="cb-settings-description" data-part="settings-description">
+            {description}
+          </p>
+        ) : null}
+        {callout ? <Callout {...callout} /> : null}
+        {children}
+      </div>
+    </div>
   );
 }
