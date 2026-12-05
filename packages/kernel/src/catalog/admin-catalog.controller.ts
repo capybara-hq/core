@@ -37,6 +37,7 @@ import {
   CatalogUpdateBody,
   CatalogUpdatePreviewBody,
   CatalogDisabledBody as DisabledBody,
+  FullAccessAcknowledgementBody,
   CatalogGitImportBody as GitBody,
   CatalogHash as Hash,
   CatalogNpmImportBody as NpmBody,
@@ -76,6 +77,7 @@ const ConfirmBody = z
     /** The new item's scope (default `optional`); `orgs` only with `named`. */
     scope: Scope.optional(),
     orgs: Orgs.optional(),
+    fullAccessAcknowledgement: FullAccessAcknowledgementBody.optional(),
   })
   .strict();
 
@@ -272,6 +274,9 @@ export class AdminCatalogController {
         reviewHash: body.reviewHash,
         ...(body.scope !== undefined && { scope: body.scope }),
         ...(body.orgs !== undefined && { orgs: body.orgs }),
+        ...(body.fullAccessAcknowledgement !== undefined && {
+          fullAccessAcknowledgement: body.fullAccessAcknowledgement,
+        }),
       },
       actorOpts(actor),
     );
@@ -472,7 +477,8 @@ export class AdminCatalogController {
         scopeHash: body.scopeHash,
         ...(body.orgs !== undefined && { orgs: body.orgs }),
       },
-      actorOpts(actor),
+      // a token write may only narrow (AGENTS.md "Platform tool"); widening is the web's
+      { ...actorOpts(actor), onlyNarrows: patTokenId(actor) !== undefined },
     );
   }
 

@@ -259,8 +259,66 @@ export async function sweepExtensionSandboxOrphans(engineUrl: string): Promise<v
   }
 }
 
+/** A supervisor readiness check, in the order {@link probeExtensionSandboxChecks} runs them. */
+export type SandboxCheck = "guard_reachability" | "engine_runtime" | "image" | "postgres_socket";
+
+/** The outcome of {@link probeExtensionSandboxChecks}: ready, or the first check that failed. */
+export type SandboxProbe = { ok: true } | { ok: false; check: SandboxCheck; message: string };
+
+/**
+ * The supervisor's readiness as named checks (plan task 1.4j's isolation status), read-only and
+ * under the Engine deadline: the Engine guard answers (`guard_reachability`), the daemon provides
+ * the mandatory isolation (`engine_runtime`), the runtime image is a local Linux image without
+ * volumes (`image`), and the staged PostgreSQL socket and the socket directory are real local
+ * paths (`postgres_socket`). The same checks a sandbox start runs; never throws.
+ */
+export async function probeExtensionSandboxChecks(isolation: {
+  engineUrl: string;
+  image: string;
+  socketDir: string;
+  postgresSocket: string;
+}): Promise<SandboxProbe> {
+  const failed = (check: SandboxCheck, err: unknown): SandboxProbe => ({
+    ok: false,
+    check,
+    message:
+      err instanceof ExtensionSandboxError ? err.message : "The isolation supervisor check failed",
+  });
+  const signal = deadline();
+  let engine: Engine;
+  let info: EngineInfo | undefined;
+  try {
+    engine = new Engine(isolation.engineUrl);
+    info = await engine.json<EngineInfo>("GET", "/info", [200], undefined, signal);
+  } catch (err) {
+    return failed("guard_reachability", err);
+  }
+  try {
+    assertEngineRuntime(info);
+  } catch (err) {
+    return failed("engine_runtime", err);
+  }
+  try {
+    await checkImage(engine, isolation.image, signal);
+  } catch (err) {
+    return failed("image", err);
+  }
+  try {
+    await verifiedPath(isolation.socketDir, "directory");
+    await verifiedPath(isolation.postgresSocket, "socket");
+  } catch (err) {
+    return failed("postgres_socket", err);
+  }
+  return { ok: true };
+}
+
 async function checkEngine(engine: Engine, image: string, signal?: AbortSignal): Promise<void> {
   const info = await engine.json<EngineInfo>("GET", "/info", [200], undefined, signal);
+  assertEngineRuntime(info);
+  await checkImage(engine, image, signal);
+}
+
+function assertEngineRuntime(info: EngineInfo | undefined): void {
   const security = new Set(info?.SecurityOptions ?? []);
   if (
     info?.OSType !== "linux" ||
@@ -280,6 +338,9 @@ async function checkEngine(engine: Engine, image: string, signal?: AbortSignal):
       "The Docker daemon does not provide mandatory extension isolation",
     );
   }
+}
+
+async function checkImage(engine: Engine, image: string, signal?: AbortSignal): Promise<void> {
   const local = await engine.json<{
     Id?: string;
     Os?: string;

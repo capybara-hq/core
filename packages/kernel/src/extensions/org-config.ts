@@ -4,6 +4,7 @@ import {
   parseExtensionPoint,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import { auditFullAccessEnabled } from "../audit/full-access.js";
 import {
   cancelEnableRequestsOfProvider,
   settleEnableRequests,
@@ -528,6 +529,16 @@ export class OrgExtensionConfigs {
         ...opts.auditDetail,
       },
     });
+    // switched on: the full-access disclosure in the org and the deployment audit (plan task 1.4c)
+    if (enabled && !before) {
+      await auditFullAccessEnabled(t, {
+        orgId,
+        plugin,
+        via: "org",
+        actorAccountId,
+        ...(actorTokenId !== undefined && { actorTokenId }),
+      });
+    }
     // the org's extension switch moved: its members' pickers refetch
     if (enabled !== before) publishCapabilities(this.hints, [orgId]);
     const view = this.view(manifest, enabled, required, item, bundleUsable, seen);

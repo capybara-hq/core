@@ -97,7 +97,7 @@ export function protocolMismatchMessage(plugin: string, expected: string, spoken
   const fix =
     theirs && ours && theirs.name === ours.name && theirs.major > ours.major
       ? "This deployment is older than the program; ask the platform's super admin to upgrade it, or install the program release that matches this deployment."
-      : "Update the program on the machine to the release that speaks this protocol (for capybara-device: npm install -g @capybara-hq/device@next), then start it again.";
+      : "Update the program on the machine to the release that speaks this protocol (for capybara-device: npm install -g @capybara-hq/device), then start it again.";
   return `This device is served by ${plugin}, which speaks ${expected}; ${said}. ${fix}`;
 }
 

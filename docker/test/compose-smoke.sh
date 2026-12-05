@@ -18,7 +18,10 @@
 #      signed one, like behind a front proxy);
 #   6. networks: web reaches only api, the gateway (device connections) and the S3 gateway; the default sandbox-proxy publishes no port and
 #      only the kernel roles (api, worker, gateway) reach it;
-#   7. PostgreSQL 14 on fresh volumes: init fails with a clear error and api never starts.
+#   7. PostgreSQL 14 on fresh volumes: init fails with a clear error and api never starts;
+#   and the bootstrap review preseed (plan task 1.3f): the first up applies the release's preseed
+#   (docker/bootstrap-preseed.json) with no approval step, and a stale preseed grants nothing,
+#   leaves init passing (shadow mode) and makes the start log the approve command.
 # (`pnpm check` keeps the inline haproxy config in sync with docker/sandbox-proxy/haproxy.cfg.)
 # Written for bash 3.2 (macOS) too. Needs Docker (Compose v2.23+), node and curl on the host, and
 # pnpm with dependencies installed unless MODEL_FAKE_TGZ is given; init needs the npm registry.
@@ -264,6 +267,32 @@ init_log_has "Bootstrap done" || fail "init did not finish bootstrap with the mi
 # "Ran once" is the DB count (bootstrap_once), not the log: init's log accumulates across restarts
 bootstrap_once
 echo "    init bootstrapped object-store-s3 (required, enabled)"
+# The release's bootstrap review preseed (docker/bootstrap-preseed.json, the compose default of
+# bootstrap.approvedReviews) matches this fresh deployment: init applied it, with no approval step
+QUICKSTART_HASH="$(node -p 'require(process.argv[1]).reviews.not_configured' "$ROOT/docker/bootstrap-preseed.json")"
+init_log_has "the bootstrap batch $QUICKSTART_HASH (operator config)" \
+  || fail "init did not apply the release's bootstrap preseed ($QUICKSTART_HASH)"
+[ "$(psql_q "SELECT count(*) FROM capybara.extension_revision_grants WHERE source <> 'operator_config'")" = "0" ] \
+  || fail "a bootstrap grant was made other than from the preseed"
+# Nothing the preseed could grant is left waiting: every revision of the batch is approved, or
+# pending only for what no preseed covers (Republish with purposes, until the pins carry them,
+# plan task P1.3: until then the preseed matches and grants nothing). Reviewed from api, whose
+# environment has the preseed and none of init's one-shot database URLs.
+review_out="$(dc exec -T api node /app/bin/capybara.mjs bootstrap review 2>&1)" \
+  || fail "capybara bootstrap review failed: $review_out"
+grep -qF "Batch hash: $QUICKSTART_HASH" <<<"$review_out" || fail "the review hash is not the preseed: $review_out"
+if grep -qE ": awaiting approval|grant was revoked or retired" <<<"$review_out"; then
+  fail "the preseed left revisions awaiting approval: $review_out"
+fi
+# The shadow start gate: a required revision still without a grant (before P1.3: object-store-s3,
+# Republish with purposes) is logged with the command that approves this batch
+api_log="$(dc logs --no-color api)"
+if grep -qF "missing required approval" <<<"$api_log"; then
+  grep -qF "capybara bootstrap approve --review-hash $QUICKSTART_HASH" <<<"$api_log" \
+    || fail "the start gate did not name the approve command for $QUICKSTART_HASH"
+  echo "    shadow start gate: missing required approval logged with the approve command"
+fi
+echo "    init applied the bootstrap preseed $QUICKSTART_HASH (operator config)"
 [ "$(dc ps -q worker | grep -c .)" = "2" ] || fail "expected two worker containers"
 [ "$(admin_count)" = "0" ] || fail "a super admin exists without a password file"
 
@@ -441,6 +470,25 @@ run_log="$(dc run --rm -T init 2>&1)" || fail "the one-off init failed: $run_log
 grep -qF "Bootstrap already done" <<<"$run_log" || fail "the one-off init did not skip the bootstrap"
 [ "$(dc ps -q api)" = "$api_id" ] || fail "the one-off init replaced api"
 echo "    run --rm init exits with init's code and never touches api"
+
+echo "==> a stale bootstrap preseed: init grants nothing and goes on; the start names the command"
+STALE_PRESEED="[\"bootstrap:v1:$(printf '0%.0s' $(seq 64))\"]"
+grants_before="$(psql_q "SELECT count(*) FROM capybara.extension_revision_grants")"
+echo "CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS=$STALE_PRESEED" >>"$ENV_FILE"
+dc up -d --scale worker=2
+wait_healthy api worker gateway web
+[ "$(init_exit)" = "0" ] || fail "init failed on a stale preseed (shadow mode never refuses)"
+init_log_has "the preseed is stale" || fail "init did not report the stale preseed"
+init_log_has "matches the review ($QUICKSTART_HASH)" || fail "init did not name the current hash"
+[ "$(psql_q "SELECT count(*) FROM capybara.extension_revision_grants")" = "$grants_before" ] \
+  || fail "a stale preseed granted something"
+api_log="$(dc logs --no-color api)"
+grep -qF "the preseed is stale" <<<"$api_log" || fail "the start did not warn about the stale preseed"
+grep -qF "capybara bootstrap approve --review-hash $QUICKSTART_HASH" <<<"$api_log" \
+  || fail "the start did not name the approve command"
+# Back to the release's preseed for the rest
+grep -v '^CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS=' "$ENV_FILE" >"$ENV_FILE.tmp" && mv "$ENV_FILE.tmp" "$ENV_FILE"
+echo "    stale preseed: nothing granted, init exits 0, the start names capybara bootstrap approve"
 
 echo "==> third up: init exits 0, still one super admin"
 dc up -d --scale worker=2

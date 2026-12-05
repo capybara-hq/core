@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyPublisherEvidence,
   normalizePublisherIdentity,
+  officialPublisherIdentity,
   samePublisher,
 } from "../../src/catalog/provenance.js";
 import {
@@ -82,6 +83,11 @@ describe("verifyPublisher", () => {
         revision: { ...official.revision, name: "@capybara-hq/kernel" },
       }),
     ).toMatch(/namespace/);
+  });
+
+  it("normalizes the official proof's identity exactly as a verified official attestation", () => {
+    const cert = verifyPublisher(fixture(OFFICIAL.file), OFFICIAL.revision).certificate;
+    expect(officialPublisherIdentity()).toEqual(normalizePublisherIdentity(cert));
   });
 
   it("refuses an attestation for another tarball and a tampered signature", () => {

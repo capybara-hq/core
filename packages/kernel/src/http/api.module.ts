@@ -67,6 +67,7 @@ import { EvalRunsController } from "../evals/runs.controller.js";
 import { EvalSetsController } from "../evals/sets.controller.js";
 import { TrajectoryController } from "../evals/trajectory.controller.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
+import { ExtensionPermissionsController } from "../extensions/permissions.controller.js";
 import { ExtensionPointDefaultsController } from "../extensions/point-defaults.controller.js";
 import { FilesModule } from "../files/files.module.js";
 import { LibraryFilesController } from "../files/library.controller.js";
@@ -177,6 +178,7 @@ const CONTROLLERS: Type[] = [
   AdminOrgNetworkController,
   AdminLoginSourcesController,
   AdminExtensionsController,
+  ExtensionPermissionsController,
   AdminCatalogController,
   AdminComponentsController,
   MarketplacesController,

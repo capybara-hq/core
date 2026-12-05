@@ -22,6 +22,7 @@ import { CHANNEL_ROUTES } from "../channels/channels.schemas.js";
 import { CONVERSATION_ROUTES } from "../conversations/conversations.schemas.js";
 import { DEVICE_ROUTES } from "../devices/devices.schemas.js";
 import { EVAL_ROUTES } from "../evals/evals.schemas.js";
+import { PERMISSION_ROUTES } from "../extensions/permissions.schemas.js";
 import { EXTENSION_POINT_ROUTES } from "../extensions/point-defaults.schemas.js";
 import { FILE_ROUTES } from "../files/library.schemas.js";
 import { FILE_PREVIEWER_ROUTES } from "../files/previewers.schemas.js";
@@ -75,6 +76,7 @@ export const ROUTE_SCHEMAS: readonly RouteSchemas[] = [
   ...ORG_ROUTES,
   // Task 8: admin catalog, extensions, marketplaces, models, org uploads
   ...ADMIN_EXTENSION_ROUTES,
+  ...PERMISSION_ROUTES,
   ...ORG_PLUGIN_UPLOAD_ROUTES,
   ...EXTENSION_POINT_ROUTES,
   ...ORG_MODEL_ROUTES,

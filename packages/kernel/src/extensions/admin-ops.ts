@@ -40,11 +40,13 @@ import { unrunMigrations } from "./migrate-lock.js";
 import {
   ExtensionPackageError,
   extensionPackageApiError,
+  permissionSetOfSection,
   readExtensionPackage,
 } from "./package.js";
 import type { AdminExtensionView } from "./permission-view.js";
 import { extensionSourcesQuery } from "./plugin-items.js";
 import { ExtensionRegistry } from "./registry.js";
+import { ExtensionRevisionApprovals } from "./revision-approvals.js";
 import {
   isSingleProviderCode,
   SingleProviderGuard,
@@ -130,6 +132,9 @@ export class ExtensionAdminOps {
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
     /** A platform enable, disable or new version publishes `platform-caps` after the commit. */
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
+    /** The install's approved / candidate revision (shadow mode, plan task 1.3a). */
+    @Inject(ExtensionRevisionApprovals)
+    private readonly revisions: Pick<ExtensionRevisionApprovals, "promoteInstalled">,
     /**
      * The extension's login follows the deployment state in split mode: enabled wants it active,
      * disabled and an uninstall that keeps data want it disabled.
@@ -139,6 +144,34 @@ export class ExtensionAdminOps {
 
   private get db(): KernelSchemaDb {
     return this.kdb.db;
+  }
+
+  /**
+   * The install now runs `sha256`: it becomes the approved revision under its own grant, or a
+   * continuation, else the candidate waiting for review (shadow mode until plan task 1.5a: the
+   * legacy snapshot keeps governing admission). A downgrade is a rollback, served only under the
+   * selected revision's own grant. A package whose sha512 is not recorded yet is left to the
+   * backfill; the shadow decision reports it.
+   */
+  @Transactional({ propagation: "mandatory" })
+  private async promoteRevision(
+    name: string,
+    sha256: string,
+    version: string,
+    target: { migrationSql: { file: string; sql: string }[]; section: PluginExtensionSection },
+    previous: { version: string } | undefined,
+  ): Promise<void> {
+    const pkg = await this.db
+      .selectFrom("extension_packages")
+      .select("sha512")
+      .where("sha256", "=", sha256)
+      .executeTakeFirst();
+    if (!pkg?.sha512) return;
+    await this.revisions.promoteInstalled(
+      { plugin: name, version, sha512: pkg.sha512 },
+      permissionSetOfSection(target.section, target.migrationSql),
+      previous && isDowngrade(version, previous.version) ? "rollback" : "upgrade",
+    );
   }
 
   /**
@@ -430,6 +463,7 @@ export class ExtensionAdminOps {
       )
       .execute();
     if (sourceIntent) await restoreSourceIntent(db, name, sourceIntent, actor);
+    await this.promoteRevision(name, sha256, pkg.version, target, row ?? undefined);
     if (
       leftDisabled !== undefined ||
       staticPermissionDeclarations(target.section.manifest).permissions.deviceAccess?.siteAccess !==

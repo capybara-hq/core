@@ -134,6 +134,17 @@ const EXTRA_INPUTS: { match: (f: string) => boolean; dirs: string[] }[] = [
 ];
 
 /**
+ * Source files of one package that another package's tests read directly (not through an import),
+ * so a change to them runs that package's tests as well; they add no build, visual, e2e or docker
+ * input. apps/web's audit-action test (`apps/web/test/audit-actions.test.ts`) scans the kernel's
+ * sources for the audit actions it writes and requires a web label for each, so a kernel change
+ * that writes a new action fails there on the PR instead of on main.
+ */
+const CROSS_TEST_INPUTS: { match: (f: string) => boolean; dirs: string[] }[] = [
+  { match: (f) => f.startsWith("packages/kernel/src/"), dirs: ["apps/web"] },
+];
+
+/**
  * tools/checks' tests read across the repo (every plugin, kernel migrations, web messages) in ways a
  * static scan can't follow, and they take seconds, so they join every PR that runs tests.
  */
@@ -186,7 +197,9 @@ const BOOTSTRAP_MANIFEST = "packages/kernel/bootstrap.json";
  * bootstrap/check.ts, the SDK permission catalog and parser, the kernel's permission set,
  * execution decision and isolated config rule, and the kernel readers it unpacks and reads a pin
  * with: packages/tgz.ts, catalog/plugin-package.ts, extensions/package.ts and
- * extensions/bootstrap-packages.ts). Its other inputs are
+ * extensions/bootstrap-packages.ts), and the Compose quickstart's review preseed it recomputes
+ * (bootstrap-preseed: the kernel's permission view, bootstrap review, review hash and revision
+ * approvals). Its other inputs are
  * core's socket proxy config (docker/sandbox-proxy/**, compared with the device-docker plugin's
  * copy, bootstrap-haproxy) and the compose files (their git build contexts, bootstrap-compose-ref):
  * docker/ belongs to no package, so those already run everything (planAll), the network check
@@ -208,7 +221,7 @@ const BOOTSTRAP_NETWORK_INPUTS: ((f: string) => boolean)[] = [
     f === "packages/plugin-tools/src/bootstrap/check.ts",
   (f) => /^packages\/plugin-sdk\/src\/(permission-catalog|permissions)\.ts$/.test(f),
   (f) =>
-    /^packages\/kernel\/src\/extensions\/(execution-realm|permission-set|isolated\/admission|package|bootstrap-packages)\.ts$/.test(
+    /^packages\/kernel\/src\/extensions\/(execution-realm|permission-set|permission-view|isolated\/admission|package|bootstrap-packages|bootstrap-review|review-hash|revision-approvals)\.ts$/.test(
       f,
     ),
   (f) =>
@@ -354,6 +367,10 @@ export function planFromFiles(files: string[], ws: Workspace): Plan {
   for (const [root, plugins] of Object.entries(ws.testPlugins)) {
     if (!root.endsWith("/test")) continue;
     if (plugins.some((name) => affected.has(`plugins/${name}`))) tested.add(root.slice(0, -5));
+  }
+  for (const f of files) {
+    for (const cross of CROSS_TEST_INPUTS)
+      if (cross.match(f.trim())) for (const d of cross.dirs) tested.add(d);
   }
   const manifestChanged = files.some((f) => f.trim() === BOOTSTRAP_MANIFEST);
   if (manifestChanged || affected.has(PACK_PLUGIN_DIR)) tested.add(CLI_DIR);

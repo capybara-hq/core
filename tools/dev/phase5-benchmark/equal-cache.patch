@@ -1,18 +1,18 @@
 diff --git a/packages/kernel/src/db/pool.ts b/packages/kernel/src/db/pool.ts
-index 1a9e0df1d..d1affd374 100644
+index 74c52770f..bfdd63866 100644
 --- a/packages/kernel/src/db/pool.ts
 +++ b/packages/kernel/src/db/pool.ts
-@@ -74,7 +74,7 @@ export function createDb(
-         pool: opts.closeActiveOnDestroy ? disposablePool(pool) : pool,
-       },
-       rls,
--      rls !== "off",
-+      true,
-     ),
+@@ -96,7 +96,7 @@ export function createDbOnPool(
+   // biome-ignore lint/suspicious/noExplicitAny: the kernel holds no table types; callers narrow it
+ ): Kysely<any> {
+   return new Kysely({
+-    dialect: new ScopedPostgresDialect({ pool }, rls, rls !== "off"),
++    dialect: new ScopedPostgresDialect({ pool }, rls, true),
      plugins: rls !== "off" && unscopedQueryCheck() ? [captureUnscopedQueryOrigins] : [],
    });
+ }
 diff --git a/packages/kernel/src/infra/database/scoped-dialect.ts b/packages/kernel/src/infra/database/scoped-dialect.ts
-index 955205cf6..2eb5ab68e 100644
+index 2d5747ca0..076ffdacd 100644
 --- a/packages/kernel/src/infra/database/scoped-dialect.ts
 +++ b/packages/kernel/src/infra/database/scoped-dialect.ts
 @@ -161,11 +161,11 @@ function scopedStatement<R>(
@@ -28,8 +28,8 @@ index 955205cf6..2eb5ab68e 100644
 +  const initialize = mode === undefined ? undefined : initializeScope(mode, !!scopeStore);
    return {
      ...(pool.Client ? { Client: pool.Client } : {}),
-     options: pool.options,
-@@ -175,13 +175,13 @@ function withScopedConnections(
+     // read per connection: an extension pool moves to a rotated password's options
+@@ -178,13 +178,13 @@ function withScopedConnections(
        const existing = wrapped.get(client);
        if (existing) return existing;
        try {
@@ -45,7 +45,7 @@ index 955205cf6..2eb5ab68e 100644
        let discard = false;
        const connection = new Proxy(client, {
          get(target, prop) {
-@@ -194,7 +194,7 @@ function withScopedConnections(
+@@ -197,7 +197,7 @@ function withScopedConnections(
                const binding = scopeStore?.getStore();
                const name = plans?.nameFor(query, parameters);
                const result = binding
@@ -54,7 +54,7 @@ index 955205cf6..2eb5ab68e 100644
                  : name
                    ? pgClient.query({ text: query, values: [...parameters], name })
                    : target.query(query, parameters);
-@@ -513,9 +513,9 @@ export class ScopedPostgresDialect extends PostgresDialect {
+@@ -516,9 +516,9 @@ export class ScopedPostgresDialect extends PostgresDialect {
          ? new AsyncLocalStorage<{ scope: OrgScope | undefined }>()
          : undefined;
      const pool = config.pool;

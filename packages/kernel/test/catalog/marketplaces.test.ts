@@ -33,6 +33,8 @@ import { type DesiredExtension, ExtensionInstalls } from "../../src/extensions/i
 import {
   installedExtensionTier,
   publisherProofMissing,
+  REVIEWED_GRANTS,
+  type ReviewedGrants,
 } from "../../src/extensions/isolated/tier.js";
 import {
   PUBLISHER_PROOF_RETRY_MS,
@@ -721,6 +723,65 @@ describe("从清单引入", () => {
       expect(reg.requests.slice(requested).some((path) => path.includes("/attestations/"))).toBe(
         false,
       );
+    } finally {
+      await setMode("require");
+      await db
+        .deleteFrom("marketplace_entries")
+        .where("source_id", "=", "official")
+        .where("name", "=", name)
+        .execute();
+    }
+  });
+
+  it("reviews and grants a pin-only official revision, which the tier then admits (#1368)", async () => {
+    const name = "cat-a";
+    await db
+      .insertInto("marketplace_entries")
+      .values({
+        source_id: "official",
+        name,
+        version: "1.0.0",
+        entry: JSON.stringify(entry(name, pkgs[name] as Uint8Array)),
+      })
+      .execute();
+    const setMode = (officialPublisherProof: "require" | "pin-only") =>
+      admin({ method: "PUT", url: "/api/v1/admin/settings", payload: { officialPublisherProof } });
+    try {
+      expect((await setMode("pin-only")).statusCode).toBe(200);
+      const prepared = await importEntry(admin, "official", name);
+      expect(prepared.statusCode, prepared.body).toBe(200);
+      const permission = prepared.json().review.extension.revision;
+      // pin-only evidence: the same review, no publisher continuity
+      expect(permission.display.publisher).toEqual({ evidence: "pin_only" });
+      expect(permission.consent.kind).toBe("review");
+      const confirmed = await admin({
+        method: "POST",
+        url: `/api/v1/admin/catalog/imports/${prepared.json().stagingId}/confirm`,
+        payload: {
+          reviewHash: prepared.json().review.reviewHash,
+          fullAccessAcknowledgement: {
+            reviewHash: permission.hash,
+            realms: permission.acknowledge,
+          },
+        },
+      });
+      expect(confirmed.statusCode, confirmed.body).toBe(201);
+      expect(confirmed.json().grant).toMatchObject({ status: "granted" });
+      // the tier asks the provided ReviewedGrants (REVIEWED_GRANTS), as the lifecycle does
+      const reviewed = k.app.get<ReviewedGrants>(REVIEWED_GRANTS);
+      const install = (await k.app.get(ExtensionInstalls).desired()).find((d) => d.name === name);
+      expect(install && publisherProofMissing(install)).toBe(true);
+      expect(
+        await installedExtensionTier(
+          install as DesiredExtension,
+          async () => {
+            throw new Error("not a bootstrap plugin");
+          },
+          k.app.get(ExtensionBlobs),
+          true,
+          { mode: async () => "pin-only", reviewedGrant: (r) => reviewed.reviewedGrant(r) },
+        ),
+      ).toBe("trusted");
     } finally {
       await setMode("require");
       await db

@@ -315,6 +315,10 @@
       "required": "这是部署必需的扩展（引导插件）：在每个组织都启用，不能停用或卸载。",
       "name_conflict": "这个扩展名之前属于另一个 npm 包，不能被别的包接手。",
       "approval_stale": "审阅之后扩展包或权限已经变化，请刷新后重新审阅。",
+      "permission_review_stale": "权限审阅已过期：版本、它的批准、主机隔离或范围有变化，请重新审阅。",
+      "permission_review_unavailable": "这个扩展的权限审阅暂不可用（包摘要尚未记录，或包无法读取）。",
+      "permission_keys_unknown": "其中有权限不属于这个版本的批准，或不能单独撤回。",
+      "permission_grant_not_found": "这个版本没有可撤回的批准。",
       "not_pending": "这个扩展不需要批准。",
       "package_unavailable": "扩展包读不到（可能已损坏或超过大小上限）。",
       "package_not_found": "扩展包不存在，请重新上传。",
@@ -627,6 +631,7 @@
       "name_reserved": "这个名称属于本部署的预装插件或插件市场中列出的插件，请给插件改名后重新上传。",
       "dependency_unavailable": "这个插件依赖的插件在本组织不可用。",
       "review_stale": "审阅已过期（部署上的扩展有变化），请重新读取插件包。",
+      "full_access_ack_invalid": "完全访问的确认与本次审阅不符，请重新审阅插件，并逐一确认列出的运行范围的完全访问。",
       "staging_not_found": "暂存的插件包已过期，请重新读取。",
       "install_failed": "安装失败，已回滚本次新建的组件。",
       "install_not_found": "安装记录不存在。",
@@ -641,6 +646,7 @@
       "switch_stale": "影响在你确认前变了，请重新查看后再确认。",
       "builtin": "内置插件的范围不能更改，也不能停用。",
       "scope_stale": "影响在你确认前变了，请重新预览后再确认。",
+      "scope_widening_not_allowed": "扩大插件的使用范围要在管理后台操作，不能通过助手或令牌。",
       "imported_not_updated": "新版本已加入插件的版本列表，但平台更新失败，平台仍在原版本。可在插件页再次更新。"
     },
     "lock": {
@@ -4913,6 +4919,11 @@
         "extensionPackageUploaded": "上传了扩展包",
         "extensionPermissionsApproved": "确认了扩展权限",
         "extensionGrantRevoked": "撤回了扩展版本的授权",
+        "extensionRevisionGranted": "审阅权限后授权了扩展版本",
+        "extensionFullAccessContinued": "为扩展的新版本延续了完全访问",
+        "extensionFullAccessRetired": "撤除了扩展版本因主机无隔离而需的完全访问",
+        "extensionFullAccessEnabled": "启用了以完全访问运行的插件",
+        "extensionBrowserKilled": "停止了扩展在页面中运行的客户端代码（浏览器紧急停止）",
         "extensionPermissionsRestored": "恢复了扩展权限",
         "extensionPermissionDenied": "扩展的调用因缺少权限被拒绝",
         "extensionDeploymentConfigUpdated": "修改了扩展的部署配置",
@@ -5405,7 +5416,8 @@
           "import_failed": "导入扩展模块失败",
           "manifest_mismatch": "扩展模块与审阅过的声明不一致",
           "setup_failed": "扩展初始化失败",
-          "migration_failed": "扩展迁移失败"
+          "migration_failed": "扩展迁移失败",
+          "grant_unavailable": "暂时读不到该版本的授权，下次收敛时重试"
         },
         "converging": "各副本正在切换到新的状态，页面会自动刷新",
         "refresh": "刷新",

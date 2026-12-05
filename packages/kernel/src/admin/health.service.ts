@@ -19,13 +19,7 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { type LiveReplica, ReplicaPresence } from "../infra/presence/replica-presence.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import {
-  BROKERED_ENDPOINT_PINS,
-  enabledExtensionsForScan,
-  platformUrlGaps,
-  privateEndpointGaps,
-  storedDeploymentConfig,
-} from "../net/private-endpoint-preflight.js";
+import { readDeploymentPrivateEndpointGaps } from "../net/private-endpoint-preflight.js";
 import { PUSH_QUEUE } from "../push/jobs.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { RUN_QUEUE_NAME, SUBAGENT_RUN_QUEUE_NAME } from "../runtime/run-jobs.js";
@@ -384,38 +378,18 @@ export class AdminHealthService {
   private async readPrivateEndpointGaps(): Promise<
     NonNullable<AdminHealth["privateEndpointGaps"]>
   > {
-    const db = this.db.db;
-    const config = this.config.get();
-    const installed = await db
-      .selectFrom("extension_installs")
-      .select(["name", "version"])
-      .where(
-        "name",
-        "in",
-        BROKERED_ENDPOINT_PINS.map((p) => p.plugin),
-      )
-      .execute();
-    const [pinned, generic] = await Promise.all([
-      privateEndpointGaps({
-        config,
-        pins: installed,
-        storedConfig: (plugin) => storedDeploymentConfig(db, plugin),
-      }),
-      enabledExtensionsForScan(db).then((extensions) => platformUrlGaps({ config, extensions })),
-    ]);
-    return [...pinned, ...generic].map(
-      ({ plugin, kind, origin, alias, ctxNet, field, blocking, message, env }) => ({
-        plugin,
-        kind,
-        origin,
-        alias,
-        ctxNet,
-        ...(field !== undefined && { field }),
-        blocking,
-        message,
-        env,
-      }),
-    );
+    const gaps = await readDeploymentPrivateEndpointGaps(this.db.db, this.config.get());
+    return gaps.map(({ plugin, kind, origin, alias, ctxNet, field, blocking, message, env }) => ({
+      plugin,
+      kind,
+      origin,
+      alias,
+      ctxNet,
+      ...(field !== undefined && { field }),
+      blocking,
+      message,
+      env,
+    }));
   }
 
   private async readDb(): Promise<DbFacts> {

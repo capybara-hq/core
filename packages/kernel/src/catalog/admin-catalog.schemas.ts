@@ -17,9 +17,18 @@ export const CatalogUpdatePreviewBody = z.object({ version: CatalogVersion }).st
 export const CatalogUpdateBody = z
   .object({ version: CatalogVersion, diffHash: CatalogHash })
   .strict();
+/** The per-realm full-access acknowledgement of a confirm (plan task 1.3d; shared with 1.4a). */
+export { FullAccessAcknowledgementBody } from "../extensions/permissions.schemas.js";
+
+import { FullAccessAcknowledgementBody } from "../extensions/permissions.schemas.js";
+
 /** `POST imports/:stagingId/update`: the import review's hash and the update preview's. */
 export const CatalogImportUpdateBody = z
-  .object({ reviewHash: CatalogHash, diffHash: CatalogHash })
+  .object({
+    reviewHash: CatalogHash,
+    diffHash: CatalogHash,
+    fullAccessAcknowledgement: FullAccessAcknowledgementBody.optional(),
+  })
   .strict();
 
 /** `:id` as the routes take it (`@Param`). */

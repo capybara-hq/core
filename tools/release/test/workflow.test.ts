@@ -88,16 +88,17 @@ describe("release.yml", () => {
       expect(cs?.with?.["commit-message"]).toBe("chore: version packages");
     });
 
-    it("versions with pnpm version-packages, which also syncs plugin versions, SDK_VERSION and its API report, the image tag and the bootstrap pins", () => {
+    it("versions with pnpm version-packages, which also syncs plugin versions, SDK_VERSION and its API report, the image tag, the bootstrap pins and the bootstrap preseed", () => {
       const cs = job.steps.find((s) => s.uses?.startsWith("changesets/action@"));
       expect(cs?.with?.["version-script"]).toBe("pnpm version-packages");
       const pkg = JSON.parse(
         readFileSync(fileURLToPath(new URL("../../../package.json", import.meta.url)), "utf8"),
       ) as { scripts: Record<string, string> };
       // Order matters: plugin.json / manifest versions first (the packer requires them equal to
-      // package.json), then the bootstrap pins, whose packed bytes include those versions.
+      // package.json), then the bootstrap pins, whose packed bytes include those versions, then the
+      // Compose quickstart's review preseed, computed from those pins (plan task 1.3f).
       expect(pkg.scripts["version-packages"]).toBe(
-        "changeset version && pnpm sync:plugin-versions && pnpm sync:sdk-version && pnpm sync:image-tag && pnpm check:bootstrap --write",
+        "changeset version && pnpm sync:plugin-versions && pnpm sync:sdk-version && pnpm sync:image-tag && pnpm check:bootstrap --write && pnpm release:bootstrap-preseed --write",
       );
       // SDK_VERSION follows package.json (plugin-sdk's smoke test), then the API report that
       // records it is regenerated.
@@ -336,6 +337,14 @@ describe("release.yml", () => {
       expect(r).toContain('tag="v$VERSION"');
       expect(r).toMatch(/if gh release view "\$tag"[^\n]*; then\s+echo[^\n]*\s+exit 0/);
       expect(r).toContain('--target "$SHA"');
+    });
+
+    it("publishes the bootstrap review preseed of the tagged commit in the notes", () => {
+      const r = run?.run ?? "";
+      expect(r).toContain('gh api "repos/$REPO/contents/docker/bootstrap-preseed.json?ref=$SHA"');
+      expect(r).toContain(".reviews.not_configured");
+      expect(r).toContain(".reviews.available");
+      expect(r).toMatch(/\$preseed\n\s*Changes:/);
     });
 
     it("marks prereleases and versions below latest like the image latest rule", () => {

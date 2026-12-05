@@ -1,8 +1,14 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import {
+  KernelConfigSchema,
+  loadBootstrapManifest,
+  resolveBootstrapPackages,
+} from "@capybara-hq/kernel";
 import { SANDBOX_RUNTIME_SOURCE } from "@capybara-hq/plugin-sdk";
 import { DEFAULT_NPM_REGISTRY } from "@capybara-hq/plugin-tools/pack";
 import { BOOTSTRAP_COMPOSE_FILES, checkBootstrap, SANDBOX_PROXY_HAPROXY } from "../bootstrap.js";
+import { checkBootstrapPreseed, checkBootstrapPreseedHashes } from "../bootstrap-preseed.js";
 import { report, root } from "./report.js";
 
 // `--write` updates stale versions and integrities in bootstrap.json instead of reporting them.
@@ -52,3 +58,26 @@ report(
     }),
   }),
 );
+
+// The Compose quickstart's review preseed (plan task 1.3f): offline, it was computed for these pins
+// and this kernel's contracts; with --network, its hashes are recomputed from the downloaded pins.
+// Not with --write: pnpm version-packages regenerates the preseed right after it moved the pins.
+if (!values.write) {
+  const findings = await checkBootstrapPreseed(root);
+  if (values.network) {
+    const manifest = await loadBootstrapManifest({});
+    const shape = KernelConfigSchema.shape;
+    const packages = shape.packages.parse({
+      npmRegistry: registry,
+      ...(npmToken !== undefined && { npmToken }),
+    });
+    const archives = await resolveBootstrapPackages(manifest, {
+      config: { packages, marketplaces: shape.marketplaces.parse({}), net: shape.net.parse({}) },
+    });
+    findings.push(...(await checkBootstrapPreseedHashes(root, archives, packages.maxBytes)));
+  }
+  report(
+    values.network ? "Bootstrap review preseed (recomputed)" : "Bootstrap review preseed",
+    findings,
+  );
+}

@@ -139,6 +139,34 @@ describe("parseCli", () => {
       yes: true,
     });
     expect(parseCli(["extensions", "approve", "-y", "todo"])).toMatchObject({ yes: true });
+    // an install record's revision review: its hash and each full-access realm (plan task 1.4a)
+    const hash = `review:v1:${"0".repeat(64)}`;
+    expect(
+      parseCli([
+        "extensions",
+        "approve",
+        "todo",
+        "--review-hash",
+        hash,
+        "--acknowledge-full-access",
+        "server, device",
+      ]),
+    ).toEqual({
+      command: "extensions-approve",
+      name: "todo",
+      yes: false,
+      reviewHash: hash,
+      acknowledgeFullAccess: ["server", "device"],
+    });
+    expect(() =>
+      parseCli(["extensions", "approve", "todo", "--acknowledge-full-access", "kernel"]),
+    ).toThrow(/server, browser and device/);
+    expect(() => parseCli(["extensions", "review", "--acknowledge-full-access", "server"])).toThrow(
+      /only valid for extensions approve/,
+    );
+    expect(() => parseCli(["extensions", "review", "--review-hash", hash])).toThrow(
+      /only valid for bootstrap approve and extensions approve/,
+    );
     expect(() => parseCli(["extensions"])).toThrow(/missing extensions command/);
     expect(() => parseCli(["extensions", "remove", "x"])).toThrow(/unknown extensions command/);
     expect(() => parseCli(["extensions", "approve"])).toThrow(/extension name/);
@@ -224,6 +252,39 @@ describe("parseCli", () => {
     );
     expect(() => parseCli(["extensions", "install"])).toThrow(/needs a package/);
     expect(() => parseCli(["extensions", "list", "x"])).toThrow(/unexpected argument/);
+  });
+
+  it("bootstrap review [--print-review] and approve [--review-hash]", () => {
+    const hash = `bootstrap:v1:${"a".repeat(64)}`;
+    expect(parseCli(["bootstrap", "review"])).toEqual({
+      command: "bootstrap-review",
+      printReview: false,
+    });
+    expect(parseCli(["bootstrap", "review", "--print-review", "--dir", "/b"])).toEqual({
+      command: "bootstrap-review",
+      dir: "/b",
+      printReview: true,
+    });
+    expect(parseCli(["bootstrap", "approve"])).toEqual({ command: "bootstrap-approve" });
+    expect(
+      parseCli(["bootstrap", "approve", "--review-hash", hash, "--extra-manifest", "/e.json"]),
+    ).toEqual({ command: "bootstrap-approve", reviewHash: hash, extraManifest: "/e.json" });
+    expect(() => parseCli(["bootstrap", "approve", "--review-hash", "review:v1:x"])).toThrow(
+      /--review-hash needs/,
+    );
+    expect(() => parseCli(["bootstrap", "approve", "--print-review"])).toThrow(
+      /only valid for bootstrap review/,
+    );
+    expect(() => parseCli(["bootstrap", "review", "--review-hash", hash])).toThrow(
+      /only valid for bootstrap approve/,
+    );
+    expect(() => parseCli(["bootstrap", "--review-hash", hash])).toThrow(UsageError);
+    expect(() => parseCli(["bootstrap", "review", "extra"])).toThrow(/unexpected argument/);
+    expect(() => parseCli(["bootstrap", "approve", "--role", "api"])).toThrow(
+      /only valid for start/,
+    );
+    expect(USAGE).toContain("capybara bootstrap review [--print-review]");
+    expect(USAGE).toContain("capybara bootstrap approve [--review-hash <hash>]");
   });
 
   it("bootstrap [--dir] [--manifest]; start has no --bootstrap-dir", () => {

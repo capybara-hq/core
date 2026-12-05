@@ -2,8 +2,31 @@ import { createHash } from "node:crypto";
 import { OFFICIAL_MARKETPLACE_ID } from "../../catalog/publisher-policy.js";
 import type { ExtensionBlobs } from "../blobs.js";
 import type { LoadedBootstrapManifest } from "../bootstrap-extra.js";
+import {
+  type ExecutionDecision,
+  executionDecision,
+  HOST_NO_ISOLATION_KEY,
+  type HostIsolation,
+} from "../execution-realm.js";
 import type { DesiredExtension } from "../installs.js";
-import { isTrustedPublisherRevision } from "./admission.js";
+import { permissionSetOfSection } from "../package.js";
+import { permissionKeys } from "../permission-set.js";
+import {
+  EXECUTION_REALMS,
+  type ExecutionRealm,
+  effectiveKeys,
+  effectiveRealms,
+  fullAccessKey,
+  isLive,
+  type RevisionGrant,
+  type RevisionIdentity,
+} from "../revision-grants.js";
+import type { GrantSurface } from "../revocation-leases.js";
+import {
+  deploymentConfigIsolatable,
+  type IsolatedSectionGrant,
+  isTrustedPublisherRevision,
+} from "./admission.js";
 
 export type ExtensionTier = "trusted" | "isolated" | "refused";
 
@@ -45,12 +68,163 @@ export function publisherProofMissing(extension: DesiredExtension): boolean {
   );
 }
 
-/** Source, reviewed package revision and integrity jointly determine admission, never the plugin name. */
+/**
+ * The human-reviewed grant of one exact revision: the interface plan task 1.3a's
+ * `ExtensionRevisionApprovals` implements (`implements ReviewedGrants`, provided under
+ * {@link REVIEWED_GRANTS}). It returns the live grant (approved or partially revoked) of exactly
+ * this revision when a human made it (source `review`, `operator_cli` or `operator_config`), any
+ * publisher evidence, and undefined otherwise (no grant, revoked, retired, continuity, automatic).
+ * A plain read, safe on every replica.
+ */
+export interface ReviewedGrants {
+  reviewedGrant(revision: RevisionIdentity): Promise<RevisionGrant | undefined>;
+}
+
+/** The Nest token under which the {@link ReviewedGrants} implementation is provided. */
+export const REVIEWED_GRANTS = Symbol("REVIEWED_GRANTS");
+
+/** The grant sources made by a human; only they admit a proofless revision. */
+const HUMAN_SOURCES = new Set<RevisionGrant["source"]>([
+  "review",
+  "operator_cli",
+  "operator_config",
+]);
+
+/**
+ * What admits an official revision without a publisher proof (#1368, plan task 1.3a's pin-only
+ * review): the deployment's official proof mode and the human-reviewed grant of the exact revision
+ * (a continuity or automatic grant never admits a proofless revision).
+ */
+export interface PinOnlyAdmission extends ReviewedGrants {
+  mode(): Promise<"require" | "pin-only">;
+}
+
+/**
+ * Reading the proof mode or the revision's grant failed: not a refusal. A serving revision keeps
+ * its tier; any other waits for the next convergence with its own status reason.
+ */
+export class GrantReadError extends Error {
+  constructor(cause: unknown) {
+    super("The revision's grant could not be read", { cause });
+    this.name = "GrantReadError";
+  }
+}
+
+/** The lowercase hex sha512 of an SRI `sha512-<base64>` integrity, or undefined when malformed. */
+export function sha512HexOfIntegrity(integrity: string): string | undefined {
+  const match = /^sha512-([A-Za-z0-9+/]{86}==)$/.exec(integrity);
+  return match?.[1] ? Buffer.from(match[1], "base64").toString("hex") : undefined;
+}
+
+const integrityOf = (bytes: Uint8Array) =>
+  `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+
+/**
+ * An official revision recorded without a publisher proof, admitted under pin-only by its own
+ * human-reviewed grant: the grant's evidence is `pin_only`, the deployment's mode is pin-only and
+ * the bytes match the recorded integrity (a mismatch always refuses). Execution follows the grant,
+ * never the publisher: in process only while the grant covers server full access, otherwise the
+ * isolated tier (whose admission then checks the section).
+ */
+async function pinOnlyTier(
+  extension: DesiredExtension,
+  pinOnly: PinOnlyAdmission,
+  blobs: Pick<ExtensionBlobs, "get">,
+  verifyBytes: boolean,
+): Promise<ExtensionTier> {
+  const evidence = extension.catalogEvidence;
+  if (!evidence?.integrity || !evidence.npmName || evidence.version !== extension.version) {
+    return "refused";
+  }
+  const sha512 = sha512HexOfIntegrity(evidence.integrity);
+  if (sha512 === undefined) return "refused";
+  const revision = { plugin: extension.name, version: extension.version, sha512 };
+  let mode: "require" | "pin-only";
+  let grant: RevisionGrant | undefined;
+  try {
+    mode = await pinOnly.mode();
+    grant = mode === "pin-only" ? await pinOnly.reviewedGrant(revision) : undefined;
+  } catch (err) {
+    throw new GrantReadError(err);
+  }
+  // the lookup is checked, never taken on trust: this exact revision, live, made by a human
+  if (
+    mode !== "pin-only" ||
+    !grant ||
+    !isLive(grant.state) ||
+    grant.revision.plugin !== revision.plugin ||
+    grant.revision.version !== revision.version ||
+    grant.revision.sha512 !== revision.sha512 ||
+    !HUMAN_SOURCES.has(grant.source) ||
+    grant.publisherEvidence !== "pin_only"
+  ) {
+    return "refused";
+  }
+  if (verifyBytes && integrityOf(await blobs.get(extension.sha256)) !== evidence.integrity) {
+    return "refused";
+  }
+  // placed by the grant at admission only: once serving, the host keeps its tier until task 1.5a
+  // enforces moves (1.3e's afterRevocation)
+  return effectiveRealms(grant).server ? "trusted" : "isolated";
+}
+
+/**
+ * An extra-manifest npm pin (#1371, a distribution's Google sign-in) follows the marketplace
+ * activation path: reviewed under the same contract (`capybara bootstrap review`), it runs in
+ * process only under the live human-reviewed grant of its exact revision covering server full
+ * access (`capybara bootstrap approve`, a preseed), its bytes checked against the pinned sha512;
+ * otherwise it stays isolated. The grant is read from PostgreSQL, so activation stays offline. A
+ * failed read is a {@link GrantReadError}, never a refusal. Placed at admission only: a serving
+ * pin keeps its tier until task 1.5a enforces moves ({@link keepsServingAdmission}); a host reason
+ * retired by task 1.3b's retirement is gone from {@link effectiveRealms}.
+ */
+async function extraPinTier(
+  extension: DesiredExtension,
+  pin: { name: string; version: string; integrity: string },
+  grants: ReviewedGrants,
+  blobs: Pick<ExtensionBlobs, "get">,
+  verifyBytes: boolean,
+): Promise<ExtensionTier> {
+  const sha512 = sha512HexOfIntegrity(pin.integrity);
+  if (sha512 === undefined) return "refused";
+  const revision = { plugin: pin.name, version: pin.version, sha512 };
+  let grant: RevisionGrant | undefined;
+  try {
+    grant = await grants.reviewedGrant(revision);
+  } catch (err) {
+    throw new GrantReadError(err);
+  }
+  if (
+    !grant ||
+    !isLive(grant.state) ||
+    grant.revision.plugin !== revision.plugin ||
+    grant.revision.version !== revision.version ||
+    grant.revision.sha512 !== revision.sha512 ||
+    !HUMAN_SOURCES.has(grant.source) ||
+    !effectiveRealms(grant).server
+  ) {
+    return "isolated";
+  }
+  if (verifyBytes && integrityOf(await blobs.get(extension.sha256)) !== pin.integrity) {
+    return "refused";
+  }
+  return "trusted";
+}
+
+/**
+ * Source, reviewed package revision and integrity jointly determine admission, never the plugin
+ * name. `pinOnly` (absent in the CLI) admits a proofless official revision a human reviewed under
+ * pin-only (see {@link PinOnlyAdmission}); `extraPins` places an extra-manifest npm pin under its
+ * reviewed full-access grant ({@link extraPinTier}).
+ */
 export async function installedExtensionTier(
   extension: DesiredExtension,
   builtin: () => Promise<LoadedBootstrapManifest>,
   blobs: Pick<ExtensionBlobs, "get">,
   verifyBytes: boolean,
+  pinOnly?: PinOnlyAdmission,
+  /** The grant lookup an extra-manifest npm pin is placed by (#1371); absent: it stays isolated. */
+  extraPins?: ReviewedGrants,
 ): Promise<ExtensionTier> {
   if (extension.source === "bootstrap") {
     const manifest = await builtin();
@@ -61,10 +235,13 @@ export async function installedExtensionTier(
     if (pin) {
       if (pin.version !== extension.version || pin.source === "git") return "refused";
       if (!verifyBytes) return "trusted";
-      const bytes = await blobs.get(extension.sha256);
-      return `sha512-${createHash("sha512").update(bytes).digest("base64")}` === pin.integrity
+      return integrityOf(await blobs.get(extension.sha256)) === pin.integrity
         ? "trusted"
         : "refused";
+    }
+    const extraPin = manifest.plugins.find((entry) => entry.name === extension.name);
+    if (extraPins && extraPin?.source === "npm" && extraPin.version === extension.version) {
+      return extraPinTier(extension, extraPin, extraPins, blobs, verifyBytes);
     }
     return "isolated";
   }
@@ -72,6 +249,9 @@ export async function installedExtensionTier(
   const marketplace = extension.marketplaceId ?? evidence?.marketplaceId;
   if (extension.source !== "catalog" || marketplace !== OFFICIAL_MARKETPLACE_ID) {
     return "isolated";
+  }
+  if (pinOnly && publisherProofMissing(extension)) {
+    return pinOnlyTier(extension, pinOnly, blobs, verifyBytes);
   }
   if (
     !evidence ||
@@ -88,8 +268,215 @@ export async function installedExtensionTier(
     return "refused";
   }
   if (!verifyBytes) return "trusted";
-  const bytes = await blobs.get(extension.sha256);
-  return `sha512-${createHash("sha512").update(bytes).digest("base64")}` === evidence.integrity
+  return integrityOf(await blobs.get(extension.sha256)) === evidence.integrity
     ? "trusted"
     : "refused";
+}
+
+/**
+ * Where one installed revision would run under the execution-realm decision (plan task 1.3b), as
+ * the enforcing path of task 1.5a would place it:
+ * - `in_process`: server full access, every forcing key covered by its live grant;
+ * - `isolated`: the server runs in the supervisor (a client beside it under its browser grant);
+ * - `unavailable`: it would run isolated but this replica's supervisor is failing (fail closed,
+ *   never an in-process fallback);
+ * - `pending_review`: a full-access realm whose forcing keys its live grant does not cover;
+ * - `client_only` / `declarative`: no server code.
+ */
+export type ShadowPlacement =
+  | "in_process"
+  | "isolated"
+  | "unavailable"
+  | "pending_review"
+  | "client_only"
+  | "declarative";
+
+export interface ShadowExecution {
+  plugin: string;
+  version: string;
+  /** The legacy tier, which governs until task 1.5a. */
+  legacy: Exclude<ExtensionTier, "refused">;
+  host: HostIsolation;
+  decision: ExecutionDecision;
+  /** The live grant's generation the coverage was read from. */
+  generation?: number;
+  /** Per full-access realm, the forcing keys the revision's live grant does not cover. */
+  uncovered: Partial<Record<ExecutionRealm, string[]>>;
+  /**
+   * `host.no-isolation` was retired from this grant (the supervisor became available) and this
+   * host lacks isolation again. A later loss of isolation never restores a retired reason: the
+   * revision needs a new review before it may run in process here.
+   */
+  hostReasonRetired: boolean;
+  /**
+   * The supervisor is available here and the live grant still carries `host.no-isolation` for the
+   * server realm: the lifecycle retires it (positive readiness signal only).
+   */
+  retireHostReason: boolean;
+  would: ShadowPlacement;
+  /** The legacy placement and {@link would} differ: what the cutover would change. */
+  diverges: boolean;
+}
+
+/** The forcing keys each full-access realm of a live grant still covers. */
+function coveredForcing(
+  grant: GrantSurface | undefined,
+): Partial<Record<ExecutionRealm, string[]>> {
+  if (!grant || !isLive(grant.state)) return {};
+  const serving = new Set(effectiveKeys(grant));
+  const out: Partial<Record<ExecutionRealm, string[]>> = {};
+  for (const realm of EXECUTION_REALMS) {
+    const forcing = grant.realms[realm];
+    if (!forcing || !serving.has(fullAccessKey(realm))) continue;
+    const retired = new Set(grant.retiredForcing[realm] ?? []);
+    out[realm] = forcing.filter((key) => !retired.has(key));
+  }
+  return out;
+}
+
+/**
+ * Per full-access realm of a decision, the forcing keys a grant does not cover: its realm key must
+ * still serve and each forcing key must be reviewed and not retired. Empty when the grant covers
+ * every realm. The single realm-coverage rule (the shadow execution decision, and the revision
+ * approvals' shadow decision of plan task 1.3a).
+ */
+export function uncoveredForcing(
+  decision: Pick<ExecutionDecision, "fullAccess">,
+  grant: GrantSurface | undefined,
+): Partial<Record<ExecutionRealm, string[]>> {
+  const covered = coveredForcing(grant);
+  const uncovered: Partial<Record<ExecutionRealm, string[]>> = {};
+  for (const realm of EXECUTION_REALMS) {
+    const forcing = decision.fullAccess[realm];
+    if (!forcing) continue;
+    const have = new Set(covered[realm] ?? []);
+    const missing = forcing.filter((key) => !have.has(key));
+    if (missing.length > 0) uncovered[realm] = missing;
+  }
+  return uncovered;
+}
+
+/**
+ * The shadow execution decision of one installed revision (plan task 1.3b; rollout fence "shadow
+ * mode until 1.5a"): computed and reported, never refused. `keys` are the revision's canonical
+ * permission keys; `grant` is its newest grant generation (any state), if any.
+ */
+export function shadowExecution(input: {
+  plugin: string;
+  version: string;
+  legacy: Exclude<ExtensionTier, "refused">;
+  section: DesiredExtension["section"];
+  keys: readonly string[];
+  host: HostIsolation;
+  grant: GrantSurface | undefined;
+}): ShadowExecution {
+  const { section, grant, host } = input;
+  const decision = executionDecision({
+    keys: input.keys,
+    server: true,
+    ...(section.client !== undefined && { client: {} }),
+    host,
+    configSchemaIsolatable: deploymentConfigIsolatable(section),
+  });
+  const uncovered = uncoveredForcing(decision, grant);
+  const live = grant !== undefined && isLive(grant.state);
+  const serverForcing = live ? (grant.realms.server ?? []) : [];
+  const retiredServer = grant?.retiredForcing.server ?? [];
+  const hostReasonRetired =
+    host !== "available" &&
+    retiredServer.includes(HOST_NO_ISOLATION_KEY) &&
+    (decision.fullAccess.server ?? []).includes(HOST_NO_ISOLATION_KEY);
+  const retireHostReason =
+    host === "available" &&
+    serverForcing.includes(HOST_NO_ISOLATION_KEY) &&
+    !retiredServer.includes(HOST_NO_ISOLATION_KEY);
+  let would: ShadowPlacement;
+  if (decision.kind === "declarative") would = "declarative";
+  else if (decision.server.mode === "unavailable") would = "unavailable";
+  else if (Object.keys(uncovered).length > 0) would = "pending_review";
+  else if (decision.server.mode === "full-access") would = "in_process";
+  else if (decision.server.mode === "isolated") would = "isolated";
+  else would = "client_only";
+  const legacyPlacement: ShadowPlacement = input.legacy === "trusted" ? "in_process" : "isolated";
+  return {
+    plugin: input.plugin,
+    version: input.version,
+    legacy: input.legacy,
+    host,
+    decision,
+    ...(live && { generation: grant.generation }),
+    uncovered,
+    hostReasonRetired,
+    retireHostReason,
+    would,
+    diverges: would !== legacyPlacement,
+  };
+}
+
+/** {@link shadowExecution} for an installed revision, its keys read from its reviewed section. */
+export function shadowExecutionOf(
+  extension: Pick<DesiredExtension, "name" | "version" | "section">,
+  legacy: Exclude<ExtensionTier, "refused">,
+  host: HostIsolation,
+  grant: GrantSurface | undefined,
+): ShadowExecution {
+  return shadowExecution({
+    plugin: extension.name,
+    version: extension.version,
+    legacy,
+    section: extension.section,
+    // Migration-derived keys (own tables, warning digests) fit isolation, so the section's
+    // declarations decide the realms without reading the migration SQL.
+    keys: permissionKeys(permissionSetOfSection(extension.section, [])),
+    host,
+    grant,
+  });
+}
+
+/**
+ * What the isolated admission takes from a revision's newest grant: whether its live grant covers
+ * every browser forcing key of the revision (its client entry beside an isolated server).
+ */
+export function isolatedSectionGrant(
+  extension: Pick<DesiredExtension, "name" | "version" | "section">,
+  grant: GrantSurface | undefined,
+): IsolatedSectionGrant {
+  if (extension.section.client === undefined || !grant || !isLive(grant.state)) return {};
+  const shadow = shadowExecutionOf(extension, "isolated", "available", grant);
+  return {
+    browserFullAccess:
+      shadow.decision.browser.mode === "full-access" && shadow.uncovered.browser === undefined,
+  };
+}
+
+/**
+ * Whether a convergence keeps the admission of a revision this replica already serves (`serving`,
+ * its current tier; undefined when it does not serve this exact revision). Shadow mode until task
+ * 1.5a: a grant change is reported, never acted on.
+ * - `pin_only_grant`: a pin-only revision's grant changed (a retired host reason, a revoked realm or
+ *   grant); kept until enforcing, when 1.3e's afterRevocation moves or refuses it.
+ * - `browser_grant`: the browser realm beside an isolated server is no longer covered; kept in the
+ *   same tier until enforcing.
+ * - `extra_pin_grant`: a bootstrap-source revision (an extra-manifest pin placed by its grant,
+ *   #1371) whose grant changed (revoked, a host reason retired); kept until enforcing. A built-in
+ *   pin's placement depends only on its exact revision, so keeping it changes nothing.
+ * - `grant_read_failed`: the grant could not be read; always kept (a read error is no refusal).
+ */
+export function keepsServingAdmission(input: {
+  serving: ExtensionTier | undefined;
+  tier?: ExtensionTier;
+  enforced: boolean;
+  cause: "pin_only_grant" | "extra_pin_grant" | "browser_grant" | "grant_read_failed";
+}): boolean {
+  const { serving, enforced } = input;
+  if (serving === undefined || serving === "refused") return false;
+  switch (input.cause) {
+    case "grant_read_failed":
+      return true;
+    case "pin_only_grant":
+    case "extra_pin_grant":
+      return !enforced;
+    case "browser_grant":
+      return !enforced && serving === input.tier;
+  }
 }

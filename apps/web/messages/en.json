@@ -315,6 +315,10 @@
       "required": "This extension is required by this deployment (a bootstrap plugin): it is enabled in every organization and cannot be disabled or uninstalled.",
       "name_conflict": "This extension name belonged to another npm package and cannot be taken over by a different one.",
       "approval_stale": "The package or its permissions changed after you reviewed them. Refresh and review again.",
+      "permission_review_stale": "The permission review is out of date: the revision, its approval, the host isolation or the scope changed. Review it again.",
+      "permission_review_unavailable": "This extension's permission review is not available right now (its package digest is not recorded yet, or the package cannot be read).",
+      "permission_keys_unknown": "Some of these permissions are not part of this revision's approval, or cannot be revoked on their own.",
+      "permission_grant_not_found": "This revision has no approval to revoke.",
       "not_pending": "This extension does not need approval.",
       "package_unavailable": "The extension package cannot be read (it may be corrupt or over the size limit).",
       "package_not_found": "The extension package no longer exists. Upload it again.",
@@ -627,6 +631,7 @@
       "name_reserved": "This name belongs to a bootstrap plugin or a plugin listed by a marketplace of this deployment. Rename the plugin and upload it again.",
       "dependency_unavailable": "A plugin this one depends on is not available to this organization.",
       "review_stale": "The review is out of date (extensions on the deployment changed). Fetch the plugin package again.",
+      "full_access_ack_invalid": "The full-access confirmation does not match this review. Review the plugin again and confirm full access for each listed realm.",
       "staging_not_found": "The staged plugin package has expired. Fetch it again.",
       "install_failed": "Installing failed; the components it created were rolled back.",
       "install_not_found": "The install does not exist.",
@@ -641,6 +646,7 @@
       "switch_stale": "What this changes moved on before you confirmed; review it again.",
       "builtin": "A built-in plugin's scope cannot be changed and it cannot be disabled.",
       "scope_stale": "The impact changed before you confirmed; preview it again.",
+      "scope_widening_not_allowed": "Widening who can use this plugin is done in the admin console, not through the assistant or a token.",
       "imported_not_updated": "The new version was added to the plugin's versions, but the platform update failed; the platform stays on its version. Update again from the plugin's page."
     },
     "lock": {
@@ -4925,6 +4931,11 @@
         "extensionPackageUploaded": "Uploaded an extension package",
         "extensionPermissionsApproved": "Confirmed an extension's permissions",
         "extensionGrantRevoked": "Revoked an extension revision's grant",
+        "extensionRevisionGranted": "Granted an extension revision after reviewing its permissions",
+        "extensionFullAccessContinued": "Continued an extension's full access for a new revision",
+        "extensionFullAccessRetired": "Retired an extension revision's host-isolation full access",
+        "extensionFullAccessEnabled": "Enabled a plugin that runs with full access",
+        "extensionBrowserKilled": "Stopped an extension's in-page client code (browser kill switch)",
         "extensionPermissionsRestored": "Restored an extension's permissions",
         "extensionPermissionDenied": "An extension call was denied a permission",
         "extensionDeploymentConfigUpdated": "Changed an extension's deployment config",
@@ -5417,7 +5428,8 @@
           "import_failed": "Could not import the extension module",
           "manifest_mismatch": "The extension module does not match its reviewed declaration",
           "setup_failed": "Extension setup failed",
-          "migration_failed": "Extension migration failed"
+          "migration_failed": "Extension migration failed",
+          "grant_unavailable": "The revision's grant could not be read; retried at the next convergence"
         },
         "converging": "The replicas are switching to the new state; the page refreshes by itself",
         "refresh": "Refresh",

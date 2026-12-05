@@ -39,6 +39,7 @@ import { ConnectorsOperations } from "./ops/connectors.ops.js";
 import { ConversationsOperations } from "./ops/conversations.ops.js";
 import { DevicesOperations } from "./ops/devices.ops.js";
 import { EvalsOperations } from "./ops/evals.ops.js";
+import { ExtensionPermissionOperations } from "./ops/extension-permissions.ops.js";
 import { ExtensionsOperations } from "./ops/extensions.ops.js";
 import { ExtensionsAdminOperations } from "./ops/extensions-admin.ops.js";
 import { FilesOperations } from "./ops/files.ops.js";
@@ -85,6 +86,7 @@ export const PLATFORM_OPERATION_PROVIDERS = [
   CatalogAdminOperations,
   OrgPluginsOperations,
   ExtensionsAdminOperations,
+  ExtensionPermissionOperations,
   ModelsOperations,
   // Task 9: inbox and pending reads
   InboxOperations,

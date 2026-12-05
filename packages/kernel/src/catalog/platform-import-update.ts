@@ -1,5 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { ApiError } from "../errors.js";
+import type { FullAccessAcknowledgement } from "../extensions/revision-review.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import type { ActorOpts, CatalogItemView } from "./catalog.service.js";
@@ -66,7 +67,11 @@ export class PlatformImportUpdate {
   async confirm(
     actor: string,
     stagingId: string,
-    input: { reviewHash: string; diffHash: string },
+    input: {
+      reviewHash: string;
+      diffHash: string;
+      fullAccessAcknowledgement?: FullAccessAcknowledgement | undefined;
+    },
     opts: ActorOpts = {},
   ): Promise<PlatformImportUpdateResult> {
     const st = await this.target(stagingId);
@@ -83,7 +88,14 @@ export class PlatformImportUpdate {
       const imported = await this.pluginImport.confirm(
         actor,
         stagingId,
-        { reviewHash: input.reviewHash, deploy: false, updateFollows: true },
+        {
+          reviewHash: input.reviewHash,
+          deploy: false,
+          updateFollows: true,
+          ...(input.fullAccessAcknowledgement !== undefined && {
+            fullAccessAcknowledgement: input.fullAccessAcknowledgement,
+          }),
+        },
         opts,
       );
       try {

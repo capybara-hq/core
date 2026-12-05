@@ -72,6 +72,12 @@ export const RENUMBERED_MIGRATIONS: readonly Renumbered[] = [
     to: "packages/kernel/src/migrations/0112_skill_share_requests.sql",
     reason: "#169 and #171 both took 0110; #169's was merged last and not released",
   },
+  {
+    from: "packages/kernel/src/migrations/0239_extension_db_logins.sql",
+    to: "packages/kernel/src/migrations/0240_extension_db_logins.sql",
+    reason:
+      "main's #1474 took 0239; the integration branch feat/extension-login-provisioning was never released",
+  },
 ];
 
 /** Drops the `R100` lines of `nameStatus` that match an entry of `renumbered` exactly. */

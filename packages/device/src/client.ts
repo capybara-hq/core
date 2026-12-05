@@ -9,7 +9,7 @@ import {
 } from "@capybara-hq/plugin-sdk/device-protocol";
 
 export const OUTDATED_MESSAGE =
-  "This capybara-device is too old for the deployment. Upgrade it: npm install -g @capybara-hq/device@next";
+  "This capybara-device is too old for the deployment. Upgrade it: npm install -g @capybara-hq/device";
 /** A 426 from a kernel serving an older `capybara-device` protocol than this program's. */
 export const deploymentOutdatedMessage = (kernelProtocol: string): string =>
   `The deployment is older than this capybara-device: it speaks ${kernelProtocol}, this program ${DEVICE_DIAL_IN_PROTOCOL}. Ask its super admin to upgrade the deployment first, or install a capybara-device release that speaks ${kernelProtocol}.`;
