@@ -122,24 +122,15 @@ PR5b、PR5c、PR6、PR7 和 #1536 都合入后发一个 kernel 版本，中间�
 
 ## PR5b part 1 测试迁移（2026-12-06）
 第三轮重跑后还剩 63 个文件、175 个用例失败（kernel-integration、container、capybara）。修法模式：
+- 共因（已在共享 helper 修掉，提交见分支）：truncateTables 里 TRUNCATE accounts CASCADE 会顺着 grant 表 approved_by / state_changed_by 外键清空 extension_revision_grants，并继续级联清空 extension_installs。helper 现在在同一事务里临时摘掉这两个 ON DELETE SET NULL 外键、置空、TRUNCATE 后原样加回，等价于 DELETE 的语义。测试里不要再改写成 DELETE FROM accounts。
 - A：fixture 缺 purposes → 用 withFixturePurposes 包一层（已修 hooks-probe/src、fake-device-access）；
 - B：测试关掉了 autoApprove（例如 bootstrap.test.ts 的 boot），以前靠旧路径隐式批准 bootstrap pin → 启动前用 @capybara-hq/testing 的 approveBootstrapReview 批准批次，或传 bootstrap.approvedReviews 预填哈希；与批准无关的测试直接开 autoApprove；
 - C：测试断言影子行为（只记日志、照常启动）→ 改为断言强制执行（启动门拒绝并打印命令）；
 - D：其他（返回 500、dial-in provider 不可用、等待询问超时等），多半是上面几类的连锁反应，逐个核对。
 剩余失败文件：
-- packages/kernel/test/admin/m6-segment2.dual.test.ts
-- packages/kernel/test/agents/readiness.http.test.ts
 - packages/kernel/test/automations/network-grants.test.ts
-- packages/kernel/test/catalog/catalog.test.ts
-- packages/kernel/test/catalog/m6-segment3.dual.test.ts
-- packages/kernel/test/catalog/plugin-import.test.ts
 - packages/kernel/test/catalog/revision-review.test.ts
-- packages/kernel/test/client/browser-kill.dual.test.ts
-- packages/kernel/test/client/delivery.http.test.ts
-- packages/kernel/test/client/reports.http.test.ts
-- packages/kernel/test/client/shell.http.test.ts
 - packages/kernel/test/conversations/project-files-send.test.ts
-- packages/kernel/test/db/extension-login-conversion.test.ts
 - packages/kernel/test/device-access/host-services.test.ts
 - packages/kernel/test/device-access/service-events.test.ts
 - packages/kernel/test/device-access/viewer.dual.test.ts
@@ -176,7 +167,6 @@ PR5b、PR5c、PR6、PR7 和 #1536 都合入后发一个 kernel 版本，中间�
 - packages/kernel/test/extensions/run-lifecycle-hook.test.ts
 - packages/kernel/test/extensions/ui-slots-load.test.ts
 - packages/kernel/test/extensions/withdraw-inflight.dual.test.ts
-- packages/kernel/test/identity/login-sources.test.ts
 - packages/kernel/test/runtime/permission-activation.test.ts
 - packages/kernel/test/runtime/subagents/permissions.test.ts
 - packages/kernel/test/runtime/usage-report-outbox.test.ts
@@ -189,7 +179,6 @@ PR5b、PR5c、PR6、PR7 和 #1536 都合入后发一个 kernel 版本，中间�
 - packages/kernel/test/tools/network-ask.test.ts
 - packages/kernel/test/tools/vision-read.test.ts
 - packages/kernel/test/tools/web-fetch-extract.test.ts
-- packages/kernel/test/ui/m4-segment3.dual.test.ts
 
 ## 测试迁移分组（协调者 2026-12-06 拆分）
 
@@ -203,7 +192,7 @@ PR5b、PR5c、PR6、PR7 和 #1536 都合入后发一个 kernel 版本，中间�
 - C 类：测试断言影子行为（只记日志、照常启动，或旧快照审批）→ 改为断言强制执行（启动门拒绝并打印命令；approve 遇到 blocked 返回 409；没有 grant 的修订不加载）。
 - D 类：连锁反应（provider 不可用、返回 500、等待询问超时、bootstrap pin 没装上）→ 先找到是哪个扩展没加载、为什么（查 extension_revision_grants、extension_installs、extension_replica_status，或调高日志级别），再归到 A–C。不要加重试，也不要加固定 sleep。
 
-### 本会话（bootstrap / extensions 及其余目录）：36 个文件
+### 本会话（extensions + catalog/revision-review）：24 个文件
 - packages/kernel/test/admin/m6-segment2.dual.test.ts
 - packages/kernel/test/agents/readiness.http.test.ts
 - packages/kernel/test/catalog/catalog.test.ts
@@ -238,6 +227,20 @@ PR5b、PR5c、PR6、PR7 和 #1536 都合入后发一个 kernel 版本，中间�
 - packages/kernel/test/extensions/run-lifecycle-hook.test.ts
 - packages/kernel/test/extensions/ui-slots-load.test.ts
 - packages/kernel/test/extensions/withdraw-inflight.dual.test.ts
+- packages/kernel/test/identity/login-sources.test.ts
+- packages/kernel/test/ui/m4-segment3.dual.test.ts
+
+### Codex A 第二批（2026-12-06 从本会话划出；admin / agents / catalog / client / db / identity / ui）：12 个文件
+- packages/kernel/test/admin/m6-segment2.dual.test.ts
+- packages/kernel/test/agents/readiness.http.test.ts
+- packages/kernel/test/catalog/catalog.test.ts
+- packages/kernel/test/catalog/m6-segment3.dual.test.ts
+- packages/kernel/test/catalog/plugin-import.test.ts
+- packages/kernel/test/client/browser-kill.dual.test.ts
+- packages/kernel/test/client/delivery.http.test.ts
+- packages/kernel/test/client/reports.http.test.ts
+- packages/kernel/test/client/shell.http.test.ts
+- packages/kernel/test/db/extension-login-conversion.test.ts
 - packages/kernel/test/identity/login-sources.test.ts
 - packages/kernel/test/ui/m4-segment3.dual.test.ts
 
