@@ -434,10 +434,10 @@ describe("/admin/plugins: deployment extensions, the attention callout and the c
     expect(within(base).queryByRole("switch")).toBeNull();
     expect(
       within(base).getByRole("link", { name: en.plugins.status.extensionOff }).getAttribute("href"),
-    ).toBe("/admin/plugins/b1?tab=extension");
+    ).toBe("/admin/plugins/extensions/preview-ext");
   });
 
-  it("a plugin whose extension waits on the super admin links its status to the Extension tab", async () => {
+  it("a plugin whose extension waits on the super admin links its status to the extension page", async () => {
     const p = en.admin.extensions;
     const own = plugin({ name: "crm-ext", canonicalItemId: ITEM_ID, status: "pending_config" });
     listRoutes([own], [catalogItem(), catalogItem({ id: "b1", name: "base", builtin: true })]);
@@ -445,7 +445,7 @@ describe("/admin/plugins: deployment extensions, the attention callout and the c
     const crm = tableRow("crm");
     expect(
       within(crm).getByRole("link", { name: p.status.pending_config }).getAttribute("href"),
-    ).toBe(`/admin/plugins/${ITEM_ID}?tab=extension`);
+    ).toBe("/admin/plugins/extensions/crm-ext");
     // a built-in plugin: the disabled switch, built in and always on
     const base = tableRow("base");
     expect(
@@ -456,7 +456,7 @@ describe("/admin/plugins: deployment extensions, the attention callout and the c
     expect(within(base).getByText(en.plugins.status.locked)).toBeTruthy();
     // its extension needs attention: the callout's one action opens the tab
     expect(screen.getByRole("link", { name: p.calloutFix }).getAttribute("href")).toBe(
-      `/admin/plugins/${ITEM_ID}?tab=extension`,
+      "/admin/plugins/extensions/crm-ext",
     );
   });
 
@@ -1051,7 +1051,7 @@ function extensionTabOrder() {
   };
 }
 
-describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", () => {
+describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own extension", () => {
   const CONFIG_PATH = "/api/v1/admin/extensions/crm-ext/config";
   const own = plugin({ name: "crm-ext", canonicalItemId: ITEM_ID, sourceItemIds: [ITEM_ID] });
   function itemRoutes(
@@ -1111,19 +1111,19 @@ describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", ()
     });
   }
   const open = async () => {
-    const path = `/admin/plugins/${ITEM_ID}?tab=extension`;
-    resetNavigation(`/admin/plugins/${ITEM_ID}`);
+    const path = "/admin/plugins/extensions/crm-ext";
+    resetNavigation(path);
     window.history.replaceState(null, "", path);
     return renderRouteWithCache(path, lastStubRoutes(), { locale: "en" });
   };
 
-  it("the Extension tab holds the deployment switch and the configuration the route table prefetched", async () => {
+  it("the extension page holds the deployment switch and the configuration the route table prefetched; it forwards nowhere", async () => {
     itemRoutes();
     const { calls } = await open();
     // the route table read the deployment configuration on the server
     expect(calls.some((c) => c.method === "GET" && c.url === CONFIG_PATH)).toBe(true);
-    const tab = screen.getByRole("tab", { name: en.catalog.admin.detail.tabs.extension });
-    expect(tab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(router.replace).not.toHaveBeenCalled();
     expect(
       screen.getByRole("switch", {
         name: fill(en.admin.extensions.tab.status.switchLabel, { name: "crm-ext" }),
@@ -1192,33 +1192,28 @@ describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", ()
     await open();
     await screen.findByLabelText("baseUrl");
     expect(extensionTabOrder()).toEqual({ ordered: true, factsBefore: 0 });
-    // the plugin's facts stay on its other tabs
+    // the plugin's facts stay on its package page
     expect(screen.queryByText(en.catalog.admin.detail.fields.publisher)).toBeNull();
     expect(screen.queryByText(en.catalog.admin.detail.fields.orgs)).toBeNull();
   });
 
-  it("unsaved deployment configuration: switching tabs asks first", async () => {
+  it("an old /admin/plugins/<id>?tab=extension link lands on the extension page, its query and hash kept", async () => {
     itemRoutes();
-    await open();
-    const user = userEvent.setup();
-    const field = (await screen.findByLabelText("baseUrl")) as HTMLInputElement;
-    await user.clear(field);
-    await user.type(field, "https://q.example");
-    const components = screen.getByRole("tab", {
-      name: new RegExp(en.catalog.admin.detail.tabs.components),
-    });
-    await user.click(components);
-    const dialog = await screen.findByRole("dialog", { name: en.leaveGuard.title });
-    await user.click(within(dialog).getByRole("button", { name: en.leaveGuard.keep }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect((screen.getByLabelText("baseUrl") as HTMLInputElement).value).toBe("https://q.example");
-    await user.click(components);
-    await user.click(
-      within(await screen.findByRole("dialog")).getByRole("button", {
-        name: en.leaveGuard.discard,
-      }),
+    const path = `/admin/plugins/${ITEM_ID}?tab=extension&from=inbox`;
+    resetNavigation(`/admin/plugins/${ITEM_ID}`);
+    window.history.replaceState(null, "", `${path}#capability-directory`);
+    await renderRouteWithCache(path, lastStubRoutes(), { locale: "en" });
+    await vi.waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith(
+        "/admin/plugins/extensions/crm-ext?from=inbox#capability-directory",
+      ),
     );
-    await vi.waitFor(() => expect(screen.queryByLabelText("baseUrl")).toBeNull());
+    // the plugin page has no extension tab
+    expect(
+      screen.queryByRole("tab", { name: new RegExp(en.catalog.admin.detail.tabs.permissions) }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Extension" })).toBeNull();
+    window.history.replaceState(null, "", "/");
   });
 });
 

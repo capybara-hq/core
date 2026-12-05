@@ -9,7 +9,6 @@ import AdminAgentTemplateView from "../../app/(app)/admin/agents/templates/[id]/
 import AdminAgentTemplatesView from "../../app/(app)/admin/agents/templates/view";
 import AdminAuditView from "../../app/(app)/admin/audit/view";
 import AdminOrgsView from "../../app/(app)/admin/orgs/view";
-import AdminPluginDetailView from "../../app/(app)/admin/plugins/[itemId]/view";
 import AdminDeploymentExtensionView from "../../app/(app)/admin/plugins/extensions/[name]/view";
 import PermissionInventoryView from "../../app/(app)/admin/plugins/inventory/view";
 import PendingView from "../../app/(app)/admin/plugins/pending/view";
@@ -634,7 +633,8 @@ function Page({ page }: { page: SuperAdminPage }) {
     case "permission-pending":
       return <PendingView />;
     case "plugin-extension":
-      return <AdminPluginDetailView itemId={MODEL_ITEM} tab="extension" />;
+      // the plugin's extension is configured on its own page (the plugin page has no extension tab)
+      return <AdminDeploymentExtensionView name={MODEL_EXT} />;
     case "deployment-extension":
       return <AdminDeploymentExtensionView name={DIRECTORY_EXT} />;
     case "slack-extension":

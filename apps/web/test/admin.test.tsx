@@ -2489,7 +2489,7 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
     const facts = document.querySelector('[data-part="detail-facts"]') as HTMLElement;
     expect(within(facts).getByText(fill(P.detail.ownerValue, { org: "Acme" }))).toBeTruthy();
     // the facts do not repeat per tab: switching tabs keeps the one block
-    await userEvent.setup().click(screen.getByRole("tab", { name: P.detail.tabs.orgs }));
+    await userEvent.setup().click(screen.getByRole("tab", { name: P.detail.tabs.scope }));
     expect(document.querySelectorAll('[data-part="detail-facts"]')).toHaveLength(1);
     expect(document.querySelectorAll('[data-part="callout"]')).toHaveLength(1);
   });

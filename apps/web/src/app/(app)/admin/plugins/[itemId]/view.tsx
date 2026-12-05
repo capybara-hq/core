@@ -19,7 +19,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useComponentScopeText } from "../../../../../components/AdminComponents";
 import { useApplyAppearance } from "../../../../../components/ApplyAppearance";
 import { ScopeBadge, useOrigin, useSourceLabel } from "../../../../../components/CatalogParts";
@@ -42,11 +42,13 @@ import {
   LicenseFact,
   PluginContents,
 } from "../../../../../components/plugin-contents/PluginContents";
+import { ExtensionRowLink } from "../../../../../components/plugin-contents/rows";
 import { useDirectoryColumns } from "../../../../../components/plugins/DirectoryOrgs";
-import { PlatformExtensionTab } from "../../../../../components/plugins/PlatformExtensionTab";
+import { PlatformPackagePermissions } from "../../../../../components/plugins/PackagePermissions";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { Link, useRouter, useSearchParams } from "../../../../../i18n/navigation";
 import { ADMIN_ORG_BLANK, type AdminOrgRef } from "../../../../../lib/admin";
+import type { AdminExtension } from "../../../../../lib/admin-extensions";
 import { ApiClientError } from "../../../../../lib/api";
 import {
   adminIconUrl,
@@ -72,9 +74,9 @@ import { pagedUrlOf } from "../../../../../lib/paged-url";
 import {
   ADMIN_PLUGIN_TABS,
   type AdminPluginTab,
-  adminDeploymentExtensionHref,
   adminExtensionHref,
   parseAdminPluginTab,
+  retiredTabTarget,
 } from "../../../../../lib/plugin-surface";
 import {
   adminExtensionQuery,
@@ -130,24 +132,36 @@ type Tab = AdminPluginTab;
 export default function PluginDetailGate({
   itemId,
   tab = "components",
+  retiredTab = false,
 }: {
   itemId: string;
   tab?: AdminPluginTab;
+  /** The URL asked for the retired extension tab (`?tab=extension`): go on to the extension page. */
+  retiredTab?: boolean;
 }) {
   const gate = useAdmin();
   if (gate.kind === "pending") return null;
   if (gate.kind === "noAccess") return <NoAccess need={gate.need} />;
-  return <PluginDetailRead itemId={itemId} orgId={gate.me.currentOrgId} initialTab={tab} />;
+  return (
+    <PluginDetailRead
+      itemId={itemId}
+      orgId={gate.me.currentOrgId}
+      initialTab={tab}
+      retiredTab={retiredTab}
+    />
+  );
 }
 
 function PluginDetailRead({
   itemId,
   orgId,
   initialTab,
+  retiredTab,
 }: {
   itemId: string;
   orgId: string | null;
   initialTab: Tab;
+  retiredTab: boolean;
 }) {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
@@ -164,43 +178,38 @@ function PluginDetailRead({
         }}
         tabs={{
           label: t("tabsLabel"),
-          items: TABS.filter((x) => x !== "extension" || initialTab === "extension").map((x) => ({
-            id: x,
-            label: t(`tabs.${x}`),
-          })),
+          items: TABS.map((x) => ({ id: x, label: t(`tabs.${x}`) })),
           value: initialTab,
           onChange: () => {},
         }}
-        // The facts (the description over a KeyValue of nine), then the contents' sections; the
-        // Extension tab leads with its switch section and keeps its facts below (layout A)
-        loading={
-          initialTab === "extension"
-            ? { content: EXTENSION_TAB_SHAPE }
-            : {
-                facts: { rows: 9, keyWidth: "10ch", lead: true },
-                content: [{ kind: "list" }, { kind: "list" }],
-              }
-        }
+        // The facts (the description over a KeyValue of nine), then the contents' sections
+        loading={{
+          facts: { rows: 9, keyWidth: "10ch", lead: true },
+          content: [{ kind: "list" }, { kind: "list" }],
+        }}
       />
     );
   }
-  return <PluginDetail detail={read.data} orgId={orgId} initialTab={initialTab} />;
+  return (
+    <PluginDetail
+      detail={read.data}
+      orgId={orgId}
+      initialTab={initialTab}
+      retiredTab={retiredTab}
+    />
+  );
 }
-
-/** The Extension tab's loading shape: its switch section, then its facts. */
-const EXTENSION_TAB_SHAPE = [
-  { kind: "card" as const, card: { field: { control: "switch" as const } } },
-  { kind: "key-value" as const, rows: 5 },
-];
 
 function PluginDetail({
   detail,
   orgId,
   initialTab,
+  retiredTab,
 }: {
   detail: CatalogItemDetail;
   orgId: string | null;
   initialTab: Tab;
+  retiredTab: boolean;
 }) {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
@@ -223,8 +232,8 @@ function PluginDetail({
     useQuery({ ...cq, retryOnMount: retryOnMountOf(cq.queryKey) }).data?.items ?? null;
   const sourceLabel = useSourceLabel(marketplaces ?? []);
   const [tab, setTab] = useUrlTab<Tab>(initialTab, parseAdminPluginTab, "components");
-  // The deployment's extensions: the one this plugin is the canonical source of has the
-  // Extension tab; one it shares with other plugins links to its own page
+  // The deployment's extensions: the one this plugin ships (its canonical source) and one it
+  // shares with other plugins; each is configured on its own page
   const xq = adminExtensionsQuery();
   const extensions = useQuery({ ...xq, retryOnMount: retryOnMountOf(xq.queryKey) });
   const own = extensions.data?.extensions.find((e) => e.canonicalItemId === detail.item.id);
@@ -236,10 +245,16 @@ function PluginDetail({
             (e.sourceItemIds ?? []).includes(detail.item.id),
         )
       : undefined;
-  const active: Tab = tab === "extension" && own === undefined ? "components" : tab;
-  // `?tab=extension` while the extensions are on the way: the tab's shape, never another tab first
-  const waiting = tab === "extension" && extensions.data === undefined && !extensions.isError;
-  // Unsaved deployment configuration on the Extension tab: a tab switch or a link out asks first
+  // An old `?tab=extension` link goes on to the extension page, its query and hash kept; the
+  // components wait for the extensions instead of painting first
+  const forward = retiredTab ? (own ?? shared) : undefined;
+  const waiting = retiredTab && extensions.data === undefined && !extensions.isError;
+  useEffect(() => {
+    if (forward === undefined) return;
+    router.replace(
+      retiredTabTarget(adminExtensionHref(forward), window.location.search, window.location.hash),
+    );
+  }, [forward, router]);
   const guard = useLeaveGuard();
   const [dialog, setDialog] = useState<"scope" | "disable" | null>(null);
   /** The version the platform update dialog moves to (更新到, or a 版本 row's move). */
@@ -463,9 +478,7 @@ function PluginDetail({
               }
             : {}),
         }}
-        // Layout A: the Extension tab leads with its deployment controls, so the plugin's facts
-        // stay on the other tabs
-        {...(active === "extension" || waiting
+        {...(waiting || forward !== undefined
           ? {}
           : {
               facts: (
@@ -519,43 +532,38 @@ function PluginDetail({
             })}
         tabs={{
           label: t("detail.tabsLabel"),
-          items: TABS.filter((x) => x !== "extension" || own !== undefined || waiting).map((x) => ({
+          items: TABS.map((x) => ({
             id: x,
             label: t(`detail.tabs.${x}`),
             ...(x === "components" && latest !== undefined
               ? { count: manifestCount(platformVersionOf(detail)?.manifest ?? latest.manifest) }
               : {}),
           })),
-          value: waiting ? "extension" : active,
+          value: tab,
           onChange: (x) => guard.attempt(() => setTab(parseAdminPluginTab(x))),
         }}
-        {...(waiting ? { loading: { content: EXTENSION_TAB_SHAPE } } : {})}
+        {...(waiting || forward !== undefined
+          ? { loading: { content: [{ kind: "list" as const }, { kind: "list" as const }] } }
+          : {})}
       >
         <Stack gap={16}>
-          {active === "extension" && own !== undefined && extensions.data !== undefined ? (
-            <PlatformExtensionTab
-              extension={own}
-              drainSeconds={extensions.data.drainSeconds}
-              orgId={orgId}
-              label={extensionLabel(own, labelLocale(locale))}
-              onDirty={guard.setDirty}
-              orgsHref={`/admin/plugins/${encodeURIComponent(item.id)}?tab=orgs`}
-            />
-          ) : active === "components" ? (
+          {tab === "components" ? (
             <>
               {shared !== undefined && (
                 <Text variant="prose" tone="muted">
                   {t("detail.sharedExtension", {
                     name: extensionLabel(shared, labelLocale(locale)),
                   })}{" "}
-                  <TextLink href={adminDeploymentExtensionHref(shared.name)}>
+                  <TextLink href={adminExtensionHref({ name: shared.name })}>
                     {t("detail.openSharedExtension")}
                   </TextLink>
                 </Text>
               )}
-              <ComponentsTab detail={detail} catalog={catalog} />
+              <ComponentsTab detail={detail} catalog={catalog} extension={own} />
             </>
-          ) : active === "orgs" ? (
+          ) : tab === "permissions" ? (
+            <PlatformPackagePermissions release={platformRelease} />
+          ) : tab === "scope" ? (
             <OrgsTab
               item={item}
               directory={own?.provides.some((p) => p.startsWith("directory@")) ? own.name : null}
@@ -603,14 +611,7 @@ function PluginDetail({
                   <Text>
                     <Link
                       href={adminExtensionHref(enabledExtension)}
-                      // This plugin's own extension is managed on this page: close the dialog and
-                      // open its Extension tab; another plugin's goes on to that page
-                      onClick={(e) => {
-                        setConfirm(false);
-                        if (enabledExtension.canonicalItemId !== item.id) return;
-                        e.preventDefault();
-                        guard.attempt(() => setTab("extension"));
-                      }}
+                      onClick={() => setConfirm(false)}
                     >
                       {t("detail.deleteConfirm.openExtension")}
                     </Link>
@@ -668,12 +669,16 @@ function usePluginComponents(): PlatformComponent[] {
 function ComponentsTab({
   detail,
   catalog,
+  extension,
 }: {
   detail: CatalogItemDetail;
   /** The deployment catalog; `null` when it could not be read (dependencies are then unchecked). */
   catalog: CatalogItem[] | null;
+  /** Its extension on the deployment (its state), when this plugin ships it. */
+  extension: AdminExtension | undefined;
 }) {
   const t = useTranslations("catalog.admin.detail");
+  const tx = useTranslations("admin.extensions.status");
   const tcs = useTranslations("adminComponents");
   const locale = useLocale();
   const components = usePluginComponents();
@@ -716,6 +721,13 @@ function ComponentsTab({
             {t("dependencyMissing")}
           </Text>
         ) : null,
+      // the extension is configured on its own page: its deployment state and the link there
+      extension: (name) => (
+        <ExtensionRowLink
+          href={adminExtensionHref({ name })}
+          {...(extension !== undefined && { state: tx(extension.status) })}
+        />
+      ),
     },
   });
   return <PluginContents model={model} audience="platform" stage="detail" />;
@@ -768,7 +780,7 @@ function AllOrgsTable({ extra }: { extra: Column<AdminOrgRef>[] }) {
   const p = usePagedQuery(adminOrgsPageQuery, initial, { prefix: ORGS_PREFIX });
   return (
     <DataTable
-      label={t("tabs.orgs")}
+      label={t("tabs.scope")}
       columns={columns}
       rows={p.rows}
       {...(p.state === "ready" ? { paging: p.paging } : {})}
@@ -791,7 +803,7 @@ function NamedOrgsTable({ ids, extra }: { ids: string[]; extra: Column<AdminOrgR
   const paged = useClientPaging(rows, { prefix: ORGS_PREFIX });
   return (
     <DataTable
-      label={t("tabs.orgs")}
+      label={t("tabs.scope")}
       columns={columns}
       rows={paged.rows}
       paging={paged.paging}

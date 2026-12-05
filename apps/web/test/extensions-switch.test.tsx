@@ -136,10 +136,10 @@ describe("the Extension tab: the extension's own switch", () => {
     },
   );
 
-  it("the plugin's Extension tab switches the extension only, never the catalog switch", async () => {
-    resetNavigation("/plugins/i1?tab=extension");
+  it("the extension page of a plugin's extension switches the extension only, never the catalog switch", async () => {
+    resetNavigation("/plugins/extensions/todo");
     const calls = api();
-    await renderRouteWithCache("/plugins/i1?tab=extension", lastStubRoutes(), {
+    await renderRouteWithCache("/plugins/extensions/todo", lastStubRoutes(), {
       locale: "en",
       me: admin,
     });
@@ -194,16 +194,16 @@ describe("the Extension tab: the extension's own switch", () => {
   );
 
   it.each(["zh", "en"] as const)(
-    "with its plugin off the switch waits for Overview: the tab never installs the plugin (%s)",
+    "with its plugin off the switch waits for the plugin page: the extension page never installs the plugin (%s)",
     async (locale) => {
       const m = msgs[locale];
-      resetNavigation("/plugins/i1?tab=extension");
+      resetNavigation("/plugins/extensions/todo");
       api([{ ...TODO, enabled: false, pluginUsable: false }], {
         ...ITEM,
         state: "off",
         installed: null,
       });
-      await renderRouteWithCache("/plugins/i1?tab=extension", lastStubRoutes(), {
+      await renderRouteWithCache("/plugins/extensions/todo", lastStubRoutes(), {
         locale,
         me: admin,
       });
@@ -213,8 +213,10 @@ describe("the Extension tab: the extension's own switch", () => {
       expect(within(status).getByRole("switch").hasAttribute("disabled")).toBe(true);
       expect(within(status).getByText(m.plugins.extensionTab.pluginOff)).toBeTruthy();
       expect(
-        within(status).getByRole("link", { name: m.plugins.extensionTab.openOverview }),
-      ).toBeTruthy();
+        within(status)
+          .getByRole("link", { name: m.plugins.extensionTab.openOverview })
+          .getAttribute("href"),
+      ).toBe("/plugins/i1");
     },
   );
 });

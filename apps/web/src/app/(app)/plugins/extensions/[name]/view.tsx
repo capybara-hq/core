@@ -15,13 +15,13 @@ import { useWorkspace } from "../../../../../lib/query/workspace";
 import NotFound from "../../../not-found";
 
 /**
- * `/plugins/extensions/[name]`: a deployment extension of the org admin's Plugins surface (org
- * usability spec "Extensions without a single canonical plugin"): the nameplate, then the
- * Extension tab's content alone, no tab row for one view ({@link OrgExtensionTab}: its switch, the
- * org configuration and its facts), with
- * no package, install or plugin switch of its own; a required or builtin extension's switch is
- * disabled and says why. Members and guests get the no-access state. From the org's extensions in
- * the query cache.
+ * `/plugins/extensions/[name]`: the extension page of the org admin's Plugins surface (plugin
+ * package and extension spec §1, §3), for every extension, whatever plugin ships it: the
+ * nameplate, then one column of sections, no tab row ({@link OrgExtensionTab}: its switch, the
+ * capabilities with the org configuration and its facts), with no package, install or plugin
+ * switch of its own; a required or builtin extension's switch is disabled and says why, and one
+ * waiting for its plugin links to the plugin page. Members and guests get the no-access state.
+ * From the org's extensions in the query cache.
  */
 export default function DeploymentExtensionView({ name }: { name: string }) {
   const ws = useWorkspace({ min: "admin", setup: "step" });
@@ -89,6 +89,9 @@ function DeploymentExtension({
         extension={ext}
         label={label}
         superAdmin={superAdmin}
+        {...(ext.canonicalItemId != null && {
+          overviewHref: `/plugins/${encodeURIComponent(ext.canonicalItemId)}`,
+        })}
         onDirty={guard.setDirty}
       />
       {guard.dialog}

@@ -235,7 +235,7 @@ describe("the org Extension tab of a multi-capability extension (spec §1, §2)"
       },
     });
     const directory = await open();
-    const shared = screen.getByRole("region", { name: C.title.shared });
+    const shared = screen.getByRole("region", { name: C.title.config });
     // the copy spans both sections: each says so
     for (const section of [directory, shared])
       expect(within(section).getByText(en.extensions.overrides.spansSections)).toBeTruthy();
@@ -279,7 +279,7 @@ describe("the org Extension tab of a multi-capability extension (spec §1, §2)"
     );
     const line = en.configForm.issueIn
       .replace("{field}", "apiUrl")
-      .replace("{section}", C.title.shared)
+      .replace("{section}", C.title.config)
       .replace("{message}", en.configForm.errors.invalid);
     expect(await within(directory).findByText(line)).toBeTruthy();
   });
@@ -303,7 +303,7 @@ describe("the org Extension tab of a multi-capability extension (spec §1, §2)"
       },
     });
     const directory = await open();
-    const shared = screen.getByRole("region", { name: C.title.shared });
+    const shared = screen.getByRole("region", { name: C.title.config });
     const user = userEvent.setup();
     const team = (await within(directory).findByLabelText("teamId")) as HTMLInputElement;
     await user.clear(team);

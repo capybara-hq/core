@@ -62,7 +62,7 @@ import {
   type FullAccessAcknowledgement,
   fullAccessAcknowledgement,
 } from "../../../../../lib/permission-review";
-import { adminDeploymentExtensionHref } from "../../../../../lib/plugin-surface";
+import { adminExtensionHref } from "../../../../../lib/plugin-surface";
 import {
   adminOrgsQuery,
   catalogItemsQuery,
@@ -858,9 +858,9 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
                     </Text>
                     <Text>
                       <Link
-                        href={adminDeploymentExtensionHref(
-                          result.deploy.singleProvider.enabled.name,
-                        )}
+                        href={adminExtensionHref({
+                          name: result.deploy.singleProvider.enabled.name,
+                        })}
                       >
                         {t("openEnabled", {
                           name: extensionLabel(result.deploy.singleProvider.enabled, lang),

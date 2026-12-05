@@ -306,7 +306,7 @@
     },
     "extension": {
       "not_found": "扩展未安装。",
-      "not_enabled": "该扩展未在本组织启用，请组织管理员在「插件」中该插件的扩展标签页启用。",
+      "not_enabled": "该扩展未在本组织启用，请组织管理员在「插件」中打开这个扩展的页面启用它。",
       "plugin_not_installed": "它所属的插件尚未在本组织启用。请先在插件页启用该插件。",
       "config_invalid": "配置不正确：",
       "dependency_missing": "请先启用它依赖的扩展。",
@@ -376,7 +376,7 @@
       "not_shareable": "所属组织没有把它设为可共享，不能展示或关联给其他组织。",
       "owner_required": "不能把所属组织从它自己的列表中移除。",
       "org_upload_code": "请移除扩展及其浏览器客户端代码后重新上传，或请超级管理员在平台导入该插件包。",
-      "extension_enabled": "这个插件的扩展仍在部署上运行：请先在插件的扩展标签页停用它，再删除插件。",
+      "extension_enabled": "这个插件的扩展仍在部署上运行：请先在扩展页停用它，再删除插件。",
       "item_removed": "这个插件已被删除。",
       "preview_stale": "删除这个插件的影响在预览之后发生了变化，请重新预览后再确认。",
       "not_owned": "只能共享本组织自己的技能和智能体模板。",
@@ -3522,7 +3522,7 @@
       "deployment_disabled": "平台已停用"
     },
     "unavailableNext": {
-      "superAdmin": "在管理后台「插件」中该插件的扩展标签页处理后即可使用。",
+      "superAdmin": "在管理后台「插件」中这个扩展的页面处理后即可使用。",
       "orgAdmin": "只有超级管理员能处理，请联系超级管理员。",
       "member": "请联系组织管理员，由超级管理员在平台上处理。",
       "wait": "平台正在加载，请稍后再看。"
@@ -5917,8 +5917,8 @@
         "tabs": {
           "versions": "版本",
           "components": "组件",
-          "extension": "扩展",
-          "orgs": "组织"
+          "permissions": "权限",
+          "scope": "范围"
         },
         "deleted": "这个插件已删除，组织不再能看到它；已安装的组件不受影响。",
         "fields": {
@@ -5937,10 +5937,10 @@
           "title": "删除插件 {name}",
           "hint": "组织将不再看到这个插件，已安装的组件不受影响。之后可以重新安装。",
           "confirm": "删除",
-          "extensionNote": "插件的扩展在平台上运行时不能删除：须先在插件的扩展标签页停用它。删除后扩展仍列在插件页的「部署扩展」中，可在那里卸载。",
-          "openExtension": "去扩展标签页停用"
+          "extensionNote": "插件的扩展在平台上运行时不能删除：须先在扩展页停用它。删除后扩展仍列在插件页的「部署扩展」中，可在那里卸载。",
+          "openExtension": "去扩展页停用"
         },
-        "deleteExtensionEnabled": "请先在扩展标签页停用「{name}」，再删除插件。",
+        "deleteExtensionEnabled": "请先在扩展页停用「{name}」，再删除插件。",
         "deletedToast": "已删除「{name}」。",
         "versionColumns": {
           "version": "版本",
@@ -6021,7 +6021,7 @@
         "confirm": "安装",
         "done": "已安装插件「{name}」。",
         "deployResult": "安装结果",
-        "deployFailed": "{name} {version} 没有装上，错误码 {code}。插件已加入平台，可在「插件」中它的扩展标签页重试。",
+        "deployFailed": "{name} {version} 没有装上，错误码 {code}。插件已加入平台，可在「插件」中它的扩展页重试。",
         "deployLeftDisabled": "{name} {version} 已安装但没有启用，因为{point}只能启用一个提供方。请先停用 {other}，再启用它。",
         "deployLeftDisabledRequired": "{name} {version} 已安装但没有启用，因为{point}由平台必需的插件「{other}」提供，不能替换。",
         "openEnabled": "查看 {name}",
@@ -6148,7 +6148,7 @@
         "unverified": "未验证",
         "noneOf": "没有{kinds}。",
         "newMark": "新增",
-        "configAfterInstall": "安装后在插件的「扩展」标签页配置",
+        "configAfterInstall": "安装后在扩展页配置",
         "needsOAuthClient": "需要 OAuth 客户端",
         "needsOrgCredential": "需要组织凭据",
         "endpointUnchecked": "地址未检查",
@@ -6164,7 +6164,7 @@
         "endpointDetails": "地址详情",
         "orgCanChange": "组织可改",
         "collapse": "收起",
-        "configAfterEnable": "启用后在插件的「扩展」标签页配置",
+        "configAfterEnable": "启用后在扩展页配置",
         "licenseText": "全文",
         "close": "关闭",
         "skillBody": "SKILL.md"
@@ -7153,7 +7153,9 @@
       "tabsLabel": "插件视图",
       "tabs": {
         "overview": "概览",
-        "extension": "扩展"
+        "components": "组件",
+        "permissions": "权限",
+        "versions": "版本"
       }
     },
     "upload": {
@@ -8545,7 +8547,6 @@
       "identity-source": "登录",
       "directory": "通讯录",
       "model-provider": "模型服务",
-      "shared": "共用设置",
       "config": "配置"
     },
     "description": {
@@ -8554,9 +8555,8 @@
       "directory": "每小时把 {name} 的成员同步为组织成员。",
       "model-provider": "{name} 提供的模型和连接它们所需的设置。",
       "other": "{point}能力的设置。",
-      "shared": "{capabilities}都会用到这些设置。",
-      "sharedNone": "扩展的多项能力共用这些设置。",
-      "config": "扩展的部署配置。"
+      "config": "{capabilities}都会用到这些设置。",
+      "configNone": "这个扩展的设置。"
     },
     "orgDescription": {
       "channel": "让成员在 {name} 里和智能体对话。每个连接是一个 {name} 机器人，绑定一个智能体。",
@@ -8677,6 +8677,63 @@
       "loginConfig": "登录配置",
       "loginConfigHint": "仅平台，组织看不到。",
       "notFound": "找不到这个登录方式的扩展。"
+    }
+  },
+  "extensionPage": {
+    "badge": "扩展",
+    "inPackage": "插件包 {package} 中的扩展",
+    "runMode": "运行方式",
+    "runModeValue": {
+      "isolated": "隔离进程",
+      "fullAccess": "内核进程（完全访问）"
+    },
+    "package": "插件包",
+    "newerVersion": "插件包有新版本 {version}：",
+    "newerVersionLink": "在插件包里更新",
+    "followsPackage": "扩展的版本跟随插件包：在插件包里更新或回退。",
+    "open": "打开扩展页",
+    "runsUnder": "运行在 {version} 的授权下",
+    "packagePermissions": "查看插件包的权限",
+    "member": {
+      "readOnly": "这个扩展由组织管理员设置，你可以查看它的状态。",
+      "channels": "你可以在「渠道」页新建自己的连接，接入我的智能体。"
+    }
+  },
+  "packagePermissions": {
+    "realms": {
+      "title": "运行位置",
+      "description": "{version} 的代码在哪里运行、是否隔离。",
+      "realm": {
+        "server": "服务器",
+        "browser": "成员的浏览器",
+        "device": "设备"
+      },
+      "mode": {
+        "isolated": "隔离进程",
+        "full-access": "完全访问",
+        "unavailable": "无法运行：主机不支持隔离",
+        "pending": "等待确认权限",
+        "declared": "运行插件自己的代码"
+      }
+    },
+    "declared": {
+      "title": "声明的权限",
+      "description": "{version} 在清单里声明的权限；需要留意的列在前面。",
+      "quiet": "其余 {n} 项权限",
+      "none": "这个版本的扩展不声明任何权限。",
+      "noExtension": "这个插件包没有扩展，不声明权限。"
+    },
+    "grants": {
+      "title": "各版本的批准",
+      "description": "每个版本的权限单独批准；批准只在确认页完成。",
+      "state": {
+        "pending": "待确认",
+        "approved": "已批准",
+        "partiallyRevoked": "部分撤销"
+      },
+      "running": "平台正在运行",
+      "confirm": "确认权限",
+      "orgApproved": "平台已批准 {version} 的权限。"
     }
   }
 }

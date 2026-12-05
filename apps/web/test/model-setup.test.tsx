@@ -533,7 +533,7 @@ describe("/settings/models: model services", () => {
           within(card)
             .getByRole("link", { name: en.models.org.providers.configure })
             .getAttribute("href"),
-        ).toBe("/plugins/i1?tab=extension");
+        ).toBe("/plugins/extensions/anthropic");
       } else {
         expect(
           screen.getByText(en.models.admin.providerError.replace("{provider}", "Anthropic models")),
@@ -541,7 +541,7 @@ describe("/settings/models: model services", () => {
         await user.click(screen.getByRole("button", { expanded: false }));
         expect(screen.getByText("Upstream listing failed")).toBeTruthy();
         expect(screen.getByRole("link", { name: d.checkConfig }).getAttribute("href")).toBe(
-          "/plugins/i1?tab=extension",
+          "/plugins/extensions/anthropic",
         );
       }
       // configuration lives on the Plugins surface: no Sheet here
@@ -613,7 +613,7 @@ describe("/settings/models: model services", () => {
       within(row)
         .getByRole("link", { name: configureOf("Anthropic models") })
         .getAttribute("href"),
-    ).toBe("/plugins/i1?tab=extension");
+    ).toBe("/plugins/extensions/anthropic");
     // no canonical plugin: the deployment extension's own page
     const local = within(services).getByText("local").closest("li") as HTMLElement;
     expect(

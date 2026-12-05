@@ -74,7 +74,7 @@ async function open() {
 const headings = () => screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
 
 describe("the platform Extension tab of a multi-capability extension (spec §1)", () => {
-  it("draws 运行状态, 渠道, 登录, 通讯录, 各组织的同步, 共用设置, 扩展详情 in order for Slack", async () => {
+  it("draws 运行状态, 渠道, 登录, 通讯录, 各组织的同步, 配置, 扩展详情 in order for Slack", async () => {
     routes();
     await open();
     const titles = [
@@ -83,7 +83,7 @@ describe("the platform Extension tab of a multi-capability extension (spec §1)"
       C.title["identity-source"],
       C.title.directory,
       C.directory.flushTitle,
-      C.title.shared,
+      C.title.config,
       en.plugins.extensionTab.details.title,
     ];
     expect(headings().filter((h) => titles.includes(h ?? ""))).toEqual(titles);
@@ -92,7 +92,7 @@ describe("the platform Extension tab of a multi-capability extension (spec §1)"
       "capability-identity-source",
       "capability-directory",
       "capability-directory-orgs",
-      "capability-shared",
+      "capability-config",
       "extension-details",
     ])
       expect(document.getElementById(id)).not.toBeNull();
@@ -113,8 +113,8 @@ describe("the platform Extension tab of a multi-capability extension (spec §1)"
     // the level is the section's sentence, not a per-field suffix
     expect(login.textContent).toContain(C.level.platform);
     expect(within(login).queryByText(en.configForm.level.platform, { exact: false })).toBeNull();
-    // the shared field is in 共用设置, the directory fields in 通讯录 (english-comments-ok: zh UI label)
-    const shared = screen.getByRole("region", { name: C.title.shared });
+    // the field both capabilities read is in 配置, the directory fields in 通讯录 (english-comments-ok: zh UI label)
+    const shared = screen.getByRole("region", { name: C.title.config });
     expect(within(shared).getByLabelText("apiUrl")).toBeTruthy();
     const directory = screen.getByRole("region", { name: C.title.directory });
     expect(within(directory).getByLabelText("teamId")).toBeTruthy();
@@ -301,5 +301,121 @@ describe("the platform Extension tab of a multi-capability extension (spec §1)"
     expect(document.querySelectorAll('[id^="capability-"]')).toHaveLength(1);
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     expect(findMixedSections(document.body).map(describeMixedSection)).toEqual([]);
+  });
+});
+
+/** A made-up extension of a made-up point: no section may key on its name (Review Focus 4). */
+describe("the extension page skeleton of an extension the web does not know", () => {
+  const ACME = "/api/v1/admin/extensions/acme-thing";
+  const guide = (id: string, capability: string | null) => ({
+    itemId: "item-acme",
+    plugin: "acme-thing",
+    version: "0.1.0",
+    id,
+    place: "extension-deployment",
+    locale: "en",
+    title: `Guide ${id}`,
+    modes: [],
+    mode: null,
+    audiences: ["admin"],
+    audience: "admin",
+    blocks: [{ kind: "markdown", text: `Steps of ${id}.` }],
+    checks: [],
+    unresolved: [],
+    hash: `h-${id}`,
+    target: null,
+    capability,
+  });
+  function acmeRoutes(guides: unknown[]) {
+    const ext = slackAdminExtension({
+      name: "acme-thing",
+      displayName: null,
+      provides: ["thing@1"],
+      permissions: [
+        {
+          category: "provides",
+          sensitive: false,
+          items: ["thing@1"],
+          entries: [{ value: "thing@1", sensitive: false }],
+        },
+      ],
+    });
+    const field = (path: string, over: Record<string, unknown>) => ({
+      path,
+      secret: false,
+      hot: false,
+      source: "db",
+      readonly: false,
+      level: "platform",
+      ...over,
+    });
+    return stubApi({
+      "GET /api/v1/admin/extension-permissions": () =>
+        json(200, { entries: [], missingRequired: [] }),
+      "GET /api/v1/admin/extensions": () => json(200, { extensions: [ext], drainSeconds: 30 }),
+      "GET /api/v1/admin/extensions/counts/orgs": () =>
+        json(200, { counts: [{ name: "acme-thing", enabledOrgs: 1 }] }),
+      [`GET ${ACME}`]: () => json(200, ext),
+      [`GET ${ACME}/guides`]: () => json(200, { guides }),
+      [`GET ${ACME}/guides/setup/checks`]: () => json(200, { results: {} }),
+      [`GET ${ACME}/guides/other/checks`]: () => json(200, { results: {} }),
+      [`GET ${ACME}/org-overrides`]: () => json(200, { overrides: [] }),
+      [`GET ${ACME}/config`]: () =>
+        json(200, {
+          plugin: "acme-thing",
+          version: "0.1.0",
+          configurable: true,
+          schema: {
+            type: "object",
+            properties: {
+              endpoint: { type: "string" },
+              apiKey: { type: "string", "x-secret": true },
+            },
+          },
+          fields: [
+            field("endpoint", { value: "https://acme.example" }),
+            field("apiKey", { secret: true, set: true }),
+          ],
+          valid: true,
+          validated: true,
+          issues: [],
+        }),
+    });
+  }
+  const openAcme = async () => {
+    const path = "/admin/plugins/extensions/acme-thing";
+    resetNavigation(path);
+    await renderRouteWithCache(path, lastStubRoutes(), { locale: "en" });
+    return screen.findAllByText("Guide setup");
+  };
+
+  it("draws 运行状态 · its capability (fields, then the guide naming it) · 扩展详情", async () => {
+    acmeRoutes([guide("setup", "thing@1")]);
+    await openAcme();
+    const sections = [...document.querySelectorAll("section[id]")].map((s) => s.id);
+    // one capability section for the point, nothing named after the extension, no config or setup-guide section
+    expect(sections.filter((id) => id.startsWith("capability-"))).toEqual(["capability-thing"]);
+    expect(sections.some((id) => id.startsWith("extension-guide-"))).toBe(false);
+    expect(sections.some((id) => id.includes("acme"))).toBe(false);
+    const thing = document.getElementById("capability-thing") as HTMLElement;
+    // the fields, then the guide, inside the capability's section
+    const endpoint = within(thing).getByLabelText("endpoint");
+    const guideTitle = within(thing).getByText("Guide setup");
+    expect(
+      endpoint.compareDocumentPosition(guideTitle) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    expect(document.getElementById("extension-details")).not.toBeNull();
+    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
+    expect(findMixedSections(document.body).map(describeMixedSection)).toEqual([]);
+  });
+
+  it("a guide that names no provided capability stays in 接入指南 after the sections", async () => {
+    acmeRoutes([guide("setup", "thing@1"), guide("other", null)]);
+    await openAcme();
+    const other = document.getElementById("extension-guide-other") as HTMLElement;
+    expect(within(other).getByText("Guide other")).toBeTruthy();
+    const thing = document.getElementById("capability-thing") as HTMLElement;
+    expect(within(thing).queryByText("Guide other")).toBeNull();
+    expect(thing.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
   });
 });

@@ -48,11 +48,7 @@ import { useClientPaging } from "../../../lib/client-paging";
 import { matchesSearch } from "../../../lib/extension-capabilities";
 import { listedInOrg, type OrgExtension } from "../../../lib/extensions";
 import { useHashItem } from "../../../lib/hash-item";
-import {
-  canonicalItemOf,
-  deploymentExtensionHref,
-  extensionHref,
-} from "../../../lib/plugin-surface";
+import { canonicalItemOf, extensionHref } from "../../../lib/plugin-surface";
 import { orgCatalogQuery, orgMarketplaceEntriesQuery } from "../../../lib/query/catalog";
 import { orgExtensionsQuery } from "../../../lib/query/channels";
 import { retryOnMountOf } from "../../../lib/query/client";
@@ -70,13 +66,12 @@ import NotFound from "../not-found";
  * (icon, name, what it brings), Availability (built in, all organizations, the organization's
  * choice, this organization's upload) and Status (a builtin row's disabled switch, "Built in · locked on";
  * Enabled / Off; Setup failed links to the detail with the error; a pending request). A row opens
- * the plugin's detail, where Overview owns the plugin's switch and the Extension tab the
- * extension's. Under it, Deployment extensions: the extensions without a single canonical plugin
+ * the plugin's page, which owns the plugin's switch; the extension's switch is on its own page. Under it, Deployment extensions: the extensions without a single canonical plugin
  * (declared in the startup configuration, or shipped by several plugins), each opening its own page
  * (`/plugins/extensions/<name>`); then the org's default providers (its file previewers are on Org settings › Appearance). The
  * head keeps Upload and the Marketplace tab (spec §5.1; left out while the deployment keeps the entries from orgs). An old link to
  * an extension (`#plugin=<name>`, the retired `/extensions` page's Sheet, which redirects here)
- * goes on to that extension's tab. From the query cache (the layout prefetched the catalog, the
+ * goes on to that extension's page. From the query cache (the layout prefetched the catalog, the
  * extensions and the entries on a first load).
  */
 export default function PluginsView({ staging }: { staging: string | null }) {
@@ -245,7 +240,7 @@ function useColumnHeaders(): Column<never>[] {
 
 /**
  * An old link to an extension (the `#plugin=<name>` of the retired `/extensions` page's Sheet,
- * kept by the redirect) goes on to the extension's tab once the extensions are read.
+ * kept by the redirect) goes on to the extension's page once the extensions are read.
  */
 function useExtensionHashRedirect(extensions: readonly OrgExtension[] | undefined) {
   const hash = useHashItem("plugin");
@@ -292,7 +287,7 @@ function PluginList({
           ? t("availability.all")
           : t("availability.choice");
   const statusOf = usePluginStatus();
-  // The plugin's own extension (the one its detail's Extension tab manages), by item
+  // The plugin's own extension (the one it ships as its canonical source), by item
   const own = new Map(
     (extensions ?? []).flatMap((e) => {
       const item = canonicalItemOf(e);
@@ -461,7 +456,7 @@ function DeploymentExtensions({
         rowKey={(r) => r.ext.plugin}
         rowLabel={(r) => r.label}
         rowHeight="roomy"
-        onOpen={(r) => router.push(deploymentExtensionHref(r.ext.plugin))}
+        onOpen={(r) => router.push(extensionHref({ plugin: r.ext.plugin }))}
         empty={{ title: t("deployment.title") }}
       />
     </Stack>

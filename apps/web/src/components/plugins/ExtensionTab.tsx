@@ -24,7 +24,7 @@ import {
 import { capabilitiesIn } from "../../lib/extension-capabilities";
 import { capabilityGroups, type OrgExtension, type OrgOverrideView } from "../../lib/extensions";
 import type { JsonSchema } from "../../lib/json-schema";
-import { adminDeploymentExtensionHref } from "../../lib/plugin-surface";
+import { adminExtensionHref } from "../../lib/plugin-surface";
 import { orgExtensionOverridesQuery } from "../../lib/query/channels";
 import { retryOnMountOf } from "../../lib/query/client";
 import { ApplyAppearanceAction } from "../ApplyAppearance";
@@ -529,7 +529,7 @@ function OrgCapabilitySection({
     label,
     group,
     title: titleOf(group.id),
-    description: describe({ group, schema, label }),
+    description: describe({ group, schema, label, provides: ext.provides }),
     fields,
     active,
     onSync,
@@ -584,7 +584,7 @@ function statusLines({
           reason !== undefined &&
           reason !== "loading" &&
           reason !== "pending_migration" && {
-            href: adminDeploymentExtensionHref(ext.plugin),
+            href: adminExtensionHref({ name: ext.plugin }),
             link: te("openAdmin"),
           }),
       },
