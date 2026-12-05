@@ -205,6 +205,30 @@ describe("buildRevisionReview: re-consent matrix", () => {
     });
   });
 
+  it("an automatic grant that does not count here is neither kept nor continued", () => {
+    const auto = { source: "auto", authority: "auto" } as const;
+    const refused = "NODE_ENV is production";
+    const own = previousGrant({
+      ...auto,
+      revision: { plugin: "p", version: "1.1.0", sha512: sha("2") },
+    });
+    // where automatic grants count, it is kept as any live grant
+    expect(review({ own }).consent).toEqual({ kind: "granted", generation: 1 });
+    const mine = review({ own, autoRefused: refused });
+    expect(mine.consent).toEqual({
+      kind: "review",
+      reason: `its grant was made by automatic approval, which does not count here (${refused}); review it`,
+    });
+    expect(mine.display.authority).toBe("super_admin");
+    const continued = review({ previous: previousGrant(auto), autoRefused: refused });
+    expect(continued.consent).toEqual({
+      kind: "review",
+      reason: `the approved revision's grant was made by automatic approval, which does not count here (${refused})`,
+    });
+    expect(continued.display.authority).toBe("super_admin");
+    expect(review({ previous: previousGrant(auto) }).consent).toEqual({ kind: "continuity" });
+  });
+
   it("reviews a downgrade: a rollback never continues", () => {
     const r = review({ revision: { plugin: "p", version: "0.9.0", sha512: sha("0") } });
     expect(r.consent).toEqual({
