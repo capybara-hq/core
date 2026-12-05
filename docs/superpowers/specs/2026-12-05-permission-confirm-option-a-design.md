@@ -61,6 +61,9 @@ One column ordered by risk, inside the existing `WizardPage` (one step, no step 
 4. **来源**: `KeyValue` facts: publisher evidence, org scope (offered to), client code (files and
    total size, when present), version.
 
+   The full client file list (paths and sizes) stays under the cards, as the client extensions
+   spec requires of the permission confirmation.
+
 The upgrade changes block (`permissionUpgradeDiff`) stays, above card 2, when the review has a
 previous approval. The destructive migration warnings (legacy `warnings` with their own checkbox)
 stay as today, above the cards.
@@ -159,10 +162,15 @@ update (`imports/:stagingId/update`) and the import confirm already take.
   super admin's session or personal token (the route is `@SuperAdmin()`, the audit records the
   token id); the Platform tool never does. `plugins.update` lists `fullAccessAcknowledgement` in
   its `omits` (the parity test then accepts the route field it leaves out), never passes one, and
-  gains a handoff link card to the confirm page when its result's extension still needs approval.
+  gains a handoff link card to the plugin's Extension tab (whose callout leads to the confirm
+  page) when its result's extension still needs approval.
   Approving permissions stays a human security consent: no agent or unattended path writes a
   grant. `imports/:stagingId/update` and `imports/:stagingId/confirm` stay `human-only`
   exclusions.
+
+A revision's publisher evidence is read from its catalog version row (item, version, extension
+package), for the installed revision and for an update's target alike; it was read from the
+enabled installs only, so a disabled install read `none`.
 
 ### 4.3 Errors and audit
 
