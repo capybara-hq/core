@@ -27,12 +27,7 @@ import {
   packagePath,
   unpackPackageTgz,
 } from "../packages/tgz.js";
-import {
-  buildPermissionSet,
-  FULL_ACCESS_UNSUPPORTED,
-  type PermissionSet,
-  parseCreatedTables,
-} from "./permission-set.js";
+import { buildPermissionSet, type PermissionSet, parseCreatedTables } from "./permission-set.js";
 import { migrationWarnings, warningsDigest } from "./permission-view.js";
 
 /**
@@ -110,6 +105,38 @@ export interface ExtensionPackage {
   files: { path: string; size: number }[];
   /** Migration-named SQL directly in the `extension.migrations` directory, sorted by file name. */
   migrationSql: { file: string; sql: string }[];
+}
+
+/** The client code of an extension in a review. */
+export interface PackageClientReview {
+  /** Entry, styles and assets in that order; `path` is the manifest key (`./dist/client/...`). */
+  files: { path: string; size: number }[];
+  /** Total bytes. */
+  totalBytes: number;
+  /** The client API version the bundle was built against. */
+  apiVersion: number;
+}
+
+/** The client code of a read extension package for its review (sizes from the package's files). */
+export function reviewPackageClient(pkg: ExtensionPackage): PackageClientReview | undefined {
+  const c = pkg.section.client;
+  if (c === undefined) return undefined;
+  const sizes = new Map(pkg.files.map((f) => [f.path, f.size]));
+  const files = [
+    ...(c.entry !== undefined ? [c.entry] : []),
+    ...(c.styles ?? []),
+    ...(c.assets ?? []),
+  ].map((path) => {
+    // checkClientFiles ran first: every listed file is in the package
+    const size = sizes.get(path.slice(2));
+    if (size === undefined) throw new Error(`client file ${path} is not in the package`);
+    return { path, size };
+  });
+  return {
+    files,
+    totalBytes: files.reduce((n, f) => n + f.size, 0),
+    apiVersion: c.apiVersion,
+  };
 }
 
 /** Options of {@link readExtensionPackage}; `hostZodVersion` defaults to {@link HOST_ZOD_VERSION}. */
@@ -217,9 +244,6 @@ export async function readExtensionPackage(
       "extension.no_extension",
     );
   }
-
-  if (ext.manifest.permissions.fullAccess !== undefined)
-    throw new ExtensionPackageError([FULL_ACCESS_UNSUPPORTED]);
 
   await lexerInit;
   const issues = checkModuleGraph(packagePath(ext.entry), files);

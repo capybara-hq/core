@@ -18,7 +18,12 @@ import { ExtensionBlobs } from "./blobs.js";
 import { ExtensionInstalls } from "./installs.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import { PluginInstallLock } from "./locks.js";
-import { type ExtensionPackage, permissionSetOfPackage, readExtensionPackage } from "./package.js";
+import {
+  type ExtensionPackage,
+  permissionSetOfPackage,
+  readExtensionPackage,
+  reviewPackageClient,
+} from "./package.js";
 import type { PermissionSet } from "./permission-set.js";
 import type {
   IsolationStatus,
@@ -59,12 +64,9 @@ import { REVOCATION_ENFORCED, revocationView } from "./revocation-leases.js";
  * enforce from 1.5a, 1.3e).
  */
 
-/**
- * The web page where a person confirms an install's permission review: the extension's admin
- * page; plan task 1.4d points this at its confirm page when that page lands.
- */
+/** The web page where a person confirms the installed revision's permission review. */
 export const permissionConfirmUrl = (name: string) =>
-  `/admin/plugins/extensions/${encodeURIComponent(name)}`;
+  `/admin/plugins/extensions/${encodeURIComponent(name)}/permissions`;
 
 const notFound = (name: string) =>
   new ApiError("extension.not_found", `Extension ${name} is not installed`);
@@ -211,6 +213,7 @@ export class ExtensionPermissions {
   async review(name: string, opts: { operator?: boolean } = {}): Promise<PermissionReviewView> {
     const installed = await this.installed(name);
     const review = await this.prepare(installed, opts.operator === true);
+    const client = reviewPackageClient(installed.pkg);
     return {
       plugin: name,
       revision: { version: installed.revision.version, sha512: installed.revision.sha512 },
@@ -222,6 +225,7 @@ export class ExtensionPermissions {
         display: review.display,
       },
       confirmUrl: permissionConfirmUrl(name),
+      ...(client !== undefined && { clientFiles: client.files }),
       isolation: await this.isolation.deployment(),
     };
   }

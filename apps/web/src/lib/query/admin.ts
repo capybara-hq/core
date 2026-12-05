@@ -21,10 +21,13 @@ import {
   getAdminExtension,
   getDeleteDataPreflight,
   getExtensionConfig,
+  getExtensionPermissionReview,
   listAdminExtensions,
   listExtensionOrgOverrides,
 } from "../admin-extensions";
 import { getPlatformInbox, getPlatformInboxCount } from "../admin-inbox";
+import { getAdminIsolation } from "../admin-isolation";
+import { getPermissionInventory } from "../admin-permission-inventory";
 import { PLATFORM_AUDIT_BLANK, type PlatformAuditFilters } from "../audit-filters";
 import {
   getCatalogItem,
@@ -48,6 +51,13 @@ import { keys } from "./keys";
 // `"deployment"` and they are fresh for `deployment` (web query cache spec §5).
 
 const d = () => keys.deployment();
+
+export const permissionInventoryQuery = () =>
+  defineQuery({
+    key: d().permissionInventory(),
+    fn: () => getPermissionInventory(),
+    freshness: "live",
+  });
 
 /** The overview's numbers (`{ orgs, accounts, attentionTotal }`). */
 export const adminOverviewQuery = () =>
@@ -75,6 +85,9 @@ export const adminOutboxDeadQuery = (after?: string) =>
     fn: () => listOutboxDead(after),
     freshness: "deployment",
   });
+
+export const adminIsolationQuery = () =>
+  defineQuery({ key: d().adminIsolation(), fn: () => getAdminIsolation(), freshness: "live" });
 
 /**
  * The overview's 运行状况 (replicas by role, queues, connections). Moves on its own, so `live`;
@@ -293,6 +306,14 @@ export const adminExtensionQuery = (name: string) =>
     freshness: "deployment",
   });
 
+/** The revision-bound permission review displayed to a super administrator. */
+export const extensionPermissionReviewQuery = (name: string) =>
+  defineQuery({
+    key: d().extensionPermissionReview(name),
+    fn: () => getExtensionPermissionReview(name),
+    freshness: "deployment",
+  });
+
 /**
  * What an extension changing in an org (enabled, disabled, configured, installed or upgraded, on
  * the deployment or in the org) changes there besides the org's extensions list: its readiness (a
@@ -324,10 +345,11 @@ export const orgExtensionChangeKeys = (orgId: string): (readonly unknown[])[] =>
 
 /**
  * What a change to an extension on the deployment changes besides the extension itself: the
- * overview's count, the super admin's inbox and its count (its permission confirmations), and in
+ * overview's count, the permission inventory, the super admin's inbox and its count, and in
  * the current org (the only one cached) its extensions and {@link orgExtensionChangeKeys}.
  */
 export const extensionChangeKeys = (orgId: string | null): (readonly unknown[])[] => [
+  keys.deployment().permissionInventory(),
   keys.deployment().adminOverview(),
   keys.deployment().adminInbox(),
   keys.deployment().adminInboxCount(),

@@ -138,8 +138,9 @@ reopened). What changes is where it is shown:
 New table, kernel schema, migration `NNNN_directory_sync_state.sql`:
 
 ```sql
-CREATE TABLE IF NOT EXISTS capybara.directory_sync_state (
-  org_id          uuid NOT NULL REFERENCES capybara.orgs(id) ON DELETE CASCADE,
+-- runs in the kernel schema (search_path), so names are unqualified; orgs.id is text
+CREATE TABLE IF NOT EXISTS directory_sync_state (
+  org_id          text NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   plugin          text NOT NULL,
   running_since   timestamptz,          -- set when a run takes the lock, cleared at its end
   last_started_at timestamptz,
@@ -147,7 +148,7 @@ CREATE TABLE IF NOT EXISTS capybara.directory_sync_state (
   last_trigger    text,                 -- schedule | changed | manual
   last_outcome    text,                 -- synced | partial | removal_blocked | failed
   last_counts     jsonb,                -- added, removed, failed, total, skippedLastOwner
-  last_error_code text,                 -- kernel words: list_failed, page_limit, cursor_loop, timeout, member_failures, changed_during_sync, no_longer_eligible
+  last_error_code text,                 -- kernel words: list_failed, page_limit, cursor_loop, timeout, member_failures, changed_during_sync, no_longer_eligible, lock_lost
   last_error      text,                 -- the extension's message, truncated to 500 chars, never a config value
   last_success_at timestamptz,
   consecutive_failures int NOT NULL DEFAULT 0,
@@ -156,33 +157,48 @@ CREATE TABLE IF NOT EXISTS capybara.directory_sync_state (
 -- org_scope policy through rls_admits(org_id); ENABLE and FORCE ROW LEVEL SECURITY in this file
 ```
 
-- `DirectorySync.run` writes the row twice. At lock acquisition it upserts `running_since`, so a
-  crash leaves a visible "running since" that the reader treats as stale once it is older than the
-  lock TTL. At the end it writes the outcome in the transaction that writes the
-  `org.directory.synced` audit row. The listing `catch` keeps its classified reason instead of only
-  logging it. Silent skips (`not_configured`, `needs_config`, Ruling A28) write nothing. The page
-  derives 未配置 from the config.
+- `DirectorySync.run` writes the row twice. At lock acquisition it upserts `running_since` and
+  `last_started_at`. A reader says `running` while `running_since` is set and either younger than
+  the lock TTL or the run's lock is still held in Redis, so a crashed run reads as not running once
+  its lock lapses, and a long run that renews its lock still reads as running. At the end it writes
+  the outcome in the transaction that writes the `org.directory.synced` audit row, only while the
+  row's `last_started_at` is still this run's start: a run that lost its lock never overwrites a
+  newer run's state. A run that loses its lock (the lease's
+  signal aborts) during the listing or the removals stops, removes nobody further and records
+  `partial` with `lock_lost`, not `list_failed`. A run that
+  throws after the listing (a database error, the outcome write itself) records `partial` or
+  `failed` with the redacted message in a separate transaction, then rethrows. The listing `catch`
+  keeps its classified reason instead of only logging it. Silent skips (`not_configured`,
+  `needs_config`, Ruling A28) write nothing. The page derives 未配置 from the config.
+- `last_error` masks every value of the org's effective secret config and of the platform's
+  running deployment config (an org copy runs without the platform's overridable secrets, but an
+  extension may still echo one), numbers included, then truncates to 500 characters.
 - People count: `count(*) FROM memberships WHERE org_id = $1 AND source = 'directory:<plugin>'`
   (live, no column). Next run: the next top of the hour (the scan's cron `0 * * * *`), shown as
   "约 14:00".
 - Routes (DTOs via `createZodDto`, error codes registered):
-  - `GET /api/v1/orgs/:orgId/extensions/:extension/directory`: the org's state (org admin;
-    `@OrgAction("org.members.manage")` as for sync).
+  - `GET /api/v1/orgs/:orgId/extensions/:extension/directory`: `{ state }`, the org's state or
+    null before the first recorded run (org admin; `@OrgAction("org.members.manage")` as for sync).
   - `GET /api/v1/admin/extensions/:name/directory/orgs?cursor=`: the platform rows (super admin;
     `asPlatform` with the `// org-filter: deployment-wide` marker): org, config source (follows /
     own copy since), people, last run, outcome, with an `attention=1` filter for the Extension tab's
     list. The 组织 tab draws it as columns of its paged `DataTable` (Pagination from 600 up, page and
-    filters in the URL).
+    filters in the URL). An unknown extension is 404 `extension.not_found`; a cursor that is not
+    a previous page's `next` is 400.
   - The manual sync stays the org route. The platform rows carry no 立即同步 (decision 2).
 - Platform tool: two operations, `extensions.directory-status` and
   `extensions.platform-directory-status`, built from the route schemas (`check:platform-ops`, parity
   test). They carry no secret.
-- Web: `directoryStateQuery(orgId, plugin)` with `live` freshness while `running_since` is set, else
-  normal. The 202 of 立即同步 invalidates it.
+- Web: `directoryStateQuery(orgId, plugin)` with `live` freshness (it polls) while `state.running`
+  is true, else normal. The 202 of 立即同步 invalidates it.
 
 Channel counts on the platform tab need one more read:
 `GET /api/v1/admin/extensions/:name/channel-connections/summary` (count, orgs, failing connections
-with their org and last error), deployment-wide, plus its Platform operation. The org tab reuses
+with their org and last error), deployment-wide, plus its Platform operation. A failing connection
+is one not switched off whose `last_error` is set: nothing writes the status `error`, a failing
+connection stays `active` while the supervisor retries, and the error clears once it holds again.
+An unknown extension is 404 `extension.not_found`. The web's `ChannelCard` still assumes
+`status === "error"`; the web batch fixes it (Tasks 8 and 9). The org tab reuses
 `channelsQuery(orgId)` filtered by platform. `/channels/new` accepts `?platform=<name>` to preselect
 the platform (today only `agentId` / `returnTo`).
 
@@ -256,7 +272,7 @@ apiUrl: platformOnly(ui(z.string().url().default(…), {
   of a section of its own. A `channel-connection` guide is linked from the 渠道 section implicitly.
 
 SDK changes (`packages/plugin-sdk`): `ConfigUiHints.capability`, the validation in
-`validateConfigUi`, a pure helper `fieldCapabilities(schema): Record<string, string[]>`, and the
+`validateConfigUi`, a pure helper `fieldExtensionPoints(schema): Record<string, string[]>`, and the
 `setupGuides[].capability` key in the package parser and JSON Schema. This is public API, so it
 needs `pnpm gen:sdk-api` and a changeset bumping `@capybara-hq/plugin-sdk` (implementation work, not
 this change). The plugin-tools check gains the `provides` cross-check. The plugins repository adds
@@ -282,7 +298,7 @@ permission groups.
 
 | Package | Change |
 |---|---|
-| `plugin-sdk` | `capability` hint + validation + `fieldCapabilities`; `setupGuides[].capability`; API report and changeset |
+| `plugin-sdk` | `capability` hint + validation + `fieldExtensionPoints`; `setupGuides[].capability`; API report and changeset |
 | `plugin-tools` | `check`: capability ids ⊆ `provides`, guide capability ⊆ `provides` |
 | `kernel` | migration `directory_sync_state` (RLS); `DirectorySync` writes the state; two directory routes, the channel summary route, their Platform operations; `provides` in the admin extension view; error codes |
 | `web` | `CAPABILITY_PANELS`; directory columns on the plugin's 组织 tab; `ExtensionCapabilitySection` (page and Sheet variants) replacing `ExtensionConfigSection` + `ExtensionDeploymentConfig` on the tabs; `ConfigForm` gains a `fields` filter (draw a subset of top-level keys); org copies per section; directory state UI; replicas into 运行状态; 扩展详情 as `FormSection`; 登录 Sheet on 部署设置; `/channels/new?platform=`; i18n zh / en |
@@ -385,7 +401,7 @@ the plugins.
 ## Test plan
 
 - SDK: `validateConfigUi` accepts `capability` on top-level deployment fields, rejects it elsewhere
-  and at other levels; `fieldCapabilities` unit tests; plugin-tools check red on a point not in
+  and at other levels; `fieldExtensionPoints` unit tests; plugin-tools check red on a point not in
   `provides` (proven red first).
 - Kernel integration: a failed listing writes `last_outcome = failed` with its code and message; a
   removal-blocked round writes `removal_blocked`; silent skips write nothing; the org route is

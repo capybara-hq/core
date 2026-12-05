@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "name": "fixture-guides-capability-unprovided",
+  "version": "0.1.0",
+  "publisher": "Capybara",
+  "description": "Fixture: an extension-deployment guide for a point the extension does not provide",
+  "setupGuides": [
+    { "id": "directory", "place": "extension-deployment", "capability": "identity-source@1" }
+  ]
+}

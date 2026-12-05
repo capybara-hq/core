@@ -12,6 +12,7 @@ import NotFound from "../not-found";
 import { AttentionSection } from "./overview/AttentionSection";
 import { AuditSection } from "./overview/AuditSection";
 import { HealthSection } from "./overview/HealthSection";
+import { IsolationSection } from "./overview/IsolationSection";
 import { UsageSection, useAdminUsage, weekRuns } from "./overview/UsageSection";
 
 /**
@@ -56,6 +57,7 @@ function AdminOverview({ pollHealth }: { pollHealth: boolean }) {
       )}
       <AttentionSection />
       <HealthSection poll={pollHealth} />
+      <IsolationSection poll={pollHealth} />
       <UsageSection />
       <AuditSection />
       <Text variant="prose" tone="muted">

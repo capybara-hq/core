@@ -43,6 +43,7 @@ import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { KERNEL_ROOT_LOGGER, REDIS } from "../../src/infra/tokens.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
 import { DirectorySync } from "../../src/orgs/directory-sync.js";
+import { DirectorySyncStates } from "../../src/orgs/directory-sync-state.js";
 import { InvitationsService } from "../../src/orgs/invitations.service.js";
 import { MembersService } from "../../src/orgs/members.service.js";
 import { Offboarding, type OffboardingRunControl } from "../../src/orgs/offboarding.js";
@@ -402,7 +403,7 @@ export function orgKernelTransaction<T>(
 
 /**
  * A `DirectorySync` over a running kernel's providers, with test overrides (its own Redis client,
- * org extension configs, offboarding or queue).
+ * org extension configs, offboarding, queue, lock service or sync state writer).
  */
 export function directorySyncFor(
   k: { app: { get(c: unknown): unknown } },
@@ -411,6 +412,8 @@ export function directorySyncFor(
     orgExtensionConfigs?: ConstructorParameters<typeof DirectorySync>[4];
     offboarding?: ConstructorParameters<typeof DirectorySync>[7];
     queue?: ConstructorParameters<typeof DirectorySync>[9];
+    lockService?: ConstructorParameters<typeof DirectorySync>[10];
+    states?: ConstructorParameters<typeof DirectorySync>[12];
   } = {},
 ): DirectorySync {
   const get = <T>(c: unknown) => k.app.get(c) as T;
@@ -425,8 +428,9 @@ export function directorySyncFor(
     o.offboarding ?? get(Offboarding),
     get(OrgLock),
     o.queue ?? get(getQueueToken(MAINTENANCE_QUEUE_NAME)),
-    get(LockService),
+    o.lockService ?? get(LockService),
     get(KERNEL_ROOT_LOGGER),
+    o.states ?? get(DirectorySyncStates),
   );
 }
 

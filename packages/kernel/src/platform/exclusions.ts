@@ -72,12 +72,6 @@ export const PLATFORM_EXCLUSIONS: readonly {
       "Delivers other orgs' config copies of an extension (which differ, which secrets each holds) to the super admin's browser; an agent works in its own org",
   },
   {
-    route: "POST /api/v1/admin/extensions/:name/approve",
-    category: "human-only",
-    reason:
-      "Human security consent (superseded by POST /api/v1/admin/extension-permissions/:name/approve, removed with the web confirm page of plan task 1.4d): approves an extension's legacy permission snapshot",
-  },
-  {
     route: "POST /api/v1/admin/extension-permissions/:name/approve",
     category: "human-only",
     reason:

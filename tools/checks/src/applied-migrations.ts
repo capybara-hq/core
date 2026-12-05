@@ -78,6 +78,18 @@ export const RENUMBERED_MIGRATIONS: readonly Renumbered[] = [
     reason:
       "main's #1474 took 0239; the integration branch feat/extension-login-provisioning was never released",
   },
+  {
+    from: "packages/kernel/src/migrations/0240_extension_db_logins.sql",
+    to: "packages/kernel/src/migrations/0241_extension_db_logins.sql",
+    reason:
+      "main took 0240 (directory_sync_state); the integration branch feat/extension-login-provisioning was never released",
+  },
+  {
+    from: "packages/kernel/src/migrations/0241_extension_db_login_reconcile.sql",
+    to: "packages/kernel/src/migrations/0242_extension_db_login_reconcile.sql",
+    reason:
+      "main took 0240 (directory_sync_state); the integration branch feat/extension-login-provisioning was never released",
+  },
 ];
 
 /** Drops the `R100` lines of `nameStatus` that match an entry of `renumbered` exactly. */
@@ -138,13 +150,43 @@ export function diffAppliedMigrations(cwd: string, base: string): Finding[] {
 }
 
 /**
+ * Drops the added files (an `A` entry, or the destination of a `C` / `R` entry) that already exist
+ * at `mainRef` under the same path: they were numbered and checked when they landed on `main`, and
+ * reach a PR's diff only because the branch merged `main` while the PR targets a long-lived
+ * integration branch that has not. With no `onMain` predicate the diff is returned as is.
+ */
+export function withoutFilesOnMain(
+  nameStatus: string,
+  onMain: ((path: string) => boolean) | undefined,
+): string {
+  if (onMain === undefined) return nameStatus;
+  return nameStatus
+    .split("\n")
+    .filter((line) => {
+      const parts = line.split("\t");
+      const kind = parts[0]?.[0];
+      const added = kind === "A" ? parts[1] : kind === "C" || kind === "R" ? parts[2] : undefined;
+      return added === undefined || !onMain(added);
+    })
+    .join("\n");
+}
+
+/**
  * plugin-tools' `migration-number-behind-base` on the same diff as {@link diffAppliedMigrations}:
  * every migration the branch adds to {@link isMigrationFile}'s directories (committed or not) is
  * numbered above the highest number of its directory at `<base>` itself (`git ls-tree <base>`, so
  * a number the base released after the branch started counts). With a local `origin/main` as the
  * base this catches a number that main took meanwhile before CI's merge commit does.
+ *
+ * A file that already exists at `mainRef` (default `origin/main`, never fetched; when the ref does
+ * not resolve nothing is exempt) is not new: a PR into an integration branch that merged `main`
+ * would otherwise be held to numbers above the integration branch's own highest for main's files.
  */
-export function diffNewMigrationNumbers(cwd: string, base: string): Finding[] {
+export function diffNewMigrationNumbers(
+  cwd: string,
+  base: string,
+  mainRef = "origin/main",
+): Finding[] {
   const listed = new Map<string, string[]>();
   const baseNames: BaseMigrationNames = (dir) => {
     let names = listed.get(dir);
@@ -157,5 +199,30 @@ export function diffNewMigrationNumbers(cwd: string, base: string): Finding[] {
     }
     return names;
   };
-  return checkMigrationNumbers(workingTreeNameStatus(cwd, base), isMigrationFile, baseNames);
+  const mainResolves = (() => {
+    try {
+      git(cwd, ["rev-parse", "--verify", "--quiet", `${mainRef}^{commit}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  const onMain = mainResolves
+    ? (path: string) => {
+        try {
+          execFileSync("git", ["cat-file", "-e", `${mainRef}:${path}`], {
+            cwd,
+            stdio: "ignore",
+          });
+          return true;
+        } catch {
+          return false;
+        }
+      }
+    : undefined;
+  return checkMigrationNumbers(
+    withoutFilesOnMain(workingTreeNameStatus(cwd, base), onMain),
+    isMigrationFile,
+    baseNames,
+  );
 }

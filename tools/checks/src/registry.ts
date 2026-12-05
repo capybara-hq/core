@@ -129,6 +129,15 @@ export const CHECKS: readonly CheckEntry[] = [
     inAll: true,
   },
   {
+    name: "compose-env",
+    cli: "compose-env",
+    ciMode: "full",
+    reason: CHEAP,
+    description:
+      "No compose file gives a kernel service a CAPYBARA_* variable the kernel config does not know.",
+    inAll: true,
+  },
+  {
     name: "sigstore-root",
     cli: "sigstore-root",
     ciMode: "full",

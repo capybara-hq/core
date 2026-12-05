@@ -172,10 +172,42 @@ export function describeReview(r: PluginReview): string[] {
     out.push(
       `Extension ${e.name} ${e.version}: ${EXTENSION_ACTION_TEXT[e.action](e.currentVersion)}`,
     );
-    for (const g of e.permissions) {
-      out.push(`  permissions (${g.sensitive ? "sensitive" : "standard"}): ${g.items.join(", ")}`);
+    if (e.revision !== undefined) {
+      const { display, blocked } = e.revision;
+      if (display.rows.length === 0) out.push("  permissions: none");
+      for (const risk of [
+        "fullAccess",
+        "custodian",
+        "sensitive",
+        "standard",
+        "informational",
+        null,
+      ]) {
+        const rows = display.rows.filter((row) => row.risk === risk);
+        if (rows.length === 0) continue;
+        const label = risk === "fullAccess" ? "full access" : (risk ?? "unknown risk");
+        out.push(`  permissions (${label}):`);
+        for (const row of rows) {
+          out.push(`    ${row.key}${row.en ? ` — ${row.en}` : ""}`);
+        }
+      }
+      for (const [realm, reasons] of Object.entries(display.execution.realms)) {
+        out.push(`  ! Full access in the ${realm} realm: ${reasons.join(", ")}`);
+        if (reasons.includes("host.no-isolation")) {
+          out.push(
+            "    The host has no isolation supervisor. Check with: capybara doctor isolation",
+          );
+        }
+      }
+      if (blocked !== undefined) out.push(`  ! Permission approval blocked: ${blocked}`);
+    } else {
+      for (const g of e.permissions) {
+        out.push(
+          `  permissions (${g.sensitive ? "sensitive" : "standard"}): ${g.items.join(", ")}`,
+        );
+      }
+      if (e.permissions.length === 0) out.push("  permissions: none");
     }
-    if (e.permissions.length === 0) out.push("  permissions: none");
     for (const k of e.added) out.push(`  + ${k}`);
     for (const k of e.removed) out.push(`  - ${k}`);
     for (const w of e.warnings) {
@@ -235,7 +267,8 @@ export function describeReview(r: PluginReview): string[] {
  * [--yes]`: prepares the import (reads and checks the whole package or git
  * folder, stages it; git goes through the same network rules as the API, `marketplaces.*`), prints
  * the review (source, digest, provenance, extension permissions, skills, connector templates,
- * dependencies) and, after `--yes` or an interactive yes, confirms it, which also installs and
+ * dependencies) and confirms it after an explicit full-access acknowledgement, or after
+ * `--yes` or an interactive yes when no acknowledgement is required. This also installs and
  * enables the plugin's extension on the deployment (left disabled, and said why, while another
  * enabled extension provides one of its single-provider extension points). Acts as the
  * CLI operator (no account, like `capybara extensions install`). Exit code: 0 / 1 (failure, not
@@ -267,18 +300,31 @@ export async function runPluginsImport(
                 ...(t.version !== undefined && { version: t.version }),
               });
       io.stdout.write(`${describeReview(prepared.review).join("\n")}\n`);
-      if (!opts.yes) {
-        io.stdout.write(`Import ${prepared.review.name} ${prepared.review.version}? [y/N] `);
+      const revision = prepared.review.extension?.revision;
+      const fullAccessAcknowledgement =
+        revision !== undefined && revision.acknowledge.length > 0
+          ? { reviewHash: revision.hash, realms: revision.acknowledge }
+          : undefined;
+      let confirmed = opts.yes === true;
+      if (fullAccessAcknowledgement !== undefined) {
+        const phrase = `acknowledge ${fullAccessAcknowledgement.realms.join(" ")}`;
+        io.stdout.write(`To acknowledge full access and import this plugin, type "${phrase}": `);
+        confirmed = (await readLine(io.stdin))?.trim() === phrase;
+      } else if (!confirmed) {
+        const name = printable(`${prepared.review.name} ${prepared.review.version}`);
+        io.stdout.write(`Import ${name}? [y/N] `);
         const answer = (await readLine(io.stdin))?.trim().toLowerCase();
-        if (answer !== "y" && answer !== "yes") {
-          io.stdout.write(
-            "\nNot imported (the review is kept for 24 hours; nothing else changed).\n",
-          );
-          return 1;
-        }
+        confirmed = answer === "y" || answer === "yes";
+      }
+      if (!confirmed) {
+        io.stdout.write(
+          "\nNot imported (the review is kept for 24 hours; nothing else changed).\n",
+        );
+        return 1;
       }
       const { item, deploy } = await cli.imports.confirm(null, prepared.stagingId, {
         reviewHash: prepared.review.reviewHash,
+        ...(fullAccessAcknowledgement === undefined ? {} : { fullAccessAcknowledgement }),
       });
       io.stdout.write(`Imported ${item.name} ${item.latestVersion} into the catalog.\n`);
       // The orgs its scope turns it on in converge: the confirm's commit (or the extension's deploy)

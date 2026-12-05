@@ -335,28 +335,37 @@ prepares the host and runs it (`precheck` before any change, `preflight` after).
   needs a rehearsed schema-compatible image and proof that the older host cannot run isolated
   revisions in-process. Keep ingress fenced until required policy and trusted-path canaries pass.
 
-#### Permission-model rollout after implementation
+#### Permission-model rollout
 
-Use the [2026-12-04 permission model](../superpowers/specs/2026-12-04-extension-permission-model-design.md)
-when the enforcing release ships.
+The [2026-12-04 permission model](../superpowers/specs/2026-12-04-extension-permission-model-design.md)
+ships in shadow mode first: grants are recorded and decisions computed, while the legacy approval
+snapshot still decides admission (deployment details:
+[README.md](README.md#extension-permissions)). For every release in shadow mode:
 
 - From the new image against shared PostgreSQL, run one-shot `capybara bootstrap review` and
-  `capybara bootstrap approve --review-hash <hash>` before serving rollout, in the init stage
-  with migrate. Review declared purposes, org scope, provenance and isolated fit. Inventory
-  lists legacy revisions pending **Republish with purposes**. First start uses this same CLI
-  init. If approval is missing, startup prints the exact batch hash and approve command.
-- Publish preseedable hashes for reviewed shipped batches and host profiles in the release notes.
-  Use `capybara bootstrap review --print-review` for the deployment's exact
-  `bootstrap.approvedReviews` entry. An operator who deliberately configures that hash records
-  consent as **operator (config)** in audit. Shipped pins provide content and review inputs.
-- Verify the supervisor before moving traffic to isolated revisions. A deliberately
-  non-isolated host needs a grant covering `host.no-isolation` for each in-process revision.
-  A configured but failing supervisor fails closed. Drain to isolation and retire the host
-  exception once the supervisor can serve the revision.
+  `capybara bootstrap approve --review-hash <hash>` in the init stage with migrate, before serving
+  rollout. Review declared purposes, org scope, provenance and isolated fit. Inventory lists legacy
+  revisions pending **Republish with purposes**. When the batch is not approved, startup logs the
+  exact batch hash and approve command and keeps serving.
+- Publish the preseedable bootstrap hashes (with and without isolation configured; see
+  [The bootstrap review preseed](#the-bootstrap-review-preseed)) in the release notes. Use
+  `capybara bootstrap review --print-review` for the deployment's exact `bootstrap.approvedReviews`
+  entry. An operator who deliberately configures that hash records consent as **operator
+  (config)** in audit. Shipped pins provide content and review inputs.
 - Publish provenance as evidence. Same verified publisher can continue a live full-access
   decision only for the same realm with a subset of forcing keys and otherwise eligible
   permissions and bilingual purposes. `pin-only` verifies bytes and requires fresh approval
   on upgrades without publisher continuity.
+- Say in the release notes that revocation is recorded and audited but not enforced
+  (`enforced: false`), and that `capybara extensions approve`
+  without `--review-hash` records no grant.
+
+When the enforcing release ships (plan row 1.5a), add:
+
+- Verify the supervisor before moving traffic to isolated revisions. A deliberately
+  non-isolated host needs a grant covering `host.no-isolation` for each in-process revision.
+  A configured but failing supervisor fails closed. Drain to isolation and retire the host
+  exception once the supervisor can serve the revision.
 - Fence old binaries before enforcing revision grants and making legacy snapshots unusable.
   Use a rehearsed grant-aware rollback image with exact revision grants. Check required
   providers and fail-closed policy on every serving role. Keep performance benchmarks advisory.

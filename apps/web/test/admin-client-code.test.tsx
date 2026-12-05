@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { declaredPermissions, type StaticExtensionManifest } from "../src/lib/catalog";
+import type { ExtensionPermissionReview } from "../src/lib/permission-review";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
@@ -409,6 +410,13 @@ describe("declaredPermissions (the org-upload confirm)", () => {
     ]);
   });
 
+  it("raw egress is a sensitive full-access group of its own", () => {
+    const purpose = { zh: "原因", en: "Why" };
+    expect(declaredPermissions(manifest({ fullAccess: { rawEgress: { purpose } } }))).toEqual([
+      { category: "fullAccess", items: ["raw network egress"], sensitive: true },
+    ]);
+  });
+
   it("personal inbox items are a group of their own, not sensitive", () => {
     expect(declaredPermissions(manifest({ inbox: true }))).toEqual([
       { category: "inbox", items: ["personal inbox items"], sensitive: false },
@@ -478,102 +486,58 @@ describe("declaredPermissions (the org-upload confirm)", () => {
 });
 
 describe("客户端代码 with sizes in the reviews", () => {
-  const PENDING_ID = "33333333-3333-4333-8333-333333333333";
-  const pendingItem = {
-    id: PENDING_ID,
-    name: "theme-neon",
-    publisher: "Neon",
-    displayName: null,
-    description: "",
-    scope: "optional",
-    scopeOrgs: [],
-    builtin: false,
-    disabled: false,
-    shownToOthers: true,
-    enabledOrgs: 0,
-    pending: true,
-    permissionsHash: "ph1",
-    latestVersion: "1.0.0",
-    versions: ["1.0.0"],
-    installs: 0,
-    source: "file",
-    marketplaceId: null,
-    latestMarketplaceVersion: null,
-    newerInMarketplace: false,
-    contentChanged: false,
-    componentCounts: { extension: 1, skills: 0, connectorTemplates: 0, agentTemplates: 0 },
-    sourceFormat: "capybara",
-    updatedAt: "2026-11-01T00:00:00.000Z",
-  };
-  const manifest = {
-    name: "theme-neon",
-    version: "1.0.0",
-    publisher: "Neon",
-    description: "",
-    extension: {
-      entry: "./dist/index.mjs",
-      manifest: {
-        name: "theme-neon",
-        version: "1.0.0",
-        sdk: "^0.1.0",
-        provides: [],
-        requires: [],
-        optional: [],
-        permissions: { client: true, ui: { components: ["brand"] } },
-      },
-      client: {
-        entry: "./dist/client/client.mjs",
-        styles: ["./dist/client/styles/neon.css"],
-      },
-    },
-  };
-
   it("the permission confirmation lists the pending build's files with sizes and the total", async () => {
-    resetNavigation("/admin/plugins/pending");
-    stubApi({
-      "GET /api/v1/admin/catalog/items?pending=true": () =>
-        json(200, { items: [pendingItem], nextOffset: null }),
-      "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [] }),
-      "GET /api/v1/admin/catalog/items": () =>
-        json(200, { items: [pendingItem], nextOffset: null }),
-      [`GET /api/v1/admin/catalog/items/${PENDING_ID}`]: () =>
-        json(200, {
-          item: { ...pendingItem, packageName: null, deletedAt: null },
-          versions: [
+    const page = "/admin/plugins/extensions/theme-neon/permissions";
+    const review: ExtensionPermissionReview = {
+      plugin: "theme-neon",
+      confirmUrl: page,
+      revision: { version: "2.0.0", sha512: "b".repeat(128) },
+      isolation: "not_configured",
+      clientFiles: [
+        { path: "./dist/client/client.mjs", size: 2048 },
+        { path: "./dist/client/styles/neon.css", size: 512 },
+      ],
+      review: {
+        hash: `review:v1:${SHA}`,
+        acknowledge: ["browser"],
+        display: {
+          rows: [
             {
-              version: "1.0.0",
-              source: "file",
-              sourceRef: "upload",
-              integrity: null,
-              contentDigest: null,
-              sourceDetail: null,
-              manifest,
-              size: 4096,
-              extensionSha256: SHA,
-              importedAt: "2026-11-01T00:00:00.000Z",
-              client: {
-                files: [
-                  { path: "./dist/client/client.mjs", bytes: 2048 },
-                  { path: "./dist/client/styles/neon.css", bytes: 512 },
-                ],
-                totalBytes: 2560,
-                apiVersion: 1,
-              },
+              key: "ui.component:brand",
+              zh: "显示主题品牌",
+              en: "Displays the theme's brand",
+              risk: "standard",
+              reason: null,
+              change: "added",
             },
           ],
-          hasIcon: false,
-          suggestedAppearance: null,
-        }),
+          missingPurposes: [],
+          unknownKeys: [],
+          removed: [],
+          execution: { realms: { browser: ["permissions.client"] } },
+          approvalScope: { mode: "optional", orgs: [] },
+          publisher: { evidence: "none" },
+          previous: null,
+        },
+      },
+    };
+    resetNavigation(page);
+    stubApi({
+      "GET /api/v1/admin/extension-permissions/theme-neon/review": () => json(200, review),
+      // The extension detail can still report the old build while the upgrade waits for approval.
+      "GET /api/v1/admin/extensions/theme-neon": () =>
+        json(200, ext({ client: { ...CLIENT, files: [{ path: "old.mjs", bytes: 100 }] } })),
     });
-    await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: en.catalog.admin.pending.review }));
-    const dialog = await screen.findByRole("dialog");
-    expect(await within(dialog).findByText("./dist/client/client.mjs · 2 KB")).toBeTruthy();
-    expect(within(dialog).getByText("./dist/client/styles/neon.css · 512 B")).toBeTruthy();
-    expect(within(dialog).getByText("2 files, 2.5 KB in total")).toBeTruthy();
-    // the components are their own sensitive group
-    expect(within(dialog).getByText(en.extensions.category.components)).toBeTruthy();
+    await renderRouteWithCache(page, lastStubRoutes());
+    const build = await screen.findByRole("region", { name: en.extensions.category.client });
+    expect(within(build).getByText("· ./dist/client/client.mjs · 2 KB")).toBeTruthy();
+    expect(within(build).getByText("· ./dist/client/styles/neon.css · 512 B")).toBeTruthy();
+    expect(within(build).getByText("2 files, 2.5 KB in total")).toBeTruthy();
+    expect(screen.queryByText(/old\.mjs/)).toBeNull();
+    const permissions = screen.getByRole("region", {
+      name: en.catalog.admin.permissionReview.title,
+    });
+    expect(within(permissions).getByText("ui.component:brand")).toBeTruthy();
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 

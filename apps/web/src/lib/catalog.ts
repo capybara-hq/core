@@ -4,6 +4,7 @@ import type { SuggestedAppearance } from "./appearance";
 import type { Owner, PlatformComponentKind } from "./components";
 import type { ExtensionUnavailableReason, PermissionGroup, PermissionItem } from "./extensions";
 import type { PersonRef } from "./people";
+import type { FullAccessAcknowledgement, RevisionPermissionReview } from "./permission-review";
 
 /**
  * The platform catalog (kernel `catalog/*.controller.ts`). Every catalog item is a plugin: an
@@ -135,6 +136,7 @@ export interface StaticExtensionManifest {
     agents?: { read: true };
     conversations?: { subjects: true };
     people?: { read: true };
+    fullAccess?: { rawEgress?: { purpose: { zh: string; en: string } } };
   };
   /** The config fields the extension declares (SDK `StaticConfigField`). */
   config?: { deployment: StaticConfigField[] };
@@ -414,6 +416,7 @@ export interface PluginReviewExtension {
    * key with its size, entry first; absent without client code.
    */
   client?: PluginReviewClient;
+  revision?: RevisionPermissionReview;
 }
 
 /** The client code of an extension in an import review (kernel `PluginReviewClient`). */
@@ -1001,9 +1004,26 @@ export const chosenByDefault = (c: OrgCatalogTemplate): boolean => !c.defaultOff
 /** A connector reference or described need for the org's plugin review. */
 export type OrgCatalogAgentConnectorNeed = { template: string } | { label: string; host?: string };
 
+/** Org admin projection of the active grant, from the draft shared permission schemas. */
+export interface FullAccessDisclosure {
+  approvedRevision: { version: string };
+  realms: ("server" | "browser" | "device")[];
+  reasons: (
+    | "host_no_isolation"
+    | "provider_contract"
+    | "client_code"
+    | "device_host"
+    | "declared"
+  )[];
+  approverAuthority: "super_admin" | "operator" | "auto";
+  approvedAt: string;
+}
+
 /** `GET /orgs/:orgId/catalog/:itemId` (kernel `OrgCatalogDetail`, latest version). */
 export interface OrgCatalogDetail {
   item: OrgCatalogItem;
+  /** Null for members and other orgs. Older responses omit the projection. */
+  fullAccessDisclosure?: FullAccessDisclosure | null;
   hasIcon: boolean;
   /** The plugin's extension (its name), null without one. */
   extension: string | null;
@@ -1343,6 +1363,7 @@ export const confirmPluginImport = (
     reviewHash: string;
     scope?: PluginScope;
     orgs?: string[];
+    fullAccessAcknowledgement?: FullAccessAcknowledgement;
   },
 ) => apiFetch<PluginConfirmResult>(`${admin}/imports/${enc(stagingId)}/confirm`, post(body));
 
@@ -1373,7 +1394,11 @@ export interface PlatformImportUpdateResult {
  */
 export const confirmImportUpdate = (
   stagingId: string,
-  body: { reviewHash: string; diffHash: string },
+  body: {
+    reviewHash: string;
+    diffHash: string;
+    fullAccessAcknowledgement?: FullAccessAcknowledgement;
+  },
 ) => apiFetch<PlatformImportUpdateResult>(`${admin}/imports/${enc(stagingId)}/update`, post(body));
 
 /** The import page of a staged import (it loads the review with {@link getStagedImport}). */
@@ -1854,6 +1879,11 @@ export function declaredPermissions(
       items: p.conversations?.subjects === true ? ["conversations of its own subjects"] : [],
     },
     { category: "people", items: p.people?.read === true ? ["members' names and avatars"] : [] },
+    {
+      category: "fullAccess",
+      items: p.fullAccess?.rawEgress ? ["raw network egress"] : [],
+      sensitive: true,
+    },
   ];
   return groups
     .filter((g) => g.items.length > 0)

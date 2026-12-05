@@ -93,3 +93,28 @@ describe("PermissionReview with loopback port grants", () => {
     });
   }
 });
+
+describe("PermissionReview with raw egress", () => {
+  const purpose = { zh: "WebSocket 长连接", en: "WebSocket long connection" };
+  // what the kernel's permissionGroups returns for `permissions.fullAccess.rawEgress`
+  const groups: PermissionGroup[] = [
+    {
+      category: "fullAccess",
+      sensitive: true,
+      items: ["raw network egress"],
+      entries: [{ value: "raw network egress", sensitive: true, reason: "raw_egress", purpose }],
+    },
+  ];
+  for (const [locale, title, item] of [
+    ["zh", "完全访问", "原始网络连接：WebSocket 长连接"],
+    ["en", "Full access", "Raw network connections: WebSocket long connection"],
+  ] as const) {
+    it(`${locale}: a sensitive full-access row with the declared purpose`, () => {
+      renderPage(<PermissionReview plugin="lark" groups={groups} />, { locale });
+      expect(screen.getByText(title)).toBeTruthy();
+      expect(screen.getByText(`· ${item}`)).toBeTruthy();
+      expect(screen.queryByText("· raw network egress")).toBeNull();
+      expect(screen.getAllByText(locale === "zh" ? "敏感" : "Sensitive").length).toBeGreaterThan(0);
+    });
+  }
+});

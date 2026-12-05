@@ -39,6 +39,8 @@ const SANDBOX_FAKE = kernelFixture("device-fake");
 /** An object store declared in the config list: reviewed like any config-declared extension. */
 const OBJECT_STORE = fakeExtensionEntry("fake-object-store");
 const BAD_CONFIG = kernelFixture("badconfig");
+/** Declares `permissions.fullAccess.rawEgress` with a purpose. */
+const RAW_EGRESS = kernelFixture("raw-egress");
 
 let pg: TestContainer;
 let staticFixtureRoot: string;
@@ -59,6 +61,7 @@ beforeAll(async () => {
       SANDBOX_FAKE,
       OBJECT_STORE,
       BAD_CONFIG,
+      RAW_EGRESS,
     ].map(async (entry, index) => {
       staticFixtures.set(
         entry,
@@ -250,6 +253,24 @@ describe("capybara extensions review / approve", () => {
     expect((await snapshots()).find((s) => s.plugin === "fake-object-store")).toMatchObject({
       source: "cli",
     });
+  }, 120_000);
+
+  it("raw egress is listed as sensitive with its purpose and approved like any permission", async () => {
+    const line =
+      "  + permissions.fullaccess.rawegress  (sensitive): Talks to the Docker Engine over node:http";
+    const review = await run(["extensions", "review"], "", [RAW_EGRESS]);
+    expect(review.code, review.stderr).toBe(0);
+    expect(review.stdout.split("\n")).toContain(line);
+    const listing = await run(["extensions", "approve", "raw-egress"], "n\n", [RAW_EGRESS]);
+    expect(listing.code).toBe(1);
+    expect(listing.stdout.split("\n")).toContain(line);
+    const approve = await run(["extensions", "approve", "raw-egress", "--yes"], "", [RAW_EGRESS]);
+    expect(approve.code, approve.stderr).toBe(0);
+    expect((await snapshots()).find((s) => s.plugin === "raw-egress")).toMatchObject({
+      source: "cli",
+    });
+    const after = await run(["extensions", "review"], "", [RAW_EGRESS]);
+    expect(after.stdout).toMatch(/no extensions await/i);
   }, 120_000);
 });
 

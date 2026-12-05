@@ -4,6 +4,7 @@ import { checkAgentDocs } from "../agent-docs.js";
 import { checkAgentDocsBudget } from "../agent-docs-budget.js";
 import { BOOTSTRAP_COMPOSE_FILES, checkBootstrap } from "../bootstrap.js";
 import { checkBootstrapPreseed } from "../bootstrap-preseed.js";
+import { checkComposeEnv } from "../compose-env.js";
 import { checkComposeHaproxyRepo } from "../compose-haproxy.js";
 import { checkConfigDocs } from "../config-docs.js";
 import {
@@ -52,6 +53,7 @@ export const RUNNERS: Record<string, NamedCheck> = {
       ...(await checkBootstrapPreseed(root)),
     ],
   },
+  "compose-env": { name: "Compose kernel environment", run: () => checkComposeEnv(root) },
   i18n: {
     name: "UI copy",
     run: () => [

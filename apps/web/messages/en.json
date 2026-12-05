@@ -3563,7 +3563,8 @@
       "inbox": "Personal inbox items",
       "agents": "Agents a member may use",
       "conversations": "Conversations of its own subjects",
-      "people": "Members' names and avatars"
+      "people": "Members' names and avatars",
+      "fullAccess": "Full access"
     },
     "configFirstHint": "This extension won't work in the organization until you fill in the organization's own copy of its configuration below",
     "sync": "Sync now",
@@ -3576,6 +3577,8 @@
       "loopbackItem": "Local ports on the device (loopback)",
       "siteAccessItem": "Website actions with approval",
       "hostServiceItem": "Run {service} on the owner's machine outside the sandbox",
+      "rawEgressItem": "Raw network connections outside the platform's network gateway",
+      "rawEgressPurpose": "Raw network connections: {purpose}",
       "added": "Added permissions",
       "removed": "Removed permissions",
       "none": "No permissions declared.",
@@ -3599,7 +3602,8 @@
         "device_access": "runs its own long-lived services in conversations' devices",
         "device_loopback_ports": "its device services may be granted local ports of the person's own device",
         "device_host_service": "its device services may run on the person's own machine outside the sandbox",
-        "device_site_access": "its device services may ask to run scripts or read or change site data, subject to the conversation's permission profile"
+        "device_site_access": "its device services may ask to run scripts or read or change site data, subject to the conversation's permission profile",
+        "raw_egress": "opens network connections itself, outside the platform's network rules (full access on the server)"
       },
       "warnings": "Migration warnings",
       "warningsHint": "Extension migrations should only expand: old and new versions run side by side on different replicas, so destructive migrations can break the old version or lose data.",
@@ -4586,6 +4590,30 @@
         },
         "retry": "Retry"
       },
+      "isolation": {
+        "title": "Extension isolation",
+        "failed": "Could not read isolation status.",
+        "states": {
+          "not_configured": "Isolation not enabled",
+          "available": "Isolation enabled",
+          "failing": "Isolation check failed",
+          "unknown": "Waiting for isolation checks"
+        },
+        "checks": {
+          "guard_reachability": "The isolation guard is unreachable",
+          "engine_runtime": "The dedicated engine runtime check failed",
+          "image": "The runtime image check failed",
+          "postgres_socket": "The PostgreSQL socket check failed",
+          "unknown": "The supervisor check failed"
+        },
+        "replicaNotConfigured": "Replica {replica} has no isolation supervisor",
+        "lastChecked": "Last checked",
+        "replicaFailure": "Replica {replica} · {check}",
+        "paused": "Paused plugins",
+        "pausedPlugin": "{plugin} {version} · {replicas}",
+        "postgres": "For PostgreSQL outside the Compose stack, add {external}. For bundled PostgreSQL, add {bundled}.",
+        "preflight": "Host preflight"
+      },
       "health": {
         "title": "Health",
         "failed": "Could not load health.",
@@ -5479,6 +5507,7 @@
         "rawDetail": "Raw error"
       },
       "approve": {
+        "configuredApproval": "An operator approves extensions declared in the startup configuration on the deployment.",
         "title": "Approve permissions",
         "hint": "This version asks for more than what was approved (or was never approved). The extension loads only after approval.",
         "ack": "I understand the sensitive items",
@@ -5782,6 +5811,30 @@
     "invalidTitle": "Invitation link no longer valid",
     "invalidHint": "Ask the org admin who invited you to send a new invitation.",
     "goHome": "Go to {product}"
+  },
+  "pluginFullAccessDisclosure": {
+    "title": "Approved full access",
+    "revision": "Approved version",
+    "realms": "Runs with full access in",
+    "realm": {
+      "server": "Server",
+      "browser": "Browser",
+      "device": "Device"
+    },
+    "approvedBy": "Approved by",
+    "authority": {
+      "super_admin": "Super administrator",
+      "operator": "Platform operator",
+      "auto": "Automatic approval"
+    },
+    "approvedAt": "Approved at",
+    "reason": {
+      "host_no_isolation": "The host has no isolation supervisor, so the extension runs in the platform server process.",
+      "provider_contract": "A capability provided by the extension requires access to the platform server process.",
+      "client_code": "The extension runs code in the platform’s browser page with access to that page.",
+      "device_host": "The extension runs a service on the device outside its sandbox.",
+      "declared": "The extension declares a capability that requires the platform server process’s privileges."
+    }
   },
   "catalog": {
     "scope": {
@@ -6225,7 +6278,63 @@
       "tabs": {
         "installed": "Installed",
         "market": "Marketplace",
-        "pending": "Pending"
+        "pending": "Pending",
+        "inventory": "Permissions"
+      },
+      "permissionInventory": {
+        "title": "Permission inventory",
+        "plugin": "Plugin",
+        "statusTitle": "Permission status",
+        "shadowTitle": "Shadow decision",
+        "empty": "No installed revisions to show.",
+        "unavailable": "Could not read the permission inventory.",
+        "required": "Required",
+        "requiredWaiting": "Required plugins would wait for approval: {plugins}",
+        "pendingRevision": "Revision waiting for permission review",
+        "candidate": "Pending revision {version}",
+        "legacy": "Current approval: {status}",
+        "legacyApproved": "Approved",
+        "legacyPending": "Pending",
+        "wouldServe": "Would serve",
+        "wouldWait": "Would wait for review",
+        "differs": "Differs from current approval",
+        "replica": "{replica} · {version} · {placement}",
+        "replicaNoSupervisor": "{replica} has no isolation supervisor",
+        "placementDiffers": "Placement differs from the current runtime",
+        "hostReasonRetired": "The previous approval to run without isolation was withdrawn. Review this revision again.",
+        "uncovered": "{realm} permissions that need approval",
+        "realm": {
+          "server": "Server",
+          "browser": "Browser",
+          "device": "Device"
+        },
+        "replicaFailing": "{replica} failed its isolation check",
+        "unsupportedHost": "Unsupported host",
+        "artifact": "Revision details",
+        "source": "Source: {source}",
+        "shadowRevocation": "Revocation is in shadow mode. The platform still uses the previous approval to decide what runs.",
+        "disableExtension": "Open extension settings to disable it",
+        "serving": "Remaining permissions",
+        "withdrawn": "{count, plural, one {# withdrawn key} other {# withdrawn keys}}",
+        "status": {
+          "granted": "Granted",
+          "partially_revoked": "Partially revoked",
+          "missing_grant": "Pending review",
+          "awaiting_acknowledgement": "Awaiting full-access acknowledgement",
+          "scope_exceeds_grant": "Approval scope too narrow",
+          "realm_uncovered": "Needs full-access approval",
+          "missing_purposes": "Republish with purposes",
+          "unknown_digest": "Waiting for package digest",
+          "unreadable": "Package unavailable"
+        },
+        "placement": {
+          "in_process": "In process",
+          "isolated": "Isolated",
+          "unavailable": "Unavailable",
+          "pending_review": "Pending review",
+          "client_only": "Client only",
+          "declarative": "Declarative"
+        }
       },
       "search": "Search plugins",
       "description": "A plugin bundles an extension, skills, connector templates and agent templates. Install one from a marketplace or upload it; it is installed once its permissions are confirmed.",
@@ -6333,6 +6442,58 @@
         "locked": {
           "required": "Required · always runs",
           "config": "Managed in the startup configuration"
+        }
+      },
+      "permissionReview": {
+        "title": "Permissions by risk",
+        "liveIsolation": {
+          "available": "Server isolation is available.",
+          "not_configured": "Server isolation is unconfigured on this deployment.",
+          "failing": "Server isolation is failing. Extensions that need an isolated process are unavailable while it fails.",
+          "unknown": "Server isolation status is unknown."
+        },
+        "changes": "Changes since the last approval",
+        "broadened": "New or broadened access",
+        "publisherChanged": "The publisher or its verification changed.",
+        "scopeWidened": "The plugin is now offered to a wider set of organizations ({scope}).",
+        "purposeChanged": "Changed purposes",
+        "removed": "Removed permissions",
+        "unchanged": "The reviewed permissions, publisher and organization scope are unchanged.",
+        "missingPurposes": "{count, plural, one {# permission needs a bilingual purpose} other {# permissions need bilingual purposes}}. Republish the plugin before it can receive a permission grant.",
+        "unknownKeys": "{count, plural, one {# permission is unrecognized} other {# permissions are unrecognized}}. This revision cannot receive a permission grant.",
+        "offeredTo": "Reviewed organization scope: {scope}",
+        "publisherEvidence": "Publisher verification: {evidence}",
+        "publisher": {
+          "verified": "Verified",
+          "pin_only": "Package integrity checked",
+          "none": "Unverified"
+        },
+        "scope": {
+          "named": "Selected organizations",
+          "optional": "Organizations choose",
+          "all": "All organizations"
+        },
+        "realmTitle": "Full access: {realm}",
+        "acknowledge": "I acknowledge full access to the {realm}.",
+        "realm": {
+          "server": "server",
+          "browser": "browser",
+          "device": "device"
+        },
+        "realmWarning": {
+          "server": "This plugin runs with the platform server’s privileges. It can access data and services the server can reach.",
+          "browser": "This plugin runs in the application page with the signed-in person’s browser session.",
+          "device": "This plugin runs outside the device sandbox with the device user’s privileges."
+        },
+        "hostNoIsolation": "Isolation is not enabled on this host. Run the host check before enabling isolation.",
+        "hostGuidance": "Open host preflight guidance",
+        "risk": {
+          "informational": "Informational",
+          "standard": "Standard",
+          "sensitive": "Sensitive",
+          "custodian": "Custodian",
+          "fullAccess": "Full access",
+          "unknown": "Unrecognized"
         }
       }
     },

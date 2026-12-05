@@ -237,6 +237,10 @@
               "type": "string",
               "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
             }
+          },
+          "capability": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*@\\d+$"
           }
         },
         "required": [

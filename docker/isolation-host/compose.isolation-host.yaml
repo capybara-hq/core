@@ -21,10 +21,11 @@ x-postgres-socket: &postgres-socket
 
 services:
   # init runs without the isolation config, so its bootstrap review would be for another host
-  # profile: the kernel start applies the bootstrap review preseed instead (plan task 1.3f)
+  # profile: the kernel start applies the bootstrap review preseed instead (plan task 1.3f). Not a
+  # CAPYBARA_ name: the kernel reads every CAPYBARA_* variable as config and refuses unknown keys.
   init:
     environment:
-      CAPYBARA_INIT_BOOTSTRAP_APPROVE: "false"
+      INIT_BOOTSTRAP_APPROVE: "false"
   api:
     environment: *isolation-env
     volumes: [*postgres-socket]

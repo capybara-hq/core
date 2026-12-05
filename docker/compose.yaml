@@ -40,7 +40,7 @@ name: capybara
 x-images:
   # ${CAPYBARA_IMAGE_PREFIX-...}: unset means ghcr.io; an empty value selects local tags
   # (capybara-api:<version>, as built by compose.build.yaml).
-  api: &api-image ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-api:${CAPYBARA_VERSION:-0.1.0-rc.174}
+  api: &api-image ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-api:${CAPYBARA_VERSION:-0.1.0-rc.176}
 
 x-kernel-env: &kernel-env
   CAPYBARA_DB__URL: postgres://capybara:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/capybara
@@ -308,9 +308,10 @@ services:
         # Grant the bootstrap plugins' reviewed permissions from the preseed (bootstrap.approvedReviews
         # above). A preseed that does not match this deployment's review grants nothing: the reason
         # and the command to approve are printed, and the kernel start logs them again. Skipped when
-        # the preseed is off ('[]'), and on an isolation host (CAPYBARA_INIT_BOOTSTRAP_APPROVE=false:
+        # the preseed is off ('[]'), and on an isolation host (INIT_BOOTSTRAP_APPROVE=false: a compose
+        # switch outside the CAPYBARA_ prefix, which the kernel reads as config;
         # the review depends on the host profile, so the kernel start applies it there instead)
-        if [ "$${CAPYBARA_INIT_BOOTSTRAP_APPROVE:-true}" != "true" ]; then
+        if [ "$${INIT_BOOTSTRAP_APPROVE:-true}" != "true" ]; then
           echo "init: the bootstrap preseed is applied by the kernel start on this host"
         elif [ "$${CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS}" = "[]" ]; then
           echo "init: the bootstrap preseed is off; approve the batch with capybara bootstrap review and capybara bootstrap approve --review-hash <hash>"
@@ -352,7 +353,7 @@ services:
 
   worker:
     <<: *kernel
-    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-worker:${CAPYBARA_VERSION:-0.1.0-rc.174}
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-worker:${CAPYBARA_VERSION:-0.1.0-rc.176}
     environment:
       <<: *kernel-env
     # "sandbox": only kernel roles can reach sandbox-proxy (worker: tool calls).
@@ -362,7 +363,7 @@ services:
 
   gateway:
     <<: *kernel
-    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-gateway:${CAPYBARA_VERSION:-0.1.0-rc.174}
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-gateway:${CAPYBARA_VERSION:-0.1.0-rc.176}
     environment:
       <<: *kernel-env
       # The gateway holds IM long connections and serves channel webhooks. Nothing proxies to it
@@ -394,7 +395,7 @@ services:
       - sandbox
 
   web:
-    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-web:${CAPYBARA_VERSION:-0.1.0-rc.174}
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-web:${CAPYBARA_VERSION:-0.1.0-rc.176}
     init: true
     restart: unless-stopped
     depends_on:

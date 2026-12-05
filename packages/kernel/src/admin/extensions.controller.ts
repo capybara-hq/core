@@ -1,5 +1,9 @@
 import { Controller, Delete, Get, HttpCode, Inject, Param, Post, Put, Req } from "@nestjs/common";
 import { z } from "zod";
+import {
+  ChannelConnectionSummaries,
+  type ChannelConnectionSummary,
+} from "../channels/connection-summary.js";
 import { ApiError } from "../errors.js";
 import { ExtensionAdminOps } from "../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../extensions/admin-view.js";
@@ -29,6 +33,11 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { Throttled } from "../infra/throttler/throttler.guard.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
+import {
+  AdminDirectoryOrgsParams,
+  AdminDirectoryOrgsQuery,
+} from "../orgs/directory-sync.schemas.js";
+import { type DirectorySyncOrgRow, DirectorySyncStates } from "../orgs/directory-sync-state.js";
 import type { SetupCheckState } from "../setup/setup-check-registry.js";
 import {
   DeploymentCheckPathParams,
@@ -39,20 +48,12 @@ import {
 } from "../setup/setup-checks.schemas.js";
 import { SetupChecksService } from "../setup/setup-checks.service.js";
 import {
+  AdminExtensionChannelSummaryParams,
   AdminExtensionConfigBody,
   AdminExtensionDeleteDataBody,
   AdminExtensionNamePathParams,
   AdminExtensionOrgCountsQuery,
 } from "./extensions.schemas.js";
-
-const ApproveSchema = z.object({
-  /** 安装记录的包（审阅时的 sha256）；配置声明的插件为 null。 */
-  sha256: z
-    .string()
-    .regex(/^[0-9a-f]{64}$/)
-    .nullable(),
-  reviewHash: z.string().regex(/^[0-9a-f]{16}$/),
-});
 
 const InstallSchema = z.object({
   /** 包存储里的包（上传 / npm 导入返回的 sha256）。 */
@@ -64,7 +65,6 @@ const NpmSchema = z.object({
   version: z.string().min(1).max(256).optional(),
 });
 
-class ExtensionApproveBody extends createZodDto(ApproveSchema, "ExtensionApproveBody") {}
 class ExtensionInstallBody extends createZodDto(InstallSchema, "ExtensionInstallBody") {}
 class ExtensionConfigBody extends createZodDto(AdminExtensionConfigBody, "ExtensionConfigBody") {}
 class ExtensionOrgCountsQuery extends createZodDto(
@@ -83,6 +83,18 @@ class AdminExtensionPathParamsDto extends createZodDto(
 /** The `:name` route parameter of the org-overrides list (decision R20). */
 const NameParams = z.object({ name: z.string().min(1).max(64) });
 class AdminExtensionNameParamsDto extends createZodDto(NameParams, "AdminExtensionNameParams") {}
+class AdminExtensionChannelSummaryParamsDto extends createZodDto(
+  AdminExtensionChannelSummaryParams,
+  "AdminExtensionChannelSummaryParams",
+) {}
+class AdminDirectoryOrgsParamsDto extends createZodDto(
+  AdminDirectoryOrgsParams,
+  "AdminDirectoryOrgsParams",
+) {}
+class AdminDirectoryOrgsQueryDto extends createZodDto(
+  AdminDirectoryOrgsQuery,
+  "AdminDirectoryOrgsQuery",
+) {}
 class DeploymentGuidesParamsDto extends createZodDto(
   DeploymentGuidesPathParams,
   "DeploymentGuidesPathParams",
@@ -127,6 +139,9 @@ export class AdminExtensionsController {
     @Inject(SetupChecksService) private readonly setupChecks: SetupChecksService,
     @Inject(ExtensionDbLogins) private readonly dbLogins: ExtensionDbLogins,
     @Inject(ExtensionDataPurge) private readonly dataPurge: ExtensionDataPurge,
+    @Inject(DirectorySyncStates) private readonly directoryStates: DirectorySyncStates,
+    @Inject(ChannelConnectionSummaries)
+    private readonly channelSummaries: ChannelConnectionSummaries,
   ) {}
 
   /**
@@ -182,6 +197,41 @@ export class AdminExtensionsController {
     @ZParam(AdminExtensionNameParamsDto) { name }: z.infer<typeof NameParams>,
   ): Promise<{ overrides: OrgOverrideSummary[] }> {
     return { overrides: await this.orgOverrides.listForPlugin(name) };
+  }
+
+  /**
+   * The extension's channel connections across orgs (multi-capability extension pages spec §3):
+   * how many, in how many orgs, and the failing ones (org, name, last error; at most 20). Never a
+   * connection's config. Connections are created per org on its channels page. Unknown -> 404
+   * `extension.not_found`.
+   */
+  @Get(":name/channel-connections/summary")
+  async channelSummary(
+    @ZParam(AdminExtensionChannelSummaryParamsDto)
+    { name }: z.infer<typeof AdminExtensionChannelSummaryParams>,
+  ): Promise<ChannelConnectionSummary> {
+    await this.admin.assertKnown(name);
+    return this.channelSummaries.forPlugin(name);
+  }
+
+  /**
+   * The orgs where the extension is enabled, with their directory sync state (multi-capability
+   * extension pages spec §3), by org name: whether each follows the platform's config or keeps its
+   * own copy, its directory members, the last run's outcome and reason. `attention=1` keeps the
+   * orgs whose last run failed, was partial or was removal-blocked. Paged by `cursor` (the
+   * previous page's `next`). Read only: the super admin cannot start an org's sync (decision 2).
+   * Unknown -> 404 `extension.not_found`.
+   */
+  @Get(":name/directory/orgs")
+  async directoryOrgs(
+    @ZParam(AdminDirectoryOrgsParamsDto) { name }: z.infer<typeof AdminDirectoryOrgsParams>,
+    @ZQuery(AdminDirectoryOrgsQueryDto) q: z.infer<typeof AdminDirectoryOrgsQuery>,
+  ): Promise<{ items: DirectorySyncOrgRow[]; next: string | null }> {
+    await this.admin.assertKnown(name);
+    return this.directoryStates.listForPlugin(name, {
+      cursor: q.cursor,
+      attention: q.attention === "1",
+    });
   }
 
   /**
@@ -281,29 +331,6 @@ export class AdminExtensionsController {
   ): Promise<DeploymentConfigView> {
     const actor = requireUser(principal);
     return this.deploymentConfigs.clear(name, actor.account.id, patTokenId(actor));
-  }
-
-  /**
-   * Web approval: writes the snapshot (source web), audits `extension.permissions_approved` and
-   * publishes `kernel.plugins.changed`. Package or
-   * permissions changed after the review -> 409 `extension.approval_stale`; nothing to approve ->
-   * 409 `extension.not_pending`.
-   */
-  @Post(":name/approve")
-  @HttpCode(200)
-  async approve(
-    @CurrentPrincipal() principal: Principal,
-    @Param("name") name: string,
-    @ZBody(ExtensionApproveBody) body: z.infer<typeof ApproveSchema>,
-  ): Promise<AdminExtensionView> {
-    const actor = requireUser(principal);
-    const tokenId = patTokenId(actor);
-    return this.admin.approve(
-      actor.account.id,
-      name,
-      body,
-      tokenId !== undefined ? { actorTokenId: tokenId } : {},
-    );
   }
 
   /**

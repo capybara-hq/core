@@ -4,6 +4,11 @@ import { sortExtensions } from "./extension-capabilities";
 import { extensionLabel, labelLocale } from "./extension-label";
 import type { PermissionGroup, PermissionItem } from "./extensions";
 import type { ConfigIssue, JsonSchema } from "./json-schema";
+import type {
+  ExtensionPermissionApproval,
+  ExtensionPermissionApprovalResult,
+  ExtensionPermissionReview,
+} from "./permission-review";
 
 /**
  * Deployment-level extension management (`/api/v1/admin/extensions/*`, kernel
@@ -354,11 +359,14 @@ export const extensionOrgCounts = (names: string[], signal: AbortSignal) =>
     { signal },
   );
 
-/** 批准权限；安装记录传审阅时的 sha256，配置声明的插件传 null。 */
-export const approveExtension = (
-  name: string,
-  body: { sha256: string | null; reviewHash: string },
-) => apiFetch<AdminExtension>(`${one(name)}/approve`, post(body));
+const extensionPermissions = (name: string) =>
+  `/api/v1/admin/extension-permissions/${encodeURIComponent(name)}`;
+
+export const getExtensionPermissionReview = (name: string) =>
+  apiFetch<ExtensionPermissionReview>(`${extensionPermissions(name)}/review`);
+
+export const approveExtension = (name: string, body: ExtensionPermissionApproval) =>
+  apiFetch<ExtensionPermissionApprovalResult>(`${extensionPermissions(name)}/approve`, post(body));
 
 export const enableExtension = (name: string) =>
   apiFetch<AdminExtension>(`${one(name)}/enable`, post());

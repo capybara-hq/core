@@ -32,6 +32,10 @@ import {
   hourBucket,
   minuteBucket,
 } from "../../src/orgs/directory-sync.js";
+import {
+  DirectorySyncStates,
+  type DirectorySyncTrigger,
+} from "../../src/orgs/directory-sync-state.js";
 import { OrgNetworkAllowances } from "../../src/orgs/network-allowances.service.js";
 import type { OffboardResult } from "../../src/orgs/offboarding.js";
 import { Offboarding } from "../../src/orgs/offboarding.js";
@@ -66,6 +70,8 @@ const SOURCE = "dir-mini:t1";
 const INTERNAL = "directory.internal";
 const INTERNAL_IP = "10.0.0.7";
 const DIR_SOURCE = "directory:dir-mini";
+/** dir-mini's platform `botToken`: a failed listing of an org without its own token echoes it. */
+const PLATFORM_TOKEN = "xoxb-platform-5d1c0a77e2";
 
 let pgc: TestContainer;
 let rd: TestContainer;
@@ -92,7 +98,12 @@ beforeAll(async () => {
   k = await startKernel(
     runConfig(
       { pg: pgc.url, redis: rd.url },
-      { extensions: [MODEL_FAKE, DIR_MINI, DIR_OPT], auth: { cookieSecure: false } },
+      {
+        extensions: [MODEL_FAKE, DIR_MINI, DIR_OPT],
+        auth: { cookieSecure: false },
+        // the platform's overridable secret, which an org with its own copy runs without
+        extensionConfig: { "dir-mini": { botToken: PLATFORM_TOKEN } },
+      },
     ),
     {
       overrides: [
@@ -1308,5 +1319,477 @@ describe("the extension's state cannot be read (a transient failure)", () => {
     // once the state reads again, the same request is accepted
     const ok = await ownerReq({ method: "POST", url: syncUrl(orgId) });
     expect(ok.statusCode, ok.body).toBe(202);
+  });
+});
+
+describe("directory sync state (multi-capability extension pages spec §3)", () => {
+  const states = () => k.app.get(DirectorySyncStates);
+  const stateOf = (orgId: string, plugin = "dir-mini", now?: Date) =>
+    withOrgScope(orgId, () => states().get(orgId, plugin, now));
+
+  it("records a synced outcome with its counts", async () => {
+    const { orgId, book } = await setupOrg();
+    expect(await stateOf(orgId)).toBeNull();
+    book.members = [person("st-1"), person("st-2"), person("st-3", { active: false })];
+    expect(await sync(orgId, "dir-mini", { trigger: "schedule" })).toMatchObject({ added: 2 });
+    const s = await stateOf(orgId);
+    expect(s).toMatchObject({
+      orgId,
+      plugin: "dir-mini",
+      runningSince: null,
+      running: false,
+      lastTrigger: "schedule",
+      lastOutcome: "synced",
+      lastCounts: { added: 2, removed: 0, failed: 0, total: 3, skippedLastOwner: 0 },
+      lastErrorCode: null,
+      lastError: null,
+      consecutiveFailures: 0,
+      people: 2,
+    });
+    expect(s?.lastSuccessAt).not.toBeNull();
+    expect(s?.lastStartedAt).not.toBeNull();
+    expect(s?.lastFinishedAt).not.toBeNull();
+  });
+
+  it("records a listing failure with its code and a redacted message", async () => {
+    const { orgId, book } = await setupOrg();
+    const token = `xoxb-secret-${randomUUID()}`;
+    const res = await ownerReq({
+      method: "PUT",
+      url: `/api/v1/orgs/${orgId}/extensions/dir-mini/overrides`,
+      payload: { values: { directoryUrl: book.url, botToken: token } },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    book.members = [person("lf-1")];
+    expect(await sync(orgId)).toMatchObject({ partial: false });
+    const firstSuccess = (await stateOf(orgId))?.lastSuccessAt;
+    book.failOnPage = 0;
+    expect(await sync(orgId)).toMatchObject({ status: "synced", partial: true });
+    const s = await stateOf(orgId);
+    expect(s).toMatchObject({
+      lastOutcome: "failed",
+      lastErrorCode: "list_failed",
+      consecutiveFailures: 1,
+      lastSuccessAt: firstSuccess,
+      running: false,
+    });
+    expect(s?.lastError).toContain("invalid_auth for ***");
+    expect(s?.lastError).not.toContain(token);
+    // the stored row never holds it either
+    const row = await db
+      .selectFrom("directory_sync_state")
+      .select("last_error")
+      .where("org_id", "=", orgId)
+      .executeTakeFirstOrThrow();
+    expect(row.last_error).not.toContain(token);
+    expect(await sync(orgId)).toMatchObject({ partial: true });
+    expect(await stateOf(orgId)).toMatchObject({ consecutiveFailures: 2 });
+    // a success resets the run of failures
+    book.failOnPage = null;
+    expect(await sync(orgId)).toMatchObject({ partial: false });
+    expect(await stateOf(orgId)).toMatchObject({
+      lastOutcome: "synced",
+      lastErrorCode: null,
+      lastError: null,
+      consecutiveFailures: 0,
+    });
+  });
+
+  it("records partial with member_failures when a member cannot be added", async () => {
+    const { orgId, book } = await setupOrg();
+    book.members = [person("pf-1"), person("", { tenantId: "t1" })];
+    expect(await sync(orgId)).toMatchObject({ failed: 1, partial: true });
+    expect(await stateOf(orgId)).toMatchObject({
+      lastOutcome: "partial",
+      lastErrorCode: "member_failures",
+      lastError: null,
+      consecutiveFailures: 0,
+    });
+  });
+
+  it("records removal_blocked when the mass-removal guard stops a round", async () => {
+    const { orgId, book } = await setupOrg();
+    const all = Array.from({ length: 10 }, (_, i) => person(`rb-${i}`));
+    book.members = all;
+    expect(await sync(orgId)).toMatchObject({ added: 10 });
+    book.members = all.slice(0, 4);
+    expect(await sync(orgId, "dir-mini", { trigger: "schedule" })).toMatchObject({
+      removalBlocked: true,
+    });
+    expect(await stateOf(orgId)).toMatchObject({
+      lastOutcome: "removal_blocked",
+      lastTrigger: "schedule",
+      people: 10,
+    });
+  });
+
+  it("silent skips write nothing", async () => {
+    const orgId = await createOrgWithProviders(k, ownerReq, "State unconfigured");
+    const res = await ownerReq({
+      method: "PUT",
+      url: `/api/v1/orgs/${orgId}/extensions/dir-opt`,
+      payload: { enabled: true },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(await sync(orgId, "dir-opt")).toEqual({ status: "skipped", reason: "not_configured" });
+    expect(await stateOf(orgId, "dir-opt")).toBeNull();
+    // needs_config (no copy yet) writes nothing either
+    const other = await createOrgWithProviders(k, ownerReq, "State needs config");
+    await ownerReq({
+      method: "PUT",
+      url: `/api/v1/orgs/${other}/extensions/dir-mini`,
+      payload: { enabled: true },
+    });
+    expect(await sync(other)).toEqual({ status: "skipped", reason: "needs_config" });
+    expect(await stateOf(other)).toBeNull();
+  });
+
+  it("a stale running_since reads as not running; a held lock keeps a long run running", async () => {
+    const { orgId } = await setupOrg();
+    const now = new Date();
+    const started = new Date(now.getTime() - DIRECTORY_SYNC_LOCK_TTL_MS - 1_000);
+    await withOrgScope(orgId, () => states().markStarted(orgId, "dir-mini", "manual", started));
+    const stale = await stateOf(orgId, "dir-mini", now);
+    expect(stale).toMatchObject({ runningSince: started.toISOString(), running: false });
+    // fresh: running without asking the lock
+    await withOrgScope(orgId, () => states().markStarted(orgId, "dir-mini", "manual", now));
+    expect(await stateOf(orgId, "dir-mini", now)).toMatchObject({ running: true });
+    // past the TTL, but the run still holds (renews) its lock: still running
+    await withOrgScope(orgId, () => states().markStarted(orgId, "dir-mini", "manual", started));
+    const lease = await k.app
+      .get(LockService)
+      .acquire(directorySyncLockKey(orgId, "dir-mini"), { ttlMs: DIRECTORY_SYNC_LOCK_TTL_MS });
+    try {
+      expect(await stateOf(orgId, "dir-mini", now)).toMatchObject({ running: true });
+    } finally {
+      await lease?.release();
+    }
+    expect(await stateOf(orgId, "dir-mini", now)).toMatchObject({ running: false });
+  });
+});
+
+describe("directory sync state: interrupted runs and secrets", () => {
+  const states = () => k.app.get(DirectorySyncStates);
+  const stateOf = (orgId: string) => withOrgScope(orgId, () => states().get(orgId, "dir-mini"));
+  /** A lock service whose lease is already lost: the run stops before its first page. */
+  const lostLock = {
+    acquire: async () => ({ lost: AbortSignal.abort(), release: async () => {} }),
+  } as never;
+
+  it("masks the platform's secret in the error of an org with its own copy", async () => {
+    const { orgId, book } = await setupOrg();
+    book.failOnPage = 0;
+    expect(await sync(orgId)).toMatchObject({ partial: true });
+    const s = await stateOf(orgId);
+    expect(s).toMatchObject({ lastOutcome: "failed", lastErrorCode: "list_failed" });
+    expect(s?.lastError).toContain("invalid_auth for ***");
+    expect(s?.lastError).not.toContain(PLATFORM_TOKEN);
+  });
+
+  it("a run that lost its lock records partial, not a listing failure", async () => {
+    const { orgId, book } = await setupOrg();
+    book.members = [person("ll-1")];
+    const directory = directorySyncFor(k, { lockService: lostLock });
+    expect(await sync(orgId, "dir-mini", undefined, directory)).toMatchObject({
+      added: 0,
+      partial: true,
+    });
+    expect(await stateOf(orgId)).toMatchObject({
+      lastOutcome: "partial",
+      lastErrorCode: "lock_lost",
+      lastError: null,
+      consecutiveFailures: 0,
+      running: false,
+    });
+  });
+
+  it("a run that loses its lock before its removals removes nobody and records lock_lost", async () => {
+    const { orgId, book } = await setupOrg();
+    book.members = [person("lr-1"), person("lr-2")];
+    expect(await sync(orgId)).toMatchObject({ added: 2, partial: false });
+    book.members = [person("lr-1")];
+    const lost = new AbortController();
+    const dirty = directorySyncDirtyKey(orgId, "dir-mini");
+    // the listing is done when the run reads the dirty flag: the lock lapses right then
+    const lapsing = new Proxy(redis, {
+      get(target, prop) {
+        if (prop === "get") {
+          return async (key: string) => {
+            if (key === dirty) lost.abort();
+            return target.get(key);
+          };
+        }
+        const v = Reflect.get(target, prop, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const directory = directorySyncFor(k, {
+      redis: lapsing,
+      lockService: {
+        acquire: async () => ({ lost: lost.signal, release: async () => {} }),
+      } as never,
+    });
+    expect(await sync(orgId, "dir-mini", undefined, directory)).toMatchObject({
+      removed: 0,
+      partial: true,
+    });
+    expect(lost.signal.aborted).toBe(true);
+    expect(await stateOf(orgId)).toMatchObject({
+      lastOutcome: "partial",
+      lastErrorCode: "lock_lost",
+      people: 2,
+    });
+  });
+
+  it("a run that lost its lock never overwrites a newer run's state", async () => {
+    const { orgId } = await setupOrg();
+    const real = states();
+    let newer: Date | undefined;
+    const directory = directorySyncFor(k, {
+      lockService: lostLock,
+      states: {
+        markStarted: async (o: string, p: string, t: DirectorySyncTrigger) => {
+          const started = await real.markStarted(o, p, t, new Date(Date.now() - 1_000));
+          // a newer run takes the lock while this one still runs
+          newer = await real.markStarted(o, p, "schedule", new Date());
+          return started;
+        },
+        markFinished: real.markFinished.bind(real),
+      },
+    });
+    await sync(orgId, "dir-mini", undefined, directory);
+    expect(await stateOf(orgId)).toMatchObject({
+      runningSince: newer?.toISOString(),
+      lastStartedAt: newer?.toISOString(),
+      lastTrigger: "schedule",
+      lastOutcome: null,
+      lastFinishedAt: null,
+    });
+  });
+
+  it("a sync that throws after markStarted records its outcome outside the failed transaction", async () => {
+    const { orgId, book } = await setupOrg();
+    book.members = [person("th-1")];
+    const real = states();
+    let calls = 0;
+    const directory = directorySyncFor(k, {
+      states: {
+        markStarted: real.markStarted.bind(real),
+        markFinished: async (...args: Parameters<DirectorySyncStates["markFinished"]>) => {
+          calls++;
+          if (calls === 1) throw new Error(`database went away ${PLATFORM_TOKEN}`);
+          return real.markFinished(...args);
+        },
+      },
+    });
+    await expect(sync(orgId, "dir-mini", undefined, directory)).rejects.toThrow(
+      "database went away",
+    );
+    expect(calls).toBe(2);
+    const s = await stateOf(orgId);
+    expect(s).toMatchObject({
+      lastOutcome: "partial",
+      lastErrorCode: null,
+      running: false,
+      runningSince: null,
+      people: 1,
+    });
+    expect(s?.lastError).toBe("database went away ***");
+    // the audit row rolled back with the failed transaction
+    expect(await audits(orgId, "org.directory.synced")).toEqual([]);
+  });
+});
+
+describe("directory sync state routes (multi-capability extension pages spec §3)", () => {
+  let memberReq: Req;
+  let rootReq: Req;
+  let memberId: string;
+
+  beforeAll(async () => {
+    memberId = (await accounts.createLocal({ login: "dsr-member", password: PW, displayName: "M" }))
+      .id;
+    const root = await accounts.createLocal({ login: "dsr-root", password: PW, displayName: "R" });
+    await sql`update capybara.accounts set is_super_admin = true where id = ${root.id}`.execute(
+      raw,
+    );
+    memberReq = await session(k, "dsr-member");
+    rootReq = await session(k, "dsr-root");
+  });
+
+  /** A new org named `name` with dir-mini enabled; `copy` saves the org's own directory URL. */
+  async function orgWithDirectory(name: string, copy: boolean): Promise<string> {
+    const orgId = await createOrgWithProviders(k, ownerReq, name);
+    const res = await ownerReq({
+      method: "PUT",
+      url: `/api/v1/orgs/${orgId}/extensions/dir-mini`,
+      payload: { enabled: true },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    if (copy) await setDirectoryUrl(orgId, "dir-mini", fd.book(`routes-${name}`).url);
+    return orgId;
+  }
+
+  /** Seeds the state row of (org, dir-mini) as an admin. */
+  async function seedState(orgId: string, outcome: string, error: string | null = null) {
+    await sql`insert into capybara.directory_sync_state
+        (org_id, plugin, last_started_at, last_finished_at, last_trigger, last_outcome, last_counts,
+         last_error_code, last_error, consecutive_failures)
+      values (${orgId}, 'dir-mini', now(), now(), 'schedule', ${outcome},
+        ${JSON.stringify({ added: 1, removed: 0, failed: 0, total: 1, skippedLastOwner: 0 })}::jsonb,
+        ${outcome === "failed" ? "list_failed" : outcome === "partial" ? "member_failures" : null},
+        ${error}, ${outcome === "failed" ? 1 : 0})`.execute(raw);
+  }
+
+  it("org admin reads the org's state; null before the first run", async () => {
+    const orgId = await orgWithDirectory("Dir http A", true);
+    const url = `/api/v1/orgs/${orgId}/extensions/dir-mini/directory`;
+    const before = await ownerReq({ method: "GET", url });
+    expect(before.statusCode, before.body).toBe(200);
+    expect(before.json()).toEqual({ state: null });
+    await seedState(orgId, "failed", "directory returned 500");
+    const res = await ownerReq({ method: "GET", url });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().state).toMatchObject({
+      orgId,
+      plugin: "dir-mini",
+      running: false,
+      runningSince: null,
+      lastTrigger: "schedule",
+      lastOutcome: "failed",
+      lastErrorCode: "list_failed",
+      lastError: "directory returned 500",
+      consecutiveFailures: 1,
+      people: 0,
+    });
+  });
+
+  it("member gets 403", async () => {
+    const orgId = await orgWithDirectory("Dir http member", true);
+    await sql`insert into capybara.memberships (org_id, account_id, role)
+      values (${orgId}, ${memberId}, 'member')`.execute(raw);
+    const res = await memberReq({
+      method: "GET",
+      url: `/api/v1/orgs/${orgId}/extensions/dir-mini/directory`,
+    });
+    expect(res.statusCode, res.body).toBe(403);
+  });
+
+  it("super admin lists orgs with the attention filter; config kind own when the org saved a copy", async () => {
+    const synced = await orgWithDirectory("Dir list 1 synced", true);
+    const failed = await orgWithDirectory("Dir list 2 failed", true);
+    const partial = await orgWithDirectory("Dir list 3 partial", false);
+    await seedState(synced, "synced");
+    await seedState(failed, "failed", "boom");
+    await seedState(partial, "partial");
+    const ours = (items: Record<string, unknown>[]) =>
+      items.filter((r) => [synced, failed, partial].includes(r.orgId as string));
+    const all = await rootReq({
+      method: "GET",
+      url: "/api/v1/admin/extensions/dir-mini/directory/orgs",
+    });
+    expect(all.statusCode, all.body).toBe(200);
+    const rows = ours((all.json() as { items: Record<string, unknown>[] }).items);
+    expect(rows.map((r) => r.orgId)).toEqual([synced, failed, partial]);
+
+    const attention = await rootReq({
+      method: "GET",
+      url: "/api/v1/admin/extensions/dir-mini/directory/orgs?attention=1",
+    });
+    expect(attention.statusCode, attention.body).toBe(200);
+    const body = attention.json() as { items: Record<string, unknown>[]; next: string | null };
+    const flagged = ours(body.items);
+    expect(flagged).toHaveLength(2);
+    expect(flagged[0]).toMatchObject({
+      orgId: failed,
+      orgName: "Dir list 2 failed",
+      config: { kind: "own", since: expect.any(String) },
+      people: 0,
+      lastOutcome: "failed",
+      lastErrorCode: "list_failed",
+      lastError: "boom",
+    });
+    expect(flagged[1]).toMatchObject({
+      orgId: partial,
+      config: { kind: "platform" },
+      lastOutcome: "partial",
+      lastErrorCode: "member_failures",
+    });
+    // every flagged row of the whole list needs attention
+    expect(body.items.every((r) => r.lastOutcome !== "synced" && r.lastOutcome !== null)).toBe(
+      true,
+    );
+  });
+
+  it("orgs sharing a name page by id, each once", async () => {
+    const tied = [
+      await orgWithDirectory("Dir tie 1", true),
+      await orgWithDirectory("Dir tie 2", true),
+      await orgWithDirectory("Dir tie 3", true),
+    ];
+    // org creation refuses a taken name; a rename elsewhere or older data can still tie
+    await sql`update capybara.orgs set name = 'Dir tie' where id in (${sql.join(tied)})`.execute(
+      raw,
+    );
+    const states = k.app.get(DirectorySyncStates);
+    const walked: string[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await states.listForPlugin("dir-mini", { cursor, limit: 1 });
+      walked.push(...page.items.map((r) => r.orgId));
+      if (page.next === null) break;
+      cursor = page.next;
+    }
+    expect(walked.filter((id) => tied.includes(id))).toEqual([...tied].sort());
+    expect(new Set(walked).size).toBe(walked.length);
+  });
+
+  it("pages by cursor (org name, id) and refuses a malformed one", async () => {
+    const states = k.app.get(DirectorySyncStates);
+    const all = await states.listForPlugin("dir-mini");
+    const walked: string[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await states.listForPlugin("dir-mini", { cursor, limit: 2 });
+      walked.push(...page.items.map((r) => r.orgId));
+      if (page.next === null) break;
+      cursor = page.next;
+    }
+    expect(walked.length).toBeGreaterThan(2);
+    expect(walked).toEqual(all.items.map((r) => r.orgId));
+    const bad = await rootReq({
+      method: "GET",
+      url: "/api/v1/admin/extensions/dir-mini/directory/orgs?cursor=nope",
+    });
+    expect(bad.statusCode, bad.body).toBe(400);
+    // a well-formed cursor Postgres cannot compare (NUL in a text value) is a 400, not a 500
+    for (const c of [
+      ["a", "\u0000"],
+      ["\u0000", "x"],
+    ]) {
+      const enc = Buffer.from(JSON.stringify(c), "utf8").toString("base64url");
+      const r = await rootReq({
+        method: "GET",
+        url: `/api/v1/admin/extensions/dir-mini/directory/orgs?cursor=${enc}`,
+      });
+      expect(r.statusCode, r.body).toBe(400);
+    }
+    // any other id is just a position: org ids are text
+    const odd = Buffer.from(JSON.stringify(["a", "not-an-id"]), "utf8").toString("base64url");
+    const oddRes = await rootReq({
+      method: "GET",
+      url: `/api/v1/admin/extensions/dir-mini/directory/orgs?cursor=${odd}`,
+    });
+    expect(oddRes.statusCode, oddRes.body).toBe(200);
+    const unknown = await rootReq({
+      method: "GET",
+      url: "/api/v1/admin/extensions/no-such-extension/directory/orgs",
+    });
+    expect(unknown.statusCode, unknown.body).toBe(404);
+    expect(unknown.json().error.code).toBe("extension.not_found");
+    const denied = await ownerReq({
+      method: "GET",
+      url: "/api/v1/admin/extensions/dir-mini/directory/orgs",
+    });
+    expect(denied.statusCode, denied.body).toBe(403);
   });
 });

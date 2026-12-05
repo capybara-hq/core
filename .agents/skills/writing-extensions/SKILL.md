@@ -19,7 +19,13 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
 
 - **Extensions:** exact SHA-512 bootstrap pins and verified official marketplace revisions run
   in-process. Third-party code runs in the supervised Linux isolation tier with a dedicated database
-  login and private RPC. Approval is governance. Only the trusted tier can register policy hooks or
+  login and private RPC. An extension revision (plugin, version and archive sha512) is admitted by
+  its own revision grant: it runs isolated, or with full access in a realm (server, browser,
+  device) the grant names with its forcing keys and a reviewed reason; grants come only from a
+  person's review, the operator (CLI or the bootstrap approval) or development auto-approval. Until
+  the enforcing cutover (plan task 1.5a) grants are minted and decisions computed in shadow mode
+  while the legacy approval snapshot governs admission (see "Permission review, grants and
+  revocation" below). Only the trusted tier can register policy hooks or
   model providers. Failed isolation refuses activation. Lifecycle changes never restart. Migrations
   expand during replica overlap and contract in a later release after old readers and writers are
   fenced and queued work is drained or transferred. Split `ctx.db` pools authenticate directly as
@@ -98,10 +104,69 @@ Only truly read-only constants (such as regex tables or fixed lookup tables) are
   (`gate.token`) and logs in upstream by SCRAM-SHA-256 with the password the host keeps
   (`isolated/gate-credential.ts`, which follows rotations like a `ctx.db` pool).
   [Extension isolation design](../../../docs/superpowers/specs/2026-12-03-extension-isolation-design.md)
-- **The permission manifest, allowlists and approval are governance, not a sandbox**: what the manifest really blocks is the resources the kernel holds (`ctx.secrets`, `ctx.storage`, tools, routes, extension point consumption, UI); the rest (network domains and so on) is only transparency and audit. Before approving, review the extension as code that can do anything (source, publisher, migration SQL).
+- **Isolation is the boundary; full access is a reviewed exception.** In the isolated tier the
+  sandbox enforces what the manifest declares. A revision that runs in process (or in the page, or
+  outside the device sandbox) has the realm's privileges: its full access is granted per realm with
+  the forcing keys that need it and a reason, and the review shows that org scope cannot confine
+  it. Before approving full access, review the extension as code that can do anything (source,
+  publisher, migration SQL).
 - Review only looks at the static manifest and migration SQL in the package and does not execute extension code; statements in a migration that write outside the extension's own schema, change permissions / roles, create functions / triggers or control transactions (`foreign_schema`), destructive statements (`destructive_migration`) and `DO` blocks (`dynamic_sql`) are listed as sensitive warnings (not rejected). **The digest of the warnings counts toward the permission snapshot** (permission key `migration.warnings:<digest>`, Ruling P4): a new version whose permissions are unchanged but whose migration warnings changed (such as a newly added `GRANT`) also needs re-approval.
 - **Do not run `pnpm pack-plugin` on untrusted source**: packing uses esbuild, resolving against the extension's `node_modules` and bundling dependencies, and then `import`s the bundled entry module to generate the static manifest, so the extension's module top-level code executes on your machine.
 - Unpacking on the kernel side always goes through `extractExtensionPackage` (`packages/kernel/src/extensions/package.ts`, with the same path / type / entry count / unpacked size limits as `readExtensionPackage`; validate with the latter first); do not write your own `tar -x` or use a third-party unpacker.
+
+## Permission review, grants and revocation (shadow mode until 1.5a)
+
+Spec: [extension permission model](../../../docs/superpowers/specs/2026-12-04-extension-permission-model-design.md).
+What ships today; the enforcing cutover (plan task 1.5a) is not current behaviour.
+
+- **Purposes.** Every declared key needs a bilingual purpose: inline `{ value, purpose }` (or
+  `purpose` on a flag) in the manifest, `.meta({ purpose })` on a config field, and
+  `{ dir, tables: [{ value, purpose }] }` for migration tables. A full-access-risk declaration
+  without one fails `capybara-plugin check` (`perm-full-access`); other missing purposes warn
+  (`perm-purpose-missing`) and the revision waits as **Republish with purposes** (no grant).
+- **Execution decision** (`extensions/execution-realm.ts`, the catalog's realm fit): a revision
+  runs isolated, or needs full access per realm, each with its forcing keys: a declaration without
+  an isolated contract, `execution.provider.unsupported:<point>` for a provided point,
+  `execution.config.unsupported` for a deployment config schema outside the isolated subset,
+  `host.no-isolation` on a host without the supervisor; client code needs browser full access and a
+  host service device full access. An unknown key makes the decision unconfirmable.
+- **The review** (`extensions/revision-review.ts`) binds a `review:v1:<sha256>` hash to the
+  revision, every permission and purpose row with its risk, the previous approval and the diff,
+  the org scope, the approver authority, the publisher evidence, the realms and the catalog and
+  contract versions. It binds only the host profile (isolation configured or not); the live
+  supervisor state is shown beside it. Re-consent is anything that is not a continuation of the
+  install's approved grant (a new or broadened key, a changed purpose in either language, a wider
+  scope, full access not covered, another or unverified publisher, a lower version); a continuation
+  carries the approved grant's authority and records `extension.full_access_continued`.
+  `pin_only` evidence gets the same review and never continues.
+- **Acknowledgement.** A review grant that confers full access needs one explicit acknowledgement
+  per realm bound to the review hash (`fullAccessAcknowledgement`). A wrong one is refused (409
+  `plugin.full_access_ack_invalid`); a missing one records no grant while the legacy approval
+  still completes (shadow mode).
+- **Where grants come from:** the catalog import and import-and-update confirms and `POST
+  /api/v1/admin/extension-permissions/:name/approve` (a super admin; the grant and the legacy
+  snapshot in one transaction), `capybara extensions approve <name> --review-hash <hash>
+  [--acknowledge-full-access <realms>]` (`operator_cli`), `capybara bootstrap approve` or a
+  `bootstrap.approvedReviews` preseed (operator), `extensionPermissions.autoApprove` (development
+  only; refused in official images and with `NODE_ENV=production`). An install's approved and
+  candidate revisions follow the deployment (`ExtensionAdminOps.install`; a downgrade is a rollback,
+  served only under its own grant).
+- **Revocation** (`POST …/:name/revoke`, `extensions.revoke-permissions`): keys (a realm's full
+  access is its `execution.full-access:<realm>` key) or the whole grant; a revoked or retired
+  revision comes back only through a new review. In shadow mode the revocation is written, audited
+  and bumps the grant epoch, and every lease computes and reports its decision within five seconds,
+  but nothing is refused or unloaded (`enforced: false`): disable the extension to stop it now.
+  `host.no-isolation` is retired from live grants once the supervisor stays ready.
+- **Reading the state:** `GET /api/v1/admin/extension-permissions` (shadow decisions: `granted`,
+  `partially_revoked`, `missing_grant`, `awaiting_acknowledgement`, `scope_exceeds_grant`,
+  `realm_uncovered`, `missing_purposes`, `unknown_digest`, `unreadable`; grants; per-replica shadow
+  placements), `GET …/:name/review`, `GET /api/v1/admin/extension-isolation` (per replica the first
+  failed supervisor check, the paused plugins, the private endpoint gaps; nothing probed when
+  isolation is not configured). Org admins see a read-only `fullAccessDisclosure` on the org
+  catalog item.
+- **Private endpoints:** an extension's `ctx.net.fetch` outside an org reaches a private
+  destination only through a `net.privateEndpoints` alias that lists the plugin; gaps show in the
+  admin health and the isolation status.
 
 ## Manifest (defineExtension)
 
@@ -152,6 +217,7 @@ The items (all governance information, which the deployer sees when approving):
 | `triggers` | `{ emit: ["item.created"] }` | Event types the extension emits for event automations (`TRIGGER_TYPE_RE`, at most `TRIGGER_MAX_TYPES`), blocking, not sensitive (`permissions.triggers:<type>`). Enables `ctx.triggers`; an emit of another type is refused `type_not_declared` |
 | `agents` / `conversations` / `people` | `{ read: true }` / `{ subjects: true }` / `{ read: true }` | Read-only org facts, one blocking key each (`permissions.agents`, `permissions.conversations`, `permissions.people`), not sensitive. Enable `ctx.agents`, `ctx.conversations`, `ctx.people` |
 | `inbox` | `true` | Personal inbox items (collaboration spec §4.9), one blocking key `permissions.inbox`, not sensitive. Enables `ctx.inbox` |
+| `fullAccess` | `{ rawEgress: { purpose: { zh, en } } }` | Network connections the extension opens itself, outside `ctx.net` (node:http2, WebSocket long connections, a Docker Engine over node:http) until brokered access arrives (plan 3.1c); the purpose is required (`validatePermissions`). One blocking, sensitive key `permissions.fullaccess.rawegress` (`itemReason` `raw_egress`, its own "fullAccess" review group showing the purpose; `capybara extensions review` / `approve` print it with the purpose). The execution decision forces the server realm into full access with this key, so a revision grant needs the server acknowledgement. `capybara-plugin check` accepts it with a purpose (`perm-full-access` without one) and its `extension-raw-egress` lint stops flagging the raw transports it covers |
 | `models` | `[{ purpose: "<name>.memory", kind: "embedding", label: { zh, en } }]` | Model purposes (key `<extension name>.<name>`), with optional `description: { zh, en }` for help in the model settings. Org admins map each to a model of its kind on `/settings/models` (the super admin sets the deployment default). Required to use `ctx.models` (`perm-models`); `ctx.models.embed` / `describe` accept only the `embedding` purposes declared here (`model.purpose_unknown`), only for an org that enabled the extension (`extension.not_enabled`). See "`ctx.models`" below |
 
 **Extension point dependencies (`requires` / `optional`)**. The kernel resolves and invokes all extension points. Extensions use the corresponding kernel capabilities such as `ctx.models` and `ctx.storage`. Dependencies control lifecycle ordering. A missing required provider blocks the dependent; a missing optional provider allows it to load. The static check rejects direct provider lookup with `perm-extension-point`.
@@ -191,7 +257,7 @@ The `sdk` range is validated by the kernel against `SDK_VERSION` (equal to the p
   - **It can also be configured from the admin console (D8 / C10)**: values a super admin fills in the admin console (`GET / PUT /api/v1/admin/extensions/<name>/config`; the `PUT` body is `{ values: { "<field dot path>": value | null } }`, `null` clears, omitted leaves unchanged) are stored in PG `extension_deployment_configs`, and `secret()` fields are each stored encrypted in `capybara.secrets` (namespace `kernel`, org `_deployment`, key `plugin-deployment-config:<plugin>:<dot path>`); the response only says "set", and the audit event `extension.deployment_config_updated` records only paths. `DELETE /api/v1/admin/extensions/<name>/config` clears what is stored in PG (the row and every stored secret of the extension; audit `extension.config_cleared`, paths only): every replica re-reads, the extension loads from the startup config and defaults that remain, or is unloaded to pending configuration when that is missing or invalid (no restart); startup-config fields cannot be cleared there. Precedence: **env var > file / Nacos > PG > schema default**, merged per field; fields present in the startup config are read-only in the admin console and show their source (`env` / `file` / `nacos`), and a `PUT` to one returns 409 `extension.config_readonly`; if validation fails after merging it returns 400 `extension.config_invalid`, but **a problem in a read-only field itself does not block `PUT`** (the admin console cannot change it: the save goes through anyway, the extension stays pending configuration, and the startup config has to be changed). When the view's `validated` is false (this replica has not loaded that install record and only has the static manifest from the package), `valid` is not a validation result. Config-declared and install-record (including bootstrap) extensions are all the same.
   - **Invalid = pending configuration, not a startup failure**: when the deployment config lacks a required field or is invalid, the extension does not load (replica status `pending / config`, admin console `pending_config`) and the kernel starts as usual; once configured (saved in the admin console, or the startup config changed and restarted), the next reconcile loads it without a restart. Extensions that depend on an extension point it provides become pending with it (`dependency`) and load together when it loads. An extension unloaded for a dependency re-reads its deployment config before it comes back with its provider: it returns on the config stored now, or stays pending configuration when that config was cleared and what remains is invalid.
   - **`hot` fields and reloading**: a field marked `.meta({ hot: true })` means the extension can accept the new value while running. After a save, each replica re-reads and validates over the bus (`kernel.plugin-deployment-config`): when only hot fields changed, the value is **replaced in place**: `ctx.config` is a getter, and **reading it at the point of use** (for example reading `(ctx.config as Cfg).timeoutMs` on each request) is what gets the new value, so do not copy hot fields into a closure in setup; when a non-hot field changed, the kernel **reloads the instance** (a new setup, new first then old, draining in-flight calls, see "Revocation and reloading" above); when the new value is invalid the current value is kept and a warning is logged. A lost message is backstopped by the periodic reconcile re-reading.
-  - **Config UI hints and the form (extension config forms spec)**: `ui(schema, hints)` adds labels, help, widgets, options, sections, item titles, presets, per-item secrets and, on top-level channel connection fields, `inboundModes` (drawn and required only in those inbound modes; the channel connection service enforces it, writing-channels); the kernel serves the form JSON Schema of every level with `x-ui` / `x-secret` / `x-hot` (`configJsonSchema` of the SDK). Invalid hints never fail a load: at load the host strips them (the schema then has no `x-ui`), logs one warning per `<name>@<version>` and puts a note in the replica status detail. A hint conversion that throws (a hand-made package) never fails a request either: one never-throwing conversion (`safeConfigFormSchema` in `config-json-schema.ts`, used by the deployment view, the org list, the channel connection schema and the issue-message path) serves the plain schema with every `x-ui` stripped, else none (`schema: null`, an empty object schema for a connection), with one warning per schema. An install record this replica has not loaded (pending approval, disabled, failed import) has no zod schema: its view returns the package's static `extension.configSchemas.deployment` (written by the packer) as `schema`, with `validated: false`; a package without it keeps the flat field list.
+  - **Config UI hints and the form (extension config forms spec)**: `ui(schema, hints)` adds labels, help, widgets, options, sections, item titles, presets, per-item secrets and, on top-level channel connection fields, `inboundModes` (drawn and required only in those inbound modes; the channel connection service enforces it, writing-channels), and on top-level deployment fields `capability` (the extension point or points whose capability reads the field; `validateConfigUi(schema, level, { provides })` refuses a point the extension does not provide, so the packer refuses it and the host strips the hints at load; `fieldExtensionPoints` gives the web each top-level key's points to group the extension page into capability sections; presentation only, multi-capability extension pages spec §6); the kernel serves the form JSON Schema of every level with `x-ui` / `x-secret` / `x-hot` (`configJsonSchema` of the SDK). Invalid hints never fail a load: at load the host strips them (the schema then has no `x-ui`), logs one warning per `<name>@<version>` and puts a note in the replica status detail. A hint conversion that throws (a hand-made package) never fails a request either: one never-throwing conversion (`safeConfigFormSchema` in `config-json-schema.ts`, used by the deployment view, the org list, the channel connection schema and the issue-message path) serves the plain schema with every `x-ui` stripped, else none (`schema: null`, an empty object schema for a connection), with one warning per schema. An install record this replica has not loaded (pending approval, disabled, failed import) has no zod schema: its view returns the package's static `extension.configSchemas.deployment` (written by the packer) as `schema`, with `validated: false`; a package without it keeps the flat field list.
   - **Secret records drawn per item** (`x-ui.secrets[].path`, e.g. an API key per endpoint stored in `apiKeys` by endpoint name): the view gives such a field `keys` (the record's keys that are set, item names, never values) instead of only `set`. The `PUT` body may carry `secretEntries: [{ path, key, value?, renameFrom? }]`: `value` a string sets the key, `null` removes it, `renameFrom` first moves the value at that key to `key` (a renamed endpoint keeps its key); they are applied in order, under the same locks and in the same transaction as `values`, to the decrypted record, which is re-encrypted whole and then validated with the rest; an emptied record is removed. Only paths some hint names are accepted: another path, a path also given in `values`, an entry with neither `value` nor `renameFrom`, or the key `__proto__` -> 400 `validation_failed`; a path set in the startup config -> 409 `extension.config_readonly`. The audit lists the record's path, never keys or values.
   - **Issues**: `extension.config_invalid` details are `{ path, segments, message, messageKey? }`: `segments` is the unjoined path (array indexes as numbers, so a form can place the issue on its field), and a custom issue whose message names a key of the root `x-ui.messages` carries it as `messageKey` (the web shows that localized text).
   - **Display names**: views and lists carry the plugin's `displayName` (`{ zh, en }` or null) from one resolver, `ExtensionDisplayNames` (`extensions/display-name.ts`): a config-declared extension's `plugin.json`, else the installed package's stored display name, else the live catalog item of the same name, else null. The web labels an extension only through `extensionLabel` (`apps/web/src/lib/extension-label.ts`).

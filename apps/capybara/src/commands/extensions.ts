@@ -15,9 +15,12 @@ import {
   loadConfig,
   openExtensionCli,
   type PendingExtension,
+  type PermissionSet,
   permissionKeys,
+  permissionPurposes,
   planApprovals,
   prepareKernelDatabase,
+  RAW_EGRESS_PERMISSION_KEY,
   secretValues,
 } from "@capybara-hq/kernel";
 import { type PasswordInput, readLine } from "./admin-create.js";
@@ -75,6 +78,13 @@ async function declaredSnapshots(cli: ExtensionCli) {
 /** 权限键加敏感标记（与组织启用页的敏感分组同一套规则，spec §5.4）。 */
 const mark = (k: string): string => (isSensitivePermissionKey(k) ? `${k}  (sensitive)` : k);
 
+/** {@link mark} plus the declared purpose (English) of raw egress, a full-access declaration. */
+const markIn = (set: PermissionSet | undefined) => {
+  const purpose = set ? permissionPurposes(set).get(RAW_EGRESS_PERMISSION_KEY) : undefined;
+  return (k: string): string =>
+    k === RAW_EGRESS_PERMISSION_KEY && purpose ? `${mark(k)}: ${purpose.en}` : mark(k);
+};
+
 /**
  * 依赖阻塞的说明：提供方都待批准时点名它们；没有任何提供方时（如声明了 `permissions.storage` 却没装
  * `object-store@1` 提供方）说明要先安装。
@@ -90,7 +100,7 @@ function blockedByText(p: PendingExtension): string {
 }
 
 /** 一个待批准插件的说明行（含新增 / 减少的权限项）。 */
-function describePending(p: PendingExtension): string[] {
+function describePending(p: PendingExtension, set?: PermissionSet): string[] {
   if (p.reason === "conflict") {
     const with_ = (p.conflicts ?? [])
       .map((c) => `${c.extensionPoint} (also provided by ${c.providers.join(", ")})`)
@@ -109,7 +119,8 @@ function describePending(p: PendingExtension): string[] {
     p.reason === "new"
       ? `${p.plugin} ${p.version}: awaiting approval (new extension)`
       : `${p.plugin} ${p.version}: awaiting approval (permissions added since the approved snapshot)`;
-  return [head, ...p.added.map((k) => `  + ${mark(k)}`), ...p.removed.map((k) => `  - ${k}`)];
+  const marked = markIn(set);
+  return [head, ...p.added.map((k) => `  + ${marked(k)}`), ...p.removed.map((k) => `  - ${k}`)];
 }
 
 /** 安装记录（包读不到的除外）是否待批准：没有快照，或比快照多出需要批准的项（F-N：与期望状态无关）。 */
@@ -143,7 +154,7 @@ export async function runExtensionsReview(
         snapshots,
       ).flatMap((d) => (d.action === "pending" ? [d.pending] : []));
       const out: string[] = [];
-      for (const p of pending) out.push(...describePending(p));
+      for (const p of pending) out.push(...describePending(p, sets.get(p.plugin)));
       // install records: each revision without a serving grant (or still pending the legacy
       // approval) with its permission review as the operator approves it (plan task 1.4a)
       const legacyPending = new Set(
@@ -279,9 +290,10 @@ export async function runExtensionsApprove(
       }
       const isNew = new Set(added);
       const keys = permissionKeys(permissions);
+      const marked = markIn(permissions);
       const lines = [
         `${name} ${version} ${snap ? `(approved: ${snap.version})` : "(not approved yet)"} requests:`,
-        ...keys.map((k) => `  ${isNew.has(k) ? "+" : " "} ${mark(k)}`),
+        ...keys.map((k) => `  ${isNew.has(k) ? "+" : " "} ${marked(k)}`),
         ...removed.map((k) => `  - ${k}`),
       ];
       if (keys.length === 0) lines.push("  (no permissions)");
@@ -519,10 +531,11 @@ async function approveInstall(
   if (review) io.stdout.write(`${describeReview(review).join("\n")}\n`);
   else {
     const isNew = new Set(added);
+    const marked = markIn(permissions);
     io.stdout.write(
       `${[
         `${name} ${version} ${snap ? `(approved: ${snap.version})` : "(not approved yet)"} requests:`,
-        ...permissionKeys(permissions).map((k) => `  ${isNew.has(k) ? "+" : " "} ${mark(k)}`),
+        ...permissionKeys(permissions).map((k) => `  ${isNew.has(k) ? "+" : " "} ${marked(k)}`),
         ...removed.map((k) => `  - ${k}`),
         `The permission review is not available (${unavailable}); approving writes the legacy approval only.`,
       ].join("\n")}\n`,

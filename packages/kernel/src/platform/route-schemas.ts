@@ -29,6 +29,7 @@ import { FILE_PREVIEWER_ROUTES } from "../files/previewers.schemas.js";
 import { ME_ROUTES } from "../identity/me.schemas.js";
 import { INBOX_ROUTES } from "../inbox/inbox.schemas.js";
 import { ORG_MODEL_ROUTES } from "../models/org-models.schemas.js";
+import { DIRECTORY_SYNC_ROUTES } from "../orgs/directory-sync.schemas.js";
 import { ORG_ROUTES, ORG_SETTINGS_ROUTES } from "../orgs/orgs.schemas.js";
 import { PUSH_ROUTES } from "../push/push.schemas.js";
 import { SETUP_CHECK_ROUTES } from "../setup/setup-checks.schemas.js";
@@ -123,4 +124,6 @@ export const ROUTE_SCHEMAS: readonly RouteSchemas[] = [
   ...SHARE_ROUTES,
   // the person's file library (file library spec §6)
   ...FILE_ROUTES,
+  // directory sync state (multi-capability extension pages spec §3)
+  ...DIRECTORY_SYNC_ROUTES,
 ];

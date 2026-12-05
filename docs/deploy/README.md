@@ -819,7 +819,8 @@ runtime:
 
   `docker compose run --rm api extensions ...` works too: the image's entrypoint is the CLI. `--yes` on
   `install` only skips the install confirmation. A new extension still needs `approve`, and a new install
-  starts disabled.
+  starts disabled. `approve` without `--review-hash` records the legacy approval only; see
+  **Extension permissions** below for recording a revision grant.
 - **Where packages are stored:** packages installed through the admin console go to object storage
   (`deployment/plugins/blobs/`). Packages installed with the CLI, and the bootstrap packages, are stored
   in PostgreSQL (the object store may itself be a bootstrap plugin). Each replica unpacks them into its local `extensionHost.dir`,
@@ -838,6 +839,70 @@ runtime:
 
 Extension lifecycle, permissions and the trust model are described in
 [.agents/skills/writing-extensions](../../.agents/skills/writing-extensions/SKILL.md).
+
+### Extension permissions
+
+The [permission model](../superpowers/specs/2026-12-04-extension-permission-model-design.md) runs
+in **shadow mode** in this release. The kernel records a revision grant (plugin, version, sha512)
+for every reviewed approval and computes each revision's execution decision, but the legacy
+approval snapshot still decides what loads. A missing or revoked grant does not stop an extension
+yet; the release that enforces grants is announced in the release notes with its rollout steps
+([release.md](release.md#permission-model-rollout)).
+
+- **The review.** Each revision's review lists its permissions with the purposes the publisher
+  declared, the org scope, the publisher evidence (verified npm provenance, or `pin-only`) and,
+  per realm (server, browser, device), whether it runs isolated or needs full access and which
+  forcing keys force it (`host.no-isolation` when the host has no isolation configured, an
+  extension point or config the isolated tier cannot serve). The review hash binds that content
+  and the host profile: whether `extensionHost.isolation` is configured on any live replica. The
+  supervisor's live state is shown beside it and is not hashed, so a passing or failing probe does
+  not change the hash. A legacy revision without purposes is listed as **Republish with
+  purposes**.
+- **Approving.** In the admin console, the plugin's Extension tab shows the review and approves it
+  (`POST /api/v1/admin/extension-permissions/:name/approve` with the review hash); full access is
+  acknowledged per realm. The import and upgrade confirmation records the grant the same way.
+  The grant and the legacy approval are written in one transaction. Approval is a human security
+  consent: the Platform tool can show the review (`extensions.permission-review`, which hands off
+  to that page) but never approves. From the CLI:
+
+  ```bash
+  docker compose exec api node /app/bin/capybara.mjs extensions review
+  docker compose exec api node /app/bin/capybara.mjs extensions approve slack --yes \
+    --review-hash <hash> [--acknowledge-full-access server,browser]
+  ```
+
+  `extensions review` prints each review and the exact approve command. A stale hash is refused.
+  An upgrade that only narrows, or keeps a full-access realm with a subset of its forcing keys
+  under the same verified publisher, continues the live grant; anything else needs a new review.
+  A downgrade is a rollback and needs a review too.
+- **Bootstrap.** `capybara bootstrap review` shows the review of the bootstrap pins and the
+  config-declared extensions with its batch hash, and `capybara bootstrap approve --review-hash
+  <hash>` grants the batch (audited as operator). An operator who reviews in advance can preseed
+  the hash in `bootstrap.approvedReviews` (`bootstrap review --print-review` prints the entry; audited
+  as operator (config)). `docker/compose.yaml` preseeds the hashes of this release's pins for a
+  fresh deployment with and without isolation configured (`docker/bootstrap-preseed.json`), so
+  the quickstart needs no approval step. The bootstrap review is computed offline and assumes the
+  host profile from the local configuration. A stale preseed grants nothing; the start logs the
+  current hash and keeps running.
+- **Revoking.** `POST /api/v1/admin/extension-permissions/:name/revoke` (Platform operation
+  `extensions.revoke-permissions`) revokes the revision's grant, audits it and bumps the grant epoch
+  every replica reads each second, so caches see it within 5 seconds. In shadow mode the result
+  says `enforced: false`: the extension keeps running on its legacy approval.
+- **Reading state.** `GET /api/v1/admin/extension-permissions` (Platform operation
+  `extensions.permission-inventory`) lists every revision with its grant status and decision;
+  `GET /api/v1/admin/extension-isolation` (`extensions.isolation-status`) shows each live
+  replica's supervisor state and its first failed check (guard reachability, Engine runtime,
+  image, PostgreSQL socket), the plugins a failing supervisor pauses and the private endpoint
+  gaps. Org admins see a full-access disclosure (realms and reasons) on the catalog items offered
+  to their org whose approved revision runs with full access.
+- **Org scope.** Platform operations and API tokens may only narrow a plugin's scope
+  (`plugin.scope_widening_not_allowed`); widening is done in the admin console.
+- **Private endpoints.** Extensions reach private hosts outside an org only through named
+  `net.privateEndpoints` aliases (origin, path prefix, methods, plugins; see
+  [docs/config.md](../config.md)). Admin health and the isolation status list the gaps: an installed
+  plugin whose configured target `ctx.net` would not admit (a private host with no alias).
+- **Development.** `extensionPermissions.autoApprove` grants everything at start (source `auto`,
+  with a banner). It is refused in the official images and with `NODE_ENV=production`.
 
 ### Plugins and the catalog
 

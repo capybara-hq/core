@@ -77,6 +77,7 @@ export const rowRules: OrgRule[] = [
     "connector_id IN (SELECT id FROM capybara.connectors WHERE org_id = (SELECT id FROM subject))",
   ),
   rule("directory_exclusions", "org_id, account_id, plugin"),
+  rule("directory_sync_state", "org_id, plugin"),
   rule("eval_results", "id"),
   rule("extension_client_reports", "plugin, build, org_id, contribution, kind"),
   rule("extension_org_configs", "plugin, org_id"),

@@ -183,7 +183,7 @@ describe("review and approve", () => {
       plugin: "pr-review",
       revision: { version: "1.0.0", sha512: digest },
       review: { consent: { kind: "review" }, acknowledge: ["server"] },
-      confirmUrl: "/admin/plugins/extensions/pr-review",
+      confirmUrl: "/admin/plugins/extensions/pr-review/permissions",
       // the live isolation state beside the review (not bound by its hash)
       isolation: "not_configured",
     });
@@ -191,7 +191,7 @@ describe("review and approve", () => {
     const op = k.app.get(PlatformOperations).get("extensions.permission-review");
     expect(op?.handoff?.({ name: "pr-review" } as never, view, {} as never)).toMatchObject({
       kind: "handoff",
-      target: { type: "link", url: "/admin/plugins/extensions/pr-review" },
+      target: { type: "link", url: "/admin/plugins/extensions/pr-review/permissions" },
     });
   });
 

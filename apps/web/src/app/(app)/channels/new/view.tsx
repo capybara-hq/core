@@ -54,8 +54,8 @@ import NotFound from "../../not-found";
  * super admin gets the plugin market, an org admin is told to ask one). A create form: the
  * primary waits until it is valid.
  * The plugins and the agents come from the query cache (the layout prefetched them on a first
- * load), the preset (`?agentId=&returnTo=`, from an agent page) from `page.tsx`; a plugin's schema
- * is read when it is picked.
+ * load), the preset (`?agentId=&returnTo=` from an agent page, `?platform=` from an extension's
+ * channel section) from `page.tsx`; a plugin's schema is read when it is picked.
  */
 export default function NewChannelView({ preset }: { preset: ChannelPreset }) {
   const ws = useWorkspace({ min: "admin", setup: "step" });
@@ -64,7 +64,11 @@ export default function NewChannelView({ preset }: { preset: ChannelPreset }) {
   return <NewChannel orgId={ws.orgId} preset={preset} superAdmin={ws.me.account.isSuperAdmin} />;
 }
 
-type ChannelPreset = { agentId: string; returnTo: string | undefined };
+type ChannelPreset = {
+  agentId: string;
+  returnTo: string | undefined;
+  platform: string | undefined;
+};
 
 function NewChannel({
   orgId,
@@ -193,7 +197,12 @@ function NewChannelForm({
   const lang = labelLocale(useLocale());
   const router = useRouter();
   const errorMessage = useErrorMessage();
-  const [plugin, setPlugin] = useState("");
+  // `?platform=<name>`: preselected when it is one of the org's enabled channel extensions
+  const [plugin, setPlugin] = useState(() =>
+    preset.platform !== undefined && plugins.some((p) => p.name === preset.platform)
+      ? preset.platform
+      : "",
+  );
   const [name, setName] = useState("");
   // `?agentId=<id>&returnTo=/agents/<id>`: opened from an agent page, which it returns to.
   const [agentId, setAgentId] = useState(preset.agentId);

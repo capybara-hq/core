@@ -292,6 +292,7 @@ export {
   diffPermissions,
   type PermissionSet,
   permissionKeys,
+  RAW_EGRESS_PERMISSION_KEY,
   WARNINGS_KEY_PREFIX,
 } from "./extensions/permission-set.js";
 export {
@@ -302,6 +303,7 @@ export {
   type PermissionItem,
   permissionGroups,
   permissionKeyItems,
+  permissionPurposes,
   reviewHash,
   SENSITIVE_EXTENSION_POINTS,
   type SensitiveReason,
