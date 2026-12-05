@@ -22,6 +22,7 @@ import { truncateTables } from "../helpers/db.js";
 import { blobsFor, replicaStatusFor } from "../helpers/extensions.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
+import { approveBody, approveUrl, reviewUrl } from "../helpers/permissions.js";
 import { bootstrapFixture, lifePkg, packFake, pluginTgz } from "../helpers/plugin-packages.js";
 import {
   type BuiltKernel,
@@ -112,8 +113,14 @@ const install = async (name: string, bytes: Uint8Array) => {
   return { ...r, view: res.json() as View };
 };
 const approve = async (name: string) => {
-  const v = await view(name);
-  const res = await post(`${name}/approve`, { sha256: v.sha256, reviewHash: v.reviewHash });
+  // the permission review of the installed revision, approved as a super admin would (1.4a)
+  const review = await admin({ method: "GET", url: reviewUrl(name) });
+  expect(review.statusCode, review.body).toBe(200);
+  const res = await admin({
+    method: "POST",
+    url: approveUrl(name),
+    payload: approveBody(review.json()),
+  });
   expect(res.statusCode, res.body).toBe(200);
 };
 const setState = async (name: string, state: "enable" | "disable") => {

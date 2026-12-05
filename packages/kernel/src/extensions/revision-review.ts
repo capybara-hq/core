@@ -3,15 +3,14 @@ import semver from "semver";
 import type { PublisherEvidence } from "../catalog/provenance.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
-import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { executionDecision, type HostIsolation } from "./execution-realm.js";
 import { deploymentConfigIsolatable } from "./isolated/admission.js";
+import { IsolationStatusReader } from "./isolated/status.js";
 import type { ExtensionPackage } from "./package.js";
 import { type PermissionSet, permissionKeys } from "./permission-set.js";
-import { provisionalHostIsolation } from "./provisional-host-isolation.js";
 import {
   grantPurposeRows,
   type ReviewDisplay,
@@ -105,6 +104,11 @@ export interface RevisionReviewInput {
   previous?: RevisionGrant | undefined;
   /** The newest grant of this exact revision in any state, if any. */
   own?: RevisionGrant | undefined;
+  /**
+   * The authority a review grant would exercise: `super_admin` (a person on the web, default) or
+   * `operator` (`capybara extensions approve`). The display binds it.
+   */
+  authority?: "super_admin" | "operator" | undefined;
 }
 
 const sortedScope = (scope: ApprovalScope): ApprovalScope =>
@@ -160,7 +164,7 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
       ? previous.authority
       : consent.kind === "granted" && own
         ? own.authority
-        : "super_admin";
+        : (input.authority ?? "super_admin");
   const display = reviewDisplay({
     revision: input.revision,
     set: input.set,
@@ -230,7 +234,9 @@ export class RevisionReviews {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(ExtensionRevisionGrants) private readonly grants: ExtensionRevisionGrants,
-    @Inject(KernelConfigService) private readonly config: KernelConfigService,
+    /** The host profile a review binds (plan task 1.4j): configured or not. */
+    @Inject(IsolationStatusReader)
+    private readonly isolation: Pick<IsolationStatusReader, "reviewProfile">,
   ) {}
 
   /** The live grant of the install's approved revision, if any. */
@@ -250,7 +256,7 @@ export class RevisionReviews {
   async prepare(input: Omit<RevisionReviewInput, "host" | "previous">): Promise<RevisionReview> {
     return buildRevisionReview({
       ...input,
-      host: provisionalHostIsolation(this.config.get()),
+      host: await this.isolation.reviewProfile(),
       previous: await this.previousGrant(input.revision.plugin),
       own: await this.grants.get(input.revision),
     });
@@ -271,9 +277,14 @@ export class RevisionReviews {
     set: PermissionSet;
     approvalScope: ApprovalScope;
     ack: FullAccessAcknowledgement | undefined;
+    /**
+     * The operator approves from the CLI (`actor` null): an `operator_cli` grant, prepared with the
+     * `operator` authority. Without it a confirm without a person records none.
+     */
+    operator?: boolean | undefined;
   }): Promise<RevisionGrantOutcome | "stale"> {
     const { prepared } = input;
-    const host = provisionalHostIsolation(this.config.get());
+    const host = await this.isolation.reviewProfile();
     const previous = await this.previousGrant(prepared.revision.plugin);
     const own = await this.grants.get(prepared.revision);
     const base = {
@@ -285,6 +296,7 @@ export class RevisionReviews {
       evidenceDigest: prepared.evidenceDigest ?? undefined,
       previous,
       own,
+      authority: input.operator ? ("operator" as const) : ("super_admin" as const),
     };
     const again = buildRevisionReview({ ...base, approvalScope: prepared.preparedScope });
     if (again.hash !== prepared.hash) return "stale";
@@ -297,7 +309,9 @@ export class RevisionReviews {
       return { status: "kept", generation: chosen.consent.generation };
     }
     if (input.actor === null) {
-      return { status: "skipped", reason: "only a person's review records a grant" };
+      if (!input.operator) {
+        return { status: "skipped", reason: "only a person's review records a grant" };
+      }
     }
     if (chosen.blocked !== undefined) return { status: "skipped", reason: chosen.blocked };
     const decision = executionDecision({
@@ -332,7 +346,7 @@ export class RevisionReviews {
         realms: decision.fullAccess,
         reviewHash: chosen.hash,
         approvalScope: input.approvalScope,
-        source: continuing ? "continuity" : "review",
+        source: continuing ? "continuity" : input.operator ? "operator_cli" : "review",
         publisher: prepared.publisher,
         ...(continuing && { continuedFrom: previous.revision }),
         approvedBy: input.actor,
