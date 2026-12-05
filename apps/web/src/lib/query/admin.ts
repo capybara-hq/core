@@ -333,10 +333,11 @@ export const orgExtensionChangeKeys = (orgId: string): (readonly unknown[])[] =>
 
 /**
  * What a change to an extension on the deployment changes besides the extension itself: the
- * overview's count, the super admin's inbox and its count (its permission confirmations), and in
+ * overview's count, the permission inventory, the super admin's inbox and its count, and in
  * the current org (the only one cached) its extensions and {@link orgExtensionChangeKeys}.
  */
 export const extensionChangeKeys = (orgId: string | null): (readonly unknown[])[] => [
+  keys.deployment().permissionInventory(),
   keys.deployment().adminOverview(),
   keys.deployment().adminInbox(),
   keys.deployment().adminInboxCount(),

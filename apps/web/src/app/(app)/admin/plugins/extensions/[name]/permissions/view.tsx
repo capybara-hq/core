@@ -68,6 +68,8 @@ function Review({ name, orgId }: { name: string; orgId: string | null }) {
       keys.deployment().extension(name),
       keys.deployment().extensions(),
       keys.deployment().catalog(),
+      keys.deployment().catalogItemsAll(),
+      keys.deployment().catalogPending(),
       ...extensionChangeKeys(orgId),
     ],
   });
