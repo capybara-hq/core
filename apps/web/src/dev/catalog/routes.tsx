@@ -94,15 +94,14 @@ export const PAGE_ROUTES = [
   "pages/collab-projects",
   "pages/collab-project",
   "pages/collab-item",
-  // the workspace nav prototype of acceptance item #54 (`workspace-nav-prototype.tsx`), no
-  // visual spec; `?role=admin|member|guest`
-  "pages/proto-nav-skills",
-  "pages/proto-nav-connectors",
-  "pages/proto-nav-channels",
-  "pages/proto-nav-plugins",
-  "pages/proto-nav-more",
-  "pages/proto-nav-settings",
-  "pages/proto-nav-drawer",
+  // the plugin package / extension split prototype of item #55 (`package-extension-prototype.tsx`),
+  // no visual spec; `?tab=`, `?ext=slack|jina|openai|openapi|ticket`, `?role=admin|member`
+  "pages/proto-pkg-index",
+  "pages/proto-pkg-platform-plugin",
+  "pages/proto-pkg-platform-extension",
+  "pages/proto-pkg-platform-models",
+  "pages/proto-pkg-org-plugin",
+  "pages/proto-pkg-org-extension",
 ] as const;
 
 /** The member pages drawn at `pages/member-<page>` (`member-pages.tsx`). */

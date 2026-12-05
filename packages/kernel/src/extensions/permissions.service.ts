@@ -16,7 +16,6 @@ import { readDeploymentPrivateEndpointGaps } from "../net/private-endpoint-prefl
 import { privateEndpointReview } from "../net/private-endpoints.js";
 import { ExtensionAdmin, type LegacyApprovalSubject } from "./admin-view.js";
 import { ExtensionBlobs } from "./blobs.js";
-import { ExtensionInstalls } from "./installs.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import { PluginInstallLock } from "./locks.js";
 import {
@@ -26,6 +25,7 @@ import {
   reviewPackageClient,
 } from "./package.js";
 import { type PermissionSet, permissionKeys } from "./permission-set.js";
+import { migrationWarnings, type PackageWarning } from "./permission-view.js";
 import type {
   IsolationStatus,
   PermissionApproveResult,
@@ -49,6 +49,7 @@ import {
   type FullAccessAcknowledgement,
   type RevisionReview,
   RevisionReviews,
+  revisionPlacement,
 } from "./revision-review.js";
 import { ExtensionRevocations } from "./revocation.js";
 import { REVOCATION_ENFORCED, revocationView } from "./revocation-leases.js";
@@ -82,8 +83,30 @@ const stale = (name: string) =>
     `The permission review of extension ${name} is out of date (its revision, the approved grant, the host isolation or the scope changed); review it again`,
   );
 
+/**
+ * A review blocked by missing purposes or unknown keys mints no grant: a full-access
+ * acknowledgement of it (the approve route's, the catalog item update's) is refused rather than
+ * writing the legacy approval alone (409 `extension.permission_review_blocked`).
+ */
+function refuseBlocked(name: string, review: RevisionReview): void {
+  if (review.blocked === undefined) return;
+  throw new ApiError(
+    "extension.permission_review_blocked",
+    `The permission review of extension ${name} cannot be approved: ${review.blocked}`,
+    [{ reason: review.blocked }],
+  );
+}
+
+/** An approval prepared by `prepareApproval`, written by `approvePrepared`. */
+export interface PreparedApproval {
+  installed: InstalledRevision;
+  prepared: RevisionReview;
+  ack: FullAccessAcknowledgement;
+  legacy: LegacyApprovalSubject;
+}
+
 /** The installed revision of one install record, read for a review. */
-interface InstalledRevision {
+export interface InstalledRevision {
   revision: RevisionIdentity;
   sha256: string;
   pkg: ExtensionPackage;
@@ -119,7 +142,6 @@ export class ExtensionPermissions {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
-    @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
     @Inject(ExtensionBlobs) private readonly blobs: Pick<ExtensionBlobs, "get">,
     @Inject(ExtensionRevisionGrants) private readonly grants: ExtensionRevisionGrants,
     @Inject(ExtensionRevisionApprovals)
@@ -233,6 +255,11 @@ export class ExtensionPermissions {
         permissionKeys(installed.set),
         this.config.get().net.privateEndpoints ?? {},
       ),
+      placement: revisionPlacement(
+        installed.pkg,
+        installed.set,
+        await this.isolation.hostIsolation(),
+      ),
     };
   }
 
@@ -260,6 +287,9 @@ export class ExtensionPermissions {
     }
     const prepared = await this.prepare(installed, false);
     if (prepared.hash !== body.reviewHash) throw stale(name);
+    // an acknowledgement of a blocked review would write the legacy approval with no grant; a
+    // plain approval of it keeps writing the legacy snapshot, which governs until 1.5a
+    if (body.fullAccessAcknowledgement !== undefined) refuseBlocked(name, prepared);
     checkAcknowledgement(prepared, body.fullAccessAcknowledgement);
     const legacy = await this.admin.legacySubject(name);
     if (!legacy) {
@@ -322,6 +352,81 @@ export class ExtensionPermissions {
       undefined,
       legacy,
     );
+  }
+
+  /**
+   * The permission review a revision gets once installed, before it is (the catalog item update's
+   * preview, #1512): what a full-access acknowledgement for that update must name.
+   */
+  async reviewTarget(
+    name: string,
+    target: { version: string; sha256: string; catalogItemId: string },
+    opts: { publisher?: PublisherEvidence | undefined } = {},
+  ): Promise<RevisionReview & { warnings: PackageWarning[] }> {
+    const revision = await this.revisionOf(name, target, opts.publisher);
+    const review = await this.prepare(revision, false);
+    // the target's risky migration statements, which the person reads before acknowledging (the
+    // confirm page shows the installed revision's the same way)
+    const warnings = migrationWarnings(
+      revision.pkg.migrationSql,
+      revision.pkg.section.manifest.name,
+    );
+    return { ...review, warnings };
+  }
+
+  /**
+   * A person's approval of the install's current revision, prepared outside a transaction for a
+   * caller that writes it inside its own ({@link approvePrepared}): the catalog item update after
+   * its extension step (#1512). The installed package must be `sha256`, the review must hash to
+   * the acknowledged one (else 409 `plugin.full_access_ack_invalid`) and name its realms.
+   */
+  async prepareApproval(
+    name: string,
+    sha256: string,
+    ack: FullAccessAcknowledgement,
+    opts: { publisher?: PublisherEvidence | undefined } = {},
+  ): Promise<PreparedApproval> {
+    const installed = await this.installed(name, opts.publisher);
+    if (installed.sha256 !== sha256) throw stale(name);
+    const prepared = await this.prepare(installed, false);
+    refuseBlocked(name, prepared);
+    checkAcknowledgement(prepared, ack);
+    const legacy = await this.admin.legacySubject(name);
+    if (!legacy) {
+      throw unavailable(
+        name,
+        "it has no legacy approval to write here (a configured extension of the same name takes precedence, or its stored package cannot be read)",
+      );
+    }
+    return { installed, prepared, ack, legacy };
+  }
+
+  /**
+   * Writes a {@link prepareApproval} in the caller's transaction, as `approve` writes its own:
+   * the super admin re-checked, the revision grant, the legacy snapshot until 1.5a. A review that
+   * no longer holds throws (409 `extension.permission_review_stale`), rolling the caller back. The
+   * caller runs {@link notifyApproved} after its commit.
+   */
+  @Transactional({ propagation: "mandatory" })
+  async approvePrepared(
+    actor: string,
+    approval: PreparedApproval,
+    opts: { actorTokenId?: string } = {},
+  ): Promise<PermissionApproveResult["grant"]> {
+    return this.approveIn(
+      actor,
+      approval.installed,
+      approval.prepared,
+      approval.ack,
+      opts,
+      false,
+      approval.legacy,
+    );
+  }
+
+  /** The after-commit hint of an approval written by {@link approvePrepared}. */
+  notifyApproved(name: string): Promise<void> {
+    return this.admin.notifyApproved(name);
   }
 
   @Transactional()
@@ -452,7 +557,10 @@ export class ExtensionPermissions {
   }
 
   /** The install's current revision, read for a review (outside any transaction). */
-  private async installed(name: string): Promise<InstalledRevision> {
+  private async installed(
+    name: string,
+    publisher?: PublisherEvidence | undefined,
+  ): Promise<InstalledRevision> {
     const db = this.kdb.db;
     const row = await db
       .selectFrom("extension_installs as i")
@@ -479,7 +587,45 @@ export class ExtensionPermissions {
       pkg,
       set: permissionSetOfPackage(pkg),
       approvalScope: await this.itemScope(row.catalog_item_id),
-      publisher: await this.publisherOf(name),
+      publisher: publisher ?? (await this.publisherOf(row.catalog_item_id, row.sha256)),
+    };
+  }
+
+  /**
+   * A revision of the named extension that is not installed yet, read for a review as
+   * {@link installed} reads the installed one: the catalog item update previews the review its
+   * target gets once installed (#1512).
+   */
+  private async revisionOf(
+    name: string,
+    target: { version: string; sha256: string; catalogItemId: string },
+    publisher?: PublisherEvidence | undefined,
+  ): Promise<InstalledRevision> {
+    const row = await this.kdb.db
+      .selectFrom("extension_packages")
+      .select("sha512")
+      .where("sha256", "=", target.sha256)
+      .executeTakeFirst();
+    if (!row) throw unavailable(name, "the target revision's package is not stored");
+    if (row.sha512 === null) {
+      throw unavailable(name, "its package digest is not recorded yet; retry shortly");
+    }
+    let pkg: ExtensionPackage;
+    try {
+      pkg = await readExtensionPackage(await this.blobs.get(target.sha256), {
+        maxBytes: this.config.get().packages.maxBytes,
+        hostSdkVersion: SDK_VERSION,
+      });
+    } catch {
+      throw unavailable(name, "its stored package cannot be read");
+    }
+    return {
+      revision: { plugin: name, version: target.version, sha512: row.sha512 },
+      sha256: target.sha256,
+      pkg,
+      set: permissionSetOfPackage(pkg),
+      approvalScope: await this.itemScope(target.catalogItemId),
+      publisher: publisher ?? (await this.publisherOf(target.catalogItemId, target.sha256)),
     };
   }
 
@@ -506,18 +652,29 @@ export class ExtensionPermissions {
   }
 
   /**
-   * The installed revision's publisher evidence as the catalog recorded it: the official proof
-   * (the official identity), an official revision under the pin-only policy (`pin_only`, #1368),
-   * else `none` (the review shows it; continuity needs a verified publisher).
+   * A revision's publisher evidence as the catalog recorded it for that package: the official
+   * proof (the official identity), an official revision under the pin-only policy (`pin_only`,
+   * #1368), else `none` (the review shows it; continuity needs a verified publisher). Read from the
+   * version row itself, so a disabled install and a revision not installed yet read the same
+   * evidence as an enabled install.
    */
-  private async publisherOf(name: string): Promise<PublisherEvidence> {
-    const install = (await this.installs.desired()).find((d) => d.name === name);
-    const evidence = install?.catalogEvidence;
-    const official =
-      (install?.marketplaceId ?? evidence?.marketplaceId) === OFFICIAL_MARKETPLACE_ID &&
-      evidence?.source === "marketplace";
-    if (!official) return { evidence: "none" };
-    if (evidence.proof != null) {
+  private async publisherOf(itemId: string | null, sha256: string): Promise<PublisherEvidence> {
+    if (itemId === null) return { evidence: "none" };
+    // by the package, not the version: a re-import recorded as `<version>+git.<sha12>` installs
+    // under the package's own version
+    const row = await this.kdb.db
+      .selectFrom("catalog_items as c")
+      .innerJoin("catalog_item_versions as v", "v.item_id", "c.id")
+      .select(["c.marketplace_id", "v.source", "v.source_detail"])
+      .where("c.id", "=", itemId)
+      .where("v.extension_sha256", "=", sha256)
+      .orderBy("v.imported_at", "desc")
+      .executeTakeFirst();
+    if (row?.marketplace_id !== OFFICIAL_MARKETPLACE_ID || row.source !== "marketplace") {
+      return { evidence: "none" };
+    }
+    const proof = (row.source_detail as { publisherProof?: unknown } | null)?.publisherProof;
+    if (proof != null) {
       return { evidence: "verified", identity: officialPublisherIdentity() };
     }
     return (await officialPublisherProofMode(this.kdb.db)) === "pin-only"

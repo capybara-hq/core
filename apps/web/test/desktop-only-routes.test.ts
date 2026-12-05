@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // Management pages are desktop-only on touch (mobile touch plan Task 29, maintainer decision 4):
-// the route table flags them and a web test pins the prefixes. Presentation only.
+// the route table flags them and a web test pins the prefixes. Presentation only. The plugins list
+// and the channel pages are readable on touch (workspace nav spec, decision 5).
 import { describe, expect, it } from "vitest";
 import { DESKTOP_ONLY_PREFIXES, matchRoute, ROUTES } from "../src/lib/query/routes";
 
@@ -11,8 +12,8 @@ const concrete = (pattern: string) =>
 describe("desktopOnly routes", () => {
   it("pins the six prefixes", () => {
     expect([...DESKTOP_ONLY_PREFIXES]).toEqual([
-      "/plugins",
-      "/channels",
+      "/plugins/[itemId]",
+      "/plugins/extensions",
       "/settings",
       "/evals",
       "/trajectories",
@@ -44,6 +45,10 @@ describe("desktopOnly routes", () => {
     "/skills",
     "/connectors",
     "/devices",
+    "/plugins",
+    "/channels",
+    "/channels/c1",
+    "/channels/new",
     "/p/x/y",
     ...ROUTES.filter((r) => under(r.pattern, "/account")).map((r) => concrete(r.pattern)),
   ])("%s is not desktop-only", (path) => {
@@ -51,10 +56,9 @@ describe("desktopOnly routes", () => {
   });
 
   it.each([
-    "/plugins",
+    "/plugins/x",
     "/plugins/x/enable",
     "/plugins/extensions/web-search",
-    "/channels/new",
     "/settings/members",
     "/settings/organization",
     "/evals/s/cases/c",

@@ -108,6 +108,8 @@ const settingsRoutes = (extra: Record<string, (c: Call) => Response> = {}) =>
     "GET /api/v1/admin/components?kind=theme": () => json(200, { components: [] }),
     "GET /api/v1/admin/login-sources": () => json(200, { items: [] }),
     "GET /api/v1/admin/ui/arrangement": () => json(200, { slots: [] }),
+    "GET /api/v1/admin/extension-permissions": () =>
+      json(200, { entries: [], missingRequired: [] }),
     "GET /api/v1/admin/extensions": () =>
       json(200, {
         extensions: [ext(), ext({ name: "plain", displayName: null, client: null })],
@@ -218,6 +220,8 @@ const detailRoutes = (
   extra: Record<string, (c: Call) => Response> = {},
 ) =>
   stubApi({
+    "GET /api/v1/admin/extension-permissions": () =>
+      json(200, { entries: [], missingRequired: [] }),
     "GET /api/v1/admin/extensions": () => json(200, { extensions: [view], drainSeconds: 30 }),
     // the running state's org counts
     "GET /api/v1/admin/extensions/counts/orgs": () =>
@@ -512,6 +516,7 @@ describe("客户端代码 with sizes in the reviews", () => {
       confirmUrl: page,
       revision: { version: "2.0.0", sha512: "b".repeat(128) },
       isolation: "not_configured",
+      placement: { server: "full-access", browser: "full-access", device: "none" },
       clientFiles: [
         { path: "./dist/client/client.mjs", size: 2048 },
         { path: "./dist/client/styles/neon.css", size: 512 },
@@ -523,6 +528,7 @@ describe("客户端代码 with sizes in the reviews", () => {
           rows: [
             {
               key: "ui.component:brand",
+              family: "ui.component",
               zh: "显示主题品牌",
               en: "Displays the theme's brand",
               risk: "standard",
@@ -553,10 +559,9 @@ describe("客户端代码 with sizes in the reviews", () => {
     expect(within(build).getByText("· ./dist/client/styles/neon.css · 512 B")).toBeTruthy();
     expect(within(build).getByText("2 files, 2.5 KB in total")).toBeTruthy();
     expect(screen.queryByText(/old\.mjs/)).toBeNull();
-    const permissions = screen.getByRole("region", {
-      name: en.catalog.admin.permissionReview.title,
-    });
-    expect(within(permissions).getByText("ui.component:brand")).toBeTruthy();
+    // nothing needs reading first, so the standard tier is open: the row names its family and key
+    expect(screen.getByText(en.catalog.admin.permissionReview.family.ui_component)).toBeTruthy();
+    expect(screen.getByText("brand")).toBeTruthy();
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 

@@ -13,8 +13,10 @@ import type { IconName } from "../icons/paths";
 import { Menu, type MenuItem, menuActions, menuLone } from "../overlays/index";
 import { LinkPendingMark, useDesignLink, useDesignT } from "../provider";
 import { ClassForms, useClassForm } from "./class-forms";
+import { DesktopOnly, menuWithoutDesktopOnly, withoutDesktopOnly } from "./desktop-only";
 import { DragFill } from "./drag-fill";
 import { useHasShell, useRegisterShellPage } from "./shell-page";
+import { useTouch } from "./touch";
 
 type HeaderButton = {
   label: string;
@@ -26,6 +28,8 @@ type HeaderButton = {
   loading?: boolean;
   /** Another action's call is running (spec §6.17: never a click that seems to do nothing). */
   disabled?: boolean;
+  /** An admin's configuration action: absent on a touch device (§6.72, `DesktopOnly`). */
+  desktopOnly?: boolean;
 };
 
 /** A button (onSelect) or a link (href), never both; a `more-horizontal` menu is its own kind. */
@@ -36,7 +40,7 @@ export type HeaderAction =
       href?: undefined;
     })
   | (HeaderButton & { href: string; onSelect?: undefined })
-  | { menu: MenuItem[]; label: string };
+  | { menu: MenuItem[]; label: string; desktopOnly?: boolean };
 
 export type PageHeaderProps = {
   /**
@@ -251,6 +255,7 @@ export function PageHeader(p: PageHeaderProps) {
   const Link = useDesignLink();
   const hasShell = useHasShell();
   const form = useClassForm();
+  const touch = useTouch();
   const announces = useSkeletonAnnounces();
   // A tab's route stands at its head's first tab's level (headPath).
   const segments = headPath(p.path, p.tabs, p.activeTab);
@@ -260,29 +265,36 @@ export function PageHeader(p: PageHeaderProps) {
   const isPrimary = (a: HeaderAction) => "variant" in a && a.variant === "primary";
   // No menu of one (spec §6.7): a menu action with one safe item is that item, with none it is
   // dropped; a lone destructive item stays in its menu.
-  const given = (p.actions ?? []).flatMap((a): HeaderAction[] => {
+  // A touch device gets no desktop-only action (§6.72), nor a desktop-only menu item
+  const offered = withoutDesktopOnly(p.actions ?? [], touch).map((a) =>
+    "menu" in a ? { ...a, menu: menuWithoutDesktopOnly(a.menu, touch) } : a,
+  );
+  const given = offered.flatMap((a): HeaderAction[] => {
     if (!("menu" in a)) return [a];
     if (menuActions(a.menu).length === 0) return [];
     const only = menuLone(a.menu);
     if (only === undefined) return [a];
+    const keep = a.desktopOnly === true || only.desktopOnly === true ? { desktopOnly: true } : {};
     return [
       only.href !== undefined
-        ? { label: only.label, variant: "default", href: only.href }
-        : { label: only.label, variant: "default", onSelect: () => only.onSelect?.() },
+        ? { label: only.label, variant: "default", href: only.href, ...keep }
+        : { label: only.label, variant: "default", onSelect: () => only.onSelect?.(), ...keep },
     ];
   });
   const actions = [...given.filter((a) => !isPrimary(a)), ...given.filter(isPrimary)];
   const folded: MenuItem[] = [];
   for (const a of actions) {
     if (isPrimary(a)) continue;
-    if ("menu" in a) folded.push(...a.menu);
-    else if (a.href !== undefined) folded.push({ label: a.label, href: a.href });
+    const only = a.desktopOnly === true ? { desktopOnly: true } : {};
+    if ("menu" in a) folded.push(...a.menu.map((i) => (i === "separator" ? i : { ...i, ...only })));
+    else if (a.href !== undefined) folded.push({ label: a.label, href: a.href, ...only });
     else {
       folded.push({
         label: a.label,
         onSelect: () => a.onSelect?.(),
         ...(a.variant === "danger" ? { danger: true } : {}),
         ...(a.loading || a.disabled ? { disabled: true } : {}),
+        ...only,
       });
     }
   }
@@ -310,6 +322,13 @@ export function PageHeader(p: PageHeaderProps) {
         {a.icon ? <Icon name={a.icon} size={14} /> : null}
         {a.label}
       </>
+    );
+  // Before hydration a desktop-only action is in the markup, hidden on touch by CSS (§6.72)
+  const gate = (a: HeaderAction, node: ReactNode): ReactNode =>
+    a.desktopOnly === true && touch === null ? (
+      <DesktopOnly key={`desktop-only-${a.label}`}>{node}</DesktopOnly>
+    ) : (
+      node
     );
   const renderAction = (a: HeaderAction, primary = false) => {
     if ("menu" in a) {
@@ -360,16 +379,18 @@ export function PageHeader(p: PageHeaderProps) {
   // its icon (default `plus`, drawn only there when the action has none) and label are parts.
   // `data-form` names its compact form: `block` CSS makes it the full-width button under the
   // title (the actions take a line of their own there), `fab` the ListPage's CSS restyles it.
-  const renderPrimary = (a: HeaderAction) => (
-    <span
-      key={`primary-${a.label}`}
-      className="cb-pageheader-primary"
-      data-head-primary="true"
-      data-form={primaryForm}
-    >
-      {renderAction(a, true)}
-    </span>
-  );
+  const renderPrimary = (a: HeaderAction) =>
+    gate(
+      a,
+      <span
+        key={`primary-${a.label}`}
+        className="cb-pageheader-primary"
+        data-head-primary="true"
+        data-form={primaryForm}
+      >
+        {renderAction(a, true)}
+      </span>,
+    );
   // The secondaries per class (spec §5.4, D1, D9): wide draws them as buttons; compact folds them
   // all into the head's ⋯ (also one), which a hydrated page in a shell drops because the shell's
   // "…" holds them then. The server render and the first client render (`form` null) keep the
@@ -383,7 +404,7 @@ export function PageHeader(p: PageHeaderProps) {
             ? null
             : renderAction({ label: t("shell.moreActions"), menu: folded })
         }
-        wide={rest.map((a) => renderAction(a))}
+        wide={rest.map((a) => gate(a, renderAction(a)))}
       />
     );
   const drawn: ReactNode[] = [secondaries, ...primaries.map(renderPrimary)];

@@ -17,6 +17,7 @@ import {
   SafeModeBanner,
   SetupPage,
   StatCards,
+  WizardPage,
 } from "../src/index";
 import { describeNestedBox, findNestedBoxes } from "../src/reference/index";
 import { css, parseCss } from "./css-rules";
@@ -638,6 +639,177 @@ describe("ActionRow", () => {
       </DesignProvider>,
     );
     expect((screen.getByRole("button", { name: /保存/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("ActionRow consent and note (spec §4.4)", () => {
+  const CONSENT = "我已了解此扩展将获得以上权限";
+  const SECOND = "我已核对发布者";
+  const row = () => document.querySelector('[data-part="action-row"]') as HTMLElement;
+
+  function Consenting({ onChange }: { onChange?: (v: boolean) => void }) {
+    const [checked, setChecked] = useState(false);
+    return (
+      <ActionRow
+        unsaved={2}
+        errors={1}
+        consent={[
+          {
+            label: CONSENT,
+            checked,
+            onChange: (v) => {
+              setChecked(v);
+              onChange?.(v);
+            },
+          },
+          { label: SECOND, checked: true, onChange: () => {}, disabled: true },
+        ]}
+        cancel={{ label: "取消", onSelect: () => {} }}
+        primary={{ label: "批准", disabled: !checked, onSelect: () => {} }}
+      />
+    );
+  }
+
+  it("draws one checkbox per entry in the info slot and marks the row", () => {
+    zh(<Consenting />);
+    expect(row().getAttribute("data-consent")).toBe("true");
+    const slot = row().querySelector('[data-part="action-row-consent"]') as HTMLElement;
+    expect(slot.closest(".cb-actionrow-info")).toBeTruthy();
+    const boxes = within(slot).getAllByRole("checkbox") as HTMLInputElement[];
+    expect(boxes).toHaveLength(2);
+    expect(screen.getByRole("checkbox", { name: CONSENT })).toBe(boxes[0]);
+    expect(screen.getByRole("checkbox", { name: SECOND })).toBe(boxes[1]);
+    expect(boxes[0]?.checked).toBe(false);
+    expect(boxes[1]?.checked).toBe(true);
+    expect(boxes[1]?.disabled).toBe(true);
+  });
+
+  it("toggling calls onChange and the primary follows", async () => {
+    const onChange = vi.fn();
+    zh(<Consenting onChange={onChange} />);
+    const approve = screen.getByRole("button", { name: "批准" }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(true);
+    await userEvent.click(screen.getByRole("checkbox", { name: CONSENT }));
+    expect(onChange).toHaveBeenCalledWith(true);
+    expect((screen.getByRole("checkbox", { name: CONSENT }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+    expect(approve.disabled).toBe(false);
+  });
+
+  it("consent wins over the unsaved / errors text and the note", () => {
+    zh(
+      <ActionRow
+        unsaved={2}
+        errors={1}
+        note="此版本不能批准"
+        consent={[{ label: CONSENT, checked: false, onChange: () => {} }]}
+        primary={{ label: "批准", onSelect: () => {} }}
+      />,
+    );
+    expect(screen.queryByText(/未保存/)).toBeNull();
+    expect(row().querySelector('[data-part="action-row-errors"]')).toBeNull();
+    expect(row().querySelector('[data-part="action-row-note"]')).toBeNull();
+    expect(row().querySelector(".cb-actionrow-dot")).toBeNull();
+  });
+
+  it("a note shows muted when there is nothing to consent to and no counts", () => {
+    const { unmount } = zh(
+      <ActionRow
+        note="此版本不能批准"
+        consent={[]}
+        cancel={{ label: "取消", onSelect: () => {} }}
+        primary={{ label: "批准", disabled: true, onSelect: () => {} }}
+      />,
+    );
+    const note = row().querySelector('[data-part="action-row-note"]') as HTMLElement;
+    expect(note.textContent).toBe("此版本不能批准");
+    expect(note.closest(".cb-actionrow-info")).toBeTruthy();
+    expect(row().hasAttribute("data-consent")).toBe(false);
+    expect(within(row()).queryAllByRole("checkbox")).toHaveLength(0);
+    unmount();
+    // the unsaved text, when there is one, is the row's sentence instead
+    zh(
+      <ActionRow
+        unsaved={1}
+        note="此版本不能批准"
+        primary={{ label: "保存", onSelect: () => {} }}
+      />,
+    );
+    expect(screen.getByText("1 处未保存的修改")).toBeTruthy();
+    expect(row().querySelector('[data-part="action-row-note"]')).toBeNull();
+  });
+
+  it("without consent or note the row is unchanged", () => {
+    zh(
+      <ActionRow
+        unsaved={2}
+        errors={1}
+        cancel={{ label: "取消", onSelect: () => {} }}
+        primary={{ label: "保存", onSelect: () => {} }}
+      />,
+    );
+    expect(row().hasAttribute("data-consent")).toBe(false);
+    expect(row().querySelector('[data-part="action-row-consent"]')).toBeNull();
+    expect(row().querySelector('[data-part="action-row-note"]')).toBeNull();
+    expect(within(row()).queryAllByRole("checkbox")).toHaveLength(0);
+    const errors = row().querySelector('[data-part="action-row-errors"]') as HTMLElement;
+    expect(errors.parentElement?.textContent).toBe("2 处未保存的修改 · 1 个错误");
+  });
+
+  it("WizardPage passes consent through, and drops consent and note while loading", () => {
+    const header = { path: [{ label: "x" }], title: "确认权限" };
+    const actionRow = {
+      consent: [{ label: CONSENT, checked: false, onChange: () => {} }],
+      note: "此版本不能批准",
+      primary: { label: "批准", onSelect: () => {} },
+    };
+    const { unmount } = zh(
+      <WizardPage header={header} steps={["确认"]} current={0} actionRow={actionRow}>
+        x
+      </WizardPage>,
+    );
+    expect(screen.getByRole("checkbox", { name: CONSENT })).toBeTruthy();
+    expect(row().getAttribute("data-consent")).toBe("true");
+    unmount();
+    zh(
+      <WizardPage
+        header={header}
+        steps={["确认"]}
+        current={0}
+        actionRow={actionRow}
+        loading={{ fields: 1 }}
+      >
+        x
+      </WizardPage>,
+    );
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(row().hasAttribute("data-consent")).toBe(false);
+    expect(row().querySelector('[data-part="action-row-note"]')).toBeNull();
+    expect((screen.getByRole("button", { name: "批准" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("styles: the consent row grows from the row height; compact keeps 44 tap lines", () => {
+    const shell = parseCss(css("shell.css"));
+    const base = shell.find(
+      (r) => r.at === null && r.selector === '.cb-actionrow[data-consent="true"]',
+    )?.decls;
+    expect(base).toMatchObject({ height: "auto", "min-height": "var(--cb-layout-action-row)" });
+    expect(
+      shell.find((r) => r.at === null && r.selector === ".cb-actionrow-consent")?.decls,
+    ).toMatchObject({ "flex-wrap": "wrap", color: "var(--cb-ink)", "white-space": "normal" });
+    const compact = parseCss(css("templates.css")).filter(
+      (r) => r.at === "not all and (min-width: 600px)",
+    );
+    const decl = (s: string) => compact.find((r) => r.selector === s)?.decls ?? {};
+    expect(decl('.cb-actionrow[data-consent="true"] .cb-actionrow-consent')).toMatchObject({
+      "font-size": "var(--cb-type-body-size)",
+      "line-height": "var(--cb-type-body-line)",
+    });
+    expect(
+      decl('.cb-actionrow[data-consent="true"] .cb-actionrow-consent > .cb-check')["min-height"],
+    ).toBe("var(--cb-touch-hit)");
+    expect(decl(".cb-actionrow .cb-actionrow-info:empty").display).toBe("none");
   });
 });
 

@@ -244,6 +244,7 @@ describe("UI left out, on the Extension tab", () => {
         json(200, { extensions: [ext(uiDropped)], drainSeconds: 30 }),
       [`GET ${ADMIN}/extensions/demo/guides`]: () => json(200, { guides: [] }),
       [`GET ${ADMIN}/extensions/counts/orgs`]: () => json(200, { counts: [] }),
+      [`GET ${ADMIN}/extension-permissions`]: () => json(200, { entries: [], missingRequired: [] }),
       [`GET ${ADMIN}/extensions/demo/config`]: () =>
         json(200, {
           plugin: "demo",

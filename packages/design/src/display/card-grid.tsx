@@ -22,6 +22,8 @@ import { Menu, type MenuItem, menuActions, menuLone } from "../overlays/index";
 import { useLongPress } from "../overlays/long-press";
 import { LinkPendingMark, useDesignLink, useDesignT } from "../provider";
 import { ClassForms, useClassForm } from "../shell/class-forms";
+import { menuWithoutDesktopOnly } from "../shell/desktop-only";
+import { useTouch } from "../shell/touch";
 import { Avatar, type AvatarValue } from "./avatar";
 import { AvatarStack, type AvatarStackItem } from "./avatar-stack";
 import { EmptyState, type EmptyStateProps } from "./empty-state";
@@ -38,6 +40,8 @@ export type ObjectCardAction = {
   onSelect?(): void;
   /** The action is running: the Button's loading state, and the card's other buttons wait. */
   loading?: boolean;
+  /** An admin's configuration action: absent on a touch device (§6.72). */
+  desktopOnly?: boolean;
 };
 
 /** One loaded card (spec §6.34). */
@@ -528,8 +532,8 @@ function LoadedCard({
   description,
   meta,
   state,
-  primary,
-  menu,
+  primary: givenPrimary,
+  menu: givenMenu,
   oneButton = false,
   toggle,
   progress,
@@ -538,6 +542,10 @@ function LoadedCard({
 }: ObjectCardLoaded) {
   const Link = useDesignLink();
   const t = useDesignT();
+  // A touch device gets no desktop-only action or menu item (§6.72)
+  const touch = useTouch();
+  const primary = givenPrimary?.desktopOnly === true && touch === true ? undefined : givenPrimary;
+  const menu = givenMenu === undefined ? undefined : menuWithoutDesktopOnly(givenMenu, touch);
   const slot = useContext(SlotContext);
   const cardKey = useContext(CardKey);
   const nameId = useId();

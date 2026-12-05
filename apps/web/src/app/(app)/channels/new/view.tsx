@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  DesktopOnly,
+  DesktopOnlyNotice,
   EmptyState,
   Field,
   FormPage,
@@ -13,7 +15,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { AgentSelect, PolicyRadio } from "../../../../components/ChannelFields";
 import { ConfigForm } from "../../../../components/config-form/ConfigForm";
 import { channelConfig, channelSchemaForMode } from "../../../../components/config-form/channel";
@@ -21,6 +23,8 @@ import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
 import { SetupGuideSection } from "../../../../components/SetupGuideSection";
+import { useDesktopOnlyNotice } from "../../../../components/shell/desktop-only-notice";
+import { navLevelOf } from "../../../../components/shell/nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useRouter } from "../../../../i18n/navigation";
 import type { Agent } from "../../../../lib/agents";
@@ -58,10 +62,29 @@ import NotFound from "../../not-found";
  * channel section) from `page.tsx`; a plugin's schema is read when it is picked.
  */
 export default function NewChannelView({ preset }: { preset: ChannelPreset }) {
-  const ws = useWorkspace({ min: "admin", setup: "step" });
+  // members connect their own agents (workspace nav spec §4.1); the kernel checks the rest
+  const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <NewChannel orgId={ws.orgId} preset={preset} superAdmin={ws.me.account.isSuperAdmin} />;
+  const manage = navLevelOf(ws.me) === "admin";
+  const form = (
+    <NewChannel
+      orgId={ws.orgId}
+      preset={preset}
+      superAdmin={ws.me.account.isSuperAdmin}
+      // a member binds only an agent they own and sets neither the policy nor webhook inbound
+      member={manage ? null : { accountId: ws.me.account.id }}
+    />
+  );
+  // An admin's form sets the org's policy and inbound mode (its setup guide picks the mode):
+  // configuration, so a touch device gets the "Manage this on a computer" notice in its place
+  // (design §6.72, workspace nav decision 2026-12-05). A member's form stays on touch.
+  return manage ? <AdminForm>{form}</AdminForm> : form;
+}
+
+function AdminForm({ children }: { children: ReactNode }) {
+  const notice = useDesktopOnlyNotice("/channels/new");
+  return <DesktopOnly fallback={<DesktopOnlyNotice {...notice} />}>{children}</DesktopOnly>;
 }
 
 type ChannelPreset = {
@@ -74,10 +97,12 @@ function NewChannel({
   orgId,
   preset,
   superAdmin,
+  member,
 }: {
   orgId: string;
   preset: ChannelPreset;
   superAdmin: boolean;
+  member: { accountId: string } | null;
 }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
@@ -172,7 +197,12 @@ function NewChannel({
       orgId={orgId}
       preset={preset}
       plugins={enabled.map((p) => ({ name: p.plugin, displayName: p.displayName ?? null }))}
-      agents={agents.data.agents}
+      agents={
+        member === null
+          ? agents.data.agents
+          : agents.data.agents.filter((a) => a.ownerAccountId === member.accountId)
+      }
+      member={member !== null}
     />
   );
 }
@@ -182,11 +212,14 @@ function NewChannelForm({
   preset,
   plugins,
   agents,
+  member,
 }: {
   orgId: string;
   preset: ChannelPreset;
   plugins: { name: string; displayName: LocalizedName | null }[];
   agents: Agent[];
+  /** A member's form: no setup guide, no inbound mode, no policy (the org's defaults apply). */
+  member: boolean;
 }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
@@ -219,7 +252,10 @@ function NewChannelForm({
   const schema = useQuery({ ...channelSchemaQuery(orgId, plugin), enabled: plugin !== "" });
   // The plugin's setup guide (接入指南), rendered with the name typed so far (settled for 250 ms;
   // the guide keeps the last render on screen meanwhile)
-  const guideRef = useQuery({ ...channelGuideRefQuery(orgId, plugin), enabled: plugin !== "" });
+  const guideRef = useQuery({
+    ...channelGuideRefQuery(orgId, plugin),
+    enabled: plugin !== "" && !member,
+  });
   const inbound = useQuery({ ...channelInboundQuery(orgId, plugin), enabled: plugin !== "" });
   const [guideName, setGuideName] = useState("");
   useEffect(() => {
@@ -290,8 +326,7 @@ function NewChannelForm({
         name: name.trim(),
         agentId,
         config,
-        unboundPolicy: policy,
-        inboundMode: mode,
+        ...(member ? {} : { unboundPolicy: policy, inboundMode: mode }),
       });
       router.push(preset.returnTo ?? `/channels/${channel.id}`);
     } catch (e) {
@@ -339,7 +374,7 @@ function NewChannelForm({
           <Input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
         </Field>
       </FormSection>
-      {plugin !== "" && guideRef.data && webhook !== undefined ? (
+      {!member && plugin !== "" && guideRef.data && webhook !== undefined ? (
         <FormSection id="guide" title={tg("title")} description={tg("hint")}>
           <SetupGuideSection
             key={plugin}
@@ -389,13 +424,15 @@ function NewChannelForm({
           <AgentSelect agents={agents} value={agentId} onChange={setAgentId} />
         )}
       </FormSection>
-      <FormSection
-        id="policy"
-        title={t("form.policySection")}
-        description={t("form.policySectionHint")}
-      >
-        <PolicyRadio value={policy} onChange={setPolicy} />
-      </FormSection>
+      {member ? null : (
+        <FormSection
+          id="policy"
+          title={t("form.policySection")}
+          description={t("form.policySectionHint")}
+        >
+          <PolicyRadio value={policy} onChange={setPolicy} />
+        </FormSection>
+      )}
       {error !== undefined && <FormError message={error.message} extra={error.extra} />}
     </FormPage>
   );

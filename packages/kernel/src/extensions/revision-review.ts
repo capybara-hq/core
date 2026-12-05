@@ -7,7 +7,12 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { ExtensionDbLogins } from "./db-logins.js";
-import { executionDecision, type HostIsolation } from "./execution-realm.js";
+import {
+  type ExecutionInput,
+  executionDecision,
+  type HostIsolation,
+  type RealmPlacement,
+} from "./execution-realm.js";
 import { deploymentConfigIsolatable } from "./isolated/admission.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import type { ExtensionPackage } from "./package.js";
@@ -115,19 +120,43 @@ export interface RevisionReviewInput {
 const sortedScope = (scope: ApprovalScope): ApprovalScope =>
   scope.mode === "named" ? { mode: "named", orgs: [...new Set(scope.orgs)].sort() } : scope;
 
+/**
+ * The execution decision inputs of a reviewed revision, the host aside: every reader of a
+ * revision's placement (the review, its confirm, the review route's live `placement`) builds them
+ * here, so they cannot disagree.
+ */
+export function revisionExecutionInput(
+  pkg: Pick<ExtensionPackage, "section">,
+  set: PermissionSet,
+): Omit<ExecutionInput, "host"> & { server: true; configSchemaIsolatable: boolean } {
+  return {
+    keys: permissionKeys(set),
+    server: true,
+    client: pkg.section.client !== undefined ? {} : undefined,
+    configSchemaIsolatable: deploymentConfigIsolatable(pkg.section as never),
+  };
+}
+
+/** Where each realm of a revision runs on a host: the decision's mode per realm. */
+export function revisionPlacement(
+  pkg: Pick<ExtensionPackage, "section">,
+  set: PermissionSet,
+  host: HostIsolation,
+): Record<ExecutionRealm, RealmPlacement["mode"]> {
+  const decision = executionDecision({ ...revisionExecutionInput(pkg, set), host });
+  return {
+    server: decision.server.mode,
+    browser: decision.browser.mode,
+    device: decision.device.mode,
+  };
+}
+
 /** The review of one revision. Pure. */
 export function buildRevisionReview(input: RevisionReviewInput): RevisionReview {
   const approvalScope = sortedScope(input.approvalScope);
-  const server = true;
-  const client = input.pkg.section.client !== undefined ? {} : undefined;
-  const configSchemaIsolatable = deploymentConfigIsolatable(input.pkg.section as never);
-  const decision = executionDecision({
-    keys: permissionKeys(input.set),
-    server,
-    client,
-    host: input.host,
-    configSchemaIsolatable,
-  });
+  const execution = revisionExecutionInput(input.pkg, input.set);
+  const { server, client, configSchemaIsolatable } = execution;
+  const decision = executionDecision({ ...execution, host: input.host });
   const { rows } = grantPurposeRows(input.set, decision);
   const { own, previous } = input;
   const ownLive = own !== undefined && isLive(own.state);
@@ -319,13 +348,7 @@ export class RevisionReviews {
       }
     }
     if (chosen.blocked !== undefined) return { status: "skipped", reason: chosen.blocked };
-    const decision = executionDecision({
-      keys: permissionKeys(input.set),
-      server: true,
-      client: input.pkg.section.client !== undefined ? {} : undefined,
-      host,
-      configSchemaIsolatable: deploymentConfigIsolatable(input.pkg.section as never),
-    });
+    const decision = executionDecision({ ...revisionExecutionInput(input.pkg, input.set), host });
     const { rows } = grantPurposeRows(input.set, decision);
     const continuing = chosen.consent.kind === "continuity" && previous !== undefined;
     // The acknowledgement binds the prepared hash; the scope chosen after it does not widen what

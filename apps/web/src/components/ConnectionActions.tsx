@@ -29,16 +29,22 @@ import { FormError } from "./form-error";
 /**
  * The org admin's item for a connector: its 凭据 tab (the OAuth client, the redirect URL, the org
  * credential: what an admin comes to change), or its 设置 tab for a connector without credentials.
+ * Configuration, so absent on a touch device (design §6.72).
  */
 export const connectorAdminItem = (
   c: { id: string; auth: { type: string } },
   t: (key: "editConfig" | "manageCredentials") => string,
 ): MenuItem =>
   c.auth.type === "none"
-    ? { label: t("editConfig"), href: `/connectors/${encodeURIComponent(c.id)}?tab=settings` }
+    ? {
+        label: t("editConfig"),
+        href: `/connectors/${encodeURIComponent(c.id)}?tab=settings`,
+        desktopOnly: true,
+      }
     : {
         label: t("manageCredentials"),
         href: `/connectors/${encodeURIComponent(c.id)}?tab=credentials`,
+        desktopOnly: true,
       };
 
 /** The anchor of a personal connector's card on `/account/connections` (see `connectionHref`). */

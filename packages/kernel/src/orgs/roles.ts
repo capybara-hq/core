@@ -28,6 +28,7 @@ export type OrgAction =
   | "connectors.use"
   | "approvals.decide"
   | "channels.manage"
+  | "channels.connect"
   | "skills.read"
   | "skills.manage"
   | "ui.use"
@@ -69,6 +70,9 @@ export const ACTION_MIN_ROLE: Record<OrgAction, OrgRole> = {
   "approvals.decide": "guest",
   // 渠道连接（bot 凭据、绑定的 agent、未绑定用户策略）
   "channels.manage": "admin",
+  // connect a channel to an agent one owns; edit and remove only one's own connections (the
+  // service checks the owner and the org's channelsMemberConnect switch)
+  "channels.connect": "member",
   // 组织技能库：成员可查看（给 agent 选技能），管理员上传新技能 / 新版本与删除
   "skills.read": "member",
   "skills.manage": "admin",

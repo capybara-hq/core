@@ -48,6 +48,8 @@ function routes(
 ) {
   const ext = slackAdminExtension(over.ext);
   return stubApi({
+    "GET /api/v1/admin/extension-permissions": () =>
+      json(200, { entries: [], missingRequired: [] }),
     "GET /api/v1/admin/extensions": () => json(200, { extensions: [ext], drainSeconds: 30 }),
     "GET /api/v1/admin/extensions/counts/orgs": () =>
       json(200, { counts: [{ name: "slack", enabledOrgs: 3 }] }),

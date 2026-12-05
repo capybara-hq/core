@@ -117,6 +117,8 @@ export interface PluginAction {
   danger?: boolean;
   /** Its call is running: drawn pending (the Button's loading state), not pressable again. */
   loading?: boolean;
+  /** An admin's configuration: absent on a touch device (design §6.72). */
+  desktopOnly?: boolean;
 }
 
 /**
@@ -133,7 +135,13 @@ export function cardActions(actions: readonly Omit<PluginAction, "id">[]) {
  * running menu item makes the row `busy` (the menu button draws the spinner).
  */
 export function rowActions(actions: readonly Omit<PluginAction, "id">[]): {
-  action?: { label: string; href?: string; onSelect?(): void; loading?: boolean };
+  action?: {
+    label: string;
+    href?: string;
+    onSelect?(): void;
+    loading?: boolean;
+    desktopOnly?: boolean;
+  };
   menu?: MenuItem[];
   busy?: boolean;
 } {
@@ -150,6 +158,7 @@ export function rowActions(actions: readonly Omit<PluginAction, "id">[]): {
         ...(safe.href !== undefined ? { href: safe.href } : {}),
         ...(safe.onSelect !== undefined ? { onSelect: safe.onSelect } : {}),
         ...(safe.loading === true && { loading: true }),
+        ...(safe.desktopOnly === true && { desktopOnly: true }),
       },
     }),
     ...(danger.some((a) => a.loading === true) && { busy: true }),
@@ -157,6 +166,7 @@ export function rowActions(actions: readonly Omit<PluginAction, "id">[]): {
       menu: danger.map((a) => ({
         label: a.label,
         ...(a.danger === true && { danger: true }),
+        ...(a.desktopOnly === true && { desktopOnly: true }),
         ...(a.href !== undefined ? { href: a.href } : { onSelect: a.onSelect ?? (() => {}) }),
       })),
     }),

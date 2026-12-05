@@ -83,6 +83,8 @@ const ConfirmBody = z
 
 const ConfirmPermissionsBody = z.object({ permissionsHash: Hash }).strict();
 
+import { refuseTokenAcknowledgement } from "../extensions/ack-token.js";
+
 const actorOpts = (actor: ReturnType<typeof requireUser>): ActorOpts => {
   const tokenId = patTokenId(actor);
   return tokenId !== undefined ? { actorTokenId: tokenId } : {};
@@ -267,6 +269,7 @@ export class AdminCatalogController {
     @ZBody(CatalogImportConfirmBody) body: z.infer<typeof ConfirmBody>,
   ): Promise<PluginConfirmResult> {
     const actor = requireUser(principal);
+    refuseTokenAcknowledgement(patTokenId(actor), body.fullAccessAcknowledgement);
     return this.scope.confirmImport(
       actor.account.id,
       stagingId,
@@ -310,6 +313,7 @@ export class AdminCatalogController {
     @ZBody(CatalogImportUpdateBodyDto) body: z.infer<typeof CatalogImportUpdateBody>,
   ): Promise<PlatformImportUpdateResult> {
     const actor = requireUser(principal);
+    refuseTokenAcknowledgement(patTokenId(actor), body.fullAccessAcknowledgement);
     return this.importUpdate.confirm(actor.account.id, stagingId, body, actorOpts(actor));
   }
 
@@ -567,6 +571,9 @@ export class AdminCatalogController {
    * lock; a difference -> 409 `plugin.upgrade_stale`; another update running -> 409
    * `plugin.install_in_progress`). A failure undoes everything -> 502 `plugin.upgrade_failed`.
    * Audits `plugin.platform_updated`. The preview and update require an applied org version.
+   * With `fullAccessAcknowledgement` (the preview's `extension.review`: its `hash` and exactly its
+   * `acknowledge`) the update also approves the target revision in its transaction (result
+   * `grant`); a wrong one -> 409 `plugin.full_access_ack_invalid` before anything is written.
    */
   @Put("items/:id/update")
   update(
@@ -575,6 +582,7 @@ export class AdminCatalogController {
     @ZBody(CatalogUpdateBodyDto) body: z.infer<typeof CatalogUpdateBody>,
   ): Promise<PlatformUpdateResult> {
     const actor = requireUser(principal);
+    refuseTokenAcknowledgement(patTokenId(actor), body.fullAccessAcknowledgement);
     return this.updater.update(actor.account.id, id, body, actorOpts(actor));
   }
 

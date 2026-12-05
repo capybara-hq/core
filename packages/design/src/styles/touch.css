@@ -575,7 +575,12 @@
   outline: none;
 }
 
-/* An entry of a desktop-only page (plan Task 29): not offered on touch (the pointer, not the width). */
+/* DesktopOnly (§6.72): its wrapper (before hydration) draws no box. */
+.cb-desktop-only {
+  display: contents;
+}
+/* An entry of a desktop-only page (plan Task 29) and DesktopOnly content before hydration
+   (§6.72): not offered on touch (the pointer, not the width). */
 @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   [data-desktop-only] {
     display: none;

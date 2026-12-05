@@ -14,7 +14,7 @@ export type CopyFieldProps = {
 
 /**
  * A labelled value people copy and may see again (spec §6.44): the label over a `CopyCode`
- * (§6.58), and the help under it. Unlike `SecretReveal` there is no "shown once" line. It is the
+ * (§6.72), and the help under it. Unlike `SecretReveal` there is no "shown once" line. It is the
  * form-field shape of CopyCode: use it where a value sits among fields or needs a visible name.
  */
 export function CopyField({ label, value, help, state }: CopyFieldProps) {

@@ -11,6 +11,7 @@ import { useMemberGuides } from "../../../components/ConnectorGuides";
 import { ErrorFrame } from "../../../components/ErrorFrame";
 import { FormError } from "../../../components/form-error";
 import { NoAccess } from "../../../components/NoAccess";
+import { usePersonalizeNav } from "../../../components/personalize-nav";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
 import { componentDescription, componentLabel, type OrgComponent } from "../../../lib/components";
 import {
@@ -29,7 +30,6 @@ import { useAppMutation } from "../../../lib/query/mutation";
 import { usePageQuery } from "../../../lib/query/page-query";
 import { useWorkspace } from "../../../lib/query/workspace";
 import type { Me } from "../../../lib/session";
-import { skillsConnectorsTabs } from "../../../lib/skills-connectors-tabs";
 import { useErrorMessage } from "../../../lib/use-error-message";
 import NotFound from "../not-found";
 
@@ -67,7 +67,9 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("connectors");
-  const tnav = useTranslations();
+  const personalize = usePersonalizeNav();
+  // one of the Customize pages (workspace nav spec §3)
+  const sectionNav = { nav: personalize, active: "connectors" };
   const tc = useTranslations("orgComponents");
   const tn = useTranslations("connections");
   const locale = useLocale();
@@ -106,6 +108,7 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
   const { actionsOf, createConnectorOf, dialog, error } = useComponentSwitch({
     orgId,
     admin: manage,
+    desktopOnly: true,
   });
   if (list.kind === "notFound") return <NotFound />;
   if (list.kind === "error") return <ErrorFrame reset={list.retry} />;
@@ -126,14 +129,17 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
     description: t("description"),
     actions: [
       ...(manage
-        ? [{ label: t("new"), variant: "primary" as const, href: "/connectors/install" }]
+        ? [
+            {
+              label: t("new"),
+              variant: "primary" as const,
+              href: "/connectors/install",
+              desktopOnly: true,
+            },
+          ]
         : []),
       { label: t("myConnections"), variant: "default" as const, href: "/account/connections" },
     ],
-    // the head's tabs are Skills | Connectors (one sidebar entry, option B); all / disabled is the
-    // list's scope
-    tabs: skillsConnectorsTabs(tnav, !member),
-    activeTab: "connectors",
   };
   const listScope =
     disabled.length > 0
@@ -159,6 +165,7 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
                   label: t("new"),
                   variant: "primary" as const,
                   href: "/connectors/install",
+                  desktopOnly: true,
                 },
               }
             : {}),
@@ -182,16 +189,25 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
             },
           }
         : {};
-  if (list.kind === "loading") return <ListPage header={header} variant="cards" loading />;
+  if (list.kind === "loading")
+    return <ListPage header={header} variant="cards" sectionNav={sectionNav} loading />;
 
   /** A connector's card: its state, and for a personal one the viewer's own connection. */
   const connectorCard = (c: ConnectorSummary) => {
     const d: ConnectorDetail | undefined = detailOf.get(c.id);
     const own = personal.some((p) => p.id === c.id);
     // for org admins: the connector's 凭据 tab, or 设置 without credentials (alone, the one button)
+    // (the admins' configuration: absent on a touch device, design §6.72)
     const config: MenuItem[] = manage ? [connectorAdminItem(c, tn)] : [];
     const del: MenuItem[] = manage
-      ? [{ label: t("settings.delete"), danger: true, onSelect: () => setDeleting(c) }]
+      ? [
+          {
+            label: t("settings.delete"),
+            danger: true,
+            onSelect: () => setDeleting(c),
+            desktopOnly: true,
+          },
+        ]
       : [];
     const description = connectorDescriptionOf(c, locale);
     const base = {
@@ -214,7 +230,7 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
           key={c.id}
           {...base}
           state={{ label: t("setup.needsConfig"), tone: "warn" }}
-          primary={{ label: t("setup.configure"), href: configureHref(c.id) }}
+          primary={{ label: t("setup.configure"), href: configureHref(c.id), desktopOnly: true }}
         />
       ) : (
         <ObjectCard key={c.id} {...base} state={{ label: t("setup.needsAdmin"), tone: "warn" }} />
@@ -263,7 +279,7 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
     const off = switches.find((a) => a.id === "disable");
     const menu: MenuItem[] =
       off?.onSelect !== undefined
-        ? [{ label: off.label, danger: true, onSelect: off.onSelect }]
+        ? [{ label: off.label, danger: true, onSelect: off.onSelect, desktopOnly: true }]
         : [];
     if (c.on) {
       // On without a connector here (one an admin deleted is not made again, ruling R31): org
@@ -283,6 +299,7 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
                 primary: {
                   label: create.label,
                   onSelect: create.onSelect,
+                  desktopOnly: true,
                   ...(create.loading === true ? { loading: true } : {}),
                 },
               }
@@ -302,6 +319,7 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
               primary: {
                 label: enable.label,
                 onSelect: enable.onSelect,
+                desktopOnly: true,
                 ...(enable.loading === true ? { loading: true } : {}),
               },
             }
@@ -315,6 +333,7 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
       <ListPage
         header={header}
         variant="cards"
+        sectionNav={sectionNav}
         {...listScope}
         {...callout}
         {...(empty ? { empty } : {})}
