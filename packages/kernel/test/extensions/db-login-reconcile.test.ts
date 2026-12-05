@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   fakeExtensionEntry,
   registerTestExtensionNames,
@@ -232,14 +233,63 @@ it("owes no reconcile when the writer's transaction rolls back (intent first)", 
   expect(await owed("dbr-rollback")).toEqual([]);
 });
 
-it("desires the login active with a grant, in the grant's transaction", async () => {
-  const name = "dbr-approved";
-  // what every grant path (a review, the bootstrap approval, autoApprove) runs after recording it
-  await asPlatform("test grant", () =>
-    k.app.get(TransactionHost).run(() => k.app.get(ExtensionDbLogins).desireOnGrant(name)),
+/** desireOnGrant in its own transaction, as every grant path runs it after recording a grant. */
+const desireOnGrant = (name: string, opts?: { declared?: boolean }) =>
+  asPlatform("test grant", () =>
+    k.app.get(TransactionHost).run(() => k.app.get(ExtensionDbLogins).desireOnGrant(name, opts)),
   );
+
+/** An install record of `name` in `state` (its package row included). */
+async function seedInstall(name: string, state: "enabled" | "disabled") {
+  const sha256 = createHash("sha256").update(name).digest("hex");
+  await sql`INSERT INTO capybara.extension_packages
+      (sha256, name, package_name, version, size, section, blob_store, source, source_ref)
+    VALUES (${sha256}, ${name}, ${`@acme/plugin-${name}`}, '1.0.0', 1, '{}', 'pg', 'file', 'upload')
+    ON CONFLICT DO NOTHING`.execute(raw);
+  await sql`INSERT INTO capybara.extension_installs (name, sha256, version, source, desired_state)
+    VALUES (${name}, ${sha256}, '1.0.0', 'file', ${state})`.execute(raw);
+}
+
+it("desires the login active with a grant of a config-declared extension, in the grant's transaction", async () => {
+  const name = "dbr-approved";
+  await desireOnGrant(name, { declared: true });
   expect(await row(name)).toMatchObject({ desired: "active", state: "pending", generation: 1 });
   expect((await owed(name)).map((o) => o.job_id)).toEqual([extensionDbReconcileJobId(name, 1)]);
+});
+
+it("desires the login with a grant only for an enabled install, never for a name with no install", async () => {
+  await seedInstall("dbr-grant-on", "enabled");
+  await seedInstall("dbr-grant-off", "disabled");
+  await desireOnGrant("dbr-grant-on");
+  await desireOnGrant("dbr-grant-off");
+  // a bootstrap pin that is not installed (an optional one), or an uninstalled extension
+  await desireOnGrant("dbr-grant-none");
+  expect(await row("dbr-grant-on")).toMatchObject({ desired: "active" });
+  expect(await row("dbr-grant-off")).toBeUndefined();
+  expect(await row("dbr-grant-none")).toBeUndefined();
+});
+
+it("a grant racing an uninstall leaves no login: it waits on the install row and sees it gone", async () => {
+  const name = "dbr-grant-race";
+  await seedInstall(name, "enabled");
+  const uninstall = await raw.connection().execute(async (conn) => {
+    await sql`BEGIN`.execute(conn);
+    // the uninstall holds the install row, as ExtensionAdminOps.uninstall does in its transaction
+    await sql`SELECT 1 FROM capybara.extension_installs WHERE name = ${name} FOR UPDATE`.execute(
+      conn,
+    );
+    const granted = desireOnGrant(name);
+    await vi.waitFor(async () => {
+      const waiting = await sql<{ n: number }>`SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'`.execute(raw);
+      expect(waiting.rows[0]?.n).toBeGreaterThan(0);
+    });
+    await sql`DELETE FROM capybara.extension_installs WHERE name = ${name}`.execute(conn);
+    await sql`COMMIT`.execute(conn);
+    return granted;
+  });
+  await uninstall;
+  expect(await row(name)).toBeUndefined();
 });
 
 it("provisions a new login through the provisioner, records its handoff and audits no secret", async () => {
