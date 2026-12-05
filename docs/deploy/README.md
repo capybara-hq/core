@@ -425,8 +425,8 @@ keep it root-owned with mode `0600`.
 - `init` also gets `CAPYBARA_DB__MIGRATION_URL` (`capybara_owner`),
   `CAPYBARA_DB__PROVISIONER_URL` (`capybara_provisioner`) and
   `CAPYBARA_DB__EXTENSION_PROVISIONING_URL` (the bundled superuser, `POSTGRES_USER`), with which
-  `capybara migrate` converts a database that still runs one login and, on a converted one, only
-  reads the persisted mode. Its shell unsets the migration and conversion URLs after
+  `capybara migrate` converts a database that still runs one login; on a converted one it never
+  connects with it. Its shell unsets the migration and conversion URLs after
   `capybara migrate`, before bootstrap and admin setup; the provisioner URL stays for the reconcile
   step.
 - The `worker` gets `CAPYBARA_DB__PROVISIONER_URL` too; `api`, `gateway` and `web` never get an

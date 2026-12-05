@@ -325,9 +325,9 @@ services:
       # The schema owner, for capybara migrate only.
       CAPYBARA_DB__MIGRATION_URL: ${CAPYBARA_DB__MIGRATION_URL:-postgres://capybara_owner:${CAPYBARA_DB_OWNER_PASSWORD:-}@postgres:5432/capybara}
       # The bootstrap administrator (the bundled superuser), for the one-shot conversion of a
-      # database that still runs one login; on a converted database migrate only checks the
-      # persisted mode with it. Set CAPYBARA_DB__EXTENSION_PROVISIONING_URL= (empty) in .env to
-      # leave it out once the database is converted.
+      # database that still runs one login; on a converted database migrate never connects with
+      # it. Set CAPYBARA_DB__EXTENSION_PROVISIONING_URL= (empty) in .env to leave it out of init
+      # once the database is converted.
       CAPYBARA_DB__EXTENSION_PROVISIONING_URL: ${CAPYBARA_DB__EXTENSION_PROVISIONING_URL-postgres://capybara:${POSTGRES_PASSWORD:-}@postgres:5432/capybara}
       # The provisioner login init converts and reconciles with (the worker has it too).
       CAPYBARA_DB__PROVISIONER_URL: &provisioner-url ${CAPYBARA_DB__PROVISIONER_URL:-postgres://capybara_provisioner:${CAPYBARA_DB_PROVISIONER_PASSWORD:-}@postgres:5432/capybara}

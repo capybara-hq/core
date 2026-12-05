@@ -336,7 +336,8 @@ kernel at another database (prod's layout) gets these changes from the same rele
 - `CAPYBARA_DB__EXTENSION_PROVISIONING_URL` defaults to the bundled superuser. On an external
   database, after the conversion, set it **empty** in `.env`
   (`CAPYBARA_DB__EXTENSION_PROVISIONING_URL=`); removing the line brings that default back, which
-  points `init` at the `postgres` service.
+  names the `postgres` service (an `init` on a converted database never connects with it, but the
+  superuser's password then stays in `init`'s environment).
 
 **Split database roles: init converts once, then reconciles every login.** In split mode
 (`db.mode: split`, PostgreSQL 16 or newer) `init` needs `CAPYBARA_DB__PROVISIONER_URL` (the
