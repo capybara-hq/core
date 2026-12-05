@@ -91,7 +91,26 @@ section wins:
   already refuses a missing required grant and prints the command. The migration drops the legacy
   approval relation and its columns. The remaining legacy approval surfaces (CLI and routes),
   compatibility branches for earlier installs and the lint warnings that were to become errors are
-  deleted or made errors in the same release.
+  deleted or made errors in the same release. Details (coordinator rulings 2026-12-06, #1519):
+  - **One-time stop-the-world upgrade.** The enforcing release drops the legacy relation, which
+    replicas of the previous image still read, so this one upgrade stops every replica, runs
+    `capybara migrate`, then starts the new image (Compose `init` already runs before the serving
+    roles). This is an exception for this release only: multi-replica, no-restart upgrades and
+    expand-then-contract extension migrations stay requirements for every other release.
+  - **Prod's manual steps** are a short runbook in `docs/deploy/release.md` (Permission-model
+    rollout), run by the maintainer in a downtime window the maintainer schedules: the published
+    preseed hash does not match prod (the batch hash binds prod's earlier grants), so the start
+    gate refuses the required pins until `capybara bootstrap review` and
+    `capybara bootstrap approve --review-hash <hash>` run; a plugin that is not a bootstrap plugin
+    and needs full access is approved again on its permission page.
+  - **Undeclared aliases** (an alias that lists a plugin which does not declare it) are reported
+    by the start log and the admin health overview (#1523); no preflight refuses them.
+  - **The migration's PR** also removes every other reader of the legacy relation: erasure's
+    `approved_by` cleanup, the approved-permissions seam's legacy implementation (re-implemented on
+    grants) and `extensions/approvals.ts`. The tables and columns it drops are listed to the
+    coordinator before that PR opens.
+  - **Before the lint warnings become errors,** `capybara-plugin check` runs clean on the plugins
+    repository.
 - **Mark tasks (2.5, 3.3, 4.4, phase 5):** marking a point isolatable moves the existing full-access
   grants of its providers to pending review; an administrator approves the isolated placement once.
   There is no automatic drain, no automatic retirement of full-access grants and no "unmark"
