@@ -21,7 +21,7 @@ import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { lifePkg } from "../helpers/plugin-packages.js";
-import { revisionApprovalBody } from "../helpers/revision-approval.js";
+import { approveBody, approveUrl, reviewUrl } from "../helpers/permissions.js";
 import { enableExtensions, eventsOf, PW, waitFor } from "../helpers/runs.js";
 
 /**
@@ -107,9 +107,8 @@ describe("插件生命周期双副本验收", () => {
   const upload = async (bytes: Uint8Array) =>
     (await ok(1, "POST", "/api/v1/admin/extensions/packages/file", bytes)) as { sha256: string };
   const approve = async () => {
-    const url = "/api/v1/admin/extension-permissions/life";
-    const review = await ok(1, "GET", `${url}/review`);
-    await ok(0, "POST", `${url}/approve`, revisionApprovalBody(review));
+    const review = await ok(1, "GET", reviewUrl("life"));
+    await ok(0, "POST", approveUrl("life"), approveBody(review as never));
   };
   /** 副本行 → 副本序号（副本 id 为 `<hostname>-<pid>-<6 位随机>`）。 */
   const replicaIndex = (replicaId: string): 0 | 1 | undefined => {
