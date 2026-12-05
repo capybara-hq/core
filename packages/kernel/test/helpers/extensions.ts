@@ -19,6 +19,9 @@ import type { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { PluginInstallLock } from "../../src/extensions/locks.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
+import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
+import { RevisionReviews } from "../../src/extensions/revision-review.js";
 import { ReplicaStatusStore } from "../../src/extensions/sources.js";
 import type { ExtensionAvailability } from "../../src/extensions/unavailable.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
@@ -129,10 +132,10 @@ export function testHost(
         };
   };
   const effectiveConfig = opts.effectiveConfig ?? following;
+  const grants = new ExtensionRevisionGrants(h.db, h.txHost);
   return new ExtensionHost(
     registry,
     installs,
-    approvalsFor(deps.db),
     status,
     config,
     h.db,
@@ -157,14 +160,32 @@ export function testHost(
     undefined as never,
     // no device reports in a hand-built host: ctx.devices calls fail
     undefined as never,
+    undefined,
+    undefined,
+    undefined,
+    // admission by revision grants, as in the kernel (fixtures are keyed by `declaredRevisionFacts`)
+    new ExtensionRevisionApprovals(
+      h.db,
+      h.txHost,
+      grants,
+      blobsFor(deps.db, { maxBytes: PACKAGES_MAX_BYTES_DEFAULT }),
+      config,
+    ),
+    undefined,
+    undefined,
+    new RevisionReviews(
+      h.db,
+      h.txHost,
+      grants,
+      { reviewProfile: async () => "not_configured" },
+      config,
+    ),
   );
 }
 
-/** The permission snapshots over `db`. */
+/** The legacy permission snapshots over `db` (read only). */
 export function approvalsFor(db: Kysely<any>): ExtensionApprovals {
-  const h = handlesFor(db);
-  // single mode (no login rows): an approval desires no extension login
-  return new ExtensionApprovals(h.db, h.txHost, { desireOnGrant: async () => {} });
+  return new ExtensionApprovals(handlesFor(db).db);
 }
 
 /** The package store over `db` (object storage only when `storage` is given). */

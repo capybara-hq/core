@@ -134,13 +134,14 @@ export { ApiError, ERROR_CODES, type ErrorCode } from "./errors.js";
 export { ExtensionAdminOps } from "./extensions/admin-ops.js";
 export { ExtensionAdmin, PLUGINS_CHANGED_TOPIC } from "./extensions/admin-view.js";
 export {
+  type AdmissionGrant,
   type ApprovalDecision,
+  admissionGrantOf,
   ExtensionApprovals,
   type PendingExtension,
   type PermissionSnapshot,
-  planApprovals,
+  planAdmission,
   snapshotCovers,
-  withPreApproved,
 } from "./extensions/approvals.js";
 export {
   blobKey,
@@ -322,6 +323,12 @@ export {
   reviewDisplay,
   revisionReviewHash,
 } from "./extensions/review-hash.js";
+export {
+  ExtensionRevisionApprovals,
+  type RevisionDecision,
+  type RevisionGrantStatus,
+  revisionDecisionDetail,
+} from "./extensions/revision-approvals.js";
 export {
   type ApprovalScope,
   ExtensionRevisionGrants,

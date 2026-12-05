@@ -18,11 +18,16 @@ import {
   KernelConfigSchema,
   MARKETPLACE_OFFICIAL_URL_DEFAULT,
 } from "../src/config/schema.js";
+import { createDb } from "../src/db/pool.js";
 import { ExtensionHost } from "../src/extensions/host.js";
 import { KernelConfigService } from "../src/infra/config/kernel-config.service.js";
 import { KERNEL_ROOT_LOGGER } from "../src/infra/tokens.js";
 import { migrateAll } from "../src/kernel.js";
 import { createLogger, type KernelLogger } from "../src/log.js";
+import {
+  declaredFixtureFacts,
+  grantDeclaredRevision,
+} from "./helpers/approve-configured-fixture.js";
 import {
   buildKernel,
   prepareRlsTestConfig,
@@ -305,11 +310,12 @@ describe("插件权限待批准（autoApprove 关闭）", () => {
     );
     expect(r.map((x) => x.schema)).toEqual(["capybara"]);
     expect(pending).toEqual(["perm-a"]);
-    // fixture 可能已被本文件其他用例自动批准：删掉其快照，使它同样待批准（它有 GET /hello 路由）
+    // other tests of this file may have granted fixture automatically: drop its grants so that it
+    // waits for review too (it has a GET /hello route)
     const c = new pg.Client({ connectionString: pgc.url });
     await c.connect();
     try {
-      await c.query("DELETE FROM capybara.extension_permission_snapshots WHERE plugin = 'fixture'");
+      await c.query("DELETE FROM capybara.extension_revision_grants WHERE plugin = 'fixture'");
     } finally {
       await c.end();
     }
@@ -327,8 +333,8 @@ describe("插件权限待批准（autoApprove 关闭）", () => {
         .pending()
         .map((p) => [p.plugin, p.reason]),
     ).toEqual([
-      ["perm-a", "new"],
-      ["fixture", "new"],
+      ["perm-a", "grant"],
+      ["fixture", "grant"],
     ]);
     // A config-declared extension pending approval belongs to the deployment but is not active on this replica: the route gate answers 503 extension.unavailable; a completely unknown name 404
     const res = await k.http.inject({ method: "GET", url: "/plugins/fixture/hello" });
@@ -342,6 +348,25 @@ describe("插件权限待批准（autoApprove 关闭）", () => {
 describe("migrateAll", () => {
   it("跑内核与已配置插件的迁移，不调用 setup", async () => {
     // throws 的 setup 会抛错：若 migrateAll 调用了 setup，这里就会失败
+    await migrateFixture(cfg());
+    // only revisions with a serving grant are migrated (as the bootstrap approval grants them)
+    const grants = new pg.Client({ connectionString: pgc.url });
+    await grants.connect();
+    try {
+      await grants.query(
+        "DELETE FROM capybara.extension_revision_grants WHERE plugin IN ('fixture', 'throws')",
+      );
+    } finally {
+      await grants.end();
+    }
+    const db = createDb(pgc.url, 1);
+    try {
+      for (const name of ["fixture", "throws"]) {
+        await grantDeclaredRevision(db, await declaredFixtureFacts(fx(name)));
+      }
+    } finally {
+      await db.destroy();
+    }
     const r = await migrateFixture(cfg({ extensions: [fx("fixture"), fx("throws")] }));
     expect(r.map((x) => x.schema)).toEqual(["capybara", "plugin_fixture"]);
     const c = new pg.Client({ connectionString: pgc.url });

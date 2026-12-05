@@ -1146,9 +1146,7 @@ describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", ()
             status: "awaiting_acknowledgement",
             decision: {
               status: "awaiting_acknowledgement",
-              legacy: "approved",
               wouldServe: false,
-              diverges: true,
               missingPurposes: [],
               uncoveredForcing: { server: ["host.no-isolation"] },
             },

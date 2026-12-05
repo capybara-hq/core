@@ -76,7 +76,7 @@ describe("capybara bootstrap review | approve", () => {
     expect(r.stdout).toMatch(/cli-beta 1\.0\.0 \(optional, scope optional; .*awaiting approval/);
     expect(r.stdout).toMatch(/FULL ACCESS server .*Forced by: host\.no-isolation/);
     expect(r.stdout).toContain(
-      "Start gate (shadow mode, not enforced yet): missing required approval for cli-alpha@1.0.0",
+      "Start gate: missing required approval for cli-alpha@1.0.0; the kernel does not serve until it is approved",
     );
     hash = /Batch hash: (bootstrap:v1:[0-9a-f]{64})/.exec(r.stdout)?.[1] as string;
     expect(hash).toBeDefined();

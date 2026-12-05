@@ -64,6 +64,7 @@ import {
   StaleFenceError,
   validateSandboxPathShape,
 } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 import { z } from "zod";
 
 /**
@@ -1453,32 +1454,34 @@ export function defineFakeDevice(
   description?: string,
   options: Pick<FakeSandboxOptions, "services"> = {},
 ) {
-  return defineExtension({
-    name,
-    version: "0.1.0",
-    sdk: "^0.1.0-rc.0",
-    provides: [DEVICE_PROVIDER_EXTENSION_POINT],
-    // Uses only its deployment config and local files: no platform capability to declare
-    permissions: {},
-    config: { deployment: Deployment },
-    setup(ctx) {
-      const { root, updateMode, limitsApplyAt, list, refusePaths, fencing, reportsNetwork } =
-        ctx.config as z.infer<typeof Deployment>;
-      ctx.provide(
-        DEVICE_PROVIDER_EXTENSION_POINT,
-        createFakeSandbox(root, {
-          ...(description !== undefined && { description }),
-          ...(updateMode !== undefined && { updateMode }),
-          ...(limitsApplyAt !== undefined && { limitsApplyAt }),
-          ...(list !== undefined && { list }),
-          ...(refusePaths !== undefined && { refusePaths }),
-          ...(fencing !== undefined && { fencing }),
-          ...(reportsNetwork !== undefined && { reportsNetwork }),
-          ...options,
-        }),
-      );
-    },
-  });
+  return defineExtension(
+    withFixturePurposes({
+      name,
+      version: "0.1.0",
+      sdk: "^0.1.0-rc.0",
+      provides: [DEVICE_PROVIDER_EXTENSION_POINT],
+      // Uses only its deployment config and local files: no platform capability to declare
+      permissions: {},
+      config: { deployment: Deployment },
+      setup(ctx) {
+        const { root, updateMode, limitsApplyAt, list, refusePaths, fencing, reportsNetwork } =
+          ctx.config as z.infer<typeof Deployment>;
+        ctx.provide(
+          DEVICE_PROVIDER_EXTENSION_POINT,
+          createFakeSandbox(root, {
+            ...(description !== undefined && { description }),
+            ...(updateMode !== undefined && { updateMode }),
+            ...(limitsApplyAt !== undefined && { limitsApplyAt }),
+            ...(list !== undefined && { list }),
+            ...(refusePaths !== undefined && { refusePaths }),
+            ...(fencing !== undefined && { fencing }),
+            ...(reportsNetwork !== undefined && { reportsNetwork }),
+            ...options,
+          }),
+        );
+      },
+    }),
+  );
 }
 
 /** Test `device-provider@1`: deployment config `{ root }`, see the file header. */

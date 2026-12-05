@@ -1,4 +1,5 @@
 import { defineExtension, platformOnly } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 import { z } from "zod";
 
 /**
@@ -12,12 +13,14 @@ export const OrgwrappedDeploymentSchema = z.object({
 });
 
 /** Test plugin with a wrapped platform-only field; it registers nothing. */
-export default defineExtension({
-  name: "orgwrapped",
-  version: "0.1.0",
-  sdk: "^0.1.0-rc.0",
-  provides: [],
-  permissions: {},
-  config: { deployment: OrgwrappedDeploymentSchema },
-  setup() {},
-});
+export default defineExtension(
+  withFixturePurposes({
+    name: "orgwrapped",
+    version: "0.1.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [],
+    permissions: {},
+    config: { deployment: OrgwrappedDeploymentSchema },
+    setup() {},
+  }),
+);

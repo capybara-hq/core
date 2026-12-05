@@ -14,6 +14,8 @@ export type PermissionStatus =
   | "scope_exceeds_grant"
   | "realm_uncovered"
   | "missing_purposes"
+  /** A live grant made by automatic approval, which does not count in production. */
+  | "auto_refused"
   | "unknown_digest"
   | "unreadable";
 
@@ -44,9 +46,7 @@ export interface PermissionInventoryEntry {
   status: PermissionStatus;
   decision: {
     status: PermissionStatus;
-    legacy: "approved" | "pending";
     wouldServe: boolean;
-    diverges: boolean;
     /** Keys without a bilingual purpose: the revision must be republished. */
     missingPurposes: string[];
     /** Per realm, the forcing keys its own grant does not cover. */

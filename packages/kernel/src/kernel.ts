@@ -80,8 +80,8 @@ export async function prepareKernelDatabase(
 
 /**
  * Runs the kernel migrations and those of every configured extension (no extension `setup`, no
- * Redis connection). Extensions whose permissions await approval are not migrated (unless
- * `extensionPermissions.autoApprove`); they are reported through `opts.onPending`.
+ * Redis connection). Extensions whose revision has no serving grant of its own are not migrated
+ * (the kernel migrates them when it admits them); they are reported through `opts.onPending`.
  */
 export async function migrateAll(
   config: KernelConfig,
@@ -158,7 +158,7 @@ export async function migrateAll(
       migrationTimeoutMs: config.extensionHost.migrationTimeoutSeconds * 1000,
       packageCacheDir: config.extensionHost.dir,
       maxPackageBytes: config.packages.maxBytes,
-      autoApprove: config.extensionPermissions.autoApprove,
+      isolationConfigured: config.extensionHost.isolation !== undefined,
       ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
       ...(opts.onPending !== undefined && { onPending: opts.onPending }),
       ...(opts.onConversion !== undefined && { onConversion: opts.onConversion }),

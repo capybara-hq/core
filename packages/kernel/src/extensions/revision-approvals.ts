@@ -1,26 +1,20 @@
 import { createHash } from "node:crypto";
-import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import { type PluginExtensionSection, SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
+import { autoApproveRefusal, isOfficialImage } from "../config/auto-approve.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { canonicalJson } from "../tools/canonical-json.js";
-import { ExtensionApprovals } from "./approvals.js";
 import { ExtensionBlobs } from "./blobs.js";
-import { executionDecision } from "./execution-realm.js";
+import { executionDecision, type HostIsolation } from "./execution-realm.js";
 import { deploymentConfigIsolatable } from "./isolated/admission.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import { type ReviewedGrants, uncoveredForcing } from "./isolated/tier.js";
 import { type ExtensionPackage, permissionSetOfPackage, readExtensionPackage } from "./package.js";
-import {
-  blockingKeys,
-  diffPermissions,
-  type PermissionSet,
-  permissionKeys,
-  WARNINGS_KEY_PREFIX,
-} from "./permission-set.js";
+import { type PermissionSet, permissionKeys, WARNINGS_KEY_PREFIX } from "./permission-set.js";
 import { reviewPermissionRows } from "./permission-view.js";
 import {
   type ApprovalScope,
@@ -36,56 +30,68 @@ import {
 } from "./revision-grants.js";
 
 /**
- * Revision approvals in shadow mode (extension permission model plan task 1.2b; the rollout fence
- * "shadow mode until 1.5a"). Every installed revision is resolved against its own revision grant,
- * never against the grant of an older or newer version (no `isOlder`): a rollback rechecks the
- * selected revision's own grant. The result sits next to the legacy snapshot decision, which keeps
- * governing admission: nothing here refuses a start, load or call.
+ * Revision approvals (extension permission model plan tasks 1.2b and 1.5a). Every revision is
+ * admitted by its own live grant, never by the grant of an older or newer version (no `isOlder`): a
+ * rollback is served only under the selected revision's own grant. {@link revisionDecision} is the
+ * one rule: the host's admission (`planAdmission`), the start gate, the inventory, the CLI and the
+ * catalog CLI all decide through it.
  *
  * No grant is minted from a legacy snapshot approval: that consent never showed purposes, realms or
- * the full-access warning. First grants come from the review (plan task 1.3a) and the bootstrap
- * approval (1.3c); until then every revision resolves to `missing_grant`.
+ * the full-access warning. Grants come from a person's review (plan task 1.3a), the bootstrap
+ * approval (1.3c), continuity, and `extensionPermissions.autoApprove` outside production.
  */
 
-/** How the enforcing path (plan task 1.5a) would treat one installed revision. */
-export type ShadowGrantStatus =
+/** How admission treats one revision. */
+export type RevisionGrantStatus =
   /** Its own live grant covers every current key. */
   | "granted"
-  /** Its own live grant does not serve some current keys; the rest would serve. */
+  /**
+   * Its own live grant does not serve some current keys; it is admitted, and the leases refuse the
+   * withdrawn keys at runtime.
+   */
   | "partially_revoked"
   /** No live grant of its own; it waits for review. */
   | "missing_grant"
   /**
    * No live grant of its own, and its review needs full access acknowledged per realm: a
-   * confirmation without the acknowledgement (plan task 1.3d) records none. A prediction: a
-   * revision that continues its approved grant at promotion (verified publisher evidence, which
-   * this report does not have) needs no acknowledgement; `continuity` says why it would not.
+   * confirmation without the acknowledgement (plan task 1.3d) records none. A revision that
+   * continues its approved grant at promotion (verified publisher evidence, which this decision
+   * does not have) needs no acknowledgement; `continuity` says why it would not.
    */
   | "awaiting_acknowledgement"
   /**
    * Its own live grant covers its keys, but its catalog item's org scope is wider than the grant's
-   * approval scope: widening the scope needs a new review (enforced by plan task 1.5a).
+   * approval scope. Admitted: refusing the added orgs is the catalog's (plan task 1.5a, PR7).
    */
   | "scope_exceeds_grant"
   /**
    * Its own live grant does not cover full access in a realm its execution decision needs (a
-   * forcing key not reviewed, or retired, or the realm's key revoked): it would not serve until a
-   * new review (`uncoveredForcing` lists the keys).
+   * forcing key not reviewed, or retired, or the realm's key revoked): not admitted until a new
+   * review (`uncoveredForcing` lists the keys).
    */
   | "realm_uncovered"
   /** No live grant, and the manifest lacks bilingual purposes: Republish with purposes. */
   | "missing_purposes"
+  /**
+   * Its live grant was made by `extensionPermissions.autoApprove` (authority `auto`), which is never
+   * valid in an official image or with NODE_ENV=production: a person must approve it.
+   */
+  | "auto_refused"
   /** The package sha512 is not recorded yet (the backfill job fills it); no grant can match. */
   | "unknown_digest"
   /** The stored package could not be read (storage unavailable, too large, refused). */
   | "unreadable";
 
-/** What the legacy snapshot path, which governs admission until 1.5a, decides. */
-export type LegacyDecision = "approved" | "pending";
+/** The statuses whose revision is admitted. */
+export const SERVING_GRANT_STATUSES: ReadonlySet<RevisionGrantStatus> = new Set([
+  "granted",
+  "partially_revoked",
+  "scope_exceeds_grant",
+]);
 
-export interface ShadowRevisionDecision {
+export interface RevisionDecision {
   revision: { plugin: string; version: string; sha512: string | null };
-  status: ShadowGrantStatus;
+  status: RevisionGrantStatus;
   /** The generation of the live grant it resolved to. */
   generation?: number;
   /** Current keys its grant revoked or retired. */
@@ -98,23 +104,25 @@ export interface ShadowRevisionDecision {
   uncoveredForcing?: Partial<Record<ExecutionRealm, string[]>>;
   /** Why the approved revision's grant does not carry over as continuity, when there is one. */
   continuity?: string;
-  /** A required bootstrap install (the start gate). */
+  /** A required bootstrap install or a config-declared extension (the start gate). */
   required: boolean;
-  /** Whether the enforcing path would register and serve it ("register only after the grant"). */
+  /** Whether admission registers and serves it ("register only after the grant"). */
   wouldServe: boolean;
-  /** The legacy snapshot decision, which governs today. */
-  legacy: LegacyDecision;
-  /** The legacy and the enforcing decision differ: what the cutover would change. */
-  diverges: boolean;
 }
 
-export interface ShadowStartGate {
-  /** Required installs the enforcing start gate would refuse. */
-  missingRequired: ShadowRevisionDecision[];
-  /** Every other install that would not serve (they would wait as pending). */
-  pending: ShadowRevisionDecision[];
-  /** Installs whose legacy and enforcing decisions differ: what the cutover would change. */
-  diverging: ShadowRevisionDecision[];
+export interface RevisionStartGate {
+  /** Required installs without a serving grant: the start gate refuses to serve. */
+  missingRequired: RevisionDecision[];
+  /** Every other install that is not admitted (it waits as pending). */
+  pending: RevisionDecision[];
+}
+
+/**
+ * Why `extensionPermissions.autoApprove` grants are invalid in this process (an official image or
+ * NODE_ENV=production), or undefined where they count. Read per call: tests change NODE_ENV.
+ */
+export function autoGrantRefusal(): string | undefined {
+  return autoApproveRefusal({ nodeEnv: process.env.NODE_ENV, officialImage: isOfficialImage() });
 }
 
 /**
@@ -151,27 +159,9 @@ export function purposeRowsOf(set: PermissionSet): { rows: PurposeRow[]; missing
 }
 
 /**
- * The legacy decision for a revision's set against its snapshot, by `planApprovals`' approval rule:
- * no snapshot or a new blocking key waits, unless `extensionPermissions.autoApprove` is on. Its
- * dependency rule (an install whose required providers are all pending waits too) is not mirrored:
- * the shadow report compares approval, not load order.
- */
-export function legacyDecision(
-  set: PermissionSet,
-  snapshot: { permissions: PermissionSet } | undefined,
-  autoApprove = false,
-): LegacyDecision {
-  if (autoApprove) return "approved";
-  if (!snapshot) return "pending";
-  const { added } = diffPermissions(snapshot.permissions, set);
-  return blockingKeys(added).length > 0 ? "pending" : "approved";
-}
-
-/**
- * The shadow decision for one installed revision: resolved against its own live grant. `approved`
- * is the live grant of the install's approved revision when that is another revision; it only
- * explains whether continuity could carry over (the publisher evidence is not known here, so it
- * never grants by itself).
+ * The decision for one revision against its own live grant. `approved` is the live grant of the
+ * install's approved revision when that is another revision; it only explains whether continuity
+ * could carry over (the publisher evidence is not known here, so it never grants by itself).
  */
 export function resolveRevisionGrant(input: {
   revision: { plugin: string; version: string; sha512: string | null };
@@ -179,7 +169,6 @@ export function resolveRevisionGrant(input: {
   required: boolean;
   own: RevisionGrant | undefined;
   approved: RevisionGrant | undefined;
-  legacy: LegacyDecision;
   /** Its review needs full access acknowledged (the realms of its execution decision). */
   fullAccess?: boolean;
   /** Its catalog item's current org scope, when it is installed from a catalog item. */
@@ -189,27 +178,29 @@ export function resolveRevisionGrant(input: {
    * (`isolated/tier.ts` `uncoveredForcing`, plan task 1.3b); empty or absent: covered.
    */
   uncovered?: Partial<Record<ExecutionRealm, string[]>> | undefined;
-}): ShadowRevisionDecision {
-  const { revision, set, required, own, approved, legacy } = input;
+  /** Why an `auto` grant is not valid here ({@link autoGrantRefusal}); absent: it counts. */
+  autoRefused?: string | undefined;
+}): RevisionDecision {
+  const { revision, set, required, own, approved } = input;
   const { rows, missing } = purposeRowsOf(set);
   const decide = (
-    status: ShadowGrantStatus,
-    wouldServe: boolean,
-    extra: Partial<ShadowRevisionDecision> = {},
-  ): ShadowRevisionDecision => ({
+    status: RevisionGrantStatus,
+    extra: Partial<RevisionDecision> = {},
+  ): RevisionDecision => ({
     revision,
     status,
     refusedKeys: [],
     ungrantedKeys: [],
     missingPurposes: missing,
     required,
-    wouldServe,
-    legacy,
-    diverges: (legacy === "approved") !== wouldServe,
+    wouldServe: SERVING_GRANT_STATUSES.has(status),
     ...extra,
   });
-  if (revision.sha512 === null) return decide("unknown_digest", false);
+  if (revision.sha512 === null) return decide("unknown_digest");
   if (own) {
+    if (own.authority === "auto" && input.autoRefused !== undefined) {
+      return decide("auto_refused", { generation: own.generation });
+    }
     const serving = new Set(effectiveKeys(own));
     const granted = new Set(own.keys);
     const keys = permissionKeys(set).filter((key) => !serving.has(key));
@@ -220,7 +211,7 @@ export function resolveRevisionGrant(input: {
       Object.entries(input.uncovered ?? {}).filter(([, forcing]) => (forcing ?? []).length > 0),
     ) as Partial<Record<ExecutionRealm, string[]>>;
     if (Object.keys(uncovered).length > 0) {
-      return decide("realm_uncovered", false, {
+      return decide("realm_uncovered", {
         generation: own.generation,
         refusedKeys,
         ungrantedKeys,
@@ -229,12 +220,7 @@ export function resolveRevisionGrant(input: {
     }
     return decide(
       keys.length > 0 ? "partially_revoked" : widened ? "scope_exceeds_grant" : "granted",
-      true,
-      {
-        generation: own.generation,
-        refusedKeys,
-        ungrantedKeys,
-      },
+      { generation: own.generation, refusedKeys, ungrantedKeys },
     );
   }
   const continuity = approved
@@ -245,15 +231,92 @@ export function resolveRevisionGrant(input: {
         publisher: { evidence: "none" },
       }) ?? "continuity is recorded when the revision is promoted")
     : undefined;
-  const status: ShadowGrantStatus =
+  const status: RevisionGrantStatus =
     missing.length > 0
       ? "missing_purposes"
       : input.fullAccess === true
         ? "awaiting_acknowledgement"
         : "missing_grant";
-  return decide(status, false, {
-    ...(continuity !== undefined && { continuity }),
+  return decide(status, { ...(continuity !== undefined && { continuity }) });
+}
+
+/** What {@link revisionDecision} reads of a revision besides its grants. */
+export interface RevisionFacts {
+  revision: { plugin: string; version: string; sha512: string | null };
+  set: PermissionSet;
+  /** The reviewed extension section (whether it has a client entry, its config schema). */
+  section: Pick<PluginExtensionSection, "client" | "configSchemas" | "manifest">;
+  /** A required bootstrap install or a config-declared extension. */
+  required: boolean;
+}
+
+/**
+ * The decision for one revision with its execution decision on `host`: whether its review needs
+ * full access acknowledged and which forcing keys its own grant leaves uncovered, then
+ * {@link resolveRevisionGrant}. Pure; the callers read the grants.
+ */
+export function revisionDecision(
+  facts: RevisionFacts,
+  grants: {
+    own: RevisionGrant | undefined;
+    approved?: RevisionGrant | undefined;
+    itemScope?: ApprovalScope | undefined;
+  },
+  host: HostIsolation,
+  autoRefused: string | undefined,
+): RevisionDecision {
+  const decision = executionDecision({
+    keys: permissionKeys(facts.set),
+    server: true,
+    client: facts.section.client !== undefined ? {} : undefined,
+    host,
+    configSchemaIsolatable: deploymentConfigIsolatable(facts.section as PluginExtensionSection),
   });
+  // awaiting_acknowledgement only where a person's catalog review grants it: a required
+  // (bootstrap or config-declared) revision is granted by the bootstrap approval (1.3c), and
+  // unknown keys block any review
+  const fullAccess =
+    Object.keys(decision.fullAccess).length > 0 && decision.confirmable && !facts.required;
+  return resolveRevisionGrant({
+    revision: facts.revision,
+    set: facts.set,
+    required: facts.required,
+    own: grants.own,
+    approved: grants.approved,
+    fullAccess,
+    // 1.3b's one realm coverage rule: a realm whose forcing keys the grant does not cover does
+    // not serve
+    uncovered: grants.own ? uncoveredForcing(decision, grants.own) : undefined,
+    itemScope: grants.own ? grants.itemScope : undefined,
+    autoRefused,
+  });
+}
+
+/** What a person or operator does about a revision that is not admitted, by status. */
+export function revisionDecisionDetail(d: RevisionDecision): string {
+  const at = `${d.revision.plugin}@${d.revision.version}`;
+  switch (d.status) {
+    case "missing_grant":
+      return `${at} has no live grant of its own; a super admin approves its permission review`;
+    case "awaiting_acknowledgement":
+      return `${at} has no live grant of its own; its review needs full access acknowledged per realm`;
+    case "missing_purposes":
+      return `${at} declares permissions without bilingual purposes (${d.missingPurposes.join(", ")}): republish it with purposes`;
+    case "realm_uncovered":
+      return `the grant of ${at} does not cover full access for ${Object.entries(
+        d.uncoveredForcing ?? {},
+      )
+        .map(([realm, keys]) => `${realm} (${(keys ?? []).join(", ")})`)
+        .join(", ")}; it needs a new review`;
+    case "auto_refused":
+      return `the grant of ${at} was made by extensionPermissions.autoApprove, which is not valid in production; a person must approve it`;
+    case "unknown_digest":
+      return `the package digest of ${at} is not recorded yet; it is retried after the backfill`;
+    case "unreadable":
+      return `the stored package of ${at} cannot be read`;
+    default:
+      return `${at}: ${d.status}`;
+  }
 }
 
 const SCOPE_BREADTH = { named: 0, optional: 1, all: 2 } as const;
@@ -298,7 +361,7 @@ export type PromotionOutcome =
   | { status: "promoted"; grant: RevisionGrant; continued: boolean }
   | { status: "pending"; reason: string };
 
-/** The installed revisions' shadow decisions, and promotion with continuity. */
+/** The installed revisions' decisions, and promotion with continuity. */
 @Injectable()
 export class ExtensionRevisionApprovals implements ReviewedGrants {
   /** Permission sets by package sha256: content-addressed, so a cached set never goes stale. */
@@ -311,20 +374,59 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(ExtensionRevisionGrants) private readonly grants: ExtensionRevisionGrants,
-    @Inject(ExtensionApprovals) private readonly approvals: Pick<ExtensionApprovals, "all">,
     @Inject(ExtensionBlobs) private readonly blobs: Pick<ExtensionBlobs, "get">,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
-    /** The deployment-wide isolation state the shadow decisions are computed for (1.4j). */
+    /** The deployment-wide isolation state the decisions are computed for (1.4j). */
     @Optional()
     @Inject(IsolationStatusReader)
     private readonly isolation?: Pick<IsolationStatusReader, "hostIsolation">,
   ) {}
 
+  /** The host isolation the decisions are computed for: the deployment's, else the config's. */
+  private async host(): Promise<HostIsolation> {
+    return (
+      (await this.isolation?.hostIsolation()) ??
+      (this.config.get().extensionHost.isolation ? "failing" : "not_configured")
+    );
+  }
+
   /**
-   * The shadow decision of every install record. A package that cannot be read is reported as
+   * The decision of one revision (an install's or a config-declared one) against its own live
+   * grant: the one rule admission, the start gate and the inventory share. `catalogItemId` gives
+   * the scope its grant is compared with; `approved` is the install's approved revision (it only
+   * explains continuity). A plain read; safe on every replica.
+   */
+  async decideRevision(
+    facts: RevisionFacts,
+    install: {
+      catalogItemId?: string | null;
+      approved?: { version: string; sha512: string } | null;
+    } = {},
+  ): Promise<RevisionDecision> {
+    const { revision } = facts;
+    const own =
+      revision.sha512 === null
+        ? undefined
+        : await this.grants.live({ ...revision, sha512: revision.sha512 });
+    const approvedIsOther = install.approved != null && install.approved.sha512 !== revision.sha512;
+    const approved =
+      !own && approvedIsOther && install.approved
+        ? await this.grants.live({ plugin: revision.plugin, ...install.approved })
+        : undefined;
+    const itemScope = own ? await this.itemScope(install.catalogItemId ?? null) : undefined;
+    return revisionDecision(
+      facts,
+      { own, approved, itemScope },
+      await this.host(),
+      autoGrantRefusal(),
+    );
+  }
+
+  /**
+   * The decision of every install record. A package that cannot be read is reported as
    * `unreadable` and never hides the others.
    */
-  async decisions(): Promise<ShadowRevisionDecision[]> {
+  async decisions(): Promise<RevisionDecision[]> {
     const installs = await this.kdb.db
       .selectFrom("extension_installs as i")
       .innerJoin("extension_packages as p", "p.sha256", "i.sha256")
@@ -340,12 +442,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       ])
       .orderBy("i.name")
       .execute();
-    const snapshots = await this.approvals.all();
-    const autoApprove = this.config.get().extensionPermissions.autoApprove === true;
-    const out: ShadowRevisionDecision[] = [];
-    const host =
-      (await this.isolation?.hostIsolation()) ??
-      (this.config.get().extensionHost.isolation ? "failing" : "not_configured");
+    const out: RevisionDecision[] = [];
     for (const row of installs) {
       const revision = { plugin: row.name, version: row.version, sha512: row.sha512 };
       let set: PermissionSet;
@@ -361,53 +458,20 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
           missingPurposes: [],
           required: row.required,
           wouldServe: false,
-          legacy: autoApprove || snapshots.has(row.name) ? "approved" : "pending",
-          diverges: autoApprove || snapshots.has(row.name),
         });
         continue;
       }
-      const own =
-        row.sha512 === null
-          ? undefined
-          : await this.grants.live({ ...revision, sha512: row.sha512 });
-      const approvedIsOther =
-        row.approved_version !== null &&
-        row.approved_sha512 !== null &&
-        row.approved_sha512 !== row.sha512;
-      const approved =
-        !own && approvedIsOther
-          ? await this.grants.live({
-              plugin: row.name,
-              version: row.approved_version as string,
-              sha512: row.approved_sha512 as string,
-            })
-          : undefined;
-      const decision = executionDecision({
-        keys: permissionKeys(set),
-        server: true,
-        client: section.client !== undefined ? {} : undefined,
-        host,
-        configSchemaIsolatable: deploymentConfigIsolatable(section),
-      });
-      // awaiting_acknowledgement only where a person's catalog review grants it: a required
-      // (bootstrap) install is granted by the bootstrap approval (1.3c), and unknown keys block
-      // any review
-      const fullAccess =
-        Object.keys(decision.fullAccess).length > 0 && decision.confirmable && !row.required;
       out.push(
-        resolveRevisionGrant({
-          revision,
-          set,
-          required: row.required,
-          own,
-          approved,
-          legacy: legacyDecision(set, snapshots.get(row.name), autoApprove),
-          fullAccess,
-          // 1.3b's one realm coverage rule: a realm whose forcing keys the grant does not cover
-          // would not serve
-          uncovered: own ? uncoveredForcing(decision, own) : undefined,
-          itemScope: own ? await this.itemScope(row.catalog_item_id) : undefined,
-        }),
+        await this.decideRevision(
+          { revision, set, section, required: row.required },
+          {
+            catalogItemId: row.catalog_item_id,
+            approved:
+              row.approved_version !== null && row.approved_sha512 !== null
+                ? { version: row.approved_version, sha512: row.approved_sha512 }
+                : null,
+          },
+        ),
       );
     }
     return out;
@@ -439,13 +503,12 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     return this.promoteIn(candidate, { publisher: { evidence: "none" } }, kind, purposeRowsOf(set));
   }
 
-  /** The facts the enforcing start gate would act on; computed and reported, never refused. */
-  async startGate(): Promise<ShadowStartGate> {
+  /** The installs the start gate refuses (required) or holds back (the others). */
+  async startGate(): Promise<RevisionStartGate> {
     const all = await this.decisions();
     return {
       missingRequired: all.filter((d) => d.required && !d.wouldServe),
       pending: all.filter((d) => !d.required && !d.wouldServe),
-      diverging: all.filter((d) => d.diverges),
     };
   }
 
@@ -495,7 +558,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     if (own) {
       try {
         // rechecked under the grant's row lock: a revocation committed since the read leaves the
-        // revision a candidate, it never fails the install that called (shadow mode)
+        // revision a candidate (pending review); it never fails the install that called
         await this.grants.promote(candidate);
       } catch (err) {
         if (
