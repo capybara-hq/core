@@ -7,6 +7,7 @@ import { ExtensionApprovals } from "./approvals.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import { ExtensionInstalls } from "./installs.js";
+import { IsolationStatusReader, ReplicaIsolationStore } from "./isolated/status.js";
 import { REVIEWED_GRANTS } from "./isolated/tier.js";
 import { ExtensionRegistryModule } from "./registry.js";
 import { ExtensionRevisionApprovals } from "./revision-approvals.js";
@@ -39,6 +40,8 @@ import { RevisionReviews } from "./revision-review.js";
     // 1.3b's tier admits a reviewed pin-only official revision through it (#1368)
     { provide: REVIEWED_GRANTS, useExisting: ExtensionRevisionApprovals },
     RevisionReviews,
+    ReplicaIsolationStore,
+    IsolationStatusReader,
   ],
   exports: [
     ExtensionRegistryModule,
@@ -50,6 +53,8 @@ import { RevisionReviews } from "./revision-review.js";
     ExtensionRevisionApprovals,
     REVIEWED_GRANTS,
     RevisionReviews,
+    ReplicaIsolationStore,
+    IsolationStatusReader,
   ],
 })
 export class ExtensionStateModule {}

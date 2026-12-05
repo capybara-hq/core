@@ -315,6 +315,10 @@
       "required": "This extension is required by this deployment (a bootstrap plugin): it is enabled in every organization and cannot be disabled or uninstalled.",
       "name_conflict": "This extension name belonged to another npm package and cannot be taken over by a different one.",
       "approval_stale": "The package or its permissions changed after you reviewed them. Refresh and review again.",
+      "permission_review_stale": "The permission review is out of date: the revision, its approval, the host isolation or the scope changed. Review it again.",
+      "permission_review_unavailable": "This extension's permission review is not available right now (its package digest is not recorded yet, or the package cannot be read).",
+      "permission_keys_unknown": "Some of these permissions are not part of this revision's approval, or cannot be revoked on their own.",
+      "permission_grant_not_found": "This revision has no approval to revoke.",
       "not_pending": "This extension does not need approval.",
       "package_unavailable": "The extension package cannot be read (it may be corrupt or over the size limit).",
       "package_not_found": "The extension package no longer exists. Upload it again.",
@@ -639,6 +643,7 @@
       "switch_stale": "What this changes moved on before you confirmed; review it again.",
       "builtin": "A built-in plugin's scope cannot be changed and it cannot be disabled.",
       "scope_stale": "The impact changed before you confirmed; preview it again.",
+      "scope_widening_not_allowed": "Widening who can use this plugin is done in the admin console, not through the assistant or a token.",
       "imported_not_updated": "The new version was added to the plugin's versions, but the platform update failed; the platform stays on its version. Update again from the plugin's page."
     },
     "lock": {

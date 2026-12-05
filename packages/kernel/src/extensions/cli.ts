@@ -32,6 +32,7 @@ import {
   readExtensionPackage,
 } from "./package.js";
 import type { PermissionSet } from "./permission-set.js";
+import { ExtensionPermissions } from "./permissions.service.js";
 
 /** {@link openExtensionCli} 的结果：CLI 的 `capybara extensions *` 共用。 */
 export interface ExtensionCli {
@@ -62,6 +63,8 @@ export interface ExtensionCli {
   admin: ExtensionAdmin;
   ops: ExtensionAdminOps;
   approvals: ExtensionApprovals;
+  /** The revision review and operator approval of an install (plan task 1.4a). */
+  permissions: ExtensionPermissions;
   /** The bootstrap step (`capybara bootstrap`), under the same `lock:bootstrap` as the kernel. */
   bootstrap: BootstrapService;
   /** The bootstrap review and its approval (`capybara bootstrap review | approve`). */
@@ -172,6 +175,7 @@ export async function openExtensionCli(
     admin: app.get(ExtensionAdmin),
     ops: app.get(ExtensionAdminOps),
     approvals: app.get(ExtensionApprovals),
+    permissions: app.get(ExtensionPermissions),
     bootstrap: app.get(BootstrapService),
     bootstrapReview: app.get(BootstrapReviewService),
     remember: (sha256, bytes) => blobs.remember(sha256, bytes),

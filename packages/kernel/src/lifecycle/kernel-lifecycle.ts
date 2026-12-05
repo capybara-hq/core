@@ -39,6 +39,7 @@ import {
 import { BootstrapReviewService } from "../extensions/bootstrap-review.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { ExtensionInstalls } from "../extensions/installs.js";
+import { ReplicaIsolationStore } from "../extensions/isolated/status.js";
 import {
   installedExtensionTier,
   type PinOnlyAdmission,
@@ -188,6 +189,10 @@ export class KernelLifecycle
      * not loaded, which keeps the pin-only refusal and leaves an extra pin isolated.
      */
     @Optional() @Inject(REVIEWED_GRANTS) private readonly reviewedGrants?: ReviewedGrants,
+    /** This replica's isolation row, removed on a clean stop (plan task 1.4j). */
+    @Optional()
+    @Inject(ReplicaIsolationStore)
+    private readonly isolationStatus?: Pick<ReplicaIsolationStore, "remove">,
   ) {
     this.config = configService.get();
   }
@@ -695,5 +700,12 @@ export class KernelLifecycle
     await within("plugins", this.host.close(), STOP_BUDGET_MS.plugins);
     // 删掉本副本的加载状态行（尽力而为；崩溃副本心跳过期的行由 reconcile 清理）
     await within("plugin-status", this.replicaStatus.removeAll(), 1_000);
+    if (this.isolationStatus) {
+      await within(
+        "isolation-status",
+        this.isolationStatus.remove(this.replicaStatus.replicaId),
+        1_000,
+      );
+    }
   }
 }

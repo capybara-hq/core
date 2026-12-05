@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   ExtensionSandboxCapacityError,
   ExtensionSandboxUnconfirmedCleanupError,
+  probeExtensionSandboxChecks,
   startExtensionSandbox,
   sweepExtensionSandboxOrphans,
 } from "../../src/extensions/isolated/sandbox.js";
@@ -149,6 +150,43 @@ const start = (db = true) =>
     sandboxId: SANDBOX_ID,
     ...(db && { postgresSocket }),
   });
+
+describe("supervisor readiness checks (plan task 1.4j)", () => {
+  const probe = (over: Partial<Parameters<typeof probeExtensionSandboxChecks>[0]> = {}) =>
+    probeExtensionSandboxChecks({
+      engineUrl,
+      image: IMAGE,
+      socketDir: root,
+      postgresSocket,
+      ...over,
+    });
+
+  it("passes every check on a ready supervisor", async () => {
+    expect(await probe()).toEqual({ ok: true });
+  });
+
+  it("names the first check that fails", async () => {
+    expect(await probe({ engineUrl: "http://127.0.0.1:1" })).toMatchObject({
+      ok: false,
+      check: "guard_reachability",
+    });
+    securityOptions = ["name=seccomp,profile=builtin"];
+    expect(await probe()).toMatchObject({
+      ok: false,
+      check: "engine_runtime",
+      message: "The Docker daemon does not provide mandatory extension isolation",
+    });
+    securityOptions = ["name=userns", "name=seccomp,profile=builtin"];
+    imageVolumes = { "/data": {} };
+    expect(await probe()).toMatchObject({ ok: false, check: "image" });
+    imageVolumes = null;
+    expect(await probe({ postgresSocket: join(root, "missing.sock") })).toMatchObject({
+      ok: false,
+      check: "postgres_socket",
+      message: "The isolated runtime requires a real local socket",
+    });
+  });
+});
 
 describe("isolated extension OCI runner", () => {
   it("reports when the extension sandbox vault capacity is reached", async () => {

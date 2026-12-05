@@ -355,16 +355,69 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
       await raw.destroy();
     }
 
+    // the revision's permission review as the operator approves it (plan task 1.4a): its hash
+    // and the exact approve command; this fixture declares no purposes, so no revision grant can
+    // be recorded and approving writes the legacy approval only (shadow mode until 1.5a)
     const review = await cli(["extensions", "review"]);
     expect(review.code, review.stderr).toBe(0);
-    expect(review.stdout).toContain("life 1.0.0: awaiting approval (new extension");
-    expect(review.stdout).toContain("+ permissions.tools:wait");
+    expect(review.stdout).toContain("life 1.0.0 (sha512 ");
+    expect(review.stdout).toContain("? permissions.tools:wait (no purpose)");
+    expect(review.stdout).toContain("No revision grant can be recorded");
+    const reviewHash = /Review hash: (review:v1:[0-9a-f]{64})/.exec(review.stdout)?.[1];
+    expect(reviewHash).toBeDefined();
+    // a revision grant needs each full-access realm acknowledged with the review hash
+    const unacknowledged = await cli([
+      "extensions",
+      "approve",
+      "life",
+      "--yes",
+      "--review-hash",
+      reviewHash as string,
+    ]);
+    expect(unacknowledged.code).toBe(1);
+    expect(unacknowledged.stderr).toContain("full access acknowledged for server");
+    const ackWithoutHash = await cli([
+      "extensions",
+      "approve",
+      "life",
+      "--yes",
+      "--acknowledge-full-access",
+      "server",
+    ]);
+    expect(ackWithoutHash.code).toBe(1);
+    expect(ackWithoutHash.stderr).toContain("--acknowledge-full-access needs --review-hash");
 
     const enable = await cli(["extensions", "enable", "life"]);
     expect(enable.code, enable.stderr).toBe(0);
     expect(enable.stdout).toContain("capybara extensions approve life");
+    // the legacy approval works as before (shadow mode): no hash, no revision grant
     const approve = await cli(["extensions", "approve", "life", "--yes"]);
     expect(approve.code, approve.stderr).toBe(0);
+    expect(approve.stdout).toContain("no revision grant recorded; to record one:");
+    expect(approve.stdout).toContain(`--review-hash ${reviewHash}`);
+    // a review that cannot be read (the package digest not recorded yet): no revision grant
+    const digestDb = createDb(pg.url, 1);
+    try {
+      await kernelDb(digestDb)
+        .updateTable("extension_packages")
+        .set({ sha512: null })
+        .where("name", "=", "life")
+        .execute();
+      const noReview = await cli([
+        "extensions",
+        "approve",
+        "life",
+        "--yes",
+        "--review-hash",
+        reviewHash as string,
+        "--acknowledge-full-access",
+        "server",
+      ]);
+      expect(noReview.code).toBe(1);
+      expect(noReview.stderr).toContain("cannot record a revision grant");
+    } finally {
+      await digestDb.destroy();
+    }
     expect(approve.stdout).toMatch(/Running replicas load it without a restart/);
     await waitFor(
       () => k.app.get(ExtensionHost).current("life")?.version === "1.0.0",

@@ -549,3 +549,32 @@ export async function storedDeploymentConfig(
     .executeTakeFirst();
   return row?.config as Record<string, unknown> | undefined;
 }
+
+/**
+ * The deployment's private endpoint gaps: the installed brokered pins ({@link privateEndpointGaps})
+ * and every URL field of an enabled extension ({@link platformUrlGaps}). Resolves their hosts.
+ * Read by the admin health and the isolation status (plan task 1.4j).
+ */
+export async function readDeploymentPrivateEndpointGaps(
+  db: KernelSchemaDb,
+  config: KernelConfig,
+): Promise<PrivateEndpointGap[]> {
+  const installed = await db
+    .selectFrom("extension_installs")
+    .select(["name", "version"])
+    .where(
+      "name",
+      "in",
+      BROKERED_ENDPOINT_PINS.map((p) => p.plugin),
+    )
+    .execute();
+  const [pinned, generic] = await Promise.all([
+    privateEndpointGaps({
+      config,
+      pins: installed,
+      storedConfig: (plugin) => storedDeploymentConfig(db, plugin),
+    }),
+    enabledExtensionsForScan(db).then((extensions) => platformUrlGaps({ config, extensions })),
+  ]);
+  return [...pinned, ...generic];
+}

@@ -20,6 +20,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
+import type { FullAccessDisclosure } from "../extensions/permissions.schemas.js";
 import type { ExtensionRegistry } from "../extensions/registry.js";
 import type { ExtensionUnavailableReason } from "../extensions/unavailable.js";
 import type { OrgLock } from "../orgs/org-lock.js";
@@ -159,6 +160,11 @@ export interface OrgCatalogDetail {
   agents: string[];
   /** Display details for agent templates with connector references, keyed by their paths in `agents`. */
   agentConnectorNeeds?: Record<string, OrgCatalogAgentConnectorNeed[]>;
+  /**
+   * The plugin's full-access disclosure (`permissions.schemas.ts`): shown to the org's admins when
+   * its extension's approved revision runs with full access; null otherwise and for members.
+   */
+  fullAccessDisclosure: FullAccessDisclosure | null;
 }
 
 /**

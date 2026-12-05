@@ -477,7 +477,8 @@ export class AdminCatalogController {
         scopeHash: body.scopeHash,
         ...(body.orgs !== undefined && { orgs: body.orgs }),
       },
-      actorOpts(actor),
+      // a token write may only narrow (AGENTS.md "Platform tool"); widening is the web's
+      { ...actorOpts(actor), onlyNarrows: patTokenId(actor) !== undefined },
     );
   }
 

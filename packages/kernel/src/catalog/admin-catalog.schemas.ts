@@ -17,17 +17,10 @@ export const CatalogUpdatePreviewBody = z.object({ version: CatalogVersion }).st
 export const CatalogUpdateBody = z
   .object({ version: CatalogVersion, diffHash: CatalogHash })
   .strict();
-/**
- * One explicit acknowledgement per realm whose full access the extension's permission review
- * needs, bound to that review's `review:v1:` hash (plan task 1.3d). Without it a confirm records
- * no revision grant until the enforcing cutover (1.5a); a wrong one is refused.
- */
-export const FullAccessAcknowledgementBody = z
-  .object({
-    reviewHash: CatalogHash,
-    realms: z.array(z.enum(["server", "browser", "device"])).max(3),
-  })
-  .strict();
+/** The per-realm full-access acknowledgement of a confirm (plan task 1.3d; shared with 1.4a). */
+export { FullAccessAcknowledgementBody } from "../extensions/permissions.schemas.js";
+
+import { FullAccessAcknowledgementBody } from "../extensions/permissions.schemas.js";
 
 /** `POST imports/:stagingId/update`: the import review's hash and the update preview's. */
 export const CatalogImportUpdateBody = z

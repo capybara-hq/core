@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
@@ -11,6 +11,7 @@ import { ExtensionApprovals } from "./approvals.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { executionDecision } from "./execution-realm.js";
 import { deploymentConfigIsolatable } from "./isolated/admission.js";
+import { IsolationStatusReader } from "./isolated/status.js";
 import { type ReviewedGrants, uncoveredForcing } from "./isolated/tier.js";
 import { type ExtensionPackage, permissionSetOfPackage, readExtensionPackage } from "./package.js";
 import {
@@ -21,7 +22,6 @@ import {
   WARNINGS_KEY_PREFIX,
 } from "./permission-set.js";
 import { reviewPermissionRows } from "./permission-view.js";
-import { provisionalHostIsolation } from "./provisional-host-isolation.js";
 import {
   type ApprovalScope,
   continuityProblem,
@@ -314,6 +314,10 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     @Inject(ExtensionApprovals) private readonly approvals: Pick<ExtensionApprovals, "all">,
     @Inject(ExtensionBlobs) private readonly blobs: Pick<ExtensionBlobs, "get">,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
+    /** The deployment-wide isolation state the shadow decisions are computed for (1.4j). */
+    @Optional()
+    @Inject(IsolationStatusReader)
+    private readonly isolation?: Pick<IsolationStatusReader, "hostIsolation">,
   ) {}
 
   /**
@@ -339,6 +343,9 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     const snapshots = await this.approvals.all();
     const autoApprove = this.config.get().extensionPermissions.autoApprove === true;
     const out: ShadowRevisionDecision[] = [];
+    const host =
+      (await this.isolation?.hostIsolation()) ??
+      (this.config.get().extensionHost.isolation ? "failing" : "not_configured");
     for (const row of installs) {
       const revision = { plugin: row.name, version: row.version, sha512: row.sha512 };
       let set: PermissionSet;
@@ -379,7 +386,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
         keys: permissionKeys(set),
         server: true,
         client: section.client !== undefined ? {} : undefined,
-        host: provisionalHostIsolation(this.config.get()),
+        host,
         configSchemaIsolatable: deploymentConfigIsolatable(section),
       });
       // awaiting_acknowledgement only where a person's catalog review grants it: a required

@@ -20,6 +20,7 @@ import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
+import { approveBody, approveUrl, reviewUrl } from "../helpers/permissions.js";
 import { bootstrapFixture, lifePkg } from "../helpers/plugin-packages.js";
 import {
   PW,
@@ -102,9 +103,14 @@ const upload = async (bytes: Uint8Array) => {
   return (up.json() as { sha256: string }).sha256;
 };
 const approve = async (name: string) => {
-  // autoApprove is a startup thing; approve through the console as a super admin would
-  const v = (await view(name)) as View & { sha256: string; reviewHash: string };
-  const ok = await post(`${name}/approve`, { sha256: v.sha256, reviewHash: v.reviewHash });
+  // autoApprove is a startup thing; approve through the console as a super admin would (1.4a)
+  const review = await admin({ method: "GET", url: reviewUrl(name) });
+  expect(review.statusCode, review.body).toBe(200);
+  const ok = await admin({
+    method: "POST",
+    url: approveUrl(name),
+    payload: approveBody(review.json()),
+  });
   expect([200, 409], ok.body).toContain(ok.statusCode);
 };
 const install = async (

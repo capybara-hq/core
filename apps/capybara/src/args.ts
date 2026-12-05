@@ -37,7 +37,15 @@ export type Command =
     }
   | { command: "admin-grant"; login: string; grant: boolean }
   | { command: "extensions-review" }
-  | { command: "extensions-approve"; name: string; yes: boolean }
+  | {
+      command: "extensions-approve";
+      name: string;
+      yes: boolean;
+      /** The review hash `extensions review` printed (an install's revision review). */
+      reviewHash?: string;
+      /** The realms whose full access the review needs, acknowledged one by one. */
+      acknowledgeFullAccess?: ("server" | "browser" | "device")[];
+    }
   | { command: "extensions-list" }
   | { command: "extensions-install"; target: string; yes: boolean }
   | { command: "extensions-state"; name: string; action: "enable" | "disable" | "uninstall" }
@@ -100,7 +108,11 @@ export const USAGE = `Usage:
                                                the permissions they add (runs kernel
                                                migrations first)
   capybara extensions approve <name> [--yes]   Approve an extension's current permissions (asks for
-                                               confirmation unless --yes)
+            [--review-hash <hash>]             confirmation unless --yes). An installed revision
+            [--acknowledge-full-access <realms>]  records an operator grant for the review hash
+                                               extensions review printed; a review that needs
+                                               full access needs each realm acknowledged
+                                               (server, browser, device, comma separated)
                                                The extensions commands write PostgreSQL, then
                                                notify running replicas over Redis (they apply
                                                the change without a restart)
@@ -185,8 +197,14 @@ export function parseCli(argv: string[]): Command {
   if (v["print-review"] !== undefined && bootstrapSub !== "review") {
     throw new UsageError("--print-review is only valid for bootstrap review");
   }
-  if (v["review-hash"] !== undefined && bootstrapSub !== "approve") {
-    throw new UsageError("--review-hash is only valid for bootstrap approve");
+  const extensionsApprove = command === "extensions" && rest[0] === "approve";
+  if (v["review-hash"] !== undefined && bootstrapSub !== "approve" && !extensionsApprove) {
+    throw new UsageError(
+      "--review-hash is only valid for bootstrap approve and extensions approve",
+    );
+  }
+  if (v["acknowledge-full-access"] !== undefined && !extensionsApprove) {
+    throw new UsageError("--acknowledge-full-access is only valid for extensions approve");
   }
   if (command === "plugins") {
     const [sub, ...args] = rest;
@@ -244,7 +262,27 @@ export function parseCli(argv: string[]): Command {
     if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
     if (sub === "install")
       return { command: "extensions-install", target: name, yes: v.yes === true };
-    if (sub === "approve") return { command: "extensions-approve", name, yes: v.yes === true };
+    if (sub === "approve") {
+      const realms = v["acknowledge-full-access"]
+        ?.split(",")
+        .map((r) => r.trim())
+        .filter((r) => r !== "");
+      const unknown = realms?.find((r) => r !== "server" && r !== "browser" && r !== "device");
+      if (unknown !== undefined) {
+        throw new UsageError(
+          `--acknowledge-full-access takes server, browser and device, not "${unknown}"`,
+        );
+      }
+      return {
+        command: "extensions-approve",
+        name,
+        yes: v.yes === true,
+        ...(v["review-hash"] !== undefined && { reviewHash: v["review-hash"] }),
+        ...(realms !== undefined && {
+          acknowledgeFullAccess: realms as ("server" | "browser" | "device")[],
+        }),
+      };
+    }
     return { command: "extensions-state", name, action: sub as "enable" | "disable" | "uninstall" };
   }
   if (command === "secrets") {
@@ -385,6 +423,7 @@ function parse(argv: string[]) {
       "extra-manifest": { type: "string" },
       "print-review": { type: "boolean" },
       "review-hash": { type: "string" },
+      "acknowledge-full-access": { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });

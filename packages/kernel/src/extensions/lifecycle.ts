@@ -13,6 +13,7 @@ import type { KernelLogger } from "../log.js";
 import { ExtensionHost } from "./host.js";
 import { ExtensionInstalls } from "./installs.js";
 import type { IsolatedRevocation } from "./isolated/authorization.js";
+import { ReplicaIsolationStore } from "./isolated/status.js";
 import {
   ISOLATED_REVOKED_TOPIC,
   PLUGIN_DEPLOYMENT_CONFIG_TOPIC,
@@ -78,6 +79,10 @@ export class ExtensionLifecycle {
     @Optional()
     @Inject(HostReasonRetirement)
     private readonly retirement?: Pick<HostReasonRetirement, "retireAll">,
+    /** This replica's isolation probe and shadow placements, read deployment-wide (1.4j). */
+    @Optional()
+    @Inject(ReplicaIsolationStore)
+    private readonly isolation?: Pick<ReplicaIsolationStore, "write" | "prune">,
   ) {}
 
   /** Subscribes to the lifecycle topics (a failed subscription is only logged; the next start retries). */
@@ -269,6 +274,8 @@ export class ExtensionLifecycle {
     await this.status.heartbeat().catch((err: unknown) => {
       this.log.warn("cannot refresh plugin replica status heartbeats", { err });
     });
+    // the isolation row too: a long convergence must not let it go stale (1.4j)
+    await this.recordIsolation();
     try {
       await this.host.converge();
     } catch (err) {
@@ -300,6 +307,27 @@ export class ExtensionLifecycle {
       await this.status.prune(keep, PRUNE_RECONCILE_PERIODS * period);
     } catch (err) {
       this.log.warn("cannot refresh plugin replica status heartbeats", { err });
+    }
+    // after the probe and the convergence: the isolation status and shadow decisions read it
+    await this.recordIsolation(true);
+  }
+
+  /**
+   * Writes this replica's isolation row (its last probe and shadow placements), and with `prune`
+   * deletes stale replicas' rows. Never after the stop, which removes the row: a convergence still
+   * running then must not bring it back.
+   */
+  private async recordIsolation(prune = false): Promise<void> {
+    if (!this.isolation || this.stopped) return;
+    try {
+      await this.isolation.write(this.status.replicaId, this.host.isolationRecord());
+      if (prune) {
+        await this.isolation.prune(
+          PRUNE_RECONCILE_PERIODS * this.config.get().extensionHost.reconcileIntervalSeconds,
+        );
+      }
+    } catch (err) {
+      this.log.warn("cannot record this replica's isolation status", { err });
     }
   }
 }
