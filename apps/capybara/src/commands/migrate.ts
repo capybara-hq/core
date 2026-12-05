@@ -1,5 +1,6 @@
 import {
   createDb,
+  initProvisionerUrlProblem,
   KernelConfigSchema,
   type KernelLogger,
   loadConfig,
@@ -61,8 +62,40 @@ export async function runMigrate(
       log.error(splitRolesVersionMessage(version.text));
       return 1;
     }
+    const provisioner = initProvisionerUrlProblem(config.db);
+    if (provisioner !== undefined) {
+      log.error(provisioner);
+      return 1;
+    }
     const results = await migrateAll(config, {
       onSecrets: (values) => log.addSecrets(values),
+      onConversion: (report) => {
+        if (report.alreadySplit) {
+          log.info("the database already uses split roles; the conversion did nothing");
+          return;
+        }
+        log.info("converted the database to split roles", {
+          created: report.extensions.filter((e) => !e.adopted).map((e) => e.name),
+          adopted: report.extensions.filter((e) => e.adopted).map((e) => e.name),
+          disabled: report.extensions.filter((e) => e.desired === "disabled").map((e) => e.name),
+        });
+        for (const { login, grantor } of report.revokedForeignGrants) {
+          log.info("revoked database privileges another role had granted an adopted login", {
+            login,
+            grantor,
+          });
+        }
+        for (const { login, member } of report.revokedMembers) {
+          log.info("revoked another role's membership in an adopted login", { login, member });
+        }
+        for (const message of report.revokedSchemaGrants) log.info(message);
+      },
+      onLoginPending: (plugins) => {
+        log.info(
+          "extensions whose database login is not ready yet were not migrated; the kernel migrates each once its login is reconciled (init runs capybara extensions db-login reconcile)",
+          { plugins },
+        );
+      },
       onPending: (pending) => {
         log.warn(
           "extensions awaiting permission approval were not migrated; run `capybara extensions review`",

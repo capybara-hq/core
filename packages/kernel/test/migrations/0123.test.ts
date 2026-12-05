@@ -96,7 +96,13 @@ describe("0123_pgvector on a server with pgvector", () => {
   it("only raises a notice for a role that may not create extensions", async () => {
     const db = track(await startTestPostgres());
     const role = `cap_noext_${Math.random().toString(36).slice(2, 10)}`;
-    await withClient(db.url, (c) => c.query(`create role ${role} login password 'p'`));
+    // test databases admit no PUBLIC CONNECT (split mode's cluster rule): granted explicitly
+    const database = new URL(db.url).pathname.slice(1);
+    await withClient(db.url, (c) =>
+      c.query(
+        `create role ${role} login password 'p'; grant connect on database ${database} to ${role}`,
+      ),
+    );
     const url = new URL(db.url);
     url.username = role;
     url.password = "p";
@@ -113,7 +119,9 @@ describe("0123_pgvector on a server with pgvector", () => {
     } finally {
       // Roles are cluster-wide (the shared server outlives this file): drop it here, while the
       // database is still there, not in afterAll, where it would race the database's drop.
-      await withClient(db.url, (c) => c.query(`drop role if exists ${role}`));
+      await withClient(db.url, (c) =>
+        c.query(`drop owned by ${role}; drop role if exists ${role}`),
+      );
     }
     expect(notices.some((m) => /pgvector not installed.*SQLSTATE 42501/.test(m))).toBe(true);
     expect(await vectorSchema(db.url)).toBeNull();

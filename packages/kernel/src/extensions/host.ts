@@ -71,13 +71,17 @@ import {
   withExtensionCredential,
 } from "../db/extension-db-pool.js";
 import { ensureLocalExtensionHandoff } from "../db/extension-handoff-schema.js";
-import { transferKnownExtensionSchemas } from "../db/extension-schema-transfer.js";
+import {
+  convertToSplitRoles,
+  type SplitConversionReport,
+} from "../db/extension-login-conversion.js";
 import { kernelDb } from "../db/kernel-schema.js";
 import { migrate } from "../db/migrator.js";
 import { createDb } from "../db/pool.js";
 import type { ServiceEventsBackend } from "../device-access/service-events.js";
 import { DEVICE_ACCESS_BACKEND, SERVICE_EVENTS_BACKEND } from "../device-access/token.js";
 import { DialInAccess } from "../dial-in/access.js";
+import { ApiError } from "../errors.js";
 import type { PluginRouteTable } from "../http/plugin-dispatch.js";
 import { INBOX_ITEMS_BACKEND } from "../inbox/token.js";
 import { waitWithin } from "../infra/close-within.js";
@@ -472,6 +476,11 @@ function singleModeIdentity(db: KernelConfig["db"]): ExtensionDbIdentity {
   return extensionDbIdentity(db);
 }
 
+/** The split-mode refusal of a login that is not ready (`extension.db_login_not_ready`). */
+function isLoginNotReady(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "extension.db_login_not_ready";
+}
+
 /**
  * Runs one extension's migrations (`migrationsDir` is the absolute migrations directory, undefined
  * when there are none) and returns the applied files, or undefined without migrations. The
@@ -683,6 +692,13 @@ export class ExtensionHost {
       maxPackageBytes?: number;
       autoApprove?: boolean;
       onPending?: (pending: PendingExtension[]) => void;
+      /** The one-shot conversion to split roles ran (`extensionProvisioning` with its URL). */
+      onConversion?: (report: SplitConversionReport) => void;
+      /**
+       * Split mode: extensions whose login is not ready yet, not migrated here; the host migrates
+       * each once the reconcile made its login ready.
+       */
+      onLoginPending?: (plugins: string[]) => void;
     },
   ): Promise<{ plugin: string; schema: string; applied: string[] }[]> {
     const from = resolvePath(opts.resolveFrom ?? process.cwd());
@@ -705,13 +721,8 @@ export class ExtensionHost {
     const identity =
       opts.extensionIdentity ?? extensionDbIdentity({ url: opts.dbUrl, mode: "single" });
     if (opts.extensionProvisioning?.extensionProvisioningUrl) {
-      await transferKnownExtensionSchemas(
-        opts.extensionProvisioning.extensionProvisioningUrl,
-        identity,
-        dirs.keys(),
-        opts.connectTimeoutMs,
-        opts.extensionProvisioning,
-      );
+      const report = await convertToSplitRoles(opts.extensionProvisioning, dirs.keys());
+      opts.onConversion?.(report);
     }
     let toMigrate = ordered;
     if (!opts.autoApprove && ordered.length > 0) {
@@ -729,9 +740,18 @@ export class ExtensionHost {
       toMigrate = ordered.filter((m) => !skip.has(m.name));
     }
     const out: { plugin: string; schema: string; applied: string[] }[] = [];
+    const waiting: string[] = [];
     for (const manifest of toMigrate) {
       const name = manifest.name;
-      const target = await identity.resolve(name);
+      let target: ExtensionDbConnection;
+      try {
+        target = await identity.resolve(name);
+      } catch (error) {
+        // the start gate's rule: no migration before the login is ready, never another login
+        if (identity.mode !== "split" || !isLoginNotReady(error)) throw error;
+        waiting.push(name);
+        continue;
+      }
       const source = isolation.get(name);
       if (source) {
         assertIsolatedSection(source.section);
@@ -750,6 +770,7 @@ export class ExtensionHost {
       );
       if (r) out.push({ plugin: manifest.name, ...r });
     }
+    if (waiting.length > 0) opts.onLoginPending?.(waiting);
     return out;
   }
 

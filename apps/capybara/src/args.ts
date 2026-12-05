@@ -50,6 +50,7 @@ export type Command =
   | { command: "extensions-install"; target: string; yes: boolean }
   | { command: "extensions-state"; name: string; action: "enable" | "disable" | "uninstall" }
   | { command: "extensions-db-login-rotate"; name: string }
+  | { command: "extensions-db-login-reconcile" }
   | { command: "plugins-list" }
   | { command: "plugins-import"; target: string; yes: boolean }
   | { command: "secrets-rewrap" }
@@ -117,6 +118,10 @@ export const USAGE = `Usage:
   capybara extensions db-login rotate <name>   Split database mode: seal a new password for the
                                                extension's login; the worker's reconcile applies
                                                and promotes it (refused while one is pending)
+  capybara extensions db-login reconcile       Split database mode (init): reconcile every login
+                                               desired active through db.provisionerUrl, one at
+                                               a time; exits 1 only when a required bootstrap
+                                               extension's login is not ready (others: warning)
                                                The extensions commands write PostgreSQL, then
                                                notify running replicas over Redis (they apply
                                                the change without a restart)
@@ -266,8 +271,12 @@ export function parseCli(argv: string[]): Command {
     }
     if (sub === "db-login") {
       const [action, login, ...more] = args;
+      if (action === "reconcile") {
+        if (login !== undefined) throw new UsageError(`unexpected argument "${login}"`);
+        return { command: "extensions-db-login-reconcile" };
+      }
       if (action !== "rotate") {
-        throw new UsageError("extensions db-login needs an action (expected rotate)");
+        throw new UsageError("extensions db-login needs an action (expected rotate or reconcile)");
       }
       if (login === undefined || login.trim() === "") {
         throw new UsageError("extensions db-login rotate needs an extension name");

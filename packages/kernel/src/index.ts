@@ -96,7 +96,9 @@ export {
 } from "./ctx/secrets.js";
 export {
   type DatabaseMode,
+  initProvisionerUrlProblem,
   MIN_SPLIT_PG_VERSION_NUM,
+  publicConnectMessage,
   splitRolesVersionMessage,
 } from "./db/database-mode.js";
 export {
@@ -108,17 +110,16 @@ export {
   extensionDbLoginReader,
   publishExtensionDbLoginChanged,
 } from "./db/extension-db.js";
-export { provisionExtensionHandoff } from "./db/extension-handoff-schema.js";
+export {
+  convertToSplitRoles,
+  type SplitConversionReport,
+} from "./db/extension-login-conversion.js";
 export { extensionLoginName } from "./db/extension-login-name.js";
 export {
   ExtensionLoginError,
   type ExtensionLoginLimits,
   provisionExtensionLogin,
 } from "./db/extension-login-provisioner.js";
-export {
-  createProvisionedExtensionSchema,
-  provisionExtensionRole,
-} from "./db/extension-role-provision.js";
 export { type KernelDatabase, type KernelSchemaDb, kernelDb } from "./db/kernel-schema.js";
 export { type MigrationOwner, migrate } from "./db/migrator.js";
 export { createDb } from "./db/pool.js";
@@ -197,6 +198,7 @@ export {
   ExtensionDbLoginReconcileModule,
   ExtensionDbLoginReconciler,
   type ExtensionDbReconcileOutcome,
+  type InitReconcileResult,
 } from "./extensions/db-login-reconcile.js";
 export { ExtensionDbLogins } from "./extensions/db-logins.js";
 export {

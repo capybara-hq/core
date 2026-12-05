@@ -84,7 +84,6 @@ beforeAll(async () => {
       },
     ),
   );
-  // split mode: the RLS fixture provisions the handoff through the provisioner and records it
   k = await startKernel(config, {
     logger: createLogger("warn", {
       write: (line) => {

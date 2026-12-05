@@ -119,6 +119,31 @@ export function isDisposableTestDatabase(url: string): boolean {
 }
 
 /**
+ * Revokes CONNECT from PUBLIC on every database of a fresh test server that accepts connections
+ * (`postgres` and the default one): split-mode kernels refuse a cluster with a database open to
+ * PUBLIC, since extension logins are cluster-wide roles. The superuser test login still connects.
+ */
+async function closePublicConnect(adminUrl: string): Promise<void> {
+  const client = new pg.Client({ connectionString: adminUrl });
+  await client.connect();
+  try {
+    await client.query(`
+      DO $revoke$
+      DECLARE target name;
+      BEGIN
+        FOR target IN
+          SELECT datname FROM pg_catalog.pg_database WHERE NOT datistemplate AND datallowconn
+        LOOP
+          EXECUTE format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', target);
+        END LOOP;
+      END
+      $revoke$`);
+  } finally {
+    await client.end();
+  }
+}
+
+/**
  * Start a throwaway PostgreSQL 17 container (`TEST_PG_IMAGE` unless `image` names another, e.g.
  * plain `postgres:17` to test a server without pgvector). `tuned` is for the run-wide shared
  * instance: many files connect at once (raise `max_connections`), and durability is irrelevant for
@@ -151,6 +176,7 @@ export async function startPostgresContainer(
   }
   const container = await withStartSlot(() => image.start());
   const url = container.getConnectionUri();
+  await closePublicConnect(url);
   disposableDatabases.add(url);
   return {
     url,
@@ -197,7 +223,12 @@ export async function createFreshDatabase(
       await client.end();
     }
   };
-  await admin(`CREATE DATABASE ${name}`);
+  // Split-mode kernels refuse a cluster with a database open to PUBLIC (extension logins are
+  // cluster-wide); the superuser test login connects regardless. The database accepts no
+  // connection until PUBLIC's CONNECT is gone, so a concurrent preflight never sees it open.
+  await admin(`CREATE DATABASE ${name} WITH ALLOW_CONNECTIONS false`);
+  await admin(`REVOKE CONNECT ON DATABASE ${name} FROM PUBLIC`);
+  await admin(`ALTER DATABASE ${name} WITH ALLOW_CONNECTIONS true`);
   const url = new URL(adminUrl);
   url.pathname = `/${name}`;
   const databaseUrl = url.toString();

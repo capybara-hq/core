@@ -231,14 +231,48 @@ Compare your `.env` with the new `.env.example` before `up`. If you pinned `CAPY
 old compose file (only setting `CAPYBARA_VERSION`) works when the release notes say the compose file
 didn't change; otherwise take the compose file of the release too.
 
-**Keep both init URLs available on split-role deployments.** Store
-`CAPYBARA_DB__MIGRATION_URL` for `capybara_owner` and
-`CAPYBARA_DB__EXTENSION_PROVISIONING_URL` for the PostgreSQL operator in the root-owned
-Compose `.env` with mode `0600`. Keep them there for both commands above. A URL supplied with
-`docker compose run -e` applies only to that container. The following `up -d` can run
-`init` again, and the API, worker and gateway wait for it to succeed. The base Compose file
-passes the URLs only to `init`, which unsets them after migration and before bootstrap.
-See [split database roles](README.md#prepare-separate-postgresql-logins).
+**Split database roles: init converts once, then reconciles every login.** In split mode
+(`db.mode: split`, PostgreSQL 16 or newer) `init` needs `CAPYBARA_DB__PROVISIONER_URL` (the
+`capybara_provisioner` login) and `CAPYBARA_DB__MIGRATION_URL` (`capybara_owner`); the worker needs
+the provisioner URL too, `api` and `gateway` never get it. Store them in the root-owned Compose
+`.env` with mode `0600`: a URL supplied with `docker compose run -e` applies only to that
+container, and the following `up -d` runs `init` again. Every run of `init` ends with
+`capybara extensions db-login reconcile`, which reconciles each extension login desired active, one
+at a time, so the replicas start with every login ready (a `db-roles.sql` rerun takes the relay's
+grants on plugin schemas away, and this step puts them back). It prints one line per extension. A
+login that is not ready is a warning: that extension stays off until its login is ready, the others
+serve, and `init` still succeeds. Only a required bootstrap extension whose login is not ready
+fails `init`.
+
+Moving a deployment from one login to split roles is a supported transition, run once by `init`:
+
+1. Stop the writers (`docker compose stop api worker gateway`): replicas of the old release keep
+   using the old logins.
+2. Install the new release's `compose.yaml` and `db-roles.sql` (keep the old ones for a
+   rollback), set `CAPYBARA_VERSION` and pull. Run the new
+   [`docker/db-roles.sql`](README.md#prepare-separate-postgresql-logins) as the bootstrap
+   administrator with the owner, runtime and provisioner passwords. It creates
+   `capybara_provisioner` and revokes `CONNECT` on the Capybara database from PUBLIC. Every other
+   database of the cluster must refuse PUBLIC too (`postgres` included): the split preflight of
+   `migrate`, `init` and every start refuses otherwise and prints the exact `REVOKE` statements.
+3. Set `db.mode: split`, the provisioner URL for `init` and the worker, the runtime and owner URLs,
+   and, for this one run, `CAPYBARA_DB__EXTENSION_PROVISIONING_URL` with the bootstrap administrator
+   (a PostgreSQL superuser).
+4. `docker compose run --rm init`. Under the schema migration lock, in one transaction, the
+   conversion creates each known extension's login (or adopts an existing `cap_ext_*` role whose
+   comment marks it as that extension's login, revoking `CONNECT` grants another role made), grants
+   it to `capybara_provisioner`, transfers each plugin schema to its login, hands each handoff table
+   to the provisioner, writes the login rows and the `split` marker. The reconcile then gives every
+   login a fresh password sealed in PostgreSQL: a password from before stops working. A database
+   already in split mode is left alone, so a later `init` with the URL still set converts nothing.
+5. `docker compose up -d`, then remove the bootstrap administrator URL from `.env`.
+
+A deployment that already ran split roles with password files (`db.extensionCredentialsDir`) moves
+the same way: those keys and `db.extensionsUrl` are gone from the config (the new release refuses
+them), the conversion adopts the existing logins and rotates them, and the credentials directory
+can be deleted afterwards. There is no way back to one login, and no downgrade to the release
+before: restore the database dump with the old release instead. Prod's steps, in full:
+[the conversion runbook](runbooks/2026-12-extension-login-conversion.md).
 
 **Run `init` on its own first.** A plain `docker compose up -d` replaces `api`, `worker`,
 `gateway` and `web` with new containers before the new `init` has run: compose recreates every
@@ -278,8 +312,9 @@ or a package that differs from its pin fails at once.
 
 ### Kubernetes
 
-Run the migrate Job (`capybara migrate`, then `capybara bootstrap`) with the new `capybara-api` image,
-wait for it to complete, then update the Deployments. Kernel replicas also apply pending kernel migrations at startup, under the same advisory
+Run the migrate Job (`capybara migrate`, then `capybara bootstrap`, then in split mode
+`capybara extensions db-login reconcile`) with the new `capybara-api` image, wait for it to
+complete, then update the Deployments. Kernel replicas also apply pending kernel migrations at startup, under the same advisory
 lock, so a replica that starts before the Job finishes is serialized with it rather than racing it.
 Only `capybara migrate` checks the PostgreSQL version, though, so keep the Job.
 

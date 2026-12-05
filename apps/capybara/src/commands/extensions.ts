@@ -4,6 +4,10 @@ import {
   blockingKeys,
   diffPermissions,
   type ExtensionCli,
+  ExtensionDbLoginReconcileModule,
+  ExtensionDbLoginReconciler,
+  type InitReconcileResult,
+  initProvisionerUrlProblem,
   isSensitivePermissionKey,
   type KernelConfig,
   KernelConfigSchema,
@@ -660,6 +664,87 @@ export async function runExtensionsDbLoginRotate(
     });
   } catch (e) {
     io.stderr.write(`capybara: extensions db-login rotate failed: ${errMsg(e)}\n`);
+    return 1;
+  }
+}
+
+/** One line of init's reconcile pass (never a password). */
+function reconcileLine(result: InitReconcileResult): string {
+  const required = result.required ? " (required bootstrap extension)" : "";
+  if (result.outcome === "failed") return `${result.name}: failed: ${result.code}${required}\n`;
+  if (result.outcome === "error") {
+    return `${result.name}: not reconciled after ${result.attempts} attempts (the worker retries)${required}: ${result.message}\n`;
+  }
+  return `${result.name}: ${result.outcome}\n`;
+}
+
+/** Why a result leaves its login not ready (`failed: <code>` or the transient error). */
+const notReadyCause = (result: InitReconcileResult): string =>
+  result.outcome === "failed"
+    ? `failed: ${result.code}`
+    : result.outcome === "error"
+      ? `not reconciled: ${result.message}`
+      : result.outcome;
+
+/**
+ * `capybara extensions db-login reconcile`, init's last database step in split mode: reconciles every
+ * login desired `active` through `db.provisionerUrl` (required), one extension at a time, retrying
+ * transient failures a few times; one extension's failure never stops the others. Prints a line per
+ * extension. Exit code 1 only when a required bootstrap extension's login is not ready (the kernel
+ * must not serve without it); any other login that is not ready is a warning naming the extension
+ * and its cause, and the command exits 0: the start gate keeps that extension off and its admin page
+ * shows the cause with a retry (ruling R31: one broken optional extension never blocks `up`).
+ * Single mode: nothing to do, exit 0.
+ */
+export async function runExtensionsDbLoginReconcile(
+  log: KernelLogger,
+  env: NodeJS.ProcessEnv,
+  io: Pick<ExtensionsIo, "stdout" | "stderr"> = defaultIo(),
+): Promise<number> {
+  try {
+    return await withOpened(
+      log,
+      env,
+      (config) => {
+        const problem = initProvisionerUrlProblem(config.db);
+        if (problem !== undefined) throw new Error(problem);
+        return openExtensionCli(config, log, {
+          ...(config.db.mode === "split" && { modules: [ExtensionDbLoginReconcileModule] }),
+        });
+      },
+      async (cli) => {
+        if (cli.config.db.mode !== "split") {
+          io.stdout.write("Single database mode: there are no extension logins to reconcile.\n");
+          return 0;
+        }
+        const results = await cli.app
+          .get(ExtensionDbLoginReconciler)
+          .reconcileAllActive({ onResult: (result) => io.stdout.write(reconcileLine(result)) });
+        const unready = results.filter(
+          (r) => r.outcome === "failed" || r.outcome === "error" || r.outcome === "settling",
+        );
+        const required = unready.filter((r) => r.required);
+        for (const r of unready.filter((r) => !r.required)) {
+          io.stderr.write(
+            `capybara: warning: the database login of extension ${r.name} is not ready (${notReadyCause(r)}); it stays off until its login is ready (retry on its admin extension page)\n`,
+          );
+        }
+        if (required.length > 0) {
+          io.stderr.write(
+            `capybara: the database login of required bootstrap extension ${required.map((r) => `${r.name} (${notReadyCause(r)})`).join(", ")} is not ready; the kernel does not serve without it\n`,
+          );
+          return 1;
+        }
+        io.stdout.write(
+          unready.length === 0
+            ? `Every active extension login is ready (${results.length}).\n`
+            : `${results.length - unready.length} of ${results.length} active extension logins are ready; the others stay off (warnings above).\n`,
+        );
+        return 0;
+      },
+    );
+  } catch (e) {
+    io.stderr.write(`capybara: extensions db-login reconcile failed: ${errMsg(e)}\n`);
     return 1;
   }
 }

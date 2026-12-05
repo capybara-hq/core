@@ -478,7 +478,7 @@ export const KernelConfigSchema = z.strictObject({
           meta({
             secret: true,
             description:
-              "PostgreSQL administration URL for one-shot extension database provisioning only",
+              "PostgreSQL bootstrap administrator (superuser) URL for the one-shot conversion from one login to split roles, read only by capybara migrate in init; split mode only",
           }),
         ),
       extensionConnectionLimit: z
@@ -527,16 +527,6 @@ export const KernelConfigSchema = z.strictObject({
           meta({
             description:
               "Temporary file budget for each dedicated extension database session in KiB",
-          }),
-        ),
-      extensionEffectRelayLogin: z
-        .string()
-        .min(1)
-        .optional()
-        .meta(
-          meta({
-            description:
-              "PostgreSQL runtime login granted access to extension handoffs by the one-shot schema transfer, default capybara_runtime",
           }),
         ),
       extensionPoolMax: z
