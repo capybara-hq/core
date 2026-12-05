@@ -141,6 +141,18 @@ describe("the platform Extension tab of a multi-capability extension (spec §1)"
     expect(within(attention).getByText("Globex")).toBeTruthy();
     expect(within(attention).getByText("Initech")).toBeTruthy();
     expect(within(attention).queryByText("Acme")).toBeNull();
+    // the sync overview is the section's first status line, not a titled part: the only heading
+    // inside is the platform defaults
+    const parts = [...directory.querySelectorAll('[data-part="subsection-title"]')].map(
+      (h) => h.textContent,
+    );
+    expect(parts[0]).toBe(C.directory.defaults);
+    expect(parts).not.toContain("Sync overview");
+    expect(parts).not.toContain("Sync per organization");
+    const body = directory.querySelector('[data-part="form-section-body"]') ?? directory;
+    expect(body.textContent?.indexOf("next sync")).toBeLessThan(
+      body.textContent?.indexOf(C.directory.defaults) ?? 0,
+    );
     // decision 2: the super admin never starts an org's sync
     expect(screen.queryByRole("button", { name: new RegExp(en.extensions.sync) })).toBeNull();
     // no 组织 tab on a deployment extension's page: every org's sync is the flush section (english-comments-ok: zh UI label)

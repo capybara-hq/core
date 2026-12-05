@@ -8467,7 +8467,6 @@
     "directory": {
       "defaults": "平台默认值",
       "defaultsHint": "组织可覆盖。没保存自己的值的组织用这里的值同步。",
-      "orgs": "各组织的同步",
       "orgsHint": "启用了 {name} 的组织里，上次同步失败或没有完成的。同步由各组织管理员在组织里发起。",
       "summary": "{orgs} 个组织 · {ok} 个正常 · {failed} 个失败 · 共 {people} 人 · 下次同步约 {next}",
       "truncated": "（只统计了前 {n} 个组织）",
@@ -8535,8 +8534,7 @@
         "configTitle": "{title}配置",
         "configHint": "本组织的值替代平台默认值，只影响本组织。"
       },
-      "flushEmpty": "还没有组织启用这个扩展。",
-      "overview": "同步概况"
+      "flushEmpty": "还没有组织启用这个扩展。"
     },
     "sheet": {
       "meta": "{capability} · {version}",

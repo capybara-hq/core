@@ -368,9 +368,10 @@ function useDirectoryWords() {
 }
 
 /**
- * 通讯录 on the platform: the platform default fields (组织可覆盖), the summary line (orgs, failing,
- * people, next run) and 需要处理的组织, the orgs whose last run failed or was partial, linking to the
- * plugin's 组织 tab, where every org's row lives. No sync button: the super admin cannot start an
+ * 通讯录 on the platform: the summary line first (orgs, failing, people, next run; a status line,
+ * not a titled part), then 需要处理的组织, the orgs whose last run failed or was partial, linking
+ * to the plugin's 组织 tab, where every org's row lives, then the platform default fields
+ * (组织可覆盖). No sync button: the super admin cannot start an
  * org's sync (decision 2).
  * english-comments-ok: quotes the zh UI labels the spec names.
  */
@@ -404,63 +405,59 @@ function PlatformDirectoryPanel(parts: CapabilityParts) {
         ) : undefined
       }
     >
+      {/* The sync overview is the section's first status line, never a title of its own: the
+          section's title is the capability's (spec §1) */}
+      {read.data === undefined ? (
+        read.isError ? (
+          <Callout tone="fail" action={{ label: tc("retry"), onSelect: () => void read.refetch() }}>
+            {t("loadFailed")}
+          </Callout>
+        ) : (
+          <Skeleton rows={2} />
+        )
+      ) : (
+        <Stack gap={8}>
+          <Text variant="small" tone="muted">
+            {t("summary", { orgs: rows.length, ok, failed, people, next })}
+            {read.data.truncated ? ` ${t("truncated", { n: rows.length })}` : ""}
+          </Text>
+          <Text variant="small" tone="muted">
+            {t("orgsHint", { name: parts.label })}
+          </Text>
+          <ItemList
+            label={t("attention")}
+            empty={t("attentionEmpty")}
+            rows={attention.map((r) => ({
+              id: r.orgId,
+              title: r.orgName,
+              ...(parts.orgsHref !== null && { href: parts.orgsHref }),
+              meta: [
+                words.config(r, short),
+                t("peopleValue", { n: r.people }),
+                r.lastFinishedAt === null ? null : short(r.lastFinishedAt),
+                words.reason(r.lastErrorCode),
+              ]
+                .filter((x): x is string => x !== null)
+                .join(" · "),
+              status: {
+                label: words.outcome(r),
+                ...(r.lastOutcome === "failed" && { tone: "fail" as const }),
+                ...(r.lastOutcome !== "failed" && { tone: "warn" as const }),
+              },
+            }))}
+          />
+          {parts.orgsHref !== null && (
+            <Text>
+              <TextLink href={parts.orgsHref}>{t("orgsLink")}</TextLink>
+            </Text>
+          )}
+        </Stack>
+      )}
       {hasFields && (
         <Subsection title={t("defaults")} description={t("defaultsHint")}>
           <CapabilityFields config={parts.config} />
         </Subsection>
       )}
-      {/* without a 组织 tab the flush section 各组织的同步 follows: this part is its overview (english-comments-ok: zh UI label) */}
-      <Subsection
-        title={t(parts.orgsHref !== null ? "orgs" : "overview")}
-        description={t("orgsHint", { name: parts.label })}
-      >
-        {read.data === undefined ? (
-          read.isError ? (
-            <Callout
-              tone="fail"
-              action={{ label: tc("retry"), onSelect: () => void read.refetch() }}
-            >
-              {t("loadFailed")}
-            </Callout>
-          ) : (
-            <Skeleton rows={2} />
-          )
-        ) : (
-          <>
-            <Text variant="small" tone="muted">
-              {t("summary", { orgs: rows.length, ok, failed, people, next })}
-              {read.data.truncated ? ` ${t("truncated", { n: rows.length })}` : ""}
-            </Text>
-            <ItemList
-              label={t("attention")}
-              empty={t("attentionEmpty")}
-              rows={attention.map((r) => ({
-                id: r.orgId,
-                title: r.orgName,
-                ...(parts.orgsHref !== null && { href: parts.orgsHref }),
-                meta: [
-                  words.config(r, short),
-                  t("peopleValue", { n: r.people }),
-                  r.lastFinishedAt === null ? null : short(r.lastFinishedAt),
-                  words.reason(r.lastErrorCode),
-                ]
-                  .filter((x): x is string => x !== null)
-                  .join(" · "),
-                status: {
-                  label: words.outcome(r),
-                  ...(r.lastOutcome === "failed" && { tone: "fail" as const }),
-                  ...(r.lastOutcome !== "failed" && { tone: "warn" as const }),
-                },
-              }))}
-            />
-            {parts.orgsHref !== null && (
-              <Text>
-                <TextLink href={parts.orgsHref}>{t("orgsLink")}</TextLink>
-              </Text>
-            )}
-          </>
-        )}
-      </Subsection>
     </CapabilityFrame>
   );
 }

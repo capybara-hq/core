@@ -106,7 +106,7 @@ every section. The save note says whether the save applies at once or reloads, a
 |---|---|---|
 | `channel@1` | connections across orgs (count, orgs, failing ones), "no deployment config: each org creates connections on 渠道", links: 在当前组织新建 <name> 连接 (`/channels/new?platform=<name>`), the `channel-connection` setup guide | this org's connections (name, bound agent, state), 新建连接, 打开渠道页 |
 | `identity-source@1` | today's `LoginSourceSection` content plus the login fields, then 部署设置 › 登录方式 and the sign-in guide | one read-only line: members can sign in with it; the platform owns the settings |
-| `directory@1` | platform default fields (组织可覆盖), then a summary line (orgs syncing, failing, people, next run) and **需要处理的组织**: an `ItemList` of the orgs whose last run failed or was partial (config source, people, time, reason), linking to the plugin's 组织 tab, where every org's row lives (a paged `DataTable` column set: 通讯录配置, 人数, 上次同步, 结果) | the last run (failure as a fail `Callout` with 立即同步 and the raw detail one click away), last success with counts, people, next run; then the org's config choice (跟随平台 / 使用本组织的值) and its fields |
+| `directory@1` | the summary line first, as the section's first status line, never a titled part (orgs syncing, failing, people, next run), then **需要处理的组织**: an `ItemList` of the orgs whose last run failed or was partial (config source, people, time, reason), linking to the plugin's 组织 tab, where every org's row lives (a paged `DataTable` column set: 通讯录配置, 人数, 上次同步, 结果), then the platform default fields (组织可覆盖) | the last run (failure as a fail `Callout` with 立即同步 and the raw detail one click away), last success with counts, people, next run; then the org's config choice (跟随平台 / 使用本组织的值) and its fields |
 | `model-provider@2` | unchanged from today (fields; model list stays on 模型) | unchanged |
 
 A deployment extension page without a canonical plugin has no 组织 tab. There the full per-org list
@@ -286,6 +286,10 @@ Kernel: `GET /api/v1/admin/extensions/:name/config` and the org overrides view a
 schema with `x-ui`, so they need no new field. The admin extension view (`admin-view.ts`) adds
 `provides: string[]` (the manifest's points, in order) so the web orders sections without parsing
 permission groups.
+
+Every capability section is titled with the capability's name (渠道, 登录, 通讯录), as the plugin
+card lists them (「渠道 · 登录 · 通讯录」); a status summary inside a section is a line, not a
+heading **(maintainer, 2026-12-05)**.
 
 ### 7. The path from 登录方式
 

@@ -8479,7 +8479,6 @@
     "directory": {
       "defaults": "Platform defaults",
       "defaultsHint": "Organizations may override these. Organizations without their own values sync with these.",
-      "orgs": "Sync per organization",
       "orgsHint": "The organizations using {name} whose last sync failed or did not finish. Each organization's admins start a sync in the organization.",
       "summary": "{orgs, plural, one {# organization} other {# organizations}} · {ok} fine · {failed} failed · {people} people · next sync about {next}",
       "truncated": "(only the first {n} organizations counted)",
@@ -8547,8 +8546,7 @@
         "configTitle": "{title} configuration",
         "configHint": "This organization's values replace the platform defaults, here only."
       },
-      "flushEmpty": "No organization uses this extension yet.",
-      "overview": "Sync overview"
+      "flushEmpty": "No organization uses this extension yet."
     },
     "sheet": {
       "meta": "{capability} · {version}",
