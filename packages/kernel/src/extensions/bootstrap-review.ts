@@ -14,6 +14,7 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { unpackPackageTgz } from "../packages/tgz.js";
 import { canonicalJson } from "../tools/canonical-json.js";
+import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionBlobs } from "./blobs.js";
 import type { MergedBootstrapEntry, MergedBootstrapManifest } from "./bootstrap-extra.js";
 import { resolveBootstrapPackages, scanOfflineDir } from "./bootstrap-packages.js";
@@ -28,7 +29,7 @@ import {
   readExtensionPackage,
 } from "./package.js";
 import { type ReviewDisplay, reviewDisplay, revisionReviewHash } from "./review-hash.js";
-import { autoGrantRefusal, ExtensionRevisionApprovals } from "./revision-approvals.js";
+import { ExtensionRevisionApprovals } from "./revision-approvals.js";
 import {
   type ApprovalScope,
   ExtensionRevisionGrants,
