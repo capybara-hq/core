@@ -111,3 +111,4 @@ PR5b、PR5c、PR6、PR7 和 #1536 都合入后发一个 kernel 版本，中间�
 - #1554（PR5a）：复核意见和 CI 失败都已修完并推送（06cf91ed0），等 CI 和自动合并。
 - PR5b part 1：子代理因周额度上限停在半路。WIP 在分支 feat/enforce-revision-grants（0e713950d，已推到 origin 备份，没开 PR），基于旧的 PR5a 5ab3e8d03，需要 rebase 到合入后的 #1554。WIP 改了准入（host/approvals/revision-approvals）、seam、CLI、bootstrap-review、web inventory，并给 packages/kernel/test/fixtures/plugins/* 套上 withFixturePurposes；还没跑完测试，typecheck 有 KernelLogger 报错（疑似增量构建产物过期，先试 tsc -b --force）。
 - 待办：审 WIP → 补完 part 1 → 开 PR；然后做 part 2、PR6（drop 表清单先发协调者）、PR7、plugins 仓库的 plugin-tools bump。
+- PR5b part 1 追加：desireOnGrant 在 install 行锁下判断，只有 install 存在且 enabled 才置 active；没有 install 行时，只有调用方声明是配置声明扩展（bootstrap-review origin=config）才置 active；之后删掉 autoGrant 里那段专门的检查（#1554 复核追问）。
