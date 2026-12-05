@@ -2,7 +2,10 @@
 
 Status: approved 2026-12-05 (acceptance item #46; decisions below). Prototype:
 `/dev/ui/pages/proto-extension-slack-page`, `…-slack-org`, `…-slack-sheet`
-(`apps/web/src/dev/catalog/extension-capability-prototype.tsx`, dev-only, design components only).
+(`apps/web/src/dev/catalog/extension-capability-prototype.tsx`), deleted with the web
+implementation (branch `feat/extension-capability-web`); the real pages are drawn at
+`/dev/ui/pages/platform-slack-extension`, `pages/org-slack-extension` and
+`pages/platform-slack-login-sheet`.
 
 ## Intent
 
@@ -384,8 +387,8 @@ The maintainer approved the direction (PR #1413) and took all five choices as re
    and open otherwise.
 
 The three `/dev/ui` prototype pages (`pages/proto-extension-slack-page`, `-org`, `-sheet`;
-`apps/web/src/dev/catalog/extension-capability-prototype.tsx`) stay as the reference for the
-implementation and are deleted when the implementation completes.
+`apps/web/src/dev/catalog/extension-capability-prototype.tsx`) were the reference for the
+implementation and are deleted with it (branch `feat/extension-capability-web`).
 
 ## Rollout
 
