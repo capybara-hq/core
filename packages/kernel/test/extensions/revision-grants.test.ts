@@ -189,13 +189,16 @@ describe("record and read", () => {
       await barrier;
       return recorded;
     });
-    await vi.waitFor(async () =>
-      expect(await sessions("state = 'idle in transaction'")).toBeGreaterThan(0),
+    // a loaded CI runner can take longer than waitFor's 1 s default to show either session
+    await vi.waitFor(
+      async () => expect(await sessions("state = 'idle in transaction'")).toBeGreaterThan(0),
+      { timeout: 10_000 },
     );
     const second = grants.record(grant(rev, { reviewHash: secondReview }));
     second.catch(() => {});
-    await vi.waitFor(async () =>
-      expect(await sessions("wait_event_type = 'Lock'")).toBeGreaterThan(0),
+    await vi.waitFor(
+      async () => expect(await sessions("wait_event_type = 'Lock'")).toBeGreaterThan(0),
+      { timeout: 10_000 },
     );
     release();
     const winner = await first;
