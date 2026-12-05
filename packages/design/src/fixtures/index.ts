@@ -546,7 +546,17 @@ export const FORM_PAGE_FIXTURE: {
   path: { label: string; href?: string }[];
   title: string;
   sections: { title: string; description: string; fields: FixtureFormField[] }[];
-  actionRow: { unsaved: string; errors: string; discard: string; save: string; clean: string };
+  actionRow: {
+    unsaved: string;
+    errors: string;
+    discard: string;
+    save: string;
+    clean: string;
+    /** The consent state (§4.4): one acknowledgement, Cancel · Approve. */
+    consent: string;
+    cancel: string;
+    approve: string;
+  };
 } = {
   path: [
     { label: "capybara", href: "/" },
@@ -637,6 +647,9 @@ export const FORM_PAGE_FIXTURE: {
     discard: "放弃修改",
     save: "保存",
     clean: "没有未保存的修改",
+    consent: "我已了解此扩展可读写工作区文件并访问 api.github.com，同意授予以上权限",
+    cancel: "取消",
+    approve: "批准",
   },
 };
 

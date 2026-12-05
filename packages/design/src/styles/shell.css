@@ -907,6 +907,27 @@ a.cb-stat-card:focus-visible {
 .cb-actionrow-errors {
   color: var(--cb-fail);
 }
+/* Consent (spec §4.4): acknowledgement checkboxes in the info slot, in ink; the row keeps its
+   height and grows only when a label wraps. */
+.cb-actionrow[data-consent="true"] {
+  height: auto;
+  min-height: var(--cb-layout-action-row);
+}
+/* from medium up; the compact row keeps its own padding over the bottom inset (templates.css) */
+@media (min-width: 600px) {
+  .cb-actionrow[data-consent="true"] {
+    padding-block: var(--cb-space-2);
+  }
+}
+.cb-actionrow-consent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cb-space-1) var(--cb-space-4);
+  min-width: 0;
+  color: var(--cb-ink);
+  white-space: normal;
+}
 .cb-actionrow-actions {
   display: flex;
   flex: none;

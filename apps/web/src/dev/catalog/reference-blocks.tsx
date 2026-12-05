@@ -884,6 +884,14 @@ function actionRowBlocks(): ReactNode {
       <RefBlock id="action-row-clean" width={LIST}>
         <FormActionRow clean />
       </RefBlock>
+      {/* consent (§4.4): the acknowledgement in the info slot, the primary waiting on it */}
+      <RefBlock id="action-row-consent" width={LIST}>
+        <ActionRow
+          consent={[{ label: F.actionRow.consent, checked: false, onChange: noop }]}
+          cancel={{ label: F.actionRow.cancel, onSelect: noop }}
+          primary={{ label: F.actionRow.approve, disabled: true, onSelect: noop }}
+        />
+      </RefBlock>
       {/* the compact form (§4.4): sticky, the primary on its own full-width line */}
       <RefBlock id="action-row-compact" width={390}>
         <FormActionRow />

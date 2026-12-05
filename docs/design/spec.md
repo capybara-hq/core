@@ -413,12 +413,14 @@ States: `list`, `list-tabs`, `detail`, `form`, `settings`, `settings-avatar`, `o
 ### 4.4 ActionRow
 
 - **ActionRow**: when the page has actions to submit (forms, bulk edits, approval decisions, wizards) it stays fixed at the bottom of the paper. Height `layout.action-row`, `panel-2` ground across the content area, `line-soft` top line; inside a template its row is the content frame (the template's side padding, `layout.content` wide and centered, the body's scrollbar gutter), so the primary ends where the content ends; outside a template (the reference set) the padding is `layout.gutter`. Left: an accent dot + "N unsaved changes" (`muted`) `·` "N errors" (`fail` text, no icon, as the signed reference; the words carry the state), or a muted "No unsaved changes" ("没有未保存的修改", when the page passes `unsaved: 0`; never on a create form, §5.3); right: Cancel / Discard (default) · secondary action (default) · primary action (primary, rightmost), all `default` density. With no changes the primary is disabled.
+- **Consent** (`consent`, issue #1512): when the primary waits on acknowledgements (approving an extension's permissions), the left slot holds one design Checkbox per entry instead of the unsaved / errors text (consent wins; the dot, counts and note are not drawn), in `ink`, not `muted`, the labels wrapping; the row (`data-consent="true"`) keeps `layout.action-row` as its minimum height, padded `space.2` top and bottom, and grows only when a label wraps. Expanded and medium: consent on the left, Cancel · primary on the right. Compact: the consent lines stack above the buttons at `body` size (not `small`), each checkbox line `touch.hit` (44) high for its tap target, then Cancel, then the full-width primary. The page disables the primary until every entry is checked. A loading row (§5.3) draws no consent.
+- **Note** (`note`): a muted sentence in the left slot when there is nothing to consent to and no unsaved / errors / "No unsaved changes" text (e.g. "此版本不能批准", a revision that cannot be approved). A loading row draws no note.
 - **Compact** (§4): there is no status bar (the account sheet carries the system status, version and time zone, §6.55); the ActionRow is sticky at the bottom of the content area, above the bottom inset (`--cb-inset-bottom`) and the keyboard (`--cb-keyboard-inset`), There its buttons are **stacked to the width** (maintainer decision 2026-11-20; on every ActionRow, forms included: maintainer to confirm: R16): the **primary fills the bottom line** on its own, full width, and the other actions (Cancel / Discard, a secondary) share the line above it side by side in equal widths, never right-aligned with empty space on the left; each button is `touch.hit` (44) high and the primary `touch.primary` (48) (the mobile sizes, §2.5, maintainer decision 2026-11-22) with its usual variant, the lines `space.2` apart, the row padded `space.2` 16 px (the gutters) and growing to fit (no fixed `layout.action-row` height). The unsaved / errors text, when the page has it, is one `small` line above the buttons. A row with **one** other action (a form's Cancel / Discard + Save) puts it alone on the upper line at full width, the primary alone under it; a row with only a primary is that one full-width line.
 - A page must not create its own floating / fixed bottom button bar.
 - ActionRow is a design component; a page passes its props to the template and does not render it directly.
 
 <!-- states: action-row -->
-States: `unsaved-errors`, `clean`, `compact`
+States: `unsaved-errors`, `clean`, `consent`, `compact`
 
 <!-- size-table: action-row -->
 | Part | State | Property | Value |
@@ -430,6 +432,11 @@ States: `unsaved-errors`, `clean`, `compact`
 | action-row-errors | unsaved-errors | color | color.fail |
 | button[data-variant=primary] | unsaved-errors | height | control.default |
 | button[data-variant=primary] | clean | color | color.disabled |
+| action-row | consent | min-height | layout.action-row |
+| action-row | consent | background-color | color.panel-2 |
+| action-row | consent | padding-top | space.2 |
+| action-row-consent | consent | color | color.ink |
+| button[data-variant=primary] | consent | color | color.disabled |
 | action-row | compact | background-color | color.panel-2 |
 | action-row | compact | padding-top | space.2 |
 | action-row | compact | padding-left | space.4 |
