@@ -1,15 +1,19 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BOOTSTRAP_REVIEW_CONTRACT,
   bootstrapManifestSha256,
+  bootstrapPinInputs,
+  freshBootstrapReview,
   REVIEW_CONTRACT_VERSION,
   readBootstrapManifest,
 } from "@capybara-hq/kernel";
 import { PERMISSION_CATALOG_VERSION } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkBootstrapPreseed } from "../src/bootstrap-preseed.js";
+import { pluginTgz } from "../../../packages/kernel/test/helpers/plugin-packages.js";
+import { checkBootstrapPreseed, checkBootstrapPreseedHashes } from "../src/bootstrap-preseed.js";
 
 /** Rule `bootstrap-preseed` (plan task 1.3f): the quickstart's preseed was computed for this tree. */
 
@@ -108,5 +112,62 @@ describe("bootstrap-preseed", () => {
     ).toEqual([
       ["docker/bootstrap-preseed.json", expect.stringMatching(/needs a bootstrap:v1 hash/)],
     ]);
+  });
+});
+
+describe("bootstrap-preseed, network half", () => {
+  async function pinnedRoot() {
+    const bytes = await pluginTgz({
+      manifest: { name: "net-alpha", version: "1.0.0" },
+      extension: {},
+    });
+    const manifest = {
+      schemaVersion: 1,
+      marketplace: { url: "https://github.com/capybara-hq/plugins.git", commit: "0".repeat(40) },
+      plugins: [
+        {
+          name: "net-alpha",
+          version: "1.0.0",
+          source: "npm",
+          npm: "@test/plugin-net-alpha",
+          integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
+          required: true,
+        },
+      ],
+    };
+    const archives = new Map([["net-alpha", bytes]]);
+    const parsed = JSON.parse(JSON.stringify(manifest));
+    const inputs = await bootstrapPinInputs(parsed, archives, 1 << 26);
+    const hashes = {
+      not_configured: freshBootstrapReview(inputs, "not_configured").hash,
+      available: freshBootstrapReview(inputs, "available").hash,
+    };
+    return { manifest: JSON.stringify(manifest), archives, hashes };
+  }
+
+  it("passes when the recorded hashes are those of the pinned archives", async () => {
+    const { manifest, archives, hashes } = await pinnedRoot();
+    const root = await fixture({ manifest, preseed: { reviews: hashes } });
+    expect(await checkBootstrapPreseedHashes(root, archives, 1 << 26)).toEqual([]);
+  });
+
+  it("fails when a recorded hash is not the archives' (the review changed without a bump)", async () => {
+    const { manifest, archives, hashes } = await pinnedRoot();
+    const root = await fixture({ manifest, preseed: { reviews: { ...hashes, available: a } } });
+    const findings = await checkBootstrapPreseedHashes(root, archives, 1 << 26);
+    expect(findings.map((f) => [f.rule, f.message])).toEqual([
+      [
+        "bootstrap-preseed",
+        expect.stringMatching(/the available hash of these pins is bootstrap:v1:/),
+      ],
+    ]);
+  });
+
+  it("fails when a pin's archive is missing", async () => {
+    const { manifest, hashes } = await pinnedRoot();
+    const root = await fixture({ manifest, preseed: { reviews: hashes } });
+    const findings = await checkBootstrapPreseedHashes(root, new Map(), 1 << 26);
+    expect(findings).toHaveLength(2);
+    expect(findings[0]?.message).toMatch(/cannot recompute the not_configured hash: net-alpha/);
   });
 });

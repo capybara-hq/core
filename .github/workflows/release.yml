@@ -436,7 +436,8 @@ jobs:
           # The Compose quickstart's bootstrap review preseed at this commit (plan task 1.3f)
           preseed="$(gh api "repos/$REPO/contents/docker/bootstrap-preseed.json?ref=$SHA" \
             -H 'Accept: application/vnd.github.raw' \
-            --jq '"Bootstrap review preseed (fresh deployments; compose.yaml applies it): \(.reviews.not_configured) without the isolation overlay, \(.reviews.available) with it"')"
+            --jq '"Bootstrap review preseed (fresh deployments; compose.yaml applies it): \(.reviews.not_configured) without the isolation host settings, \(.reviews.available) with them"')" \
+            || preseed="Bootstrap review preseed: see docker/bootstrap-preseed.json at this tag"
           notes="Images: ghcr.io/capybara-hq/capybara-{api,worker,gateway,web}:$VERSION
           Isolated extension runtime: ghcr.io/capybara-hq/capybara-extension-runtime:$VERSION
           Compose: https://github.com/$REPO/blob/$tag/docker/compose.yaml

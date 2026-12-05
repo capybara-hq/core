@@ -274,6 +274,14 @@ init_log_has "the bootstrap batch $QUICKSTART_HASH (operator config)" \
   || fail "init did not apply the release's bootstrap preseed ($QUICKSTART_HASH)"
 [ "$(psql_q "SELECT count(*) FROM capybara.extension_revision_grants WHERE source <> 'operator_config'")" = "0" ] \
   || fail "a bootstrap grant was made other than from the preseed"
+# Nothing the preseed could grant is left waiting: every revision of the batch is approved, or
+# pending only for what no preseed covers (Republish with purposes, until the pins carry them)
+review_out="$(dc run --rm -T --entrypoint node init /app/bin/capybara.mjs bootstrap review 2>&1)" \
+  || fail "capybara bootstrap review failed: $review_out"
+grep -qF "Batch hash: $QUICKSTART_HASH" <<<"$review_out" || fail "the review hash is not the preseed: $review_out"
+if grep -qE ": awaiting approval|grant was revoked or retired" <<<"$review_out"; then
+  fail "the preseed left revisions awaiting approval: $review_out"
+fi
 echo "    init applied the bootstrap preseed $QUICKSTART_HASH (operator config)"
 [ "$(dc ps -q worker | grep -c .)" = "2" ] || fail "expected two worker containers"
 [ "$(admin_count)" = "0" ] || fail "a super admin exists without a password file"

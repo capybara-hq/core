@@ -321,6 +321,37 @@ describe("revocation, offline archives and config-declared extensions", () => {
     expect(cli.granted).toEqual([{ name: "rv-alpha", version: "1.0.0", generation: 2 }]);
   });
 
+  it("binds an upgraded pin to the earlier grant: the fresh-deployment preseed does not match", async () => {
+    const { k } = await boot();
+    const { service, inputs, review: r } = await review(k);
+    await asPlatform("test approves", () => service.approve(inputs, r.hash, "cli"));
+    const next = await bootstrapFixture([
+      {
+        bytes: await pluginTgz({ manifest: { name: "rv-alpha", version: "1.1.0" }, extension: {} }),
+        required: true,
+      },
+    ]);
+    try {
+      const upgraded = await asPlatform("test reviews", async () => {
+        const nextInputs = await service.collect({
+          manifest: next.manifest,
+          dir: next.dir,
+          network: false,
+          declared: false,
+        });
+        return { inputs: nextInputs, review: await service.review(nextInputs) };
+      });
+      const [alpha] = upgraded.review.entries;
+      // the install was never promoted: the earlier grant is found by the plugin's grants
+      expect(alpha?.display?.previous?.revision.version).toBe("1.0.0");
+      expect(upgraded.review.hash).not.toBe(
+        freshBootstrapReview(upgraded.inputs, upgraded.review.host).hash,
+      );
+    } finally {
+      await next.cleanup();
+    }
+  });
+
   it("reads a pin from the offline directory, and refuses to approve an incomplete review", async () => {
     const { k } = await boot();
     const other = await bootstrapFixture([

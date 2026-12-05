@@ -3,6 +3,8 @@ import { join } from "node:path";
 import {
   BOOTSTRAP_REVIEW_CONTRACT,
   bootstrapManifestSha256,
+  bootstrapPinInputs,
+  freshBootstrapReview,
   REVIEW_CONTRACT_VERSION,
   readBootstrapManifest,
 } from "@capybara-hq/kernel";
@@ -83,6 +85,47 @@ export async function checkBootstrapPreseed(root: string): Promise<Finding[]> {
     findings.push(
       at(COMPOSE_FILE, index + 1, `the preseed is not the one ${PRESEED_FILE} records; ${FIX}`),
     );
+  }
+  return findings;
+}
+
+/**
+ * Rule `bootstrap-preseed` (network half, `check:bootstrap --network`): the recorded hashes are the
+ * fresh-deployment batch hashes of the pinned archives (`archives`, by entry name), recomputed with
+ * this tree's kernel. Catches what the offline half cannot see: a changed risk sentence, review
+ * logic or SDK compatibility without a contract or catalog bump.
+ */
+export async function checkBootstrapPreseedHashes(
+  root: string,
+  archives: ReadonlyMap<string, Uint8Array>,
+  maxBytes: number,
+): Promise<Finding[]> {
+  const preseed = JSON.parse(await readFile(join(root, PRESEED_FILE), "utf8")) as {
+    reviews?: Record<string, unknown>;
+  };
+  const manifest = await readBootstrapManifest(join(root, MANIFEST_FILE));
+  const inputs = await bootstrapPinInputs(manifest, archives, maxBytes);
+  const findings: Finding[] = [];
+  for (const host of HOSTS) {
+    const review = freshBootstrapReview(inputs, host);
+    if (!review.complete) {
+      const missing = review.entries.filter((e) => e.status === "unavailable");
+      findings.push({
+        file: join(root, PRESEED_FILE),
+        line: 1,
+        rule: "bootstrap-preseed",
+        message: `cannot recompute the ${host} hash: ${missing.map((e) => `${e.name} (${e.problem})`).join(", ")}`,
+      });
+      continue;
+    }
+    if (preseed.reviews?.[host] !== review.hash) {
+      findings.push({
+        file: join(root, PRESEED_FILE),
+        line: 1,
+        rule: "bootstrap-preseed",
+        message: `the ${host} hash of these pins is ${review.hash}, the preseed records ${String(preseed.reviews?.[host])}; ${FIX}`,
+      });
+    }
   }
   return findings;
 }

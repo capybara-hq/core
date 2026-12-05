@@ -370,7 +370,7 @@ version` by hand: run `pnpm sync:image-tag`.
 ### The bootstrap review preseed
 
 `docker/compose.yaml` preseeds `bootstrap.approvedReviews` with the bootstrap batch hashes a fresh
-deployment of this release's pins has: one without the isolation overlay (`not_configured`), one
+deployment of this release's pins has: one without the isolation host settings (`not_configured`), one
 with it (`available`). `docker/bootstrap-preseed.json` records them with the sha256 of
 `packages/kernel/bootstrap.json` and the kernel's review contracts and permission catalog version.
 Compose init runs `capybara bootstrap approve`, which applies the preseed when the deployment's own

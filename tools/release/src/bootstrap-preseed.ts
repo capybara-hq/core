@@ -4,12 +4,12 @@
  * A fresh deployment has no grants and no previous approval, so its bootstrap batch hash depends
  * only on the pinned archives, the host profile and the kernel's review contract and permission
  * catalog. This module computes that hash for both host profiles the official Compose files run
- * (`not_configured`: `compose.yaml` alone; `available`: with the isolation overlay), records it in
+ * (`not_configured`: `compose.yaml` alone; `available`: with docker/isolation-host's settings), records it in
  * `docker/bootstrap-preseed.json` and writes it into `docker/compose.yaml` as the default of
  * `bootstrap.approvedReviews`. Compose init then runs `capybara bootstrap approve`, which applies
  * the preseed when the deployment's own review has one of these hashes.
  *
- * An existing deployment whose plugins have a live grant on an earlier approved revision has a
+ * An existing deployment where a pinned plugin has a live grant on another revision has a
  * different hash (each revision's display binds its previous approval): the preseed matches
  * nothing there, the start logs which hash to approve, and the operator approves it (P1.4).
  */
