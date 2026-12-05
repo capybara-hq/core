@@ -282,6 +282,16 @@ export class OrgCatalogService {
    * agent templates.
    */
   /** The account is an admin (or owner) of the org. */
+  private async isOrgAdmin(orgId: string, accountId: string): Promise<boolean> {
+    const m = await this.db
+      .selectFrom("memberships")
+      .select("role")
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .executeTakeFirst();
+    return m !== undefined && roleAtLeast(m.role, "admin");
+  }
+
   /** The item's scope offers it to the org: `all` / `optional`, or `named` with the org listed. */
   private async scopeOffers(itemId: string, orgId: string): Promise<boolean> {
     const item = await this.db
@@ -298,16 +308,6 @@ export class OrgCatalogService {
       .where("org_id", "=", orgId)
       .executeTakeFirst();
     return listed !== undefined;
-  }
-
-  private async isOrgAdmin(orgId: string, accountId: string): Promise<boolean> {
-    const m = await this.db
-      .selectFrom("memberships")
-      .select("role")
-      .where("org_id", "=", orgId)
-      .where("account_id", "=", accountId)
-      .executeTakeFirst();
-    return m !== undefined && roleAtLeast(m.role, "admin");
   }
 
   private endpointTitles(template: ConnectorTemplateSpec): Record<string, string> | undefined {

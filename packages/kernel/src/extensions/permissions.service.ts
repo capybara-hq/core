@@ -252,7 +252,12 @@ export class ExtensionPermissions {
     if (prepared.hash !== body.reviewHash) throw stale(name);
     checkAcknowledgement(prepared, body.fullAccessAcknowledgement);
     const legacy = await this.admin.legacySubject(name);
-    if (!legacy) throw unavailable(name, "its stored package cannot be read");
+    if (!legacy) {
+      throw unavailable(
+        name,
+        "it has no legacy approval to write here (a configured extension of the same name takes precedence, or its stored package cannot be read)",
+      );
+    }
     // one transaction: the super admin re-checked, the revision grant and, until 1.5a, the legacy
     // snapshot that governs admission
     const grant = await this.approveIn(
@@ -284,6 +289,8 @@ export class ExtensionPermissions {
       reviewHash: string;
       fullAccessAcknowledgement?: FullAccessAcknowledgement | undefined;
     },
+    /** The CLI's legacy snapshot write, run in the grant's transaction (it joins it). */
+    legacy?: () => Promise<unknown>,
   ): Promise<PermissionApproveResult["grant"]> {
     const installed = await this.installed(name);
     if (
@@ -295,7 +302,16 @@ export class ExtensionPermissions {
     const prepared = await this.prepare(installed, true);
     if (prepared.hash !== body.reviewHash) throw stale(name);
     checkAcknowledgement(prepared, body.fullAccessAcknowledgement);
-    return this.approveIn(null, installed, prepared, body.fullAccessAcknowledgement, {}, true);
+    return this.approveIn(
+      null,
+      installed,
+      prepared,
+      body.fullAccessAcknowledgement,
+      {},
+      true,
+      undefined,
+      legacy,
+    );
   }
 
   @Transactional()
@@ -307,6 +323,7 @@ export class ExtensionPermissions {
     opts: { actorTokenId?: string },
     operator = false,
     legacy?: LegacyApprovalSubject,
+    operatorLegacy?: () => Promise<unknown>,
   ): Promise<PermissionApproveResult["grant"]> {
     const name = installed.revision.plugin;
     // still a super admin, under the lock the role changes take (the operator has no account)
@@ -335,6 +352,7 @@ export class ExtensionPermissions {
         stale(name),
       );
     }
+    if (operatorLegacy) await operatorLegacy();
     return outcome;
   }
 
@@ -370,7 +388,10 @@ export class ExtensionPermissions {
           );
         }
         if (err.code === "invalid") throw new ApiError("validation_failed", err.message);
-        throw stale(name);
+        throw new ApiError(
+          "extension.permission_review_stale",
+          `The grant of extension ${name} ${body.revision.version} changed while it was being revoked; read the inventory and revoke again`,
+        );
       }
       throw err;
     }

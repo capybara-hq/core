@@ -170,8 +170,11 @@ export class IsolationStatusReader {
    * between prepare and confirm never makes a review stale; the live state is shown beside the
    * review ({@link deployment}).
    */
-  reviewProfile(): HostIsolation {
-    return this.configured() ? "available" : "not_configured";
+  async reviewProfile(): Promise<HostIsolation> {
+    // the deployment's configuration, not just this replica's: a prepare and a confirm served by
+    // two replicas of a mixed configuration bind the same profile
+    if (this.configured()) return "available";
+    return this.deploymentConfigured(await this.rows()) ? "available" : "not_configured";
   }
 
   /** The live host state the shadow decisions are computed for: unknown counts as failing. */

@@ -66,10 +66,10 @@ export interface PublishBus {
 /** The most client reports an extension view lists (the newest). */
 const CLIENT_REPORTS_SHOWN = 50;
 
-/** The raw material for one extension in the admin console (before building the {@link AdminExtensionView}). */
 /** An install's legacy approval subject (opaque outside this file). */
 export type LegacyApprovalSubject = { readonly name: string; readonly version: string };
 
+/** The raw material for one extension in the admin console (before building the {@link AdminExtensionView}). */
 interface Subject {
   name: string;
   source: ExtensionSource;

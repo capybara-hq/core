@@ -554,26 +554,31 @@ async function approveInstall(
       return 1;
     }
   }
-  let grantNote: string;
-  if (opts.reviewHash !== undefined && review) {
-    const grant = await cli.permissions.approveAsOperator(name, {
-      revision: review.revision,
-      reviewHash: opts.reviewHash,
-      ...(needed.length > 0 && {
-        fullAccessAcknowledgement: { reviewHash: opts.reviewHash, realms: needed },
-      }),
-    });
-    grantNote = `revision grant: ${grant.status === "skipped" ? `not recorded, ${grant.reason}` : grant.status}`;
-  } else {
-    grantNote = review
-      ? `no revision grant recorded; to record one: ${approveCommand(name, review)}`
-      : "no revision grant recorded";
-  }
-  if (legacyPending) {
-    await cli.approvals.approve(name, version, permissions, {
+  const writeLegacy = () =>
+    cli.approvals.approve(name, version, permissions, {
       source: "cli",
       audit: { added, removed, sha256 },
     });
+  let grantNote: string;
+  if (opts.reviewHash !== undefined && review) {
+    // the operator grant and the legacy snapshot in one transaction
+    const grant = await cli.permissions.approveAsOperator(
+      name,
+      {
+        revision: review.revision,
+        reviewHash: opts.reviewHash,
+        ...(needed.length > 0 && {
+          fullAccessAcknowledgement: { reviewHash: opts.reviewHash, realms: needed },
+        }),
+      },
+      legacyPending ? writeLegacy : undefined,
+    );
+    grantNote = `revision grant: ${grant.status === "skipped" ? `not recorded, ${grant.reason}` : grant.status}`;
+  } else {
+    if (legacyPending) await writeLegacy();
+    grantNote = review
+      ? `no revision grant recorded; to record one: ${approveCommand(name, review)}`
+      : "no revision grant recorded";
   }
   log.info("plugin permissions approved", { plugin: name, version, added, removed });
   const sent = await cli.publishChanged(name);

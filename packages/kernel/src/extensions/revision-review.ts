@@ -256,7 +256,7 @@ export class RevisionReviews {
   async prepare(input: Omit<RevisionReviewInput, "host" | "previous">): Promise<RevisionReview> {
     return buildRevisionReview({
       ...input,
-      host: this.isolation.reviewProfile(),
+      host: await this.isolation.reviewProfile(),
       previous: await this.previousGrant(input.revision.plugin),
       own: await this.grants.get(input.revision),
     });
@@ -284,7 +284,7 @@ export class RevisionReviews {
     operator?: boolean | undefined;
   }): Promise<RevisionGrantOutcome | "stale"> {
     const { prepared } = input;
-    const host = this.isolation.reviewProfile();
+    const host = await this.isolation.reviewProfile();
     const previous = await this.previousGrant(prepared.revision.plugin);
     const own = await this.grants.get(prepared.revision);
     const base = {

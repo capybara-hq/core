@@ -526,7 +526,7 @@ describe("the isolation rows each replica writes", () => {
   it("binds reviews to the configured profile, never to the supervisor's readiness", async () => {
     const reader = new IsolationStatusReader({ db } as never, configuredConfig() as never);
     const replica = randomUUID();
-    expect(reader.reviewProfile()).toBe("available");
+    expect(await reader.reviewProfile()).toBe("available");
     await db
       .insertInto("extension_replica_isolation")
       .values({
@@ -540,7 +540,10 @@ describe("the isolation rows each replica writes", () => {
       })
       .execute();
     expect(await reader.deployment()).toBe("failing");
-    expect(reader.reviewProfile()).toBe("available");
+    expect(await reader.reviewProfile()).toBe("available");
+    // a replica without the supervisor binds the same profile while a configured one is live
+    const unconfigured = new IsolationStatusReader({ db } as never, k.app.get(KernelConfigService));
+    expect(await unconfigured.reviewProfile()).toBe("available");
     await db.deleteFrom("extension_replica_isolation").where("replica_id", "=", replica).execute();
   });
 });
