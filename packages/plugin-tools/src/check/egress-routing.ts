@@ -1439,6 +1439,29 @@ export class SdkRouting {
       return;
     }
     if (judge === "awsHandler") {
+      if (node.type === "CallExpression" && !chain) {
+        // a factory the plugin defines whose body returns the handler object literal
+        const fn =
+          b.kind === "declaration"
+            ? b.node
+            : b.kind === "const"
+              ? unwrap(b.init)
+              : b.kind === "import"
+                ? this.importedDeclaration(module, b)
+                : undefined;
+        const returned = fn ? returnedObject(fn) : undefined;
+        if (!returned) {
+          this.cannotTell(
+            module,
+            node,
+            site.label,
+            "its requestHandler is built by a function that does not return an object literal",
+          );
+          return;
+        }
+        this.judgeObject("awsHandler", returned, site);
+        return;
+      }
       if (node.type !== "NewExpression" || chain) {
         this.cannotTell(
           module,
@@ -1897,6 +1920,30 @@ export class SdkRouting {
 
 function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
+ * The object literal a function returns: an arrow function's expression body, or the argument of
+ * the only `return` among its body's top-level statements. Undefined for anything else.
+ */
+function returnedObject(fn: Node): Node | undefined {
+  if (
+    fn.type !== "FunctionDeclaration" &&
+    fn.type !== "FunctionExpression" &&
+    fn.type !== "ArrowFunctionExpression"
+  ) {
+    return undefined;
+  }
+  const body = fn.body as Node;
+  if (body.type !== "BlockStatement") {
+    const value = unwrap(body);
+    return value.type === "ObjectExpression" ? value : undefined;
+  }
+  const returns = (body.body as Node[]).filter((s) => s.type === "ReturnStatement");
+  if (returns.length !== 1) return undefined;
+  const argument = (returns[0] as Node).argument as Node | null;
+  const value = argument ? unwrap(argument) : undefined;
+  return value?.type === "ObjectExpression" ? value : undefined;
 }
 
 function isFunctionLike(node: Node): boolean {
