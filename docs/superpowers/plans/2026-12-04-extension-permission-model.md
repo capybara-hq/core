@@ -78,7 +78,7 @@ changes (C2–C4) ship in ordinary kernel releases.
 | 1 | 1: vocabulary, review, revision grants, bootstrap approvals, provenance, point removal, #1371, #1368 | C1: **grant epoch first**, capacity config, metrics, usage counters, `ci` harness | The P1.4 runbook completes on prod and the inventory shows nothing pending, then 1.5a deploys | Before 1.5a: any earlier image. After 1.5a: only to the shadow image or later; older images fail closed (1.5a) |
 | 2 | 2: scoped secrets, CSS-only clients, single-response codecs | C2: lane groups, classes, fair queuing, scaling, prewarm, socket transport, config by version | P2.1 verifies sign-in isolated, then 2.5a marks identity isolatable | Unmark the point in the catalog (a release); in-process full-access grants stay valid until retired |
 | 3 | 3: egress upgrades, secret references, HTTP routes, embeds, connectors, web-fetch | C3: PostgreSQL multiplexer, guard per node, node budget | Slack/Lark long connections validated; connectors and search providers qualify and are marked isolatable | Unmark per point; the multiplexer has no rollback switch (Before 0.1.0), so roll back the image |
-| 4 | 4: device controls and dial-in, fail-closed policy RPC, model and channel streams | C4: coalescing, batched credit, pooled `auto` groups, `full` harness | **Hard gate (D4): 4.3a, a passing `full` run of the reference large deployment on the RC, attached to the release PR, before 4.4a/4.4b mark models and channels isolatable** | Unmark model and channel points; providers return to their full-access grants |
+| 4 | 4: device controls and dial-in, fail-closed policy RPC, model and channel streams | C4: coalescing, batched credit, pooled `auto` groups, `capacity` and `scale` harness profiles | **Hard gate (D4, amended 2026-12-05): 4.3a single-node capacity and 4.3b linear scaling on reference-class hardware, with the 4.3c sizing table, on the RC and attached to the release PR, before 4.4a/4.4b mark models and channels isolatable** | Unmark model and channel points; providers return to their full-access grants |
 | 5 | 5: remote rendering (own plan), device-provider streams, storage startup, conversation-target, device access | — | S3 startup and recovery proof before the required pin switch | Keep the previous S3 pin and grant until the proof passes |
 | Parallel | Supervisor availability ([#1347](https://github.com/capybara-hq/core/issues/1347)) | — | Inventory keeps unsupported hosts and affected providers visible | — |
 
@@ -302,8 +302,8 @@ changes). `docs/deploy/**` → 3.2f.
 | 4.1b | **Pooled `auto` groups.** Kernel-computed eligibility, per-invocation binding, per-org fence, recycle on revision revoke. | `lane-groups.ts`, new `isolated/pool-eligibility.ts`; config (owner) | An org-owned revision is never pooled; fence; recycle | high | Claude |
 | 4.1c | **Fail-closed policy RPC.** Missing, revoked, late or malformed decisions deny; a 16 KiB inline ceiling; measure the no-op chain against 5 ms added p95. | `extensions/hooks.ts`, `codecs/hooks.ts` | Fail-closed per case; measurement recorded | high | Claude |
 | 4.1d | **Rolling upgrade readiness and drains (§5).** <ul><li>A new replica reports ready only after prewarming from the demand record.</li><li>A draining replica cancels leftover work after `drainSeconds` with a typed `draining` error.</li><li>Revision drains on the generation fence.</li></ul> | `extensions/lifecycle.ts`, `start` readiness probe, `isolated/demand.ts` (from 2.x) | Readiness waits for prewarm; `draining` typing; no capacity dip in the harness upgrade run | high | Claude |
-| 4.1e | **`full` harness profile** (2/4/8/16 replicas, reference deployment, burst, rolling upgrade, revision cutover). | `packages/testing/src/isolation-load/profiles/full.ts` | Small-scale self-test | high | Claude |
-| 4.1f | The `full` workflow and docs, plus the §7 alert examples. | `.github/workflows/isolation-load-full.yml`, `docs/deploy/isolation-capacity.md`, `docs/deploy/alerts/*.yaml` | Workflow lint | normal | Codex |
+| 4.1e | **`capacity` and `scale` harness profiles (spec §8).** <ul><li>A ramp mode in `isolation-load`: load rises in steps (5 min steady each, then a 3% burst step) per workload mix (the §1 reference mix plus model-, channel- and connector-heavy ×3 mixes) until a §1 budget is missed; it reports the last passing step as the sustainable load.</li><li>The report: sustainable concurrent calls and streams, invocations/s, callbacks/s, lanes, memory per lane and per node, kernel CPU, PostgreSQL backends, the members under the 2% / 3% model, and the host description (vCPU, GiB, PostgreSQL and Redis sizes, versions).</li><li>`capacity`: one replica on one host. `scale`: N replicas on N hosts (N = 2, 3), the same ramp for the reference mix, then 30 min steady at the sustainable load with a burst, a rolling upgrade, a revision cutover, a revocation timed on every replica, an epoch outage and a heavy principal and org; it computes the ratio to N × the `capacity` result.</li></ul> | `packages/testing/src/isolation-load/ramp.ts`, `profiles/capacity.ts`, `profiles/scale.ts`, the report writer | Small-scale self-test of both profiles on one machine (ramp stops at an injected budget miss; the ratio and the members mapping are computed right) | high | Claude |
+| 4.1f | The `capacity` and `scale` workflows, `docs/deploy/isolation-capacity.md` (the reference class, how to run the profiles, the sizing table layout and the sizing method with the 100k + 4 × 5k and 4 × 5k worked examples), plus the §7 alert examples. | `.github/workflows/isolation-load-capacity.yml`, `.github/workflows/isolation-load-scale.yml`, `docs/deploy/isolation-capacity.md`, `docs/deploy/alerts/*.yaml` | Workflow lint | normal | Codex |
 
 ### Wave 4.2: stream and device protocols
 
@@ -316,20 +316,27 @@ changes). `docs/deploy/**` → 3.2f.
 | 4.2c | **Device controls and dial-in.** Async `onClose`, async `requestSiteAccess`. | `codecs/device-controls.ts`, `devices/dial-in/**` | Handoff and approval preserved; no machine credential | high | Claude |
 | 4.2d | **Saturation views (§7).** Per-org saturation in the admin console from `extension_usage`. | admin capacity page (`apps/web/src/app/(app)/admin/**`), kernel read route + Platform operation | Super admin only; role-gated | normal | Codex (UI), Claude (route review) |
 
-### Wave 4.3: hard gate (D4)
+### Wave 4.3: hard gate (D4, amended 2026-12-05)
+
+The gate is derived from hardware. Reference class: 4 vCPU / 16 GiB per kernel and sandbox node
+(a host within 10% of either figure counts); smaller hosts (such as 4 vCPU / 7 GiB) run only the
+`ci` profile and self-tests. Every run is on the release candidate and attached to the release PR.
 
 | Task | Deliverable | Risk | Executor |
 | --- | --- | --- | --- |
-| 4.3a | A `full` run of the reference large deployment (one 100k org plus four 5k orgs) on the RC, attached to the release PR. It must meet every §1 budget, scale within 15%, keep lanes and memory within 20% of §4, and have zero `overloaded` rejections at target load. If the warm path misses 5 ms, the profile decides the next step; the budget changes only by maintainer ruling. | high | Claude (operator: maintainer) |
+| 4.3a | **Single-node capacity.** A `capacity` run on one reference-class host for each workload mix: ramp until a §1 budget is missed; record the sustainable concurrent calls and streams, lanes, memory per lane and the members that maps to under the 2% / 3% model (the smaller is the rating). Lanes and memory per lane within 20% of §4, or §4 updated in the same PR; zero `overloaded` rejections at the sustainable load. If the warm path misses 5 ms below the §1 planning load, the profile decides the next step; the budget changes only by maintainer ruling. | high | Claude (operator: maintainer) |
+| 4.3b | **Linear scaling.** A `scale` run on 2 and on 3 reference-class hosts: sustainable load ≥ 0.8 × N × the 4.3a result for the reference mix. At that load: revocation ≤ 5 s after commit on every replica, the epoch fence through an epoch outage, fair queuing (a heavy principal or org raises others' p95 by at most 20%), every §1 latency budget, zero `overloaded` rejections, and no capacity dip across the rolling upgrade and the revision cutover. | high | Claude (operator: maintainer) |
+| 4.3c | **Sizing table and extrapolation.** Publish the 4.3a/4.3b results in `docs/deploy/isolation-capacity.md`: members per vCPU and per GiB per mix, the scaling ratios, and the PostgreSQL and Redis sizes used; size the reference large deployment (one 100k org plus four 5k orgs) and a 4 × 5k deployment from it as "N hosts of class X". | normal | Claude |
+| 4.3d | *Optional:* a literal run at 100k members, only when a customer needs that size and provides the environment; its result is added to the table as a validation row. Not part of the gate. | normal | Claude (operator: customer environment) |
 
-### Wave 4.4: after 4.3a only
+### Wave 4.4: after 4.3a and 4.3b pass (4.3c publishes their table)
 
 | Task | Deliverable | Gate | Risk | Executor |
 | --- | --- | --- | --- | --- |
-| P4.1 | Move the model SDK transports off global fetch to `ctx.net`, including platform endpoints, and compare deadlines, first delta, throughput and cancellation. | 4.3a | normal | Codex |
-| P4.2 | Republish the channel gateways (Slack, Lark, Telegram) and the Device Local controls. | 4.3a | normal | Codex |
-| 4.4a | Mark `model-provider@2` isolatable. | 4.3a + P4.1 evidence | high | Claude |
-| 4.4b | Mark `channel@1` and the device controls isolatable. | 4.3a + P4.2 evidence | high | Claude |
+| P4.1 | Move the model SDK transports off global fetch to `ctx.net`, including platform endpoints, and compare deadlines, first delta, throughput and cancellation. | 4.3a + 4.3b | normal | Codex |
+| P4.2 | Republish the channel gateways (Slack, Lark, Telegram) and the Device Local controls. | 4.3a + 4.3b | normal | Codex |
+| 4.4a | Mark `model-provider@2` isolatable. | 4.3a + 4.3b + P4.1 evidence | high | Claude |
+| 4.4b | Mark `channel@1` and the device controls isolatable. | 4.3a + 4.3b + P4.2 evidence | high | Claude |
 
 ## Phase 5: device streams, storage, conversation targets
 
