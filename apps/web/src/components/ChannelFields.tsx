@@ -17,7 +17,7 @@ import {
 export function ChannelStatusMark({
   connection,
 }: {
-  connection: Pick<ChannelConnection, "status" | "lastError">;
+  connection: Pick<ChannelConnection, "status" | "hasError">;
 }) {
   const t = useTranslations("channels.status");
   const status: ChannelStatus = channelFailing(connection) ? "error" : connection.status;

@@ -80,7 +80,11 @@ function Channels({ orgId }: { orgId: string }) {
   return (
     <ListPage header={header} variant="cards" listLabel={t("title")} {...(empty ? { empty } : {})}>
       {rows.map((c) => (
-        <ChannelCard key={c.id} channel={c} agent={agentNames[c.agentId] ?? c.agentId} />
+        <ChannelCard
+          key={c.id}
+          channel={c}
+          agent={c.agentId === null ? "—" : (agentNames[c.agentId] ?? c.agentId)}
+        />
       ))}
     </ListPage>
   );

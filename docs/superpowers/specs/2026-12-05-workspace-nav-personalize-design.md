@@ -140,15 +140,25 @@ The maintainer's requirement: a member connects their own agents to an IM.
   - The new action `channels.connect` (`member`) covers four routes: list, get, the plugin schema
     route, and create with an `agentId` the member owns.
   - Update, delete and guide-ack on a connection need `channels.manage`, or `channels.connect`
-    when `createdBy` is the caller.
+    when `createdBy` is the caller. Any edit other than disabling it (status `disabled`) and any
+    guide-ack also need the connection's current agent to be the caller's and the org switch on;
+    a member never changes the inbound mode of a webhook connection.
   - The member list returns every connection of the org without `config` and without `secrets`.
-    A connection the member created also returns its `secrets` set flags and its config.
+    A connection the member created also returns its `secrets` set flags and its config. For
+    another person's connection the error text is replaced by `hasError`, and `agentId` is null
+    unless the member can see that agent (the agent routes' visibility rule).
   - `unboundPolicy` stays an admin decision. A member-created connection takes the org default.
   - `channels.manage` stays `admin` for the rest: other people's connections, the unbound policy
     and webhook mode.
   - An org setting, `channels.memberConnect` (on by default), lets an admin turn member
     connections off. When it is off, `channels.connect` is refused for members and the 接入渠道
     button is hidden.
+  - **Decided (2026-12-05, review of #1515): turning the switch off does not stop existing member
+    connections.** They keep running; admins can disable or remove them. Until the switch is on
+    again, a member may only disable or delete their own connections: every other edit and
+    guide-ack is refused with `channel.member_connect_off`. The same holds once the connection's
+    agent is no longer theirs (an admin moved it, or the agent changed owner), with
+    `channel.not_owner`.
   - The agent page's 渠道 section shows for members: the cards of their own agent's connections,
     and 接入渠道 when they own the agent.
   - Audit: `channel.created` / `updated` / `deleted` keep the actor, as they do now.

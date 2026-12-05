@@ -234,6 +234,7 @@ const LARK_CHANNELS: ChannelConnection[] = [
   webhookSupported: false,
   webhookUrl: null,
   lastError: lastError ?? null,
+  hasError: lastError !== null,
   botUserId: null,
   tenantId: null,
   config: {},

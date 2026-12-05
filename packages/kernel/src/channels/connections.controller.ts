@@ -29,7 +29,6 @@ import {
   type ChannelConnectionView,
   type ChannelInboundInfo,
   managesChannels,
-  viewFor,
 } from "./connections.service.js";
 
 class ChannelCreateBody extends createZodDto(CreateBody, "ChannelCreateBody") {}
@@ -75,7 +74,7 @@ export class ChannelConnectionsController {
     caller: ChannelCaller,
     views: ChannelConnectionView[],
   ): Promise<ChannelConnectionPage[]> {
-    const shown = views.map((v) => viewFor(caller, v));
+    const shown = await this.channels.viewsFor(org.orgId, caller, views);
     const full = views.filter((v) => managesChannels(caller) || v.createdBy === caller.accountId);
     const plugins = shown.map((v) => v.plugin);
     const [names, icons, guides] = await Promise.all([
@@ -196,7 +195,7 @@ export class ChannelConnectionsController {
   ): Promise<{ channel: ChannelConnectionPage }> {
     const p = requireUser(principal);
     const caller = callerOf(principal, org);
-    await this.channels.assertCanChange(org.orgId, id, caller);
+    await this.channels.assertCanChange(org.orgId, id, caller, "ack");
     const view = await this.channels.ackGuide(
       { orgId: org.orgId, role: org.role },
       id,
@@ -216,7 +215,7 @@ export class ChannelConnectionsController {
     @Param("connectionId") id: string,
   ): Promise<void> {
     const p = requireUser(principal);
-    await this.channels.assertCanChange(org.orgId, id, callerOf(principal, org));
+    await this.channels.assertCanChange(org.orgId, id, callerOf(principal, org), "remove");
     await this.channels.remove(org.orgId, id, p.account.id, patTokenId(p));
   }
 }

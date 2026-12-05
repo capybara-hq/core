@@ -262,12 +262,16 @@ The kernel hands model-controllable text to extensions and relies on them for th
 
 Org admins (`channels.manage`) manage every connection of the org. Members (`channels.connect`,
 workspace nav spec §4.1) list every connection, but one they did not make comes back projected by
-`memberView` (no `config`, `secrets`, `webhookUrl`, `botUserId`, `tenantId`, `guideAck`, guide
-state). They connect only an agent they own (`agents.owner_account_id`), change, ack and remove
-only connections whose `created_by` is theirs, and never set `unboundPolicy` or webhook inbound
-(`channel.not_owner`, `channel.admin_only_field`). The org switch `channelsMemberConnect`
-(absent = on; an API token or the Platform tool may only turn it off) stops new member connections
-(`channel.member_connect_off`); removal still works. The controller checks first; every
+`viewsFor` / `memberView` (no `config`, `secrets`, `webhookUrl`, `botUserId`, `tenantId`,
+`guideAck`, guide state or `lastError` text, only `hasError`; `agentId` null unless they see the
+agent under `visibleTo`). They connect only an agent they own (`agents.owner_account_id`), and act
+only on connections whose `created_by` is theirs (`channel.not_owner`): removing one or only
+disabling it (`{ status: "disabled" }`) always works; any other edit and guide-ack also need the
+connection's current agent to be theirs (`channel.not_owner`) and the org switch on. They never set
+`unboundPolicy`, turn webhook inbound on or leave it (`channel.admin_only_field`). The org switch
+`channelsMemberConnect` (absent = on; an API token or the Platform tool may only turn it off)
+refuses new member connections and those edits (`channel.member_connect_off`); existing member
+connections keep running until an admin or their maker disables or removes them. The controller checks first; every
 transactional write re-checks the role and the rules under the org lock (`assertCanCreate`,
 `assertCanChange`), and the Platform operations call the same checks. Tests:
 `packages/kernel/test/channels/member-connections.http.test.ts` (also the switch and the
