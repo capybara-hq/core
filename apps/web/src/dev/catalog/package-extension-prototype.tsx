@@ -131,7 +131,7 @@ type CfgField = {
   secret?: boolean;
   value?: string;
   help?: string;
-  /** The `capability` UI hint: the points the field belongs to (none: shared 配置). */
+  /** The `capability` UI hint: the points the field belongs to (none: the shared config section). */
   hint?: string[];
 };
 
@@ -362,8 +362,8 @@ type Section =
   | { kind: "guides" };
 
 /**
- * The fixed skeleton (spec §3): 运行状态 → one section per provided point that has a kernel panel
- * or fields hinted to it alone → 配置 (every other field) → 接入指南 → 扩展详情. Empty ones drop.
+ * The fixed skeleton (spec §3): run state, one section per provided point that has a kernel panel
+ * or fields hinted to it alone, config (every other field), setup guides, details. Empty ones drop.
  */
 function sectionsOf(e: Ext): Section[] {
   const own = (p: string) => e.fields.filter((f) => f.hint?.length === 1 && f.hint[0] === p);
@@ -371,7 +371,7 @@ function sectionsOf(e: Ext): Section[] {
   const points: Section[] = e.provides
     .filter((p) => PANEL_POINTS.includes(pointName(p)) || own(p).length > 0 || guided(p))
     .map((p) => ({ kind: "point", point: p, fields: own(p) }));
-  // no hint at all and exactly one point: the point's section takes the fields (模型服务)
+  // no hint at all and exactly one point: the point's section takes the fields (a model provider)
   const unhinted = e.fields.every((f) => (f.hint ?? []).length === 0);
   const only = e.provides[0];
   if (unhinted && e.provides.length === 1 && only !== undefined && e.fields.length > 0) {
@@ -390,7 +390,7 @@ function sectionsOf(e: Ext): Section[] {
     ...guidesOf(e),
   ];
 }
-/** Guides without a provided point of their own stay in 接入指南 (core#1509). */
+/** Guides without a provided point of their own stay in the setup guides section (core#1509). */
 const looseGuides = (e: Ext) =>
   e.guides.filter((g) => g.capability === undefined || !e.provides.includes(g.capability));
 const guidesOf = (e: Ext): Section[] => (looseGuides(e).length > 0 ? [{ kind: "guides" }] : []);
@@ -460,7 +460,7 @@ const orgPluginHref = (role: Role, tab?: string) =>
   `${BASE}org-plugin?role=${role}${tab ? `&tab=${tab}` : ""}`;
 const orgExtHref = (role: Role) => `${BASE}org-extension?role=${role}`;
 
-/** 运行状态: the switch, the state, replicas, the version it runs and its package. */
+/** The run state section: the switch, the state, replicas, the version it runs and its package. */
 function PlatformStatus({ e }: { e: Ext }) {
   const [on, setOn] = useState(true);
   const failed = e.replicas.filter((r) => !r.ok).length;
@@ -731,7 +731,7 @@ function PackageFacts({ org }: { org?: boolean }) {
   );
 }
 
-/** 组件: the package's contents; the extension row opens the extension page. */
+/** The components tab: the package's contents; the extension row opens the extension page. */
 function ComponentsTab({ extHref, extState }: { extHref: string; extState: string }) {
   return (
     <Stack gap={24}>
@@ -780,7 +780,7 @@ function ComponentsTab({ extHref, extState }: { extHref: string; extState: strin
   );
 }
 
-/** 权限: what the revision declares, where it runs, and each revision's approval. */
+/** The permissions tab: what the revision declares, where it runs, and each revision's approval. */
 function PermissionsTab({ org }: { org?: boolean }) {
   return (
     <Stack gap={24}>
@@ -993,7 +993,7 @@ function PlatformPluginPage() {
   );
 }
 
-// ---------- 模型 with a model service's Sheet ----------
+// ---------- the models page with a model service's Sheet ----------
 
 function PlatformModelsPage() {
   const [open, setOpen] = useState(false);
