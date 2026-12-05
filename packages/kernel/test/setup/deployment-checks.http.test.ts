@@ -75,6 +75,7 @@ type Guide = {
   locale: string;
   audience: string;
   mode: string | null;
+  capability: string | null;
   checks: { id: string; label: string; source: string }[];
   target: unknown;
   blocks: { kind: string; text?: string }[];
@@ -89,6 +90,9 @@ async function seedFakePushItem(): Promise<string> {
   const manifest = JSON.parse(
     await readFile(join(dir, ".capybara-plugin/plugin.json"), "utf8"),
   ) as Record<string, unknown>;
+  // the guide names its capability (core#1509): the extension page draws it in that section
+  const guides = manifest.setupGuides as Record<string, unknown>[];
+  manifest.setupGuides = guides.map((g) => ({ ...g, capability: "push-provider@1" }));
   const docs: Record<string, string> = {};
   for (const path of ["guides/fake-push-key.md", "guides/fake-push-key.zh.md"]) {
     docs[path] = await readFile(join(dir, path), "utf8");
@@ -213,6 +217,7 @@ describe("extension-deployment guides", () => {
       locale: "en",
       audience: "admin",
       mode: null,
+      capability: "push-provider@1",
       target: null,
     });
     expect(g.checks).toEqual([
