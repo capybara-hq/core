@@ -99,7 +99,10 @@ runtime until they are recreated. `runc` shares the host kernel across organizat
 
 The Compose files set `runtime: runc` for the bundled device-docker (device-docker 0.1.0-rc.38 and
 later default to `runsc`), so a Compose deployment needs nothing unless it wants gVisor: install
-and register `runsc`, then set `CAPYBARA_DEVICE_DOCKER_RUNTIME=runsc` in `.env`. Any other
+and register `runsc`, then set `CAPYBARA_DEVICE_DOCKER_RUNTIME=runsc` in `.env`. **If a super admin
+chose `runsc` in the admin console before**, set `CAPYBARA_DEVICE_DOCKER_RUNTIME=runsc` in `.env`
+before upgrading: the environment wins over the stored value, so without it devices fall back to
+`runc` when they are next created or recreated, and the console field becomes read-only. Any other
 deployment (a config file, Nacos, Kubernetes) sets `extensionConfig.device-docker.runtime` itself
 before upgrading the pin.
 
@@ -153,8 +156,9 @@ Telegram Bot API server.
 | telegram | its custom Bot API server | `telegram-api` |
 
 **object-store-s3 0.1.0-rc.15 and later need the alias when the endpoint is private.** From this
-pin, object-store-s3 reaches its endpoint through `ctx.net`, and the bootstrap preflight (`capybara
-bootstrap`, init and every kernel start) **refuses** a deployment whose
+pin, object-store-s3 reaches its endpoint through `ctx.net`, and the bootstrap preflight (which runs
+while the bootstrap step of the new pins is not done yet: `capybara bootstrap`, init, or the first
+start after the upgrade) **refuses** a deployment whose
 `extensionConfig.object-store-s3.endpoint` is a private address without an `object-store` alias
 that admits it (earlier pins only warned). The Compose files ship the alias for their bundled
 SeaweedFS; a deployment with its own internal S3 or MinIO adds it before the upgrade (the lines

@@ -648,9 +648,9 @@ export default async function globalSetup(): Promise<Cleanup> {
       // names no provider) is made on device-fake once an org switches it on (signIn does)
       devices: { defaultProvider: "device-fake" },
       // Extensions' ctx.net.fetch may reach the fake servers on loopback http. object-store-s3
-      // reaches its endpoint through ctx.net (from 0.1.0-rc.15): the loopback S3 container needs
-      // the object-store alias, as the compose files ship it (the bootstrap preflight refuses
-      // without it)
+      // reaches its endpoint through ctx.net (from 0.1.0-rc.15): the object-store alias admits the
+      // S3 container as the compose files do, also where testcontainers' host is not loopback (a
+      // private address the bootstrap preflight would refuse without it)
       net: {
         allowInsecureLoopback: true,
         privateEndpoints: {
