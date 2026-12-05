@@ -245,6 +245,7 @@ const overviewRoutes = (over: Record<string, () => Response> = {}) => ({
   "GET /api/v1/admin/overview/attention": () => json(200, ATTENTION),
   "GET /api/v1/admin/audit": () => json(200, AUDIT),
   "GET /api/v1/admin/overview/health": () => json(200, HEALTH),
+  "GET /api/v1/admin/extension-isolation": () => json(200, { state: "not_configured" }),
   "GET /api/v1/admin/overview/usage": () => json(200, USAGE),
   ...over,
 });
@@ -803,6 +804,49 @@ describe("/admin 概览（OverviewPage）", () => {
     await renderRouteWithCache("/admin", lastStubRoutes(), { locale: "zh" });
     const empty = await screen.findByText(zh.admin.audit.empty);
     expect(section(zh.admin.overview.audit.title).contains(empty)).toBe(true);
+  });
+
+  it("uses the running kernel version in the read-only isolation precheck", async () => {
+    stubApi(overviewRoutes());
+    await renderRouteWithCache("/admin", lastStubRoutes(), { locale: "zh" });
+    const labels = zh.admin.overview.isolation;
+    await screen.findByText(labels.states.not_configured);
+    const card = within(section(labels.title));
+    const command = (await card.findByText(/curl -fsSL/)).textContent;
+    expect(command).toContain(`/core/v${HEALTH.kernel.version}/docker/isolation-host/setup.sh`);
+    expect(command).toContain("precheck --compose-dir /opt/capybara");
+    expect(card.getByRole("link", { name: labels.preflight }).getAttribute("href")).toMatch(
+      /#host-preflight$/,
+    );
+  });
+
+  it("shows failed checks and the plugins paused on each replica", async () => {
+    stubApi(
+      overviewRoutes({
+        "GET /api/v1/admin/extension-isolation": () =>
+          json(200, {
+            state: "failing",
+            replicas: [
+              {
+                replicaId: "worker-2",
+                state: "failing",
+                failedCheck: "postgres_socket",
+                message: "PostgreSQL refused the probe.",
+                probedAt: "2026-11-10T08:30:00.000Z",
+              },
+            ],
+            paused: [{ plugin: "example", version: "1.2.3", replicas: ["worker-2"] }],
+            privateEndpointGaps: [],
+          }),
+      }),
+    );
+    await renderRouteWithCache("/admin", lastStubRoutes(), { locale: "zh" });
+    const labels = zh.admin.overview.isolation;
+    await screen.findByText(labels.states.failing);
+    const card = within(section(labels.title));
+    expect(card.getByText(/example v1\.2\.3 · worker-2/)).toBeTruthy();
+    expect(card.getByText(`副本 worker-2 · ${labels.checks.postgres_socket}`)).toBeTruthy();
+    expect(card.queryByText("PostgreSQL refused the probe.")).toBeNull();
   });
 
   it("the /dev/ui page the visual spec shoots draws the overview from its seeded cache, no box in a box", async () => {

@@ -4533,7 +4533,7 @@
         "inboxTypes": {
           "catalog_request": "平台目录申请",
           "permission_confirmation": "权限确认",
-          "scope_sync_failed": "范围同步失败",
+          "scope_sync_failed": "插件启用同步失败",
           "extension_disabled": "扩展已停用",
           "ownership_transferred": "所有权转移",
           "push_auth_failed": "推送凭据无效"
@@ -4568,6 +4568,30 @@
           "hint": "Redis 丢失了数据（请检查其持久化配置），相关运行已重新排入队列。最后一次丢失后保留一周。"
         },
         "retry": "重试"
+      },
+      "isolation": {
+        "title": "扩展隔离",
+        "failed": "无法读取隔离状态。",
+        "states": {
+          "not_configured": "未开启隔离",
+          "available": "已开启隔离",
+          "failing": "隔离检查失败",
+          "unknown": "正在等待隔离检查"
+        },
+        "checks": {
+          "guard_reachability": "无法连接隔离守护进程",
+          "engine_runtime": "专用容器引擎运行时检查失败",
+          "image": "运行时镜像检查失败",
+          "postgres_socket": "PostgreSQL 套接字检查失败",
+          "unknown": "隔离检查失败"
+        },
+        "replicaNotConfigured": "副本 {replica} 未配置隔离守护进程",
+        "lastChecked": "最近检查",
+        "replicaFailure": "副本 {replica} · {check}",
+        "paused": "已暂停的插件",
+        "pausedPlugin": "{plugin} {version} · {replicas}",
+        "postgres": "若 PostgreSQL 在 Compose 部署之外运行，请添加 {external}。若使用随部署提供的 PostgreSQL，请添加 {bundled}。",
+        "preflight": "宿主机预检"
       },
       "health": {
         "title": "运行状况",
@@ -4642,7 +4666,7 @@
           "subagentRuns": "子智能体运行",
           "channels": "渠道",
           "maintenance": "维护",
-          "pluginScope": "插件范围同步",
+          "pluginScope": "插件启用同步",
           "titles": "会话标题",
           "suggestions": "输入建议",
           "usageReport": "用量上报",

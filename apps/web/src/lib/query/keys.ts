@@ -771,6 +771,7 @@ export const keys = {
         after,
       ],
       /** The admin overview's 运行状况 (polled while the page shows). */
+      adminIsolation: (): readonly unknown[] => [...all, "adminIsolation"],
       adminHealth: (): readonly unknown[] => [...all, "adminHealth"],
       /** The admin overview's 用量 in the reader's zone (the days are calendar days in it). */
       adminUsage: (tz: string): readonly unknown[] => [...all, "adminUsage", tz],

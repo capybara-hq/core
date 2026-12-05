@@ -24,6 +24,7 @@ import {
   listExtensionOrgOverrides,
 } from "../admin-extensions";
 import { getPlatformInbox, getPlatformInboxCount } from "../admin-inbox";
+import { getAdminIsolation } from "../admin-isolation";
 import { PLATFORM_AUDIT_BLANK, type PlatformAuditFilters } from "../audit-filters";
 import {
   getCatalogItem,
@@ -74,6 +75,9 @@ export const adminOutboxDeadQuery = (after?: string) =>
     fn: () => listOutboxDead(after),
     freshness: "deployment",
   });
+
+export const adminIsolationQuery = () =>
+  defineQuery({ key: d().adminIsolation(), fn: () => getAdminIsolation(), freshness: "live" });
 
 /**
  * The overview's 运行状况 (replicas by role, queues, connections). Moves on its own, so `live`;

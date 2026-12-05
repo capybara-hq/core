@@ -4581,6 +4581,30 @@
         },
         "retry": "Retry"
       },
+      "isolation": {
+        "title": "Extension isolation",
+        "failed": "Could not read isolation status.",
+        "states": {
+          "not_configured": "Isolation not enabled",
+          "available": "Isolation enabled",
+          "failing": "Isolation check failed",
+          "unknown": "Waiting for isolation checks"
+        },
+        "checks": {
+          "guard_reachability": "The isolation guard is unreachable",
+          "engine_runtime": "The dedicated engine runtime check failed",
+          "image": "The runtime image check failed",
+          "postgres_socket": "The PostgreSQL socket check failed",
+          "unknown": "The supervisor check failed"
+        },
+        "replicaNotConfigured": "Replica {replica} has no isolation supervisor",
+        "lastChecked": "Last checked",
+        "replicaFailure": "Replica {replica} · {check}",
+        "paused": "Paused plugins",
+        "pausedPlugin": "{plugin} {version} · {replicas}",
+        "postgres": "For PostgreSQL outside the Compose stack, add {external}. For bundled PostgreSQL, add {bundled}.",
+        "preflight": "Host preflight"
+      },
       "health": {
         "title": "Health",
         "failed": "Could not load health.",
