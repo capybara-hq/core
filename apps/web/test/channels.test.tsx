@@ -739,8 +739,13 @@ describe("渠道连接详情（DetailPage）", () => {
 describe("the channel pages read from the query cache (web query cache spec §3)", () => {
   const MEMBER = {
     ...ME,
-    account: { ...ME.account, isSuperAdmin: false },
+    account: { ...ME.account, id: "m1", isSuperAdmin: false },
     memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "member" }],
+  };
+  const GUEST = {
+    ...ME,
+    account: { ...ME.account, isSuperAdmin: false },
+    memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "guest" }],
   };
   const routes = {
     [`GET ${BASE}/channels`]: () => json(200, { channels: [CHANNEL] }),
@@ -898,10 +903,10 @@ describe("the channel pages read from the query cache (web query cache spec §3)
     ["/channels/new", true],
     ["/channels/ch1", true],
   ] as const)(
-    "%s: a member gets no access and nothing is read; no org renders nothing; setup",
+    "%s: a guest gets no access and nothing is read; no org renders nothing; setup",
     async (path, step) => {
-      const member = await renderRouteWithCache(path, routes, { me: MEMBER });
-      expect(new Set(member.calls.map((c) => c.url))).toEqual(
+      const guest = await renderRouteWithCache(path, routes, { me: GUEST });
+      expect(new Set(guest.calls.map((c) => c.url))).toEqual(
         new Set(["/api/v1/me", `${BASE}/readiness`]),
       );
       expect(template("StatusPage")?.getAttribute("data-kind")).toBe("no-access");
@@ -920,6 +925,79 @@ describe("the channel pages read from the query cache (web query cache spec §3)
       }
     },
   );
+});
+
+describe("members and channels (workspace nav spec §4.1)", () => {
+  const MEMBER = {
+    ...ME,
+    account: { ...ME.account, id: "m1", isSuperAdmin: false },
+    memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "member" }],
+  };
+  const MINE = { ...CHANNEL, id: "ch2", name: "My Bot", createdBy: "m1" };
+  const OWNED = {
+    ...AGENTS[0],
+    id: "ag2",
+    ownerAccountId: "m1",
+    definition: { ...AGENTS[0]?.definition, name: "Mine" },
+  };
+  const routes = (memberConnect?: "off") => ({
+    [`GET ${BASE}/channels`]: () => json(200, { channels: [CHANNEL, MINE] }),
+    [`GET ${BASE}/channels/ch1`]: () => json(200, { channel: CHANNEL }),
+    [`GET ${BASE}/channels/ch2`]: () => json(200, { channel: MINE }),
+    [`GET ${BASE}/channels/schema/fake-im`]: () => json(200, { plugin: "fake-im", schema: SCHEMA }),
+    [`GET ${BASE}/agents`]: () => json(200, { agents: [...AGENTS, OWNED] }),
+    [`GET ${BASE}/extensions`]: () => json(200, { extensions: PLUGINS }),
+    [`GET ${BASE}/settings`]: () =>
+      json(200, {
+        settings: {
+          toolSearch: "on",
+          locale: "zh",
+          ...(memberConnect ? { channelsMemberConnect: memberConnect } : {}),
+        },
+        deployment: {},
+      }),
+  });
+
+  it("/channels: a member lists every connection, opens only their own, and may connect", async () => {
+    await renderRouteWithCache("/channels", routes(), { me: MEMBER });
+    expect(screen.queryByRole("link", { name: /^Acme Bot/ })).toBeNull();
+    expect(screen.getByText("Acme Bot")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /^My Bot/ }).getAttribute("href")).toBe(
+      "/channels/ch2",
+    );
+    expect(screen.getAllByRole("link", { name: en.channels.new }).length).toBeGreaterThan(0);
+    const nav = document.querySelector('[data-part="settings-nav"]') as HTMLElement;
+    expect(
+      within(nav).getByRole("link", { name: en.nav.channels }).getAttribute("aria-current"),
+    ).toBe("page");
+  });
+
+  it("/channels: with the org switch off a member has no 接入渠道", async () => {
+    await renderRouteWithCache("/channels", routes("off"), { me: MEMBER });
+    expect(screen.getByText("My Bot")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: en.channels.new })).toBeNull();
+  });
+
+  it("/channels/<id>: a member's own connection shows no policy or inbound mode; another's is no access", async () => {
+    await renderRouteWithCache("/channels/ch2", routes(), { me: MEMBER });
+    expect(screen.getByRole("heading", { level: 1, name: "My Bot" })).toBeTruthy();
+    cleanup();
+    await renderRouteWithCache("/channels/ch1", routes(), { me: MEMBER });
+    expect(document.querySelector('[data-template="StatusPage"]')?.getAttribute("data-kind")).toBe(
+      "no-access",
+    );
+  });
+
+  it("/channels/new: a member picks only an agent they own and sets no policy", async () => {
+    await renderRouteWithCache("/channels/new", routes(), { me: MEMBER });
+    expect(
+      screen.queryByRole("radio", { name: new RegExp(`^${en.channels.policy.anonymous}`) }),
+    ).toBeNull();
+    const agent = screen.getByRole("combobox", { name: new RegExp(en.channels.form.agentLabel) });
+    const values = await optionValues(agent);
+    expect(values).toContain("ag2");
+    expect(values).not.toContain("ag1");
+  });
 });
 
 describe("channel mutations update the cache", () => {

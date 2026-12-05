@@ -1,9 +1,8 @@
 # Workspace navigation: 个性化 and the org settings gear
 
-Acceptance item #54 (round 3). Prototype: `/dev/ui/pages/proto-nav-<view>?role=admin|member|guest`
-(`apps/web/src/dev/catalog/workspace-nav-prototype.tsx`), views `skills`, `connectors`,
-`channels`, `plugins`, `more`, `settings`, `drawer`. The prototype is built from
-`@capybara-hq/design` and fake data. It calls no kernel and adds no visual spec.
+Acceptance item #54 (round 3). The `/dev/ui/pages/proto-nav-<view>` prototype served the design
+review and was removed with the implementation (plan task W2.4); the shipped pages are the
+reference now.
 
 ## Intent
 
@@ -253,6 +252,9 @@ question:
 Decision log:
 
 - 2026-12-05: design approved and merged (core#1430); questions 1–5 decided as above.
+- 2026-12-05: implementation follow-up: `/plugins/<name>` stays org admin only for now (members
+  read the list; the plugin's detail and its Extension tab are management), tracked as a
+  follow-up of #1429.
 - 2026-12-05 maintainer: the sub-pages keep their current layouts; the plugins cards variant is
   withdrawn. Each sub-page keeps its own head (title, actions, tabs, search) with the sub-nav
   beside it; the search sits on the section tabs row (`SettingsPage`).

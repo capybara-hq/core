@@ -224,12 +224,13 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
 
   it.each([
     // the radio cards of tool search, and the compaction section's follow checkbox, its switch
-    // and the idle compaction switch (its numbers are plain fields), the external sharing and prompt suggestion switches,
-    // the prompt cache section's follow checkbox and switch, and the storage usage text for admins
+    // and the idle compaction switch (its numbers are plain fields), the external sharing, prompt
+    // suggestion and members' channel switches, the prompt cache section's follow checkbox and
+    // switch, and the storage usage text for admins
     [
       "/settings/organization",
       `GET ${O}/settings`,
-      { radios: 1, kv: 0, items: 0, switches: 5, groups: 0, hints: 1 },
+      { radios: 1, kv: 0, items: 0, switches: 6, groups: 0, hints: 1 },
     ],
     // the outside-sandbox and device network ceiling and default radios, and the
     // resources' key-value
@@ -324,7 +325,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       });
     };
     await loading(as("owner"));
-    expect(document.querySelectorAll('[data-part="form-section"]')).toHaveLength(11);
+    expect(document.querySelectorAll('[data-part="form-section"]')).toHaveLength(12);
     const retention = screen.getByRole("heading", { name: en.retention.title }).closest("section");
     expect(retention?.querySelectorAll('[data-part="loading-field"]')).toHaveLength(3);
     expect(screen.getByRole("heading", { name: en.modelBudgets.title })).toBeTruthy();
@@ -598,7 +599,8 @@ const ROUTE_GATES: [string, "member" | "admin", boolean][] = [
   ["/settings/models", "admin", true],
   // a setup step since the 2026-11-07 acceptance: connecting a channel needs its extension on;
   // the Plugins surface is the org admin's (org usability spec)
-  ["/plugins", "admin", true],
+  // members read the plugins list (workspace nav spec §4.2)
+  ["/plugins", "member", true],
   ["/settings/tokens", "admin", true],
   ["/settings/audit", "admin", true],
 ];

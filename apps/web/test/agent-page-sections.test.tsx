@@ -771,12 +771,33 @@ describe("the agent page lists its channels (spec 3.3.1)", () => {
   );
 
   it("members see the cards read-only: no connect button, no links", async () => {
-    stubApi(channelRoutes());
+    // connections another person made, and the org has members' channel connections off: the
+    // owner gets no "Connect channel" either
+    stubApi({
+      ...channelRoutes(),
+      [`GET ${ORG}/channels`]: ok({
+        channels: [{ ...channel("c1", "Team Slack", "ag1"), createdBy: "someone-else" }],
+      }),
+      [`GET ${ORG}/settings`]: ok({
+        settings: { toolSearch: "on", locale: "en", channelsMemberConnect: "off" },
+        deployment: {},
+      }),
+    });
     await renderEditAgent({ me: as("member"), section: "channels" });
     const section = await screen.findByRole("region", { name: en.agents.channels.title });
     await within(section).findByText("Team Slack");
     expect(within(section).queryByRole("button", { name: en.agents.channels.connect })).toBeNull();
     expect(within(section).queryByRole("link")).toBeNull();
+  });
+
+  it("the agent's owner, a member, may connect it while the org lets members connect channels", async () => {
+    stubApi(channelRoutes());
+    await renderEditAgent({ me: as("member"), section: "channels" });
+    const section = await screen.findByRole("region", { name: en.agents.channels.title });
+    await within(section).findByText("Team Slack");
+    expect(within(section).getByRole("button", { name: en.agents.channels.connect })).toBeTruthy();
+    // their own connection opens
+    expect(within(section).getByRole("link", { name: /^Team Slack/ })).toBeTruthy();
   });
 
   it("no connections: the settings area's empty state carries 接入渠道 for an admin, never a loose sentence", async () => {

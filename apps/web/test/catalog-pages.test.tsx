@@ -512,8 +512,24 @@ describe("/plugins: the org admin's table of plugins", () => {
     );
   });
 
+  it("a member reads the table without upload, the market tab, row links or the admin sections", async () => {
+    const browser = stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem()] }) });
+    const { calls } = await renderPlugins({ me: MEMBER });
+    expect(await screen.findByRole("table")).toBeTruthy();
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.queryByRole("button", { name: en.plugins.upload.action })).toBeNull();
+    const nav = document.querySelector('[data-part="settings-nav"]') as HTMLElement;
+    expect(
+      within(nav).getByRole("link", { name: en.nav.plugins }).getAttribute("aria-current"),
+    ).toBe("page");
+    await settle();
+    // the admins' reads stay out: the marketplace entries, default providers and previewers
+    const admin = (c: { url: string }) =>
+      /\/(marketplaces|extension-points|file-previewers)/.test(c.url);
+    expect([...calls, ...browser].filter(admin)).toEqual([]);
+  });
+
   it.each([
-    ["member", MEMBER],
     ["guest", { ...ME, memberships: [{ ...ME.memberships[0], role: "guest" }] } as Me],
   ] as const)("a %s gets the no-access state and the route reads nothing", async (_, me) => {
     const browser = stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem()] }) });

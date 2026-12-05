@@ -24,15 +24,23 @@ export function AgentChannels({
   agentId,
   channels,
   loading = false,
+  ownerAccountId,
+  membersConnect = false,
 }: {
   agentId: string;
   channels: ChannelConnection[] | null;
   loading?: boolean;
+  /** The agent's owner: a member connects their own agent (workspace nav spec §4.1). */
+  ownerAccountId?: string;
+  /** The org lets members connect channels (`channelsMemberConnect`). */
+  membersConnect?: boolean;
 }) {
   const t = useTranslations("agents.channels");
   const router = useRouter();
   const { me } = useSession();
   const admin = navLevelOf(me) === "admin";
+  // "Connect channel": an org admin, or the agent's owner while the org lets members connect channels
+  const canConnect = admin || (membersConnect && ownerAccountId === me.account.id);
   if (!loading && channels === null && !admin) return null;
   const connect = {
     label: t("connect"),
@@ -50,7 +58,7 @@ export function AgentChannels({
               {t("hint")}
             </Text>
           </Stack>
-          {admin && (loading || (channels !== null && !empty)) ? (
+          {canConnect && (loading || (channels !== null && !empty)) ? (
             <Button onClick={connect.onSelect} disabled={loading}>
               {t("connect")}
             </Button>
@@ -64,11 +72,11 @@ export function AgentChannels({
             {...(loading ? { loading: 3 } : {})}
             // No connections: the settings area's empty state, carrying 接入渠道 for an org admin
             {...(empty
-              ? { empty: { text: t("empty"), ...(admin ? { action: connect } : {}) } }
+              ? { empty: { text: t("empty"), ...(canConnect ? { action: connect } : {}) } }
               : {})}
           >
             {(channels ?? []).map((c) => (
-              <ChannelCard key={c.id} channel={c} link={admin} />
+              <ChannelCard key={c.id} channel={c} link={admin || c.createdBy === me.account.id} />
             ))}
           </CardGrid>
         )}
