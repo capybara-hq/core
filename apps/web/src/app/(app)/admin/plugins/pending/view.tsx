@@ -46,6 +46,7 @@ import {
   requestSubject,
   requestVersion,
 } from "../../../../../lib/catalog";
+import { labelLocale } from "../../../../../lib/extension-label";
 import { extensionPermissionConfirmHref } from "../../../../../lib/permission-review";
 import {
   adminExtensionsQuery,
@@ -317,6 +318,7 @@ function ConfirmPermissionsDialog({
   const detail = useQuery({ ...dq, retryOnMount: retryOnMountOf(dq.queryKey) }).data;
   const latest = detail?.versions.find((v) => v.version === item.latestVersion);
   const ext = latest?.manifest.extension?.manifest;
+  const rawEgressPurpose = ext?.permissions.fullAccess?.rawEgress?.purpose;
   const [error, setError] = useState<string>();
   const confirm = useAppMutation({
     fn: (hash: string) => confirmPending(item.id, { permissionsHash: hash }),
@@ -388,12 +390,20 @@ function ConfirmPermissionsDialog({
                             ? "client_code"
                             : g.category === "deviceAccess"
                               ? "device_access"
-                              : "ui_component"
+                              : g.category === "fullAccess"
+                                ? "raw_egress"
+                                : "ui_component"
                         }`,
                       )}
                     </Text>
                     {g.category === "client" && latest?.client != null ? (
                       <ClientBuildFiles build={latest.client} />
+                    ) : g.category === "fullAccess" && rawEgressPurpose !== undefined ? (
+                      <Text>
+                        {tp("review.rawEgressPurpose", {
+                          purpose: rawEgressPurpose[labelLocale(locale)],
+                        })}
+                      </Text>
                     ) : (
                       <Text>{g.items.join(", ")}</Text>
                     )}

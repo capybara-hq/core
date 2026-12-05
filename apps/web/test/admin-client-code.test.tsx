@@ -410,6 +410,13 @@ describe("declaredPermissions (the org-upload confirm)", () => {
     ]);
   });
 
+  it("raw egress is a sensitive full-access group of its own", () => {
+    const purpose = { zh: "原因", en: "Why" };
+    expect(declaredPermissions(manifest({ fullAccess: { rawEgress: { purpose } } }))).toEqual([
+      { category: "fullAccess", items: ["raw network egress"], sensitive: true },
+    ]);
+  });
+
   it("personal inbox items are a group of their own, not sensitive", () => {
     expect(declaredPermissions(manifest({ inbox: true }))).toEqual([
       { category: "inbox", items: ["personal inbox items"], sensitive: false },

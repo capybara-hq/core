@@ -233,7 +233,9 @@ export function assertIsolatedSection(
     permissions?.http ||
     permissions?.dialIn ||
     permissions?.deviceAccess ||
-    permissions?.policyHooks?.length
+    permissions?.policyHooks?.length ||
+    // raw egress opens its own connections: only the server full-access realm carries it
+    permissions?.fullAccess?.rawEgress
   ) {
     throw new Error("This extension declares a capability that requires trusted execution");
   }
