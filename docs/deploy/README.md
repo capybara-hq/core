@@ -15,7 +15,7 @@ release runbook is in [release.md](release.md). Every configuration key is liste
 | Component | Version | Notes |
 |---|---|---|
 | PostgreSQL | **15 or newer** | `capybara migrate` refuses older servers (`PostgreSQL 15 or newer is required`): migration 0029 uses `UNIQUE NULLS NOT DISTINCT`. The compose files and the test containers use 17 with pgvector (`pgvector/pgvector:pg17`); the web e2e setup and the image smoke tests (`docker/test/kernel-image.sh`, `web-image.sh`) deliberately run plain `postgres:17` to cover the fallback without pgvector. |
-| PostgreSQL for split extension logins | **16 or newer** | Dedicated extension logins (`CAPYBARA_DB__MODE=split`) and the `capybara_provisioner` login need PostgreSQL 16: from 16 on, the provisioner's `CREATEROLE` reaches only the roles it administers. `capybara migrate`, `init` and serving startup refuse split mode on older servers (`Split database roles need PostgreSQL 16 or newer`), and `db-roles.sql` refuses the provisioner there. Separate owner and runtime logins (with one login for extensions, `db.mode` single, also under `db.rls` enforce) keep the 15 floor. |
+| PostgreSQL for split extension logins | **16 or newer** | Dedicated extension logins (`CAPYBARA_DB__MODE=split`) and the `capybara_provisioner` login need PostgreSQL 16: from 16 on, the provisioner's `CREATEROLE` reaches only the roles it administers. `capybara migrate`, `init` and serving startup refuse split mode on older servers (`Split database roles need PostgreSQL 16 or newer`), and `db-roles.sql` refuses the provisioner there. Split mode also needs every database of the cluster closed to PUBLIC `CONNECT` and one split-mode Capybara database per cluster ([the cluster rule](#prepare-separate-postgresql-logins)). Separate owner and runtime logins (with one login for extensions, `db.mode` single, also under `db.rls` enforce) keep the 15 floor. |
 | pgvector | recommended, not required | Migration 0123 runs `CREATE EXTENSION IF NOT EXISTS vector SCHEMA public` when the server offers the extension and none is installed yet. Without it (not offered, or CREATE EXTENSION refused because the migrating role may not create extensions or a managed server's allow-list refuses it: a notice, the migration still succeeds) plugins fall back: the memory plugin stores embeddings as `real[]` and computes similarity in the plugin instead of with `<=>`. On a managed PostgreSQL, enable pgvector before the first `capybara migrate`, or have a DBA run `CREATE EXTENSION vector SCHEMA public` later; an extension installed in another schema is not visible to plugin schemas and counts as absent. |
 | Valkey or Redis | 7 or newer | Queues (BullMQ), leases, rate limits, caches. Turn on persistence (AOF) so queued jobs survive a restart. The compose file uses Valkey 8 with `--appendonly yes`. |
 | S3-compatible object storage | any | Used by the `object-store-s3` extension (a bootstrap plugin, installed by `init`) for attachments, artifacts, skills and extension packages installed through the admin console. AWS S3, MinIO, Ceph, SeaweedFS and S3-compatible services such as Alibaba OSS or Volcengine TOS work. Without it, the kernel starts, but features that need storage answer `storage.unavailable` (503). |
@@ -344,7 +344,7 @@ extension login, roles that can act as it, objects it owns other than extension 
 cluster-wide, the script revokes `CONNECT` on the Capybara database from PUBLIC and grants it
 explicitly to the Capybara roles, the previous application login and existing dedicated extension
 logins the provisioner does not administer. Grant `CONNECT` yourself to any other login that must reach the database (a watchdog or
-monitoring login). On a shared cluster, revoke `CONNECT` from PUBLIC on the other databases too. The script refuses independently owned objects in the kernel
+monitoring login). The script refuses independently owned objects in the kernel
 schema other than relations, sequences, routines and installed extension members. It also
 refuses objects owned by a role other than `capybara_owner` or the previous application login
 (`CAPYBARA_DB_LEGACY_ROLE`, default `capybara`). The owner owns `capybara` and the journal.
@@ -359,18 +359,48 @@ transaction. Set the transaction-local settings `capybara.bootstrap_owner_passwo
 the file. If the previous login was renamed, set
 `capybara.bootstrap_legacy_role` on that transaction as well.
 
-For a Compose deployment with split roles, keep both elevated connection URLs in the
-root-owned Compose `.env` with mode `0600`. Use `CAPYBARA_DB__MIGRATION_URL` for the
-`capybara_owner` connection and `CAPYBARA_DB__EXTENSION_PROVISIONING_URL` for the PostgreSQL
-operator connection. A plain `docker compose up -d` can run `init` again, even after a
-successful one-off init or an earlier deployment. Keep both values available for that run.
-Without them, `init` falls back to the runtime connection for migration or lacks the
-provisioning connection, and a failed init prevents the API, worker and gateway from starting.
+**The cluster rule.** Extension logins are cluster-wide roles, and `CREATEROLE` lets the
+provisioner create login roles. So in split mode **every database of the PostgreSQL cluster must
+refuse `CONNECT` to PUBLIC**, not only the Capybara one: the maintenance database `postgres`
+included (its default ACL admits PUBLIC), and on a shared cluster the other teams' databases too,
+which their owners must close. `capybara migrate`, `init` and every serving start check the
+database ACLs in split mode (the same preflight as the PostgreSQL 16 check) and refuse while any
+database that accepts connections still grants PUBLIC `CONNECT`, naming each with the exact
+statement (`REVOKE CONNECT ON DATABASE "postgres" FROM PUBLIC;`; grant `CONNECT` explicitly to the
+roles that use it first). For the Capybara database itself the fix is a `db-roles.sql` run. There
+is no setting to skip the check: `pg_hba.conf` rules are additional hardening, but the check reads
+the ACL, so the `REVOKE` is required. `db-roles.sql` prints a warning for each other open database.
+This query lists them:
 
-The base Compose file interpolates these values only into `init`. The init shell unsets both
-after `capybara migrate` and before bootstrap and admin setup. Use the protected `.env` for
-Compose interpolation and keep the shared service environment restricted to serving credentials.
-The base file passes neither URL to `api`, `worker`, `gateway` or `web`. Use
+```sql
+SELECT d.datname FROM pg_database d
+WHERE NOT d.datistemplate AND d.datallowconn
+  AND EXISTS (SELECT FROM aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a
+              WHERE a.grantee = 0 AND a.privilege_type = 'CONNECT');
+```
+
+**One Capybara database per cluster per provisioner.** `capybara_provisioner` may own handoff
+tables in one database only (`db-roles.sql` refuses ownership in another), so a cluster holds one
+split-mode Capybara database for it. Several Capybara databases on one cluster in split mode would
+need separate provisioner roles, which is not supported now.
+
+**Reach, stated plainly.** The provisioner reaches every extension's data, through `SET ROLE` to
+any login it administers: a different reach from the runtime login's, not a narrower one. Any
+replica that holds the master key and the runtime login can also read `extension_db_logins` and
+unseal every extension password. So keeping `CAPYBARA_DB__PROVISIONER_URL` out of `api` and
+`gateway` does **not** bound extension-data exposure; it bounds role management (creating,
+altering and dropping logins).
+
+For a Compose deployment with split roles, keep the elevated connection URLs in the root-owned
+Compose `.env` with mode `0600`: `CAPYBARA_DB__MIGRATION_URL` for `capybara_owner`,
+`CAPYBARA_DB__PROVISIONER_URL` for `capybara_provisioner` (init and the worker), and, only for
+the run that converts a database to split roles, `CAPYBARA_DB__EXTENSION_PROVISIONING_URL` for
+the bootstrap administrator (a PostgreSQL superuser). A plain `docker compose up -d` runs `init`
+again, even after a successful one-off init, so keep the owner and provisioner URLs available for
+that run; in split mode `init` refuses to start without the provisioner URL. The base Compose file
+interpolates the migration and conversion URLs only into `init`, whose shell unsets them after
+`capybara migrate` and before bootstrap and admin setup; the provisioner URL stays for the reconcile
+step. Keep the shared service environment restricted to serving credentials, and use
 `docker compose config --quiet` to validate interpolation without printing the URLs.
 
 With split roles, `CAPYBARA_DB__URL` is the runtime URL and `CAPYBARA_DB__MODE=split` is set for
@@ -390,49 +420,70 @@ follows a rotated password on the next connection: through a bus hint, or by ret
 the current and then the pending password when PostgreSQL refuses the old one (at most once per
 extension every 30 seconds on a replica; when both fail, the worker re-asserts the password).
 
-The database persists its mode: the one-shot transfer below records split mode, and every process
-refuses to start when `CAPYBARA_DB__MODE` differs from it. A converted database never goes back to
-one login. A database that already runs dedicated extension logins from before this marker
-existed is recorded as one login: after upgrading, set `CAPYBARA_DB__MODE=split` and run the
-first `capybara migrate` (or `init`) with `CAPYBARA_DB__EXTENSION_PROVISIONING_URL`, which writes
-the marker, before starting serving replicas. Serving replicas do not use its password. Serving
-and administrative commands whose login lacks database `CREATE` or does not own the kernel schema
-verify the migration journal read-only. A stale schema stops startup with instructions to migrate
-as the schema owner.
+**Init reconciles synchronously.** After `capybara migrate`, `capybara bootstrap` and
+`capybara bootstrap approve`, `init` runs `capybara extensions db-login reconcile`: every login
+desired active is reconciled through the provisioner, one extension at a time, with a few retries
+for transient failures. The first `up` therefore serves with every builtin extension's login
+ready, and grants a `db-roles.sql` rerun took away (the relay's on plugin schemas) are restored.
+It prints `<extension>: ready` or `<extension>: failed: <code>` per extension and exits non-zero
+when one is not ready; that extension stays off, the others serve, and the super admin retries it
+from the Extension tab (or the next `init` does).
 
-### Provision and transfer dedicated extension logins
+The database persists its mode, and only the conversion below writes `split`: every process
+refuses to start when `CAPYBARA_DB__MODE` differs from it, and a converted database never goes
+back to one login. Serving and administrative commands whose login lacks database `CREATE` or does
+not own the kernel schema verify the migration journal read-only. A stale schema stops startup
+with instructions to migrate as the schema owner.
 
-1. For the first transfer, keep plugin RLS policies dark and drain serving replicas and their
-   extension sessions.
-2. Run the one-shot migrator with the restricted runtime URL, the kernel schema owner URL in
-   `CAPYBARA_DB__MIGRATION_URL`, and the PostgreSQL operator URL in
-   `CAPYBARA_DB__EXTENSION_PROVISIONING_URL`. This URL must authenticate as a PostgreSQL
-   superuser to set SCRAM verifiers, set `temp_file_limit`, and transfer schema ownership. All
-   connections target the same database. For every extension whose login row is ready, the
-   migrator sets the login's verifier from its sealed password, checks ownership under each
-   schema's migration lock, transfers the known schema, objects and journal, and reports any
-   foreign schema grants it revokes. The transfer preserves rows in an existing plain handoff
-   table from the legacy login and makes the provisioner its owner. For a renamed legacy login,
-   set `capybara.bootstrap_legacy_role` on the provisioning connection too. The durable effects
-   relay keeps its schema USAGE and the narrow handoff table grants for
-   `CAPYBARA_DB__EXTENSION_EFFECT_RELAY_LOGIN` (default `capybara_runtime`). A repeat migrate leaves
-   already-provisioned logins in place during rolling deploys. Drain the affected login before
-   changing its role limits. If a role, schema or object has an unexpected owner, review the
-   named object before proceeding.
-3. Restart serving replicas without the operator or migrator URL. A dedicated login owns its
-   plugin schema, can resolve pgvector in `public`, and cannot create extra schemas or access
-   kernel data. Other plugin schemas grant it no access by default. A plugin schema owner can
-   share its own data until the provisioner revokes the foreign schema grants. The connection
-   limit covers all sessions for one extension across replicas, including lanes and migration
-   activity. Size the per-instance pools below that aggregate budget.
-4. Schedule `docker/extension-db-watchdog.sql` on the target database using a database operator
-   with permission to inspect and terminate extension sessions. Run it independently of the
-   kernel and child processes. It uses the 60-second statement and 30-second idle transaction
-   limits by default. When changing those budgets, configure the watchdog session's
-   `capybara.extension_watchdog.statement_ms` and `capybara.extension_watchdog.idle_transaction_ms`
-   settings to match. An extension login can change its own `statement_timeout` and password.
-   The watchdog enforces the query budget independently. A password the extension changes itself
-   blocks its future connections until its verifier is set again from the sealed password.
+### Convert a deployment to split roles
+
+One `init` converts a database that runs one login (or dedicated logins from password files, as
+releases before this one did) to split roles. It is a one-time step:
+
+1. Stop the writers (`docker compose stop api worker gateway`). Replicas of the old release keep
+   using the old logins and password files.
+2. Run `db-roles.sql` as the bootstrap administrator (above) with the provisioner password, and
+   close every other database of the cluster to PUBLIC (the cluster rule).
+3. Configure `CAPYBARA_DB__MODE=split`, the runtime URL as `CAPYBARA_DB__URL`, the owner URL as
+   `CAPYBARA_DB__MIGRATION_URL`, the provisioner URL for `init` and the worker, and the bootstrap
+   administrator URL as `CAPYBARA_DB__EXTENSION_PROVISIONING_URL` for this run. Remove
+   `CAPYBARA_DB__EXTENSIONS_URL` and `CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR` if an earlier release
+   used them: the config refuses them now. For a renamed previous application login, set
+   `capybara.bootstrap_legacy_role` on the administrator connection (an `options=-c …` URL
+   parameter).
+4. Run `init` (`docker compose run --rm init`). Under the schema migration lock and in one
+   transaction, the conversion takes every extension with server code the kernel knows (declared
+   in `CAPYBARA_EXTENSIONS`, installed, bootstrap installs included, or owning its name from an
+   earlier install). For each it creates the login, or adopts the existing `cap_ext_…` role whose
+   comment marks it as this database's login of that extension, re-asserts its restricted
+   attributes and grants it to `capybara_provisioner` `WITH ADMIN TRUE, INHERIT FALSE, SET TRUE`.
+   For an adopted login it revokes every database privilege another role granted (the
+   provisioner grants `CONNECT` itself; a foreign grant would block the login's purge). It transfers
+   the existing plugin schema, its objects and journal to the login, hands the handoff table (its
+   owed rows kept) to the provisioner with the append-only grants, revokes foreign grants on the
+   schema, writes the `extension_db_logins` rows (desired `active` for a declared extension or an
+   enabled install, `disabled` otherwise) with their owed reconciles, and records `split`. Then
+   `init` reconciles every active login: each gets a fresh password sealed in PostgreSQL, so any
+   password from before (a password file) stops working. A role of the derived name with another
+   marker, an object of an unexpected owner in a plugin schema, or a handoff relation that is not a
+   plain table of the administrator, a previous kernel login or the provisioner stops the
+   conversion with nothing changed; review the named object first. A database already in split
+   mode is left alone.
+5. Start the deployment (`docker compose up -d`), then remove the bootstrap administrator URL and,
+   if any, the old credentials directory.
+
+The conversion cannot be undone in place: restore the database dump with the previous release.
+Prod's full procedure, with checks and failure codes, is in
+[the conversion runbook](runbooks/2026-12-extension-login-conversion.md).
+
+Schedule `docker/extension-db-watchdog.sql` on the target database using a database operator with
+permission to inspect and terminate extension sessions. Run it independently of the kernel and
+child processes. It uses the 60-second statement and 30-second idle transaction limits by default.
+When changing those budgets, configure the watchdog session's
+`capybara.extension_watchdog.statement_ms` and `capybara.extension_watchdog.idle_transaction_ms`
+settings to match. An extension login can change its own `statement_timeout` and password. The
+watchdog enforces the query budget independently. A password the extension changes itself is
+re-asserted from the sealed one by the worker.
 
 In single mode (`CAPYBARA_DB__MODE=single`, the default) every extension uses `CAPYBARA_DB__URL`.
 
@@ -1374,7 +1425,7 @@ describe the fixture and timing.
    setup, set `CAPYBARA_DB__RLS_OWNER_ROLE` to the actual owner of the kernel schema and its
    org tables.
 2. Set the serving `CAPYBARA_DB__URL` to the restricted runtime login. Where applicable,
-   complete the [dedicated extension login transfer](#provision-and-transfer-dedicated-extension-logins).
+   complete the [conversion to split roles](#convert-a-deployment-to-split-roles).
    Keep the owner URL in the one-shot migration environment.
 3. Set `CAPYBARA_DB__RLS=enforce` and roll the replicas. Startup in enforce mode refuses
    privileged or owner logins, unexpected kernel ownership, and missing, inactive, or
