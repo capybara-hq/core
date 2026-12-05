@@ -6180,21 +6180,27 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     expect(bodyOf(calls.find((c) => c.url.endsWith("/shown")))).toEqual({ shownToOthers: false });
   });
 
-  it("pending: an installed extension waiting to run links to revision approval", async () => {
-    stubApi({
-      ...listRoutes,
-      "GET /api/v1/admin/extensions": () =>
-        json(200, {
-          extensions: [{ name: PENDING.name, desired: { state: "enabled" } }],
-          drainSeconds: 30,
-        }),
-    });
-    await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
-    const review = await screen.findByRole("link", { name: P.pending.review });
-    expect(review.getAttribute("href")).toBe(
-      "/admin/plugins/extensions/object-store-s3/permissions",
-    );
-  });
+  it.each([
+    { source: "install", suffix: "/permissions" },
+    { source: "config", suffix: "" },
+  ])(
+    "pending: extensions waiting to run link to their $source approval flow",
+    async ({ source, suffix }) => {
+      stubApi({
+        ...listRoutes,
+        "GET /api/v1/admin/extensions": () =>
+          json(200, {
+            extensions: [{ name: PENDING.name, source, desired: { state: "enabled" } }],
+            drainSeconds: 30,
+          }),
+      });
+      await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
+      const review = await screen.findByRole("link", { name: P.pending.review });
+      expect(review.getAttribute("href")).toBe(
+        `/admin/plugins/extensions/object-store-s3${suffix}`,
+      );
+    },
+  );
 
   it("pending: confirming permissions sends the permissionsHash; rejecting a request sends the reason", async () => {
     const calls = stubApi({

@@ -214,7 +214,12 @@ function Pending({
         {items.map((i) => {
           const name = displayNameOf(i, locale);
           const installed = extensions.find((extension) => extension.name === i.name);
-          const revisionReview = installed !== undefined && installed.desired?.state !== "disabled";
+          const reviewHref =
+            installed?.source === "config"
+              ? `/admin/plugins/extensions/${encodeURIComponent(i.name)}`
+              : installed !== undefined && installed.desired?.state !== "disabled"
+                ? extensionPermissionConfirmHref(i.name)
+                : undefined;
 
           return (
             <ObjectRow
@@ -227,8 +232,8 @@ function Pending({
               meta={[versionLabel(i.latestVersion), i.name, componentsLabel(i.componentCounts)]}
               state={{ label: t("waiting"), tone: "warn" }}
               action={
-                revisionReview
-                  ? { label: t("review"), href: extensionPermissionConfirmHref(i.name) }
+                reviewHref !== undefined
+                  ? { label: t("review"), href: reviewHref }
                   : { label: t("review"), onSelect: () => setReviewing(i) }
               }
             />

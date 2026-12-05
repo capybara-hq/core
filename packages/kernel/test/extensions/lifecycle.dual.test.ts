@@ -14,21 +14,24 @@ import {
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { openExtensionCli } from "../../src/extensions/cli.js";
-import { createLogger } from "../../src/log.js";
+import { PLUGINS_CHANGED_TOPIC } from "../../src/extensions/admin-view.js";
+import { writeSnapshot } from "../../src/extensions/approvals.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { lifePkg } from "../helpers/plugin-packages.js";
 import { revisionApprovalBody } from "../helpers/revision-approval.js";
-import { enableExtensions, eventsOf, PW, runConfig, waitFor } from "../helpers/runs.js";
+import { enableExtensions, eventsOf, PW, waitFor } from "../helpers/runs.js";
 
 /**
  * 插件免重启生命周期的双副本验收（T14，C16）：两个独立进程的副本共享 PG / Redis 与插件目录；
  * 安装记录插件 `life`（工具 `wait` 等共享目录里的 `release` 文件；路由 `/version` 报告该副本跑的版本）。
- * 全部操作经 HTTP，只有「丢消息」一步直接改 PG（不发布）。周期 reconcile 设为 2 秒。
+ * The configured provider is approved through the operator snapshot path. Other writes use HTTP,
+ * except for the lost-message step. Periodic reconciliation runs every two seconds.
  *
  * 1. 上传 v1 → 安装（停用）→ 网页批准 → 启用：两个副本都加载 v1；
  * 2. 工具调用在途时停用：在途副本排空（调用照常拿到 v1 的结果），之后两边都卸下；
@@ -195,28 +198,13 @@ describe("插件生命周期双副本验收", () => {
     // Startup-config extensions are approved by the operator and both replicas converge.
     const mf = (await ok(0, "GET", "/api/v1/admin/extensions/model-fake")) as unknown as View;
     expect(mf.status).toBe("pending_approval");
-    const cli = await openExtensionCli(
-      runConfig(
-        { pg: h.dbUrl, redis: h.redisUrl },
-        { extensions: [MODEL_FAKE], extensionHost: { dir: pluginsDir } },
-      ),
-      createLogger("error"),
-    );
-    try {
-      const declared = cli.inspected.find((item) => item.manifest.name === "model-fake");
-      if (!declared) throw new Error("The model-fake startup declaration is missing");
-      await cli.approvals.approve(
-        declared.manifest.name,
-        declared.manifest.version,
-        declared.permissions,
-        {
-          source: "cli",
-        },
-      );
-      expect(await cli.publishChanged(declared.manifest.name)).toBe(true);
-    } finally {
-      await cli.close();
-    }
+    const [declared] = await ExtensionHost.inspect([MODEL_FAKE], {
+      [KERNEL_FIXTURE_TRUST]: true,
+    });
+    if (!declared) throw new Error("The model-fake startup declaration is missing");
+    const { name, version } = declared.manifest;
+    await writeSnapshot(db, name, version, declared.permissions, { source: "cli" });
+    await redis.publish(`cap:kernel:${PLUGINS_CHANGED_TOPIC}`, JSON.stringify({ plugin: name }));
     await waitFor(
       async () => {
         const v = (await ok(1, "GET", "/api/v1/admin/extensions/model-fake")) as unknown as View;
