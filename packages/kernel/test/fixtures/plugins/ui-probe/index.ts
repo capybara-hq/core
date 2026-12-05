@@ -67,7 +67,8 @@ export default defineExtension(
       tools: ["probe"],
     },
     setup(ctx) {
-      // 工具显示摘要：input.bad 时给非法摘要（内核丢弃并告警），否则给合法摘要
+      // the tool's display summary: an invalid one with input.bad (the kernel drops it and warns),
+      // else a valid one
       ctx.tools.register(
         {
           name: "probe",
@@ -152,7 +153,7 @@ export default defineExtension(
         throw new Error("render exploded with secret detail");
       });
       ctx.ui.view("slow", (args) => {
-        // 不主动结束：等内核超时中止；记一次收到的中止信号
+        // never ends by itself: waits for the kernel's timeout to abort it; records the abort signal
         args.signal.addEventListener("abort", () => {
           state().aborted++;
         });

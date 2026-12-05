@@ -3164,11 +3164,14 @@ export class ExtensionHost {
   }
 
   /**
-   * 待定的配置声明插件（{@link pendingActivations}）：重读 grant，按启动时同一套判定（{@link planAdmission}，
-   * 另加「必需能力此刻要有生效的提供方」）逐个处理；能加载的走与启动相同的加载流程（部署配置、迁移、setup，
-   * setup 时限 `extensionHost.reloadSetupTimeoutSeconds`），失败只记 failed、留着下次重试（T13 → T14 交接）；
-   * 仍被依赖阻塞的改记 pending / dependency。反复直到不动点（加载一个可能放行依赖它的），
-   * 最后对新提供的能力做依赖方连锁（与 {@link reload} 相同）。
+   * The pending config-declared plugins ({@link pendingActivations}): reads their grants again and
+   * decides each by the start's rules ({@link planAdmission}, plus "a required capability has a
+   * live provider now"). One that can load goes through the start's load (deployment config,
+   * migrations, setup within `extensionHost.reloadSetupTimeoutSeconds`); a failure is only
+   * recorded as failed and retried later (T13 → T14 handoff); one still blocked by a dependency is
+   * recorded as pending / dependency. Repeats until nothing changes (loading one may admit its
+   * dependents), then cascades to the dependents of the newly provided capabilities (as
+   * {@link reload} does).
    */
   private async activatePendingNow(): Promise<string[]> {
     if (this.pendingActivations.size === 0) return [];

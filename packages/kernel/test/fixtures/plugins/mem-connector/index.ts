@@ -131,8 +131,9 @@ export default defineExtension(
           return { content: [{ type: "text", text: JSON.stringify(input) }] };
         },
       );
-      // 请求用户输入：先返回 input_required（state 记轮次），续跑时按 ctx.resume 给结果；
-      // rounds 控制连续请求几轮，bad 返回不合规的表单。
+      // asks for user input: returns input_required first (state counts the rounds), then the
+      // result from ctx.resume when resumed; rounds sets how many requests in a row, bad returns an
+      // invalid form.
       ctx.tools.register(
         {
           name: "ask",

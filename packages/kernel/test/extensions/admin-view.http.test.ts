@@ -104,23 +104,22 @@ beforeAll(async () => {
     db,
     "capybara.extension_replica_status, capybara.extension_installs, capybara.extension_blobs, capybara.extension_packages, capybara.extension_permission_snapshots, capybara.audit_events, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
   );
-  const config = (autoApprove: boolean) =>
-    runConfig(
-      { pg: pgc.url, redis: rd.url },
-      {
-        roles: ["api", "worker"],
-        extensions: [MODEL_FAKE, PERM_A, PERM_DEP, SANDBOX_FAKE],
-        extensionPermissions: { autoApprove },
-        extensionHost: { dir: pluginsDir },
-        packages: { maxBytes: MAX_BYTES },
+  // An enabled install record waits for a person: automatic approval (on in this test deployment,
+  // which grants the config-declared extensions and the required pin) refuses a revision with a
+  // permission that has no purpose.
+  const waiting = (name: string) =>
+    pluginTgz({
+      manifest: { name },
+      extension: {
+        purposes: false,
+        manifest: { permissions: { kv: true } },
+        entry: [
+          'import { defineExtension } from "@capybara-hq/plugin-sdk";',
+          `export default defineExtension({ name: "${name}", version: "1.0.0", sdk: "^0.1.0-rc.0", provides: [], permissions: { kv: true }, setup() {} });`,
+        ].join("\n"),
       },
-    );
-  const boot = { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest };
-  // The config-declared extensions and the required bootstrap pin must be granted for the kernel
-  // to serve: a first start grants them automatically (a test deployment). The install records
-  // come after, and the kernel under test approves nothing by itself, so they wait for a person.
-  await (await startKernel(config(true), boot)).close();
-  demo = await pluginTgz({ manifest: { name: "demo-pkg" }, extension: {} });
+    });
+  demo = await waiting("demo-pkg");
   demoHash = sha(demo);
   await installPkg("demo-pkg", demo, "enabled");
   await installPkg(
@@ -128,11 +127,7 @@ beforeAll(async () => {
     await pluginTgz({ manifest: { name: "demo-off" }, extension: {} }),
     "disabled",
   );
-  await installPkg(
-    "demo-late",
-    await pluginTgz({ manifest: { name: "demo-late" }, extension: {} }),
-    "enabled",
-  );
+  await installPkg("demo-late", await waiting("demo-late"), "enabled");
   await installPkg(
     "demo-device",
     await pluginTgz({
@@ -147,7 +142,18 @@ beforeAll(async () => {
     }),
     "disabled",
   );
-  k = await startKernel(config(false), boot);
+  k = await startKernel(
+    runConfig(
+      { pg: pgc.url, redis: rd.url },
+      {
+        roles: ["api", "worker"],
+        extensions: [MODEL_FAKE, PERM_A, PERM_DEP, SANDBOX_FAKE],
+        extensionHost: { dir: pluginsDir },
+        packages: { maxBytes: MAX_BYTES },
+      },
+    ),
+    { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest },
+  );
   const accounts = accountsFor(db);
   await accounts.createLocal({
     login: "root",
@@ -227,7 +233,7 @@ describe("Deployment extension views", () => {
     expect((store as View & { warnings: unknown[] }).warnings).toEqual([]);
 
     const sandbox = all.get("device-fake") as View;
-    // granted at the first start; it waits only for its deployment config
+    // granted automatically at the start; it waits only for its deployment config
     expect(sandbox).toMatchObject({
       source: "config",
       status: "pending_config",
