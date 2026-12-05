@@ -1151,6 +1151,7 @@ export interface DirectorySyncStateTable {
     | "member_failures"
     | "changed_during_sync"
     | "no_longer_eligible"
+    | "lock_lost"
     | null;
   last_error: string | null;
   last_success_at: TsNullable;

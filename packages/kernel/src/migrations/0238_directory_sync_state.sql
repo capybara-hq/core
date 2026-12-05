@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS directory_sync_state (
   last_counts jsonb CHECK (last_counts IS NULL OR jsonb_typeof(last_counts) = 'object'),
   last_error_code text CHECK (last_error_code IN (
     'list_failed', 'page_limit', 'cursor_loop', 'timeout', 'member_failures',
-    'changed_during_sync', 'no_longer_eligible'
+    'changed_during_sync', 'no_longer_eligible', 'lock_lost'
   )),
   last_error text CHECK (last_error IS NULL OR char_length(last_error) <= 500),
   last_success_at timestamptz,

@@ -36,7 +36,8 @@ export type DirectorySyncErrorCode =
   | "timeout"
   | "member_failures"
   | "changed_during_sync"
-  | "no_longer_eligible";
+  | "no_longer_eligible"
+  | "lock_lost";
 
 export type DirectorySyncCounts = DirectorySyncCountsJson;
 

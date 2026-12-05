@@ -87,7 +87,7 @@ reference for Part 4 and are deleted in Task 12.
 **Interfaces:**
 - Produces:
   - `type DirectorySyncOutcome = "synced" | "partial" | "removal_blocked" | "failed"`
-  - `type DirectorySyncErrorCode = "list_failed" | "page_limit" | "cursor_loop" | "timeout" | "member_failures" | "changed_during_sync" | "no_longer_eligible"`
+  - `type DirectorySyncErrorCode = "list_failed" | "page_limit" | "cursor_loop" | "timeout" | "member_failures" | "changed_during_sync" | "no_longer_eligible" | "lock_lost"`
   - `interface DirectorySyncState { orgId: string; plugin: string; runningSince: string | null; running: boolean; lastStartedAt: string | null; lastFinishedAt: string | null; lastTrigger: DirectorySyncTrigger | null; lastOutcome: DirectorySyncOutcome | null; lastCounts: { added: number; removed: number; failed: number; total: number; skippedLastOwner: number } | null; lastErrorCode: DirectorySyncErrorCode | null; lastError: string | null; lastSuccessAt: string | null; consecutiveFailures: number; people: number }`
   - `class DirectorySyncStates` (`@Injectable`): `markStarted(orgId, plugin, trigger, now): Promise<Date>` (returns the run's start), `markFinished(orgId, plugin, startedAt, result: { outcome; counts; errorCode?; error? }, now): Promise<boolean>` (`@Transactional()`, called in the transaction that writes the `org.directory.synced` audit row; writes only while the row's `last_started_at` is `startedAt`, false when a newer run took over), `get(orgId, plugin, now): Promise<DirectorySyncState | null>` (`running` while `running_since` is set and younger than the lock TTL or the run's lock is still held; `people` from `memberships.source = 'directory:<plugin>'`), `listForPlugin(plugin, { cursor, attention }): Promise<{ items: DirectorySyncOrgRow[]; next: string | null }>` (inside `asPlatform`).
   - `function redactSyncError(message: string, secrets: readonly string[]): string`: truncates to
@@ -112,7 +112,8 @@ reference for Part 4 and are deleted in Task 12.
   - `stale running_since reads as not running`: `markStarted` with `now` minus the lock TTL minus
     1 s gives `running: false` (unless the run's lock is still held).
   - Added after review: a run that lost its lock does not overwrite a newer run's state; a lost
-    lock during the listing records `partial`; a throw after `markStarted` records the outcome
+    lock during the listing or before the removals records `partial` with `lock_lost` (code
+    approved by the maintainer after review); a throw after `markStarted` records the outcome
     outside the failed transaction; a copy org echoing the platform's secret stores it masked;
     `redactSyncError` unit tests (`directory-sync-redact.test.ts`, in `unit-tests.json`).
 - [ ] **Step 3: Write the failing RLS test** `directory-sync-state.rls.test.ts`: org B's scope reads

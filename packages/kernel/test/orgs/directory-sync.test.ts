@@ -1496,10 +1496,48 @@ describe("directory sync state: interrupted runs and secrets", () => {
     });
     expect(await stateOf(orgId)).toMatchObject({
       lastOutcome: "partial",
-      lastErrorCode: null,
+      lastErrorCode: "lock_lost",
       lastError: null,
       consecutiveFailures: 0,
       running: false,
+    });
+  });
+
+  it("a run that loses its lock before its removals removes nobody and records lock_lost", async () => {
+    const { orgId, book } = await setupOrg();
+    book.members = [person("lr-1"), person("lr-2")];
+    expect(await sync(orgId)).toMatchObject({ added: 2, partial: false });
+    book.members = [person("lr-1")];
+    const lost = new AbortController();
+    const dirty = directorySyncDirtyKey(orgId, "dir-mini");
+    // the listing is done when the run reads the dirty flag: the lock lapses right then
+    const lapsing = new Proxy(redis, {
+      get(target, prop) {
+        if (prop === "get") {
+          return async (key: string) => {
+            if (key === dirty) lost.abort();
+            return target.get(key);
+          };
+        }
+        const v = Reflect.get(target, prop, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const directory = directorySyncFor(k, {
+      redis: lapsing,
+      lockService: {
+        acquire: async () => ({ lost: lost.signal, release: async () => {} }),
+      } as never,
+    });
+    expect(await sync(orgId, "dir-mini", undefined, directory)).toMatchObject({
+      removed: 0,
+      partial: true,
+    });
+    expect(lost.signal.aborted).toBe(true);
+    expect(await stateOf(orgId)).toMatchObject({
+      lastOutcome: "partial",
+      lastErrorCode: "lock_lost",
+      people: 2,
     });
   });
 

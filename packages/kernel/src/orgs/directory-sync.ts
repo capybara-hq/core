@@ -594,8 +594,11 @@ export class DirectorySync {
       const trigger = opts.trigger ?? "manual";
       let partial = !listed || counts.failed > 0;
       /** Why a listed round is partial (the stored error code). */
-      let partialCode: DirectorySyncErrorCode | undefined =
-        listed && counts.failed > 0 ? "member_failures" : undefined;
+      let partialCode: DirectorySyncErrorCode | undefined = lockLost
+        ? "lock_lost"
+        : listed && counts.failed > 0
+          ? "member_failures"
+          : undefined;
       let removalBlocked = false;
       if (!partial) {
         // Re-check before removals: the plugin may have been switched off or the org's config may
@@ -680,7 +683,9 @@ export class DirectorySync {
         }
         for (const c of removalBlocked ? [] : planned) {
           if (signal.aborted) {
+            // the lock lapsed: another run may hold it now, so this one stops removing
             partial = true;
+            partialCode = "lock_lost";
             break;
           }
           const outcome = await this.offboardOne(orgId, plugin, source, c.account_id);
@@ -738,7 +743,9 @@ export class DirectorySync {
       await this.recordInterrupted(orgId, plugin, startedAt, config, {
         outcome: listed || lockLost ? "partial" : "failed",
         counts: { ...counts },
-        ...(listFailure !== undefined && !listed && { errorCode: listFailure.code }),
+        ...(listFailure !== undefined && !listed
+          ? { errorCode: listFailure.code }
+          : signal.aborted && { errorCode: "lock_lost" as const }),
         message: err instanceof Error ? err.message : String(err),
       });
       throw err;

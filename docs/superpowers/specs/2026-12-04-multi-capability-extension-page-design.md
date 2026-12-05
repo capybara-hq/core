@@ -148,7 +148,7 @@ CREATE TABLE IF NOT EXISTS directory_sync_state (
   last_trigger    text,                 -- schedule | changed | manual
   last_outcome    text,                 -- synced | partial | removal_blocked | failed
   last_counts     jsonb,                -- added, removed, failed, total, skippedLastOwner
-  last_error_code text,                 -- kernel words: list_failed, page_limit, cursor_loop, timeout, member_failures, changed_during_sync, no_longer_eligible
+  last_error_code text,                 -- kernel words: list_failed, page_limit, cursor_loop, timeout, member_failures, changed_during_sync, no_longer_eligible, lock_lost
   last_error      text,                 -- the extension's message, truncated to 500 chars, never a config value
   last_success_at timestamptz,
   consecutive_failures int NOT NULL DEFAULT 0,
@@ -163,7 +163,9 @@ CREATE TABLE IF NOT EXISTS directory_sync_state (
   its lock lapses, and a long run that renews its lock still reads as running. At the end it writes
   the outcome in the transaction that writes the `org.directory.synced` audit row, only while the
   row's `last_started_at` is still this run's start: a run that lost its lock never overwrites a
-  newer run's state. A listing stopped by a lost lock is `partial`, not `list_failed`. A run that
+  newer run's state. A run that loses its lock (the lease's
+  signal aborts) during the listing or the removals stops, removes nobody further and records
+  `partial` with `lock_lost`, not `list_failed`. A run that
   throws after the listing (a database error, the outcome write itself) records `partial` or
   `failed` with the redacted message in a separate transaction, then rethrows. The listing `catch`
   keeps its classified reason instead of only logging it. Silent skips (`not_configured`,
