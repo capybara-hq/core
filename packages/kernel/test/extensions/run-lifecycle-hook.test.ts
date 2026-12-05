@@ -8,7 +8,6 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { SchedulerRegistry } from "@nestjs/schedule";
-import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { TriggerDispatcher } from "../../src/automations/events/dispatcher.js";
 import { TriggerEventSweepJob } from "../../src/automations/events/sweep.job.js";
@@ -16,6 +15,8 @@ import { AUTOMATION_SCAN_JOB, TRIGGER_EVENT_SWEEP_JOB } from "../../src/automati
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { LifecycleHooks } from "../../src/extensions/lifecycle-hooks.js";
+import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
+import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import {
   LIFECYCLE_QUEUE,
   RUN_LIFECYCLE_JOB,
@@ -543,25 +544,36 @@ describe("run.lifecycle: offer_declined", () => {
     expect(await told()).toEqual([expected("expired", e)]);
   });
 
-  it("a plugin that did not declare run.lifecycle is told nothing", async () => {
-    await sql`UPDATE capybara.extension_permission_snapshots
-      SET permissions = jsonb_set(permissions, '{permissions,hooks}', '[]'::jsonb)
-      WHERE plugin = ${SOURCE}`.execute(raw);
+  it("owes no decline notice after the source's run.lifecycle grant is withdrawn", async () => {
+    const [grant] = await k.app.get(ExtensionRevisionGrants).forPlugin(SOURCE);
+    if (!grant) throw new Error("The source has a revision grant");
+    const hookKey = "permissions.hooks:run.lifecycle";
+    const revoked = await k.app
+      .get(ExtensionRevocations)
+      .revokeKeys(grant.revision, [hookKey], { accountId: null });
+    expect(revoked.withdrawn).toEqual([hookKey]);
+
     await setRule("off");
-    const { eventId: e } = await assign();
-    await dispatch(e);
-    const state = await db
-      .selectFrom("trigger_events")
-      .select("state")
-      .where("id", "=", e)
-      .executeTakeFirstOrThrow();
-    expect(state.state).toBe("dispatched");
-    const owed = await db
-      .selectFrom("outbox")
-      .select("job_id")
-      .where("job_id", "=", runLifecycleJobId({ id: e, phase: "offer_declined" }))
-      .execute();
-    expect(owed).toEqual([]);
-    expect(sourceProbe().lifecycle).toEqual([]);
+    const { eventId } = await assign();
+    // Keep any accidentally owed notice observable in the outbox.
+    holdLifecycleOutbox = true;
+    try {
+      await dispatch(eventId);
+      const state = await db
+        .selectFrom("trigger_events")
+        .select("state")
+        .where("id", "=", eventId)
+        .executeTakeFirstOrThrow();
+      expect(state.state).toBe("dispatched");
+      const owed = await db
+        .selectFrom("outbox")
+        .select("job_id")
+        .where("job_id", "=", runLifecycleJobId({ id: eventId, phase: "offer_declined" }))
+        .execute();
+      expect(owed).toEqual([]);
+      expect(sourceProbe().lifecycle).toEqual([]);
+    } finally {
+      holdLifecycleOutbox = false;
+    }
   });
 });
