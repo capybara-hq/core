@@ -378,6 +378,19 @@ configuration actions on the 个性化 pages are absent, not disabled. Members' 
 
 - [x] Mark each admin configuration action. The PR body lists them.
 
+### Task W3.3: The admin channel form on touch (follow-up)
+
+**Files:**
+- Modify: `channels/new/view.tsx` (the admin path: `DesktopOnly` with the notice as fallback),
+  `AgentChannels.tsx` (an admin's "Connect channel" desktop-only)
+- Create: `components/shell/desktop-only-notice.ts` (`useDesktopOnlyNotice`, shared with
+  `AppFrame`)
+- Test: `channels.test.tsx`, `agent-page-sections.test.tsx`
+
+- [x] On touch an admin gets the notice on `/channels/new` and no "Connect channel" on the agent
+  page; a member's form and their own "Connect channel" stay. The connection detail was already
+  covered in W3.2.
+
 ## Order and PRs
 
 | Wave | Starts | Depends on | PR |

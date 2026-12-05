@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, CardGrid, Stack, Text } from "@capybara-hq/design";
+import { Button, CardGrid, DesktopOnly, Stack, Text } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { useRouter } from "../i18n/navigation";
 import type { ChannelConnection } from "../lib/channels";
@@ -42,10 +42,13 @@ export function AgentChannels({
   // "Connect channel": an org admin, or the agent's owner while the org lets members connect channels
   const canConnect = admin || (membersConnect && ownerAccountId === me.account.id);
   if (!loading && channels === null && !admin) return null;
+  // An admin's channel form is configuration, absent on a touch device (design §6.72); the
+  // owner's member form stays
   const connect = {
     label: t("connect"),
     variant: "default" as const,
     onSelect: () => router.push(newChannelHref(agentId)),
+    ...(admin && { desktopOnly: true }),
   };
   const empty = !loading && channels?.length === 0;
   return (
@@ -59,9 +62,17 @@ export function AgentChannels({
             </Text>
           </Stack>
           {canConnect && (loading || (channels !== null && !empty)) ? (
-            <Button onClick={connect.onSelect} disabled={loading}>
-              {t("connect")}
-            </Button>
+            admin ? (
+              <DesktopOnly>
+                <Button onClick={connect.onSelect} disabled={loading}>
+                  {t("connect")}
+                </Button>
+              </DesktopOnly>
+            ) : (
+              <Button onClick={connect.onSelect} disabled={loading}>
+                {t("connect")}
+              </Button>
+            )
           ) : null}
         </Stack>
         {!loading && channels === null ? (

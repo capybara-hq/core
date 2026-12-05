@@ -276,6 +276,39 @@ Decision log:
 - 2026-12-05 maintainer: the sub-pages keep their current layouts; the plugins cards variant is
   withdrawn. Each sub-page keeps its own head (title, actions, tabs, search) with the sub-nav
   beside it; the search sits on the section tabs row (`SettingsPage`).
+- 2026-12-05 (review of core#1515): turning `channelsMemberConnect` off leaves member
+  connections running. Until it is on again a member may only disable or delete their own
+  connection; the same holds once its agent is no longer theirs (moved, given to another owner
+  or deleted: `channel.not_owner`). Another person's connection shows `hasError`, not the error
+  text, and its agent only when the member can see that agent (§4.1).
+- 2026-12-05: on touch an admin's `/channels/new` shows "Manage this on a computer" in place of
+  the form: the admin form's setup guide picks the inbound mode, so it cannot run with its admin
+  parts left out. A member's form stays on touch, and the admins' "Connect channel" entries are
+  absent there (design §6.72).
+
+Delivered (#54, tracker summary):
+
+- **Design:** core#1430 (spec and `/dev/ui` prototype) and core#1514 (plan).
+- **Wave K, kernel:** core#1515.
+  - `channels.connect` for members, with the owner and agent checks re-run under the org lock.
+  - The org switch `channelsMemberConnect`, which an API token may only turn off.
+  - The member projection of other people's connections.
+- **Wave W1, web nav:** core#1516.
+  - 个性化 / Customize in the sidebar, rail and drawer, with the section nav on Skills and
+    Connectors.
+  - The org settings gear.
+  - `ListPage.sectionNav`.
+- **Wave W2, Channels and Plugins:** core#1520.
+  - Channels and Plugins inside 个性化, with member views, the organization settings switch and
+    touch-readable pages.
+  - The prototype removed.
+  - The re-review follow-ups.
+- **Wave W3, design marker:** core#1524.
+  - `desktopOnly` / `DesktopOnly` (design spec §6.72).
+  - The admin configuration actions of the four pages absent on touch.
+- **Touch follow-up:** the admin path of `/channels/new` on touch and the agent page's "Connect
+  channel" (this change).
+- **Open follow-up:** `/plugins/<name>` for members (see above).
 
 ## Rollout
 
