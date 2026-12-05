@@ -110,7 +110,7 @@ function InventoryRead() {
 }
 
 function ShadowDetail({ row, t }: { row: PermissionInventoryEntry; t: T }) {
-  const withdrawn = row.grant?.withdrawn.length ? row.grant.withdrawn : row.decision.refusedKeys;
+  const withdrawn = row.grant?.withdrawn ?? [];
   return (
     <Stack gap={4}>
       <Text>{t(row.decision.wouldServe ? "wouldServe" : "wouldWait")}</Text>
@@ -125,9 +125,18 @@ function ShadowDetail({ row, t }: { row: PermissionInventoryEntry; t: T }) {
           <Text tone="muted">
             {t("replica", {
               replica: execution.replicaId,
+              version: versionLabel(execution.version),
               placement: t(`placement.${execution.would}`),
             })}
           </Text>
+          {execution.diverges && <Text tone="warn">{t("placementDiffers")}</Text>}
+          {execution.hostReasonRetired && <Text tone="warn">{t("hostReasonRetired")}</Text>}
+          {Object.entries(execution.uncovered).map(([realm, keys]) => (
+            <Stack key={realm} gap={4}>
+              <Text tone="warn">{t("uncovered", { realm: t(`realm.${realm}`) })}</Text>
+              <CodeBlock text={keys.join("\n")} />
+            </Stack>
+          ))}
           {execution.host !== "available" && (
             <Text tone="warn">
               {t(execution.host === "not_configured" ? "replicaNoSupervisor" : "replicaFailing", {

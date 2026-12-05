@@ -6174,8 +6174,16 @@
         "wouldServe": "Would serve",
         "wouldWait": "Would wait for review",
         "differs": "Differs from current approval",
-        "replica": "{replica} · {placement}",
+        "replica": "{replica} · {version} · {placement}",
         "replicaNoSupervisor": "{replica} has no isolation supervisor",
+        "placementDiffers": "Placement differs from the current runtime",
+        "hostReasonRetired": "The previous approval to run without isolation was withdrawn. Review this revision again.",
+        "uncovered": "{realm} permissions that need approval",
+        "realm": {
+          "server": "Server",
+          "browser": "Browser",
+          "device": "Device"
+        },
         "replicaFailing": "{replica} failed its isolation check",
         "unsupportedHost": "Unsupported host",
         "artifact": "Revision details",

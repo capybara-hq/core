@@ -466,8 +466,6 @@ const decision = (status: PermissionStatus, wouldServe: boolean) => ({
   legacy: "approved" as const,
   wouldServe,
   diverges: !wouldServe,
-  refusedKeys: [],
-  missingPurposes: [],
 });
 
 const revision = { version: "1.2.0", sha512: "a".repeat(128) };
@@ -487,10 +485,7 @@ const PERMISSION_INVENTORY: PermissionInventory = {
       ...inventoryBase,
       plugin: "team-reports",
       status: "missing_purposes",
-      decision: {
-        ...decision("missing_purposes", false),
-        missingPurposes: ["permissions.storage"],
-      },
+      decision: decision("missing_purposes", false),
     },
     {
       ...inventoryBase,
@@ -500,9 +495,12 @@ const PERMISSION_INVENTORY: PermissionInventory = {
       executions: [
         {
           replicaId: "gateway-1",
+          version: "1.1.0",
           host: "not_configured",
           would: "unavailable",
           diverges: true,
+          uncovered: { server: ["host.no-isolation"] },
+          hostReasonRetired: true,
         },
       ],
     },

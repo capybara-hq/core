@@ -17,8 +17,11 @@ export type PermissionStatus =
   | "unknown_digest"
   | "unreadable";
 
+type ExecutionRealm = "server" | "browser" | "device";
+
 interface ShadowExecution {
   replicaId: string;
+  version: string;
   host: "available" | "not_configured" | "failing";
   would:
     | "in_process"
@@ -28,6 +31,8 @@ interface ShadowExecution {
     | "client_only"
     | "declarative";
   diverges: boolean;
+  uncovered: Partial<Record<ExecutionRealm, string[]>>;
+  hostReasonRetired: boolean;
 }
 
 export interface PermissionInventoryEntry {
@@ -42,8 +47,6 @@ export interface PermissionInventoryEntry {
     legacy: "approved" | "pending";
     wouldServe: boolean;
     diverges: boolean;
-    refusedKeys: string[];
-    missingPurposes: string[];
   };
   grant: { withdrawn: string[]; serving: string[] } | null;
   candidate: Revision | null;
@@ -62,7 +65,9 @@ export const hasUnsupportedHost = (entry: PermissionInventoryEntry) =>
   entry.executions.some((execution) => execution.would === "unavailable");
 
 export const isPendingRevision = (entry: PermissionInventoryEntry) =>
-  entry.candidate !== null || !entry.decision.wouldServe || hasUnsupportedHost(entry);
+  entry.candidate !== null ||
+  !entry.decision.wouldServe ||
+  entry.executions.some(({ would }) => would === "unavailable" || would === "pending_review");
 
 export const inventoryPluginHref = (entry: PermissionInventoryEntry) =>
   entry.catalogItemId === null

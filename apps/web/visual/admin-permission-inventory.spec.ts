@@ -21,6 +21,9 @@ for (const [locale, messages] of [
         await expect(page.getByText(copy.status.missing_purposes, { exact: true })).toBeVisible();
         await expect(page.getByText(copy.unsupportedHost, { exact: true })).toBeVisible();
         if (view === "inventory") {
+          await expect(page.getByText(/gateway-1 · v1\.1\.0 ·/)).toBeVisible();
+          await expect(page.getByText(copy.hostReasonRetired, { exact: true })).toBeVisible();
+          await expect(page.getByText("host.no-isolation", { exact: true })).toBeVisible();
           await expect(
             page.getByText(copy.status.partially_revoked, { exact: true }),
           ).toBeVisible();

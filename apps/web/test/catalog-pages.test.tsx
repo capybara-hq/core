@@ -4313,6 +4313,9 @@ describe("permission inventory views", () => {
     expect(await screen.findByText("Republish with purposes")).toBeTruthy();
     expect(screen.getByText("Unsupported host")).toBeTruthy();
     expect(screen.getByText("gateway-1 has no isolation supervisor")).toBeTruthy();
+    expect(screen.getByText("gateway-1 · v1.1.0 · Unavailable")).toBeTruthy();
+    expect(screen.getByText("Server permissions that need approval")).toBeTruthy();
+    expect(screen.getByText("host.no-isolation")).toBeTruthy();
     expect(screen.getByText("Partially revoked")).toBeTruthy();
     expect(screen.getByText("permissions.tools:publish_ticket")).toBeTruthy();
     expect(screen.getByText("permissions.tools:read_ticket")).toBeTruthy();

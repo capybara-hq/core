@@ -6162,8 +6162,16 @@
         "wouldServe": "将提供服务",
         "wouldWait": "将等待审阅",
         "differs": "与现行审批不同",
-        "replica": "{replica} · {placement}",
+        "replica": "{replica} · {version} · {placement}",
         "replicaNoSupervisor": "副本 {replica} 未配置隔离守护进程",
+        "placementDiffers": "与当前运行方式不同",
+        "hostReasonRetired": "此前允许无隔离运行的权限已收回，请重新审核此版本。",
+        "uncovered": "{realm}端待批准的权限",
+        "realm": {
+          "server": "服务",
+          "browser": "浏览器",
+          "device": "设备"
+        },
         "replicaFailing": "副本 {replica} 未通过隔离检查",
         "unsupportedHost": "宿主机不受支持",
         "artifact": "版本详情",
