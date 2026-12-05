@@ -27,7 +27,7 @@ ticket.
 | `<legacy>` | the previous application login (`capybara.bootstrap_legacy_role`) | `capybara` | `capybara` (not a superuser) |
 | `<pghost>` | the PostgreSQL host name the kernel containers use | `postgres` | `pgvector` |
 | `<network>` | a Docker network that reaches `<pghost>` | `<project>_default` | `meta1` (external) |
-| `<pgimage>` | the image the PostgreSQL container runs, for one-off `psql` probes | `docker compose config --format json \| jq -r .services.postgres.image` | `docker inspect -f '{{.Config.Image}}' pgvector` |
+| `<pgimage>` | the image (ID) the PostgreSQL container runs, for one-off `psql` probes | `docker inspect -f '{{.Image}}' "$(docker compose ps -q postgres)"` | `docker inspect -f '{{.Image}}' pgvector` |
 | `<version>` | the conversion release | | |
 | `<release>` | a directory holding the new release's `compose.yaml` and `db-roles.sql` (both from `docker/` at the release tag) | | |
 | `<credentials-dir>` | the host directory mounted as `db.extensionCredentialsDir` | | |
@@ -42,8 +42,8 @@ pgx() { docker compose exec -T postgres "$@"; }
 pgx() { docker exec -i pgvector "$@"; }
 ```
 
-Every `psql` below runs as `pgx psql -X -U <admin> -d <db> -v ON_ERROR_STOP=1` unless a step says
-otherwise. The numbered sections are the steps, in order ("step 3" is section 3).
+Run the shell steps in `bash` (they use bash parameter expansion). Every `psql` below runs as
+`pgx psql -X -U <admin> -d <db> -v ON_ERROR_STOP=1` unless a step says otherwise. The numbered sections are the steps, in order ("step 3" is section 3).
 
 **Secrets.** Never type a password on a command line. Read one into the environment without
 echoing it, use it, and unset it:
@@ -117,12 +117,7 @@ never read.
 2. PostgreSQL is 16 or newer (prod: 17), as step 0 showed.
 3. The master key (`CAPYBARA_MASTER_KEY`) stays the same through the upgrade: the new passwords are
    sealed with it. If a master key rotation is planned, do it in another window.
-4. Generate the provisioner password now (hexadecimal, like the other role passwords); it goes into
-   `<dir>/.env` in step 3:
-
-   ```sh
-   openssl rand -hex 32
-   ```
+4. The provisioner password is generated straight into `<dir>/.env` in step 3, never shown.
 
 5. **The cluster rule.** Extension logins are cluster-wide roles, so every database of the cluster
    must refuse `CONNECT` to PUBLIC; the new release refuses to migrate or start otherwise. List the
@@ -148,12 +143,16 @@ never read.
    ```
 
    `pg_hba.conf` rules are extra hardening; they do not satisfy the check, which reads the ACL.
-   Record the Capybara database's owner and ACL before the change (step 12 recreates it with this
-   owner):
+   Record the Capybara database's owner, encoding, locale, ACL and settings before the change
+   (keep the output: a rollback in step 12 recreates the database with them):
 
    ```sql
-   SELECT pg_get_userbyid(datdba) AS owner, datacl FROM pg_database
-   WHERE datname = current_database();                    -- prod: capybara, {=c/capybara,...}
+   SELECT pg_get_userbyid(datdba) AS owner, pg_encoding_to_char(encoding) AS encoding,
+     datlocprovider, datcollate, datctype, datacl
+   FROM pg_database WHERE datname = current_database();  -- prod: capybara, ..., {=c/capybara,...}
+   -- settings of the database (rolname empty) and of roles in it
+   SELECT r.rolname, s.setconfig FROM pg_db_role_setting s LEFT JOIN pg_roles r ON r.oid = s.setrole
+   WHERE s.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database());
    ```
 
 6. Inventory, for comparison after the conversion:
@@ -284,8 +283,19 @@ cp <release>/compose.yaml <release>/db-roles.sql <dir>/
 ```
 
 In `<dir>/.env` (root-owned, mode `0600`): set `CAPYBARA_VERSION=<version>` (or remove a pin so
-the new compose default applies) and add `CAPYBARA_DB_PROVISIONER_PASSWORD=<provisioner password>`
-from step 1.4. Then:
+the new compose default applies). Generate the provisioner password straight into it, without
+showing it (hexadecimal, like the other role passwords), and derive its URL for step 6:
+
+```sh
+cd <dir>
+grep -q '^CAPYBARA_DB_PROVISIONER_PASSWORD=' .env ||
+  printf 'CAPYBARA_DB_PROVISIONER_PASSWORD=%s\n' "$(openssl rand -hex 32)" >> .env
+grep -q '^CAPYBARA_DB__PROVISIONER_URL=' .env ||
+  printf 'CAPYBARA_DB__PROVISIONER_URL=postgres://capybara_provisioner:%s@<pghost>:5432/<db>\n' \
+    "$(grep -m1 '^CAPYBARA_DB_PROVISIONER_PASSWORD=' .env | cut -d= -f2-)" >> .env
+```
+
+Then:
 
 ```sh
 docker compose config --quiet          # validates without printing secrets
@@ -308,13 +318,18 @@ provisioner password in a `set_config` call.
 ```sql
 SHOW log_statement;                -- must be none or ddl (set_config is neither)
 SHOW log_min_duration_statement;   -- must be -1, or high enough that the run cannot reach it
-SELECT rolname, setconfig FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole
-WHERE setconfig::text ~ 'log_';    -- no per-role or per-database override for <admin>
+SELECT r.rolname, s.setconfig FROM pg_db_role_setting s LEFT JOIN pg_roles r ON r.oid = s.setrole
+WHERE s.setconfig::text ~ 'log_';  -- no override for <admin> or for <db> (rolname empty)
 ```
 
 If statements are logged (`all` or `mod`, or a low duration threshold), turn it off for that
 session only: add `SET log_statement = 'none'; SET log_min_duration_statement = -1;` as the first
 lines of the preamble (allowed for a superuser), or run step 4 when the setting is off server-wide.
+`db-roles.sql` turns a failed `ALTER ROLE … PASSWORD` into an error without the statement, but an
+error raised elsewhere in the script while the preamble's values are set can still reach the
+server log with its context whatever `log_statement` says: if step 4 fails, read the server log
+for the run's time and, if a password shows, generate a new provisioner password (delete both
+lines from `.env` and redo step 3's two commands) before retrying.
 
 Bundled Compose (add the two `SET` lines to the service's preamble the same way if needed):
 
@@ -426,7 +441,7 @@ where a Compose file names it. So:
   If the deployment reads kernel config from a config file or Nacos (`CONFIG_SOURCE`), set
   `db.mode: split` there for every role instead (environment wins over file and Nacos, so remove
   conflicting variables), and the URLs below wherever that deployment keeps secrets.
-- `<dir>/.env`: `CAPYBARA_DB__PROVISIONER_URL=postgres://capybara_provisioner:<provisioner password>@<pghost>:5432/<db>`.
+- `<dir>/.env`: `CAPYBARA_DB__PROVISIONER_URL` (step 3 wrote it, host `<pghost>`).
   The release's `compose.yaml` passes it to `init`; the override passes it to the worker. Never
   give it to `api`, `gateway` or `web`. The worker refuses to start in split mode without it.
 - Keep `CAPYBARA_DB__MIGRATION_URL=postgres://capybara_owner:<owner password>@<pghost>:5432/<db>`
@@ -468,35 +483,35 @@ Step 7 converts the database; a wrong password or a `pg_hba.conf` rule that refu
 logins should show now. As `<admin>`, read the rules the server applies:
 
 ```sql
-SELECT type, database, user_name, address, auth_method FROM pg_hba_file_rules ORDER BY line_number;
+SELECT rule_number, type, database, user_name, address, netmask, auth_method, error
+FROM pg_hba_file_rules ORDER BY rule_number;              -- no row with an error
 -- the kernel's network must reach <db> with scram-sha-256 (or md5) for capybara_provisioner,
 -- capybara_owner, capybara_runtime, <admin> and the cap_ext_* logins (often an `all` row)
 ```
 
-Then probe each URL `init` uses, from a container on `<network>`, like the kernel containers
-connect. Each URL is read from `.env` and passed by environment, split into libpq variables inside
-the container, so no password appears in a command line (passwords are hexadecimal, so not
-URL-encoded):
+Then probe each URL exactly as `init` receives it (read from `docker compose config`), from a
+container on `<network>`, like the kernel containers connect. Each URL is passed by environment and
+split, percent-decoded, into libpq variables inside the container (the PostgreSQL image is
+Debian-based and has bash), so no password appears in a command line:
 
 ```sh
 cd <dir>
-img=$(docker inspect -f '{{.Config.Image}}' pgvector)     # bundled: <pgimage> from the table
+img=$(docker inspect -f '{{.Image}}' pgvector)      # bundled: <pgimage> from the table
 for key in CAPYBARA_DB__PROVISIONER_URL CAPYBARA_DB__MIGRATION_URL \
     CAPYBARA_DB__EXTENSION_PROVISIONING_URL CAPYBARA_DB__URL; do
-  DBURL="$(grep -m1 "^$key=" .env | cut -d= -f2-)" \
-    docker run --rm --network <network> -e DBURL "$img" sh -c '
+  DBURL="$(docker compose config --format json \
+      | jq -r --arg k "$key" '.services.init.environment[$k] // ""')" \
+    docker run --rm --network <network> -e DBURL "$img" bash -c '
+      dec() { printf "%b" "${1//%/\\x}"; }
+      [ -n "$DBURL" ] || { echo "not set for init"; exit 1; }
       u=${DBURL#*://}; cred=${u%%@*}; rest=${u#*@}; hostport=${rest%%/*}
-      export PGUSER=${cred%%:*} PGPASSWORD=${cred#*:} PGHOST=${hostport%%:*}
-      db=${rest#*/}; export PGDATABASE=${db%%\?*}
-      case $hostport in *:*) export PGPORT=${hostport#*:};; esac
+      export PGUSER="$(dec "${cred%%:*}")" PGPASSWORD="$(dec "${cred#*:}")" PGHOST="${hostport%%:*}"
+      db=${rest#*/}; export PGDATABASE="$(dec "${db%%\?*}")"
+      case $hostport in *:*) export PGPORT="${hostport#*:}";; esac
       psql -XAtc "select current_user"' || echo "FAILED: $key"
 done
-unset DBURL
 # expected, in order: capybara_provisioner, capybara_owner, <admin>, capybara_runtime
 ```
-
-(If `CAPYBARA_DB__URL` lives in a Compose file rather than `.env`, probe it the same way with the
-value read from there.)
 
 ## 7. Run the new release's `init` once
 
@@ -617,7 +632,7 @@ never through the server container's own socket or `127.0.0.1`, which the image 
 password travels in the environment, not in the command line:
 
 ```sh
-img=$(docker inspect -f '{{.Config.Image}}' pgvector)     # bundled: <pgimage> from the table
+img=$(docker inspect -f '{{.Image}}' pgvector)      # bundled: <pgimage> from the table
 PGPASSWORD="$(cat <backup>/credentials/<extension>.password)" \
   docker run --rm --network <network> -e PGPASSWORD "$img" \
   psql -h <pghost> -U <login> -d <db> -c 'select 1'
@@ -638,11 +653,13 @@ it in its environment. `docker compose config --quiet`, then:
 
 ```sh
 docker compose up -d                 # runs init once more: converts nothing, reconciles again
-docker compose rm -f init            # drop the exited init container (its environment)
 docker compose ps
-docker compose logs --since 10m init | tail -n 40     # "Every active extension login is ready",
-                                                      # no "warning: the database login of"
+docker compose logs init > <backup>/init-up.log       # keep init's output before removing it
+grep -E 'Every active extension login is ready|warning: the database login of|failed:' \
+  <backup>/init-up.log                                # the first, and neither of the others
 ```
+
+Step 11 removes the exited `init` container once its log is kept.
 
 Then check that the extensions load and the relay claims:
 
@@ -678,7 +695,8 @@ window closes):
 shred -u <credentials-dir>/*.password && rmdir <credentials-dir>
 ```
 
-Confirm no container keeps the superuser URL:
+Remove the exited `init` container (its log is in `<backup>/init-up.log`):
+`docker compose rm -f init`. Confirm no container keeps the superuser URL:
 `docker ps -aq | xargs -r docker inspect -f '{{.Name}} {{range .Config.Env}}{{println .}}{{end}}' | grep -c EXTENSION_PROVISIONING_URL`
 prints `0`.
 
@@ -733,14 +751,23 @@ longer work**. Restore the window dump, in this order, and start the old release
    CREATE ROLE capybara_extensions NOLOGIN;      -- as <admin>, on <db> or any database
    ```
 
-3. Restore `<backup>/window.dump` with nothing connected. The database gets the owner recorded in
-   step 1.5 (prod: `capybara`) and the restore runs in one transaction:
+3. Restore `<backup>/window.dump` with nothing connected. The database gets the owner, encoding
+   and locale recorded in step 1.5 (prod owner: `capybara`), and the restore runs in one
+   transaction:
 
    ```sh
    pgx dropdb -U <admin> --force <db>
-   pgx createdb -U <admin> -T template0 -O <owner> <db>
+   pgx createdb -U <admin> -T template0 -O <owner> -E <encoding> \
+     --lc-collate=<datcollate> --lc-ctype=<datctype> <db>     # an icu provider (datlocprovider i):
+                                                               # also --locale-provider=icu --icu-locale=…
    pgx pg_restore -U <admin> -d <db> --exit-on-error --single-transaction < <backup>/window.dump
    ```
+
+   If the single-transaction restore fails with `out of shared memory` (too many locks for
+   `max_locks_per_transaction`), drop and create the database again the same way and restore
+   without `--single-transaction`, keeping `--exit-on-error`. Then reapply the settings step 1.5
+   recorded: `ALTER DATABASE <db> SET <name> = <value>;` for each database setting and
+   `ALTER ROLE <role> IN DATABASE <db> SET <name> = <value>;` for each per-role one.
 
 4. Replay the database ACL. `createdb` gives the default one (PUBLIC `CONNECT` and `TEMPORARY`, the
    owner everything); the dump holds none. As `<admin>` on `<db>`, re-create the ACL recorded in
@@ -783,13 +810,18 @@ longer work**. Restore the window dump, in this order, and start the old release
    `CAPYBARA_REDIS__URL` (prod: database 5 of the `redis` container). Never `FLUSHALL`, never another
    database number, never another Redis container (prod: `archery-redis` is unrelated). BullMQ
    jobs, locks and caches the new release wrote would otherwise reach the old release; queued work
-   is lost. With the password from the kernel's Redis URL, read without echo:
+   is lost. The password and database number come from the kernel's Redis URL as Compose passes
+   it, never displayed:
 
    ```sh
-   read -rs REDISCLI_AUTH && export REDISCLI_AUTH
-   docker exec -e REDISCLI_AUTH redis redis-cli -n 5 DBSIZE
-   docker exec -e REDISCLI_AUTH redis redis-cli -n 5 FLUSHDB
-   unset REDISCLI_AUTH
+   cd <dir>
+   redis_url="$(docker compose config --format json | jq -r '.services.worker.environment.CAPYBARA_REDIS__URL')"
+   redis_db="${redis_url##*/}"; echo "kernel Redis database: $redis_db"     # prod: 5; stop otherwise
+   pw="$(sed -nE 's#^rediss?://[^:@/]*:([^@]*)@.*#\1#p' <<<"$redis_url")"
+   export REDISCLI_AUTH="$(printf '%b' "${pw//%/\\x}")"; unset pw redis_url
+   docker exec -e REDISCLI_AUTH redis redis-cli -n "$redis_db" DBSIZE
+   docker exec -e REDISCLI_AUTH redis redis-cli -n "$redis_db" FLUSHDB
+   unset REDISCLI_AUTH redis_db
    ```
 
 8. Review the restored owed work before anything runs. Writes after the window dump are lost, and
