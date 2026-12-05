@@ -79,9 +79,6 @@ export interface PublishBus {
 /** The most client reports an extension view lists (the newest). */
 const CLIENT_REPORTS_SHOWN = 50;
 
-/** An install's legacy approval subject (opaque outside this file). */
-export type LegacyApprovalSubject = { readonly name: string; readonly version: string };
-
 /** The raw material for one extension in the admin console (before building the {@link AdminExtensionView}). */
 interface Subject {
   name: string;
@@ -285,38 +282,6 @@ export class ExtensionAdmin {
       this.log.error("loading approved plugins on this replica failed", { plugin: name, err });
     }
     return this.get(name);
-  }
-
-  /**
-   * The legacy approval of an install, for the permission approve route (plan task 1.4a): read
-   * outside any transaction (the package), then {@link writeLegacyApproval} inside the caller's,
-   * then {@link notifyApproved} after its commit. Undefined for an unknown or unreadable install.
-   */
-  async legacySubject(name: string): Promise<LegacyApprovalSubject | undefined> {
-    const s = (await this.subjects(name))[0];
-    return s && s.broken === undefined && s.install !== null ? s : undefined;
-  }
-
-  /**
-   * Writes the legacy snapshot in the caller's transaction (the permission approve route, which
-   * records the revision grant in the same one), under the same locks and checks as
-   * {@link approve}. Returns false when the snapshot already covers the permissions.
-   */
-  @Transactional({ propagation: "mandatory" })
-  async writeLegacyApproval(
-    actor: string,
-    name: string,
-    subject: LegacyApprovalSubject,
-    actorTokenId: string | undefined,
-    stale: () => ApiError,
-  ): Promise<boolean> {
-    try {
-      await this.writeApproval(actor, name, subject as Subject, actorTokenId, stale);
-      return true;
-    } catch (err) {
-      if (err instanceof ApiError && err.code === "extension.not_pending") return false;
-      throw err;
-    }
   }
 
   /** After an approval committed: other replicas are told, this one reconciles. */

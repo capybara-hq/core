@@ -11,7 +11,6 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
-import { ExtensionAdmin } from "../../src/extensions/admin-view.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import {
@@ -452,13 +451,12 @@ describe("review and approve", () => {
     });
   });
 
-  it("rolls the grant back when the legacy approval fails: one transaction", async () => {
+  it("rolls the grant back when promoting the install fails: one transaction", async () => {
     await installed("pr-atomic");
     const view = await getReview("pr-atomic");
-    const admin2 = k.app.get(ExtensionAdmin);
     const legacy = vi
-      .spyOn(admin2, "writeLegacyApproval")
-      .mockRejectedValueOnce(new Error("legacy write failed"));
+      .spyOn(k.app.get(ExtensionRevisionGrants), "promote")
+      .mockRejectedValueOnce(new Error("promote failed"));
     try {
       const res = await admin({
         method: "POST",
@@ -977,7 +975,7 @@ describe("autoApprove (PR5a): grants an install's revision", () => {
     expect(await autoGrantsOf("aa-granted")).toHaveLength(1);
   });
 
-  it("skips a revision whose review is blocked by missing purposes; the legacy path still loads it", async () => {
+  it("skips a revision whose review is blocked by missing purposes; without a grant it does not load", async () => {
     await autoInstallEnabled("aa-blocked", { kv: true });
     expect(await autoGrantsOf("aa-blocked")).toEqual([]);
     const status = await db
@@ -985,7 +983,8 @@ describe("autoApprove (PR5a): grants an install's revision", () => {
       .select("state")
       .where("plugin", "=", "aa-blocked")
       .execute();
-    expect(status.map((s) => s.state)).toContain("loaded");
+    expect(status.map((s) => s.state)).toEqual(["pending"]);
+    expect(k.app.get(ExtensionHost).current("aa-blocked")).toBeUndefined();
   });
 });
 
