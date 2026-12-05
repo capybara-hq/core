@@ -2323,8 +2323,9 @@ export class ExtensionHost {
       if (!c) continue;
       if (this.closed) throw new Error(CLOSED_DURING_LOAD);
       // admission by the revision's own grant; `autoApprove` records an `auto` grant first (a
-      // required install is granted with the bootstrap batch)
-      if (this.autoApprove && !c.d.required) await this.autoGrantInstall(m.name);
+      // required install of the bootstrap pin is granted with the bootstrap batch instead, which
+      // autoGrantInstall skips; one a super admin moved off its pin is granted here)
+      if (this.autoApprove) await this.autoGrantInstall(m.name);
       const grant = await this.admissionOf(
         {
           revision: { plugin: c.d.name, version: c.d.version, sha512: c.d.sha512 },
