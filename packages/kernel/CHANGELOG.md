@@ -1,5 +1,34 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.149
+
+### Patch Changes
+
+- 03fb824: Add the `capability` config UI hint: a top-level deployment field names the extension point (or
+  points) whose capability reads it, so the extension page can draw one section per capability.
+  `validateConfigUi` takes `{ provides }` and refuses a point the extension does not provide, and
+  `fieldExtensionPoints` maps each top-level field to its points. A `plugin.json` `extension-deployment`
+  setup guide may name the `capability` it sets up. `capybara-plugin pack` and `check` refuse a hint
+  or guide naming a point the extension does not provide; the kernel drops such hints at load.
+- 2d8badf: Record each org's directory sync state per extension (`directory_sync_state`, RLS): when a run
+  started, its trigger and outcome (synced, partial, removal blocked, failed), its counts, the
+  kernel's reason code and the extension's message with the org's and the platform's secret config
+  values masked, the last success and the failures in a row. A crashed run's "running" lapses with
+  its lock; a run that loses its lock stops and records partial with the reason `lock_lost`, and
+  never overwrites a newer run's state.
+  `GET /api/v1/orgs/:orgId/extensions/:extension/directory` returns `{ state }` and
+  `GET /api/v1/admin/extensions/:name/directory/orgs` the orgs where the extension is enabled.
+- 409027d: The admin extension view lists `provides`, the manifest's extension points in declared order.
+  `GET /api/v1/admin/extensions/:name/channel-connections/summary` counts an extension's channel
+  connections across orgs and lists the failing ones, those not switched off whose last error is set
+  (Platform operation `extensions.platform-channel-summary`).
+- 339fa5c: A caller waiting for a fresh grant epoch is answered by the fence deadline (4 s after the last
+  successful read) instead of the read timeout, so a hung epoch read never holds an isolated
+  admission's refusal at the 5 s revocation bound; past the deadline it is refused at once while the
+  read it starts lets the next caller recover.
+- Updated dependencies [03fb824]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.105
+
 ## 0.1.0-rc.148
 
 ### Patch Changes
