@@ -2433,13 +2433,17 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
     { scope: "optional", approved: true, visible: true },
     { scope: "optional", approved: false, visible: false },
     { scope: "all", approved: true, visible: false },
+    { scope: "named", approved: false, visible: false },
   ])(
     "shows the disclosure only for an optional plugin with an approval ($scope, $approved)",
     async ({ scope, approved, visible }) => {
       params.current = { itemId: ID };
       const copy = en.pluginFullAccessDisclosure;
       const calls = stubReview([], {
-        item: orgItem({ scope }),
+        item: orgItem({
+          scope,
+          ...(scope === "named" && { disabled: true, state: "unavailable", switchable: false }),
+        }),
         extension: "pdf-tools",
         fullAccessDisclosure: approved
           ? {
