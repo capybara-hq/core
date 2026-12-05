@@ -9,13 +9,15 @@ import { z } from "zod";
 /**
  * Deployment schema with both levels (unified config spec §5.1): `host` platform-only, `limit` (with
  * a default), `baseUrl` and `apiKey` overridable (an org may bring its own; the platform may leave
- * the required ones empty, spec A §5.4a).
+ * the required ones empty, spec A §5.4a), and `oauth`, an overridable optional object whose two
+ * children are given together (a section save of one child alone is refused).
  */
 export const OrglevelsDeploymentSchema = z.object({
   host: platformOnly(z.string()),
   limit: z.number().default(5),
   baseUrl: z.string().url(),
   apiKey: secret(z.string()),
+  oauth: z.object({ clientId: z.string(), clientSecret: secret(z.string()) }).optional(),
 });
 
 /**

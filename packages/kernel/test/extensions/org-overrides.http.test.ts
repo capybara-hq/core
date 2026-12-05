@@ -304,7 +304,13 @@ describe("org copies of overridable config", () => {
     const v = await getOverrides(orgA);
     expect(v.state).toBe("following");
     expect(v).not.toHaveProperty("createdAt");
-    expect(v.fields.map((f) => f.path)).toEqual(["limit", "baseUrl", "apiKey"]);
+    expect(v.fields.map((f) => f.path)).toEqual([
+      "limit",
+      "baseUrl",
+      "apiKey",
+      "oauth.clientId",
+      "oauth.clientSecret",
+    ]);
     expect(field(v, "baseUrl")).toEqual({
       path: "baseUrl",
       secret: false,
@@ -324,7 +330,12 @@ describe("org copies of overridable config", () => {
     expect(v.fields.some((f) => "level" in f)).toBe(false);
     expect(v).toMatchObject({ valid: true, issues: [] });
     // the form schema: overridable properties only, never a platform-only one or a value
-    expect(Object.keys(v.schema?.properties ?? {}).sort()).toEqual(["apiKey", "baseUrl", "limit"]);
+    expect(Object.keys(v.schema?.properties ?? {}).sort()).toEqual([
+      "apiKey",
+      "baseUrl",
+      "limit",
+      "oauth",
+    ]);
     expect(v.schema?.required ?? []).not.toContain("host");
     expect(v.schema?.required).toEqual(expect.arrayContaining(["baseUrl", "apiKey"]));
     expect(v.schema?.properties?.apiKey?.["x-secret"]).toBe(true);
@@ -630,7 +641,10 @@ describe("org copies of overridable config", () => {
           orgName: "Beta",
           createdAt: expect.any(String),
           differing: ["baseUrl"],
-          secrets: [{ path: "apiKey", set: true }],
+          secrets: [
+            { path: "apiKey", set: true },
+            { path: "oauth.clientSecret", set: false },
+          ],
         },
       ],
     });
@@ -766,6 +780,59 @@ describe("org copies of overridable config", () => {
     expect(done.statusCode, done.body).toBe(200);
     expect((done.json() as OverrideView).valid).toBe(true);
     expect(await orgRow(orgE)).toMatchObject({ needsConfig: false });
+  });
+
+  it("a valid copy stays valid: a section save of one child of an optional object is refused, naming the other, and the copy is unchanged", async () => {
+    const orgF = await createOrg(owner, "Phi");
+    const on = await owner({
+      method: "PUT",
+      url: `/api/v1/orgs/${orgF}/extensions/orglevels`,
+      payload: { enabled: true },
+    });
+    expect(on.statusCode, on.body).toBe(200);
+    const first = await save(orgF, { baseUrl: "https://f.example", apiKey: OK2 });
+    expect(first.statusCode, first.body).toBe(200);
+    expect((first.json() as OverrideView).valid).toBe(true);
+    const stored = async () => ({
+      config: (
+        await db
+          .selectFrom("extension_org_overrides")
+          .select(["config"])
+          .where("org_id", "=", orgF)
+          .executeTakeFirstOrThrow()
+      ).config,
+      secrets: (
+        await db
+          .selectFrom("secrets")
+          .select(["key"])
+          .where("org_id", "=", orgF)
+          .where("key", "like", "plugin-override:%")
+          .orderBy("key")
+          .execute()
+      ).map((r) => r.key),
+    });
+    const before = await stored();
+    expect(before).toEqual({
+      config: { baseUrl: "https://f.example" },
+      secrets: ["plugin-override:orglevels:apiKey"],
+    });
+
+    // only oauth.clientId: oauth.clientSecret was not missing before this save, so the save that
+    // would leave it missing is refused and names it
+    const half = await save(orgF, { "oauth.clientId": "c1" });
+    expect(half.statusCode, half.body).toBe(400);
+    expect(half.json().error.details.map((d: { path: string }) => d.path)).toEqual([
+      "oauth.clientSecret",
+    ]);
+    expect(await stored()).toEqual(before);
+    expect(await getOverrides(orgF)).toMatchObject({ state: "copy", valid: true });
+    expect(await orgRow(orgF)).toMatchObject({ overrideState: "copy", needsConfig: false });
+
+    // both children together complete the object
+    const both = await save(orgF, { "oauth.clientId": "c1", "oauth.clientSecret": "cs-F" });
+    expect(both.statusCode, both.body).toBe(200);
+    expect((both.json() as OverrideView).valid).toBe(true);
+    expect(await orgRow(orgF)).toMatchObject({ needsConfig: false });
   });
 
   it("no org or admin response carried a secret value", () => {

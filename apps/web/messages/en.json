@@ -3670,7 +3670,7 @@
       "objectStore": "Object storage",
       "channel": "Channel",
       "directory": "Directory",
-      "identity": "Third-party sign-in",
+      "identity": "Sign-in",
       "filePreview": "File preview",
       "tools": "Agent tools",
       "ui": "UI"

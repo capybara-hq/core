@@ -3658,7 +3658,7 @@
       "objectStore": "对象存储",
       "channel": "渠道",
       "directory": "通讯录",
-      "identity": "第三方登录",
+      "identity": "登录",
       "filePreview": "文件预览",
       "tools": "智能体工具",
       "ui": "界面"
