@@ -26,7 +26,7 @@ for (const [locale, messages] of [
         await page.evaluate(() => document.fonts.ready);
         const section = page
           .locator('[data-part="overview-section"]')
-          .filter({ has: page.getByRole("heading", { name: copy.title, exact: true }) });
+          .filter({ has: page.getByText(copy.title, { exact: true }) });
 
         await expect(section.getByText(copy.states[state], { exact: true })).toBeVisible();
         await expect(section).toHaveScreenshot(`admin-isolation-${state}-${locale}-${width}.png`);
@@ -37,6 +37,10 @@ for (const [locale, messages] of [
           );
           await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: ORIGIN });
           await section.locator('[data-part="code-block-copy"]').click();
+          await expect(section.locator('[data-part="code-block"]')).toHaveAttribute(
+            "data-state",
+            "copied",
+          );
           const clipboard = await page.evaluate(() => navigator.clipboard.readText());
           const command = await section.locator("pre").textContent();
           expect(clipboard).toBe(command);
