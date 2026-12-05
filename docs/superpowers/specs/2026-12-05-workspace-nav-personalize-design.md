@@ -88,8 +88,33 @@ settings. The maintainer's direction (2026-12-05):
 - **Template:** each of the four pages renders `SettingsPage`. The head title is 个性化, and each
   page's description and primary action sit in the content column. The sub-nav has one group:
   个性化 [技能, 连接器, 渠道, 插件]. Below 600 the template already turns it into the scrolling row
-  of items. The content is the page's existing table, cards or empty state, without its own head
-  tabs. Skills | Connectors stop being head tabs: the sub-nav replaces them.
+  of items. Skills | Connectors stop being head tabs: the sub-nav replaces them.
+- **Content: the existing cards, unchanged.** The sub-pages keep their card content as it is today
+  and only gain the shared sub-nav wrapper: `/skills` its `ObjectCard`s (owner chip, origin and
+  version meta, on / off state, the admin's switch actions) and the upload `Dialog`; `/connectors`
+  its `ObjectCard`s (auth and slug meta; active, needs configuration, connect your account,
+  connected); `/channels` its `ChannelCard`s. Each stays one `CardGrid` on the page ground (one box
+  per card), the same empty states and callouts. The card grid takes the content column beside the
+  sub-nav from 841 up and the full width under the sub-nav below that.
+- **Plugins: table → cards (maintainer decision 2026-12-05).** `/plugins` is a `DataTable` today;
+  it becomes a `CardGrid` of `ObjectCard`s like the other three, so all four sub-pages read the
+  same:
+  - Package → the card's avatar (the plugin icon), title (display name), description (what it
+    brings) and meta (`<id> · <version>`).
+  - Availability (built in, all organizations, the organization's choice, this organization's
+    upload) → a neutral chip.
+  - Status → the card's state (enabled, off, built in · locked on, setup failed) and its primary
+    action for admins (enable, configure); "needs configuration" → a `warn` chip on an enabled
+    plugin, so it stays visible on a phone's grouped row; a pending request → a `warn` chip.
+  - Opening a row → the card's link to `/plugins/<name>`.
+  - Paging: the org catalog is read whole and paged on the client today; the grid draws every
+    card and keeps the CardGrid's load-more for a list that outgrows one read (object lists keep
+    load-more, AGENTS.md Web UI). The page / size URL keys go away.
+  - Search → the head's search (it leads the content column's filter row when there are no tabs,
+    as `SettingsPage` places it); the Marketplace tab stays a head tab.
+  - Deployment extensions (its own table today) → a second `CardGrid` under its heading, the same
+    card fields; the default providers, file previewers and the appearance pointer stay below as
+    they are.
 - **URLs:** they don't change: `/skills`, `/connectors`, `/channels`, `/plugins`. A sub-nav switch
   replaces the history entry, as in settings. Detail pages (`/plugins/<name>`, `/channels/<id>`,
   `/connectors/<id>`, a skill's page) keep their own templates and draw no sub-nav, as settings'
@@ -172,7 +197,8 @@ existing identity rules, and the unbound policy decides the rest.
   - The shell passes `settingsHref` for members and admins.
   - New `components/personalize-nav.ts`, a `useOrgSettingsNav` sibling with a test keeping
     `PERSONALIZE_HREFS` in step.
-  - The four views move to `SettingsPage`, and the skills/connectors head tabs go.
+  - The four views move to `SettingsPage` with their cards unchanged, and the skills/connectors
+    head tabs go; `/plugins` and its deployment extensions become `CardGrid`s (§3).
   - The drawer data gets the 个性化 row.
   - `path.ts` gets the 个性化 path word.
   - Route-table prefetch: `/channels` and `/plugins` open for members.
@@ -228,6 +254,8 @@ question:
 Decision log:
 
 - 2026-12-05: design approved and merged (core#1430); questions 1–5 decided as above.
+- 2026-12-05: the sub-pages keep their existing cards; `/plugins` changes from a table to cards
+  (§3).
 
 ## Rollout
 
@@ -250,7 +278,8 @@ Decision log:
   route-table prefetch" becomes: `/plugins/**` is readable by members (no config, secrets,
   switches or uploads); management stays org admin only. `/admin/plugins/**` stays super admin
   only. The workspace nav line gains 个性化 (Skills, Connectors, Channels, Plugins on a settings
-  sub-nav) and the org settings gear.
+  sub-nav) and the org settings gear. The `/plugins` list is an object list of cards (load-more), no longer a
+  paged DataTable.
 - **Mobile and shells:** no rule change. The 个性化 pages are not management pages. The org
   settings and evals stay desktop-only on touch.
 - **Channels, login, directory:** a member may create, edit and remove channel connections for
