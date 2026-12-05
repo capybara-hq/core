@@ -146,18 +146,25 @@ export class ExtensionDbLogins {
   }
 
   /**
-   * An extension gained a grant (an approval, a bootstrap approve): its login is desired active,
-   * unless the deployment keeps its install disabled (its enable will ask for the login then).
+   * An extension gained a grant (an approval, a bootstrap approve): its login is desired active
+   * only while its install is enabled, read under the install's row lock (a disable or an
+   * uninstall that committed meanwhile keeps it off; an enable asks for the login itself). A name
+   * without an install record gets a login only when the caller says it is a config-declared
+   * extension (`declared`): an uninstalled extension or a bootstrap pin that is not installed
+   * gets none.
    */
   @Transactional({ propagation: "mandatory" })
-  async desireOnGrant(name: string): Promise<void> {
+  async desireOnGrant(name: string, opts: { declared?: boolean } = {}): Promise<void> {
     if (!this.split) return;
     const install = await this.db
       .selectFrom("extension_installs")
       .select("desired_state")
       .where("name", "=", name)
+      .forUpdate()
       .executeTakeFirst();
-    if (install && install.desired_state !== "enabled") return;
+    if (install === undefined ? opts.declared !== true : install.desired_state !== "enabled") {
+      return;
+    }
     await this.desire(name, "active");
   }
 

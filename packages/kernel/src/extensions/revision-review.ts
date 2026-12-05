@@ -516,18 +516,7 @@ export class RevisionReviews {
     }
     // another replica recorded the same automatic grant first: it audited it
     if (!created) return { status: "kept", generation: grant.generation };
-    // only an install still enabled wants its login now (read under the install's row lock): an
-    // uninstall or a disable that committed meanwhile keeps it off (desireOnGrant alone would
-    // turn on the login of a name without an install record, as for a config-declared extension)
-    const install = await this.kdb.db
-      .selectFrom("extension_installs")
-      .select("desired_state")
-      .where("name", "=", grant.revision.plugin)
-      .forUpdate()
-      .executeTakeFirst();
-    if (install?.desired_state === "enabled") {
-      await this.dbLogins?.desireOnGrant(grant.revision.plugin);
-    }
+    await this.dbLogins?.desireOnGrant(grant.revision.plugin);
     await audit(this.kdb.db, {
       action: "extension.revision_granted",
       target: grant.revision.plugin,
