@@ -47,6 +47,11 @@ describe("checkPluginPack", () => {
     expect(f[0]?.message).toMatch(/missing \.capybara-plugin\/plugin\.json/);
   });
 
+  it("accepts an extension that declares raw egress with a purpose", async () => {
+    const rawEgress = fileURLToPath(new URL("./fixtures/raw-egress-pack", import.meta.url));
+    expect(await checkPluginPack([rawEgress])).toEqual([]);
+  }, 60_000);
+
   it("a well-formed plugin packs into a valid self-contained package", async () => {
     const declarative = fileURLToPath(new URL("./fixtures/declarative", import.meta.url));
     expect(await checkPluginPack([declarative])).toEqual([]);

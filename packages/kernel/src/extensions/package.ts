@@ -27,12 +27,7 @@ import {
   packagePath,
   unpackPackageTgz,
 } from "../packages/tgz.js";
-import {
-  buildPermissionSet,
-  FULL_ACCESS_UNSUPPORTED,
-  type PermissionSet,
-  parseCreatedTables,
-} from "./permission-set.js";
+import { buildPermissionSet, type PermissionSet, parseCreatedTables } from "./permission-set.js";
 import { migrationWarnings, warningsDigest } from "./permission-view.js";
 
 /**
@@ -249,9 +244,6 @@ export async function readExtensionPackage(
       "extension.no_extension",
     );
   }
-
-  if (ext.manifest.permissions.fullAccess !== undefined)
-    throw new ExtensionPackageError([FULL_ACCESS_UNSUPPORTED]);
 
   await lexerInit;
   const issues = checkModuleGraph(packagePath(ext.entry), files);

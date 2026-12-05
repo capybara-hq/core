@@ -3558,7 +3558,8 @@
       "inbox": "Personal inbox items",
       "agents": "Agents a member may use",
       "conversations": "Conversations of its own subjects",
-      "people": "Members' names and avatars"
+      "people": "Members' names and avatars",
+      "fullAccess": "Full access"
     },
     "configFirstHint": "This extension won't work in the organization until you fill in the organization's own copy of its configuration below",
     "sync": "Sync now",
@@ -3571,6 +3572,8 @@
       "loopbackItem": "Local ports on the device (loopback)",
       "siteAccessItem": "Website actions with approval",
       "hostServiceItem": "Run {service} on the owner's machine outside the sandbox",
+      "rawEgressItem": "Raw network connections outside the platform's network gateway",
+      "rawEgressPurpose": "Raw network connections: {purpose}",
       "added": "Added permissions",
       "removed": "Removed permissions",
       "none": "No permissions declared.",
@@ -3594,7 +3597,8 @@
         "device_access": "runs its own long-lived services in conversations' devices",
         "device_loopback_ports": "its device services may be granted local ports of the person's own device",
         "device_host_service": "its device services may run on the person's own machine outside the sandbox",
-        "device_site_access": "its device services may ask to run scripts or read or change site data, subject to the conversation's permission profile"
+        "device_site_access": "its device services may ask to run scripts or read or change site data, subject to the conversation's permission profile",
+        "raw_egress": "opens network connections itself, outside the platform's network rules (full access on the server)"
       },
       "warnings": "Migration warnings",
       "warningsHint": "Extension migrations should only expand: old and new versions run side by side on different replicas, so destructive migrations can break the old version or lose data.",

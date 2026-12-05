@@ -28,6 +28,7 @@ export {
   INBOX_KEY,
   PEOPLE_KEY,
   POLICY_HOOK_KEY_PREFIX,
+  RAW_EGRESS_PERMISSION_KEY,
   SETUP_CHECK_KEY_PREFIX,
   TRIGGERS_KEY_PREFIX,
   UI_COMPONENT_KEY_PREFIX,
@@ -136,6 +137,13 @@ export interface PermissionSet {
     agents?: { read: true };
     conversations?: { subjects: true };
     people?: { read: true };
+    /**
+     * Raw network egress outside `ctx.net` (`permissions.fullAccess.rawEgress`: node:http2,
+     * WebSocket long connections, a Docker Engine over node:http until brokered access arrives,
+     * plan 3.1c), with the declared purpose. One sensitive, blocking key; the execution decision
+     * forces the server realm into full access for it. Absent when not declared.
+     */
+    fullAccess?: { rawEgress: { purpose: PermissionPurpose } };
   };
   /**
    * 安装记录包迁移警告的摘要（`warningsDigest`，Ruling P4）；没有警告或不是安装记录时省略。
@@ -243,7 +251,6 @@ export function buildPermissionSet(input: {
   purposes?: ReadonlyMap<string, PermissionPurpose>;
 }): PermissionSet {
   const p = input.permissions ?? {};
-  if (p.fullAccess !== undefined) throw new Error(FULL_ACCESS_UNSUPPORTED);
   const byPath = (a: PermissionConfigField, b: PermissionConfigField) => cmp(a.path, b.path);
   return {
     provides: sortedUnique(input.provides),
@@ -309,14 +316,14 @@ export function buildPermissionSet(input: {
       ...(p.agents?.read === true ? { agents: { read: true as const } } : {}),
       ...(p.conversations?.subjects === true ? { conversations: { subjects: true as const } } : {}),
       ...(p.people?.read === true ? { people: { read: true as const } } : {}),
+      // only when declared: raw egress (its purpose kept for the review); one blocking key
+      ...(p.fullAccess?.rawEgress
+        ? { fullAccess: { rawEgress: { purpose: p.fullAccess.rawEgress.purpose } } }
+        : {}),
     },
     ...(input.warningsDigest ? { warningsDigest: input.warningsDigest } : {}),
   };
 }
-
-/** Legacy approval cannot authorize a privileged execution realm. */
-export const FULL_ACCESS_UNSUPPORTED =
-  "permissions.fullAccess is not yet supported by extension approval";
 
 /** Expand the kernel snapshot's declarations using the SDK's canonical catalog. */
 export function permissionKeys(set: PermissionSet): string[] {

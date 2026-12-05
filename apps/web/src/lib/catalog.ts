@@ -136,6 +136,7 @@ export interface StaticExtensionManifest {
     agents?: { read: true };
     conversations?: { subjects: true };
     people?: { read: true };
+    fullAccess?: { rawEgress?: { purpose: { zh: string; en: string } } };
   };
   /** The config fields the extension declares (SDK `StaticConfigField`). */
   config?: { deployment: StaticConfigField[] };
@@ -1878,6 +1879,11 @@ export function declaredPermissions(
       items: p.conversations?.subjects === true ? ["conversations of its own subjects"] : [],
     },
     { category: "people", items: p.people?.read === true ? ["members' names and avatars"] : [] },
+    {
+      category: "fullAccess",
+      items: p.fullAccess?.rawEgress ? ["raw network egress"] : [],
+      sensitive: true,
+    },
   ];
   return groups
     .filter((g) => g.items.length > 0)
