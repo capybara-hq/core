@@ -1,4 +1,6 @@
 // biome-ignore-all lint/suspicious/noExplicitAny: test handles over an untyped Kysely
+import { createHash } from "node:crypto";
+import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { Redis } from "ioredis";
 import type { Kysely } from "kysely";
 import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
@@ -7,6 +9,7 @@ import { executionDecision, type HostIsolation } from "../../src/extensions/exec
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { deploymentConfigIsolatable } from "../../src/extensions/isolated/admission.js";
 import { PLUGINS_CHANGED_TOPIC } from "../../src/extensions/lifecycle-topics.js";
+import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { permissionKeys } from "../../src/extensions/permission-set.js";
 import { grantPurposeRows } from "../../src/extensions/review-hash.js";
 import type { RevisionFacts } from "../../src/extensions/revision-approvals.js";
@@ -83,4 +86,34 @@ export async function approveConfiguredFixture(
   } finally {
     await redis.quit();
   }
+}
+
+/**
+ * Records an operator grant for an installed package's revision (`tgz`), as a reviewed approval
+ * would: the purposes and realms its review shows on `host` (default: no isolation configured).
+ * `@capybara-hq/testing`'s `grantPackageRevision` does the same against a running kernel.
+ */
+export async function grantInstalledRevision(
+  db: Kysely<any> | KernelSchemaDb,
+  tgz: Uint8Array,
+  opts: { host?: HostIsolation } = {},
+): Promise<RevisionGrant> {
+  const pkg = await readExtensionPackage(tgz, {
+    maxBytes: 64 * 1024 * 1024,
+    hostSdkVersion: SDK_VERSION,
+  });
+  return grantDeclaredRevision(
+    db,
+    {
+      revision: {
+        plugin: pkg.section.name,
+        version: pkg.section.version,
+        sha512: createHash("sha512").update(tgz).digest("hex"),
+      },
+      set: permissionSetOfPackage(pkg),
+      section: pkg.section,
+      required: false,
+    },
+    opts,
+  );
 }

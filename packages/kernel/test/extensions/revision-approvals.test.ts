@@ -8,7 +8,6 @@ import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { writeSnapshot } from "../../src/extensions/approvals.js";
 import { ExtensionBlobs, packageSha512 } from "../../src/extensions/blobs.js";
-import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { PackageDigestBackfillJob } from "../../src/extensions/package-digest.job.js";
@@ -182,8 +181,8 @@ describe("package sha512 backfill cursor", () => {
   });
 });
 
-describe("shadow decisions", () => {
-  it("resolves each install against its own grant and reports the start gate, refusing nothing", async () => {
+describe("revision decisions", () => {
+  it("resolves each install against its own grant and reports the start gate", async () => {
     const { revision, sha256 } = await stored("shadow-p", "1.0.0");
     await asPlatform("install the fixture", () =>
       k.app.get(ExtensionAdminOps).install("shadow-p", sha256, null),
@@ -316,17 +315,10 @@ describe("shadow decisions", () => {
       missingPurposes: ["permissions.network:api.example.com"],
     });
   });
-
-  it("reports the start gate in the log after the installs converge, and keeps serving", async () => {
-    // Each install above converged the host; the report runs in the background.
-    await vi.waitFor(() =>
-      expect(lines.some((line) => line.includes("shadow revision grants"))).toBe(true),
-    );
-  });
 });
 
-describe("shadow mode", () => {
-  it("keeps the legacy approval governing while the shadow decision has no grant", async () => {
+describe("enforcing decisions", () => {
+  it("does not admit a revision by a legacy snapshot: only its own grant counts", async () => {
     const { sha256, bytes } = await stored("legacy-gov", "1.0.0");
     await asPlatform("install the fixture", () =>
       k.app.get(ExtensionAdminOps).install("legacy-gov", sha256, null),
@@ -340,11 +332,9 @@ describe("shadow mode", () => {
     await writeSnapshot(db, "legacy-gov", "1.0.0", set, { source: "cli" });
     expect(await decisionOf("legacy-gov")).toMatchObject({
       status: "awaiting_acknowledgement",
-      legacy: "approved",
       wouldServe: false,
-      diverges: true,
     });
-    expect((await approvals.startGate()).diverging.map((d) => d.revision.plugin)).toContain(
+    expect((await approvals.startGate()).pending.map((d) => d.revision.plugin)).toContain(
       "legacy-gov",
     );
   });
@@ -384,29 +374,6 @@ describe("shadow mode", () => {
       get.mockRestore();
       cache.mockRestore();
     }
-  });
-
-  it("never lets a failing report reach the start or the reconcile", async () => {
-    const host = k.app.get(ExtensionHost) as unknown as {
-      revisionApprovals: unknown;
-      lastShadowReport: unknown;
-      reportShadowStartGate(): Promise<void>;
-    };
-    const real = host.revisionApprovals;
-    host.revisionApprovals = { startGate: () => Promise.reject(new Error("storage is down")) };
-    try {
-      await expect(host.reportShadowStartGate()).resolves.toBeUndefined();
-      expect(lines.some((line) => line.includes("shadow revision grant decisions failed"))).toBe(
-        true,
-      );
-    } finally {
-      host.revisionApprovals = real;
-    }
-    host.lastShadowReport = undefined;
-    await host.reportShadowStartGate();
-    expect(
-      lines.some((line) => line.includes("the enforcing start gate would hold these back")),
-    ).toBe(true);
   });
 });
 

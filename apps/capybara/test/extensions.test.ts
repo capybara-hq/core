@@ -14,6 +14,7 @@ import {
 } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 // 内核测试的插件包夹具（生命周期用的 life 插件）
+import { grantDeclaredRevision } from "../../../packages/kernel/test/helpers/approve-configured-fixture.js";
 import {
   legacyTgz,
   lifePkg,
@@ -111,11 +112,11 @@ function run(
   return runCliInProcess(args, testEnv(plugins, redisUrl), stdin);
 }
 
-async function snapshots() {
+async function grantsOf() {
   const raw = createDb(pg.url, 1);
   try {
     return await kernelDb(raw)
-      .selectFrom("extension_permission_snapshots")
+      .selectFrom("extension_revision_grants")
       .select(["plugin", "version", "source", "approved_by"])
       .orderBy("plugin")
       .execute();
@@ -124,7 +125,18 @@ async function snapshots() {
   }
 }
 
-async function approvalsAudit() {
+/** Grants configured archives' revisions as `capybara bootstrap approve` would. */
+async function grantConfigured(...entries: string[]) {
+  const specs = entries.map((entry) => staticFixtures.get(entry) as string);
+  const raw = createDb(pg.url, 1);
+  try {
+    for (const p of await ExtensionHost.inspect(specs)) await grantDeclaredRevision(raw, p.facts);
+  } finally {
+    await raw.destroy();
+  }
+}
+
+async function _approvalsAudit() {
   const raw = createDb(pg.url, 1);
   try {
     return await kernelDb(raw)
@@ -139,139 +151,43 @@ async function approvalsAudit() {
 }
 
 // 各用例按顺序依赖前一步的库状态
-describe("capybara extensions review / approve", () => {
-  it("review：列出待批准插件与新增项（无快照全部为新增）", async () => {
+describe("capybara extensions review / approve: config-declared extensions", () => {
+  it("review lists each one without a grant of its own, with its status and the bootstrap approval", async () => {
     const r = await run(["extensions", "review"]);
     expect(r.code, r.stderr).toBe(0);
-    expect(r.stdout).toContain("fake-tools-ui 0.1.0");
-    expect(r.stdout).toContain("+ permissions.tools:write");
-    expect(r.stdout).toContain("+ table:items");
-    expect(r.stdout).toContain("fake-dep-provider 0.1.0");
-    expect(r.stdout).toContain("capybara extensions approve");
+    expect(r.stdout).toContain("fake-tools-ui 0.1.0: awaiting approval (missing_grant)");
+    expect(r.stdout).toContain("fake-dep-provider 0.1.0: awaiting approval (missing_grant)");
+    expect(r.stdout).toContain("capybara bootstrap approve --review-hash");
   }, 60_000);
 
-  it("approve 交互确认回答 n → 退出码 1，不写快照", async () => {
-    const r = await run(["extensions", "approve", "fake-tools-ui"], "n\n");
+  it("approve refuses a config-declared extension and names the bootstrap approval; an unknown one fails", async () => {
+    const r = await runCli(["extensions", "approve", "fake-tools-ui", "--yes"], testEnv());
     expect(r.code).toBe(1);
-    expect(r.stdout).toContain("+ permissions.tools:write");
-    expect(r.stdout).toMatch(/\[y\/N\]/);
-    expect(await snapshots()).toEqual([]);
-  }, 60_000);
-
-  it("approve 交互确认回答 y → 写快照（source cli）与审计（无 actor），提示重启", async () => {
-    // The real process (`pnpm capybara`: argument parsing, the cli.ts dispatch, a piped stdin);
-    // the other cases run the same commands in process
-    const r = await runCli(["extensions", "approve", "fake-tools-ui"], testEnv(), "y\n");
-    expect(r.code, r.stderr).toBe(0);
-    // Redis 不可达：只告警，运行中的副本等下一个周期 reconcile（不需要重启）
-    expect(r.stdout).toMatch(/next periodic reconcile/i);
-    expect(r.stdout).not.toMatch(/restart/i);
-    expect(await snapshots()).toEqual([
-      { plugin: "fake-tools-ui", version: "0.1.0", source: "cli", approved_by: null },
-    ]);
-    const audits = await approvalsAudit();
-    expect(audits).toHaveLength(1);
-    expect(audits[0]).toMatchObject({ actor_account_id: null, target: "fake-tools-ui" });
-    expect(audits[0]?.detail).toMatchObject({
-      plugin: "fake-tools-ui",
-      version: "0.1.0",
-      source: "cli",
-      added: expect.arrayContaining(["permissions.tools:write"]),
-      removed: [],
-    });
-  }, 60_000);
-
-  it("approve --yes 跳过确认；之后 review 无待批准", async () => {
-    const r = await run(["extensions", "approve", "fake-dep-provider", "--yes"]);
-    expect(r.code, r.stderr).toBe(0);
-    expect((await snapshots()).map((s) => s.plugin)).toEqual([
-      "fake-dep-provider",
-      "fake-tools-ui",
-    ]);
-    const review = await run(["extensions", "review"]);
-    expect(review.code).toBe(0);
-    expect(review.stdout).toMatch(/no extensions await/i);
-  }, 60_000);
-
-  it("已批准且无新增 → 提示无需批准，退出码 0；未配置的插件 → 退出码 1", async () => {
-    const again = await run(["extensions", "approve", "fake-tools-ui", "--yes"]);
-    expect(again.code).toBe(0);
-    expect(again.stdout).toMatch(/no new permissions/i);
-    expect(await approvalsAudit()).toHaveLength(2);
+    expect(r.stderr).toContain("declared in the startup config");
+    expect(r.stderr).toContain("capybara bootstrap approve --review-hash");
+    expect(await grantsOf()).toEqual([]);
     const unknown = await run(["extensions", "approve", "nope", "--yes"]);
     expect(unknown.code).toBe(1);
     expect(unknown.stderr).toContain("nope");
   }, 60_000);
 
-  it("自身已批准、只被待批准的依赖阻塞 → 点名阻塞的提供方，退出码 1", async () => {
-    const plugins = [PERM_A, PERM_DEP];
-    const first = await run(["extensions", "approve", "perm-dep", "--yes"], "", plugins);
-    expect(first.code, first.stderr).toBe(0);
-    const review = await run(["extensions", "review"], "", plugins);
-    expect(review.stdout).toContain("perm-dep 0.1.0: not loaded: requires counter@1");
-    const again = await run(["extensions", "approve", "perm-dep", "--yes"], "", plugins);
-    expect(again.code).toBe(1);
-    expect(again.stderr).toContain("counter@1 (provided only by perm-a)");
-    expect(again.stdout).not.toMatch(/no new permissions/i);
+  it("once granted (as capybara bootstrap approve grants it), review lists nothing", async () => {
+    await grantConfigured(TOOLS_UI, COUNTER);
+    expect((await grantsOf()).map((g) => g.plugin)).toEqual(["fake-dep-provider", "fake-tools-ui"]);
+    const review = await run(["extensions", "review"]);
+    expect(review.code).toBe(0);
+    expect(review.stdout).toMatch(/no extensions await/i);
   }, 60_000);
 
-  it("敏感项标 (sensitive)：review 与 approve 列表；只多出 view 不需要批准", async () => {
-    // a new extension (no snapshot): everything is added; tools, embeds and public routes are
-    // flagged sensitive, views are not
-    const review = await run(["extensions", "review"], "", [UI_A_EMBED]);
-    expect(review.code, review.stderr).toBe(0);
-    const lines = review.stdout.split("\n");
-    expect(lines).toContain("  + ui.embed:board  (sensitive)");
-    expect(lines).toContain("  + ui.view:tasks");
-    expect(lines).toContain("  + permissions.http.public:GET /ui/board  (sensitive)");
-    const listing = await run(["extensions", "approve", "ui-a"], "n\n", [UI_A_EMBED]);
-    expect(listing.code).toBe(1);
-    expect(listing.stdout.split("\n")).toContain("  + ui.embed:board  (sensitive)");
-    expect(listing.stdout.split("\n")).toContain("  + ui.view:tasks");
-
-    // 批准 0.1.0 后升级到只多出 view 的 0.2.0：无需批准
-    const base = await run(["extensions", "approve", "ui-a", "--yes"], "", [UI_A]);
-    expect(base.code, base.stderr).toBe(0);
-    const viewOnly = await run(["extensions", "review"], "", [UI_A_VIEW]);
-    expect(viewOnly.stdout).toMatch(/no extensions await/i);
-    const approveView = await run(["extensions", "approve", "ui-a", "--yes"], "", [UI_A_VIEW]);
-    expect(approveView.code).toBe(0);
-    expect(approveView.stdout).toMatch(/no new permissions/i);
-  }, 120_000);
-
-  it("provides device-provider@1 / object-store@1 are marked (sensitive); a config-declared object store awaits approval like any other", async () => {
-    const plugins = [SANDBOX_FAKE, OBJECT_STORE];
+  it("a granted extension blocked only by a provider without a grant names the provider", async () => {
+    const plugins = [PERM_A, PERM_DEP];
+    await grantConfigured(PERM_DEP);
     const review = await run(["extensions", "review"], "", plugins);
-    expect(review.code, review.stderr).toBe(0);
-    const lines = review.stdout.split("\n");
-    expect(lines).toContain("  + provides:device-provider@1  (sensitive)");
-    expect(lines).toContain("  + provides:object-store@1  (sensitive)");
-    expect(review.stdout).toContain("device-fake 0.1.0");
-    expect(review.stdout).toContain("fake-object-store 0.1.0");
-    const approve = await run(["extensions", "approve", "fake-object-store", "--yes"], "", plugins);
-    expect(approve.code, approve.stderr).toBe(0);
-    expect((await snapshots()).find((s) => s.plugin === "fake-object-store")).toMatchObject({
-      source: "cli",
-    });
-  }, 120_000);
-
-  it("raw egress is listed as sensitive with its purpose and approved like any permission", async () => {
-    const line =
-      "  + permissions.fullaccess.rawegress  (sensitive): Talks to the Docker Engine over node:http";
-    const review = await run(["extensions", "review"], "", [RAW_EGRESS]);
-    expect(review.code, review.stderr).toBe(0);
-    expect(review.stdout.split("\n")).toContain(line);
-    const listing = await run(["extensions", "approve", "raw-egress"], "n\n", [RAW_EGRESS]);
-    expect(listing.code).toBe(1);
-    expect(listing.stdout.split("\n")).toContain(line);
-    const approve = await run(["extensions", "approve", "raw-egress", "--yes"], "", [RAW_EGRESS]);
-    expect(approve.code, approve.stderr).toBe(0);
-    expect((await snapshots()).find((s) => s.plugin === "raw-egress")).toMatchObject({
-      source: "cli",
-    });
-    const after = await run(["extensions", "review"], "", [RAW_EGRESS]);
-    expect(after.stdout).toMatch(/no extensions await/i);
-  }, 120_000);
+    expect(review.stdout).toContain("perm-a 0.1.0: awaiting approval (missing_grant)");
+    expect(review.stdout).toContain(
+      "perm-dep 0.1.0: not loaded: requires counter@1 (provided only by perm-a), awaiting approval",
+    );
+  }, 60_000);
 });
 
 describe("parseInstallTarget", () => {
@@ -378,15 +294,17 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
     }
 
     // the revision's permission review as the operator approves it (plan task 1.4a): its hash
-    // and the exact approve command; this fixture declares no purposes, so no revision grant can
-    // be recorded and approving writes the legacy approval only (shadow mode until 1.5a)
+    // and the exact approve command
     const review = await cli(["extensions", "review"]);
     expect(review.code, review.stderr).toBe(0);
     expect(review.stdout).toContain("life 1.0.0 (sha512 ");
-    expect(review.stdout).toContain("? permissions.tools:wait (no purpose)");
-    expect(review.stdout).toContain("No revision grant can be recorded");
     const reviewHash = /Review hash: (review:v1:[0-9a-f]{64})/.exec(review.stdout)?.[1];
     expect(reviewHash).toBeDefined();
+    // --review-hash is required: without it the review and the exact command are printed
+    const noHash = await cli(["extensions", "approve", "life", "--yes"]);
+    expect(noHash.code).toBe(1);
+    expect(noHash.stderr).toContain("--review-hash is required");
+    expect(noHash.stderr).toContain(`--review-hash ${reviewHash}`);
     // a revision grant needs each full-access realm acknowledged with the review hash
     const unacknowledged = await cli([
       "extensions",
@@ -398,28 +316,18 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
     ]);
     expect(unacknowledged.code).toBe(1);
     expect(unacknowledged.stderr).toContain("full access acknowledged for server");
-    const ackWithoutHash = await cli([
-      "extensions",
-      "approve",
-      "life",
-      "--yes",
-      "--acknowledge-full-access",
-      "server",
-    ]);
-    expect(ackWithoutHash.code).toBe(1);
-    expect(ackWithoutHash.stderr).toContain("--acknowledge-full-access needs --review-hash");
 
     const enable = await cli(["extensions", "enable", "life"]);
     expect(enable.code, enable.stderr).toBe(0);
     expect(enable.stdout).toContain("capybara extensions approve life");
-    // the legacy approval works as before (shadow mode): no hash, no revision grant
-    const approve = await cli(["extensions", "approve", "life", "--yes"]);
-    expect(approve.code, approve.stderr).toBe(0);
-    expect(approve.stdout).toContain("no revision grant recorded; to record one:");
-    expect(approve.stdout).toContain(`--review-hash ${reviewHash}`);
-    // a review that cannot be read (the package digest not recorded yet): no revision grant
+    // a review that cannot be read (the package digest not recorded yet): nothing recorded
     const digestDb = createDb(pg.url, 1);
     try {
+      const { sha512 } = await kernelDb(digestDb)
+        .selectFrom("extension_packages")
+        .select("sha512")
+        .where("name", "=", "life")
+        .executeTakeFirstOrThrow();
       await kernelDb(digestDb)
         .updateTable("extension_packages")
         .set({ sha512: null })
@@ -436,10 +344,32 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
         "server",
       ]);
       expect(noReview.code).toBe(1);
-      expect(noReview.stderr).toContain("cannot record a revision grant");
+      expect(noReview.stderr).toContain("cannot review life 1.0.0");
+      await kernelDb(digestDb)
+        .updateTable("extension_packages")
+        .set({ sha512 })
+        .where("name", "=", "life")
+        .execute();
     } finally {
       await digestDb.destroy();
     }
+    const approve = await cli([
+      "extensions",
+      "approve",
+      "life",
+      "--yes",
+      "--review-hash",
+      reviewHash as string,
+      "--acknowledge-full-access",
+      "server",
+    ]);
+    expect(approve.code, approve.stderr).toBe(0);
+    expect(approve.stdout).toContain("revision grant: granted");
+    expect((await grantsOf()).find((g) => g.plugin === "life")).toMatchObject({
+      version: "1.0.0",
+      source: "operator_cli",
+      approved_by: null,
+    });
     expect(approve.stdout).toMatch(/Running replicas load it without a restart/);
     await waitFor(
       () => k.app.get(ExtensionHost).current("life")?.version === "1.0.0",
