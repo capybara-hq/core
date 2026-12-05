@@ -21,6 +21,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
+import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { StorageService } from "../../src/storage/storage.service.js";
@@ -28,6 +29,7 @@ import { importReviewConfirmation } from "../helpers/catalog-review.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
+import { approveBody } from "../helpers/permissions.js";
 import { legacyTgz, packFake } from "../helpers/plugin-packages.js";
 import { PW, type Req, runConfig, session, startKernel, type TestKernel } from "../helpers/runs.js";
 import { bundlePlugin, skillPlugin } from "./packages.js";
@@ -414,12 +416,47 @@ describe("importing an item's extension", () => {
     const item = list.json().items.find((i: { name: string }) => i.name === "fake-tools-ui");
     expect(item).toMatchObject({ pending: true });
     expect(item.permissionsHash).toMatch(/^[0-9a-f]{16}$/);
+    const url = `/api/v1/admin/catalog/items/${item.id}`;
+    const existing = await admin({ method: "GET", url: `${url}/permission-review` });
+    expect(existing.statusCode, existing.body).toBe(200);
+    await k.app
+      .get(ExtensionRevisionGrants)
+      .revoke({ plugin: "fake-tools-ui", ...existing.json().revision }, null);
+    const reviewed = await admin({ method: "GET", url: `${url}/permission-review` });
+    expect(reviewed.statusCode, reviewed.body).toBe(200);
+    const body = approveBody(reviewed.json());
+    expect(reviewed.json().review.acknowledge).toEqual(expect.arrayContaining(["server"]));
+    const missing = await admin({
+      method: "POST",
+      url: `${url}/confirm`,
+      payload: { revision: body.revision, reviewHash: body.reviewHash },
+    });
+    expect(missing.statusCode, missing.body).toBe(409);
+    expect(missing.json().error.code).toBe("plugin.full_access_ack_invalid");
+    const created = await admin({
+      method: "POST",
+      url: "/api/v1/me/tokens",
+      payload: { name: "pending confirm PAT" },
+    });
+    expect([200, 201]).toContain(created.statusCode);
+    const { token } = created.json();
+    for (const payload of [body, { revision: body.revision, reviewHash: body.reviewHash }]) {
+      const denied = await k.http.inject({
+        method: "POST",
+        url: `${url}/confirm`,
+        payload,
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(denied.statusCode, denied.body).toBe(403);
+      if (payload === body)
+        expect(denied.json().error.code).toBe("extension.full_access_ack_token_refused");
+    }
     const stale = await admin({
       method: "POST",
       url: `/api/v1/admin/catalog/items/${item.id}/confirm`,
-      payload: { permissionsHash: "0000000000000000" },
+      payload: { ...body, reviewHash: `review:v1:${"0".repeat(64)}` },
     });
-    expect(stale.json().error.code).toBe("extension.approval_stale");
+    expect(stale.json().error.code).toBe("extension.permission_review_stale");
     expect(
       await db
         .selectFrom("extension_installs")
@@ -430,7 +467,7 @@ describe("importing an item's extension", () => {
     const ok = await admin({
       method: "POST",
       url: `/api/v1/admin/catalog/items/${item.id}/confirm`,
-      payload: { permissionsHash: item.permissionsHash },
+      payload: body,
     });
     expect(ok.statusCode, ok.body).toBe(200);
     expect(ok.json()).toMatchObject({ pending: false, permissionsHash: null });
@@ -469,11 +506,16 @@ describe("importing an item's extension", () => {
     ).json();
     // its one catalog item owns its tab on the platform's Plugins surface
     expect(adminView).toMatchObject({ canonicalItemId: id, sourceItemIds: [id] });
-    const hash = adminView.reviewHash;
+    const reviewed = await admin({
+      method: "GET",
+      url: `/api/v1/admin/catalog/items/${id}/permission-review`,
+    });
+    expect(reviewed.statusCode, reviewed.body).toBe(200);
+    const body = approveBody(reviewed.json());
     const ok = await admin({
       method: "POST",
       url: `/api/v1/admin/catalog/items/${id}/confirm`,
-      payload: { permissionsHash: hash },
+      payload: body,
     });
     expect(ok.statusCode, ok.body).toBe(200);
     expect(ok.json().pending).toBe(false);
@@ -490,7 +532,7 @@ describe("importing an item's extension", () => {
     const again = await admin({
       method: "POST",
       url: `/api/v1/admin/catalog/items/${id}/confirm`,
-      payload: { permissionsHash: hash },
+      payload: body,
     });
     expect(again.json().error.code).toBe("extension.not_pending");
   });

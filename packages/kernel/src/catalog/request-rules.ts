@@ -291,18 +291,16 @@ export async function resolveRequestsByInstall(
 /** The pending `import` request linked to a staged import (its approval prepared it), if any. */
 // org-filter: by the staging id of the confirm's own staging row (ownStaging checked it); a platform
 // staging prepared by approving import requests links requests of several orgs, read on purpose
-export async function importRequestOf(
-  db: KernelSchemaDb,
-  stagingId: string,
-): Promise<{ id: string; orgId: string } | undefined> {
-  const r = await db
+export async function importRequestOrgs(db: KernelSchemaDb, stagingId: string): Promise<string[]> {
+  const rows = await db
     .selectFrom("catalog_requests")
-    .select(["id", "org_id"])
+    .select("org_id")
     .where("staging_id", "=", stagingId)
     .where("kind", "=", "import")
     .where("status", "=", "pending")
-    .executeTakeFirst();
-  return r && { id: r.id, orgId: r.org_id };
+    .orderBy("org_id")
+    .execute();
+  return rows.map((row) => row.org_id);
 }
 
 /** Whether pending `import` requests are linked to the staging (its confirm resolves them). */

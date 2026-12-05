@@ -747,7 +747,13 @@ describe("catalog: the org disclosure and the scope edit", () => {
       payload: Buffer.from(await tgz("pr-catalog")),
     });
     expect(prepared.statusCode, prepared.body).toBe(200);
-    const { stagingId, review } = prepared.json();
+    const { stagingId } = prepared.json();
+    const scoped = await admin({
+      method: "GET",
+      url: `/api/v1/admin/catalog/imports/${stagingId}?scope=named&orgs=${orgA}`,
+    });
+    expect(scoped.statusCode, scoped.body).toBe(200);
+    const { review } = scoped.json();
     const confirmed = await admin({
       method: "POST",
       url: `/api/v1/admin/catalog/imports/${stagingId}/confirm`,

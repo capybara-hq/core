@@ -32,6 +32,7 @@ import {
   type ExecutionRealm,
   ExtensionRevisionGrants,
   isLive,
+  type NewRevisionGrant,
   type RevisionGrant,
   RevisionGrantError,
   type RevisionIdentity,
@@ -163,6 +164,7 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
   const { rows } = grantPurposeRows(input.set, decision);
   const { own, previous } = input;
   const ownLive = own !== undefined && isLive(own.state);
+  const scopeWidened = ownLive && scopeWider(approvalScope, own.approvalScope);
   const lower =
     previous !== undefined &&
     semver.valid(input.revision.version) !== null &&
@@ -172,8 +174,8 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
     // A revoked or retired revision comes back only through a fresh human review, never continuity
     own !== undefined && !ownLive
       ? `its grant is ${own.state}; only a new review restores it`
-      : ownLive && scopeWider(approvalScope, own.approvalScope)
-        ? `the live grant of this revision covers the ${own.approvalScope.mode} scope only; revoke it to review the ${approvalScope.mode} scope`
+      : scopeWidened
+        ? `the live grant of this revision covers the ${own.approvalScope.mode} scope only; review the ${approvalScope.mode} scope`
         : // a rollback is served only under the selected revision's own grant, never continuity
           lower
           ? "a version below the approved one is a rollback: it needs its own grant"
@@ -209,7 +211,7 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
     authority,
     publisher: input.publisher,
     evidenceDigest: input.evidenceDigest,
-    previous,
+    previous: scopeWidened ? own : previous,
   });
   const blocked =
     display.missingPurposes.length > 0
@@ -248,6 +250,16 @@ function requireAcknowledgedRealms(
   const missing = needed.filter((realm) => !given.includes(realm));
   if (missing.length > 0) {
     throw acknowledgementInvalid(`full access for ${missing.join(", ")} is not acknowledged`);
+  }
+}
+
+export function assertReviewConfirmable(review: RevisionReview): void {
+  if (review.blocked !== undefined) {
+    throw new ApiError(
+      "extension.permission_review_blocked",
+      `The permission review of extension ${review.revision.plugin} cannot be approved: ${review.blocked}`,
+      [{ reason: review.blocked }],
+    );
   }
 }
 
@@ -328,6 +340,10 @@ export class RevisionReviews {
      * `operator` authority. Without it a confirm without a person records none.
      */
     operator?: boolean | undefined;
+    /** Catalog and permission confirms refuse blocked reviews before writing. */
+    requireConfirmable?: boolean;
+    /** An explicit review approving a greater scope for the same revision. */
+    replaceScope?: boolean;
   }): Promise<RevisionGrantOutcome | "stale"> {
     const { prepared } = input;
     const host = await this.isolation.reviewProfile();
@@ -350,9 +366,9 @@ export class RevisionReviews {
     // A kept grant the person saw must still be there: revoked since prepare, the review is stale
     // (checked at the prepared scope, before checking acknowledgement for the final scope).
     if (prepared.consent.kind === "granted" && again.consent.kind !== "granted") return "stale";
-    checkAcknowledgement(prepared, input.ack);
-    // A scope chosen at confirm can turn a kept grant or continuation into a fresh review.
-    requireAcknowledgedRealms(chosen.acknowledge, input.ack?.realms ?? []);
+    if (input.requireConfirmable) assertReviewConfirmable(chosen);
+    checkAcknowledgement(chosen, input.ack);
+    if (chosen.hash !== prepared.hash) return "stale";
     if (chosen.consent.kind === "granted") {
       return { status: "kept", generation: chosen.consent.generation };
     }
@@ -365,21 +381,35 @@ export class RevisionReviews {
     const decision = executionDecision({ ...revisionExecutionInput(input.pkg, input.set), host });
     const { rows } = grantPurposeRows(input.set, decision);
     const continuing = chosen.consent.kind === "continuity" && previous !== undefined;
+    const record: NewRevisionGrant = {
+      revision: prepared.revision,
+      purposes: rows,
+      realms: decision.fullAccess,
+      reviewHash: chosen.hash,
+      approvalScope: input.approvalScope,
+      source: continuing ? "continuity" : input.operator ? "operator_cli" : "review",
+      publisher: prepared.publisher,
+      ...(continuing && { continuedFrom: previous.revision }),
+      approvedBy: input.actor,
+    };
+    const replaced =
+      input.replaceScope &&
+      input.actorTokenId === undefined &&
+      own &&
+      isLive(own.state) &&
+      scopeWider(input.approvalScope, own.approvalScope)
+        ? own
+        : undefined;
     let grant: RevisionGrant;
     try {
-      grant = await this.grants.record({
-        revision: prepared.revision,
-        purposes: rows,
-        realms: decision.fullAccess,
-        reviewHash: chosen.hash,
-        approvalScope: input.approvalScope,
-        source: continuing ? "continuity" : input.operator ? "operator_cli" : "review",
-        publisher: prepared.publisher,
-        ...(continuing && { continuedFrom: previous.revision }),
-        approvedBy: input.actor,
-      });
+      grant = replaced
+        ? await this.grants.replaceApprovalScope(record, replaced)
+        : await this.grants.record(record);
     } catch (err) {
-      if (err instanceof RevisionGrantError) return { status: "skipped", reason: err.message };
+      if (err instanceof RevisionGrantError) {
+        if (input.requireConfirmable) return "stale";
+        return { status: "skipped", reason: err.message };
+      }
       throw err;
     }
     await this.dbLogins?.desireOnGrant(grant.revision.plugin);
@@ -418,6 +448,10 @@ export class RevisionReviews {
         acknowledged: input.ack?.realms ?? [],
         acknowledgedReviewHash: input.ack?.reviewHash ?? null,
         preparedReviewHash: prepared.hash,
+        ...(replaced && {
+          supersedesGeneration: replaced.generation,
+          approvalScope: grant.approvalScope,
+        }),
       },
     });
     return { status: "granted", generation: grant.generation };

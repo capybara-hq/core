@@ -19,6 +19,7 @@ import type { FastifyReply } from "fastify";
 import { z } from "zod";
 import { type ClientBuildSummary, ClientBuilds } from "../client/client-builds.service.js";
 import { ApiError } from "../errors.js";
+import { PermissionApproveBody } from "../extensions/permissions.schemas.js";
 import { PluginGuides, type RenderedSetupGuide } from "../extensions/plugin-guides.js";
 import { PluginIcons } from "../extensions/plugin-icons.js";
 import {
@@ -34,6 +35,7 @@ import {
   AdminCatalogGuideQuery,
   CatalogImportUpdateBody,
   CatalogItemsQuery,
+  CatalogStagedReviewQuery,
   CatalogUpdateBody,
   CatalogUpdatePreviewBody,
   CatalogDisabledBody as DisabledBody,
@@ -81,8 +83,6 @@ const ConfirmBody = z
   })
   .strict();
 
-const ConfirmPermissionsBody = z.object({ permissionsHash: Hash }).strict();
-
 import { refuseTokenAcknowledgement } from "../extensions/ack-token.js";
 
 const actorOpts = (actor: ReturnType<typeof requireUser>): ActorOpts => {
@@ -90,6 +90,10 @@ const actorOpts = (actor: ReturnType<typeof requireUser>): ActorOpts => {
   return tokenId !== undefined ? { actorTokenId: tokenId } : {};
 };
 
+class CatalogStagedReviewQueryDto extends createZodDto(
+  CatalogStagedReviewQuery,
+  "CatalogStagedReviewQuery",
+) {}
 class CatalogImportConfirmBody extends createZodDto(ConfirmBody, "CatalogImportConfirmBody") {}
 class CatalogGitImportBody extends createZodDto(GitBody, "CatalogGitImportBody") {}
 class AdminCatalogGuideQueryDto extends createZodDto(
@@ -101,7 +105,7 @@ class CatalogNpmImportBody extends createZodDto(NpmBody, "CatalogNpmImportBody")
 class CatalogScopePreviewBody extends createZodDto(ScopePreviewBody, "CatalogScopePreviewBody") {}
 class CatalogScopeBody extends createZodDto(ScopeBody, "CatalogScopeBody") {}
 class CatalogConfirmPermissionsBody extends createZodDto(
-  ConfirmPermissionsBody,
+  PermissionApproveBody,
   "CatalogConfirmPermissionsBody",
 ) {}
 class CatalogShownBody extends createZodDto(ShownBody, "CatalogShownBody") {}
@@ -240,12 +244,18 @@ export class AdminCatalogController {
    * `plugin.staging_not_found`.
    */
   @Get("imports/:stagingId")
-  staged(@Param("stagingId") stagingId: string): Promise<{
+  staged(
+    @Param("stagingId") stagingId: string,
+    @ZQuery(CatalogStagedReviewQueryDto) query: z.infer<typeof CatalogStagedReviewQuery>,
+  ): Promise<{
     stagingId: string;
     review: PluginReview;
     permissionsMismatch?: PermissionsMismatch;
   }> {
-    return this.pluginImport.staged(stagingId);
+    return this.pluginImport.staged(stagingId, undefined, {
+      ...(query.scope !== undefined && { scope: query.scope }),
+      ...(query.orgs !== undefined && { orgs: query.orgs }),
+    });
   }
 
   /**
@@ -512,26 +522,27 @@ export class AdminCatalogController {
     );
   }
 
-  /**
-   * Confirms the item's extension permissions (the admin's 待确认; body `{ permissionsHash }` from
-   * the item view): approves the current permission set (snapshot source `web`) and installs and
-   * enables an extension that was never deployed. A changed set -> 409 `extension.approval_stale`;
-   * nothing to confirm returns 409 `extension.not_pending`. Returns the updated item.
-   */
+  /** Reviews the pending extension revision even when its catalog package is not installed. */
+  @Get("items/:id/permission-review")
+  permissionReview(@Param("id") id: string) {
+    return this.scope.permissionReview(id);
+  }
+
+  /** Confirms the reviewed revision with a super admin session before installing or enabling it. */
   @Post("items/:id/confirm")
   @HttpCode(200)
   confirmPermissions(
     @CurrentPrincipal() principal: Principal,
     @Param("id") id: string,
-    @ZBody(CatalogConfirmPermissionsBody) body: z.infer<typeof ConfirmPermissionsBody>,
+    @ZBody(CatalogConfirmPermissionsBody) body: z.infer<typeof PermissionApproveBody>,
   ): Promise<CatalogItemView> {
     const actor = requireUser(principal);
-    return this.scope.confirmPermissions(
-      actor.account.id,
-      id,
-      body.permissionsHash,
-      actorOpts(actor),
-    );
+    const tokenId = patTokenId(actor);
+    refuseTokenAcknowledgement(tokenId, body.fullAccessAcknowledgement);
+    if (tokenId !== undefined) {
+      throw new ApiError("forbidden", "Confirm catalog extension permissions in the admin console");
+    }
+    return this.scope.confirmPermissions(actor.account.id, id, body);
   }
 
   /**

@@ -394,6 +394,55 @@ export class ExtensionRevisionGrants {
     return (await this.recordReporting(input)).grant;
   }
 
+  /** Replaces the reviewed live generation under the caller's install lock and transaction. */
+  @Transactional({ propagation: "mandatory" })
+  async replaceApprovalScope(
+    input: NewRevisionGrant,
+    expected: RevisionGrant,
+  ): Promise<RevisionGrant> {
+    const live = await this.requireLive(input.revision);
+    const previous = await this.withOrgs(live);
+    const human = input.source === "review" && input.approvedBy !== null;
+    const operator = input.source === "operator_cli" && input.approvedBy === null;
+    if (!human && !operator) {
+      throw new RevisionGrantError("invalid", "Replacing a live scope grant needs human consent");
+    }
+    if (
+      canonicalJson(previous.revision) !== canonicalJson(expected.revision) ||
+      previous.generation !== expected.generation ||
+      previous.reviewHash !== expected.reviewHash ||
+      previous.state !== expected.state ||
+      canonicalJson(previous.disabledKeys) !== canonicalJson(expected.disabledKeys) ||
+      canonicalJson(previous.retiredKeys) !== canonicalJson(expected.retiredKeys) ||
+      canonicalJson(previous.retiredForcing) !== canonicalJson(expected.retiredForcing)
+    ) {
+      throw new RevisionGrantError("conflict", "The live grant changed while reviewing its scope");
+    }
+    await this.update(live, input.approvedBy, { state: "retired" });
+    let next = await this.record(input);
+    const keys = new Set(next.keys);
+    const disabled = previous.disabledKeys.filter((key) => keys.has(key));
+    const retired = previous.retiredKeys.filter((key) => keys.has(key));
+    if (disabled.length || retired.length || Object.keys(previous.retiredForcing).length) {
+      next = await this.update(await this.requireLive(input.revision), input.approvedBy, {
+        state: disabled.length ? "partially_revoked" : "approved",
+        disabled_keys: disabled,
+        retired_keys: retired,
+        retired_forcing: previous.retiredForcing,
+      });
+    }
+    // Only advance a pointer that already approved this exact revision and generation.
+    await this.db
+      .updateTable("extension_installs")
+      .set({ approved_generation: next.generation })
+      .where("name", "=", next.revision.plugin)
+      .where("approved_version", "=", next.revision.version)
+      .where("approved_sha512", "=", next.revision.sha512)
+      .where("approved_generation", "=", previous.generation)
+      .execute();
+    return next;
+  }
+
   /**
    * {@link record}, also saying whether this call created the grant (`created`) or found the
    * same review already recorded (by an earlier call or a concurrent one): a caller audits only a

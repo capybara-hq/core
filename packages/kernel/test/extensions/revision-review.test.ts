@@ -218,7 +218,7 @@ describe("buildRevisionReview: re-consent matrix", () => {
     expect(review({ own, approvalScope: { mode: "all" } }).consent).toEqual({
       kind: "review",
       reason:
-        "the live grant of this revision covers the optional scope only; revoke it to review the all scope",
+        "the live grant of this revision covers the optional scope only; review the all scope",
     });
     expect(review({ own, approvalScope: { mode: "named", orgs: ["a"] } }).consent).toEqual({
       kind: "granted",

@@ -193,7 +193,7 @@ async function reset(): Promise<void> {
   });
   await truncateTables(
     db,
-    "capybara.plugin_import_staging, capybara.catalog_item_versions, capybara.catalog_items, capybara.extension_installs, capybara.extension_permission_snapshots, capybara.extension_name_owners, capybara.extension_blobs, capybara.extension_packages, capybara.audit_events",
+    "capybara.plugin_import_staging, capybara.catalog_item_versions, capybara.catalog_items, capybara.extension_installs, capybara.extension_permission_snapshots, capybara.extension_revision_grant_orgs, capybara.extension_revision_grants, capybara.extension_name_owners, capybara.extension_blobs, capybara.extension_packages, capybara.audit_events",
   );
   await k.app.get(StorageService).deployment().deletePrefix("directory/");
 }

@@ -21,6 +21,7 @@ import { ExtensionPermissions, type PreparedApproval } from "../extensions/permi
 import { PluginGuides, type TemplateGuideChange } from "../extensions/plugin-guides.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import {
+  assertReviewConfirmable,
   checkAcknowledgement,
   type FullAccessAcknowledgement,
   type RevisionReview,
@@ -844,16 +845,21 @@ export class PlatformPluginUpdater {
         ? await this.verifyStoredPublisher(checked.to)
         : undefined;
     const ext = checked.extension;
+    if (owner !== undefined && ext?.sha256) {
+      throw new ApiError(
+        "catalog.org_upload_code",
+        "Remove the extension before uploading to an organization, or ask a super admin to import the package on the platform.",
+      );
+    }
     const ack = input.fullAccessAcknowledgement;
     // the evidence the update records: the proof it just verified is written in its transaction
     const publisher: PublisherEvidence | undefined =
       publisherProof !== undefined
         ? { evidence: "verified", identity: officialPublisherIdentity() }
         : undefined;
-    // A combined import already confirmed the staged review. Bootstrap reviews its pins in a
-    // separate batch. Check standalone updates before preparing components or moving the install.
+    // Check the standalone review or recheck the combined import's live grant before installing.
     const reviewTarget =
-      mode === "standalone" && owner === undefined && ext?.sha256 && ext.to !== null
+      mode !== "bootstrap" && owner === undefined && ext?.sha256 && ext.to !== null
         ? { version: ext.to, sha256: ext.sha256, catalogItemId: itemId }
         : undefined;
     if (ack !== undefined && (actor === null || reviewTarget === undefined)) {
@@ -867,14 +873,14 @@ export class PlatformPluginUpdater {
       rebuildReview &&
       (async () => {
         const review = await rebuildReview();
-        if (ack !== undefined && review.blocked !== undefined) {
+        assertReviewConfirmable(review);
+        checkAcknowledgement(review, ack);
+        if (mode === "reviewed-import" && review.consent.kind !== "granted") {
           throw new ApiError(
-            "extension.permission_review_blocked",
-            `The permission review of extension ${checked.name} cannot be approved: ${review.blocked}`,
-            [{ reason: review.blocked }],
+            "plugin.review_stale",
+            `The confirmed revision of ${checked.name} no longer has a covering grant; review it again`,
           );
         }
-        checkAcknowledgement(review, ack);
       });
     await checkTargetConsent?.();
     const prepared = await this.platform.prepareSync(itemId, input.version);

@@ -685,10 +685,15 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
       ),
     });
     expect(p.statusCode, p.body).toBe(200);
+    const scoped = await env.root({
+      method: "GET",
+      url: `/api/v1/admin/catalog/imports/${p.json().stagingId}?scope=all`,
+    });
+    expect(scoped.statusCode, scoped.body).toBe(200);
     const c = await env.root({
       method: "POST",
       url: `/api/v1/admin/catalog/imports/${p.json().stagingId}/confirm`,
-      payload: { ...importReviewConfirmation(p.json().review), scope: "all" },
+      payload: { ...importReviewConfirmation(scoped.json().review), scope: "all" },
     });
     expect(c.statusCode, c.body).toBe(201);
     expect((c.json() as { deploy: { result: string } }).deploy.result).toBe("enabled");

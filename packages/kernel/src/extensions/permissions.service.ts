@@ -45,6 +45,7 @@ import {
   type RevisionIdentity,
 } from "./revision-grants.js";
 import {
+  assertReviewConfirmable,
   checkAcknowledgement,
   type FullAccessAcknowledgement,
   type RevisionReview,
@@ -82,20 +83,6 @@ const stale = (name: string) =>
     "extension.permission_review_stale",
     `The permission review of extension ${name} is out of date (its revision, the approved grant, the host isolation or the scope changed); review it again`,
   );
-
-/**
- * A review blocked by missing purposes or unknown keys mints no grant: a full-access
- * acknowledgement of it (the approve route's, the catalog item update's) is refused rather than
- * writing the legacy approval alone (409 `extension.permission_review_blocked`).
- */
-function refuseBlocked(name: string, review: RevisionReview): void {
-  if (review.blocked === undefined) return;
-  throw new ApiError(
-    "extension.permission_review_blocked",
-    `The permission review of extension ${name} cannot be approved: ${review.blocked}`,
-    [{ reason: review.blocked }],
-  );
-}
 
 /** An approval prepared by `prepareApproval`, written by `approvePrepared`. */
 export interface PreparedApproval {
@@ -287,9 +274,7 @@ export class ExtensionPermissions {
     }
     const prepared = await this.prepare(installed, false);
     if (prepared.hash !== body.reviewHash) throw stale(name);
-    // an acknowledgement of a blocked review would write the legacy approval with no grant; a
-    // plain approval of it keeps writing the legacy snapshot, which governs until 1.5a
-    if (body.fullAccessAcknowledgement !== undefined) refuseBlocked(name, prepared);
+    assertReviewConfirmable(prepared);
     checkAcknowledgement(prepared, body.fullAccessAcknowledgement);
     const legacy = await this.admin.legacySubject(name);
     if (!legacy) {
@@ -411,7 +396,7 @@ export class ExtensionPermissions {
     const installed = await this.installed(name, opts.publisher);
     if (installed.sha256 !== sha256) throw stale(name);
     const prepared = await this.prepare(installed, false);
-    refuseBlocked(name, prepared);
+    assertReviewConfirmable(prepared);
     checkAcknowledgement(prepared, ack);
     const legacy = await this.admin.legacySubject(name);
     if (!legacy) {
@@ -482,6 +467,8 @@ export class ExtensionPermissions {
       approvalScope: installed.approvalScope,
       ack,
       operator,
+      requireConfirmable: true,
+      replaceScope: true,
     });
     if (outcome === "stale") throw stale(name);
     if (legacy && actor !== null) {

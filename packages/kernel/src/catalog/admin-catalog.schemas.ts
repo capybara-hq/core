@@ -64,6 +64,16 @@ export const CatalogGitImportBody = z
 export const CatalogScope = z.enum(["all", "optional", "named"]);
 export const CatalogScopeOrgs = z.array(z.string().min(1).max(128)).max(1000);
 
+export const CatalogStagedReviewQuery = z
+  .object({
+    scope: CatalogScope.optional(),
+    orgs: z.preprocess(
+      (value) => (typeof value === "string" ? [value] : value),
+      CatalogScopeOrgs.optional(),
+    ),
+  })
+  .strict();
+
 /** `{ scope, orgs? }` (a scope change) or `{ disabled: true }` (a disable), not both. */
 export const CatalogScopePreviewBody = z
   .object({
@@ -118,7 +128,11 @@ export const ADMIN_CATALOG_ROUTES: readonly RouteSchemas[] = [
   },
   { route: "POST /api/v1/admin/catalog/import/npm", body: CatalogNpmImportBody },
   { route: "POST /api/v1/admin/catalog/import/git", body: CatalogGitImportBody },
-  { route: "GET /api/v1/admin/catalog/imports/:stagingId", params: CatalogStagingPathParams },
+  {
+    route: "GET /api/v1/admin/catalog/imports/:stagingId",
+    params: CatalogStagingPathParams,
+    query: CatalogStagedReviewQuery,
+  },
   {
     route: "GET /api/v1/admin/catalog/imports/:stagingId/update-preview",
     params: CatalogStagingPathParams,

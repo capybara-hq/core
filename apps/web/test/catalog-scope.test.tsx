@@ -57,7 +57,7 @@ describe("plugin scope data layer: loaders call the kernel routes with the given
     await setScope("i1", { scope: "named", orgs: ["o1"], scopeHash: "s" });
     await setDisabled("i1", { disabled: true, scopeHash: "s" });
     await setShownToOthers("i1", false);
-    await confirmPending("i1", { permissionsHash: "p" });
+    await confirmPending("i1", { revision: { version: "1", sha512: "s" }, reviewHash: "p" });
     await listPendingPlugins();
     expect(calls.map((c) => `${c.method} ${c.url} ${JSON.stringify(bodyOf(c) ?? null)}`)).toEqual([
       `POST ${a}/scope/preview {"scope":"named","orgs":["o1"]}`,
@@ -65,7 +65,7 @@ describe("plugin scope data layer: loaders call the kernel routes with the given
       `PUT ${a}/scope {"scope":"named","orgs":["o1"],"scopeHash":"s"}`,
       `PUT ${a}/disabled {"disabled":true,"scopeHash":"s"}`,
       `PUT ${a}/shown {"shownToOthers":false}`,
-      `POST ${a}/confirm {"permissionsHash":"p"}`,
+      `POST ${a}/confirm {"revision":{"version":"1","sha512":"s"},"reviewHash":"p"}`,
       "GET /api/v1/admin/catalog/items?pending=true null",
     ]);
   });
