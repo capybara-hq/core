@@ -44,8 +44,10 @@ Verified on core `origin/main` at `d5ac3cee5` on December 5.
 ## Decision
 
 A stop is a column set on the `runs` row, written in the stop request's transaction under the
-lock order every stop and decision already takes (root conversation, conversation, decided rows,
-run). The worker learns of it at the next fence it passes; the bus message only makes that sooner.
+kernel's one global lock order, defined in
+[run fence lock order §4](2026-12-05-run-fence-lock-order-design.md#4-global-lock-order): a stop
+takes level 8 (tree root conversation), 9 (conversation), 10a (decided rows) and 10b (run), in that
+order, and nothing else. The worker learns of it at the next fence it passes; the bus message only makes that sooner.
 
 ### Schema
 
@@ -57,21 +59,32 @@ ALTER TABLE capybara.runs ADD COLUMN IF NOT EXISTS stop_requested_by text
   REFERENCES capybara.accounts(id) ON DELETE SET NULL;
 ALTER TABLE capybara.runs ADD COLUMN IF NOT EXISTS stop_cause text
   CHECK (stop_cause IN ('person', 'parent', 'wait_timeout', 'superseded', 'departed'));
+-- account deletion's ON DELETE SET NULL looks runs up by stopper, never a scan
+CREATE INDEX IF NOT EXISTS runs_stop_requested_by_idx ON capybara.runs (stop_requested_by)
+  WHERE stop_requested_by IS NOT NULL;
 ```
 
 `stop_cause` replaces the pair `RunAbortDetail` / `RunAbortReason` plus the null account: `person`
 (a person's stop, `stop_requested_by` set), `parent` (the kernel on a parent's behalf),
-`wait_timeout`, `superseded`, `departed` (offboarding). The `run_aborted` payload is derived from
-it at the terminal write, unchanged on the wire (`byAccountId`, `reason`, `detail`). No index: every
-read is by primary key. Expand-only; `runs` already has its RLS policy.
+`wait_timeout`, `superseded`, `departed` (offboarding). The `run_aborted` payload is derived at
+the terminal write, unchanged on the wire (`byAccountId`, `reason`, `detail`). Everything
+model-visible (`reason: user`, `detail`, the "stopped by the person" versus "parent's stop" note a
+sub-agent reports) is derived from `stop_cause` alone, never from whether `stop_requested_by` is
+null: an account deleted between the stop and the terminal write nulls the column (and
+`byAccountId`) but never changes what the model sees. Today's code infers the parent's stop from a
+null `byAccountId` (`waits.ts`, sub-agents spec §4.4); that inference moves to `stop_cause`.
+Reads by run are by primary key; the one partial index serves account deletion. Expand-only;
+`runs` already has its RLS policy.
 
 ### Writing a stop
 
 `RunStop` (replaces `RunAbort`, same module) has one transactional entry:
 
 `request(runId, cause, byAccountId, { ifAbsent })` — joins the caller's transaction or opens one;
-locks the tree root, the run's conversation and the run row in that order; returns the run's
-status after the write.
+locks the tree root, the run's conversation, the run's open decided rows (its approvals and
+questions, needed when it is waiting) and then the run row (levels 8, 9, 10a, 10b of the global
+order); returns the run's status after the write. A stop never locks rows of another tree: a
+caller stopping runs in several trees (offboarding) opens one transaction per run.
 
 - `UPDATE runs SET stop_requested_at = now(), stop_requested_by = $by, stop_cause = $cause WHERE id
   = $1 AND status IN ('queued','running','waiting')`, plus `AND stop_requested_at IS NULL` for
@@ -119,9 +132,18 @@ Boundary transactions, the points at which a stopped run starts nothing new:
 
 Running background tasks are the conversation's, not the run's: a stop does not end them, as
 today. A long model stream or tool call with no transaction in flight is stopped by the bus hint;
-without it, by the next fenced write, and at the latest by the conversation lease renewal (every
-`jobLockMs / 3`), which reads `runs.stop_requested_at` by primary key in the same tick. That
-bounds a lost hint to one renewal interval instead of the key's TTL.
+without it, by the next fenced write, and at the latest by the **stop poll**, which bounds a lost
+hint to one poll interval instead of the key's TTL:
+
+- It runs from the run's own context, started inside `RunExecution.withClaim`, so it executes under
+  `withOrgScope(claim.orgId)`. (The Redis lock watchdog that renews the conversation lease runs
+  outside any org scope; there, a read of `runs`, which forces RLS, silently returns no row.)
+- It is decoupled from lease renewal: renewal never awaits it, so slow PostgreSQL never delays a
+  lease. The poll has its own cadence (`jobLockMs / 3`), schedules its next tick only after the
+  previous read settles (no overlap), bounds each read with a statement timeout, logs a failure and
+  tries again next tick.
+- When it reads a set `stop_requested_at` it aborts the run's controller with the stored cause,
+  exactly as the bus hint does. It ends with the run.
 
 ### Waking
 
@@ -165,7 +187,11 @@ Leftover keys expire within an hour. No reader, job or note for the old key.
   - stop while suspending (the run inside `suspendIn`, held at the run row): the stop waits, then
     ends the waiting run; and the reverse order;
   - stop with the bus publish dropped (test seam on the bus): the run stops at its next boundary,
-    and a run streaming with no writes stops at the next lease renewal;
+    and a run streaming with no writes stops at the next stop poll, under the org scope with
+    `db.rls` enforcing (the poll sees the row);
+  - the stop poll blocked on PG (test seam holding its read) never delays lease renewal;
+  - an account deleted after its stop and before the terminal write: `byAccountId` null, the
+    model-visible note unchanged (`person`), and the deletion uses the partial index;
   - `ifAbsent`: a superseded stop after a person's leaves `person`; a person's after a superseded
     one overwrites;
   - every boundary in the table refuses after a stop (one case each, the model-fake script holding
@@ -176,19 +202,14 @@ Leftover keys expire within an hour. No reader, job or note for the old key.
   suspend on two replicas, 50 iterations, ends `aborted` with no orphaned `waiting` run. Waits
   target backends and events, no sleeps.
 
-## Open questions
+## Decisions (maintainer, 2026-12-05)
 
-1. **The lease-renewal read.** It adds one primary-key read per running run per renewal tick. The
-   alternative is to accept that a lost hint is noticed only at the next fenced write (a model
-   stream can run minutes without one). Recommended: keep it.
-2. **Overlap behavior.** Is a stop sent through an old replica during the rollout window, not
-   honored and repeated by the person, acceptable without a release note? The rule for formats
-   replaced before 0.1.0 says yes; the alternative is to drain all replicas (stop-the-world
-   upgrade) for this release.
-3. **`stop_cause` values.** `departed` is new (offboarding writes `by: null`, `reason: user` today
-   and the UI shows "stopped"). Keep it internal (mapped to today's payload) or surface it in the
-   `run_aborted` event? Recommended: internal now; surfacing it is a later UI change with a
-   `DriftReason` check.
+1. **The stop poll is kept**, running in the run's org scope and decoupled from lease renewal
+   (see "The fence").
+2. **Overlap behavior is accepted without a release note:** a stop sent through an old replica
+   during the rollout window is not honored and the person stops again.
+3. **`departed` stays internal**, mapped to today's payload. Surfacing it would change model input
+   and need a `DriftReason`.
 
 ## AGENTS.md rules touched
 
@@ -197,7 +218,12 @@ Leftover keys expire within an hour. No reader, job or note for the old key.
   TTL to a PG column; Redis keeps only the hint.
 - **Writes run in `@Transactional()` methods; `afterCommit` only for hints whose loss is harmless.**
   The stop is written in the request's transaction; the bus publish becomes such a hint.
-- **Migrations:** one expand-only file adding nullable columns to `runs` (already RLS-forced).
+- **Migrations:** one expand-only file adding nullable columns and a partial index to `runs`
+  (already RLS-forced).
+- **Multi-replica discipline: every query on a kernel table with `org_id` runs under an org
+  scope.** The stop poll runs inside the claim's org scope, not in the lock watchdog.
+- **Runtime and replay: new model-visible input needs a `DriftReason`.** None needed: the
+  model-visible stop note is derived from `stop_cause` and stays as today.
 - **Tests:** the new dual-replica test joins `packages/kernel/test/container-tests.json`; the new
   unit case joins the kernel-unit list.
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
