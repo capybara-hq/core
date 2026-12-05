@@ -183,17 +183,20 @@ describe("record and read", () => {
     const barrier = new Promise<void>((resolve) => {
       release = resolve;
     });
-    // The first transaction inserts and stays open, so the second really waits on its row.
+    let inserted!: () => void;
+    const firstInserted = new Promise<void>((resolve) => {
+      inserted = resolve;
+    });
+    // The first transaction inserts and stays open, so the second really waits on its row. The
+    // second starts only once the first's record has returned (its row is written): an idle
+    // session alone is no such signal, since a transaction is idle between its own statements.
     const first = txHost.run(async () => {
       const recorded = await grants.record(grant(rev));
+      inserted();
       await barrier;
       return recorded;
     });
-    // a loaded CI runner can take longer than waitFor's 1 s default to show either session
-    await vi.waitFor(
-      async () => expect(await sessions("state = 'idle in transaction'")).toBeGreaterThan(0),
-      { timeout: 10_000 },
-    );
+    await firstInserted;
     const second = grants.record(grant(rev, { reviewHash: secondReview }));
     second.catch(() => {});
     await vi.waitFor(

@@ -7,6 +7,7 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { canonicalJson } from "../tools/canonical-json.js";
+import { autoGrantRefusal } from "./auto-grant.js";
 
 /**
  * Revision grants (extension permission model spec 2026-12-04, "Revision grants and enforcement
@@ -390,10 +391,28 @@ export class ExtensionRevisionGrants {
    */
   @Transactional()
   async record(input: NewRevisionGrant): Promise<RevisionGrant> {
+    return (await this.recordReporting(input)).grant;
+  }
+
+  /**
+   * {@link record}, also saying whether this call created the grant (`created`) or found the
+   * same review already recorded (by an earlier call or a concurrent one): a caller audits only a
+   * grant it created.
+   */
+  @Transactional()
+  async recordReporting(
+    input: NewRevisionGrant,
+  ): Promise<{ grant: RevisionGrant; created: boolean }> {
+    if (input.source === "auto") {
+      // Defense in depth behind the config refusal: automatic approval never writes a grant in
+      // an official image or with NODE_ENV=production, whatever the configuration says.
+      const refused = autoGrantRefusal();
+      if (refused !== undefined) throw new RevisionGrantError("invalid", refused);
+    }
     const { purposes, realms, keys } = normalize(input);
     const { revision } = input;
     const live = await this.liveRow(revision, "update");
-    if (live) return this.sameReview(live, input.reviewHash);
+    if (live) return { grant: await this.sameReview(live, input.reviewHash), created: false };
     const newest = await this.get(revision);
     if (newest && !REVIVING_SOURCES.has(input.source)) {
       // A revoked or retired revision comes back only through a fresh human review, never
@@ -460,7 +479,7 @@ export class ExtensionRevisionGrants {
       if (!winner) {
         throw new RevisionGrantError("conflict", "The revision changed while recording its grant");
       }
-      return this.sameReview(winner, input.reviewHash);
+      return { grant: await this.sameReview(winner, input.reviewHash), created: false };
     }
     if (input.approvalScope.mode === "named") {
       const orgs = [...new Set(input.approvalScope.orgs)];
@@ -474,7 +493,7 @@ export class ExtensionRevisionGrants {
     }
     const stored = await this.liveRow(revision, "update");
     if (!stored) throw new RevisionGrantError("not_found", "The recorded grant is missing");
-    return this.withOrgs(stored);
+    return { grant: await this.withOrgs(stored), created: true };
   }
 
   /** The newest generation of a revision's grant in any state, or undefined. */

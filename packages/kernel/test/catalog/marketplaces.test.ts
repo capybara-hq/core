@@ -134,7 +134,9 @@ beforeAll(async () => {
   const raw = createDb(pgc.url, 3);
   db = kernelDb(raw);
   destroyDb = () => raw.destroy();
-  for (const n of ["cat-a", "cat-b", "cat-c", "cat-e", "cat-f"]) {
+  // cat-p is never installed before the pin-only review test: an earlier test's enabled install
+  // would hold an autoApprove grant (plan task 1.5a), and that test reviews it as a person would
+  for (const n of ["cat-a", "cat-b", "cat-c", "cat-e", "cat-f", "cat-p"]) {
     pkgs[n] = await pluginTgz({
       manifest: { name: n, version: "1.0.0" },
       packageName: `@acme/plugin-${n}`,
@@ -165,6 +167,7 @@ beforeAll(async () => {
       { name: "@acme/plugin-cat-d", version: "1.0.0", tgz: pkgs["cat-a"] as Uint8Array },
       { name: "@acme/plugin-cat-e", version: "1.0.0", tgz: pkgs["cat-e"] as Uint8Array },
       { name: "@acme/plugin-cat-f", version: "1.0.0", tgz: pkgs["cat-f"] as Uint8Array },
+      { name: "@acme/plugin-cat-p", version: "1.0.0", tgz: pkgs["cat-p"] as Uint8Array },
       { name: "@acme/plugin-cat-l", version: "1.0.0", tgz: pkgs["cat-l"] as Uint8Array },
       { name: "@acme/plugin-cat-b2", version: "1.0.0", tgz: pkgs["cat-b2"] as Uint8Array },
       {
@@ -734,7 +737,7 @@ describe("从清单引入", () => {
   });
 
   it("reviews and grants a pin-only official revision, which the tier then admits (#1368)", async () => {
-    const name = "cat-a";
+    const name = "cat-p";
     await db
       .insertInto("marketplace_entries")
       .values({

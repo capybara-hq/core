@@ -1026,6 +1026,8 @@ describe("platform plugin update: the extension (fix round 1)", () => {
       .deleteFrom("extension_permission_snapshots")
       .where("plugin", "=", "upd-add")
       .execute();
+    // and the automatic grant its install recorded
+    await env.db.deleteFrom("extension_revision_grants").where("plugin", "=", "upd-add").execute();
     expect(await extensionRow("upd-add")).toBeUndefined();
     // This replica may still run the uninstalled extension until its reconcile catches up (the
     // flake this pins down): a loaded extension without an install record is not config-declared

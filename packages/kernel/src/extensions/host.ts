@@ -194,6 +194,7 @@ import {
   resolveExtensions,
 } from "./resolve.js";
 import { ExtensionRevisionApprovals } from "./revision-approvals.js";
+import { RevisionReviews } from "./revision-review.js";
 import {
   type GrantSurface,
   type LeaseState,
@@ -1040,13 +1041,20 @@ export class ExtensionHost {
      */
     @Optional()
     @Inject(ExtensionRevisionApprovals)
-    private readonly revisionApprovals?: Pick<ExtensionRevisionApprovals, "startGate">,
+    private readonly revisionApprovals?: Pick<
+      ExtensionRevisionApprovals,
+      "startGate" | "installedRevision" | "promoteIfCurrent"
+    >,
     /** Kernel tests only: enforce revocation before plan task 1.5a (`REVOCATION_ENFORCEMENT`). */
     @Optional() @Inject(REVOCATION_ENFORCEMENT) revocationEnforcement?: boolean,
     /** Split mode: the `28P01` path owes the reconcile that re-asserts a changed verifier. */
     @Optional()
     @Inject(ExtensionDbLogins)
     private readonly dbLogins?: Pick<ExtensionDbLogins, "oweVerifierReassert">,
+    /** `extensionPermissions.autoApprove` grants an install's revision ({@link autoGrantInstall}). */
+    @Optional()
+    @Inject(RevisionReviews)
+    private readonly revisionReviews?: Pick<RevisionReviews, "autoGrant">,
   ) {
     const c = config.get();
     this.hooks = new HookRegistry({
@@ -1248,6 +1256,58 @@ export class ExtensionHost {
   /** The startup config's `extensionConfig` (file / Nacos merged with env). */
   private get extensionConfig(): Record<string, unknown> {
     return this.config.get().extensionConfig;
+  }
+
+  /** Revisions whose skipped automatic grant was logged (log de-duplication, not state). */
+  private readonly autoGrantSkipsLogged = new Set<string>();
+
+  /**
+   * `extensionPermissions.autoApprove` (development and tests only): an `auto` revision grant for
+   * the install's current revision when it has none, then its promotion, so a test deployment
+   * holds the grants the enforcing cutover (plan task 1.5a) admits by. Shadow mode: the legacy
+   * snapshot still governs, and a grant that cannot be recorded (missing purposes, a revoked
+   * grant) is logged once per revision and never holds the load.
+   */
+  private async autoGrantInstall(name: string): Promise<void> {
+    if (!this.revisionApprovals || !this.revisionReviews) return;
+    try {
+      const installed = await this.revisionApprovals.installedRevision(name);
+      // a required install of the bootstrap step's pin is granted with its batch by the bootstrap
+      // review's start step (`BootstrapReviewService.atStart`, autoApprove included); one a super
+      // admin moved to another version (source npm, file or catalog) is not in the batch
+      if (installed === undefined || (installed.required && installed.source === "bootstrap")) {
+        return;
+      }
+      const outcome = await this.revisionReviews.autoGrant({
+        revision: installed.revision,
+        pkg: { section: installed.section },
+        set: installed.set,
+        approvalScope: installed.approvalScope,
+      });
+      if (outcome.status === "granted" || outcome.status === "kept") {
+        // only while the install still runs this revision: a person may have moved it meanwhile
+        await this.revisionApprovals.promoteIfCurrent(installed.revision);
+      }
+      if (outcome.status === "granted") {
+        this.log.warn("revision granted automatically (extensionPermissions.autoApprove)", {
+          plugin: name,
+          version: installed.revision.version,
+          generation: outcome.generation,
+        });
+      } else if (outcome.status === "skipped") {
+        const key = `${name}@${installed.revision.version}:${installed.revision.sha512}`;
+        if (!this.autoGrantSkipsLogged.has(key)) {
+          this.autoGrantSkipsLogged.add(key);
+          this.log.warn("automatic revision grant skipped (extensionPermissions.autoApprove)", {
+            plugin: name,
+            version: installed.revision.version,
+            reason: outcome.reason,
+          });
+        }
+      }
+    } catch (err) {
+      if (!this.closed) this.log.warn("automatic revision grant failed", { plugin: name, err });
+    }
   }
 
   /** `extensionPermissions.autoApprove` (development and trials only; see `planApprovals`). */
@@ -2662,6 +2722,7 @@ export class ExtensionHost {
       return undefined;
     }
     this.dropPending(name);
+    if (a.source === "install" && this.autoApprove) await this.autoGrantInstall(name);
     // 权限放行在部署配置之前记下（autoApprove 的快照不因待配置而缺失，后台不会把待配置显示成待批准）
     if (decision.changed) {
       if (decision.autoApprove) {

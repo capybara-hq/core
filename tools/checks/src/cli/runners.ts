@@ -26,7 +26,7 @@ import { checkSdkApi } from "../sdk-api.js";
 import { checkSkillsFrontmatter } from "../skills-frontmatter.js";
 import { checkSyncedSkills } from "../synced-skills.js";
 import { checkTerms } from "../terms.js";
-import { checkTestPlugins } from "../test-plugins.js";
+import { checkTestingImports, checkTestPlugins } from "../test-plugins.js";
 import { checkTestPortfolio } from "../test-portfolio.js";
 import { checkTokens } from "../tokens.js";
 import { checkUiParts } from "../ui-parts.js";
@@ -70,7 +70,10 @@ export const RUNNERS: Record<string, NamedCheck> = {
     name: "Web UI rules",
     run: () => checkWebUi(join(root, "apps/web/src"), join(root, "packages/design/src")),
   },
-  "test-plugins": { name: "Test plugins", run: () => checkTestPlugins(root) },
+  "test-plugins": {
+    name: "Test plugins",
+    run: () => [...checkTestPlugins(root), ...checkTestingImports(root)],
+  },
   "test-portfolio": { name: "Test portfolio", run: () => checkTestPortfolio({ root }) },
   "synced-skills": { name: "Synced skills", run: () => checkSyncedSkills(root) },
   "skills-frontmatter": {

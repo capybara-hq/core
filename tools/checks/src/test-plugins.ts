@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import type { Finding } from "./source.js";
 
 /**
@@ -127,6 +127,40 @@ export function findPluginRefs(
       refs.push({ plugin, line: lineAt(source, m.index ?? 0), dynamic: false });
   }
   return refs;
+}
+
+const TESTING_IMPORT =
+  /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)["'`]@capybara-hq\/testing(?=["'`/])/g;
+/** The package directories whose code runs outside tests. */
+const SOURCE_DIRS = ["src", "bin", "scripts"];
+const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+/**
+ * Rule `testing-import-in-source`: the code of a workspace package (`<package dir>/src`, `bin` and
+ * `scripts`, test files aside) never imports `@capybara-hq/testing` (a quoted or template literal
+ * specifier). Its helpers are for tests only: the test
+ * fixtures' generated purposes (`withFixturePurposes`, plan task 1.5a) must never reach a
+ * production path or the plugin toolchain, and the kernel must not depend on its own test kit.
+ * The testing package itself is exempt. Plugins' own test imports are plugin-tools' rule.
+ */
+export function checkTestingImports(root: string): Finding[] {
+  const findings: Finding[] = [];
+  for (const pkg of workspacePackages(root)) {
+    if (pkg.name === "@capybara-hq/testing") continue;
+    for (const file of SOURCE_DIRS.flatMap((d) => listFiles(join(root, pkg.dir, d)))) {
+      if (TEST_FILE.test(file)) continue;
+      const source = readFileSync(file, "utf8");
+      for (const m of source.matchAll(TESTING_IMPORT)) {
+        findings.push({
+          file,
+          line: lineAt(source, m.index ?? 0),
+          rule: "testing-import-in-source",
+          message: `${relative(join(root, pkg.dir), file)} in ${pkg.dir} imports @capybara-hq/testing, which is for tests only; move the code under test/ or into the package itself`,
+        });
+      }
+    }
+  }
+  return findings;
 }
 
 export function checkTestPlugins(root: string, opts: TestPluginsOptions = {}): Finding[] {

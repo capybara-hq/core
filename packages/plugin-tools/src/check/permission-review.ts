@@ -10,6 +10,10 @@ import {
 import { lintPermissionPurposes, permissionCatalogMatches } from "@capybara-hq/plugin-sdk";
 import type { Finding } from "./source.js";
 
+/** The prefixes of `@capybara-hq/testing`'s generated fixture purposes. */
+const FIXTURE_PURPOSE = /^\s*Test fixture:/i;
+const FIXTURE_PURPOSE_ZH = /^\s*测试夹具：/;
+
 /**
  * The manifest lint on the shared permission catalog (extension permission model plan task 1.2e),
  * run by `capybara-plugin check` on each packed extension and by the bootstrap pin checks:
@@ -21,11 +25,18 @@ import type { Finding } from "./source.js";
  *   is never reviewed without saying why;
  * - `perm-purpose-missing` (warning until the enforcing cutover, task 1.5a): a declaration without
  *   a bilingual purpose; the revision would wait as "Republish with purposes";
+ * - `perm-purpose-fixture` (error, published packages only): a purpose generated for test fixtures
+ *   (`@capybara-hq/testing`'s `withFixturePurposes`, "Test fixture: …" or its Chinese form) in a
+ *   package that is not private: it would reach a real review;
  * - `perm-execution` (warning, informational, always): where the revision would run on a host with
  *   isolation: isolated, or full access per realm with the declarations that force it.
  * Mismatched runtime registration is the `perm-*` rules of `plugin-permissions.ts`.
  */
-export function permissionReviewFindings(file: string, pkg: ExtensionPackage): Finding[] {
+export function permissionReviewFindings(
+  file: string,
+  pkg: ExtensionPackage,
+  opts: { published?: boolean } = {},
+): Finding[] {
   let set: PermissionSet;
   try {
     set = permissionSetOfPackage(pkg);
@@ -44,6 +55,7 @@ export function permissionReviewFindings(file: string, pkg: ExtensionPackage): F
   return reviewSetFindings(file, set, {
     client: pkg.section.client !== undefined,
     configSchemaIsolatable: deploymentConfigIsolatable(pkg.section),
+    published: opts.published ?? true,
   });
 }
 
@@ -51,7 +63,7 @@ export function permissionReviewFindings(file: string, pkg: ExtensionPackage): F
 export function reviewSetFindings(
   file: string,
   set: PermissionSet,
-  opts: { client: boolean; configSchemaIsolatable: boolean },
+  opts: { client: boolean; configSchemaIsolatable: boolean; published?: boolean },
 ): Finding[] {
   // the lint adds the raw egress purpose, which the set keeps on its declaration
   const { errors, warnings, purposes } = lintPermissionPurposes(
@@ -99,6 +111,18 @@ export function reviewSetFindings(
     const key = warning.replace(/^Missing permission purpose: /, "");
     if (permissionCatalogMatches(key)[0]?.risk === "fullAccess") continue;
     out.push(finding("perm-purpose-missing", warning, "warning"));
+  }
+  if (opts.published !== false) {
+    for (const [key, purpose] of purposes) {
+      if (FIXTURE_PURPOSE.test(purpose.en) || FIXTURE_PURPOSE_ZH.test(purpose.zh)) {
+        out.push(
+          finding(
+            "perm-purpose-fixture",
+            `The purpose of ${key} is generated text for test fixtures ("${purpose.en}"): write what the permission does for this plugin`,
+          ),
+        );
+      }
+    }
   }
   out.push(finding("perm-execution", `Execution: ${describeExecution(decision)}`, "warning"));
   return out;
