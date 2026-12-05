@@ -46,9 +46,14 @@ const permissionHash = `review:v1:${"b".repeat(64)}`;
 function permissionReview(
   acknowledge: ExtensionPermissionReview["review"]["acknowledge"] = [],
   rows: ExtensionPermissionReview["review"]["display"]["rows"] = [],
+  privateEndpoints: ExtensionPermissionReview["privateEndpoints"] = {
+    declared: [],
+    undeclared: [],
+  },
 ): ExtensionPermissionReview {
   return {
     plugin: "demo",
+    privateEndpoints,
     revision,
     confirmUrl: APPROVE_PAGE,
     isolation: "available",
@@ -1049,8 +1054,12 @@ function extensionTabOrder() {
 describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", () => {
   const CONFIG_PATH = "/api/v1/admin/extensions/crm-ext/config";
   const own = plugin({ name: "crm-ext", canonicalItemId: ITEM_ID, sourceItemIds: [ITEM_ID] });
-  function itemRoutes(inventory: unknown = { entries: [], missingRequired: [] }) {
+  function itemRoutes(
+    inventory: unknown = { entries: [], missingRequired: [] },
+    extra: Record<string, (c: Call) => Response> = {},
+  ) {
     return stubApi({
+      ...extra,
       ...pluginsRoutes([catalogItem()]),
       "GET /api/v1/admin/components?kind=skill": () => json(200, { components: [] }),
       "GET /api/v1/admin/components?kind=connector_template": () => json(200, { components: [] }),
@@ -1124,31 +1133,44 @@ describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", ()
   });
 
   it("a revision the grant model holds back: the callout above 部署状态 leads to the confirm page (#1512)", async () => {
-    itemRoutes({
-      missingRequired: [],
-      entries: [
-        {
-          plugin: "crm-ext",
-          revision: { version: "1.1.0", sha512: "a".repeat(128) },
-          source: "catalog",
-          catalogItemId: ITEM_ID,
-          required: false,
-          status: "awaiting_acknowledgement",
-          decision: {
+    itemRoutes(
+      {
+        missingRequired: [],
+        entries: [
+          {
+            plugin: "crm-ext",
+            revision: { version: "1.1.0", sha512: "a".repeat(128) },
+            source: "catalog",
+            catalogItemId: ITEM_ID,
+            required: false,
             status: "awaiting_acknowledgement",
-            legacy: "approved",
-            wouldServe: false,
-            diverges: true,
-            missingPurposes: [],
-            uncoveredForcing: { server: ["host.no-isolation"] },
+            decision: {
+              status: "awaiting_acknowledgement",
+              legacy: "approved",
+              wouldServe: false,
+              diverges: true,
+              missingPurposes: [],
+              uncoveredForcing: { server: ["host.no-isolation"] },
+            },
+            grant: null,
+            approved: { version: "1.0.0", sha512: "b".repeat(128), generation: 1 },
+            candidate: { version: "1.1.0", sha512: "a".repeat(128) },
+            executions: [],
           },
-          grant: null,
-          approved: { version: "1.0.0", sha512: "b".repeat(128), generation: 1 },
-          candidate: { version: "1.1.0", sha512: "a".repeat(128) },
-          executions: [],
-        },
-      ],
-    });
+        ],
+      },
+      {
+        "GET /api/v1/admin/extension-permissions/crm-ext/review": () =>
+          json(200, {
+            ...permissionReview(["server"]),
+            plugin: "crm-ext",
+            privateEndpoints: {
+              declared: [],
+              undeclared: [{ alias: "minio", origin: "http://minio.internal:9000" }],
+            },
+          }),
+      },
+    );
     await open();
     const need = en.catalog.admin.permissionInventory.need;
     const line = `${fill(need.callout, {
@@ -1156,6 +1178,10 @@ describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", ()
       need: fill(need.fullAccess, { realms: "the server" }),
     })}${fill(need.keepsRunning, { approved: "v1.0.0" })}`;
     expect(await screen.findByText(line)).toBeTruthy();
+    // and, once the revision's review is read, the aliases it does not declare (#1536)
+    expect(
+      await screen.findByText(/1 private endpoint alias lists it without its declaring them/),
+    ).toBeTruthy();
     expect(screen.getByRole("link", { name: need.confirm }).getAttribute("href")).toBe(
       "/admin/plugins/extensions/crm-ext/permissions",
     );
@@ -1641,6 +1667,73 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     expect(screen.getAllByText("Drives the browser")).toHaveLength(1);
     expect(screen.getByText("browser_click")).toBeTruthy();
     expect(screen.getByText("browser_type")).toBeTruthy();
+  });
+
+  describe("private endpoint aliases beside the review (#1536)", () => {
+    const aliasRow = {
+      key: "permissions.net.privateendpoints:object-store",
+      family: "permissions.net.privateendpoints",
+      zh: "访问内部存储",
+      en: "Reaches the internal store",
+      risk: "sensitive" as const,
+      reason: null,
+      change: "added" as const,
+    };
+    const open = async (
+      privateEndpoints: ExtensionPermissionReview["privateEndpoints"],
+      locale: "en" | "zh" = "en",
+    ) => {
+      detailRoutes(plugin(), {
+        "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+        [`GET ${PERMISSION_API}/review`]: () =>
+          json(200, permissionReview([], [aliasRow], privateEndpoints)),
+      });
+      await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes(), { locale });
+      return (locale === "en" ? en : zh).catalog.admin.permissionReview.privateEndpoint;
+    };
+
+    it("a declared alias shows the origin the deployment configures for it", async () => {
+      const copy = await open({
+        declared: [{ alias: "object-store", origin: "http://store.internal:9000" }],
+        undeclared: [],
+      });
+      expect(
+        await screen.findByText(
+          fill(copy.configured, { alias: "object-store", origin: "http://store.internal:9000" }),
+        ),
+      ).toBeTruthy();
+      expect(screen.getByText(copy.originNote)).toBeTruthy();
+      expect(screen.queryByText(fill(copy.notConfigured, { alias: "object-store" }))).toBeNull();
+    });
+
+    it("a declared alias not configured for the plugin says so and names the config key (zh)", async () => {
+      const copy = await open(
+        { declared: [{ alias: "object-store", origin: null }], undeclared: [] },
+        "zh",
+      );
+      expect(
+        await screen.findByText(fill(copy.notConfigured, { alias: "object-store" })),
+      ).toBeTruthy();
+      expect(
+        screen.getByText(fill(copy.configKey, { example: "object-store", plugin: "demo" })),
+      ).toBeTruthy();
+      expect(copy.notConfigured).toContain("未为此插件配置");
+    });
+
+    it("an undeclared alias warns with its fix and does not block the approval", async () => {
+      const copy = await open({
+        declared: [{ alias: "object-store", origin: "http://store.internal:9000" }],
+        undeclared: [{ alias: "minio", origin: "http://minio.internal:9000" }],
+      });
+      const warning = await screen.findByText(
+        fill(copy.undeclared, { alias: "minio", origin: "http://minio.internal:9000" }),
+      );
+      expect(warning.closest('[data-tone="warn"]')).not.toBeNull();
+      // nothing to acknowledge here: Approve stays available
+      expect(
+        screen.getByRole("button", { name: en.admin.extensions.approve.submit }),
+      ).toHaveProperty("disabled", false);
+    });
   });
 
   it("a revision missing purposes reads only: the note replaces the consent and 批准 stays off", async () => {

@@ -382,7 +382,12 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
   const fullAccessPending = !!revision?.acknowledge.length && acknowledgement === undefined;
   const permissionReview =
     revision === undefined ? null : (
-      <PermissionReview review={revision} version={review?.version} />
+      <PermissionReview
+        review={revision}
+        version={review?.version}
+        privateEndpoints={review?.extension?.privateEndpoints}
+        plugin={review?.extension?.name}
+      />
     );
   // The full-access acknowledgement sits in the ActionRow beside the confirm it unlocks. A blocked
   // review still asks for it: the import completes, only its grant waits (shadow mode)

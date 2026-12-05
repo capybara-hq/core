@@ -423,7 +423,12 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     // a rollback needs its own grant: a review with server full access to acknowledge
     expect(p.extension).toMatchObject({
       to: "1.0.0",
-      review: { acknowledge: ["server"], consent: { kind: "review" } },
+      review: {
+        acknowledge: ["server"],
+        consent: { kind: "review" },
+        // the target's private endpoint aliases (none declared, none configured; #1536)
+        privateEndpoints: { declared: [], undeclared: [] },
+      },
     });
     const update = (fullAccessAcknowledgement: Record<string, unknown>) =>
       admin({

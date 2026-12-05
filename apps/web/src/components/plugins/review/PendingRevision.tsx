@@ -39,15 +39,26 @@ export function usePendingRevisionText(): (entry: PermissionInventoryEntry) => s
  * with "Confirm permissions" to the confirm page; a revision missing purposes gets a `fail` one
  * with no action (it cannot be confirmed until republished).
  */
-export function PendingRevisionCallout({ entry }: { entry: PermissionInventoryEntry }) {
+export function PendingRevisionCallout({
+  entry,
+  undeclared = 0,
+}: {
+  entry: PermissionInventoryEntry;
+  /**
+   * Private endpoint aliases that list the plugin without its declaring them (#1536): admitted
+   * in shadow mode only; the confirm page names each with its fix.
+   */
+  undeclared?: number;
+}) {
   const t = useTranslations("catalog.admin.permissionInventory.need");
+  const tp = useTranslations("catalog.admin.permissionReview.privateEndpoint");
   const text = usePendingRevisionText();
   const version = versionLabel(entry.candidate?.version ?? entry.revision.version);
   const line = `${t("callout", { version, need: text(entry) })}${
     entry.approved !== null && !needsRepublish(entry)
       ? t("keepsRunning", { approved: versionLabel(entry.approved.version) })
       : ""
-  }`;
+  }${undeclared > 0 ? ` ${tp("pendingUndeclared", { count: undeclared })}` : ""}`;
   if (needsRepublish(entry)) return <Callout tone="fail">{line}</Callout>;
   return (
     <Callout tone="warn" action={{ label: t("confirm"), href: inventoryActionHref(entry) }}>

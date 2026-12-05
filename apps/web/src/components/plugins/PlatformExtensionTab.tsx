@@ -47,6 +47,7 @@ import {
   adminExtensionOrgCountsQuery,
   extensionChangeKeys,
   extensionConfigQuery,
+  extensionPermissionReviewQuery,
   permissionInventoryQuery,
 } from "../../lib/query/admin";
 import { retryOnMountOf } from "../../lib/query/client";
@@ -165,6 +166,16 @@ export function PlatformExtensionTab({
   const inventory = useQuery({ ...iq, retry: false, retryOnMount: retryOnMountOf(iq.queryKey) });
   const entry = inventory.data?.entries.find((e) => e.plugin === p.name);
   const pending = entry !== undefined && isPendingRevision(entry) ? entry : undefined;
+  // a held-back revision's review says which private endpoint aliases it does not declare
+  // (#1536): a section read only for it, nothing shown on a failed read
+  const rq = extensionPermissionReviewQuery(p.name);
+  const pendingReview = useQuery({
+    ...rq,
+    enabled: pending !== undefined,
+    retry: false,
+    retryOnMount: retryOnMountOf(rq.queryKey),
+  });
+  const undeclared = pendingReview.data?.privateEndpoints.undeclared.length ?? 0;
   // An approval waits: the status says so, or the permissions grew past the approved snapshot
   const approval = p.status === "pending_approval" || p.added.length > 0;
   // The sections: the config form's top-level fields grouped by their capability hint
@@ -203,7 +214,7 @@ export function PlatformExtensionTab({
     .join(" · ");
   return (
     <Stack gap={24}>
-      {pending !== undefined && <PendingRevisionCallout entry={pending} />}
+      {pending !== undefined && <PendingRevisionCallout entry={pending} undeclared={undeclared} />}
       <DeploymentStatus
         extension={p}
         label={label}

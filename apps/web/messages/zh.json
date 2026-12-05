@@ -6604,12 +6604,21 @@
           "permissions_people": "成员信息",
           "migration_warnings": "数据库迁移警告",
           "permissions_fullaccess_rawegress": "不经代理的出站网络",
-          "unknown": "无法识别的权限"
+          "unknown": "无法识别的权限",
+          "permissions_net_privateendpoints": "内部服务地址"
         },
         "realmName": {
           "server": "服务器",
           "browser": "浏览器",
           "device": "设备"
+        },
+        "privateEndpoint": {
+          "configured": "{alias} → {origin}",
+          "notConfigured": "{alias}：未为此插件配置",
+          "configKey": "为未配置的别名在部署配置的 net.privateEndpoints 下各加一项（例如 net.privateEndpoints.{example}），填写 origin，并把 {plugin} 加入它的 plugins（环境变量 CAPYBARA_NET__PRIVATE_ENDPOINTS__…）。",
+          "originNote": "源地址是部署配置，不在这次批准的范围内。",
+          "undeclared": "内部服务别名 {alias}（{origin}）列出了这个插件，但插件没有声明它：目前只在影子模式下放行，强制执行版本会拒绝。请把别名改成插件声明的名称，或升级到声明了它的插件版本。",
+          "pendingUndeclared": "另有 {count} 个内部服务别名列出了它但它没有声明：目前只在影子模式下放行，强制执行版本会拒绝。"
         }
       }
     },

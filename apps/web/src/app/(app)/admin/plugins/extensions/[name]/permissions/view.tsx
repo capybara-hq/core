@@ -222,6 +222,8 @@ function Review({ name, orgId }: { name: string; orgId: string | null }) {
             isolation={data.isolation}
             version={data.revision.version}
             clientFiles={data.clientFiles}
+            privateEndpoints={data.privateEndpoints}
+            plugin={name}
           />
           {data.clientFiles && (
             <ContentSection title={extensions("category.client")}>

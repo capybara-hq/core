@@ -64,11 +64,65 @@ export const PERMISSION_REVIEW_FIXTURE: RevisionPermissionReview = {
   },
 };
 
-export function PermissionReviewCatalog() {
+/**
+ * The catalog page's review with every private endpoint state (#1536): a configured alias, one
+ * not configured for the plugin, and an alias listing the plugin without its declaring it.
+ */
+const REVIEW_WITH_ENDPOINTS: RevisionPermissionReview = {
+  ...PERMISSION_REVIEW_FIXTURE,
+  display: {
+    ...PERMISSION_REVIEW_FIXTURE.display,
+    rows: [
+      ...PERMISSION_REVIEW_FIXTURE.display.rows,
+      ...["calendar-api", "directory"].map((alias) => ({
+        key: `permissions.net.privateendpoints:${alias}`,
+        family: "permissions.net.privateendpoints",
+        en: "Reach the organization’s calendar service inside the network",
+        zh: "访问组织内网中的日程服务",
+        risk: "sensitive" as const,
+        reason: null,
+        change: "added" as const,
+      })),
+    ],
+  },
+};
+const PRIVATE_ENDPOINTS = {
+  declared: [
+    { alias: "calendar-api", origin: "http://calendar.internal:8080" },
+    { alias: "directory", origin: null },
+  ],
+  undeclared: [{ alias: "legacy-calendar", origin: "http://calendar-old.internal:8080" }],
+};
+
+/** One state alone: every alias configured, none configured, or an undeclared one besides. */
+const ENDPOINT_STATES = {
+  configured: {
+    declared: [
+      { alias: "calendar-api", origin: "http://calendar.internal:8080" },
+      { alias: "directory", origin: "http://directory.internal:389" },
+    ],
+    undeclared: [],
+  },
+  missing: {
+    declared: [
+      { alias: "calendar-api", origin: null },
+      { alias: "directory", origin: null },
+    ],
+    undeclared: [],
+  },
+  undeclared: PRIVATE_ENDPOINTS,
+} as const;
+
+export function PermissionReviewCatalog({
+  endpoints,
+}: {
+  /** One private endpoint state alone; without it the page shows every state at once. */
+  endpoints?: keyof typeof ENDPOINT_STATES;
+} = {}) {
   const t = useTranslations("catalog.admin.review");
   const [checked, setChecked] = useState<FullAccessAcknowledgement>();
   const acknowledgeLabel = useAcknowledgeLabel();
-  const review = PERMISSION_REVIEW_FIXTURE;
+  const review = REVIEW_WITH_ENDPOINTS;
   return (
     <WizardPage
       header={{ path: [{ label: t("title") }], title: t("title") }}
@@ -92,7 +146,19 @@ export function PermissionReviewCatalog() {
         },
       }}
     >
-      <PermissionReview review={review} version="1.4.0" />
+      <PermissionReview
+        review={review}
+        version="1.4.0"
+        privateEndpoints={
+          endpoints === undefined
+            ? PRIVATE_ENDPOINTS
+            : {
+                declared: [...ENDPOINT_STATES[endpoints].declared],
+                undeclared: [...ENDPOINT_STATES[endpoints].undeclared],
+              }
+        }
+        plugin="calendar-sync"
+      />
     </WizardPage>
   );
 }

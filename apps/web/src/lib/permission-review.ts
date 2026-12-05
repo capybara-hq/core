@@ -73,7 +73,23 @@ export interface ExtensionPermissionReview {
   isolation: "not_configured" | "available" | "failing" | "unknown";
   /** Where each realm runs on the host now (live isolation; not bound by the review hash). */
   placement: ReviewPlacement;
+  /** The private endpoint aliases as this deployment configures them (not bound by the hash). */
+  privateEndpoints: PrivateEndpointReview;
 }
+
+/**
+ * The private endpoint aliases beside a review (#1536): per alias the revision declares, the
+ * origin the deployment configures for the plugin (null: not configured for it); the aliases that
+ * list the plugin without its declaring them (admitted in shadow mode only, refused by the
+ * enforcing release). Deployment config, never part of what the approval binds.
+ */
+export interface PrivateEndpointReview {
+  declared: { alias: string; origin: string | null }[];
+  undeclared: { alias: string; origin: string }[];
+}
+
+/** The permission family of a declared private endpoint alias. */
+export const PRIVATE_ENDPOINT_FAMILY = "permissions.net.privateendpoints";
 
 export interface ExtensionPermissionApproval {
   revision: ExtensionPermissionReview["revision"];

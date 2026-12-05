@@ -356,6 +356,12 @@ export function PageCatalog({ route }: { route: PageRoute }) {
       return <AdminOverviewCatalog state="unknown" />;
     case "pages/plugin-permission-review":
       return <PermissionReviewCatalog />;
+    case "pages/plugin-permission-endpoints-configured":
+      return <PermissionReviewCatalog endpoints="configured" />;
+    case "pages/plugin-permission-endpoints-missing":
+      return <PermissionReviewCatalog endpoints="missing" />;
+    case "pages/plugin-permission-endpoints-undeclared":
+      return <PermissionReviewCatalog endpoints="undeclared" />;
     default:
       return null;
   }

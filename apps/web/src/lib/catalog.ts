@@ -6,6 +6,7 @@ import type { ExtensionUnavailableReason, PermissionGroup, PermissionItem } from
 import type { PersonRef } from "./people";
 import type {
   FullAccessAcknowledgement,
+  PrivateEndpointReview,
   ReviewRealm,
   RevisionPermissionReview,
 } from "./permission-review";
@@ -423,6 +424,8 @@ export interface PluginReviewExtension {
    */
   client?: PluginReviewClient;
   revision?: RevisionPermissionReview;
+  /** The private endpoint aliases as the deployment configures them now (#1536; not hashed). */
+  privateEndpoints?: PrivateEndpointReview;
 }
 
 /** The client code of an extension in an import review (kernel `PluginReviewClient`). */
@@ -1227,6 +1230,8 @@ export interface PlatformUpdatePreview {
       display: RevisionPermissionReview["display"];
       /** The target package's risky migration statements, read before acknowledging. */
       warnings: PackageWarning[];
+      /** The target's private endpoint aliases as the deployment configures them. */
+      privateEndpoints: PrivateEndpointReview;
     };
   } | null;
   connectorOrgs: PlatformUpdateConnectorOrg[];

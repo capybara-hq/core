@@ -1887,6 +1887,69 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
   const previewReads = (calls: { method: string; url: string }[]) =>
     calls.filter((c) => c.url.endsWith("/update-preview"));
 
+  it("the import review shows each private endpoint alias: configured, not configured, undeclared (#1536)", async () => {
+    window.history.replaceState(null, "", "/admin/plugins/import?staging=st7");
+    stubApi(
+      updateRoutes({
+        "GET /api/v1/admin/catalog/items": () => json(200, { items: [], nextOffset: null }),
+        "GET /api/v1/admin/catalog/imports/st7": () =>
+          json(200, {
+            stagingId: "st7",
+            review: {
+              ...REVIEW2,
+              sensitive: false,
+              extension: {
+                ...REVIEW2.extension,
+                action: "keep",
+                sensitive: false,
+                revision: {
+                  ...PERMISSION_REVIEW_FIXTURE,
+                  display: {
+                    ...PERMISSION_REVIEW_FIXTURE.display,
+                    rows: [
+                      ...PERMISSION_REVIEW_FIXTURE.display.rows,
+                      ...["object-store", "search"].map((alias) => ({
+                        key: `permissions.net.privateendpoints:${alias}`,
+                        family: "permissions.net.privateendpoints",
+                        zh: "访问内部服务",
+                        en: "Reaches an internal service",
+                        risk: "sensitive" as const,
+                        reason: null,
+                        change: "added" as const,
+                      })),
+                    ],
+                  },
+                },
+                privateEndpoints: {
+                  declared: [
+                    { alias: "object-store", origin: "http://store.internal:9000" },
+                    { alias: "search", origin: null },
+                  ],
+                  undeclared: [{ alias: "minio", origin: "http://minio.internal:9000" }],
+                },
+              },
+            },
+          }),
+      }),
+    );
+    await renderRouteWithCache(importPath(), lastStubRoutes(), { locale: "en" });
+    const copy = en.catalog.admin.permissionReview.privateEndpoint;
+    expect(
+      await screen.findByText(
+        fill(copy.configured, { alias: "object-store", origin: "http://store.internal:9000" }),
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(fill(copy.notConfigured, { alias: "search" }))).toBeTruthy();
+    expect(
+      screen.getByText(fill(copy.configKey, { example: "search", plugin: REVIEW2.extension.name })),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        fill(copy.undeclared, { alias: "minio", origin: "http://minio.internal:9000" }),
+      ),
+    ).toBeTruthy();
+  });
+
   it.each(["confirm", "update"] as const)(
     "binds one acknowledgement of every realm to the revision review for %s",
     async (operation) => {

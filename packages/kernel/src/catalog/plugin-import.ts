@@ -75,6 +75,7 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { HintPublisher } from "../invalidation/audiences.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
+import { type PrivateEndpointReview, privateEndpointReview } from "../net/private-endpoints.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import type { ProvenanceResult } from "../packages/provenance.js";
 import { sha512Hex } from "../packages/provenance.js";
@@ -244,6 +245,13 @@ export interface PluginReviewExtension {
    * against its integrity when the import was prepared. Absent without client code.
    */
   client?: PackageClientReview;
+  /**
+   * The private endpoint aliases (#1536): per alias the revision declares, the origin this
+   * deployment configures for the plugin (null: not configured), and the aliases that list the
+   * plugin without its declaring them (admitted in shadow mode only). Deployment config, not part
+   * of the review: never in `reviewHash`, not stored with the staging, recomputed on every read.
+   */
+  privateEndpoints?: PrivateEndpointReview;
 }
 
 /** One connector template in a review. */
@@ -1115,7 +1123,36 @@ export class PluginImport {
       owner,
       displayFiles,
     );
-    return { stagingId, review, permissionKeys: keys, permissionsMismatch: mismatch };
+    return {
+      stagingId,
+      review: this.withPrivateEndpoints(review, keys),
+      permissionKeys: keys,
+      permissionsMismatch: mismatch,
+    };
+  }
+
+  /**
+   * The review with its extension's private endpoint aliases as the live config sees them now
+   * (#1536): display only, never hashed or stored. `keys` are the revision's canonical permission
+   * keys; without them (a stored review) its display rows and the keys lacking purposes.
+   */
+  withPrivateEndpoints(review: PluginReview, keys?: readonly string[]): PluginReview {
+    const extension = review.extension;
+    if (extension === undefined) return review;
+    const display = extension.revision?.display;
+    const all =
+      keys ?? (display ? [...display.rows.map((row) => row.key), ...display.missingPurposes] : []);
+    return {
+      ...review,
+      extension: {
+        ...extension,
+        privateEndpoints: privateEndpointReview(
+          extension.name,
+          all,
+          this.config.get().net.privateEndpoints ?? {},
+        ),
+      },
+    };
   }
 
   /** The staging row and the `catalog.plugin_staged` audit, the actor re-checked under the lock. */
@@ -1223,7 +1260,7 @@ export class PluginImport {
     const mismatch = (row.manifest as StagedPlugin).permissionsMismatch;
     return {
       stagingId: row.id,
-      review: row.review as PluginReview,
+      review: this.withPrivateEndpoints(row.review as PluginReview),
       ...(mismatch !== undefined && mismatch !== null && { permissionsMismatch: mismatch }),
     };
   }
