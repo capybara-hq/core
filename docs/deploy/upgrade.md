@@ -174,24 +174,6 @@ then the plugins. Upgrading a plugin that is not a bootstrap plugin to the versi
 an alias needs a new approval even when the deployment configures no alias: its new permission key
 holds the upgrade until a super admin approves it.
 
-**The alias name is fixed by the plugin.** Each plugin declares the aliases it may use in its
-manifest (`permissions.net.privateEndpoints`), and its permission review lists them with the
-origin your alias of that name points at (`capybara extensions review` prints it). Shadow mode still
-lets an alias admit every plugin it lists. From the enforcing cutover (extension permission model
-plan task 1.5a), an alias admits a plugin only when the plugin's approved revision declares that
-alias name. Configure exactly the names in this table (env `…__OBJECT_STORE__…` is the alias
-`object-store`). If you configured an alias under another name, rename it before you upgrade to
-the enforcing release: for example, move `net.privateEndpoints.minio` to
-`net.privateEndpoints.object-store`, keeping its origin and plugins. The Compose files already use
-`object-store`. The review (`capybara extensions review`) and the admin overview's private
-endpoint list name every alias that lists a plugin which does not declare it.
-
-A kernel released before plugins could declare aliases refuses a plugin version that declares one
-(unknown permissions key `net`; such versions require that SDK release). Upgrade the kernel first,
-then the plugins. Upgrading a plugin that is not a bootstrap plugin to the version that declares
-an alias needs a new approval even when the deployment configures no alias: its new permission key
-holds the upgrade until a super admin approves it.
-
 **object-store-s3 0.1.0-rc.15 and later need the alias when the endpoint is private.** From this
 pin, object-store-s3 reaches its endpoint through `ctx.net`, and the bootstrap preflight (which runs
 while the bootstrap step of the new pins is not done yet: `capybara bootstrap`, init, or the first

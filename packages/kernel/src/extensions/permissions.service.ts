@@ -250,11 +250,6 @@ export class ExtensionPermissions {
       confirmUrl: permissionConfirmUrl(name),
       ...(client !== undefined && { clientFiles: client.files }),
       isolation: await this.isolation.deployment(),
-      privateEndpoints: privateEndpointReview(
-        name,
-        permissionKeys(installed.set),
-        this.config.get().net.privateEndpoints ?? {},
-      ),
       placement: revisionPlacement(
         installed.pkg,
         installed.set,

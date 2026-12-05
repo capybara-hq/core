@@ -209,14 +209,6 @@ export interface PermissionReviewView {
    */
   isolation: "not_configured" | "available" | "failing" | "unknown";
   /**
-   * Private endpoints beside the review (deployment config, not part of its hash): `declared`,
-   * per alias the revision declares (`permissions.net.privateEndpoints`), the origin this
-   * deployment's `net.privateEndpoints.<alias>` grants the plugin, or null when that alias is not
-   * configured for it; `undeclared`, the aliases that list the plugin without its declaring them,
-   * admitted in shadow mode only (the enforcing cutover, plan task 1.5a, no longer admits them).
-   */
-  privateEndpoints: PrivateEndpointReview;
-  /**
    * Where each realm of the revision runs on the host now: the execution decision's mode per realm
    * with the live isolation state (`unknown` counts as failing), so an isolated server realm on a
    * failing supervisor reads `unavailable`. Display beside the review, not in its hash: the

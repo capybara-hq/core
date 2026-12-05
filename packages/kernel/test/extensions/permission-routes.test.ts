@@ -328,8 +328,6 @@ describe("review and approve", () => {
       confirmUrl: "/admin/plugins/extensions/pr-review/permissions",
       // the live isolation state beside the review (not bound by its hash)
       isolation: "not_configured",
-      // no private endpoint alias declared, so none to show
-      privateEndpoints: { declared: [], undeclared: [] },
       // where each realm runs on this host: no isolation configured, so the server is in-process
       placement: { server: "full-access", browser: "none", device: "none" },
       // no private endpoint alias declared, so none to show
