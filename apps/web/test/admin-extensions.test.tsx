@@ -1715,7 +1715,7 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
         await screen.findByText(fill(copy.notConfigured, { alias: "object-store" })),
       ).toBeTruthy();
       expect(
-        screen.getByText(fill(copy.configKey, { alias: "object-store", plugin: "demo" })),
+        screen.getByText(fill(copy.configKey, { example: "object-store", plugin: "demo" })),
       ).toBeTruthy();
       expect(copy.notConfigured).toContain("未为此插件配置");
     });

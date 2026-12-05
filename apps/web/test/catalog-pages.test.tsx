@@ -1941,7 +1941,7 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
     ).toBeTruthy();
     expect(screen.getByText(fill(copy.notConfigured, { alias: "search" }))).toBeTruthy();
     expect(
-      screen.getByText(fill(copy.configKey, { alias: "search", plugin: REVIEW2.extension.name })),
+      screen.getByText(fill(copy.configKey, { example: "search", plugin: REVIEW2.extension.name })),
     ).toBeTruthy();
     expect(
       screen.getByText(

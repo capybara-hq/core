@@ -6627,7 +6627,7 @@
         "privateEndpoint": {
           "configured": "{alias} → {origin}",
           "notConfigured": "{alias}: not configured for this plugin",
-          "configKey": "Set its origin under net.privateEndpoints.{alias} in the deployment config and add {plugin} to its plugins (environment CAPYBARA_NET__PRIVATE_ENDPOINTS__…).",
+          "configKey": "For each alias not configured, add an entry under net.privateEndpoints in the deployment config (for example net.privateEndpoints.{example}) with its origin, and add {plugin} to its plugins (environment CAPYBARA_NET__PRIVATE_ENDPOINTS__…).",
           "originNote": "The origin is deployment config: this approval does not bind it.",
           "undeclared": "The private endpoint alias {alias} ({origin}) lists this plugin, but the plugin does not declare it: it is admitted in shadow mode only, and the enforcing release refuses it. Rename the alias to one the plugin declares, or upgrade to a plugin version that declares it.",
           "pendingUndeclared": "{count, plural, one {# private endpoint alias lists} other {# private endpoint aliases list}} it without its declaring them: admitted in shadow mode only, refused by the enforcing release."

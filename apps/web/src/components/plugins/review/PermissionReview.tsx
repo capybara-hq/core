@@ -457,25 +457,29 @@ function PrivateEndpointLines({
   plugin: string | undefined;
 }) {
   const t = useTranslations("catalog.admin.permissionReview.privateEndpoint");
+  const originOf = (alias: string) =>
+    review.declared.find((d) => d.alias === alias)?.origin ?? null;
+  const missing = aliases.filter((alias) => originOf(alias) === null);
   return (
     <Stack gap={4}>
       {aliases.map((alias) => {
-        const origin = review.declared.find((d) => d.alias === alias)?.origin ?? null;
+        const origin = originOf(alias);
         return origin !== null ? (
           <Text key={alias} variant="small">
             {t("configured", { alias, origin })}
           </Text>
         ) : (
-          <Stack key={alias} gap={0}>
-            <Text variant="small" tone="warn">
-              {t("notConfigured", { alias })}
-            </Text>
-            <Text variant="small" tone="muted">
-              {t("configKey", { alias, plugin: plugin ?? "" })}
-            </Text>
-          </Stack>
+          <Text key={alias} variant="small" tone="warn">
+            {t("notConfigured", { alias })}
+          </Text>
         );
       })}
+      {/* how to configure, once per list: the per-alias rows stay one line each */}
+      {missing.length > 0 && (
+        <Text variant="prose" tone="muted">
+          {t("configKey", { example: missing[0] ?? "", plugin: plugin ?? "" })}
+        </Text>
+      )}
       <Text variant="prose" tone="muted">
         {t("originNote")}
       </Text>
