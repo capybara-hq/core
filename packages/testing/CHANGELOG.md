@@ -1,5 +1,40 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.61
+
+### Minor Changes
+
+- e20fb64: Isolated extension capacity is now configurable through `extensionHost.capacity`: a `preset`
+  (`dev`, `standard`, `large`; `standard` keeps today's limits) with every limit overridable, and
+  invalid values falling back to the preset. The isolated host exports its metrics
+  (`capybara.isolation.*`: queue time, call overhead, lanes, utilization, lane starts, cold waits,
+  rejections, streams, grant epoch lag) with per-org labels only for the largest orgs
+  (`metrics.orgLabelMinMembers`, `metrics.orgLabelMaxOrgs`), and each replica flushes usage counters
+  per org, plugin and hour into `extension_usage` every 10 s. The isolation-load harness reads its
+  queue, saturation, lane start, cold-wait and rejection figures from these metrics and takes
+  `--capacity`.
+
+### Patch Changes
+
+- 97c0c0b: Bootstrap review and approval (extension permission model, shadow mode). `capybara bootstrap review [--print-review]` shows the permission review of every bootstrap pin and config-declared extension with its batch hash, and `capybara bootstrap approve --review-hash <hash>` exchanges the hash for the revision grants in one transaction, refusing a stale hash. A matching `bootstrap.approvedReviews` preseed (the hash binds each revision's previous approval on this deployment, so a published hash matches fresh installs; others recompute it) is applied by `bootstrap approve` and at start, audited as operator (config). The start logs a missing required approval with the hash and the command, without refusing. An extra-manifest npm pin, such as Google sign-in, runs in process under an explicit server full-access grant of its exact revision (#1371). `extensionPermissions.autoApprove` now grants with source `auto` and a startup banner. **Breaking for misconfigured deployments:** the setting is refused in the official images and with `NODE_ENV=production`, so such a deployment with `autoApprove: true` no longer starts (its configuration does not load). Fix: remove `extensionPermissions.autoApprove` (or `CAPYBARA_EXTENSION_PERMISSIONS__AUTO_APPROVE`) and approve the bootstrap batch with `capybara bootstrap approve --review-hash <hash>` from `capybara bootstrap review`. The testing package adds `grantPackageRevision` and `approveBootstrapReview`.
+- Updated dependencies [97c0c0b]
+- Updated dependencies [eb0be64]
+- Updated dependencies [b8ff1ca]
+- Updated dependencies [6ac99b7]
+- Updated dependencies [df905ac]
+- Updated dependencies [c42dfe2]
+- Updated dependencies [8512d2c]
+- Updated dependencies [e20fb64]
+- Updated dependencies [ef971e9]
+- Updated dependencies [c598596]
+- Updated dependencies [96f5648]
+- Updated dependencies [21edf63]
+- Updated dependencies [7fc41c1]
+- Updated dependencies [1c11032]
+  - @capybara-hq/kernel@0.1.0-rc.147
+  - @capybara-hq/plugin-sdk@0.1.0-rc.104
+  - @capybara-hq/plugin-tools@0.1.0-rc.34
+
 ## 0.1.0-rc.60
 
 ### Patch Changes

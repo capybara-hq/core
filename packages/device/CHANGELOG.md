@@ -1,5 +1,13 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.58
+
+### Patch Changes
+
+- c598596: Before a package has a stable version, `capybara-plugin release` publishes prereleases under the
+  npm dist-tag `latest` (then `next` once a stable exists), so an install without a version gets the
+  newest release candidate. The device upgrade hints no longer name `@next`.
+
 ## 0.1.0-rc.57
 
 ### Patch Changes

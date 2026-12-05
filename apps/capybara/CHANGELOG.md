@@ -1,5 +1,92 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.175
+
+### Minor Changes
+
+- e20fb64: Isolated extension capacity is now configurable through `extensionHost.capacity`: a `preset`
+  (`dev`, `standard`, `large`; `standard` keeps today's limits) with every limit overridable, and
+  invalid values falling back to the preset. The isolated host exports its metrics
+  (`capybara.isolation.*`: queue time, call overhead, lanes, utilization, lane starts, cold waits,
+  rejections, streams, grant epoch lag) with per-org labels only for the largest orgs
+  (`metrics.orgLabelMinMembers`, `metrics.orgLabelMaxOrgs`), and each replica flushes usage counters
+  per org, plugin and hour into `extension_usage` every 10 s. The isolation-load harness reads its
+  queue, saturation, lane start, cold-wait and rejection figures from these metrics and takes
+  `--capacity`.
+- ef971e9: `net.privateEndpoints`: named private destinations a super admin grants to plugins. An extension's
+  `ctx.net.fetch` made outside an organization may reach an alias's exact origin, under its path
+  prefix and with its methods, when the alias names the plugin. The host is still resolved, checked
+  and pinned. Link-local and metadata addresses stay closed, loopback needs `allowLoopback`, and the
+  isolation Engine API is never reachable. Alias requests bypass `net.httpsProxy`, and redirects are
+  not followed. Organization requests keep their own allowances. A refused platform request names the
+  alias variables to add. `capybara bootstrap` and a starting kernel warn (and, once object-store-s3's
+  pin is its `ctx.net` build, refuse before installing) when object-store-s3's private endpoint has no
+  alias. The admin health overview shows the same gap. The compose file ships the `object-store` alias
+  for the bundled SeaweedFS.
+  
+  `configUrlFetch` (plugin SDK) no longer returns the global `fetch` for the platform's own URL: it
+  routes it through `ctx.net.fetch` without `orgId`, so a `net.privateEndpoints` alias granted to the
+  plugin can admit a private platform endpoint, while an org's own URL keeps its `orgId`. The plugin
+  egress lint (`capybara-plugin check`) accepts `configUrlFetch(ctx.net, { url, platform, orgId })` as
+  routed; a global `fetch` fallback is still reported.
+
+### Patch Changes
+
+- 97c0c0b: Bootstrap review and approval (extension permission model, shadow mode). `capybara bootstrap review [--print-review]` shows the permission review of every bootstrap pin and config-declared extension with its batch hash, and `capybara bootstrap approve --review-hash <hash>` exchanges the hash for the revision grants in one transaction, refusing a stale hash. A matching `bootstrap.approvedReviews` preseed (the hash binds each revision's previous approval on this deployment, so a published hash matches fresh installs; others recompute it) is applied by `bootstrap approve` and at start, audited as operator (config). The start logs a missing required approval with the hash and the command, without refusing. An extra-manifest npm pin, such as Google sign-in, runs in process under an explicit server full-access grant of its exact revision (#1371). `extensionPermissions.autoApprove` now grants with source `auto` and a startup banner. **Breaking for misconfigured deployments:** the setting is refused in the official images and with `NODE_ENV=production`, so such a deployment with `autoApprove: true` no longer starts (its configuration does not load). Fix: remove `extensionPermissions.autoApprove` (or `CAPYBARA_EXTENSION_PERMISSIONS__AUTO_APPROVE`) and approve the bootstrap batch with `capybara bootstrap approve --review-hash <hash>` from `capybara bootstrap review`. The testing package adds `grantPackageRevision` and `approveBootstrapReview`.
+- eb0be64: The Compose quickstart preseeds the bootstrap review: `docker/compose.yaml` sets `bootstrap.approvedReviews` to the batch hashes a fresh deployment of the release's pins has (without and with the isolation host settings, recorded in `docker/bootstrap-preseed.json` and recomputed by `pnpm version-packages`), and init runs `capybara bootstrap approve`, so a fresh `docker compose up -d` needs no approval step. A deployment where a pinned plugin was approved at another revision has another hash: init reports it and goes on, and the start logs the hash and the command (see docs/deploy/upgrade.md). Set `CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS='[]'` to turn the preseed off. The start reports a preseed that matches nothing (a warning while something is pending or missing). The bootstrap review's previous approval falls back to the newest live grant of another revision of the plugin, so an upgraded pin never reviews like a fresh one. On an isolation host init leaves the preseed to the kernel start (`CAPYBARA_INIT_BOOTSTRAP_APPROVE=false`). The kernel exports `freshBootstrapReview` and `bootstrapPinInputs` to compute a fresh deployment's batch hash without a database.
+- b8ff1ca: Device permission support may carry the current connection's project reach facts
+  (`projectReach: { owner, enforces }`), and `projectReachNeedsUpdate` decides whether a device
+  program must be updated for a platform or org project reach ceiling. The member permission
+  preview reports such a device as unavailable with the `device-update` cause, and the web shows an
+  upgrade notice.
+- df905ac: Full-access audit in the affected orgs (plan task 1.4c). A full-access approval, continuity,
+  revocation, retirement or browser kill is written once to the deployment audit and copied, in the
+  same transaction, into each org it reaches: the grant's named orgs for a named scope, otherwise the
+  orgs where the plugin is on. An org enabling an optional plugin with full access records
+  `extension.full_access_enabled` in that org and in the deployment audit. An org's copy carries an
+  allowlisted detail only, so no reason text, hash, publisher identity, secret, session or payload.
+- c42dfe2: Wire the execution-realm decision into extension admission (plan task 1.3b, shadow mode). Isolated
+  admission reads the catalog's isolated points and admits a client entry beside an isolated server
+  under a browser full-access grant. Each replica computes and logs where every install would run,
+  including whether its grant covers `host.no-isolation`, without refusing anything. Once the
+  isolation supervisor answers a readiness probe, `host.no-isolation` is retired from live grants in
+  an audited, epoch-bumping write with one writer per grant generation. A proofless official revision
+  is admitted under pin-only through its human-reviewed grant (#1368).
+- 8512d2c: A run's `git.fetch` audit summaries are owed through the outbox in its terminal transaction (the
+  `git-fetch-audit` maintenance job) instead of written after the commit, so a crash after the run
+  ends no longer loses them; a redelivered job writes no second summary.
+- c598596: Before a package has a stable version, `capybara-plugin release` publishes prereleases under the
+  npm dist-tag `latest` (then `next` once a stable exists), so an install without a version gets the
+  newest release candidate. The device upgrade hints no longer name `@next`.
+- f756931: Disclose the platform's full-access approval in the organization plugin enable screen and require an explicit full-access acknowledgement during CLI imports.
+- 96f5648: Review plugin permissions by risk, require a separate acknowledgement for each full-access realm, and move extension approvals to revision-bound reviews.
+- 21edf63: Re-importing a plugin right after deleting it no longer fails with 500: the re-import's relink of
+  the deleted plugin's connectors and the delete's owed uninstall locked the same connector rows in
+  opposite orders and deadlocked. Every writer that changes several connectors of a plugin now locks
+  them in id order first.
+- 7fc41c1: Remove the pre-rc.167 upgrade tails of the conversation event organization backfill: the
+  migrate guard before 0219, the erasure checks for events without an organization, and the
+  retention purge's join for the old event shape. Migration 0220 made `org_id` required.
+  Also remove the 0210 history export script and the pre-release cleanup notes; every
+  deployment is past them.
+- 1c11032: An unattended run whose command review asks now records the held class on its task run
+  (`review:command`, `review:write`, `review:read` in `missing_grants`). The automation page's run
+  history shows it; it is never a grant: `addGrants` refuses it, and it raises no inbox attention.
+- Updated dependencies [97c0c0b]
+- Updated dependencies [eb0be64]
+- Updated dependencies [b8ff1ca]
+- Updated dependencies [df905ac]
+- Updated dependencies [c42dfe2]
+- Updated dependencies [8512d2c]
+- Updated dependencies [e20fb64]
+- Updated dependencies [ef971e9]
+- Updated dependencies [c598596]
+- Updated dependencies [96f5648]
+- Updated dependencies [21edf63]
+- Updated dependencies [7fc41c1]
+- Updated dependencies [1c11032]
+  - @capybara-hq/kernel@0.1.0-rc.147
+
 ## 0.1.0-rc.174
 
 ### Patch Changes
