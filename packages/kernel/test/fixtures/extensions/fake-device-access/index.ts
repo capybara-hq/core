@@ -11,6 +11,7 @@ import {
   type ServiceBlockedHost,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 
 /** A refused host as a test gives it: a bare name (layer `device`) or a host with its layer. */
 type Refused = string | ServiceBlockedHost;
@@ -149,316 +150,318 @@ export function setFakeServiceEventFail(
   (globalThis as ServiceEventHooks).__fakeServiceEventFail = fail;
 }
 
-export default defineExtension({
-  name: "fake-device-access",
-  version: "0.1.0",
-  sdk: "^0.1.0-rc.0",
-  provides: [],
-  permissions: {
-    tools: ["navigate", "echo", "handoff", "grant", "site", "host_echo"],
-    deviceAccess: {
-      services: ["echo", "echo-host"],
-      loopbackPorts: true,
-      siteAccess: true,
-      hostServices: ["echo-host"],
+export default defineExtension(
+  withFixturePurposes({
+    name: "fake-device-access",
+    version: "0.1.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [],
+    permissions: {
+      tools: ["navigate", "echo", "handoff", "grant", "site", "host_echo"],
+      deviceAccess: {
+        services: ["echo", "echo-host"],
+        loopbackPorts: true,
+        siteAccess: true,
+        hostServices: ["echo-host"],
+      },
+      ui: { views: ["host-echo-page"] },
     },
-    ui: { views: ["host-echo-page"] },
-  },
-  ui: [
-    {
-      id: "host-echo-page",
-      title: { zh: "主机回显", en: "Host echo" },
-      slot: "org.page",
-      kind: "view",
-    },
-  ],
-  setup(ctx: ExtensionContext) {
-    // records each delivered event; a test may make some of them fail
-    ctx.deviceAccess.onServiceEvent("echo-host", async (e) => {
-      const seen: FakeServiceEvent = {
-        orgId: e.orgId,
-        deviceId: e.deviceId,
-        accountId: e.accountId,
-        seq: e.seq,
-        body: new TextDecoder().decode(e.body),
+    ui: [
+      {
+        id: "host-echo-page",
+        title: { zh: "主机回显", en: "Host echo" },
+        slot: "org.page",
+        kind: "view",
+      },
+    ],
+    setup(ctx: ExtensionContext) {
+      // records each delivered event; a test may make some of them fail
+      ctx.deviceAccess.onServiceEvent("echo-host", async (e) => {
+        const seen: FakeServiceEvent = {
+          orgId: e.orgId,
+          deviceId: e.deviceId,
+          accountId: e.accountId,
+          seq: e.seq,
+          body: new TextDecoder().decode(e.body),
+        };
+        fakeServiceEvents().push(seen);
+        await (globalThis as ServiceEventHooks).__fakeServiceEventGate?.(seen);
+        if ((globalThis as ServiceEventHooks).__fakeServiceEventFail?.(seen))
+          throw new Error(`fake service event ${e.seq} failed`);
+      });
+      const echo = async (call: ToolCallContext, body: string): Promise<string> => {
+        await ctx.deviceAccess.ensureService(call, echoServiceSpec());
+        const answer = await ctx.deviceAccess.request(call, {
+          service: "echo",
+          body: new TextEncoder().encode(body),
+          timeoutMs: 10_000,
+        });
+        return new TextDecoder().decode(answer);
       };
-      fakeServiceEvents().push(seen);
-      await (globalThis as ServiceEventHooks).__fakeServiceEventGate?.(seen);
-      if ((globalThis as ServiceEventHooks).__fakeServiceEventFail?.(seen))
-        throw new Error(`fake service event ${e.seq} failed`);
-    });
-    const echo = async (call: ToolCallContext, body: string): Promise<string> => {
-      await ctx.deviceAccess.ensureService(call, echoServiceSpec());
-      const answer = await ctx.deviceAccess.request(call, {
-        service: "echo",
-        body: new TextEncoder().encode(body),
-        timeoutMs: 10_000,
-      });
-      return new TextDecoder().decode(answer);
-    };
-    const hostEcho = async (
-      at: DeviceToolScope | DevicePersonScope,
-      body: string,
-    ): Promise<string> => {
-      await ctx.deviceAccess.ensureHostService(at, echoHostServiceSpec());
-      const answer = await ctx.deviceAccess.hostRequest(at, {
-        service: "echo-host",
-        body: new TextEncoder().encode(body),
-        timeoutMs: 10_000,
-      });
-      return new TextDecoder().decode(answer);
-    };
-    const refusal = (e: unknown) => {
-      const err = e as { code?: string; message?: string };
-      return `${err.code ?? "error"}: ${err.message ?? String(e)}`;
-    };
-    // the last page action's person handle and the last tool call, kept past their handlers (a
-    // misbehaving extension)
-    let keptPerson: DevicePersonHandle | undefined;
-    let keptCall: ToolCallContext | undefined;
-    ctx.tools.register(
-      {
-        name: "host_echo",
-        description:
-          "Test only: sends text to the host echo service on one of the owner's personal machines.",
-        defaultPolicy: "allow",
-        inputSchema: {
-          type: "object",
-          properties: {
-            text: { type: "string" },
-            deviceId: { type: "string" },
-            forge: { type: "string", enum: ["person", "kept", "keptCall", "strings"] },
-          },
-          required: ["text", "deviceId"],
-        },
-      },
-      async (input, call) => {
-        const {
-          text: t,
-          deviceId,
-          forge,
-        } = input as {
-          text: string;
-          deviceId: string;
-          forge?: "person" | "kept" | "keptCall" | "strings";
-        };
-        const previous = keptCall;
-        keptCall = call;
-        // forge: a person scope built inside a tool handler (refused by the kernel)
-        const at: DeviceToolScope | DevicePersonScope =
-          forge === "person"
-            ? ({
-                orgId: call.orgId,
-                accountId: call.ownerAccountId,
-                deviceId,
-                person: { kind: "device-person" },
-              } as unknown as DevicePersonScope)
-            : forge === "kept"
-              ? { person: keptPerson as DevicePersonHandle, deviceId }
-              : forge === "keptCall"
-                ? { call: previous as ToolCallContext, deviceId }
-                : forge === "strings"
-                  ? {
-                      call: {
-                        orgId: call.orgId,
-                        accountId: call.accountId,
-                        ownerAccountId: call.ownerAccountId,
-                        agentId: call.agentId,
-                        conversationId: call.conversationId,
-                        rootConversationId: call.rootConversationId,
-                        callId: "made-up",
-                        signal: call.signal,
-                      } as ToolCallContext,
-                      deviceId,
-                    }
-                  : { call, deviceId };
-        try {
-          return text(await hostEcho(at, t));
-        } catch (e) {
-          return text(refusal(e));
-        }
-      },
-    );
-    ctx.ui.view("host-echo-page", async () => ({
-      blocks: [{ type: "text", markdown: "Host echo" }],
-    }));
-    ctx.ui.action("host-echo-page", async (args) => {
-      if (args.scope === "platform") return { toast: { zh: "需要组织", en: "Needs an org" } };
-      keptPerson = args.person;
-      const payload = args.payload as { deviceId?: string; text?: string } | undefined;
-      const message = (m: string) => ({ toast: { zh: m, en: m } });
-      if (payload?.deviceId === undefined) return message("deviceId is required");
-      try {
-        return message(
-          await hostEcho(
-            { person: args.person, deviceId: payload.deviceId },
-            payload.text ?? "page",
-          ),
-        );
-      } catch (e) {
-        return message(refusal(e));
-      }
-    });
-    ctx.tools.register(
-      {
-        name: "site",
-        description: "Test only: asks for a site action on a fake tab in the device service.",
-        defaultPolicy: "allow",
-        inputSchema: {
-          type: "object",
-          properties: { moved: { type: "boolean" } },
-        },
-      },
-      async (input, call) => {
-        fakeDeviceAccessCalls().push(call.idempotencyKey ?? call.callId);
-        const origin = "https://browser.example.test";
-        const moved = (input as { moved?: boolean }).moved === true;
-        await echo(call, "site");
-        const grants = await ctx.deviceAccess.siteGrants({
-          orgId: call.orgId,
-          conversationId: call.conversationId,
-          accountId: call.accountId,
-          service: "echo",
+      const hostEcho = async (
+        at: DeviceToolScope | DevicePersonScope,
+        body: string,
+      ): Promise<string> => {
+        await ctx.deviceAccess.ensureHostService(at, echoHostServiceSpec());
+        const answer = await ctx.deviceAccess.hostRequest(at, {
+          service: "echo-host",
+          body: new TextEncoder().encode(body),
+          timeoutMs: 10_000,
         });
-        if (
-          !moved &&
-          grants.some((grant) => grant.origin === origin && grant.action === "evaluate")
-        )
-          return text("Performed under the site's session grant.");
-        if (!moved && call.siteAccess !== undefined)
-          return text(
-            `Performed, approved by ${call.siteAccess.source}, hash ${call.siteAccess.detailSha256}.`,
+        return new TextDecoder().decode(answer);
+      };
+      const refusal = (e: unknown) => {
+        const err = e as { code?: string; message?: string };
+        return `${err.code ?? "error"}: ${err.message ?? String(e)}`;
+      };
+      // the last page action's person handle and the last tool call, kept past their handlers (a
+      // misbehaving extension)
+      let keptPerson: DevicePersonHandle | undefined;
+      let keptCall: ToolCallContext | undefined;
+      ctx.tools.register(
+        {
+          name: "host_echo",
+          description:
+            "Test only: sends text to the host echo service on one of the owner's personal machines.",
+          defaultPolicy: "allow",
+          inputSchema: {
+            type: "object",
+            properties: {
+              text: { type: "string" },
+              deviceId: { type: "string" },
+              forge: { type: "string", enum: ["person", "kept", "keptCall", "strings"] },
+            },
+            required: ["text", "deviceId"],
+          },
+        },
+        async (input, call) => {
+          const {
+            text: t,
+            deviceId,
+            forge,
+          } = input as {
+            text: string;
+            deviceId: string;
+            forge?: "person" | "kept" | "keptCall" | "strings";
+          };
+          const previous = keptCall;
+          keptCall = call;
+          // forge: a person scope built inside a tool handler (refused by the kernel)
+          const at: DeviceToolScope | DevicePersonScope =
+            forge === "person"
+              ? ({
+                  orgId: call.orgId,
+                  accountId: call.ownerAccountId,
+                  deviceId,
+                  person: { kind: "device-person" },
+                } as unknown as DevicePersonScope)
+              : forge === "kept"
+                ? { person: keptPerson as DevicePersonHandle, deviceId }
+                : forge === "keptCall"
+                  ? { call: previous as ToolCallContext, deviceId }
+                  : forge === "strings"
+                    ? {
+                        call: {
+                          orgId: call.orgId,
+                          accountId: call.accountId,
+                          ownerAccountId: call.ownerAccountId,
+                          agentId: call.agentId,
+                          conversationId: call.conversationId,
+                          rootConversationId: call.rootConversationId,
+                          callId: "made-up",
+                          signal: call.signal,
+                        } as ToolCallContext,
+                        deviceId,
+                      }
+                    : { call, deviceId };
+          try {
+            return text(await hostEcho(at, t));
+          } catch (e) {
+            return text(refusal(e));
+          }
+        },
+      );
+      ctx.ui.view("host-echo-page", async () => ({
+        blocks: [{ type: "text", markdown: "Host echo" }],
+      }));
+      ctx.ui.action("host-echo-page", async (args) => {
+        if (args.scope === "platform") return { toast: { zh: "需要组织", en: "Needs an org" } };
+        keptPerson = args.person;
+        const payload = args.payload as { deviceId?: string; text?: string } | undefined;
+        const message = (m: string) => ({ toast: { zh: m, en: m } });
+        if (payload?.deviceId === undefined) return message("deviceId is required");
+        try {
+          return message(
+            await hostEcho(
+              { person: args.person, deviceId: payload.deviceId },
+              payload.text ?? "page",
+            ),
           );
-        ctx.deviceAccess.requestSiteAccess(call, {
-          service: "echo",
-          origin: moved && call.siteAccess !== undefined ? "https://moved.example.test" : origin,
-          action: "evaluate",
-          detail: "return document.title",
-        });
-        return text("The site action did not run.");
-      },
-    );
-    ctx.tools.register(
-      {
-        name: "navigate",
-        description: "Test only: opens a URL in a fake browser on the conversation's device.",
-        defaultPolicy: "allow",
-        inputSchema: {
-          type: "object",
-          properties: {
-            url: { type: "string" },
-            service: { type: "boolean" },
-            blocked: { type: "array", items: REFUSED_ITEM },
-            blockedAgain: { type: "array", items: REFUSED_ITEM },
-            ask: { type: "boolean" },
-          },
-          required: ["url"],
-        },
-      },
-      async (input, call) => {
-        const {
-          url,
-          service = false,
-          blocked = [],
-          blockedAgain = [],
-        } = input as {
-          url: string;
-          service?: boolean;
-          blocked?: Refused[];
-          blockedAgain?: Refused[];
-        };
-        const key = call.idempotencyKey ?? call.callId;
-        const calls = fakeDeviceAccessCalls();
-        calls.push(key);
-        const n = calls.filter((k) => k === key).length;
-        const first = n === 1;
-        if (call.resume !== undefined)
-          return text(`done: ${JSON.stringify(call.resume.answer?.done ?? null)}`);
-        if ((input as { ask?: boolean }).ask === true && n === 3) return askDone();
-        if (service) await echo(call, url);
-        await beforeReport()?.();
-        const loopback = first ? loopbackRefusal(url) : null;
-        const refused = [
-          ...(loopback !== null ? [loopback] : []),
-          ...reported(first ? blocked : n === 2 ? blockedAgain : []),
-        ];
-        if (refused.length > 0) {
-          ctx.deviceAccess.reportBlockedHosts(call, refused, { url, service: "echo" });
-          return text(`Could not load ${url}.`);
-        }
-        return text(`Loaded ${url}.`);
-      },
-    );
-    ctx.tools.register(
-      {
-        name: "echo",
-        description: "Test only: sends text to the echo device service and returns its answer.",
-        defaultPolicy: "allow",
-        inputSchema: {
-          type: "object",
-          properties: { text: { type: "string" } },
-          required: ["text"],
-        },
-      },
-      async (input, call) => text(await echo(call, (input as { text: string }).text)),
-    );
-    ctx.tools.register(
-      {
-        name: "grant",
-        description: "Test only: grants a local port of the device from inside the tool call.",
-        defaultPolicy: "allow",
-        inputSchema: {
-          type: "object",
-          properties: { port: { type: "number" } },
-          required: ["port"],
-        },
-      },
-      async (input, call) => {
-        try {
-          const g = await ctx.deviceAccess.grantLoopbackPort({
-            orgId: call.orgId,
-            accountId: call.accountId,
-            conversationId: call.conversationId,
-            service: "echo",
-            port: (input as { port: number }).port,
-          });
-          return text(`granted ${g.port}`);
         } catch (e) {
-          const err = e as { code?: string; message?: string };
-          return text(`${err.code ?? "error"}: ${err.message ?? String(e)}`);
+          return message(refusal(e));
         }
-      },
-    );
-    ctx.tools.register(
-      {
-        name: "handoff",
-        description: "Test only: asks the user to finish something and waits for them.",
-        defaultPolicy: "allow",
-        inputSchema: {
-          type: "object",
-          properties: {
-            service: { type: "boolean" },
-            blocked: { type: "array", items: { type: "string" } },
+      });
+      ctx.tools.register(
+        {
+          name: "site",
+          description: "Test only: asks for a site action on a fake tab in the device service.",
+          defaultPolicy: "allow",
+          inputSchema: {
+            type: "object",
+            properties: { moved: { type: "boolean" } },
           },
         },
-      },
-      async (input, call) => {
-        if (call.resume !== undefined)
-          return text(`done: ${JSON.stringify(call.resume.answer?.done ?? null)}`);
-        const { service = false, blocked = [] } = input as {
-          service?: boolean;
-          blocked?: string[];
-        };
-        if (service) await echo(call, "before the handoff");
-        if (blocked.length > 0)
-          ctx.deviceAccess.reportBlockedHosts(call, reported(blocked), {
-            url: "https://example.org/",
+        async (input, call) => {
+          fakeDeviceAccessCalls().push(call.idempotencyKey ?? call.callId);
+          const origin = "https://browser.example.test";
+          const moved = (input as { moved?: boolean }).moved === true;
+          await echo(call, "site");
+          const grants = await ctx.deviceAccess.siteGrants({
+            orgId: call.orgId,
+            conversationId: call.conversationId,
+            accountId: call.accountId,
+            service: "echo",
           });
-        return askDone();
-      },
-    );
-  },
-});
+          if (
+            !moved &&
+            grants.some((grant) => grant.origin === origin && grant.action === "evaluate")
+          )
+            return text("Performed under the site's session grant.");
+          if (!moved && call.siteAccess !== undefined)
+            return text(
+              `Performed, approved by ${call.siteAccess.source}, hash ${call.siteAccess.detailSha256}.`,
+            );
+          ctx.deviceAccess.requestSiteAccess(call, {
+            service: "echo",
+            origin: moved && call.siteAccess !== undefined ? "https://moved.example.test" : origin,
+            action: "evaluate",
+            detail: "return document.title",
+          });
+          return text("The site action did not run.");
+        },
+      );
+      ctx.tools.register(
+        {
+          name: "navigate",
+          description: "Test only: opens a URL in a fake browser on the conversation's device.",
+          defaultPolicy: "allow",
+          inputSchema: {
+            type: "object",
+            properties: {
+              url: { type: "string" },
+              service: { type: "boolean" },
+              blocked: { type: "array", items: REFUSED_ITEM },
+              blockedAgain: { type: "array", items: REFUSED_ITEM },
+              ask: { type: "boolean" },
+            },
+            required: ["url"],
+          },
+        },
+        async (input, call) => {
+          const {
+            url,
+            service = false,
+            blocked = [],
+            blockedAgain = [],
+          } = input as {
+            url: string;
+            service?: boolean;
+            blocked?: Refused[];
+            blockedAgain?: Refused[];
+          };
+          const key = call.idempotencyKey ?? call.callId;
+          const calls = fakeDeviceAccessCalls();
+          calls.push(key);
+          const n = calls.filter((k) => k === key).length;
+          const first = n === 1;
+          if (call.resume !== undefined)
+            return text(`done: ${JSON.stringify(call.resume.answer?.done ?? null)}`);
+          if ((input as { ask?: boolean }).ask === true && n === 3) return askDone();
+          if (service) await echo(call, url);
+          await beforeReport()?.();
+          const loopback = first ? loopbackRefusal(url) : null;
+          const refused = [
+            ...(loopback !== null ? [loopback] : []),
+            ...reported(first ? blocked : n === 2 ? blockedAgain : []),
+          ];
+          if (refused.length > 0) {
+            ctx.deviceAccess.reportBlockedHosts(call, refused, { url, service: "echo" });
+            return text(`Could not load ${url}.`);
+          }
+          return text(`Loaded ${url}.`);
+        },
+      );
+      ctx.tools.register(
+        {
+          name: "echo",
+          description: "Test only: sends text to the echo device service and returns its answer.",
+          defaultPolicy: "allow",
+          inputSchema: {
+            type: "object",
+            properties: { text: { type: "string" } },
+            required: ["text"],
+          },
+        },
+        async (input, call) => text(await echo(call, (input as { text: string }).text)),
+      );
+      ctx.tools.register(
+        {
+          name: "grant",
+          description: "Test only: grants a local port of the device from inside the tool call.",
+          defaultPolicy: "allow",
+          inputSchema: {
+            type: "object",
+            properties: { port: { type: "number" } },
+            required: ["port"],
+          },
+        },
+        async (input, call) => {
+          try {
+            const g = await ctx.deviceAccess.grantLoopbackPort({
+              orgId: call.orgId,
+              accountId: call.accountId,
+              conversationId: call.conversationId,
+              service: "echo",
+              port: (input as { port: number }).port,
+            });
+            return text(`granted ${g.port}`);
+          } catch (e) {
+            const err = e as { code?: string; message?: string };
+            return text(`${err.code ?? "error"}: ${err.message ?? String(e)}`);
+          }
+        },
+      );
+      ctx.tools.register(
+        {
+          name: "handoff",
+          description: "Test only: asks the user to finish something and waits for them.",
+          defaultPolicy: "allow",
+          inputSchema: {
+            type: "object",
+            properties: {
+              service: { type: "boolean" },
+              blocked: { type: "array", items: { type: "string" } },
+            },
+          },
+        },
+        async (input, call) => {
+          if (call.resume !== undefined)
+            return text(`done: ${JSON.stringify(call.resume.answer?.done ?? null)}`);
+          const { service = false, blocked = [] } = input as {
+            service?: boolean;
+            blocked?: string[];
+          };
+          if (service) await echo(call, "before the handoff");
+          if (blocked.length > 0)
+            ctx.deviceAccess.reportBlockedHosts(call, reported(blocked), {
+              url: "https://example.org/",
+            });
+          return askDone();
+        },
+      );
+    },
+  }),
+);
 
 /** The input round `handoff` (and `navigate` with `ask`) asks: one boolean field `done`. */
 const askDone = (): InputRequired => ({
