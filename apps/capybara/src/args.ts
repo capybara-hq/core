@@ -109,12 +109,15 @@ export const USAGE = `Usage:
   capybara extensions review                   List extensions awaiting permission approval and
                                                the permissions they add (runs kernel
                                                migrations first)
-  capybara extensions approve <name> [--yes]   Approve an extension's current permissions (asks for
-            [--review-hash <hash>]             confirmation unless --yes). An installed revision
-            [--acknowledge-full-access <realms>]  records an operator grant for the review hash
-                                               extensions review printed; a review that needs
-                                               full access needs each realm acknowledged
-                                               (server, browser, device, comma separated)
+  capybara extensions approve <name>           Approve an installed revision's permission review
+            --review-hash <hash> [--yes]       (asks for confirmation unless --yes): records an
+            [--acknowledge-full-access <realms>]  operator grant for exactly the review hash it and
+                                               extensions review print (required; without it the
+                                               review and the command are printed); a review that
+                                               needs full access needs each realm acknowledged
+                                               (server, browser, device, comma separated). A
+                                               config-declared extension is approved with
+                                               bootstrap approve
   capybara extensions db-login rotate <name>   Split database mode: seal a new password for the
                                                extension's login; the worker's reconcile applies
                                                and promotes it (refused while one is pending)

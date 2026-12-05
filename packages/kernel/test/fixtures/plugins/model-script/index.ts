@@ -7,6 +7,7 @@ import {
   type ModelRequest,
   type ModelStreamEvent,
 } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 import { z } from "zod";
 
 /**
@@ -213,68 +214,70 @@ function barrier(
 
 const usage = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 };
 
-export default defineExtension({
-  name: "model-script",
-  version: "0.1.0",
-  sdk: "^0.1.0-rc.0",
-  provides: [MODEL_PROVIDER_EXTENSION_POINT_V2],
-  config: { deployment: ConfigSchema },
-  setup(ctx) {
-    const provider: ModelProvider = {
-      async listModels() {
-        // script-2 answers like script-1: a conversation can switch to it (UI refresh B)
-        return ["script-1", "script-2"].map((id) => ({
-          id,
-          displayName: id,
-          contextWindow: 64_000,
-          maxOutputTokens: 4096,
-          capabilities: {
-            tools: true,
-            vision: false,
-            reasoning: false,
-            midConversationSystem: true,
-          },
-          parameters: [],
-        }));
-      },
-      async *stream(req, { signal }): AsyncGenerator<ModelStreamEvent> {
-        if (signal.aborted) throw new ModelError("aborted", "Request aborted");
-        const configured = (ctx.config as z.infer<typeof ConfigSchema>).rules ?? [];
-        const rule = [...state().rules, ...configured.map((r) => ScriptRule.parse(r))].find((r) =>
-          matches(r.when, req),
-        );
-        const reply = rule?.reply ?? { text: "done" };
-        let text = reply.text;
-        if (reply.barrier && !(await barrier(reply.barrier, signal))) {
+export default defineExtension(
+  withFixturePurposes({
+    name: "model-script",
+    version: "0.1.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [MODEL_PROVIDER_EXTENSION_POINT_V2],
+    config: { deployment: ConfigSchema },
+    setup(ctx) {
+      const provider: ModelProvider = {
+        async listModels() {
+          // script-2 answers like script-1: a conversation can switch to it (UI refresh B)
+          return ["script-1", "script-2"].map((id) => ({
+            id,
+            displayName: id,
+            contextWindow: 64_000,
+            maxOutputTokens: 4096,
+            capabilities: {
+              tools: true,
+              vision: false,
+              reasoning: false,
+              midConversationSystem: true,
+            },
+            parameters: [],
+          }));
+        },
+        async *stream(req, { signal }): AsyncGenerator<ModelStreamEvent> {
           if (signal.aborted) throw new ModelError("aborted", "Request aborted");
-          text = "barrier timeout";
-        }
-        if (reply.fail !== undefined) throw new ModelError(reply.fail, `Scripted ${reply.fail}`);
-        const ids = agentIds(req);
-        const calls = (reply.toolCalls ?? []).map((c) => ({
-          type: "tool_call" as const,
-          id: randomUUID(),
-          name: c.name,
-          input: substitute(c.input ?? {}, ids),
-        }));
-        const content = [
-          ...(text !== undefined && text !== "" ? [{ type: "text" as const, text }] : []),
-          ...calls,
-        ];
-        if (text) yield { type: "text_delta", text };
-        yield {
-          type: "message_complete",
-          content,
-          stopReason: calls.length > 0 ? "tool_use" : "end_turn",
-          usage: {
-            inputTokens: reply.usage?.inputTokens ?? usage.inputTokens,
-            outputTokens: reply.usage?.outputTokens ?? usage.outputTokens,
-            cacheReadTokens: reply.usage?.cacheReadTokens ?? usage.cacheReadTokens,
-            cacheWriteTokens: reply.usage?.cacheWriteTokens ?? usage.cacheWriteTokens,
-          },
-        };
-      },
-    };
-    ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, provider);
-  },
-});
+          const configured = (ctx.config as z.infer<typeof ConfigSchema>).rules ?? [];
+          const rule = [...state().rules, ...configured.map((r) => ScriptRule.parse(r))].find((r) =>
+            matches(r.when, req),
+          );
+          const reply = rule?.reply ?? { text: "done" };
+          let text = reply.text;
+          if (reply.barrier && !(await barrier(reply.barrier, signal))) {
+            if (signal.aborted) throw new ModelError("aborted", "Request aborted");
+            text = "barrier timeout";
+          }
+          if (reply.fail !== undefined) throw new ModelError(reply.fail, `Scripted ${reply.fail}`);
+          const ids = agentIds(req);
+          const calls = (reply.toolCalls ?? []).map((c) => ({
+            type: "tool_call" as const,
+            id: randomUUID(),
+            name: c.name,
+            input: substitute(c.input ?? {}, ids),
+          }));
+          const content = [
+            ...(text !== undefined && text !== "" ? [{ type: "text" as const, text }] : []),
+            ...calls,
+          ];
+          if (text) yield { type: "text_delta", text };
+          yield {
+            type: "message_complete",
+            content,
+            stopReason: calls.length > 0 ? "tool_use" : "end_turn",
+            usage: {
+              inputTokens: reply.usage?.inputTokens ?? usage.inputTokens,
+              outputTokens: reply.usage?.outputTokens ?? usage.outputTokens,
+              cacheReadTokens: reply.usage?.cacheReadTokens ?? usage.cacheReadTokens,
+              cacheWriteTokens: reply.usage?.cacheWriteTokens ?? usage.cacheWriteTokens,
+            },
+          };
+        },
+      };
+      ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, provider);
+    },
+  }),
+);

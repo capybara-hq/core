@@ -4,6 +4,7 @@ import {
   secret,
   type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 import { z } from "zod";
 
 /**
@@ -34,42 +35,46 @@ const perCallConfig = (x: unknown): Record<string, unknown> => {
  * its per-call config, and provides `web-search@1`, whose one result carries the per-call config
  * (secret values replaced by "set") as JSON in its snippet.
  */
-export default defineExtension({
-  name: "orglevels",
-  version: "0.1.0",
-  sdk: "^0.1.0-rc.0",
-  provides: ["web-search@1"],
-  permissions: { tools: ["echo"] },
-  config: { deployment: OrglevelsDeploymentSchema },
-  setup(ctx) {
-    ctx.tools.register(
-      {
-        name: "echo",
-        description:
-          "Return the names of the config fields this call received. Use it to check which configuration applies.",
-        inputSchema: { type: "object", properties: {} },
-        defaultPolicy: "allow",
-      },
-      async (_input, tctx) => ({
-        content: [{ type: "text", text: JSON.stringify(Object.keys(perCallConfig(tctx)).sort()) }],
-      }),
-    );
-    const search: WebSearchProvider = {
-      async search(args) {
-        const { apiKey, ...config } = perCallConfig(args);
-        return {
-          results: [
-            {
-              title: "orglevels",
-              url: "https://orglevels.example/",
-              snippet: JSON.stringify({
-                config: { ...config, ...(apiKey !== undefined && { apiKey: "set" }) },
-              }),
-            },
+export default defineExtension(
+  withFixturePurposes({
+    name: "orglevels",
+    version: "0.1.0",
+    sdk: "^0.1.0-rc.0",
+    provides: ["web-search@1"],
+    permissions: { tools: ["echo"] },
+    config: { deployment: OrglevelsDeploymentSchema },
+    setup(ctx) {
+      ctx.tools.register(
+        {
+          name: "echo",
+          description:
+            "Return the names of the config fields this call received. Use it to check which configuration applies.",
+          inputSchema: { type: "object", properties: {} },
+          defaultPolicy: "allow",
+        },
+        async (_input, tctx) => ({
+          content: [
+            { type: "text", text: JSON.stringify(Object.keys(perCallConfig(tctx)).sort()) },
           ],
-        };
-      },
-    };
-    ctx.provide("web-search@1", search);
-  },
-});
+        }),
+      );
+      const search: WebSearchProvider = {
+        async search(args) {
+          const { apiKey, ...config } = perCallConfig(args);
+          return {
+            results: [
+              {
+                title: "orglevels",
+                url: "https://orglevels.example/",
+                snippet: JSON.stringify({
+                  config: { ...config, ...(apiKey !== undefined && { apiKey: "set" }) },
+                }),
+              },
+            ],
+          };
+        },
+      };
+      ctx.provide("web-search@1", search);
+    },
+  }),
+);

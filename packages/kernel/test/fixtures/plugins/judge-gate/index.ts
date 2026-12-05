@@ -8,6 +8,7 @@ import {
   type ModelProvider,
   type ModelStreamEvent,
 } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 import { z } from "zod";
 
 /**
@@ -56,52 +57,54 @@ function candidateOf(text: string): string {
   }
 }
 
-export default defineExtension({
-  name: "judge-gate",
-  version: "0.1.0",
-  sdk: "^0.1.0-rc.0",
-  provides: [MODEL_PROVIDER_EXTENSION_POINT_V2],
-  config: { deployment: Deployment },
-  setup(ctx) {
-    const { dir } = Deployment.parse(ctx.config ?? {});
-    const provider: ModelProvider = {
-      async listModels() {
-        return [
-          {
-            id: "judge-1",
-            displayName: "judge-1",
-            contextWindow: 32_000,
-            maxOutputTokens: 2_000,
-            capabilities: {
-              tools: false,
-              vision: false,
-              reasoning: false,
-              midConversationSystem: true,
+export default defineExtension(
+  withFixturePurposes({
+    name: "judge-gate",
+    version: "0.1.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [MODEL_PROVIDER_EXTENSION_POINT_V2],
+    config: { deployment: Deployment },
+    setup(ctx) {
+      const { dir } = Deployment.parse(ctx.config ?? {});
+      const provider: ModelProvider = {
+        async listModels() {
+          return [
+            {
+              id: "judge-1",
+              displayName: "judge-1",
+              contextWindow: 32_000,
+              maxOutputTokens: 2_000,
+              capabilities: {
+                tools: false,
+                vision: false,
+                reasoning: false,
+                midConversationSystem: true,
+              },
+              parameters: [],
             },
-            parameters: [],
-          },
-        ];
-      },
-      async *stream(req, { signal }): AsyncGenerator<ModelStreamEvent> {
-        await writeFile(join(dir, `${INFLIGHT_PREFIX}${process.pid}-${randomUUID()}`), "");
-        while (!(await exists(join(dir, RELEASE_FILE)))) await tick(20, signal);
-        const last = req.messages.at(-1);
-        const text =
-          last && last.role !== "system"
-            ? last.content.map((b) => (b.type === "text" ? b.text : "")).join("")
-            : "";
-        const pass = candidateOf(text).startsWith("Tool call:");
-        const verdict = pass
-          ? { verdict: "pass", score: 4, reason: "Same tool call." }
-          : { verdict: "fail", score: 2, reason: "Text reply." };
-        yield {
-          type: "message_complete",
-          content: [{ type: "text", text: JSON.stringify(verdict) }],
-          stopReason: "end_turn",
-          usage: { inputTokens: 50, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
-        };
-      },
-    };
-    ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, provider);
-  },
-});
+          ];
+        },
+        async *stream(req, { signal }): AsyncGenerator<ModelStreamEvent> {
+          await writeFile(join(dir, `${INFLIGHT_PREFIX}${process.pid}-${randomUUID()}`), "");
+          while (!(await exists(join(dir, RELEASE_FILE)))) await tick(20, signal);
+          const last = req.messages.at(-1);
+          const text =
+            last && last.role !== "system"
+              ? last.content.map((b) => (b.type === "text" ? b.text : "")).join("")
+              : "";
+          const pass = candidateOf(text).startsWith("Tool call:");
+          const verdict = pass
+            ? { verdict: "pass", score: 4, reason: "Same tool call." }
+            : { verdict: "fail", score: 2, reason: "Text reply." };
+          yield {
+            type: "message_complete",
+            content: [{ type: "text", text: JSON.stringify(verdict) }],
+            stopReason: "end_turn",
+            usage: { inputTokens: 50, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          };
+        },
+      };
+      ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, provider);
+    },
+  }),
+);

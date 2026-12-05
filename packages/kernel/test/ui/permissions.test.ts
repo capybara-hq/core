@@ -4,15 +4,12 @@ import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { createBusSubscriber } from "../../src/ctx/bus.js";
 import type { KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
-import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
-import { planApprovals } from "../../src/extensions/approvals.js";
-import { ExtensionHost } from "../../src/extensions/host.js";
+import type { ExtensionHost } from "../../src/extensions/host.js";
 import {
   computePermissionSet,
   type PermissionSet,
@@ -27,11 +24,16 @@ import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { EmbedTokens } from "../../src/ui/embed-token.js";
-import { approvalsFor, testHost } from "../helpers/extensions.js";
+import {
+  declaredFixtureFacts,
+  grantDeclaredRevision,
+} from "../helpers/approve-configured-fixture.js";
+import { testHost } from "../helpers/extensions.js";
 
 /**
- * 界面权限（spec §4.1、审查重点 5）：`ui.view:*` 记入快照但不卡加载（升级时自动补进快照，不写审计、记日志）；
- * `ui.embed:*` 与其他新增权限一样卡加载；权限清单的 `ui` 分组含 embed 时为敏感。
+ * UI permissions (spec §4.1, review focus 5): `ui.view:*` and `ui.embed:*` are keys of the
+ * revision's permission set; the `ui` group of the permission list is sensitive when it has an
+ * embed. Every revision, an upgrade adding only a view included, is admitted by its own grant.
  */
 
 const fx = (n: string) =>
@@ -205,91 +207,22 @@ describe("isSensitivePermissionKey：与 permissionGroups 同一套敏感类别"
   });
 });
 
-describe("planApprovals：ui.view 不卡加载，ui.embed 卡加载", () => {
-  const snap = (permissions: PermissionSet) =>
-    new Map([
-      [
-        "ui-demo",
-        {
-          plugin: "ui-demo",
-          version: "0.1.0",
-          permissions,
-          approvedBy: null,
-          approvedAt: new Date(),
-          source: "cli" as const,
-        },
-      ],
-    ]);
-
-  it("只多出 view → 加载（不算 autoApprove），快照需更新；多出 embed → 待批准", async () => {
-    const before = await computePermissionSet(manifest({}), "/tmp");
-    const view = manifest({ ui: { views: ["tasks"] } });
-    const viewSet = await computePermissionSet(view, "/tmp");
-    const [d1] = planApprovals([view], new Map([["ui-demo", viewSet]]), snap(before));
-    expect(d1).toMatchObject({
-      action: "load",
-      autoApprove: false,
-      changed: true,
-      added: ["ui.view:tasks"],
-    });
-
-    const embed = manifest({
-      http: [{ method: "GET", path: "/ui/x", access: "public" }],
-      ui: { views: ["tasks"], embeds: ["board"] },
-    });
-    const withRoute = await computePermissionSet(
-      manifest({
-        http: [{ method: "GET", path: "/ui/x", access: "public" }],
-        ui: { views: ["tasks"] },
-      }),
-      "/tmp",
-    );
-    const embedSet = await computePermissionSet(embed, "/tmp");
-    const [d2] = planApprovals([embed], new Map([["ui-demo", embedSet]]), snap(withRoute));
-    expect(d2).toMatchObject({
-      action: "pending",
-      pending: { reason: "added", added: ["ui.embed:board"] },
-    });
-  });
-
-  it("全新插件（没有快照）即使只有 view 也要批准", async () => {
-    const view = manifest({ ui: { views: ["tasks"] } });
-    const [d] = planApprovals(
-      [view],
-      new Map([["ui-demo", await computePermissionSet(view, "/tmp")]]),
-      new Map(),
-    );
-    expect(d?.action).toBe("pending");
-  });
-});
-
-describe("ExtensionHost.load: an extension upgrade adds a view / embed (review focus 5)", () => {
+describe("ExtensionHost.load: an upgrade adding a view or an embed, and a rollback, by their own grants", () => {
   let pg: Awaited<ReturnType<typeof startTestPostgres>>;
   let rd: Awaited<ReturnType<typeof startTestRedis>>;
   let deps: KernelDeps;
   let redis: Redis;
   let sub: ReturnType<typeof createBusSubscriber>;
   const hosts: ExtensionHost[] = [];
-  const logs: { level: string; msg: string; fields: Record<string, unknown> | undefined }[] = [];
-  const at =
-    (level: string) =>
-    (msg: string, fields?: Record<string, unknown>): void => {
-      logs.push({ level, msg, fields });
-    };
+  const noop = (): void => {};
 
   const host = () => {
     const h = testHost(deps, {}, { registry: new ExtensionRegistry() });
     hosts.push(h);
     return h;
   };
-  const snapshot = async () =>
-    kernelDb(deps.db)
-      .selectFrom("extension_permission_snapshots")
-      .selectAll()
-      .where("plugin", "=", "ui-a")
-      .executeTakeFirst();
-  const auditRows = async () =>
-    kernelDb(deps.db).selectFrom("audit_events").select("action").execute();
+  const grant = async (fixture: string) =>
+    grantDeclaredRevision(deps.db, await declaredFixtureFacts(fx(fixture)));
 
   beforeAll(async () => {
     [pg, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -311,7 +244,7 @@ describe("ExtensionHost.load: an extension upgrade adds a view / embed (review f
       hooks: undefined,
       shares: undefined,
       runWorkers: false,
-      log: { info: at("info"), warn: at("warn"), error: at("error") },
+      log: { info: noop, warn: noop, error: noop },
     };
   });
   afterAll(async () => {
@@ -321,57 +254,53 @@ describe("ExtensionHost.load: an extension upgrade adds a view / embed (review f
     await Promise.all([pg?.stop(), rd?.stop()]);
   });
   beforeEach(async () => {
-    logs.length = 0;
-    await sql`TRUNCATE capybara.extension_permission_snapshots, capybara.audit_events`.execute(
-      deps.db,
-    );
-    // 批准 0.1.0（模拟 `capybara extensions approve`）
-    const [p] = await ExtensionHost.inspect([fx("ui-a")], { [KERNEL_FIXTURE_TRUST]: true });
-    if (!p) throw new Error("fixture missing");
-    await approvalsFor(deps.db).approve("ui-a", "0.1.0", p.permissions, {
-      source: "cli",
-    });
+    await sql`TRUNCATE capybara.extension_revision_grants CASCADE`.execute(deps.db);
+    // 0.1.0 approved (as `capybara bootstrap approve` would)
+    await grant("ui-a");
   });
   afterEach(async () => {
     await Promise.all(hosts.splice(0).map((h) => h.close()));
   });
 
-  it("多出 view → 照常加载，快照补上 ui.view:tasks（来源不变、不写审计），记一条 info 日志", async () => {
+  it("does not load an upgrade that only adds a view until its own revision is granted", async () => {
     const h = host();
     await h.load([fx("ui-a-view")]);
+    expect(h.manifests()).toEqual([]);
+    expect(h.pending()).toEqual([
+      expect.objectContaining({
+        plugin: "ui-a",
+        version: "0.2.0",
+        reason: "grant",
+        status: "missing_grant",
+      }),
+    ]);
+    await grant("ui-a-view");
+    expect(await h.activatePending()).toEqual(["ui-a"]);
     expect(h.manifests().map((m) => `${m.name}@${m.version}`)).toEqual(["ui-a@0.2.0"]);
-    expect(h.pending()).toEqual([]);
-    const snap = await snapshot();
-    expect(snap?.version).toBe("0.2.0");
-    expect(snap?.source).toBe("cli");
-    expect(permissionKeys(snap?.permissions as PermissionSet)).toContain("ui.view:tasks");
-    expect(await auditRows()).toEqual([]);
-    const merged = logs.find((l) => l.level === "info" && l.fields?.plugin === "ui-a");
-    expect(merged?.fields).toMatchObject({ version: "0.2.0", merged: ["ui.view:tasks"] });
   });
 
-  it("快照已补上 view 之后，旧版本副本（0.1.0）重启照常加载，快照不变", async () => {
+  it("serves a rollback only under its own grant, never under the newer revision's", async () => {
+    await sql`TRUNCATE capybara.extension_revision_grants CASCADE`.execute(deps.db);
+    await grant("ui-a-view");
     await host().load([fx("ui-a-view")]);
+    expect(hosts[0]?.manifests().map((m) => m.version)).toEqual(["0.2.0"]);
     await Promise.all(hosts.splice(0).map((h) => h.close()));
     const old = host();
     await old.load([fx("ui-a")]);
-    expect(old.manifests().map((m) => m.version)).toEqual(["0.1.0"]);
-    expect(old.pending()).toEqual([]);
-    const snap = await snapshot();
-    expect(snap?.version).toBe("0.2.0");
-    expect(permissionKeys(snap?.permissions as PermissionSet)).toContain("ui.view:tasks");
+    expect(old.manifests()).toEqual([]);
+    expect(old.pending()).toEqual([
+      expect.objectContaining({ plugin: "ui-a", version: "0.1.0", reason: "grant" }),
+    ]);
+    await grant("ui-a");
+    expect(await old.activatePending()).toEqual(["ui-a"]);
   });
 
-  it("多出 embed → 待批准、不加载，快照不变", async () => {
-    // 先让 0.2.0 加载（快照补上 view），再升级到带 embed 的 0.3.0
-    await host().load([fx("ui-a-view")]);
-    await Promise.all(hosts.splice(0).map((h) => h.close()));
+  it("does not load an upgrade that adds an embed without its own grant", async () => {
     const h = host();
     await h.load([fx("ui-a-embed")]);
     expect(h.manifests()).toEqual([]);
     expect(h.pending()).toEqual([
-      { plugin: "ui-a", version: "0.3.0", reason: "added", added: ["ui.embed:board"], removed: [] },
+      expect.objectContaining({ plugin: "ui-a", version: "0.3.0", reason: "grant" }),
     ]);
-    expect((await snapshot())?.version).toBe("0.2.0");
   });
 });

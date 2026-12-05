@@ -1,21 +1,17 @@
 import { type ExtensionManifest, OBJECT_STORE_EXTENSION_POINT } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import semver from "semver";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
-import { TransactionHost } from "../infra/database/transaction-host.js";
-import { Transactional } from "../infra/database/transactional.decorator.js";
-import { ExtensionDbLogins } from "./db-logins.js";
+import type { PermissionSet } from "./permission-set.js";
 import {
-  blockingKeys,
-  diffPermissions,
-  type PermissionSet,
-  permissionKeys,
-} from "./permission-set.js";
+  type RevisionDecision,
+  type RevisionGrantStatus,
+  revisionDecisionDetail,
+} from "./revision-approvals.js";
 
-/** An approved permission snapshot (one row of `capybara.extension_permission_snapshots`). */
+/** A legacy permission snapshot (one row of `capybara.extension_permission_snapshots`). */
 export interface PermissionSnapshot {
   plugin: string;
   version: string;
@@ -27,20 +23,22 @@ export interface PermissionSnapshot {
 }
 
 /**
- * An extension pending approval and not loaded this time (one item of `ExtensionHost.pending()` /
+ * An extension not admitted this time (one item of `ExtensionHost.pending()` /
  * `capybara extensions review`).
- * reason: new = no snapshot (first seen); added = more permissions than the snapshot;
- * dependency = needs no approval itself, but an extension point it `requires` is provided only by
- * extensions pending approval (or not loaded because of that); the same when it declares
- * `permissions.storage` and `object-store@1` has no provider that will load (providers may be empty);
- * conflict = see {@link PendingExtension.conflicts}.
+ * reason: grant = its revision has no serving grant of its own ({@link PendingExtension.status} says
+ * why, {@link PendingExtension.detail} what to do); dependency = its own grant serves, but an
+ * extension point it `requires` is provided only by extensions that are not admitted (or not loaded
+ * because of that); the same when it declares `permissions.storage` and `object-store@1` has no
+ * provider that will load (providers may be empty); conflict = see {@link PendingExtension.conflicts}.
  */
 export interface PendingExtension {
   plugin: string;
   version: string;
-  added: string[];
-  removed: string[];
-  reason: "new" | "added" | "dependency" | "conflict";
+  reason: "grant" | "dependency" | "conflict";
+  /** When reason is grant: the revision's grant status. */
+  status?: RevisionGrantStatus;
+  /** When reason is grant: what is missing and what clears it (English, actionable). */
+  detail?: string;
   /**
    * When reason is dependency: the extension points blocking it and their providers (only providers
    * that are not loading; empty when there is no provider at all).
@@ -54,43 +52,49 @@ export interface PendingExtension {
   conflicts?: { extensionPoint: string; providers: string[] }[];
 }
 
-/** {@link planApprovals} 对单个插件的结论。 */
+/** {@link planAdmission}'s conclusion for one extension. */
 export type ApprovalDecision =
-  | {
-      plugin: string;
-      action: "load";
-      /** 需要批准但 autoApprove 开启：调用方以 source auto 写快照。 */
-      autoApprove: boolean;
-      added: string[];
-      removed: string[];
-      /** 快照需要写入或更新（无快照、权限或版本变了）。 */
-      changed: boolean;
-    }
+  | { plugin: string; action: "load" }
   | { plugin: string; action: "pending"; pending: PendingExtension };
 
+/** Whether a revision is admitted by its grant, and why not (what {@link planAdmission} reads). */
+export type AdmissionGrant = Pick<RevisionDecision, "status" | "wouldServe"> & {
+  /** Shown when it is not admitted ({@link revisionDecisionDetail}). */
+  detail?: string;
+};
+
+/** The {@link AdmissionGrant} of a revision decision. */
+export function admissionGrantOf(d: RevisionDecision): AdmissionGrant {
+  return {
+    status: d.status,
+    wouldServe: d.wouldServe,
+    ...(!d.wouldServe && { detail: revisionDecisionDetail(d) }),
+  };
+}
+
+/** An extension that already runs on this replica: its admission stands. */
+export const SERVING: AdmissionGrant = { status: "granted", wouldServe: true };
+
 /**
- * 按依赖拓扑序（`ordered`）比对快照，决定每个插件加载还是待批准：
- * - 无快照或比快照多出任何需要批准的一项（{@link blockingKeys}：`ui.view:*` 除外）→ 待批准
- *   （`autoApprove` 时改为加载，由调用方写快照）；只多出 `ui.view:*` 时照常加载，`changed` 为真，
- *   调用方经 `refresh` 把它们补进快照；
- * - 权限变少或不变 → 加载，`changed` 表示快照需要更新（权限或版本变了）；版本比快照旧时照常加载但不更新快照；
- * - 某个 `requires` 能力的提供方全都不加载 → 同样不加载（reason dependency）；`optional` 不受影响；
- * - 声明了 `permissions.storage` 而 `object-store@1` 没有提供方、或提供方全都不加载 → 同样不加载（reason dependency）。
+ * Admission in dependency topological order (`ordered`), each revision by its own grant
+ * (`grants`, from `revisionDecision`; a missing entry is not admitted):
+ * - a revision whose grant does not serve it → pending (reason grant, with its status);
+ * - a `requires` extension point whose providers are all not admitted → pending as well (reason
+ *   dependency); `optional` is not affected;
+ * - `permissions.storage` while `object-store@1` has no provider, or none that is admitted →
+ *   pending (reason dependency).
+ * There is no automatic approval here (`extensionPermissions.autoApprove` records `auto` grants
+ * before) and no older-version rule: a rollback is admitted only under its own grant.
  */
-export function planApprovals(
+export function planAdmission(
   ordered: ExtensionManifest[],
-  sets: Map<string, PermissionSet>,
-  snapshots: Map<string, PermissionSnapshot>,
-  opts: { autoApprove?: boolean } = {},
+  grants: ReadonlyMap<string, AdmissionGrant>,
 ): ApprovalDecision[] {
   const skipped = new Set<string>();
   const out: ApprovalDecision[] = [];
   for (const m of ordered) {
-    const set = sets.get(m.name) as PermissionSet;
-    const snap = snapshots.get(m.name);
-    const { added, removed } = diffPermissions(snap?.permissions, set);
-    const needsApproval = !snap || blockingKeys(added).length > 0;
-    if (needsApproval && !opts.autoApprove) {
+    const grant = grants.get(m.name);
+    if (!grant?.wouldServe) {
       skipped.add(m.name);
       out.push({
         plugin: m.name,
@@ -98,9 +102,9 @@ export function planApprovals(
         pending: {
           plugin: m.name,
           version: m.version,
-          added,
-          removed,
-          reason: snap ? "added" : "new",
+          reason: "grant",
+          status: grant?.status ?? "missing_grant",
+          detail: grant?.detail ?? `${m.name}@${m.version} has no live grant of its own`,
         },
       });
       continue;
@@ -125,56 +129,11 @@ export function planApprovals(
       out.push({
         plugin: m.name,
         action: "pending",
-        pending: {
-          plugin: m.name,
-          version: m.version,
-          added,
-          removed,
-          reason: "dependency",
-          blockedBy,
-        },
+        pending: { plugin: m.name, version: m.version, reason: "dependency", blockedBy },
       });
       continue;
     }
-    // 权限集合由清单规范化得到，键相同即集合相同（jsonb 会重排对象键，不能比 JSON 文本）
-    // 比快照版本旧（滚动升级中重启的旧副本、或有意回滚）：照常加载但不缩减快照，
-    // 否则旧副本会把新版本已批准的权限写没，之后的新副本又变成待批准
-    const changed =
-      !snap ||
-      (!isOlder(m.version, snap.version) &&
-        (snap.version !== m.version ||
-          permissionKeys(snap.permissions).join("\n") !== permissionKeys(set).join("\n")));
-    out.push({
-      plugin: m.name,
-      action: "load",
-      autoApprove: needsApproval,
-      added,
-      removed,
-      changed,
-    });
-  }
-  return out;
-}
-
-/**
- * 给已决定加载的插件（生效的实例）补一份与当前权限集合相同的快照，
- * 让 {@link planApprovals} 视其为「已批准、无变化」：不进待批准、不写快照，依赖它的插件照常判定。
- */
-export function withPreApproved(
-  snapshots: Map<string, PermissionSnapshot>,
-  manifests: ExtensionManifest[],
-  sets: Map<string, PermissionSet>,
-): Map<string, PermissionSnapshot> {
-  const out = new Map(snapshots);
-  for (const m of manifests) {
-    out.set(m.name, {
-      plugin: m.name,
-      version: m.version,
-      permissions: sets.get(m.name) as PermissionSet,
-      approvedBy: null,
-      approvedAt: new Date(0),
-      source: "auto",
-    });
+    out.push({ plugin: m.name, action: "load" });
   }
   return out;
 }
@@ -236,10 +195,6 @@ export async function writeSnapshot(
   }
 }
 
-/** `version` 是否比 `than` 旧（任一方不是合法 semver 时视为不旧）。 */
-const isOlder = (version: string, than: string) =>
-  semver.valid(version) !== null && semver.valid(than) !== null && semver.lt(version, than);
-
 /** Every approved snapshot, by extension name (a query on `db`; the CLI's migrate runs it on its own pool). */
 export async function readSnapshots(db: KernelSchemaDb): Promise<Map<string, PermissionSnapshot>> {
   const rows = await db.selectFrom("extension_permission_snapshots").selectAll().execute();
@@ -258,67 +213,18 @@ export async function readSnapshots(db: KernelSchemaDb): Promise<Map<string, Per
   );
 }
 
-/** The permission snapshots (PG; the kernel and the CLI share them). */
+/**
+ * The legacy permission snapshots, read only: nothing admits by them any more (admission reads
+ * revision grants, plan task 1.5a). Their remaining readers (the admin view's legacy display, the
+ * install review's diff) and writers (the catalog import, the bootstrap step) go with the relation
+ * in plan task 1.5a's migration (PR6).
+ */
 @Injectable()
 export class ExtensionApprovals {
-  constructor(
-    @Inject(KernelDb) private readonly db: KernelDb,
-    @Inject(TransactionHost) readonly txHost: TransactionHost,
-    /** An approval wants the extension's login active (split mode). */
-    @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desireOnGrant">,
-  ) {}
+  constructor(@Inject(KernelDb) private readonly db: KernelDb) {}
 
   /** Every snapshot, by extension name. */
   all(): Promise<Map<string, PermissionSnapshot>> {
     return readSnapshots(this.db.db);
-  }
-
-  /**
-   * Approves (adds or overwrites) a snapshot: writes the current permission set and version,
-   * approved_at is now. With `audit`, the `extension.permissions_approved` audit is written in the
-   * same transaction (actor is `approvedBy`, empty for the CLI). In split mode the extension's
-   * login is desired active in the same transaction (the reconcile is owed with it), unless its
-   * install is disabled on the deployment.
-   */
-  @Transactional()
-  async approve(
-    plugin: string,
-    version: string,
-    permissions: PermissionSet,
-    opts: {
-      source: PermissionSnapshot["source"];
-      approvedBy?: string | null;
-      audit?: { added: string[]; removed: string[]; sha256?: string | null };
-    },
-  ): Promise<void> {
-    await writeSnapshot(this.db.db, plugin, version, permissions, opts);
-    await this.dbLogins.desireOnGrant(plugin);
-  }
-
-  /**
-   * 权限变少、不变或只多出 `ui.view:*`（不卡加载）时更新快照的权限集合与版本；批准人、批准时间与来源保持不变，
-   * 不写审计（与 autoApprove 一样，Ruling A4；调用方记日志）。
-   * 在事务内锁行后重新核对（多副本并发启动时以库里的当前快照为准）：快照不存在、`version` 比快照旧、
-   * 或当前集合相对快照有需要批准的新增时不更新。返回是否更新。
-   */
-  @Transactional()
-  async refresh(plugin: string, version: string, permissions: PermissionSet): Promise<boolean> {
-    const row = await this.db
-      .selectFrom("extension_permission_snapshots")
-      .select(["version", "permissions"])
-      .where("plugin", "=", plugin)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!row || isOlder(version, row.version)) return false;
-    const { added } = diffPermissions(row.permissions as PermissionSet, permissions);
-    if (blockingKeys(added).length > 0) {
-      return false;
-    }
-    await this.db
-      .updateTable("extension_permission_snapshots")
-      .set({ version, permissions: JSON.stringify(permissions) })
-      .where("plugin", "=", plugin)
-      .execute();
-    return true;
   }
 }

@@ -28,7 +28,7 @@ import {
   readExtensionPackage,
 } from "./package.js";
 import { type ReviewDisplay, reviewDisplay, revisionReviewHash } from "./review-hash.js";
-import { ExtensionRevisionApprovals } from "./revision-approvals.js";
+import { autoGrantRefusal, ExtensionRevisionApprovals } from "./revision-approvals.js";
 import {
   type ApprovalScope,
   ExtensionRevisionGrants,
@@ -60,8 +60,9 @@ import {
  * - `extensionPermissions.autoApprove` (outside production only, `config/auto-approve.ts`) grants
  *   the batch at start with source `auto`, logging a banner that names the revisions and realms.
  * - The start gate computes "missing required approval" (a required pin, a config-declared
- *   extension or a required install without a live grant of its own). Shadow mode until plan task
- *   1.5a: it is logged with the batch hash and the approve command, and never refuses.
+ *   extension or a required install without a serving grant of its own; a live `auto` grant does
+ *   not count in an official image or with NODE_ENV=production) and refuses to serve, naming the
+ *   revisions, the batch hash and the approve command (plan task 1.5a).
  *
  * The batch hash is deployment-specific where approvals exist: each display binds its previous
  * approval (the live grant of the install's approved revision, else of another revision of the
@@ -128,6 +129,8 @@ export interface BootstrapReviewEntry {
   reviewHash?: string;
   /** The live grant's generation, when granted. */
   generation?: number;
+  /** The live grant's authority, when granted (an `auto` one is refused in production). */
+  authority?: GrantAuthority;
   /**
    * The newest grant when it is no longer live (revoked or retired): bound by the batch hash, so a
    * hash taken before a revocation cannot reopen the revision without a new review.
@@ -145,9 +148,9 @@ export interface BootstrapReview {
   complete: boolean;
 }
 
-/** The kernel's start gate in shadow mode: computed and logged, never refused. */
+/** The kernel's start gate: the kernel refuses to serve while `missingRequired` is not empty. */
 export interface BootstrapStartGate {
-  /** Required pins, config-declared extensions and required installs without a live grant. */
+  /** Required pins, config-declared extensions and required installs without a serving grant. */
   missingRequired: string[];
   /** The batch hash to approve, when the review is complete. */
   hash?: string;
@@ -163,6 +166,20 @@ export interface BootstrapApproval {
   granted: { name: string; version: string; generation: number }[];
   /** Revisions left without a grant, with why. */
   skipped: { name: string; version: string; reason: string }[];
+}
+
+/** The start gate refuses to serve (a required revision has no serving grant). */
+export class BootstrapStartGateError extends Error {
+  constructor(readonly gate: BootstrapStartGate) {
+    super(
+      `The kernel does not serve: required extension revisions have no serving grant (${gate.missingRequired.join(", ")}). ${
+        gate.hash !== undefined
+          ? `Review the bootstrap batch ${gate.hash} with \`capybara bootstrap review\`, then run \`${gate.command}\``
+          : `Run \`${gate.command}\` (some archives could not be read) and approve the batch it shows`
+      }; a required install whose grant was revoked needs a new review in the admin console or \`capybara extensions approve <name> --review-hash <hash>\`.`,
+    );
+    this.name = "BootstrapStartGateError";
+  }
 }
 
 export class BootstrapReviewError extends Error {
@@ -595,8 +612,16 @@ export class BootstrapReviewService {
     );
     const reviewHash = revisionReviewHash(display);
     const live = await this.grants.live(revision);
-    if (live)
-      return { ...base, status: "granted", display, reviewHash, generation: live.generation };
+    if (live) {
+      return {
+        ...base,
+        status: "granted",
+        display,
+        reviewHash,
+        generation: live.generation,
+        authority: live.authority,
+      };
+    }
     const newest = await this.grants.get(revision);
     if (newest) {
       return {
@@ -751,16 +776,21 @@ export class BootstrapReviewService {
   }
 
   /**
-   * The kernel start's step (shadow mode until plan task 1.5a). Reads the batch without network,
-   * applies a matching `bootstrap.approvedReviews` preseed (operator config), grants the batch when
-   * `autoApprove` is on (with the banner), then computes the start gate and logs a missing required
-   * approval with the batch hash and the command. Never throws and never refuses the start.
+   * The kernel start's step. Reads the batch without network, applies a matching
+   * `bootstrap.approvedReviews` preseed (operator config), grants the batch when `autoApprove` is
+   * on (with the banner), then computes the start gate. With `enforce` (the start's last pass,
+   * before it serves) a missing required approval refuses the start
+   * ({@link BootstrapStartGateError}: the revisions, the batch hash and the command), and so does a
+   * gate that cannot be computed (fail closed); without it (the pass before the host loads, so a
+   * preseed or `autoApprove` grant admits the config-declared extensions in this start) the gate
+   * is only returned, and a failure only warns.
    */
   async atStart(o: {
     manifest?: MergedBootstrapManifest | undefined;
     dir?: string | undefined;
     declared: boolean;
     resolveFrom?: string | undefined;
+    enforce?: boolean;
   }): Promise<(BootstrapStartGate & { granted: number }) | undefined> {
     let granted = 0;
     try {
@@ -815,32 +845,44 @@ export class BootstrapReviewService {
         review = withGranted(review, done);
       }
       const gate = await this.gate(review);
-      if (gate.missingRequired.length > 0) {
-        this.log.warn(
-          "missing required approval (shadow mode, not enforced): the enforcing start gate would refuse to serve",
-          {
-            missingRequired: gate.missingRequired,
-            ...(gate.hash !== undefined && { hash: gate.hash }),
-            command: gate.command,
-          },
-        );
+      if (o.enforce && gate.missingRequired.length > 0) {
+        this.log.error("missing required approval: the kernel refuses to serve", {
+          missingRequired: gate.missingRequired,
+          ...(gate.hash !== undefined && { hash: gate.hash }),
+          command: gate.command,
+        });
+        throw new BootstrapStartGateError(gate);
       }
       return { ...gate, granted };
     } catch (err) {
-      this.log.warn("bootstrap review: the shadow start gate could not be computed", { err });
+      if (err instanceof BootstrapStartGateError) throw err;
+      if (o.enforce) {
+        this.log.error(
+          "bootstrap review: the start gate could not be computed; the kernel refuses to serve",
+          { err },
+        );
+        throw new Error(
+          `The start gate could not be computed, so the kernel does not serve: ${err instanceof Error ? err.message : String(err)}`,
+          { cause: err },
+        );
+      }
+      this.log.warn("bootstrap review: the start gate could not be computed", { err });
       return undefined;
     }
   }
 
-  /** The start gate's facts (shadow mode: shown and logged, never refused). */
+  /**
+   * The start gate's facts: the required revisions without a serving grant (a live `auto` grant
+   * does not serve in an official image or with NODE_ENV=production).
+   */
   async gate(review: BootstrapReview): Promise<BootstrapStartGate> {
+    const autoRefused = autoGrantRefusal() !== undefined;
+    const serving = (e: BootstrapReviewEntry) =>
+      e.status === "granted" && !(autoRefused && e.authority === "auto");
     const missing = new Set(
       review.entries
         .filter(
-          (e) =>
-            (e.required || e.origin === "config") &&
-            e.status !== "granted" &&
-            e.status !== "declarative",
+          (e) => (e.required || e.origin === "config") && !serving(e) && e.status !== "declarative",
         )
         .map((e) => `${e.name}@${e.version}`),
     );

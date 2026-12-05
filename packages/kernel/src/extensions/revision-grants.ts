@@ -861,6 +861,39 @@ export class ExtensionRevisionGrants {
   }
 }
 
+/**
+ * The live grant of one revision on `db`, outside the Nest application (`capybara migrate`'s
+ * admission of config-declared extensions); {@link ExtensionRevisionGrants.live} otherwise.
+ */
+export async function readLiveGrant(
+  db: KernelSchemaDb,
+  revision: RevisionIdentity,
+): Promise<RevisionGrant | undefined> {
+  const row = (await db
+    .selectFrom("extension_revision_grants")
+    .selectAll()
+    .where(revisionIs(revision))
+    .where("state", "in", LIVE_STATES)
+    .executeTakeFirst()) as GrantRow | undefined;
+  if (!row) return undefined;
+  if (row.approval_scope !== "named") return toGrant(row, []);
+  // org-filter: deployment-wide: a platform approval's named scope spans orgs.
+  const orgs = await asPlatform("read the named approval scope of a revision grant", () =>
+    db
+      .selectFrom("extension_revision_grant_orgs")
+      .select("org_id")
+      .where("plugin", "=", row.plugin)
+      .where("version", "=", row.version)
+      .where("sha512", "=", row.sha512)
+      .where("generation", "=", row.generation)
+      .execute(),
+  );
+  return toGrant(
+    row,
+    orgs.map((org) => org.org_id),
+  );
+}
+
 function revisionIs({ plugin, version, sha512 }: RevisionIdentity) {
   return (eb: ExpressionBuilder<KernelDatabase, "extension_revision_grants">) =>
     eb.and([eb("plugin", "=", plugin), eb("version", "=", version), eb("sha512", "=", sha512)]);

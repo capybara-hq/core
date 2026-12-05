@@ -7,6 +7,7 @@ import {
   type ModelRequest,
   type ModelStreamEvent,
 } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 import { z } from "zod";
 
 /**
@@ -111,64 +112,66 @@ const sleep = (ms: number, signal: AbortSignal) =>
 
 const Deployment = z.object({ replica: z.string().optional() });
 
-export default defineExtension({
-  name: "model-eval",
-  version: "0.1.0",
-  sdk: "^0.1.0-rc.0",
-  provides: [MODEL_PROVIDER_EXTENSION_POINT_V2],
-  config: { deployment: Deployment },
-  permissions: {
-    models: [
-      {
-        purpose: "model-eval.summarize",
-        kind: "chat",
-        label: { zh: "摘要", en: "Summarize" },
-        description: { zh: "概括评测结果。", en: "Summarize evaluation results." },
-      },
-    ],
-  },
-  setup(ctx) {
-    const replica = Deployment.parse(ctx.config ?? {}).replica ?? "";
-    const provider: ModelProvider = {
-      async listModels() {
-        if (evalModelState().listFails) throw new Error("upstream down");
-        return [info("eval-1"), info("eval-2"), info("eval-v", true), info("eval-j")];
-      },
-      async *stream(req, { signal }): AsyncGenerator<ModelStreamEvent> {
-        const s = evalModelState();
-        s.requests.push(structuredClone(req));
-        s.seenBy.push(replica);
-        s.inflight++;
-        s.maxInflight = Math.max(s.maxInflight, s.inflight);
-        try {
-          await sleep(s.delays.shift() ?? s.delayMs, signal);
-          const fail = s.failures.shift();
-          if (fail) throw fail;
-          if (s.streamThenFail) {
-            yield { type: "text_delta", text: s.streamThenFail.text };
-            throw s.streamThenFail.error;
-          }
-          yield {
-            type: "message_complete",
-            content: [
-              {
-                type: "text",
-                text: req.model === "eval-j" ? s.judgeReply : `reply from ${req.model}`,
+export default defineExtension(
+  withFixturePurposes({
+    name: "model-eval",
+    version: "0.1.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [MODEL_PROVIDER_EXTENSION_POINT_V2],
+    config: { deployment: Deployment },
+    permissions: {
+      models: [
+        {
+          purpose: "model-eval.summarize",
+          kind: "chat",
+          label: { zh: "摘要", en: "Summarize" },
+          description: { zh: "概括评测结果。", en: "Summarize evaluation results." },
+        },
+      ],
+    },
+    setup(ctx) {
+      const replica = Deployment.parse(ctx.config ?? {}).replica ?? "";
+      const provider: ModelProvider = {
+        async listModels() {
+          if (evalModelState().listFails) throw new Error("upstream down");
+          return [info("eval-1"), info("eval-2"), info("eval-v", true), info("eval-j")];
+        },
+        async *stream(req, { signal }): AsyncGenerator<ModelStreamEvent> {
+          const s = evalModelState();
+          s.requests.push(structuredClone(req));
+          s.seenBy.push(replica);
+          s.inflight++;
+          s.maxInflight = Math.max(s.maxInflight, s.inflight);
+          try {
+            await sleep(s.delays.shift() ?? s.delayMs, signal);
+            const fail = s.failures.shift();
+            if (fail) throw fail;
+            if (s.streamThenFail) {
+              yield { type: "text_delta", text: s.streamThenFail.text };
+              throw s.streamThenFail.error;
+            }
+            yield {
+              type: "message_complete",
+              content: [
+                {
+                  type: "text",
+                  text: req.model === "eval-j" ? s.judgeReply : `reply from ${req.model}`,
+                },
+              ],
+              stopReason: "end_turn",
+              usage: {
+                inputTokens: s.tokens,
+                outputTokens: 0,
+                cacheReadTokens: 0,
+                cacheWriteTokens: 0,
               },
-            ],
-            stopReason: "end_turn",
-            usage: {
-              inputTokens: s.tokens,
-              outputTokens: 0,
-              cacheReadTokens: 0,
-              cacheWriteTokens: 0,
-            },
-          };
-        } finally {
-          s.inflight--;
-        }
-      },
-    };
-    ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, provider);
-  },
-});
+            };
+          } finally {
+            s.inflight--;
+          }
+        },
+      };
+      ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, provider);
+    },
+  }),
+);

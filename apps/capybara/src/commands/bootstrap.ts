@@ -292,7 +292,7 @@ export function reviewLines(review: BootstrapReview, gate: BootstrapStartGate): 
   out.push("");
   if (gate.missingRequired.length > 0) {
     out.push(
-      `Start gate (shadow mode, not enforced yet): missing required approval for ${gate.missingRequired.join(", ")}`,
+      `Start gate: missing required approval for ${gate.missingRequired.join(", ")}; the kernel does not serve until it is approved`,
     );
   } else {
     out.push("Start gate: every required revision has a grant.");

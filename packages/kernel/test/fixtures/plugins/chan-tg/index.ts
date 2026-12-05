@@ -1,4 +1,5 @@
 import { type Channel, ChannelSendError, defineExtension, secret } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 import { z } from "zod";
 
 /**
@@ -123,12 +124,14 @@ const channel: Channel = {
   },
 };
 
-export default defineExtension({
-  name: "chan-tg",
-  version: "0.1.0",
-  sdk: "^0.1.0-rc.0",
-  provides: ["channel@1"],
-  setup(ctx) {
-    ctx.provide("channel@1", channel);
-  },
-});
+export default defineExtension(
+  withFixturePurposes({
+    name: "chan-tg",
+    version: "0.1.0",
+    sdk: "^0.1.0-rc.0",
+    provides: ["channel@1"],
+    setup(ctx) {
+      ctx.provide("channel@1", channel);
+    },
+  }),
+);

@@ -98,6 +98,10 @@ export interface DesiredExtension {
   name: string;
   sha256: string;
   version: string;
+  /** The package's lowercase hex sha512 (its revision grant's key); null until the backfill. */
+  sha512: string | null;
+  /** The catalog item it was installed from (its scope bounds the grant), if any. */
+  catalogItemId: string | null;
   source: "npm" | "file" | "catalog" | "bootstrap";
   required: boolean;
   migratedSha: string | null;
@@ -566,6 +570,8 @@ export class ExtensionInstalls {
         "extension_installs.source",
         "extension_installs.required",
         "extension_installs.migrated_sha",
+        "extension_installs.catalog_item_id",
+        "extension_packages.sha512",
         "extension_packages.section",
         "extension_packages.blob_store",
         "catalog_items.marketplace_id",
@@ -587,6 +593,8 @@ export class ExtensionInstalls {
       source: r.source,
       required: r.required,
       migratedSha: r.migrated_sha,
+      sha512: r.sha512,
+      catalogItemId: r.catalog_item_id,
       blobStore: r.blob_store,
       section: r.section as PluginExtensionSection,
       marketplaceId: r.marketplace_id,

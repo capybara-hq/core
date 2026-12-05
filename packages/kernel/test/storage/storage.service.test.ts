@@ -359,7 +359,11 @@ it("detects credential-only changes and never erases through the replacement tar
     manifests: () => [],
   } as unknown as ExtensionRegistry;
   const db = {
-    selectFrom: () => ({ select: () => ({ execute: async () => [] }) }),
+    // no live grant: the approved plugin names are empty
+    selectFrom: () => {
+      const q = { select: () => q, where: () => q, distinct: () => q, execute: async () => [] };
+      return q;
+    },
   } as unknown as KernelDb;
   const svc = new StorageService(registry, db, createKeyring(Buffer.alloc(32, 1), []));
   const identity = svc.erasureIdentity() as string;

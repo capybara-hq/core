@@ -1,4 +1,5 @@
 import { defineExtension } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 
 /**
  * 测试用：两个会计数的工具（整轮回放测试据此证明工具处理函数一次都没被调用）。
@@ -19,35 +20,37 @@ export function toolsCountState(): ToolsCountState {
 
 const n = (input: unknown) => (input as { n?: unknown } | null)?.n;
 
-export default defineExtension({
-  name: "tools-count",
-  version: "0.1.0",
-  sdk: "^0.1.0-rc.0",
-  provides: [],
-  permissions: { tools: ["count", "ask"] },
-  setup(ctx) {
-    ctx.tools.register(
-      {
-        name: "count",
-        description: "Counts how many times it was called. Returns the given number.",
-        inputSchema: { type: "object", properties: { n: { type: "number" } } },
-        annotations: { readOnlyHint: true },
-      },
-      async (input) => {
-        toolsCountState().count++;
-        return { content: [{ type: "text", text: `counted ${String(n(input))}` }] };
-      },
-    );
-    ctx.tools.register(
-      {
-        name: "ask",
-        description: "A tool that needs approval. Returns the given number.",
-        inputSchema: { type: "object", properties: { n: { type: "number" } } },
-      },
-      async (input) => {
-        toolsCountState().ask++;
-        return { content: [{ type: "text", text: `asked ${String(n(input))}` }] };
-      },
-    );
-  },
-});
+export default defineExtension(
+  withFixturePurposes({
+    name: "tools-count",
+    version: "0.1.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [],
+    permissions: { tools: ["count", "ask"] },
+    setup(ctx) {
+      ctx.tools.register(
+        {
+          name: "count",
+          description: "Counts how many times it was called. Returns the given number.",
+          inputSchema: { type: "object", properties: { n: { type: "number" } } },
+          annotations: { readOnlyHint: true },
+        },
+        async (input) => {
+          toolsCountState().count++;
+          return { content: [{ type: "text", text: `counted ${String(n(input))}` }] };
+        },
+      );
+      ctx.tools.register(
+        {
+          name: "ask",
+          description: "A tool that needs approval. Returns the given number.",
+          inputSchema: { type: "object", properties: { n: { type: "number" } } },
+        },
+        async (input) => {
+          toolsCountState().ask++;
+          return { content: [{ type: "text", text: `asked ${String(n(input))}` }] };
+        },
+      );
+    },
+  }),
+);

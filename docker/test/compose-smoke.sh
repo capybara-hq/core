@@ -32,7 +32,8 @@
 #   for an enabled and a disabled extension;
 #   and the bootstrap review preseed (plan task 1.3f): the first up applies the release's preseed
 #   (docker/bootstrap-preseed.json) with no approval step, and a stale preseed grants nothing,
-#   leaves init passing (shadow mode) and makes the start log the approve command.
+#   leaves init passing (the batch is already granted, so the start gate stays clear) and makes the
+#   start log the approve command.
 # (`pnpm check` keeps the inline haproxy config in sync with docker/sandbox-proxy/haproxy.cfg.)
 # Written for bash 3.2 (macOS) too. Needs Docker (Compose v2.24.4+: `!reset` in the single-login
 # overlay), node and curl on the host, and
@@ -404,7 +405,7 @@ init_log_has "the bootstrap batch $QUICKSTART_HASH (operator config)" \
   || fail "a bootstrap grant was made other than from the preseed"
 # The preseed grants the batch for real (the pins declare a purpose for every permission, P1.3):
 # init approved it, every extension revision of the batch has a live grant from the preseed, and
-# the shadow start gate has nothing missing. Reviewed from api, whose environment has the preseed
+# the start gate has nothing missing. Reviewed from api, whose environment has the preseed
 # and none of init's one-shot database URLs.
 init_log_has "Approved the bootstrap batch $QUICKSTART_HASH (operator config)." \
   || fail "init matched the preseed but granted nothing"
@@ -638,7 +639,7 @@ grants_before="$(psql_q "SELECT count(*) FROM capybara.extension_revision_grants
 echo "CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS=$STALE_PRESEED" >>"$ENV_FILE"
 dc up -d --scale worker=2
 wait_healthy api worker gateway web
-[ "$(init_exit)" = "0" ] || fail "init failed on a stale preseed (shadow mode never refuses)"
+[ "$(init_exit)" = "0" ] || fail "init failed on a stale preseed (the batch is already granted)"
 init_log_has "the preseed is stale" || fail "init did not report the stale preseed"
 init_log_has "matches the review ($QUICKSTART_HASH)" || fail "init did not name the current hash"
 [ "$(psql_q "SELECT count(*) FROM capybara.extension_revision_grants")" = "$grants_before" ] \

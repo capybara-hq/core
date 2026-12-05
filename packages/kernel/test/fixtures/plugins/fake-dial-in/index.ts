@@ -20,6 +20,7 @@ import {
   SandboxScopeDeniedError,
   ToolError,
 } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 
 /**
  * Test `device-provider@1` served over the generic dial-in channel (for tests only): a machine
@@ -147,461 +148,469 @@ function deviceIdOfName(name: string): string {
   return name.startsWith(NAME_PREFIX) ? name.slice(NAME_PREFIX.length) : name;
 }
 
-export default defineExtension({
-  name: "fake-dial-in",
-  version: "0.1.0",
-  sdk: "^0.1.0-rc.0",
-  provides: [DEVICE_PROVIDER_EXTENSION_POINT],
-  permissions: {
-    dialIn: { protocol: PROTOCOL },
-    http: [
-      { method: "POST", path: "/request", access: "public" },
-      { method: "GET", path: "/online", access: "public" },
-      { method: "GET", path: "/capacity", access: "public" },
-      { method: "POST", path: "/stream", access: "public" },
-    ],
-  },
-  setup(ctx) {
-    const helloKey = (deviceId: string) => `hello:${deviceId}`;
-    const readHello = async (deviceId: string): Promise<StoredHello | null> => {
-      const raw = await ctx.kv.get(helloKey(deviceId));
-      return raw === null ? null : (JSON.parse(raw) as StoredHello);
-    };
-    const writeHello = (deviceId: string, hello: StoredHello) =>
-      ctx.kv.set(helloKey(deviceId), JSON.stringify(hello), { ttlSeconds: HELLO_TTL_SECONDS });
-    const reportChanged = (deviceId: string): Promise<void> => ctx.devices.reportChanged(deviceId);
-    /** Keeps the connection info of the last `kind` callback as `<kind>-connection:<deviceId>`. */
-    const keepConnection = (kind: string, deviceId: string, connection: unknown) =>
-      ctx.kv.set(`${kind}-connection:${deviceId}`, JSON.stringify(connection), {
-        ttlSeconds: HELLO_TTL_SECONDS,
-      });
-
-    const relay = async (
-      deviceId: string,
-      op: string,
-      args: unknown,
-      signal: AbortSignal,
-      timeoutMs = DEFAULT_TIMEOUT_MS,
-    ): Promise<unknown> => {
-      const answer = await ctx.dialIn.request(
-        deviceId,
-        { op, args },
-        { timeoutMs: timeoutMs + SLACK_MS, signal },
-      );
-      const refused = refusal(deviceId, answer);
-      if (refused !== null) throw refused;
-      return answer;
-    };
-    const relayHandle = (h: SandboxHandle, op: string, args: unknown, signal: AbortSignal) =>
-      relay(h.id, op, args, signal);
-
-    /** A device service op as the machine takes it; its `result`, or its refusal thrown. */
-    const serviceCall = async (
-      deviceId: string,
-      body: Record<string, unknown>,
-      signal: AbortSignal,
-      timeoutMs = DEFAULT_TIMEOUT_MS,
-    ): Promise<unknown> => {
-      const answer = await ctx.dialIn.request(deviceId, body, {
-        timeoutMs: timeoutMs + SLACK_MS,
-        signal,
-      });
-      if (!isRecord(answer)) throw new Error("the machine sent no service answer");
-      if (answer.ok === true) return answer.result;
-      const error = isRecord(answer.error) ? answer.error : {};
-      const message = typeof error.message === "string" ? error.message : "refused";
-      if (error.kind === "consent_needed")
-        throw new DeviceAccessError("host_consent_missing", message);
-      throw new Error(message);
-    };
-    const b64 = (b: Uint8Array): string => Buffer.from(b).toString("base64");
-
-    type Output = { data: string } & Record<string, unknown>;
-    const output = (r: unknown) => {
-      const o = r as Output | { unavailable: "lost" | "expired" };
-      return "unavailable" in o ? o : { ...o, data: bytes(o.data) };
-    };
-    const background: SandboxBackground = {
-      async start(h, scope, { signal, ...args }) {
-        return (await relayHandle(
-          h,
-          "backgroundStart",
-          { ...args, scope },
-          signal,
-        )) as SandboxExecutionRef;
-      },
-      async status(h, ref, signal) {
-        return (await relayHandle(h, "backgroundStatus", { ref }, signal)) as never;
-      },
-      async tail(h, ref, { maxBytes, signal }) {
-        return output(await relayHandle(h, "backgroundTail", { ref, maxBytes }, signal)) as never;
-      },
-      async readOutput(h, ref, { offset, maxBytes, signal }) {
-        return output(
-          await relayHandle(h, "backgroundReadOutput", { ref, offset, maxBytes }, signal),
-        ) as never;
-      },
-      async stop(h, ref, { graceMs, signal }) {
-        return (await relayHandle(h, "backgroundStop", { ref, graceMs }, signal)) as never;
-      },
-    };
-
-    const provider: DeviceProvider = {
-      concurrentExec: true,
-      networkAllowlist: true,
-      async report(device, signal): Promise<DeviceReport> {
-        void signal;
-        const hello = await readHello(device.deviceId);
-        return {
-          revision: hello?.revision ?? "0",
-          description: { en: "Fake dial-in device" },
-          home: hello?.home ?? null,
-          limits: [],
-          reset: false,
-        };
-      },
-      async permissionSupport(h): Promise<SandboxPermissionSupport> {
-        const hello = await readHello(h.id);
-        return {
-          version: 2,
-          boundary: "operation",
-          restricted: { filesystem: true, network: true, native: true, concurrentScopes: true },
-          network: {
-            openPublic: hello?.openPublic ?? false,
-            allowlist: true,
-            perOperationHosts: hello?.perOperationHosts ?? true,
-          },
-          outsideSandbox: hello?.outsideSandbox ?? false,
-          background: hello?.background ?? false,
-        };
-      },
-      // the permission-scoped surface, relayed with the admitted scope: the machine answers each
-      // operation's method as it answers the raw one
-      async operation(h, scope, _signal) {
-        const op = (method: string, args: Record<string, unknown>, sig: AbortSignal) =>
-          relayHandle(h, method, { ...args, scope }, sig);
-        return {
-          async stat(path: string, sig: AbortSignal) {
-            return (await op("stat", { path }, sig)) as { size: number; isDir: boolean } | null;
-          },
-          async readFile(path: string, opts: { maxBytes: number; signal: AbortSignal }) {
-            const r = (await op("readFile", { path, maxBytes: opts.maxBytes }, opts.signal)) as {
-              data: string;
-              truncated: boolean;
-            } | null;
-            return r === null
-              ? null
-              : { data: Buffer.from(r.data, "base64"), truncated: r.truncated };
-          },
-          async writeFile(path: string, data: Uint8Array, sig: AbortSignal) {
-            await op("writeFile", { path, data: Buffer.from(data).toString("base64") }, sig);
-          },
-          async exec({ signal: sig, ...args }: { signal: AbortSignal } & Record<string, unknown>) {
-            return (await op("exec", args, sig)) as ExecResult;
-          },
-          async list(path: string, opts: { limit: number; signal: AbortSignal }) {
-            return await op("list", { path, limit: opts.limit }, opts.signal);
-          },
-          async scan(base: string, opts: { signal: AbortSignal }) {
-            return await op("scan", { base }, opts.signal);
-          },
-        } as never;
-      },
-      async prepare(h, scope, _signal) {
-        return {
-          async stat(path: string, sig: AbortSignal) {
-            return (await relayHandle(h, "prepareStat", { path, scope }, sig)) as {
-              size: number;
-              isDir: boolean;
-            } | null;
-          },
-          async readFile(path: string, opts: { maxBytes: number; signal: AbortSignal }) {
-            const r = (await relayHandle(
-              h,
-              "prepareReadFile",
-              { path, maxBytes: opts.maxBytes, scope },
-              opts.signal,
-            )) as { data: string; truncated: boolean } | null;
-            return r === null ? null : { data: bytes(r.data), truncated: r.truncated };
-          },
-          async writeFile(path: string, data: Uint8Array, sig: AbortSignal) {
-            await relayHandle(
-              h,
-              "prepareWriteFile",
-              { path, data: Buffer.from(data).toString("base64"), scope },
-              sig,
-            );
-          },
-        };
-      },
-      async browse(h, scope, _signal) {
-        return {
-          async stat(path: string, sig: AbortSignal) {
-            return (await relayHandle(h, "browseStat", { path, scope }, sig)) as {
-              size: number;
-              isDir: boolean;
-            } | null;
-          },
-          async list(path: string, opts: { limit: number; signal: AbortSignal }) {
-            return (await relayHandle(
-              h,
-              "browseList",
-              { path, limit: opts.limit, scope },
-              opts.signal,
-            )) as { entries: { name: string; isDir: boolean }[]; truncated: boolean } | null;
-          },
-          async scan(base: string, opts: { signal: AbortSignal }) {
-            return (await relayHandle(h, "browseScan", { base, scope }, opts.signal)) as {
-              path: string;
-              suggestedName: string;
-            }[];
-          },
-        };
-      },
-      async revokeOperation(h, ref, signal) {
-        await relayHandle(h, "revokeOperation", { ref }, signal);
-      },
-      background,
-      dialIn: {
-        async onHello(deviceId, hello, _signal, connection) {
-          await keepConnection("hello", deviceId, connection);
-          const body = isRecord(hello) ? hello : {};
-          if (typeof body.refuse === "string")
-            return { ok: false, code: "fake.refused", message: body.refuse };
-          await writeHello(deviceId, {
-            revision: typeof body.revision === "string" ? body.revision : "0",
-            outsideSandbox: body.outsideSandbox === true,
-            ...supportFacts(body),
-          });
-          await reportChanged(deviceId);
-          return { ok: true };
-        },
-        async onFrame(deviceId, frame, connection) {
-          await keepConnection("frame", deviceId, connection);
-          await ctx.kv.set(`frame:${deviceId}`, JSON.stringify(frame), {
-            ttlSeconds: HELLO_TTL_SECONDS,
-          });
-          // a provider that never finishes handling (the gateway bounds the backlog)
-          if (isRecord(frame) && frame.hang === true) await new Promise(() => {});
-          if (isRecord(frame) && typeof frame.hang === "string") {
-            while (!(await ctx.kv.get(frame.hang)))
-              await new Promise((resolve) => setTimeout(resolve, 20));
-          }
-          if (isRecord(frame) && frame.op === "service.event") {
-            const seqs = JSON.parse((await ctx.kv.get(`service-seqs:${deviceId}`)) ?? "[]");
-            await ctx.kv.set(`service-seqs:${deviceId}`, JSON.stringify([...seqs, frame.seq]), {
-              ttlSeconds: HELLO_TTL_SECONDS,
-            });
-          }
-          if (!isRecord(frame) || typeof frame.revision !== "string") return;
-          const hello = await readHello(deviceId);
-          await writeHello(deviceId, {
-            ...supportFacts(hello),
-            outsideSandbox:
-              typeof frame.outsideSandbox === "boolean"
-                ? frame.outsideSandbox
-                : (hello?.outsideSandbox ?? false),
-            revision: frame.revision,
-          });
-          await reportChanged(deviceId);
-        },
-        onClose(deviceId, reason, connection) {
-          // the connection first: a test that sees `closed:` finds its connection kept too
-          void keepConnection("closed", deviceId, connection).then(() =>
-            ctx.kv.set(`closed:${deviceId}`, reason, { ttlSeconds: HELLO_TTL_SECONDS }),
-          );
-        },
-      },
-      async createFileSystem({ name, limits, signal }): Promise<FileSystemHandle> {
-        const id = deviceIdOfName(name);
-        await relay(id, "createFileSystem", { name, limits }, signal);
-        return { id };
-      },
-      async destroyFileSystem(fs, signal) {
-        await relay(fs.id, "destroyFileSystem", {}, signal);
-      },
-      async destroyFileSystemByName(name, signal) {
-        await relay(deviceIdOfName(name), "destroyFileSystemByName", { name }, signal);
-      },
-      async create({ name, image, limits, fileSystem, signal }): Promise<SandboxHandle> {
-        const id = deviceIdOfName(name);
-        await relay(id, "create", { name, image, limits, fileSystem }, signal);
-        return { id };
-      },
-      async resume(h, signal) {
-        return (await relayHandle(h, "resume", {}, signal)) === "gone" ? "gone" : "resumed";
-      },
-      async suspend(h, signal) {
-        await relayHandle(h, "suspend", {}, signal);
-      },
-      async destroy(h, signal) {
-        await relayHandle(h, "destroy", {}, signal);
-      },
-      async destroyByName(name, signal) {
-        await relay(deviceIdOfName(name), "destroyByName", { name }, signal);
-      },
-      async killAll(h, signal) {
-        await relayHandle(h, "killAll", {}, signal);
-      },
-      async killTagged(h, tags, signal) {
-        await relayHandle(h, "killTagged", { tags }, signal);
-      },
-      async exec(h, { signal, ...args }) {
-        return (await relay(h.id, "exec", args, signal, args.timeoutMs)) as ExecResult;
-      },
-      async readFile(h, path, { maxBytes, signal }) {
-        const r = (await relayHandle(h, "readFile", { path, maxBytes }, signal)) as {
-          data: string;
-          truncated: boolean;
-        } | null;
-        return r === null ? null : { data: Buffer.from(r.data, "base64"), truncated: r.truncated };
-      },
-      async writeFile(h, path, data, signal) {
-        await relayHandle(
-          h,
-          "writeFile",
-          { path, data: Buffer.from(data).toString("base64") },
-          signal,
-        );
-      },
-      async stat(h, path, signal) {
-        return (await relayHandle(h, "stat", { path }, signal)) as {
-          size: number;
-          isDir: boolean;
-        } | null;
-      },
-      async list(h, path, { limit, signal }) {
-        return (await relayHandle(h, "list", { path, limit }, signal)) as {
-          entries: { name: string; isDir: boolean }[];
-          truncated: boolean;
-        } | null;
-      },
-      async scan(h, base, { signal }) {
-        return (await relayHandle(h, "scan", { base }, signal)) as {
-          path: string;
-          suggestedName: string;
-        }[];
-      },
-      async ensureService(h, spec, signal, opts) {
-        if (opts?.ifRunning === true)
-          return (await serviceCall(
-            h.id,
-            { op: "service.ensure", spec: { name: spec.name }, ifRunning: true },
-            signal,
-          )) as DeviceServiceStatus;
-        const files: Record<string, string> = {};
-        for (const [path, data] of Object.entries(spec.files)) files[path] = b64(data);
-        return (await serviceCall(
-          h.id,
-          {
-            op: "service.ensure",
-            spec: {
-              name: spec.name,
-              entry: spec.entry,
-              args: spec.args,
-              files,
-              ...(spec.env !== undefined && { env: spec.env }),
-            },
-            filesDigest: deviceServiceFilesDigest(spec.files),
-            ...(spec.host === true && { host: true }),
-          },
-          signal,
-        )) as DeviceServiceStatus;
-      },
-      async stopService(h, name, signal) {
-        await serviceCall(h.id, { op: "service.stop", name }, signal);
-      },
-      async serviceStatus(h, name, signal) {
-        return (await serviceCall(
-          h.id,
-          { op: "service.status", name },
-          signal,
-        )) as DeviceServiceStatus;
-      },
-      async serviceRequest(h, name, body, opts) {
-        const result = (await serviceCall(
-          h.id,
-          { op: "service.request", name, body: b64(body), timeoutMs: opts.timeoutMs },
-          opts.signal,
-          opts.timeoutMs,
-        )) as { body?: unknown } | null;
-        if (typeof result?.body !== "string") throw new Error("the machine sent no answer body");
-        return bytes(result.body);
-      },
-      // a stream to a device service rides the dial-in channel: the machine gets the open body
-      // `{ service }` (only the gateway replica holding the machine's socket opens it)
-      async openStream(h, target, signal) {
-        return ctx.dialIn.openStream(h.id, { service: target.service }, { signal });
-      },
-    };
-    ctx.provide(DEVICE_PROVIDER_EXTENSION_POINT, provider);
-
-    // test seams: ctx.dialIn called on whichever replica serves the route
-    ctx.http.route("POST", "/request", async (req) => {
-      const input = (await req.json()) as { deviceId: string; body: unknown; timeoutMs?: number };
-      try {
-        const body = await ctx.dialIn.request(input.deviceId, input.body, {
-          timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-          signal: req.signal,
-        });
-        return Response.json({ ok: true, body });
-      } catch (e) {
-        const error = {
-          name: e instanceof Error ? e.name : "Error",
-          message: e instanceof Error ? e.message : String(e),
-          ...(isRecord(e) && typeof e.code === "string" && { code: e.code }),
-          offline: isDeviceOfflineError(e),
-        };
-        await ctx.kv.set(`request-error:${input.deviceId}`, JSON.stringify(error), {
+export default defineExtension(
+  withFixturePurposes({
+    name: "fake-dial-in",
+    version: "0.1.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [DEVICE_PROVIDER_EXTENSION_POINT],
+    permissions: {
+      dialIn: { protocol: PROTOCOL },
+      http: [
+        { method: "POST", path: "/request", access: "public" },
+        { method: "GET", path: "/online", access: "public" },
+        { method: "GET", path: "/capacity", access: "public" },
+        { method: "POST", path: "/stream", access: "public" },
+      ],
+    },
+    setup(ctx) {
+      const helloKey = (deviceId: string) => `hello:${deviceId}`;
+      const readHello = async (deviceId: string): Promise<StoredHello | null> => {
+        const raw = await ctx.kv.get(helloKey(deviceId));
+        return raw === null ? null : (JSON.parse(raw) as StoredHello);
+      };
+      const writeHello = (deviceId: string, hello: StoredHello) =>
+        ctx.kv.set(helloKey(deviceId), JSON.stringify(hello), { ttlSeconds: HELLO_TTL_SECONDS });
+      const reportChanged = (deviceId: string): Promise<void> =>
+        ctx.devices.reportChanged(deviceId);
+      /** Keeps the connection info of the last `kind` callback as `<kind>-connection:<deviceId>`. */
+      const keepConnection = (kind: string, deviceId: string, connection: unknown) =>
+        ctx.kv.set(`${kind}-connection:${deviceId}`, JSON.stringify(connection), {
           ttlSeconds: HELLO_TTL_SECONDS,
         });
-        return Response.json({ ok: false, error });
-      }
-    });
-    ctx.http.route("POST", "/stream", async (req) => {
-      const input = (await req.json()) as { deviceId: string; body: unknown; message?: string };
-      try {
-        const stream = await ctx.dialIn.openStream(input.deviceId, input.body, {
-          signal: req.signal,
+
+      const relay = async (
+        deviceId: string,
+        op: string,
+        args: unknown,
+        signal: AbortSignal,
+        timeoutMs = DEFAULT_TIMEOUT_MS,
+      ): Promise<unknown> => {
+        const answer = await ctx.dialIn.request(
+          deviceId,
+          { op, args },
+          { timeoutMs: timeoutMs + SLACK_MS, signal },
+        );
+        const refused = refusal(deviceId, answer);
+        if (refused !== null) throw refused;
+        return answer;
+      };
+      const relayHandle = (h: SandboxHandle, op: string, args: unknown, signal: AbortSignal) =>
+        relay(h.id, op, args, signal);
+
+      /** A device service op as the machine takes it; its `result`, or its refusal thrown. */
+      const serviceCall = async (
+        deviceId: string,
+        body: Record<string, unknown>,
+        signal: AbortSignal,
+        timeoutMs = DEFAULT_TIMEOUT_MS,
+      ): Promise<unknown> => {
+        const answer = await ctx.dialIn.request(deviceId, body, {
+          timeoutMs: timeoutMs + SLACK_MS,
+          signal,
         });
-        let echo: string | null = null;
-        if (input.message !== undefined) {
-          await stream.send(new TextEncoder().encode(input.message));
-          for await (const m of stream.messages) {
-            echo = new TextDecoder().decode(m);
-            break;
-          }
-        }
-        stream.close("done");
-        return Response.json({ ok: true, echo });
-      } catch (e) {
-        return Response.json({
-          ok: false,
-          error: {
+        if (!isRecord(answer)) throw new Error("the machine sent no service answer");
+        if (answer.ok === true) return answer.result;
+        const error = isRecord(answer.error) ? answer.error : {};
+        const message = typeof error.message === "string" ? error.message : "refused";
+        if (error.kind === "consent_needed")
+          throw new DeviceAccessError("host_consent_missing", message);
+        throw new Error(message);
+      };
+      const b64 = (b: Uint8Array): string => Buffer.from(b).toString("base64");
+
+      type Output = { data: string } & Record<string, unknown>;
+      const output = (r: unknown) => {
+        const o = r as Output | { unavailable: "lost" | "expired" };
+        return "unavailable" in o ? o : { ...o, data: bytes(o.data) };
+      };
+      const background: SandboxBackground = {
+        async start(h, scope, { signal, ...args }) {
+          return (await relayHandle(
+            h,
+            "backgroundStart",
+            { ...args, scope },
+            signal,
+          )) as SandboxExecutionRef;
+        },
+        async status(h, ref, signal) {
+          return (await relayHandle(h, "backgroundStatus", { ref }, signal)) as never;
+        },
+        async tail(h, ref, { maxBytes, signal }) {
+          return output(await relayHandle(h, "backgroundTail", { ref, maxBytes }, signal)) as never;
+        },
+        async readOutput(h, ref, { offset, maxBytes, signal }) {
+          return output(
+            await relayHandle(h, "backgroundReadOutput", { ref, offset, maxBytes }, signal),
+          ) as never;
+        },
+        async stop(h, ref, { graceMs, signal }) {
+          return (await relayHandle(h, "backgroundStop", { ref, graceMs }, signal)) as never;
+        },
+      };
+
+      const provider: DeviceProvider = {
+        concurrentExec: true,
+        networkAllowlist: true,
+        async report(device, signal): Promise<DeviceReport> {
+          void signal;
+          const hello = await readHello(device.deviceId);
+          return {
+            revision: hello?.revision ?? "0",
+            description: { en: "Fake dial-in device" },
+            home: hello?.home ?? null,
+            limits: [],
+            reset: false,
+          };
+        },
+        async permissionSupport(h): Promise<SandboxPermissionSupport> {
+          const hello = await readHello(h.id);
+          return {
+            version: 2,
+            boundary: "operation",
+            restricted: { filesystem: true, network: true, native: true, concurrentScopes: true },
+            network: {
+              openPublic: hello?.openPublic ?? false,
+              allowlist: true,
+              perOperationHosts: hello?.perOperationHosts ?? true,
+            },
+            outsideSandbox: hello?.outsideSandbox ?? false,
+            background: hello?.background ?? false,
+          };
+        },
+        // the permission-scoped surface, relayed with the admitted scope: the machine answers each
+        // operation's method as it answers the raw one
+        async operation(h, scope, _signal) {
+          const op = (method: string, args: Record<string, unknown>, sig: AbortSignal) =>
+            relayHandle(h, method, { ...args, scope }, sig);
+          return {
+            async stat(path: string, sig: AbortSignal) {
+              return (await op("stat", { path }, sig)) as { size: number; isDir: boolean } | null;
+            },
+            async readFile(path: string, opts: { maxBytes: number; signal: AbortSignal }) {
+              const r = (await op("readFile", { path, maxBytes: opts.maxBytes }, opts.signal)) as {
+                data: string;
+                truncated: boolean;
+              } | null;
+              return r === null
+                ? null
+                : { data: Buffer.from(r.data, "base64"), truncated: r.truncated };
+            },
+            async writeFile(path: string, data: Uint8Array, sig: AbortSignal) {
+              await op("writeFile", { path, data: Buffer.from(data).toString("base64") }, sig);
+            },
+            async exec({
+              signal: sig,
+              ...args
+            }: { signal: AbortSignal } & Record<string, unknown>) {
+              return (await op("exec", args, sig)) as ExecResult;
+            },
+            async list(path: string, opts: { limit: number; signal: AbortSignal }) {
+              return await op("list", { path, limit: opts.limit }, opts.signal);
+            },
+            async scan(base: string, opts: { signal: AbortSignal }) {
+              return await op("scan", { base }, opts.signal);
+            },
+          } as never;
+        },
+        async prepare(h, scope, _signal) {
+          return {
+            async stat(path: string, sig: AbortSignal) {
+              return (await relayHandle(h, "prepareStat", { path, scope }, sig)) as {
+                size: number;
+                isDir: boolean;
+              } | null;
+            },
+            async readFile(path: string, opts: { maxBytes: number; signal: AbortSignal }) {
+              const r = (await relayHandle(
+                h,
+                "prepareReadFile",
+                { path, maxBytes: opts.maxBytes, scope },
+                opts.signal,
+              )) as { data: string; truncated: boolean } | null;
+              return r === null ? null : { data: bytes(r.data), truncated: r.truncated };
+            },
+            async writeFile(path: string, data: Uint8Array, sig: AbortSignal) {
+              await relayHandle(
+                h,
+                "prepareWriteFile",
+                { path, data: Buffer.from(data).toString("base64"), scope },
+                sig,
+              );
+            },
+          };
+        },
+        async browse(h, scope, _signal) {
+          return {
+            async stat(path: string, sig: AbortSignal) {
+              return (await relayHandle(h, "browseStat", { path, scope }, sig)) as {
+                size: number;
+                isDir: boolean;
+              } | null;
+            },
+            async list(path: string, opts: { limit: number; signal: AbortSignal }) {
+              return (await relayHandle(
+                h,
+                "browseList",
+                { path, limit: opts.limit, scope },
+                opts.signal,
+              )) as { entries: { name: string; isDir: boolean }[]; truncated: boolean } | null;
+            },
+            async scan(base: string, opts: { signal: AbortSignal }) {
+              return (await relayHandle(h, "browseScan", { base, scope }, opts.signal)) as {
+                path: string;
+                suggestedName: string;
+              }[];
+            },
+          };
+        },
+        async revokeOperation(h, ref, signal) {
+          await relayHandle(h, "revokeOperation", { ref }, signal);
+        },
+        background,
+        dialIn: {
+          async onHello(deviceId, hello, _signal, connection) {
+            await keepConnection("hello", deviceId, connection);
+            const body = isRecord(hello) ? hello : {};
+            if (typeof body.refuse === "string")
+              return { ok: false, code: "fake.refused", message: body.refuse };
+            await writeHello(deviceId, {
+              revision: typeof body.revision === "string" ? body.revision : "0",
+              outsideSandbox: body.outsideSandbox === true,
+              ...supportFacts(body),
+            });
+            await reportChanged(deviceId);
+            return { ok: true };
+          },
+          async onFrame(deviceId, frame, connection) {
+            await keepConnection("frame", deviceId, connection);
+            await ctx.kv.set(`frame:${deviceId}`, JSON.stringify(frame), {
+              ttlSeconds: HELLO_TTL_SECONDS,
+            });
+            // a provider that never finishes handling (the gateway bounds the backlog)
+            if (isRecord(frame) && frame.hang === true) await new Promise(() => {});
+            if (isRecord(frame) && typeof frame.hang === "string") {
+              while (!(await ctx.kv.get(frame.hang)))
+                await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+            if (isRecord(frame) && frame.op === "service.event") {
+              const seqs = JSON.parse((await ctx.kv.get(`service-seqs:${deviceId}`)) ?? "[]");
+              await ctx.kv.set(`service-seqs:${deviceId}`, JSON.stringify([...seqs, frame.seq]), {
+                ttlSeconds: HELLO_TTL_SECONDS,
+              });
+            }
+            if (!isRecord(frame) || typeof frame.revision !== "string") return;
+            const hello = await readHello(deviceId);
+            await writeHello(deviceId, {
+              ...supportFacts(hello),
+              outsideSandbox:
+                typeof frame.outsideSandbox === "boolean"
+                  ? frame.outsideSandbox
+                  : (hello?.outsideSandbox ?? false),
+              revision: frame.revision,
+            });
+            await reportChanged(deviceId);
+          },
+          onClose(deviceId, reason, connection) {
+            // the connection first: a test that sees `closed:` finds its connection kept too
+            void keepConnection("closed", deviceId, connection).then(() =>
+              ctx.kv.set(`closed:${deviceId}`, reason, { ttlSeconds: HELLO_TTL_SECONDS }),
+            );
+          },
+        },
+        async createFileSystem({ name, limits, signal }): Promise<FileSystemHandle> {
+          const id = deviceIdOfName(name);
+          await relay(id, "createFileSystem", { name, limits }, signal);
+          return { id };
+        },
+        async destroyFileSystem(fs, signal) {
+          await relay(fs.id, "destroyFileSystem", {}, signal);
+        },
+        async destroyFileSystemByName(name, signal) {
+          await relay(deviceIdOfName(name), "destroyFileSystemByName", { name }, signal);
+        },
+        async create({ name, image, limits, fileSystem, signal }): Promise<SandboxHandle> {
+          const id = deviceIdOfName(name);
+          await relay(id, "create", { name, image, limits, fileSystem }, signal);
+          return { id };
+        },
+        async resume(h, signal) {
+          return (await relayHandle(h, "resume", {}, signal)) === "gone" ? "gone" : "resumed";
+        },
+        async suspend(h, signal) {
+          await relayHandle(h, "suspend", {}, signal);
+        },
+        async destroy(h, signal) {
+          await relayHandle(h, "destroy", {}, signal);
+        },
+        async destroyByName(name, signal) {
+          await relay(deviceIdOfName(name), "destroyByName", { name }, signal);
+        },
+        async killAll(h, signal) {
+          await relayHandle(h, "killAll", {}, signal);
+        },
+        async killTagged(h, tags, signal) {
+          await relayHandle(h, "killTagged", { tags }, signal);
+        },
+        async exec(h, { signal, ...args }) {
+          return (await relay(h.id, "exec", args, signal, args.timeoutMs)) as ExecResult;
+        },
+        async readFile(h, path, { maxBytes, signal }) {
+          const r = (await relayHandle(h, "readFile", { path, maxBytes }, signal)) as {
+            data: string;
+            truncated: boolean;
+          } | null;
+          return r === null
+            ? null
+            : { data: Buffer.from(r.data, "base64"), truncated: r.truncated };
+        },
+        async writeFile(h, path, data, signal) {
+          await relayHandle(
+            h,
+            "writeFile",
+            { path, data: Buffer.from(data).toString("base64") },
+            signal,
+          );
+        },
+        async stat(h, path, signal) {
+          return (await relayHandle(h, "stat", { path }, signal)) as {
+            size: number;
+            isDir: boolean;
+          } | null;
+        },
+        async list(h, path, { limit, signal }) {
+          return (await relayHandle(h, "list", { path, limit }, signal)) as {
+            entries: { name: string; isDir: boolean }[];
+            truncated: boolean;
+          } | null;
+        },
+        async scan(h, base, { signal }) {
+          return (await relayHandle(h, "scan", { base }, signal)) as {
+            path: string;
+            suggestedName: string;
+          }[];
+        },
+        async ensureService(h, spec, signal, opts) {
+          if (opts?.ifRunning === true)
+            return (await serviceCall(
+              h.id,
+              { op: "service.ensure", spec: { name: spec.name }, ifRunning: true },
+              signal,
+            )) as DeviceServiceStatus;
+          const files: Record<string, string> = {};
+          for (const [path, data] of Object.entries(spec.files)) files[path] = b64(data);
+          return (await serviceCall(
+            h.id,
+            {
+              op: "service.ensure",
+              spec: {
+                name: spec.name,
+                entry: spec.entry,
+                args: spec.args,
+                files,
+                ...(spec.env !== undefined && { env: spec.env }),
+              },
+              filesDigest: deviceServiceFilesDigest(spec.files),
+              ...(spec.host === true && { host: true }),
+            },
+            signal,
+          )) as DeviceServiceStatus;
+        },
+        async stopService(h, name, signal) {
+          await serviceCall(h.id, { op: "service.stop", name }, signal);
+        },
+        async serviceStatus(h, name, signal) {
+          return (await serviceCall(
+            h.id,
+            { op: "service.status", name },
+            signal,
+          )) as DeviceServiceStatus;
+        },
+        async serviceRequest(h, name, body, opts) {
+          const result = (await serviceCall(
+            h.id,
+            { op: "service.request", name, body: b64(body), timeoutMs: opts.timeoutMs },
+            opts.signal,
+            opts.timeoutMs,
+          )) as { body?: unknown } | null;
+          if (typeof result?.body !== "string") throw new Error("the machine sent no answer body");
+          return bytes(result.body);
+        },
+        // a stream to a device service rides the dial-in channel: the machine gets the open body
+        // `{ service }` (only the gateway replica holding the machine's socket opens it)
+        async openStream(h, target, signal) {
+          return ctx.dialIn.openStream(h.id, { service: target.service }, { signal });
+        },
+      };
+      ctx.provide(DEVICE_PROVIDER_EXTENSION_POINT, provider);
+
+      // test seams: ctx.dialIn called on whichever replica serves the route
+      ctx.http.route("POST", "/request", async (req) => {
+        const input = (await req.json()) as { deviceId: string; body: unknown; timeoutMs?: number };
+        try {
+          const body = await ctx.dialIn.request(input.deviceId, input.body, {
+            timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+            signal: req.signal,
+          });
+          return Response.json({ ok: true, body });
+        } catch (e) {
+          const error = {
             name: e instanceof Error ? e.name : "Error",
             message: e instanceof Error ? e.message : String(e),
             ...(isRecord(e) && typeof e.code === "string" && { code: e.code }),
-          },
-        });
-      }
-    });
-    ctx.http.route("GET", "/online", async (req) => {
-      const deviceId = new URL(req.url).searchParams.get("deviceId") ?? "";
-      return Response.json({ online: await ctx.dialIn.online(deviceId) });
-    });
-    ctx.http.route("GET", "/capacity", async (req) => {
-      const deviceId = new URL(req.url).searchParams.get("deviceId") ?? "";
-      try {
-        return Response.json({ ok: true, capacity: await ctx.dialIn.capacity(deviceId) });
-      } catch (e) {
-        return Response.json({
-          ok: false,
-          error: {
-            name: e instanceof Error ? e.name : "Error",
-            message: e instanceof Error ? e.message : String(e),
-          },
-        });
-      }
-    });
-  },
-});
+            offline: isDeviceOfflineError(e),
+          };
+          await ctx.kv.set(`request-error:${input.deviceId}`, JSON.stringify(error), {
+            ttlSeconds: HELLO_TTL_SECONDS,
+          });
+          return Response.json({ ok: false, error });
+        }
+      });
+      ctx.http.route("POST", "/stream", async (req) => {
+        const input = (await req.json()) as { deviceId: string; body: unknown; message?: string };
+        try {
+          const stream = await ctx.dialIn.openStream(input.deviceId, input.body, {
+            signal: req.signal,
+          });
+          let echo: string | null = null;
+          if (input.message !== undefined) {
+            await stream.send(new TextEncoder().encode(input.message));
+            for await (const m of stream.messages) {
+              echo = new TextDecoder().decode(m);
+              break;
+            }
+          }
+          stream.close("done");
+          return Response.json({ ok: true, echo });
+        } catch (e) {
+          return Response.json({
+            ok: false,
+            error: {
+              name: e instanceof Error ? e.name : "Error",
+              message: e instanceof Error ? e.message : String(e),
+              ...(isRecord(e) && typeof e.code === "string" && { code: e.code }),
+            },
+          });
+        }
+      });
+      ctx.http.route("GET", "/online", async (req) => {
+        const deviceId = new URL(req.url).searchParams.get("deviceId") ?? "";
+        return Response.json({ online: await ctx.dialIn.online(deviceId) });
+      });
+      ctx.http.route("GET", "/capacity", async (req) => {
+        const deviceId = new URL(req.url).searchParams.get("deviceId") ?? "";
+        try {
+          return Response.json({ ok: true, capacity: await ctx.dialIn.capacity(deviceId) });
+        } catch (e) {
+          return Response.json({
+            ok: false,
+            error: {
+              name: e instanceof Error ? e.name : "Error",
+              message: e instanceof Error ? e.message : String(e),
+            },
+          });
+        }
+      });
+    },
+  }),
+);
