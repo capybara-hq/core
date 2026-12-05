@@ -12,6 +12,7 @@ import type { JsonSchema } from "./json-schema";
  * - A package whose fields carry no hint at all draws its fields in one section: the point's own
  *   when it provides exactly one (a model provider reads 模型服务), else `config` (配置), after the
  *   panel-only point sections. An extension that provides no point keeps `config`.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 
 /** One section: a point id (`directory@1`), `shared`, or `config`. */
@@ -91,7 +92,7 @@ export function capabilitySections(
   ];
 }
 
-/** The points a shared field is read by (its hint), for the 共用设置 description. */
+/** The points a shared field is read by (its hint), for the 共用设置 description. (english-comments-ok: zh UI label) */
 export function sharedPoints(
   schema: JsonSchema | null | undefined,
   fields: readonly string[],

@@ -40,6 +40,7 @@ interface Options {
   /**
    * One capability section's top-level fields: the form draws only these, the save sends only
    * their paths, and 清空配置 is left to the tab (it clears every field). None: the whole config.
+   * english-comments-ok: quotes the zh UI labels the spec names.
    */
   fields?: readonly string[];
   /**

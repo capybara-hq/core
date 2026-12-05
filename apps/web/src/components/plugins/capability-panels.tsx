@@ -60,6 +60,7 @@ import {
  * §1 "Per-point blocks"), keyed by point name: each draws its whole section (head marks, state,
  * fields, where it is used) on the platform tab (`platform`), on the org tab (`org`), and, for the
  * 登录 Sheet, inside a Sheet (`sheet`). A point without an entry shows only its fields.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 
 /** What an org capability section knows (the org Extension tab). */
@@ -74,7 +75,7 @@ export interface OrgCapabilityParts {
   fields: ReactNode;
   /** The extension runs in the org (on and available): the state blocks show. */
   active: boolean;
-  /** 立即同步 (directory): starts the org's sync. */
+  /** 立即同步 (directory): starts the org's sync. (english-comments-ok: zh UI label) */
   onSync(): void;
   syncing: boolean;
   busy: boolean;
@@ -126,6 +127,7 @@ function useNextRun(): string {
 /**
  * 渠道 on the platform: the connections across orgs (count, orgs, the failing ones), the note that
  * connections are created per org on 渠道, and 在当前组织新建 <name> 连接.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 function PlatformChannelPanel(parts: CapabilityParts) {
   const t = useTranslations("extensionCapability.channel");
@@ -209,6 +211,7 @@ function PlatformChannelPanel(parts: CapabilityParts) {
  * 渠道 in the org: this org's connections of the extension (name, bound agent, state), 新建连接 and
  * 打开渠道页. A failing connection is one not switched off with a last error (the kernel never
  * writes the status `error`).
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 function OrgChannelPanel(parts: OrgCapabilityParts) {
   const t = useTranslations("extensionCapability.channel.org");
@@ -281,6 +284,7 @@ function OrgChannelPanel(parts: OrgCapabilityParts) {
 /**
  * 登录 on the platform: the login switch, the identity-source fields (仅平台) with their save,
  * unlinked accounts and trusted tenants, the callback URL, then 部署设置 › 登录方式.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 function PlatformLoginPanel(parts: CapabilityParts) {
   const t = useTranslations("extensionCapability.login");
@@ -315,6 +319,7 @@ function PlatformLoginPanel(parts: CapabilityParts) {
 /**
  * 登录 in the org: one read-only line (decision 4). Members can sign in with it when the login page
  * shows it; the platform owns every setting.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 function OrgLoginPanel(parts: OrgCapabilityParts) {
   const t = useTranslations("extensionCapability.login.org");
@@ -363,6 +368,7 @@ function useDirectoryWords() {
  * people, next run) and 需要处理的组织, the orgs whose last run failed or was partial, linking to the
  * plugin's 组织 tab, where every org's row lives. No sync button: the super admin cannot start an
  * org's sync (decision 2).
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 function PlatformDirectoryPanel(parts: CapabilityParts) {
   const t = useTranslations("extensionCapability.directory");
@@ -399,7 +405,7 @@ function PlatformDirectoryPanel(parts: CapabilityParts) {
           <CapabilityFields config={parts.config} />
         </Subsection>
       )}
-      {/* without a 组织 tab the flush section 各组织的同步 follows: this part is its overview */}
+      {/* without a 组织 tab the flush section 各组织的同步 follows: this part is its overview (english-comments-ok: zh UI label) */}
       <Subsection
         title={t(parts.orgsHref !== null ? "orgs" : "overview")}
         description={t("orgsHint", { name: parts.label })}
@@ -459,6 +465,7 @@ function PlatformDirectoryPanel(parts: CapabilityParts) {
  * 通讯录 in the org: the last run (a failure as a fail `Callout` with 立即同步 and the raw detail
  * one click away), the last success with counts, people, next run; then the org's config choice
  * and its fields. Polls while a run holds the lock.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 function OrgDirectoryPanel(parts: OrgCapabilityParts) {
   const t = useTranslations("extensionCapability.directory.org");

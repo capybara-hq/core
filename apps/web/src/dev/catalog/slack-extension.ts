@@ -13,6 +13,7 @@ import type { JsonSchema } from "../../lib/json-schema";
  * three fields, the directory object, and the API base URL that both read (共用设置). The catalog
  * pages `pages/platform-slack-extension`, `pages/platform-slack-login-sheet` and
  * `pages/org-slack-extension` draw from these.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 
 export const SLACK = "slack";

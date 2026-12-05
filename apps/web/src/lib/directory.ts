@@ -67,7 +67,7 @@ export interface DirectorySyncOrgRow {
   lastError: string | null;
 }
 
-/** The outcomes the platform tab lists under 需要处理的组织. */
+/** The outcomes the platform tab lists under 需要处理的组织. (english-comments-ok: zh UI label) */
 export const ATTENTION_OUTCOMES: readonly DirectorySyncOutcome[] = [
   "failed",
   "partial",
@@ -98,6 +98,7 @@ export const getDirectoryOrgsPage = (plugin: string, cursor: string | null, sign
  * Every org of the platform's list, page by page (at most {@link DIRECTORY_ORG_PAGES_MAX}); the
  * tab's summary counts every org and the 组织 tab joins the rows into its org table.
  * `truncated`: more pages were left unread.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 export async function listDirectoryOrgs(
   plugin: string,

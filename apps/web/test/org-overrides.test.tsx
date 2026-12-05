@@ -122,7 +122,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** Opens the Extension tab; `sheet` is its 模型服务 section (the org copy of its fields). */
+/** Opens the Extension tab; `sheet` is its 模型服务 section (the org copy of its fields). (english-comments-ok: zh UI label) */
 async function openSheet(locale: "zh" | "en" = "en") {
   await renderRouteWithCache(PAGE, lastStubRoutes(), { locale });
   const user = userEvent.setup();

@@ -30,9 +30,10 @@ export type { CapabilityContext, CapabilityParts };
  *
  * Section ids: `capability-<point name>` (`capability-identity-source`), `capability-shared`,
  * `capability-config`.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 
-/** The section's title (渠道, 登录, 通讯录, 模型服务, 共用设置, 配置; another point by its name). */
+/** The section's title (渠道, 登录, 通讯录, 模型服务, 共用设置, 配置; another point by its name). (english-comments-ok: zh UI label) */
 export function useCapabilityTitle(): (groupId: string) => string {
   const t = useTranslations("extensionCapability.title");
   const capabilityLabel = useCapabilityLabel();
@@ -46,6 +47,7 @@ export function useCapabilityTitle(): (groupId: string) => string {
 /**
  * The section's sentence: what the capability does, then who owns its settings once, when every
  * field drawn has one level (仅平台 / 组织可覆盖).
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 export function useCapabilityDescription(): (
   ctx: Pick<CapabilityContext, "group" | "schema" | "label">,
@@ -101,8 +103,8 @@ export function useCapabilityConfig(
   const { extension: p, group, groups } = ctx;
   // A directory merges the org copies into its per-org sync rows (spec §2)
   const directory = pointName(group.id) === "directory";
-  // A Sheet whose capability holds every field draws the whole config (with 清空配置 beside its
-  // save, as the page's 运行状态 offers it)
+  // A Sheet whose capability holds every field draws the whole config (with 清空配置 beside its (english-comments-ok: zh UI label)
+  // save, as the page's 运行状态 offers it) (english-comments-ok: zh UI label)
   const all =
     opts.sheet === true &&
     groups.length > 0 &&
@@ -161,7 +163,7 @@ export function ExtensionCapabilitySection({
   return <Panel {...parts} />;
 }
 
-/** A section without a panel (a model provider, 共用设置, 配置, a point the web does not know). */
+/** A section without a panel (a model provider, 共用设置, 配置, a point the web does not know). (english-comments-ok: zh UI label) */
 function GenericSection(parts: CapabilityParts) {
   return (
     <CapabilityFrame parts={parts}>

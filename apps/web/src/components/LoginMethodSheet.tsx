@@ -29,7 +29,7 @@ import {
 } from "./LoginSourceSection";
 import { useCapabilityConfig, useCapabilityTitle } from "./plugins/ExtensionCapabilitySection";
 
-/** The anchor of the 登录 section on the extension page. */
+/** The anchor of the 登录 section on the extension page. (english-comments-ok: zh UI label) */
 export const LOGIN_SECTION_ANCHOR = "#capability-identity-source";
 
 /**
@@ -39,6 +39,7 @@ export const LOGIN_SECTION_ANCHOR = "#capability-identity-source";
  * on its page), the 登录 region (the switch, unlinked accounts, trusted tenants), the 登录配置
  * region (the identity-source fields, platform only, and the callback URL) with their save in
  * the footer, and 打开扩展页 to `…#capability-identity-source` (also the head's open link).
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 export function LoginMethodSheet({ plugin, onClose }: { plugin: string; onClose(): void }) {
   const t = useTranslations("extensionCapability.sheet");

@@ -125,6 +125,7 @@ const PENDING_STATUS: Partial<
  *   left out and the client code.
  *
  * Platform scope and org diagnostics stay on the plugin's Overview and Organizations tabs.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 export function PlatformExtensionTab({
   extension,
@@ -141,7 +142,7 @@ export function PlatformExtensionTab({
   label: string;
   /** Some section has unsaved edits (the page guards leaving it); a stable function. */
   onDirty?: (dirty: boolean) => void;
-  /** The plugin's 组织 tab (every org's directory row); null on a deployment extension's page. */
+  /** The plugin's 组织 tab (every org's directory row); null on a deployment extension's page. (english-comments-ok: zh UI label) */
   orgsHref?: string | null;
 }) {
   const t = useTranslations("admin.extensions");
@@ -171,7 +172,7 @@ export function PlatformExtensionTab({
   );
   const groups = useMemo(() => capabilitySections(schema, p.provides), [schema, p.provides]);
   const dirtyOf = useDirtySections(onDirty);
-  // `…#capability-identity-source` (the 登录 Sheet's link): the section comes into view once
+  // `…#capability-identity-source` (the 登录 Sheet's link): the section comes into view once (english-comments-ok: zh UI label)
   // the sections are drawn
   const sectionCount = groups.length;
   useEffect(() => {
@@ -246,7 +247,7 @@ export function PlatformExtensionTab({
           orgsHref={orgsHref}
           onDirty={dirtyOf}
         />,
-        // no 组织 tab (a deployment extension's page): every org's sync right after 通讯录
+        // no 组织 tab (a deployment extension's page): every org's sync right after 通讯录 (english-comments-ok: zh UI label)
         ...(orgsHref === null && pointName(g.id) === "directory"
           ? [<DirectoryOrgsSection key={`${g.id}-orgs`} plugin={p.name} label={label} />]
           : []),
@@ -305,7 +306,7 @@ function DeploymentStatus({
   moving: boolean;
   orgsNeedingConfig: number | undefined;
   capabilities: string[];
-  /** Deployment config is saved here (values or secrets): 清空配置 is offered. */
+  /** Deployment config is saved here (values or secrets): 清空配置 is offered. (english-comments-ok: zh UI label) */
   stored: boolean;
 } & ReturnType<typeof useAdminExtensionLive>["changed"]) {
   const t = useTranslations("admin.extensions");

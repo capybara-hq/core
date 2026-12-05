@@ -215,7 +215,7 @@ const DEPLOYMENT_EXTENSION = {
   overrideState: "following",
 } as OrgExtension;
 
-/** The org's Lark and Slack connections (their Extension tabs' 渠道): one failing each. */
+/** The org's Lark and Slack connections (their Extension tabs' 渠道): one failing each. (english-comments-ok: zh UI label) */
 const LARK_CHANNELS: ChannelConnection[] = [
   ["ch1", "Support bot", null, "lark"],
   ["ch2", "Sales bot", "app_ticket_invalid", "lark"],

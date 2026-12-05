@@ -24,9 +24,9 @@ export interface CapabilityContext {
   /** The extension's display name. */
   label: string;
   drainSeconds: number;
-  /** The super admin's current org (what a change invalidates there; 新建连接 goes there). */
+  /** The super admin's current org (what a change invalidates there; 新建连接 goes there). (english-comments-ok: zh UI label) */
   orgId: string | null;
-  /** The plugin's 组织 tab, where every org's directory row lives; null without one. */
+  /** The plugin's 组织 tab, where every org's directory row lives; null without one. (english-comments-ok: zh UI label) */
   orgsHref: string | null;
 }
 

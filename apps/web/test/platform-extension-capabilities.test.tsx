@@ -41,7 +41,7 @@ const API = "/api/v1/admin/extensions/slack";
 const fill = (s: string, vars: Record<string, string | number>) =>
   s.replace(/\{(\w+)\}/g, (_, k: string) => String(vars[k]));
 
-/** Slack's deployment extension page (no 组织 tab) with everything its sections read. */
+/** Slack's deployment extension page (no 组织 tab) with everything its sections read. (english-comments-ok: zh UI label) */
 function routes(
   over: { ext?: Record<string, unknown>; config?: unknown } = {},
   extra: Record<string, (c: Call) => Response> = {},
@@ -111,12 +111,12 @@ describe("the platform Extension tab of a multi-capability extension (spec §1)"
     // the level is the section's sentence, not a per-field suffix
     expect(login.textContent).toContain(C.level.platform);
     expect(within(login).queryByText(en.configForm.level.platform, { exact: false })).toBeNull();
-    // the shared field is in 共用设置, the directory fields in 通讯录
+    // the shared field is in 共用设置, the directory fields in 通讯录 (english-comments-ok: zh UI label)
     const shared = screen.getByRole("region", { name: C.title.shared });
     expect(within(shared).getByLabelText("apiUrl")).toBeTruthy();
     const directory = screen.getByRole("region", { name: C.title.directory });
     expect(within(directory).getByLabelText("teamId")).toBeTruthy();
-    // the page's login section leads back to the order list on 部署设置
+    // the page's login section leads back to the order list on 部署设置 (english-comments-ok: zh UI label)
     expect(within(login).getByRole("link", { name: C.login.orderLink }).getAttribute("href")).toBe(
       "/admin/settings#login-methods",
     );
@@ -143,7 +143,7 @@ describe("the platform Extension tab of a multi-capability extension (spec §1)"
     expect(within(attention).queryByText("Acme")).toBeNull();
     // decision 2: the super admin never starts an org's sync
     expect(screen.queryByRole("button", { name: new RegExp(en.extensions.sync) })).toBeNull();
-    // no 组织 tab on a deployment extension's page: every org's sync is the flush section
+    // no 组织 tab on a deployment extension's page: every org's sync is the flush section (english-comments-ok: zh UI label)
     const orgs = screen.getByRole("region", { name: C.directory.flushTitle });
     const table = within(orgs).getByRole("table", { name: C.directory.flushTitle });
     expect(within(table).getByText("Acme")).toBeTruthy();

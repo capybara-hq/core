@@ -14,6 +14,7 @@ import { platformDirectoryOrgsQuery } from "../../lib/query/directory";
  * (with the reason). The plugin's 组织 tab joins them into its org table; a deployment extension's
  * page, which has no 组织 tab, draws them as the flush section 各组织的同步. Read only: the super
  * admin never starts an org's sync (decision 2).
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 
 /** The directory columns for rows of another table, joined by org id; none without a directory. */
@@ -112,6 +113,7 @@ const PREFIX = "dirOrgs";
 /**
  * 各组织的同步 on a deployment extension's page (no 组织 tab there): a flush section right after
  * 通讯录, its paged table running to the card's edges, page and size in the address.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 export function DirectoryOrgsSection({ plugin, label }: { plugin: string; label: string }) {
   const t = useTranslations("extensionCapability.directory");

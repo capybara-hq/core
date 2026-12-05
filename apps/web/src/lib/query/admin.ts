@@ -374,7 +374,7 @@ export const extensionOrgOverridesQuery = (name: string) =>
     freshness: "deployment",
   });
 
-/** One extension's channel connections across orgs (the platform tab's 渠道 section). */
+/** One extension's channel connections across orgs (the platform tab's 渠道 section). (english-comments-ok: zh UI label) */
 export const channelSummaryQuery = (name: string) =>
   defineQuery({
     key: d().channelSummary(name),

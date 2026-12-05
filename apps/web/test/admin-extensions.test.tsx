@@ -546,7 +546,7 @@ describe("/admin/plugins/extensions/[name]: the Extension tab's content", () => 
       expect(document.querySelector('[id^="capability-"]')).toBeNull();
       // no approval waiting: no permission review section
       expect(screen.queryByRole("heading", { name: tt.permissions.title })).toBeNull();
-      // 运行状态: the replicas "2 / 2 healthy", the list folded while none is in trouble; the
+      // 运行状态: the replicas "2 / 2 healthy", the list folded while none is in trouble; the (english-comments-ok: zh UI label)
       // facts keep the source and the digest
       expect(screen.getByText(tt.details.replicas)).toBeTruthy();
       expect(screen.getByText(fill(tt.replicasHealthy, { ok: 2, n: 2 }))).toBeTruthy();

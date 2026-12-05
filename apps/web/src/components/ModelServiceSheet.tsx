@@ -23,6 +23,7 @@ import {
  * 模型服务 section drawn as a Sheet. The status line, the model-provider fields as a divided
  * region (their save in the footer) and the org copies of those fields; the extension page
  * (lifecycle, replicas, permissions, its other capabilities) opens from the head.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 export function ModelServiceSheet({
   plugin,
@@ -53,7 +54,7 @@ export function ModelServiceSheet({
   );
   const point =
     plugin.provides.find((p) => pointName(p) === "model-provider") ?? "model-provider@2";
-  // The model provider's fields; an unhinted package with several points keeps them in 配置
+  // The model provider's fields; an unhinted package with several points keeps them in 配置 (english-comments-ok: zh UI label)
   const group: CapabilityGroup = groups.find((g) => g.id === point) ??
     groups.find((g) => g.id === "config") ?? { id: point, fields: [] };
   const label = extensionLabel(plugin, lang);

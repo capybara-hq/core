@@ -729,6 +729,7 @@ function ComponentsTab({
  * its directory config (follows the platform or its own copy), people, last sync and result; an
  * org not using the extension reads 未启用. The super admin never starts an org's sync
  * (decision 2).
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 function OrgsTab({ item, directory }: { item: CatalogItem; directory: string | null }) {
   const t = useTranslations("catalog.admin.detail");

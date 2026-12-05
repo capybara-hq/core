@@ -638,7 +638,7 @@ function Page({ page }: { page: SuperAdminPage }) {
     case "slack-extension":
       return <AdminDeploymentExtensionView name={SLACK} />;
     case "slack-login-sheet":
-      // 部署设置 with Slack's 登录 Sheet open over it, as a click on 登录方式 opens it
+      // 部署设置 with Slack's 登录 Sheet open over it, as a click on 登录方式 opens it (english-comments-ok: zh UI label)
       return (
         <>
           <AdminSettingsView />

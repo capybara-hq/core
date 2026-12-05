@@ -41,6 +41,7 @@ const movedTo = (keys: string[], key: string, to: number): string[] => {
  * the save runs. The others (off, waiting for config, not running) follow with their state, not
  * reorderable. A method opens its 登录 Sheet in place (decision 3): the extension page's 登录
  * section drawn as a Sheet, linking to the page, where everything about the method lives.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 export function LoginMethodsSection() {
   const t = useTranslations("loginSources.methods");
@@ -53,7 +54,7 @@ export function LoginMethodsSection() {
   const qc = useQueryClient();
   // the order being saved, drawn until the save settles (focus stays on the moved item)
   const [moving, setMoving] = useState<string[] | null>(null);
-  // the method whose 登录 Sheet is open
+  // the method whose 登录 Sheet is open (english-comments-ok: zh UI label)
   const [open, setOpen] = useState<string | null>(null);
   const reorder = useAppMutation({
     // the answer is the new overview: cached before `moving` clears, so the old order never flashes

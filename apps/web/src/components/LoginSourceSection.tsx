@@ -39,6 +39,7 @@ import { useErrorMessage } from "../lib/use-error-message";
  * The switch and the radio save at once; the tenants with their own button. Every write
  * invalidates the methods, the login page's sources and the audit log. They draw no box: the
  * section or the Sheet holds them.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 
 /** An identity source's entry in the login methods, as its section reads it. */

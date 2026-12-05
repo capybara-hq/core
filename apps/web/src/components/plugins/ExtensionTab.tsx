@@ -166,7 +166,7 @@ export function ExtensionDetailsFacts({
   capabilities: string[];
   /** Where it is available (the org's view; the platform's facts say where it comes from). */
   availability?: string;
-  /** The version (the org's view; the platform's 运行状态 says it). */
+  /** The version (the org's view; the platform's 运行状态 says it). (english-comments-ok: zh UI label) */
   version?: string;
   /** The extension's id (mono), when its display name is shown elsewhere. */
   name: string;
@@ -327,6 +327,7 @@ export function useExtensionCapabilities(): (e: OrgExtension) => string[] {
  * choice for its own overridable fields (still one copy of every overridable field); then 扩展详情.
  * A stopped extension stays here while its plugin is on; a plugin that is off is switched on in
  * Overview first; needing configuration or a failed setup says the next step.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 export function OrgExtensionTab({
   orgId,

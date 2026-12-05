@@ -83,7 +83,7 @@ export const PAGE_ROUTES = [
   "pages/platform-permission-pending",
   "pages/platform-plugin-extension",
   "pages/platform-deployment-extension",
-  // Slack's capability sections (multi-capability extension pages spec §1) and its 登录 Sheet
+  // Slack's capability sections (multi-capability extension pages spec §1) and its 登录 Sheet (english-comments-ok: zh UI label)
   "pages/platform-slack-extension",
   "pages/platform-slack-login-sheet",
   // the platform audit log with one filter set: the search leading the filter row (item #47)

@@ -47,7 +47,7 @@ function routes() {
   });
 }
 
-/** 部署设置 with Slack's 登录 Sheet opened from 登录方式. */
+/** 部署设置 with Slack's 登录 Sheet opened from 登录方式. (english-comments-ok: zh UI label) */
 async function openSheet() {
   resetNavigation("/admin/settings");
   await renderRouteWithCache("/admin/settings", lastStubRoutes(), { locale: "en" });

@@ -5,6 +5,7 @@ import { keys } from "./keys";
 /**
  * The org's directory sync state of one extension (the org Extension tab's 通讯录 section). The
  * section polls it (`refetchInterval`) while `state.running` is true; 立即同步 invalidates it.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 export const directoryStateQuery = (orgId: string, plugin: string) =>
   defineQuery({
@@ -16,6 +17,7 @@ export const directoryStateQuery = (orgId: string, plugin: string) =>
 /**
  * Every org's directory sync state of one extension (the platform tab's 通讯录 summary and the
  * plugin's 组织 tab columns), read page by page.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 export const platformDirectoryOrgsQuery = (plugin: string) =>
   defineQuery({

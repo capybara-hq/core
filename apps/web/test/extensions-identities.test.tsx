@@ -31,7 +31,7 @@ const api = (routes: Parameters<typeof stubApi>[0]) =>
     [`GET ${BASE}/ui/arrangement`]: () => json(200, { slots: [] }),
     [`GET ${BASE}/extension-points`]: () => json(200, { points: [] }),
     "GET /api/v1/auth/sources": () => json(200, { sources: [] }),
-    // the 渠道 and 通讯录 sections of fake-im's tab
+    // the 渠道 and 通讯录 sections of fake-im's tab (english-comments-ok: zh UI label)
     [`GET ${BASE}/channels`]: () => json(200, { channels: [] }),
     [`GET ${BASE}/agents`]: () => json(200, { agents: [] }),
     [`GET ${BASE}/extensions/fake-im/directory`]: () => json(200, { state: null }),
@@ -135,7 +135,7 @@ describe("the Extension tab (switch, org configuration, details)", () => {
         }),
       ).toBeTruthy();
       const c = msgs[locale].extensionCapability.title;
-      // fake-im's fields carry no capability hint: one 配置 section after 渠道 and 通讯录
+      // fake-im's fields carry no capability hint: one 配置 section after 渠道 and 通讯录 (english-comments-ok: zh UI label)
       const config = screen.getByRole("region", { name: c.config });
       expect(await within(config).findByRole("textbox", { name: /^url/ })).toBeTruthy();
       expect(within(config).getByRole("button", { name: m.overrides.saveLabel })).toBeTruthy();
