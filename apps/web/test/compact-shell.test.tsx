@@ -168,7 +168,7 @@ describe("the drawer from the menu button", () => {
     // no management entry anywhere in the drawer
     for (const label of ["插件", "扩展", "渠道", "评测与运行", "组织设置", "管理后台"])
       expect(within(panel).queryByRole("link", { name: label })).toBeNull();
-    // 个性化 is a first-level row (workspace nav spec §5)
+    // Customize is a first-level row (workspace nav spec §5)
     expect(within(panel).getByRole("link", { name: "个性化" }).getAttribute("href")).toBe(
       "/skills",
     );

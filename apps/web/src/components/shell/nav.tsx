@@ -34,14 +34,14 @@ export type NavLevel = "guest" | "member" | "admin";
 
 /**
  * The work context's navigation (workspace nav spec, maintainer decisions 2026-12-05): only routes
- * that exist. `primary` items follow New conversation (Agents, Automations, 个性化, then the org's
+ * that exist. `primary` items follow New conversation (Agents, Automations, Customize, then the org's
  * primary plugin pages; there is no home page: the new conversation at `/` is the home, and `/chat`
  * redirects there); `more` items sit in the More flyout after its plugin pages and one separator
  * (Files, Devices, Evals & runs). The org settings are the gear after the org switcher
  * (`AppFrame`), not a nav item. Search and the inbox are icon buttons in the brand row. Items are
  * hidden by the current org role through `audience` (cosmetic only; the kernel decides). The admin
  * console is the entry above the account row, for super admins. `drawer` places an item in the
- * compact drawer (design spec §6.53): a section entry, a first-level row (个性化) or its "Files,
+ * compact drawer (design spec §6.53): a section entry, a first-level row (Customize) or its "Files,
  * devices…" level; the management items have none and never enter it (mobile layout spec §15,
  * decision 4).
  */
@@ -79,7 +79,7 @@ const NAV: readonly {
     section: "primary",
     drawer: "section",
   },
-  // 个性化 (workspace nav spec §1, maintainer decisions 2026-12-05): one entry for Skills,
+  // Customize (workspace nav spec §1, maintainer decisions 2026-12-05): one entry for Skills,
   // Connectors, Channels and Plugins, sibling pages under one section sub-nav; guests, who see
   // only connectors there, land on that page. A first-level row of the compact drawer.
   {
@@ -152,7 +152,7 @@ export function navLevelOf(me: {
  * design system), an extension page, none.
  */
 export function navMessageKey(id: string): string | undefined {
-  // the gear's org settings and the 个性化 pages (named by their own page, not by 个性化)
+  // the gear's org settings and the Customize pages (named by their own page, not by Customize)
   if (["inbox", "admin", "settings", "skills", "connectors", "channels", "plugins"].includes(id))
     return id;
   return NAV.find((n) => n.id === id)?.key;
@@ -161,7 +161,7 @@ export function navMessageKey(id: string): string | undefined {
 export type PersonalizePage = "skills" | "connectors" | "channels" | "plugins";
 
 /**
- * The pages of 个性化 a nav level sees (workspace nav spec §3; cosmetic, the kernel decides):
+ * The pages of Customize a nav level sees (workspace nav spec §3; cosmetic, the kernel decides):
  * admins all four; members Skills and Connectors (Channels and Plugins join with the member views,
  * plan wave W2); guests Connectors.
  */
@@ -170,7 +170,7 @@ export function personalizePagesOf(level: "guest" | "member" | "admin"): Persona
   return level === "member" ? ["skills", "connectors"] : ["connectors"];
 }
 
-/** The 个性化 page a path is under (`skills`, `connectors`, `channels`, `plugins`), if any. */
+/** The Customize page a path is under (`skills`, `connectors`, `channels`, `plugins`), if any. */
 export function personalizePageOf(pathname: string): string | undefined {
   return ["skills", "connectors", "channels", "plugins"].find((p) => under(pathname, `/${p}`));
 }
@@ -483,7 +483,7 @@ export function useNav(
   const admin = superAdmin
     ? [{ id: "admin", label: t("nav.admin"), href: "/admin", desktopOnly: true }]
     : [];
-  // ⌘K reaches the 个性化 pages one by one and the org settings (the gear): Channels and Plugins
+  // ⌘K reaches the Customize pages one by one and the org settings (the gear): Channels and Plugins
   // are management pages for now (desktop-only on touch), as are the org settings
   const subPages = [
     ...personalizePagesOf(level).map((id) => ({
@@ -565,7 +565,7 @@ export type DrawerNav = Pick<
 /**
  * The compact drawer's navigation (design spec §6.53; workspace nav spec §5) from the same `NAV`
  * data and role levels as the sidebar: the sections Inbox (with the pending count), Agents and
- * Automations, then the first-level rows (个性化, then the org's primary plugin pages), and the
+ * Automations, then the first-level rows (Customize, then the org's primary plugin pages), and the
  * "Files, devices…" level with the org's other plugin pages, Files and Devices (those not hidden on
  * compact). Evals & runs, the org settings and the admin console never enter it: on touch they are
  * managed on a computer.
@@ -610,7 +610,7 @@ export function useDrawerNav(
     ...shown.filter((x) => x.section === "more").map((x) => page(x, "extension")),
     ...visible.filter((n) => n.drawer === "more").map((n) => ({ id: n.id, ...item(n) })),
   ];
-  // the first level's rows: 个性化, then the primary plugin pages (each with its own icon; the
+  // the first level's rows: Customize, then the primary plugin pages (each with its own icon; the
   // More group keeps one icon)
   const primaryExtensions = [
     ...visible.filter((n) => n.drawer === "row").map((n) => ({ id: n.id, ...item(n) })),

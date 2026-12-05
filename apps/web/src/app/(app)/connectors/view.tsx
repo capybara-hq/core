@@ -68,7 +68,7 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
   const pw = usePathWord("org");
   const t = useTranslations("connectors");
   const personalize = usePersonalizeNav();
-  // one of the 个性化 pages (workspace nav spec §3)
+  // one of the Customize pages (workspace nav spec §3)
   const sectionNav = { nav: personalize, active: "connectors" };
   const tc = useTranslations("orgComponents");
   const tn = useTranslations("connections");

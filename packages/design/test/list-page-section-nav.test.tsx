@@ -1,4 +1,4 @@
-// ListPage with a section sub-nav (workspace nav spec §3, acceptance item #54: the 个性化 pages):
+// ListPage with a section sub-nav (workspace nav spec §3, acceptance item #54: the Customize pages):
 // the head keeps the path, the title and the actions; the section nav stands beside the content
 // from 841 up, above it from 600 and as a scrolling row below 600; the head's description,
 // callout and tabs (the search at the tabs row's right end) open the content column; below 600

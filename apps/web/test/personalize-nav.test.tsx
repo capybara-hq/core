@@ -1,4 +1,4 @@
-// The 个性化 section sub-nav (workspace nav spec §3, acceptance item #54): the pages a nav level
+// The Customize section sub-nav (workspace nav spec §3, acceptance item #54): the pages a nav level
 // sees (cosmetic; the kernel decides), its routes and the label each page uses.
 import { describe, expect, it } from "vitest";
 import zh from "../messages/zh.json";

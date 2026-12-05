@@ -147,7 +147,7 @@ function Skills({ orgId }: { orgId: string }) {
           ...(admin ? { actions: [upload] } : {}),
         }}
         variant="cards"
-        // one of the 个性化 pages (workspace nav spec §3)
+        // one of the Customize pages (workspace nav spec §3)
         sectionNav={{ nav: personalize, active: "skills" }}
         listLabel={t("listLabel")}
         {...(scopeFilter !== undefined ? { scope: scopeFilter } : {})}

@@ -73,12 +73,12 @@ function ids(level: NavLevel, superAdmin: boolean) {
 }
 
 describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
-  // The inbox is the brand row's button (acceptance round 2, B2). No home item: 新会话 is the home.
-  // 个性化 follows Automations (workspace nav spec §1, 2026-12-05); a guest's leads to connectors.
+  // The inbox is the brand row's button (acceptance round 2, B2). No home item: New conversation is the home.
+  // Customize follows Automations (workspace nav spec §1, 2026-12-05); a guest's leads to connectors.
   const primaryGuest = ["agents", "personalize"];
   // Automations for members up (guests can't create tasks; automations spec §10)
   const primary = ["agents", "automations", "personalize"];
-  // More holds Files, Devices and (admins) Evals & runs; Channels and Plugins are 个性化 pages and
+  // More holds Files, Devices and (admins) Evals & runs; Channels and Plugins are Customize pages and
   // the org settings are the gear after the org switcher (workspace nav spec §1, §2)
   const member = ["files", "devices"];
   const admin = ["files", "devices", "evals"];
@@ -341,7 +341,7 @@ describe("the compact drawer's navigation (useDrawerNav, mobile touch plan Task 
     ]);
     expect(d.sections[0]?.badge).toEqual({ count: 3 });
     expect(d.menuBadge).toEqual({ count: 3 });
-    // 个性化 is a first-level row; the more level: More's plugin pages, then Files and Devices
+    // Customize is a first-level row; the more level: More's plugin pages, then Files and Devices
     expect(d.primaryExtensions?.map((m) => [m.id, m.label, m.href])).toEqual([
       ["personalize", "个性化", "/skills"],
     ]);
@@ -588,7 +588,7 @@ describe("AppFrame contexts", () => {
     const foot = document.querySelector('[data-part="menu-foot"]') as HTMLElement;
     expect(foot.textContent).toMatch(/^v9\.9\.9 · UTC[+-−]?\d*/);
     await user.keyboard("{Escape}");
-    // the old footer item 设置 is gone; 组织设置 is the gear after the org switcher
+    // the old footer item Settings is gone; Organization settings is the gear after the org switcher
     const nav = screen.getByRole("navigation", { name: "主导航" });
     expect(within(nav).queryByRole("link", { name: "设置" })).toBeNull();
     expect(document.querySelector('[data-part="org-settings"]')?.getAttribute("href")).toBe(

@@ -83,8 +83,10 @@ test("IM binding: enable fake channel → create connection → sign in and conf
   // 2. 新建一个 agent（model-fake）
   await newAgent(page, "IM agent");
 
-  // 3. 渠道（管理员可见的一级导航）→ 新建连接
-  await (await mainNavLink(page, zh.nav.channels)).click();
+  // 3. Customize → its section nav's Channels link → a new connection
+  await (await mainNavLink(page, zh.nav.personalize)).click();
+  await expect(page).toHaveURL(/\/skills$/);
+  await page.getByRole("link", { name: zh.nav.channels, exact: true }).click();
   await expect(page).toHaveURL(/\/channels$/);
   await page.getByRole("link", { name: zh.channels.new }).click();
   await expect(page.locator('[data-template="FormPage"]')).toBeVisible();

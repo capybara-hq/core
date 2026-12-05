@@ -356,7 +356,7 @@ describe("AppFrame（(app) 布局的 App Shell）", () => {
     expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
       // A new conversation starts at the composer (UI refresh B)
       ["新会话", "/"],
-      // no home item; 个性化 after Automations (workspace nav spec §1, 2026-12-05)
+      // no home item; Customize after Automations (workspace nav spec §1, 2026-12-05)
       [zh.nav.agents, "/agents"],
       [zh.nav.automations, "/automations"],
       [zh.nav.personalize, "/skills"],
@@ -394,7 +394,7 @@ describe("AppFrame（(app) 布局的 App Shell）", () => {
     const menu = await openMore(nav);
     expect(within(menu).queryByRole("menuitem", { name: zh.nav.channels })).toBeNull();
     expect(within(menu).queryByRole("menuitem", { name: zh.nav.evals })).toBeNull();
-    // 技能 and 连接器 are 个性化 pages, not in the flyout
+    // Skills and Connectors are Customize pages, not in the flyout
     expect(within(menu).queryByRole("menuitem", { name: zh.nav.connectors })).toBeNull();
     expect(within(menu).queryByRole("menuitem", { name: zh.nav.skills })).toBeNull();
   });
