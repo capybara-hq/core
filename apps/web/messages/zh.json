@@ -407,7 +407,7 @@
       "webhook_not_found": "这个地址没有注册 Webhook。",
       "webhook_retry": "事件暂时无法接收，请稍后重试。",
       "guide_changed": "接入指南在你查看后又变了，请先看新的指南再确认。",
-      "not_owner": "只能修改你自己接入的渠道，并且只能接到你负责的智能体。",
+      "not_owner": "只能修改你自己接入的渠道，并且只能接到你拥有的智能体。",
       "member_connect_off": "本组织已关闭成员接入渠道，请联系组织管理员。",
       "admin_only_field": "未绑定用户的处理方式和 Webhook 接入只能由组织管理员设置。"
     },
