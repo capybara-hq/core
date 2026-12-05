@@ -384,10 +384,11 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
     revision === undefined ? null : (
       <PermissionReview review={revision} version={review?.version} />
     );
-  // The full-access acknowledgement sits in the ActionRow beside the confirm it unlocks
+  // The full-access acknowledgement sits in the ActionRow beside the confirm it unlocks. A blocked
+  // review still asks for it: the import completes, only its grant waits (shadow mode)
   const acknowledgeLabel = useAcknowledgeLabel();
   const consent =
-    revision !== undefined && revision.blocked === undefined && revision.acknowledge.length > 0
+    revision !== undefined && revision.acknowledge.length > 0
       ? [
           {
             label: acknowledgeLabel(revision.acknowledge),
