@@ -5,7 +5,12 @@ import {
   parseExtensionPoint,
 } from "@capybara-hq/plugin-sdk";
 import { Injectable, Module } from "@nestjs/common";
-import { type InflightTracker, type TrackOptions, trackCalls } from "./inflight.js";
+import {
+  type InflightTracker,
+  registrationKeys,
+  type TrackOptions,
+  trackCalls,
+} from "./inflight.js";
 import type { ExtensionInstance } from "./instance.js";
 import type { ExtensionSource } from "./sources.js";
 
@@ -115,10 +120,15 @@ export class ExtensionRegistry {
           out.push({
             plugin: i.name,
             capability: cap,
-            // 内核消费的提供方调用计入实例在途计数：停用 / 升级时先排空、到时限中止（C17）
+            // provider calls the kernel consumes count in the instance's in-flight tracker:
+            // drained on disable / upgrade and aborted at the limit (C17);
+            // a revoked `provides:<point>` key aborts only this point's calls (plan task 1.5c)
             impl:
               tracked && typeof impl === "object" && impl !== null
-                ? trackCalls(impl, i.inflight, tracked)
+                ? trackCalls(impl, i.inflight, {
+                    ...tracked,
+                    keys: registrationKeys.provider(cap),
+                  })
                 : impl,
             version: i.version,
             configHash: i.configHash,
@@ -142,8 +152,10 @@ export class ExtensionRegistry {
 
   /**
    * An active instance withdrew registrations (a revoked permission, plan task 1.3e): derived views
-   * cached by {@link revision} rebuild and the change listeners refresh (the HTTP dispatcher, the
-   * gateway's channel supervisor and webhook cache), as for a replaced instance.
+   * cached by {@link revision} rebuild and the change listeners refresh (the gateway's channel
+   * supervisor and webhook cache; the HTTP dispatcher aborts only the requests of routes no longer
+   * served, plan task 1.5c). The withdrawn registrations' tracked calls were already aborted
+   * through the instance's in-flight tracker.
    */
   registrationsChanged(name: string): void {
     this.changed(name);

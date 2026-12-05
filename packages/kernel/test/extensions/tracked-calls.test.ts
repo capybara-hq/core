@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ExtensionUnloadedError,
   InflightTracker,
+  RegistrationWithdrawnError,
   trackCalls,
 } from "../../src/extensions/inflight.js";
 
@@ -117,5 +118,121 @@ describe("trackCalls", () => {
     const impl = { async f() {} };
     expect(trackCalls(impl, t)).toBe(trackCalls(impl, t));
     expect(trackCalls(impl, new InflightTracker("p"))).not.toBe(trackCalls(impl, t));
+  });
+});
+
+describe("withdrawn registration keys (plan task 1.5c)", () => {
+  const never = () => new Promise<never>(() => {});
+
+  it("run: only the calls of a withdrawn key abort; later calls under it are refused", async () => {
+    const t = new InflightTracker("p");
+    const seen: AbortSignal[] = [];
+    const revoked = t.run(
+      new AbortController().signal,
+      (s) => {
+        seen.push(s);
+        return never();
+      },
+      ["permissions.tools:revoked"],
+    );
+    const kept = t.run(
+      new AbortController().signal,
+      (s) => {
+        seen.push(s);
+        return later(100, "kept");
+      },
+      ["permissions.tools:kept"],
+    );
+    expect(t.size).toBe(2);
+    t.withdraw(["permissions.tools:revoked"]);
+    const err = await revoked.catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RegistrationWithdrawnError);
+    expect(err).toBeInstanceOf(ExtensionUnloadedError);
+    expect(err).toMatchObject({ plugin: "p", key: "permissions.tools:revoked" });
+    expect(seen[0]?.aborted).toBe(true);
+    expect(seen[1]?.aborted).toBe(false);
+    expect(t.signal.aborted).toBe(false);
+    expect(await kept).toBe("kept");
+    expect(t.size).toBe(0);
+    await expect(
+      t.run(new AbortController().signal, async () => "x", ["permissions.tools:revoked"]),
+    ).rejects.toBeInstanceOf(RegistrationWithdrawnError);
+    expect(await t.run(new AbortController().signal, async () => "y")).toBe("y");
+  });
+
+  it("a call under several keys aborts when any of them is withdrawn", async () => {
+    const t = new InflightTracker("p");
+    const keys = ["permissions.hooks:tool.preExecute", "permissions.hooks.policy:tool.preExecute"];
+    const p = t.run(new AbortController().signal, never, keys);
+    t.withdraw([keys[1] as string]);
+    await expect(p).rejects.toMatchObject({ key: keys[1] });
+  });
+
+  it("the instance abort still aborts keyed calls with ExtensionUnloadedError", async () => {
+    const t = new InflightTracker("p");
+    const p = t.run(new AbortController().signal, never, ["permissions.tools:a"]);
+    t.abort();
+    const err = await p.catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ExtensionUnloadedError);
+    expect(err).not.toBeInstanceOf(RegistrationWithdrawnError);
+  });
+
+  it("trackCalls: a withdrawn provider key aborts its calls, sessions and streams only", async () => {
+    const t = new InflightTracker("p");
+    let streamClosed = false;
+    const impl = {
+      call(_signal: AbortSignal) {
+        return never();
+      },
+      async open() {
+        return { query: never, close: async () => {} };
+      },
+      stream(): AsyncIterable<number> {
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              next: never,
+              async return() {
+                streamClosed = true;
+                return { done: true as const, value: undefined };
+              },
+            };
+          },
+        };
+      },
+    };
+    const other = { call: (_signal: AbortSignal) => later(50, "other") };
+    const revoked = trackCalls(impl, t, {
+      sessions: ["open"],
+      keys: ["provides:connector@1"],
+    });
+    const kept = trackCalls(other, t, { keys: ["provides:sandbox@1"] });
+    const caller = new AbortController();
+    const call = revoked.call(caller.signal);
+    const session = await revoked.open();
+    const query = session.query();
+    const iterator = revoked.stream()[Symbol.asyncIterator]();
+    const next = iterator.next();
+    const unaffected = kept.call(caller.signal);
+    expect(t.size).toBe(4);
+    t.withdraw(["provides:connector@1"]);
+    await expect(call).rejects.toBeInstanceOf(RegistrationWithdrawnError);
+    await expect(query).rejects.toBeInstanceOf(RegistrationWithdrawnError);
+    await expect(next).rejects.toBeInstanceOf(RegistrationWithdrawnError);
+    expect(streamClosed).toBe(true);
+    expect(await unaffected).toBe("other");
+    expect(caller.signal.aborted).toBe(false);
+    // the session counts until it is closed
+    await session.close();
+    expect(t.size).toBe(0);
+    expect(() => revoked.call(caller.signal)).toThrow(RegistrationWithdrawnError);
+  });
+
+  it("trackCalls caches one proxy per implementation and keys", () => {
+    const t = new InflightTracker("p");
+    const impl = { m: async () => 1 };
+    const a = trackCalls(impl, t, { keys: ["provides:model-provider@1"] });
+    expect(trackCalls(impl, t, { keys: ["provides:model-provider@1"] })).toBe(a);
+    expect(trackCalls(impl, t, { keys: ["provides:model-provider@2"] })).not.toBe(a);
   });
 });

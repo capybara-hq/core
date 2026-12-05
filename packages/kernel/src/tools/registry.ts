@@ -25,6 +25,7 @@ import type { EventPayload, ToolView } from "../conversations/events.js";
 import { EffectiveConfigs, NEEDS_CONFIG_REASON } from "../extensions/effective-config.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { ExtensionHost } from "../extensions/host.js";
+import { registrationKeys } from "../extensions/inflight.js";
 import { extensionVisibleTo } from "../extensions/org-config.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -520,7 +521,9 @@ export class ToolRegistry {
    * through the connector and return undefined. Also undefined when the extension was unloaded and so
    * on. Extension tools resolve the current instance live and call through the instance's in-flight
    * tracker (C17): on revocation it drains first and aborts at the limit, ending with
-   * `ExtensionUnloadedError` (the pipeline turns it into an English error result for the model).
+   * `ExtensionUnloadedError` (the pipeline turns it into an English error result for the model);
+   * a revoked `permissions.tools:<name>` key aborts only this tool's calls, with
+   * `RegistrationWithdrawnError` (plan task 1.5c).
    */
   handler(source: ResolvedTool["source"]): BuiltinHandler | undefined {
     if (source.kind === "builtin") {
@@ -532,8 +535,10 @@ export class ToolRegistry {
         .find((x) => x.plugin === source.plugin && x.spec.name === source.name);
       if (!t) return undefined;
       return (input, ctx) =>
-        t.inflight.run(ctx.signal, (signal) =>
-          whileLive({ ...ctx, signal }, (call) => t.handler(input, call)),
+        t.inflight.run(
+          ctx.signal,
+          (signal) => whileLive({ ...ctx, signal }, (call) => t.handler(input, call)),
+          registrationKeys.tool(t.spec.name),
         );
     }
     return undefined;
@@ -552,7 +557,11 @@ export class ToolRegistry {
     const watch = t?.watch;
     if (t === undefined || watch === undefined) return undefined;
     return (ctx) =>
-      t.inflight.run(ctx.signal, (signal) => whileLive({ ...ctx, signal }, (call) => watch(call)));
+      t.inflight.run(
+        ctx.signal,
+        (signal) => whileLive({ ...ctx, signal }, (call) => watch(call)),
+        registrationKeys.tool(t.spec.name),
+      );
   }
 
   /** The registered builtin tools' specs (display metadata for `tools/info.ts`). */

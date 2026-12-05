@@ -612,3 +612,129 @@ describe("route access in the dispatch", () => {
     expect(calls.map((c) => c.access)).toEqual(["public", "member"]);
   });
 });
+
+describe("refresh after an extension's routes change (plan task 1.5c)", () => {
+  /** A streaming route that never ends on its own; its handler may ignore `req.signal`. */
+  const streaming = (path: string, signals: Map<string, AbortSignal>) =>
+    route("GET", path, async (req) => {
+      signals.set(path, req.signal);
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode("data: hi\n\n"));
+        },
+      });
+      return new Response(body, { headers: { "content-type": "text/event-stream" } });
+    });
+  /** Reads the first chunk, then resolves with how the stream ended ("done" or "error"). */
+  const open = async (url: string) => {
+    const res = await fetch(url);
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error("A streaming response has a body");
+    await reader.read();
+    const ended = (async () => {
+      try {
+        while (!(await reader.read()).done) {}
+        return "done";
+      } catch {
+        return "error";
+      }
+    })();
+    return { ended, cancel: () => reader.cancel().catch(() => {}) };
+  };
+
+  it("aborts and closes only the requests of a route no longer served", async () => {
+    const signals = new Map<string, AbortSignal>();
+    const revoked = streaming("/plugins/p/revoked", signals);
+    const kept = streaming("/plugins/p/kept", signals);
+    let routes = [revoked, kept];
+    let revision = 0;
+    const listeners = new Set<(plugin: string) => void>();
+    const change = () => {
+      revision += 1;
+      for (const l of listeners) l("p");
+    };
+    const a = await app();
+    a.mountPlugins({
+      routes: () => routes,
+      revision: () => revision,
+      unavailable: () => false,
+      onChange: (l) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+    });
+    const port = await a.listen(0);
+    const r1 = await open(`http://127.0.0.1:${port}/plugins/p/revoked`);
+    const k1 = await open(`http://127.0.0.1:${port}/plugins/p/kept`);
+
+    // the revoked route's record is withdrawn: only its request ends, its stream closed
+    routes = [kept];
+    change();
+    expect(await r1.ended).toBe("done");
+    expect(signals.get("/plugins/p/revoked")?.aborted).toBe(true);
+    expect(signals.get("/plugins/p/kept")?.aborted).toBe(false);
+
+    // the instance is replaced (new records): the remaining request ends as well
+    routes = [streaming("/plugins/p/kept", new Map())];
+    change();
+    expect(await k1.ended).toBe("done");
+    expect(signals.get("/plugins/p/kept")?.aborted).toBe(true);
+  });
+
+  it("leaves the requests of other extensions alone", async () => {
+    const signals = new Map<string, AbortSignal>();
+    const other = { ...streaming("/plugins/q/s", signals), plugin: "q" };
+    const listeners = new Set<(plugin: string) => void>();
+    const a = await app();
+    a.mountPlugins({
+      routes: () => [other],
+      revision: () => 0,
+      unavailable: () => false,
+      onChange: (l) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+    });
+    const port = await a.listen(0);
+    const s = await open(`http://127.0.0.1:${port}/plugins/q/s`);
+    for (const l of listeners) l("p");
+    expect(signals.get("/plugins/q/s")?.aborted).toBe(false);
+    await s.cancel();
+  });
+});
+
+it("a handler that returns after its route was withdrawn answers 503 extension.unavailable", async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  let entered: () => void = () => {};
+  const started = new Promise<void>((r) => {
+    entered = r;
+  });
+  const slow = route("GET", "/plugins/p/slow", async () => {
+    entered();
+    await gate;
+    return Response.json({ ok: true });
+  });
+  let routes = [slow];
+  const listeners = new Set<(plugin: string) => void>();
+  const a = await app();
+  a.mountPlugins({
+    routes: () => routes,
+    revision: () => routes.length,
+    unavailable: () => false,
+    onChange: (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+  });
+  const res = a.inject({ method: "GET", url: "/plugins/p/slow" });
+  await started;
+  routes = [];
+  for (const l of listeners) l("p");
+  release();
+  const r = await res;
+  expect(r.statusCode).toBe(503);
+  expect(r.json().error.code).toBe("extension.unavailable");
+});

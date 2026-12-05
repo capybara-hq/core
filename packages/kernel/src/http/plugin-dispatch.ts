@@ -1,3 +1,4 @@
+import type { ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { Logger, RouteCaller } from "@capybara-hq/plugin-sdk";
@@ -46,8 +47,9 @@ export interface PluginRouteTable {
   revision(): number;
   unavailable(plugin: string): boolean | Promise<boolean>;
   /**
-   * 插件实例变化（撤销 / 替换）的通知：转发层据此中止该插件进行中请求的 `req.signal`
-   * （SSE 等长连接随之收尾，不留在旧实例上）。返回取消订阅函数。
+   * Notified when an extension's routes change (its instance revoked / replaced, or a registration
+   * withdrawn): the dispatcher then aborts the in-progress requests of that extension whose route
+   * record is no longer served (`refresh`). Returns the unsubscribe function.
    */
   onChange?(listener: (plugin: string) => void): () => void;
 }
@@ -110,8 +112,13 @@ export function createPluginRouter(routes: Route[]): PluginRouter {
  * - the handler gets `(webReq, caller)`; the Web request carries no kernel credential (`cap_at` /
  *   `cap_rt` cookies and an `Authorization` header with a `cap_pat_` / `cap_svc_` token are
  *   removed; an embed token stays);
- * - when an extension instance is revoked or replaced, the `req.signal` of that extension's
- *   in-progress requests is aborted (`abortPlugin`, triggered by the route source's `onChange`);
+ * - when an extension's routes change (the route source's `onChange`), `refresh(plugin)` aborts
+ *   the `req.signal` of each in-progress request whose route record the table no longer serves:
+ *   all of them when the instance is revoked or replaced (its records are gone), only those of a
+ *   withdrawn route when one registration's permission is revoked (plan task 1.5c); a response
+ *   already streaming is closed too (its body stream destroyed, the response ended), whether or
+ *   not the handler honours the signal, and a handler returning afterwards gets its response
+ *   replaced by 503 `extension.unavailable`. The extension's other requests keep running;
  * - a `Request` that cannot be built (e.g. a malformed Host) -> 400 `validation_failed`, not
  *   logged as an error;
  * - `req.signal` aborts only when the client disconnects before the response is written (not on
@@ -138,9 +145,12 @@ export async function registerPluginDispatch(
   getTable: () => PluginRouteTable | undefined,
   log: Logger,
   access: RouteAccessResolver,
-): Promise<{ abortAll(): void; abortPlugin(plugin: string): void }> {
-  /** In-progress request -> its extension (all aborted at shutdown; one extension's when it changes). */
-  const inFlight = new Map<AbortController, string>();
+): Promise<{ abortAll(): void; refresh(plugin: string): void }> {
+  /**
+   * In-progress request -> its route record and its response body once streaming (all aborted at
+   * shutdown; those of routes no longer served when an extension's routes change).
+   */
+  const inFlight = new Map<AbortController, Flight>();
   let stopping = false;
   // the route table, cached per route source revision (rebuilt when an extension is revoked / replaced)
   let cached: { table: PluginRouteTable; revision: number; router: PluginRouter } | undefined;
@@ -203,7 +213,8 @@ export async function registerPluginDispatch(
     // client disconnected): long-lived handlers (SSE) unsubscribe on it. A close after a finished
     // response does not abort (writableFinished is true).
     const ac = new AbortController();
-    inFlight.set(ac, route.plugin);
+    const flight: Flight = { route, withdrawn: false, res: reply.raw };
+    inFlight.set(ac, flight);
     if (stopping) ac.abort();
     reply.raw.once("close", () => {
       inFlight.delete(ac);
@@ -231,6 +242,15 @@ export async function registerPluginDispatch(
       log.error("plugin handler failed", { method: req.method, path: redactPath(path), err });
       return reply.code(500).send(errorBody("internal", "Internal error"));
     }
+    // its route stopped being served while the handler ran: the response is not passed on
+    if (flight.withdrawn) {
+      await res.body?.cancel().catch(() => {});
+      return reply
+        .code(503)
+        .send(
+          errorBody("extension.unavailable", `Route ${req.method} ${path} is not available now`),
+        );
+    }
     reply.code(res.status);
     for (const [name, value] of res.headers) {
       if (name !== "set-cookie") reply.header(name, value);
@@ -241,7 +261,9 @@ export async function registerPluginDispatch(
       await res.body.cancel().catch(() => {});
       return reply.send();
     }
-    return reply.send(Readable.fromWeb(res.body as NodeReadableStream<Uint8Array>));
+    const body = Readable.fromWeb(res.body as NodeReadableStream<Uint8Array>);
+    flight.body = body;
+    return reply.send(body);
   };
 
   await fastify.register(async (scope) => {
@@ -264,10 +286,37 @@ export async function registerPluginDispatch(
       stopping = true;
       for (const ac of [...inFlight.keys()]) ac.abort();
     },
-    abortPlugin(plugin) {
-      for (const [ac, p] of [...inFlight]) if (p === plugin) ac.abort();
+    refresh(plugin) {
+      const affected = [...inFlight].filter(([, f]) => f.route.plugin === plugin);
+      if (affected.length === 0) return;
+      const table = getTable();
+      const served = new Set(table ? table.routes() : []);
+      for (const [ac, f] of affected) {
+        if (served.has(f.route)) continue;
+        f.withdrawn = true;
+        ac.abort();
+        // a streaming response is closed: its body stream is destroyed (cancelling the handler's
+        // stream) and the response ended, so the client sees it end even if the handler ignores
+        // the signal
+        if (f.body !== undefined) {
+          f.body.unpipe(f.res);
+          f.body.destroy();
+          if (!f.res.writableEnded) f.res.end();
+        }
+      }
     },
   };
+}
+
+/** An in-progress extension request as the dispatcher tracks it. */
+interface Flight {
+  route: Route;
+  /** The response body being streamed, once the handler returned one. */
+  body?: Readable;
+  /** The raw response (ended with a withdrawn streaming body). */
+  res: ServerResponse;
+  /** Its route stopped being served (`refresh`): the request is aborted and its stream closed. */
+  withdrawn: boolean;
 }
 
 /** `decodeURIComponent`, or undefined for a malformed escape. */
