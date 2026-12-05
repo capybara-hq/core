@@ -2,7 +2,7 @@
 
 import { ObjectCard } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
-import { type ChannelConnection, channelPluginLabel } from "../lib/channels";
+import { type ChannelConnection, channelFailing, channelPluginLabel } from "../lib/channels";
 import { labelLocale } from "../lib/extension-label";
 
 /**
@@ -11,7 +11,9 @@ import { labelLocale } from "../lib/extension-label";
  * name's initial without one), the name as the link to its detail (`link: false`, a viewer who may
  * not open it: plain text), the platform's display name, then the bound agent (`agent`, left out
  * where it is implicit) and the unbound-person mode as the meta, and the running state. While it
- * fails the last error is the description and the platform leads the meta. A child of a `CardGrid`.
+ * fails (a last error on a connection not switched off: the kernel never writes the status
+ * `error`, a failing connection stays `active` while it retries) the last error is the description
+ * and the platform leads the meta. A child of a `CardGrid`.
  */
 export function ChannelCard({
   channel: c,
@@ -27,7 +29,7 @@ export function ChannelCard({
   const lang = labelLocale(useLocale());
   const platform = channelPluginLabel(c, lang);
   const rest = [...(agent !== undefined ? [agent] : []), t(`policy.${c.unboundPolicy}`)];
-  const failing = c.status === "error" && c.lastError !== null;
+  const failing = channelFailing(c);
   return (
     <ObjectCard
       avatar={{ image: c.pluginIcon ?? null }}
@@ -37,11 +39,11 @@ export function ChannelCard({
         ? { description: c.lastError as string, meta: [platform, ...rest] }
         : { description: platform, meta: rest })}
       state={
-        c.status === "active"
-          ? { label: t("status.active"), tone: "ok" }
-          : c.status === "error"
+        c.status === "disabled"
+          ? { label: t("status.disabled"), tone: "muted" }
+          : failing
             ? { label: t("status.error"), tone: "fail" }
-            : { label: t("status.disabled"), tone: "muted" }
+            : { label: t("status.active"), tone: "ok" }
       }
     />
   );

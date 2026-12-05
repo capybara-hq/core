@@ -1,5 +1,5 @@
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
@@ -216,6 +216,7 @@ describe("UI left out, on the Extension tab", () => {
   const SHA = "a".repeat(64);
   const ext = (uiDropped: unknown[]) => ({
     name: "demo",
+    provides: [],
     version: "1.0.0",
     source: "install",
     sha256: SHA,
@@ -267,13 +268,14 @@ describe("UI left out, on the Extension tab", () => {
       { id: "b-panel", ref: "conversation.panel@9", reason: "unsupported-version" },
     ]);
     expect(await screen.findByText("未生效的界面")).toBeTruthy();
-    const table = screen.getByRole("table", { name: "未生效的界面" });
-    const rows = [...table.querySelectorAll("tbody tr")].map((r) =>
-      [...r.querySelectorAll("td")].map((c) => c.textContent),
-    );
+    // a list inside the details section (a table needs a flush section of its own)
+    const list = screen.getByRole("list", { name: "未生效的界面" });
+    const rows = within(list)
+      .getAllByRole("listitem")
+      .map((r) => r.textContent);
     expect(rows).toEqual([
-      ["a-page", "nowhere.page@1", "插槽不存在"],
-      ["b-panel", "conversation.panel@9", "插槽版本不受支持"],
+      expect.stringMatching(/a-page.*nowhere\.page@1.*插槽不存在/),
+      expect.stringMatching(/b-panel.*conversation\.panel@9.*插槽版本不受支持/),
     ]);
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });

@@ -35,11 +35,21 @@ export function OrgOverrideSection({
   orgId,
   plugin,
   onDirty,
+  fields,
+  spansSections = false,
 }: {
   orgId: string;
   plugin: string;
   /** The form has unsaved changes; a stable function (it is an effect's dependency). */
   onDirty(dirty: boolean): void;
+  /**
+   * One capability section's top-level fields (multi-capability extension pages spec §2): the
+   * form draws and saves only these. The copy is still one copy of every overridable field: the
+   * first save while following takes all of them, as before.
+   */
+  fields?: readonly string[];
+  /** The overridable fields span several sections: one line says the copy covers all of them. */
+  spansSections?: boolean;
 }) {
   const t = useTranslations("extensions.overrides");
   const q = orgExtensionOverridesQuery(orgId, plugin);
@@ -58,7 +68,16 @@ export function OrgOverrideSection({
       );
     return <Skeleton rows={3} />;
   }
-  return <Loaded orgId={orgId} plugin={plugin} view={read.data} onDirty={onDirty} />;
+  return (
+    <Loaded
+      orgId={orgId}
+      plugin={plugin}
+      view={read.data}
+      onDirty={onDirty}
+      fields={fields}
+      spansSections={spansSections}
+    />
+  );
 }
 
 function Loaded({
@@ -66,11 +85,15 @@ function Loaded({
   plugin,
   view,
   onDirty,
+  fields,
+  spansSections,
 }: {
   orgId: string;
   plugin: string;
   view: OrgOverrideView;
   onDirty(dirty: boolean): void;
+  fields: readonly string[] | undefined;
+  spansSections: boolean;
 }) {
   const t = useTranslations("extensions.overrides");
   const locale = useLocale() === "zh" ? "zh" : "en";
@@ -103,7 +126,7 @@ function Loaded({
   const platformUnset =
     view.fields.length > 0 &&
     view.fields.every((f) => (f.secret ? f.platform.set === false : f.platform.value == null));
-  const values = overrideValues(view, opened.value, current.value);
+  const values = overrideValues(view, opened.value, current.value, fields);
   const changed = Object.keys(values).length > 0;
 
   useEffect(() => onDirty(current.dirty), [current.dirty, onDirty]);
@@ -191,10 +214,20 @@ function Loaded({
           <Text variant="prose" tone="muted">
             {t("followingHint")}
           </Text>
+          {spansSections && (
+            <Text variant="small" tone="muted">
+              {t("spansSections")}
+            </Text>
+          )}
         </Stack>
       ) : (
         <Stack gap={8}>
           <Text variant="prose">{t("ownConfig")}</Text>
+          {spansSections && (
+            <Text variant="small" tone="muted">
+              {t("spansSections")}
+            </Text>
+          )}
           <Stack direction="row" gap={8}>
             <Button density="dense" disabled={busy} onClick={() => setComparing((c) => !c)}>
               {t("compare")}
@@ -225,6 +258,7 @@ function Loaded({
         meta={form.meta}
         issues={error?.issues ?? viewIssues}
         disabled={busy}
+        {...(fields !== undefined && { fields })}
         onChange={(value, _entries, s) =>
           setCurrent({ value, ok: s.problems.length === 0, dirty: s.dirty })
         }

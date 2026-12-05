@@ -2,10 +2,10 @@
 
 import {
   Button,
-  type Column,
-  DataTable,
   DateTime,
   formatBytes,
+  ItemList,
+  ItemListItem,
   KeyValue,
   Stack,
   Text,
@@ -18,7 +18,7 @@ import {
   type DeploymentSettings,
   updateDeploymentSettings,
 } from "../lib/admin";
-import type { AdminExtension, ClientReportRow } from "../lib/admin-extensions";
+import type { AdminExtension } from "../lib/admin-extensions";
 import { adminOrgsQuery, deploymentSettingsQuery } from "../lib/query/admin";
 import { retryOnMountOf } from "../lib/query/client";
 import { invalidateClientSets } from "../lib/query/client-extensions";
@@ -90,35 +90,6 @@ export function AdminClientCode({ plugin }: { plugin: AdminExtension }) {
     }
   }
 
-  const fileColumns: Column<{ path: string; bytes: number }>[] = [
-    { key: "path", header: t("columns.path"), cell: (f) => f.path },
-    { key: "size", header: t("columns.size"), fit: true, cell: (f) => formatBytes(f.bytes) },
-  ];
-  const reportColumns: Column<ClientReportRow>[] = [
-    { key: "kind", header: t("columns.kind"), fit: true, cell: (r) => t(`kind.${r.kind}`) },
-    {
-      key: "contribution",
-      header: t("columns.contribution"),
-      tone: "muted",
-      fit: true,
-      cell: (r) => r.contribution ?? "—",
-    },
-    {
-      key: "where",
-      header: t("columns.where"),
-      tone: "muted",
-      fit: true,
-      cell: (r) => where(r.orgId),
-    },
-    { key: "count", header: t("columns.count"), fit: true, cell: (r) => String(r.count) },
-    {
-      key: "last",
-      header: t("columns.last"),
-      fit: true,
-      cell: (r) => <DateTime value={r.lastAt} />,
-    },
-    { key: "message", header: t("columns.message"), wrap: true, cell: (r) => r.lastMessage },
-  ];
   const state = !killSwitch.enabled ? "allStopped" : stopped ? "stoppedState" : "running";
 
   return (
@@ -153,22 +124,35 @@ export function AdminClientCode({ plugin }: { plugin: AdminExtension }) {
       <Text variant="prose" tone="muted">
         {t("stopHint")}
       </Text>
-      <DataTable
+      <ItemList
         label={t("filesTitle")}
-        columns={fileColumns}
-        rows={client.files}
-        rowKey={(f) => f.path}
+        rows={client.files.map((f) => ({ id: f.path, title: f.path, meta: formatBytes(f.bytes) }))}
       />
       <Text variant="small" tone="muted">
         {t("reportsTitle")}
       </Text>
-      <DataTable
-        label={t("reportsTitle")}
-        columns={reportColumns}
-        rows={reports}
-        rowKey={(r) => `${r.orgId ?? ""}/${r.contribution ?? ""}/${r.kind}`}
-        empty={{ title: t("noReports") }}
-      />
+      <ItemList label={t("reportsTitle")} empty={t("noReports")}>
+        {reports.map((r) => (
+          <ItemListItem
+            key={`${r.orgId ?? ""}/${r.contribution ?? ""}/${r.kind}`}
+            title={r.lastMessage}
+            marks={
+              <Text variant="small" tone="warn">
+                {t(`kind.${r.kind}`)}
+              </Text>
+            }
+            meta={
+              <>
+                {[r.contribution, where(r.orgId), t("countValue", { count: r.count })]
+                  .filter((x): x is string => x !== null)
+                  .join(" · ")}
+                {" · "}
+                <DateTime value={r.lastAt} />
+              </>
+            }
+          />
+        ))}
+      </ItemList>
     </Stack>
   );
 }

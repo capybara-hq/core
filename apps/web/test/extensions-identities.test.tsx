@@ -31,6 +31,10 @@ const api = (routes: Parameters<typeof stubApi>[0]) =>
     [`GET ${BASE}/ui/arrangement`]: () => json(200, { slots: [] }),
     [`GET ${BASE}/extension-points`]: () => json(200, { points: [] }),
     "GET /api/v1/auth/sources": () => json(200, { sources: [] }),
+    // the 渠道 and 通讯录 sections of fake-im's tab
+    [`GET ${BASE}/channels`]: () => json(200, { channels: [] }),
+    [`GET ${BASE}/agents`]: () => json(200, { agents: [] }),
+    [`GET ${BASE}/extensions/fake-im/directory`]: () => json(200, { state: null }),
     [`GET ${BASE}/extensions/fake-im/overrides`]: () =>
       json(200, {
         state: "following",
@@ -130,18 +134,19 @@ describe("the Extension tab (switch, org configuration, details)", () => {
           name: fill(p.status.switchLabel.replace("{name}", "{plugin}")),
         }),
       ).toBeTruthy();
-      const config = screen.getByRole("region", { name: p.config.title });
+      const c = msgs[locale].extensionCapability.title;
+      // fake-im's fields carry no capability hint: one 配置 section after 渠道 and 通讯录
+      const config = screen.getByRole("region", { name: c.config });
       expect(await within(config).findByRole("textbox", { name: /^url/ })).toBeTruthy();
       expect(within(config).getByRole("button", { name: m.overrides.saveLabel })).toBeTruthy();
       // Layout A: the controls first, the facts after
-      expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(
-        expect.arrayContaining([p.status.title, p.config.title, p.details.title]),
-      );
       const order = screen
         .getAllByRole("heading", { level: 2 })
         .map((h) => h.textContent)
-        .filter((t) => [p.status.title, p.config.title, p.details.title].includes(t ?? ""));
-      expect(order).toEqual([p.status.title, p.config.title, p.details.title]);
+        .filter((t) =>
+          [p.status.title, c.channel, c.directory, c.config, p.details.title].includes(t ?? ""),
+        );
+      expect(order).toEqual([p.status.title, c.channel, c.directory, c.config, p.details.title]);
       // a valid config: no notice
       expect(within(status).queryByText(m.configFirstHint)).toBeNull();
       const details = screen.getByRole("region", { name: p.details.title });
@@ -170,7 +175,7 @@ describe("the Extension tab (switch, org configuration, details)", () => {
   );
 
   it.each(["zh", "en"] as const)(
-    "switching on PUTs enabled at once; then 立即同步 is in the switch section (%s)",
+    "switching on PUTs enabled at once; then 立即同步 is in the 通讯录 section (%s)",
     async (locale) => {
       const m = msgs[locale].extensions;
       const calls = api({
@@ -188,7 +193,10 @@ describe("the Extension tab (switch, org configuration, details)", () => {
       );
       expect(await screen.findByText(fill(m.enabledToast))).toBeTruthy();
       expect(screen.queryByRole("dialog")).toBeNull();
-      await user.click(await within(status).findByRole("button", { name: fill(m.syncLabel) }));
+      const directory = screen.getByRole("region", {
+        name: msgs[locale].extensionCapability.title.directory,
+      });
+      await user.click(await within(directory).findByRole("button", { name: fill(m.syncLabel) }));
       expect(await screen.findByText(m.syncStarted)).toBeTruthy();
       expect(calls.some((c) => c.method === "POST")).toBe(true);
     },
@@ -223,9 +231,9 @@ describe("the Extension tab (switch, org configuration, details)", () => {
       expect(within(status).getByText(m.unavailableHint)).toBeTruthy();
       await userEvent.setup().click(toggle);
       expect(calls.some((c) => c.method === "PUT")).toBe(false);
-      expect(within(status).queryByRole("button", { name: fill(m.syncLabel) })).toBeNull();
+      expect(screen.queryByRole("button", { name: fill(m.syncLabel) })).toBeNull();
       expect(
-        screen.queryByRole("region", { name: msgs[locale].plugins.extensionTab.config.title }),
+        screen.queryByRole("region", { name: msgs[locale].extensionCapability.title.config }),
       ).toBeNull();
     },
   );
@@ -346,7 +354,7 @@ describe("the Extension tab (switch, org configuration, details)", () => {
       expect(within(status).getByText(m.configFirstHint)).toBeTruthy();
       // One form, no save-and-enable: the overrides form has its own save
       const config = screen.getByRole("region", {
-        name: msgs[locale].plugins.extensionTab.config.title,
+        name: msgs[locale].extensionCapability.title.config,
       });
       expect(await within(config).findByRole("textbox", { name: /^url/ })).toBeTruthy();
       expect(screen.getAllByRole("button", { name: m.overrides.saveLabel })).toHaveLength(1);
@@ -359,7 +367,7 @@ describe("the Extension tab (switch, org configuration, details)", () => {
     const status = await renderTab();
     expect(within(status).getByText(en.extensions.needsConfig)).toBeTruthy();
     expect(within(status).queryByText(en.extensions.configFirstHint)).toBeNull();
-    expect(screen.queryByRole("region", { name: en.plugins.extensionTab.config.title })).toBeNull();
+    expect(screen.queryByRole("region", { name: en.extensionCapability.title.config })).toBeNull();
   });
 
   it("an old #plugin=<name> link on /plugins goes on to that extension's page", async () => {

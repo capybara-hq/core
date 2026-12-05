@@ -53,6 +53,14 @@ export interface ChannelConnection {
   updatedAt: string;
 }
 
+/**
+ * A connection is failing when it is not switched off and its last connect or delivery failed
+ * (`lastError` set; the kernel clears it once the connection holds again). The kernel never writes
+ * the status `error`: a failing connection stays `active` while the supervisor retries.
+ */
+export const channelFailing = (c: Pick<ChannelConnection, "status" | "lastError">): boolean =>
+  c.status !== "disabled" && c.lastError !== null;
+
 /** The platform a connection reaches, for people: its plugin's display name, else the plugin id. */
 export const channelPluginLabel = (
   c: Pick<ChannelConnection, "plugin" | "pluginDisplayName">,

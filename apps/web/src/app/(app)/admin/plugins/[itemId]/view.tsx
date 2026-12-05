@@ -42,6 +42,7 @@ import {
   LicenseFact,
   PluginContents,
 } from "../../../../../components/plugin-contents/PluginContents";
+import { useDirectoryColumns } from "../../../../../components/plugins/DirectoryOrgs";
 import { PlatformExtensionTab } from "../../../../../components/plugins/PlatformExtensionTab";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { Link, useRouter, useSearchParams } from "../../../../../i18n/navigation";
@@ -538,6 +539,7 @@ function PluginDetail({
               orgId={orgId}
               label={extensionLabel(own, labelLocale(locale))}
               onDirty={guard.setDirty}
+              orgsHref={`/admin/plugins/${encodeURIComponent(item.id)}?tab=orgs`}
             />
           ) : active === "components" ? (
             <>
@@ -554,7 +556,10 @@ function PluginDetail({
               <ComponentsTab detail={detail} catalog={catalog} />
             </>
           ) : active === "orgs" ? (
-            <OrgsTab item={item} />
+            <OrgsTab
+              item={item}
+              directory={own?.provides.some((p) => p.startsWith("directory@")) ? own.name : null}
+            />
           ) : (
             <Versions
               versions={detail.versions}
@@ -719,19 +724,24 @@ function ComponentsTab({
 /**
  * The Organizations tab: who the scope gives the plugin to. Scope "all": every org, read page by
  * page (table pagination spec §2.3) under its own names in the address (`orgsPage`, `orgsSize`);
- * scope "named": the named orgs, named from the org list and paged on the client.
+ * scope "named": the named orgs, named from the org list and paged on the client. A plugin whose
+ * extension provides a directory adds each org's sync (multi-capability extension pages spec §1):
+ * its directory config (follows the platform or its own copy), people, last sync and result; an
+ * org not using the extension reads 未启用. The super admin never starts an org's sync
+ * (decision 2).
  */
-function OrgsTab({ item }: { item: CatalogItem }) {
+function OrgsTab({ item, directory }: { item: CatalogItem; directory: string | null }) {
   const t = useTranslations("catalog.admin.detail");
+  const extra = useDirectoryColumns<AdminOrgRef>(directory, (o) => o.id);
   return (
     <Stack gap={12}>
       <Text variant="prose" tone="muted">
         {t(`orgsHint.${item.scope}`, { n: item.enabledOrgs })}
       </Text>
       {item.scope === "all" ? (
-        <AllOrgsTable />
+        <AllOrgsTable extra={extra} />
       ) : item.scope === "named" ? (
-        <NamedOrgsTable ids={item.scopeOrgs} />
+        <NamedOrgsTable ids={item.scopeOrgs} extra={extra} />
       ) : null}
     </Stack>
   );
@@ -749,9 +759,9 @@ function useOrgColumns(): Column<AdminOrgRef>[] {
 }
 
 /** Every org, read page by page (the tab opens after the first paint: its first page is read then). */
-function AllOrgsTable() {
+function AllOrgsTable({ extra }: { extra: Column<AdminOrgRef>[] }) {
   const t = useTranslations("catalog.admin.detail");
-  const columns = useOrgColumns();
+  const columns = [...useOrgColumns(), ...extra];
   const initial = pagedUrlOf(useSearchParams(), ADMIN_ORG_BLANK, ORGS_PREFIX);
   const p = usePagedQuery(adminOrgsPageQuery, initial, { prefix: ORGS_PREFIX });
   return (
@@ -769,9 +779,9 @@ function AllOrgsTable() {
 }
 
 /** The named orgs, their names from the org list (an org it does not hold shows its id). */
-function NamedOrgsTable({ ids }: { ids: string[] }) {
+function NamedOrgsTable({ ids, extra }: { ids: string[]; extra: Column<AdminOrgRef>[] }) {
   const t = useTranslations("catalog.admin.detail");
-  const columns = useOrgColumns();
+  const columns = [...useOrgColumns(), ...extra];
   const oq = adminOrgsQuery();
   const orgs = useQuery({ ...oq, retryOnMount: retryOnMountOf(oq.queryKey) });
   const all = orgs.data?.orgs ?? [];

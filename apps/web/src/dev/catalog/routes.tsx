@@ -66,6 +66,7 @@ export const PAGE_ROUTES = [
   "pages/org-plugin-extension",
   "pages/plugin-full-access-disclosure",
   "pages/org-deployment-extension",
+  "pages/org-slack-extension",
   "pages/org-trajectories",
   "pages/org-evals",
   "pages/org-eval-set",
@@ -82,6 +83,9 @@ export const PAGE_ROUTES = [
   "pages/platform-permission-pending",
   "pages/platform-plugin-extension",
   "pages/platform-deployment-extension",
+  // Slack's capability sections (multi-capability extension pages spec §1) and its 登录 Sheet
+  "pages/platform-slack-extension",
+  "pages/platform-slack-login-sheet",
   // the platform audit log with one filter set: the search leading the filter row (item #47)
   "pages/platform-audit",
   // the orgs table: a head without tabs whose search stands alone above the table
@@ -90,11 +94,6 @@ export const PAGE_ROUTES = [
   "pages/collab-projects",
   "pages/collab-project",
   "pages/collab-item",
-  // the multi-capability extension page prototype of acceptance item #46
-  // (`extension-capability-prototype.tsx`), no visual spec
-  "pages/proto-extension-slack-page",
-  "pages/proto-extension-slack-org",
-  "pages/proto-extension-slack-sheet",
   // the workspace nav prototype of acceptance item #54 (`workspace-nav-prototype.tsx`), no
   // visual spec; `?role=admin|member|guest`
   "pages/proto-nav-skills",

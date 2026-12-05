@@ -1,20 +1,28 @@
 "use client";
 
-import { Sheet, Stack, Subsection, versionLabel } from "@capybara-hq/design";
-import { useQueryClient } from "@tanstack/react-query";
-import { useLocale, useTranslations } from "next-intl";
+import { Sheet, Stack, versionLabel } from "@capybara-hq/design";
+import { useQuery } from "@tanstack/react-query";
+import { useLocale } from "next-intl";
+import { useMemo } from "react";
 import type { AdminExtension } from "../lib/admin-extensions";
+import { type CapabilityGroup, capabilitySections, pointName } from "../lib/capability-sections";
 import { extensionLabel, labelLocale } from "../lib/extension-label";
 import { adminDeploymentExtensionHref } from "../lib/plugin-surface";
-import { adminExtensionsQuery, extensionChangeKeys } from "../lib/query/admin";
-import { keys } from "../lib/query/keys";
+import { extensionConfigQuery } from "../lib/query/admin";
+import { retryOnMountOf } from "../lib/query/client";
 import { ExtensionStatusMark } from "./AdminExtensionParts";
-import { useDeploymentConfig } from "./ExtensionDeploymentConfig";
+import { deploymentForm } from "./config-form/deployment";
+import {
+  CapabilitySheetBody,
+  useCapabilityConfig,
+  useCapabilityTitle,
+} from "./plugins/ExtensionCapabilitySection";
 
 /**
- * One model service's deployment config in a Sheet: the status line, the config form (its save
- * in the footer) and the org copies; its extension page (lifecycle, replicas, permissions) opens
- * from the head.
+ * One model service in a Sheet (multi-capability extension pages spec §4): the extension page's
+ * 模型服务 section drawn as a Sheet. The status line, the model-provider fields as a divided
+ * region (their save in the footer) and the org copies of those fields; the extension page
+ * (lifecycle, replicas, permissions, its other capabilities) opens from the head.
  */
 export function ModelServiceSheet({
   plugin,
@@ -27,26 +35,41 @@ export function ModelServiceSheet({
   orgId: string | null;
   onClose(): void;
 }) {
-  const t = useTranslations("admin.extensions");
   const lang = labelLocale(useLocale());
-  const qc = useQueryClient();
-  // A save may change the extension's state, the platform's models and the org's readiness.
-  const config = useDeploymentConfig({
-    name: plugin.name,
-    drainSeconds,
-    pending: plugin.status === "pending_config",
+  const titleOf = useCapabilityTitle();
+  const fq = extensionConfigQuery(plugin.name);
+  const view = useQuery({
+    ...fq,
     enabled: plugin.configurable,
-    sheet: true,
-    onChanged: () => {
-      for (const queryKey of [
-        adminExtensionsQuery().queryKey,
-        keys.deployment().adminModels(),
-        ...extensionChangeKeys(orgId),
-      ])
-        void qc.invalidateQueries({ queryKey });
-    },
-  });
+    retryOnMount: retryOnMountOf(fq.queryKey),
+  }).data;
+  const schema = useMemo(
+    () => (view?.configurable && view.fields.length > 0 ? deploymentForm(view).schema : null),
+    [view],
+  );
+  const groups = useMemo(
+    () => capabilitySections(schema, plugin.provides),
+    [schema, plugin.provides],
+  );
+  const point =
+    plugin.provides.find((p) => pointName(p) === "model-provider") ?? "model-provider@2";
+  // The model provider's fields; an unhinted package with several points keeps them in 配置
+  const group: CapabilityGroup = groups.find((g) => g.id === point) ??
+    groups.find((g) => g.id === "config") ?? { id: point, fields: [] };
   const label = extensionLabel(plugin, lang);
+  const config = useCapabilityConfig(
+    {
+      extension: plugin,
+      group,
+      groups,
+      schema,
+      label,
+      drainSeconds,
+      orgId,
+      orgsHref: null,
+    },
+    { sheet: true },
+  );
   return (
     <Sheet
       open
@@ -65,13 +88,7 @@ export function ModelServiceSheet({
     >
       <Stack gap={16}>
         <ExtensionStatusMark status={plugin.status} orgsNeedingConfig={plugin.orgsNeedingConfig} />
-        {config.notice}
-        {config.form !== null && (
-          <Subsection title={t("detail.sections.config")} variant="divided">
-            {config.form}
-          </Subsection>
-        )}
-        {config.copies}
+        <CapabilitySheetBody config={config} title={titleOf(group.id)} />
       </Stack>
     </Sheet>
   );

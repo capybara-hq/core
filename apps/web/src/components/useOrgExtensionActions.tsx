@@ -123,7 +123,8 @@ export function useOrgExtensionActions({
   });
   const startSync = useAppMutation({
     fn: (plugin: string) => syncDirectory(orgId, plugin),
-    invalidates: () => [],
+    // the 202 means a run is queued: the state is read again (and polled while it runs)
+    invalidates: (plugin) => [keys.org(orgId).directoryState(plugin)],
   });
 
   const rows: OrgExtensionRow[] = extensions.map((ext) => {

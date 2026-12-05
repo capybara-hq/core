@@ -48,15 +48,18 @@ export function overrideForm(view: OrgOverrideView): OverrideForm {
 
 /**
  * The `PUT …/overrides` `values`: non-secret fields whose value changed against `baseline`
- * (a cleared one is `null`) and secrets that were typed.
+ * (a cleared one is `null`) and secrets that were typed. With `fields` (one capability section's
+ * top-level keys) only the paths under those keys.
  */
 export function overrideValues(
   view: OrgOverrideView,
   baseline: unknown,
   value: unknown,
+  fields?: readonly string[],
 ): Record<string, unknown> {
   const values: Obj = {};
   for (const f of view.fields) {
+    if (fields !== undefined && !fields.includes(f.path.split(".")[0] ?? f.path)) continue;
     const now = getPath(value, f.path);
     if (f.secret) {
       if (now !== undefined) values[f.path] = now;

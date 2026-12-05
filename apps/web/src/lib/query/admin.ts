@@ -19,6 +19,7 @@ import {
 import {
   extensionOrgCounts,
   getAdminExtension,
+  getChannelSummary,
   getDeleteDataPreflight,
   getExtensionConfig,
   getExtensionPermissionReview,
@@ -370,6 +371,14 @@ export const extensionOrgOverridesQuery = (name: string) =>
   defineQuery({
     key: d().extensionOrgOverrides(name),
     fn: () => listExtensionOrgOverrides(name).then((r) => r.overrides),
+    freshness: "deployment",
+  });
+
+/** One extension's channel connections across orgs (the platform tab's 渠道 section). */
+export const channelSummaryQuery = (name: string) =>
+  defineQuery({
+    key: d().channelSummary(name),
+    fn: () => getChannelSummary(name),
     freshness: "deployment",
   });
 

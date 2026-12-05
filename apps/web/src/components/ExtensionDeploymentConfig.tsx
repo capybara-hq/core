@@ -37,6 +37,17 @@ interface Options {
   onChanged(): void;
   /** Drawn in a Sheet: the org copies are a divided region of their own. */
   sheet?: boolean;
+  /**
+   * One capability section's top-level fields: the form draws only these, the save sends only
+   * their paths, and 清空配置 is left to the tab (it clears every field). None: the whole config.
+   */
+  fields?: readonly string[];
+  /**
+   * Leave the org copies out (a directory merges them into its per-org sync rows, spec §2).
+   */
+  noCopies?: boolean;
+  /** The org copies note that a copy covers every overridable field of the extension. */
+  copiesSpanSections?: boolean;
 }
 
 /** The page form's options: unsaved edits are reported (the page's leave guard). */
@@ -63,6 +74,11 @@ export interface DeploymentConfigParts {
   copies: ReactNode;
   /** Unsaved changes (a Sheet asks before closing). */
   dirty: boolean;
+  /**
+   * The level of every field drawn, when they share one (the section says it once and the fields
+   * drop their own tag); `mixed` when they differ; null without fields.
+   */
+  level: "platform" | "override" | "mixed" | null;
 }
 
 interface Current {
@@ -91,6 +107,9 @@ export function useDeploymentConfig({
   enabled = true,
   onChanged,
   sheet = false,
+  fields,
+  noCopies = false,
+  copiesSpanSections = false,
 }: Options): DeploymentConfigParts {
   const te = useTranslations("admin.extensions");
   const t = useTranslations("admin.extensions.config");
@@ -105,9 +124,39 @@ export function useDeploymentConfig({
   // the form must still start over (the typed value gone, nothing left to save).
   const [saves, setSaves] = useState(0);
   const view = read.data;
-  const usable = view?.configurable === true && view.fields.length > 0;
-  const formKey = usable ? `${saves}:${JSON.stringify(view)}` : "";
-  const form = useMemo(() => (usable ? deploymentForm(view) : null), [usable, view]);
+  const fieldsKey = fields === undefined ? null : fields.join("\n");
+  /** The field paths this form draws (every path without `fields`). */
+  const own = useMemo(() => {
+    if (view === undefined) return [];
+    if (fieldsKey === null) return view.fields;
+    const keep = fieldsKey.split("\n");
+    return view.fields.filter((f) => keep.includes(f.path.split(".")[0] ?? f.path));
+  }, [view, fieldsKey]);
+  const usable = view?.configurable === true && own.length > 0;
+  // A section starts over only when its own fields changed: another section's save keeps its
+  // unsaved edits.
+  const formKey = usable
+    ? `${saves}:${
+        fieldsKey === null
+          ? JSON.stringify(view)
+          : JSON.stringify([view.schema, own, view.validated, view.issues])
+      }`
+    : "";
+  const form = useMemo(() => {
+    if (!usable) return null;
+    const f = deploymentForm(view);
+    if (fieldsKey === null) return f;
+    // One level for the whole section: it is said once in the section, not per field
+    const levels = new Set(own.map((x) => x.level));
+    if (levels.size !== 1) return f;
+    const meta = Object.fromEntries(
+      Object.entries(f.meta).map(([k, m]) => {
+        const { level: _, ...rest } = m;
+        return [k, rest];
+      }),
+    );
+    return { ...f, meta };
+  }, [usable, view, fieldsKey, own]);
   const tree = useMemo(() => (form ? buildTree(form.schema, locale) : null), [form, locale]);
   // What a save compares against: the opening value as the form reads it back.
   const opened = useMemo(() => {
@@ -117,20 +166,25 @@ export function useDeploymentConfig({
   }, [tree, form]);
   // The view's missing values are the notice's, never red errors (once the person edits, the
   // form's own checks say what is still missing); other issues show on their fields.
-  const viewIssues = useMemo(
-    () =>
-      usable && view.validated && form !== null ? nonMissingIssues(view.issues, form.value) : [],
-    [usable, view, form],
-  );
+  const viewIssues = useMemo(() => {
+    if (!usable || !view.validated || form === null) return [];
+    const all = nonMissingIssues(view.issues, form.value);
+    if (fieldsKey === null) return all;
+    const keep = fieldsKey.split("\n");
+    return all.filter((i) => keep.includes(i.path.split(".")[0] ?? i.path));
+  }, [usable, view, form, fieldsKey]);
   // The form's own state belongs to one opening (`formKey`): a new one starts over.
-  const [own, setOwn] = useState<{
+  const [state, setOwn] = useState<{
     key: string;
     current?: Current | undefined;
     error?: { message: string; issues: ConfigIssue[] } | undefined;
   }>({ key: "" });
-  const live = own.key === formKey ? own : { key: formKey };
-  const setLive = (patch: Partial<Omit<typeof own, "key">>) =>
-    setOwn((prev) => ({ ...(prev.key === formKey ? prev : { key: formKey }), ...patch }));
+  const live = state.key === formKey ? state : { key: formKey };
+  const setLive = (patch: Partial<Omit<typeof state, "key">>) =>
+    setOwn((prev: typeof state) => ({
+      ...(prev.key === formKey ? prev : { key: formKey }),
+      ...patch,
+    }));
   const [busy, setBusy] = useState(false);
   const put = useAppMutation({
     fn: (v: Parameters<typeof putExtensionConfig>) => putExtensionConfig(...v),
@@ -144,7 +198,8 @@ export function useDeploymentConfig({
     invalidates: (plugin) => [keys.deployment().extensionOrgOverrides(plugin)],
   });
 
-  if (!enabled) return { notice: null, form: null, save: null, copies: null, dirty: false };
+  const none = { notice: null, form: null, save: null, copies: null, dirty: false, level: null };
+  if (!enabled) return none;
   if (view === undefined) {
     const loading = read.error ? (
       <Stack gap={8}>
@@ -158,10 +213,9 @@ export function useDeploymentConfig({
     ) : (
       <Skeleton rows={4} />
     );
-    return { notice: null, form: loading, save: null, copies: null, dirty: false };
+    return { ...none, form: loading };
   }
-  if (!usable || form === null || tree === null || opened === null)
-    return { notice: null, form: null, save: null, copies: null, dirty: false };
+  if (!usable || form === null || tree === null || opened === null) return none;
 
   const current: Current = live.current ?? {
     value: opened.value,
@@ -169,19 +223,23 @@ export function useDeploymentConfig({
     state: { problems: opened.problems, dirty: false },
   };
   const error = live.error;
-  const body = deploymentBody(view, tree, opened.value, current.value, current.entries);
+  const body = deploymentBody(view, tree, opened.value, current.value, current.entries, fields);
   const changed = Object.keys(body.values).length > 0 || body.secretEntries.length > 0;
   // Fields left empty (inside existing items too) or lists without their minimum of items.
   const missing = [
     ...new Set(
       opened.problems
         .filter((p) => p.kind === "required" || p.kind === "minItems")
+        .filter((p) => fields === undefined || fields.includes(String(p.segments[0])))
         .map((p) => p.label),
     ),
   ];
-  const readonly = Object.values(form.meta).some((m) => m.readonly !== undefined);
+  const readonly = own.some((f) => f.readonly);
   // Something saved here (values or secrets): only that can be cleared, never the startup config.
-  const stored = view.fields.some((f) => f.source === "db");
+  // A section leaves clearing to the tab: it clears every field, not the section's.
+  const stored = fields === undefined && view.fields.some((f) => f.source === "db");
+  const levels = new Set(own.map((f) => f.level));
+  const level = levels.size === 1 ? (own[0]?.level ?? null) : "mixed";
 
   const save = async () => {
     setBusy(true);
@@ -207,9 +265,15 @@ export function useDeploymentConfig({
     }
   };
 
-  const copies = view.fields.some((f) => f.level === "override") ? (
-    <ExtensionOrgCopies name={view.plugin} variant={sheet ? "divided" : "guide"} />
-  ) : null;
+  const copies =
+    !noCopies && own.some((f) => f.level === "override") ? (
+      <ExtensionOrgCopies
+        name={view.plugin}
+        variant={sheet ? "divided" : "guide"}
+        {...(fields !== undefined && { fields })}
+        spansSections={copiesSpanSections}
+      />
+    ) : null;
 
   return {
     notice:
@@ -236,6 +300,7 @@ export function useDeploymentConfig({
           meta={form.meta}
           issues={error?.issues ?? viewIssues}
           disabled={busy}
+          {...(fields !== undefined && { fields })}
           onChange={(value, entries, state) => setLive({ current: { value, entries, state } })}
         />
         {error !== undefined && <FormError message={error.message} />}
@@ -287,6 +352,7 @@ export function useDeploymentConfig({
     ),
     copies,
     dirty: changed,
+    level,
   };
 }
 

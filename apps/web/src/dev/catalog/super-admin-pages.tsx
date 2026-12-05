@@ -16,6 +16,7 @@ import PendingView from "../../app/(app)/admin/plugins/pending/view";
 import AdminPluginsView from "../../app/(app)/admin/plugins/view";
 import AdminSettingsView from "../../app/(app)/admin/settings/view";
 import { ADMIN_PAGES as NAV } from "../../components/admin-nav";
+import { LoginMethodSheet } from "../../components/LoginMethodSheet";
 import { pathLevel } from "../../components/shell/levels";
 import { type Session, SessionContext } from "../../components/shell/session";
 import { ADMIN_ORG_BLANK, type AdminOrg, type DeploymentSettings } from "../../lib/admin";
@@ -34,9 +35,11 @@ import {
   adminOrgsQuery,
   catalogItemQuery,
   catalogItemsQuery,
+  channelSummaryQuery,
   deploymentRequestsQuery,
   deploymentSettingsQuery,
   extensionConfigQuery,
+  extensionOrgOverridesQuery,
   loginSourcesQuery,
   marketplacesQuery,
   pendingPluginsQuery,
@@ -46,6 +49,7 @@ import {
 } from "../../lib/query/admin";
 import { adminAgentQuery } from "../../lib/query/admin-items";
 import { adminComponentsQuery, componentVersionsQuery } from "../../lib/query/components";
+import { platformDirectoryOrgsQuery } from "../../lib/query/directory";
 import { deploymentGuidesQuery } from "../../lib/query/setup";
 import { meQuery } from "../../lib/query/shell";
 import { OFF_RETENTION } from "../../lib/retention";
@@ -55,6 +59,13 @@ import { COMMANDS, firstPage } from "./fixtures";
 import { ME, ORG, RECENT, seeded, T } from "./member-pages";
 import type { SuperAdminPage } from "./routes";
 import { sidebarProps } from "./shell-fixture";
+import {
+  SLACK,
+  SLACK_CHANNEL_SUMMARY,
+  SLACK_CONFIG,
+  SLACK_DIRECTORY_ORGS,
+  slackExtension,
+} from "./slack-extension";
 
 /**
  * `/dev/ui/pages/platform-<page>`: super admin pages (a list of agent templates with the owner
@@ -311,6 +322,7 @@ const extension = (name: string, label: string, over: Partial<AdminExtension>): 
     required: false,
     canonicalItemId: null,
     sourceItemIds: [],
+    provides: ["model-provider@2"],
     sha256: "a".repeat(64),
     status: "enabled",
     desired: { version: "1.2.0", sha256: "a".repeat(64), state: "enabled" },
@@ -385,6 +397,7 @@ const EXTENSIONS: AdminExtension[] = [
     source: "config",
     installSource: null,
     removable: false,
+    provides: ["identity-source@1"],
     permissions: [
       {
         category: "provides",
@@ -394,6 +407,8 @@ const EXTENSIONS: AdminExtension[] = [
       },
     ],
   }),
+  // a channel, a login and a directory in one extension, no plugin of its own (spec §1)
+  slackExtension(extension(SLACK, "Slack", {})),
 ];
 
 const config = (plugin: string): DeploymentConfigView => ({
@@ -566,14 +581,20 @@ function seededSuper(): QueryClient {
   qc.setQueryData(catalogItemQuery(MODEL_ITEM).queryKey, MODEL_DETAIL);
   qc.setQueryData(adminComponentsQuery("skill").queryKey, { components: [] });
   qc.setQueryData(adminComponentsQuery("connector_template").queryKey, { components: [] });
-  for (const name of [MODEL_EXT, DIRECTORY_EXT]) {
-    qc.setQueryData(extensionConfigQuery(name).queryKey, config(name));
+  for (const name of [MODEL_EXT, DIRECTORY_EXT, SLACK]) {
+    qc.setQueryData(
+      extensionConfigQuery(name).queryKey,
+      name === SLACK ? SLACK_CONFIG : config(name),
+    );
+    qc.setQueryData(extensionOrgOverridesQuery(name).queryKey, { overrides: [] });
     qc.setQueryData(adminExtensionOrgCountsQuery([name]).queryKey, {
       counts: [{ name, enabledOrgs: 1 }],
     });
     for (const locale of ["zh", "en"] as const)
       qc.setQueryData(deploymentGuidesQuery(name, locale).queryKey, []);
   }
+  qc.setQueryData(channelSummaryQuery(SLACK).queryKey, SLACK_CHANNEL_SUMMARY);
+  qc.setQueryData(platformDirectoryOrgsQuery(SLACK).queryKey, SLACK_DIRECTORY_ORGS);
   return qc;
 }
 
@@ -588,6 +609,8 @@ const ROUTE: Record<SuperAdminPage, string> = {
   "permission-pending": "/admin/plugins/pending",
   "plugin-extension": `/admin/plugins/${MODEL_ITEM}`,
   "deployment-extension": `/admin/plugins/extensions/${DIRECTORY_EXT}`,
+  "slack-extension": `/admin/plugins/extensions/${SLACK}`,
+  "slack-login-sheet": "/admin/settings",
   audit: "/admin/audit",
   orgs: "/admin/orgs",
 };
@@ -612,6 +635,16 @@ function Page({ page }: { page: SuperAdminPage }) {
       return <AdminPluginDetailView itemId={MODEL_ITEM} tab="extension" />;
     case "deployment-extension":
       return <AdminDeploymentExtensionView name={DIRECTORY_EXT} />;
+    case "slack-extension":
+      return <AdminDeploymentExtensionView name={SLACK} />;
+    case "slack-login-sheet":
+      // 部署设置 with Slack's 登录 Sheet open over it, as a click on 登录方式 opens it
+      return (
+        <>
+          <AdminSettingsView />
+          <LoginMethodSheet plugin={SLACK} onClose={() => {}} />
+        </>
+      );
     case "audit":
       return <AdminAuditView initial={AUDIT_FILTERED} />;
     case "orgs":
@@ -625,7 +658,7 @@ export function SuperAdminPageCatalog({ page }: { page: SuperAdminPage }) {
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
     {
       active:
-        page === "settings"
+        page === "settings" || page === "slack-login-sheet"
           ? "settings"
           : page === "agent-templates" || page === "agent-template" || page === "agent"
             ? "agents"

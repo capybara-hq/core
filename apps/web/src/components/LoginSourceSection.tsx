@@ -5,7 +5,6 @@ import {
   Callout,
   CopyField,
   Field,
-  FormSection,
   RadioGroup,
   Stack,
   SwitchField,
@@ -13,6 +12,7 @@ import {
   Textarea,
   useToast,
 } from "@capybara-hq/design";
+import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { ApiClientError } from "../lib/api";
@@ -24,93 +24,87 @@ import {
   tenantsOf,
   updateLoginSource,
 } from "../lib/login-sources";
-import { loginSourceChangeKeys } from "../lib/query/admin";
+import { loginSourceChangeKeys, loginSourcesQuery } from "../lib/query/admin";
+import { retryOnMountOf } from "../lib/query/client";
 import { useAppMutation } from "../lib/query/mutation";
 import { useErrorMessage } from "../lib/use-error-message";
 
-const head = (t: (k: string) => string) => ({
-  id: "login",
-  title: t("title"),
-  description: t("description"),
-});
-
 /**
- * The sign-in section on an identity source's Extension tab (`/admin/plugins/extensions/<name>`, login
- * extensions spec §3): the switch "show on the sign-in page" (off while the deployment config is
- * invalid or the extension is not running, with the hint), unlinked accounts (the link page or a
+ * The sign-in parts of an identity source (login extensions spec §3), drawn by its 登录 capability
+ * section on the extension page and by the 登录 Sheet on 部署设置 › 登录方式 (multi-capability
+ * extension pages spec §4): the switch "show on the sign-in page" (off while the deployment config
+ * is invalid or the extension is not running, with the hint), unlinked accounts (the link page or a
  * new account), trusted tenants (one tenant per line, named and checked by the source's tenant
  * declaration, with the trust warning) and the callback URL to register at the identity provider.
- * The switch and the radio save at once; the tenants with their own button. Every write invalidates
- * the methods, the login page's sources and the audit log.
- *
- * `source` is null for an identity source the methods list does not hold yet (an extension waiting
- * for its deployment config is not loaded): only the switch shows, off, with the hint. `"loading"`
- * draws the section's placeholder, `{ error, retry }` the failed read with a retry.
+ * The switch and the radio save at once; the tenants with their own button. Every write
+ * invalidates the methods, the login page's sources and the audit log. They draw no box: the
+ * section or the Sheet holds them.
  */
-export function LoginSourceSection({
-  source,
-}: {
-  source: LoginSource | null | "loading" | { error: unknown; retry: () => void };
-}) {
-  const t = useTranslations("loginSources.section");
-  const tc = useTranslations("common");
-  const errorMessage = useErrorMessage();
-  if (source === "loading") {
-    return (
-      <FormSection
-        {...head(t)}
-        loading={{
-          fields: [
-            { control: "switch" },
-            { control: "radio-cards", options: 2 },
-            { control: "textarea", rows: 3, help: true },
-          ],
-        }}
-      />
-    );
-  }
-  if (source !== null && "error" in source) {
-    return (
-      <FormSection {...head(t)}>
-        <Callout tone="fail" action={{ label: tc("retry"), onSelect: source.retry }}>
-          {errorMessage(source.error)}
-        </Callout>
-      </FormSection>
-    );
-  }
-  if (source === null) {
-    return (
-      <FormSection {...head(t)}>
-        <Stack gap={4}>
-          <SwitchField label={t("show")} checked={false} disabled onChange={() => {}} />
-          <Text variant="small" tone="muted">
-            {t("needsConfig")}
-          </Text>
-        </Stack>
-      </FormSection>
-    );
-  }
-  return <LoginSourceEditor key={source.plugin} source={source} />;
+
+/** An identity source's entry in the login methods, as its section reads it. */
+export type LoginSourceRead =
+  | { kind: "loading" }
+  | { kind: "error"; error: unknown; retry: () => void }
+  /**
+   * Not in the methods list yet: an extension waiting for its deployment config is not loaded, so
+   * only the switch shows, off, with the hint.
+   */
+  | { kind: "pending" }
+  /** Not in the list and not waiting for config (not running): nothing to draw. */
+  | { kind: "none" }
+  | { kind: "ready"; source: LoginSource };
+
+/** The identity source `plugin`'s entry in the login methods. */
+export function useLoginSource(plugin: string, pendingConfig: boolean): LoginSourceRead {
+  const q = loginSourcesQuery();
+  const read = useQuery({ ...q, retryOnMount: retryOnMountOf(q.queryKey) });
+  if (read.isPending) return { kind: "loading" };
+  if (read.isError) return { kind: "error", error: read.error, retry: () => void read.refetch() };
+  const source = read.data.items.find((s) => s.plugin === plugin);
+  if (source !== undefined) return { kind: "ready", source };
+  return pendingConfig ? { kind: "pending" } : { kind: "none" };
 }
 
-function LoginSourceEditor({ source }: { source: LoginSource }) {
-  const t = useTranslations("loginSources.section");
-  const lang = labelLocale(useLocale());
+/** A login source's state word for its section head: shown, waiting for config, or not shown. */
+export function useLoginMark(): (
+  read: LoginSourceRead,
+) => { status: "success" | "waiting" | "queued"; label: string } | null {
+  const t = useTranslations("loginSources.section.mark");
+  return (read) => {
+    if (read.kind === "pending") return { status: "waiting", label: t("needsConfig") };
+    if (read.kind !== "ready") return null;
+    const s = read.source;
+    if (s.enabled) return { status: "success", label: t("shown") };
+    if (s.needsConfig) return { status: "waiting", label: t("needsConfig") };
+    return { status: "queued", label: t("hidden") };
+  };
+}
+
+/** The failed read of the methods, with a retry. */
+export function LoginSourceError({ error, retry }: { error: unknown; retry: () => void }) {
+  const tc = useTranslations("common");
+  const errorMessage = useErrorMessage();
+  return (
+    <Callout tone="fail" action={{ label: tc("retry"), onSelect: retry }}>
+      {errorMessage(error)}
+    </Callout>
+  );
+}
+
+/** One write of a login source with its toast (and the tenants' server error). */
+function useLoginWrite(source: LoginSource) {
   const toast = useToast();
   const errorMessage = useErrorMessage();
-  const [draft, setDraft] = useState<string | undefined>(undefined);
   const [serverError, setServerError] = useState<string | null>(null);
   const update = useAppMutation({
     fn: (patch: LoginSourcePatch) => updateLoginSource(source.plugin, patch),
     invalidates: () => loginSourceChangeKeys(),
   });
-  const name = source.label[lang];
-
-  const save = (patch: LoginSourcePatch, done: string) =>
+  const save = (patch: LoginSourcePatch, done: string, onDone?: () => void) =>
     update.mutate(patch, {
       onSuccess: () => {
-        if (patch.trustedTenants !== undefined) setDraft(undefined);
         setServerError(null);
+        onDone?.();
         toast.success(done);
       },
       onError: (e) => {
@@ -120,7 +114,67 @@ function LoginSourceEditor({ source }: { source: LoginSource }) {
         toast.error(errorMessage(e));
       },
     });
+  return { save, pending: update.isPending, serverError, setServerError };
+}
 
+/**
+ * "Show on the sign-in page": turning off is always allowed; turning on waits for a valid
+ * deployment config and a running extension. `source` null: waiting for the config, off.
+ */
+export function LoginSwitch({ source }: { source: LoginSource | null }) {
+  const t = useTranslations("loginSources.section");
+  if (source === null) {
+    return (
+      <Stack gap={4}>
+        <SwitchField label={t("show")} checked={false} disabled onChange={() => {}} />
+        <Text variant="small" tone="muted">
+          {t("needsConfig")}
+        </Text>
+      </Stack>
+    );
+  }
+  return <LoginSwitchOf key={source.plugin} source={source} />;
+}
+
+function LoginSwitchOf({ source }: { source: LoginSource }) {
+  const t = useTranslations("loginSources.section");
+  const lang = labelLocale(useLocale());
+  const write = useLoginWrite(source);
+  const name = source.label[lang];
+  const switchOff = write.pending || (!source.enabled && (source.needsConfig || !source.available));
+  return (
+    <Stack gap={4}>
+      <SwitchField
+        label={t("show")}
+        checked={source.enabled}
+        disabled={switchOff}
+        onChange={(on) =>
+          write.save({ enabled: on }, on ? t("turnedOn", { name }) : t("turnedOff", { name }))
+        }
+      />
+      {source.needsConfig ? (
+        <Text variant="small" tone="muted">
+          {t("needsConfig")}
+        </Text>
+      ) : !source.available ? (
+        <Text variant="small" tone="muted">
+          {t("unavailable")}
+        </Text>
+      ) : null}
+    </Stack>
+  );
+}
+
+/** Unlinked accounts and trusted tenants (saved at once / with their own button). */
+export function LoginSettings({ source }: { source: LoginSource }) {
+  return <LoginSettingsOf key={source.plugin} source={source} />;
+}
+
+function LoginSettingsOf({ source }: { source: LoginSource }) {
+  const t = useTranslations("loginSources.section");
+  const lang = labelLocale(useLocale());
+  const write = useLoginWrite(source);
+  const [draft, setDraft] = useState<string | undefined>(undefined);
   const tenantLabel = source.tenant?.label[lang] ?? t("tenants.defaultTenant");
   const text = draft ?? source.trustedTenants.join("\n");
   const tenants = tenantsOf(text);
@@ -129,92 +183,69 @@ function LoginSourceEditor({ source }: { source: LoginSource }) {
     invalid === null
       ? draft === undefined
         ? null
-        : serverError
+        : write.serverError
       : invalid.reason === "pattern"
         ? t("tenants.invalidPattern", { tenant: invalid.tenant, label: tenantLabel })
         : t("tenants.neverTrusted", { tenant: invalid.tenant });
   const dirty = draft !== undefined && tenants.join("\n") !== source.trustedTenants.join("\n");
   const help = source.tenant?.help?.[lang];
-  // turning off is always allowed; turning on waits for a valid deployment config and a running
-  // extension
-  const switchOff =
-    update.isPending || (!source.enabled && (source.needsConfig || !source.available));
-
   return (
-    <FormSection {...head(t)}>
-      <Stack gap={16}>
-        <Stack gap={4}>
-          <SwitchField
-            label={t("show")}
-            checked={source.enabled}
-            disabled={switchOff}
-            onChange={(on) =>
-              save({ enabled: on }, on ? t("turnedOn", { name }) : t("turnedOff", { name }))
+    <Stack gap={16}>
+      <RadioGroup
+        label={t("signUp.label")}
+        variant="card"
+        value={source.signUp}
+        disabled={write.pending}
+        onChange={(v) => write.save({ signUp: v as LoginSource["signUp"] }, t("saved"))}
+        options={(["link", "create"] as const).map((v) => ({
+          value: v,
+          label: t(`signUp.${v}`),
+          description: t(`signUp.${v}Hint`),
+        }))}
+      />
+      <Stack gap={8}>
+        <Field
+          label={t("tenants.label", { tenant: tenantLabel })}
+          help={help === undefined ? t("tenants.help") : `${help} ${t("tenants.help")}`}
+          {...(fieldError === null ? {} : { error: fieldError })}
+        >
+          <Textarea
+            rows={3}
+            value={text}
+            {...(source.tenant?.placeholder !== undefined && {
+              placeholder: source.tenant.placeholder,
+            })}
+            onChange={(e) => {
+              write.setServerError(null);
+              setDraft(e.target.value);
+            }}
+          />
+        </Field>
+        <Callout tone="warn">{t("tenants.warning")}</Callout>
+        <Stack direction="row" gap={8}>
+          <Button
+            variant="default"
+            disabled={!dirty || invalid !== null || write.pending}
+            onClick={() =>
+              write.save({ trustedTenants: tenants }, t("saved"), () => setDraft(undefined))
             }
-          />
-          {source.needsConfig ? (
-            <Text variant="small" tone="muted">
-              {t("needsConfig")}
-            </Text>
-          ) : !source.available ? (
-            <Text variant="small" tone="muted">
-              {t("unavailable")}
-            </Text>
-          ) : null}
-        </Stack>
-        <RadioGroup
-          label={t("signUp.label")}
-          variant="card"
-          value={source.signUp}
-          disabled={update.isPending}
-          onChange={(v) => save({ signUp: v as LoginSource["signUp"] }, t("saved"))}
-          options={(["link", "create"] as const).map((v) => ({
-            value: v,
-            label: t(`signUp.${v}`),
-            description: t(`signUp.${v}Hint`),
-          }))}
-        />
-        <Stack gap={8}>
-          <Field
-            label={t("tenants.label", { tenant: tenantLabel })}
-            help={help === undefined ? t("tenants.help") : `${help} ${t("tenants.help")}`}
-            {...(fieldError === null ? {} : { error: fieldError })}
           >
-            <Textarea
-              rows={3}
-              value={text}
-              {...(source.tenant?.placeholder !== undefined && {
-                placeholder: source.tenant.placeholder,
-              })}
-              onChange={(e) => {
-                setServerError(null);
-                setDraft(e.target.value);
-              }}
-            />
-          </Field>
-          <Callout tone="warn">{t("tenants.warning")}</Callout>
-          <Stack direction="row" gap={8}>
-            <Button
-              variant="default"
-              disabled={!dirty || invalid !== null || update.isPending}
-              onClick={() => save({ trustedTenants: tenants }, t("saved"))}
-            >
-              {t("tenants.save")}
-            </Button>
-          </Stack>
+            {t("tenants.save")}
+          </Button>
         </Stack>
-        {source.callbackUrl === null ? (
-          <Text variant="small" tone="muted">
-            {t("callback.missing")}
-          </Text>
-        ) : (
-          <CopyField
-            label={t("callback.label")}
-            value={source.callbackUrl}
-            help={t("callback.help")}
-          />
-        )}
       </Stack>
-    </FormSection>
+    </Stack>
+  );
+}
+
+/** The callback URL to register at the identity provider (or why there is none). */
+export function LoginCallback({ source }: { source: LoginSource }) {
+  const t = useTranslations("loginSources.section");
+  return source.callbackUrl === null ? (
+    <Text variant="small" tone="muted">
+      {t("callback.missing")}
+    </Text>
+  ) : (
+    <CopyField label={t("callback.label")} value={source.callbackUrl} help={t("callback.help")} />
   );
 }

@@ -3713,7 +3713,8 @@
       "resetDone": "Cleared the org config",
       "saveInvalid": "The config is invalid. Check the marked fields.",
       "loadFailed": "The configuration cannot be loaded.",
-      "retry": "Retry"
+      "retry": "Retry",
+      "spansSections": "This organization's copy covers every overridable field of the extension, not only this section's."
     },
     "appearanceTitle": "Appearance",
     "forceDisableLabel": "Disable {name} anyway",
@@ -3790,18 +3791,26 @@
         "label": "Callback URL",
         "help": "Register this address in the identity provider's app settings.",
         "missing": "The callback URL shows here once the deployment's public URL (http.publicUrl) is set."
+      },
+      "mark": {
+        "shown": "On the login page",
+        "hidden": "Not on the login page",
+        "needsConfig": "Needs config"
       }
     },
     "methods": {
       "title": "Login methods",
-      "description": "The login page offers third-party sign-ins in this order. Drag them or move them up and down; each method's settings are on its Extension tab in Plugins.",
+      "description": "The login page offers third-party sign-ins in this order. Drag them or move them up and down; select a method to see and change its sign-in settings.",
       "orderLabel": "Order on the login page",
       "others": "Not on the login page",
       "off": "Off",
       "needsConfig": "Needs config",
       "unavailable": "Not running",
       "empty": "No extension provides a sign-in yet.",
-      "reordered": "Login order saved."
+      "reordered": "Login order saved.",
+      "shown": "Shown",
+      "openLabel": "Sign-in settings of {name}",
+      "open": "Settings"
     }
   },
   "bind": {
@@ -5504,7 +5513,8 @@
         "sections": {
           "config": "Deployment config"
         },
-        "rawDetail": "Raw error"
+        "rawDetail": "Raw error",
+        "heartbeat": "Heartbeat"
       },
       "approve": {
         "configuredApproval": "An operator approves extensions declared in the startup configuration on the deployment.",
@@ -5573,7 +5583,8 @@
         "set": "{path} configured",
         "unset": "{path} not configured",
         "loadFailed": "The orgs' configuration cannot be loaded.",
-        "retry": "Retry"
+        "retry": "Retry",
+        "spansSections": "An organization's copy covers every overridable field of this extension; only the differences in this section's fields are listed here."
       },
       "clientCode": {
         "title": "Interface code",
@@ -5594,28 +5605,19 @@
         "noReports": "No error reports for this build.",
         "adminPages": "Admin pages",
         "deletedOrg": "Deleted organization",
-        "columns": {
-          "path": "File",
-          "size": "Size",
-          "kind": "Kind",
-          "contribution": "Component",
-          "where": "Org",
-          "count": "Count",
-          "last": "Last seen",
-          "message": "Message"
-        },
         "kind": {
           "load": "Load",
           "render": "Render",
           "event": "Event",
           "api": "Unsupported API",
           "budget": "Turned off"
-        }
+        },
+        "countValue": "{count, plural, one {# time} other {# times}}"
       },
       "tab": {
         "status": {
-          "title": "Deployment status",
-          "description": "Controls whether the platform runs this extension: {capabilities}.",
+          "title": "Running state",
+          "description": "Whether the platform runs this extension: {capabilities}. Turned off, these capabilities stop in every organization.",
           "descriptionNone": "Controls whether the platform runs this extension.",
           "switchLabel": "Run {name} on the platform"
         },
@@ -5637,7 +5639,11 @@
           "replicas": "Running replicas",
           "replicasValue": "{ok} / {n}",
           "replicasDiverged": "{ok} / {n} (out of step)"
-        }
+        },
+        "stateKey": "State",
+        "version": "Version",
+        "replicasHealthy": "{ok} / {n} healthy",
+        "clearHint": "Clears every deployment setting saved here; values from the startup configuration stay."
       },
       "dbLogin": {
         "notReady": "Database login not ready",
@@ -8409,5 +8415,145 @@
     "body": "This page has changes that are not saved. Keep editing, or discard them and leave.",
     "keep": "Keep editing",
     "discard": "Discard changes"
+  },
+  "extensionCapability": {
+    "title": {
+      "channel": "Channels",
+      "identity-source": "Sign-in",
+      "directory": "Directory",
+      "model-provider": "Model service",
+      "shared": "Shared settings",
+      "config": "Configuration"
+    },
+    "description": {
+      "channel": "Lets members talk to agents in {name}. Bot tokens are entered per connection, created on each organization's Channels page.",
+      "identity-source": "Members sign in with their {name} account. Sign-in happens before anyone enters an organization.",
+      "directory": "Syncs the {name} members into organization members every hour.",
+      "model-provider": "The models {name} provides and the settings needed to reach them.",
+      "other": "Settings of the {point} capability.",
+      "shared": "{capabilities} both read these settings.",
+      "sharedNone": "Several capabilities of the extension share these settings.",
+      "config": "The extension's deployment configuration."
+    },
+    "orgDescription": {
+      "channel": "Lets members talk to agents in {name}. Each connection is a {name} bot bound to one agent.",
+      "identity-source": "Members can sign in with their {name} account. The platform's super admin sets sign-in up; organizations have no sign-in settings.",
+      "directory": "Syncs the {name} members into this organization's members every hour; it adds and removes only members the directory added.",
+      "model-provider": "The models {name} provides. This organization can follow the platform's settings or keep its own copy."
+    },
+    "level": {
+      "platform": "These settings belong to the platform alone; organizations do not see them.",
+      "override": "Organizations may save their own values; those that do not follow the values here.",
+      "mixed": "Each field says whether organizations may override it."
+    },
+    "join": "{description} {level}",
+    "listSep": " and ",
+    "channel": {
+      "connections": "Connections",
+      "connectionsValue": "{connections} in {orgs, plural, one {# organization} other {# organizations}}",
+      "none": "No organization has created a connection yet",
+      "failing": "Failing",
+      "failingRow": "{org} · {name}: {error}",
+      "failingMark": "{n, plural, one {# connection failing} other {# connections failing}}",
+      "noConfig": "Channels have no deployment configuration here: each organization creates {name} connections on its own Channels page and binds an agent.",
+      "newInOrg": "New {name} connection in the current organization",
+      "loadFailed": "The channel connections cannot be loaded.",
+      "org": {
+        "running": "{n, plural, one {# connection running} other {# connections running}}",
+        "failingMark": "{n, plural, one {# connection failing} other {# connections failing}}",
+        "empty": "This organization has no {name} connection yet.",
+        "boundTo": "Bound to “{agent}” · {state}",
+        "new": "New {name} connection",
+        "open": "Open Channels"
+      }
+    },
+    "login": {
+      "orderHint": "The order of the sign-in methods on the login page is set in the deployment settings.",
+      "orderLink": "Deployment settings: login methods",
+      "org": {
+        "line": "This organization's members can sign in with {name} on the login page and are linked to their own accounts.",
+        "lineHidden": "The login page does not offer {name} now. Once the super admin turns it on for the platform, this organization's members can sign in with it."
+      }
+    },
+    "directory": {
+      "defaults": "Platform defaults",
+      "defaultsHint": "Organizations may override these. Organizations without their own values sync with these.",
+      "orgs": "Sync per organization",
+      "orgsHint": "The organizations using {name} whose last sync failed or did not finish. Each organization's admins start a sync in the organization.",
+      "summary": "{orgs, plural, one {# organization} other {# organizations}} · {ok} fine · {failed} failed · {people} people · next sync about {next}",
+      "truncated": "(only the first {n} organizations counted)",
+      "attention": "Organizations needing attention",
+      "attentionEmpty": "Every organization's last sync went fine.",
+      "orgsLink": "See every organization's sync on the Organizations tab",
+      "failedMark": "{n, plural, one {# organization failed to sync} other {# organizations failed to sync}}",
+      "partialMark": "{n, plural, one {# organization did not finish} other {# organizations did not finish}}",
+      "loadFailed": "The organizations' sync state cannot be loaded.",
+      "peopleValue": "{n, plural, one {# person} other {# people}}",
+      "config": {
+        "platform": "Follows the platform",
+        "own": "Own values · since {since}",
+        "ownShort": "Own values since"
+      },
+      "outcome": {
+        "synced": "Fine",
+        "partial": "Partial",
+        "removal_blocked": "Nobody removed",
+        "failed": "Failed",
+        "none": "Not synced"
+      },
+      "code": {
+        "list_failed": "listing the members failed",
+        "page_limit": "too many member pages",
+        "cursor_loop": "the member pages repeated",
+        "timeout": "the sync timed out",
+        "member_failures": "some members could not be processed",
+        "changed_during_sync": "the directory changed during the sync",
+        "no_longer_eligible": "the extension stopped being available during the sync",
+        "lock_lost": "the sync was interrupted (its lock lapsed)",
+        "unknown": "unknown reason"
+      },
+      "columns": {
+        "config": "Directory config",
+        "people": "People",
+        "last": "Last sync",
+        "result": "Result",
+        "org": "Organization"
+      },
+      "notEnabled": "Not in use",
+      "flushTitle": "Sync per organization",
+      "flushDescription": "Every organization using {name}: where its config comes from, its people, its last sync and the result. Each organization's admins start a sync in the organization.",
+      "org": {
+        "running": "Syncing",
+        "failedMark": "Sync failed",
+        "partialMark": "Sync did not finish",
+        "syncedMark": "Synced",
+        "never": "No sync has run yet.",
+        "failed": "The sync at {time} failed: {reason}.",
+        "partial": "The sync at {time} did not finish: {reason}. Nobody was removed in this round.",
+        "removalBlocked": "The sync at {time} stopped: it would have removed too many people, so nobody was removed in this round.",
+        "hintFailed": "Check this organization's directory configuration, or follow the platform again. Nobody was removed in this round.",
+        "lastRun": "Last sync",
+        "lastSuccess": "Last success",
+        "runValue": "{time} · {added} added · {removed} removed",
+        "people": "Directory members",
+        "peopleValue": "{n, plural, one {# person} other {# people}}",
+        "next": "Next sync",
+        "nextValue": "about {time}",
+        "raw": "Raw details",
+        "configTitle": "{title} configuration",
+        "configHint": "This organization's values replace the platform defaults, here only."
+      },
+      "flushEmpty": "No organization uses this extension yet.",
+      "overview": "Sync overview"
+    },
+    "sheet": {
+      "meta": "{capability} · {version}",
+      "alsoProvides": "{name} also provides {capabilities}; see everything on its extension page.",
+      "openPage": "Open the {name} extension page",
+      "loginRegion": "Sign-in",
+      "loginConfig": "Sign-in configuration",
+      "loginConfigHint": "Platform only; organizations do not see it.",
+      "notFound": "The extension of this login method cannot be found."
+    }
   }
 }
