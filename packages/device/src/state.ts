@@ -14,7 +14,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, uptime } from "node:os";
 import { basename, isAbsolute, join, normalize } from "node:path";
 import type { DeviceNetworkMode } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { DeviceMode } from "./args.js";
@@ -427,6 +427,16 @@ export function createMissingPolicyFile(dir: string): boolean {
 const POLICY_LOCK_STALE_MS = 10_000;
 const POLICY_LOCK_WAIT_MS = 2_000;
 const POLICY_LOCK_RETRY_MS = 25;
+/**
+ * Slack on the boot time: `Date.now() - os.uptime()` moves by the clock's adjustments and the
+ * uptime's whole-second rounding, so only a lock written clearly before it counts as pre-boot.
+ */
+const POLICY_LOCK_BOOT_MARGIN_MS = 5_000;
+
+/** When this machine last booted, in epoch milliseconds. */
+function bootTimeMs(): number {
+  return Date.now() - uptime() * 1000;
+}
 
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -479,17 +489,19 @@ function takeOver(lock: string, judged: { ino: number; mtimeMs: number }): void 
 /**
  * Runs `fn` holding policy.json.lock (created with O_EXCL), so a read-modify-write of the policy
  * by this program and a concurrent `capybara-device policy` never loses an update. A lock older
- * than 10 s whose holder pid no longer runs is stale and taken over; a held one is retried for
- * about 2 s, then this throws. The lock is removed at the end only while it is still this
+ * than 10 s whose holder pid no longer runs is stale and taken over, and so is a lock written
+ * before the current boot whatever its pid (after a reboot the pid may name an unrelated
+ * process); a held one is retried for about 2 s, then this throws. The lock is removed at the end only while it is still this
  * holder's file.
  */
 export function withPolicyLock<T>(
   dir: string,
   fn: () => T,
-  opts: { waitMs?: number; now?: () => number } = {},
+  opts: { waitMs?: number; now?: () => number; bootTime?: () => number } = {},
 ): T {
   const lock = policyLockPath(dir);
   const now = opts.now ?? Date.now;
+  const bootTime = opts.bootTime ?? bootTimeMs;
   const deadline = Date.now() + (opts.waitMs ?? POLICY_LOCK_WAIT_MS);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   for (;;) {
@@ -505,7 +517,8 @@ export function withPolicyLock<T>(
         // Released between the open and the stat: try again at once.
         continue;
       }
-      if (now() - st.mtimeMs >= POLICY_LOCK_STALE_MS && !holderAlive(lock)) {
+      const beforeBoot = st.mtimeMs < bootTime() - POLICY_LOCK_BOOT_MARGIN_MS;
+      if (beforeBoot || (now() - st.mtimeMs >= POLICY_LOCK_STALE_MS && !holderAlive(lock))) {
         takeOver(lock, st);
         continue;
       }

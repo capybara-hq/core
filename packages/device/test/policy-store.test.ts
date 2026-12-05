@@ -203,6 +203,30 @@ describe("withPolicyLock", () => {
     expect(existsSync(policyLockPath(dir))).toBe(true);
   });
 
+  it("takes over a lock written before the current boot even when its pid runs", () => {
+    // After a reboot the old pid can name an unrelated running process.
+    writeFileSync(policyLockPath(dir), String(process.pid));
+    const lockAt = statSync(policyLockPath(dir)).mtimeMs;
+    const opts = { now: () => lockAt + 1_000, bootTime: () => lockAt + 60_000 };
+    expect(withPolicyLock(dir, () => "ran", opts)).toBe("ran");
+    expect(existsSync(policyLockPath(dir))).toBe(false);
+  });
+
+  it("respects a fresh lock of a running pid written after the current boot", () => {
+    writeFileSync(policyLockPath(dir), String(process.pid));
+    const lockAt = statSync(policyLockPath(dir)).mtimeMs;
+    const opts = { waitMs: 0, now: () => lockAt + 1_000, bootTime: () => lockAt - 60_000 };
+    expect(() => withPolicyLock(dir, () => 0, opts)).toThrow(/another capybara-device/);
+    expect(readFileSync(policyLockPath(dir), "utf8")).toBe(String(process.pid));
+  });
+
+  it("keeps a lock written within the boot-time margin", () => {
+    writeFileSync(policyLockPath(dir), String(process.pid));
+    const lockAt = statSync(policyLockPath(dir)).mtimeMs;
+    const opts = { waitMs: 0, now: () => lockAt + 1_000, bootTime: () => lockAt + 1_000 };
+    expect(() => withPolicyLock(dir, () => 0, opts)).toThrow(/another capybara-device/);
+  });
+
   it("a holder whose lock was taken over leaves the new holder's lock alone", () => {
     withPolicyLock(dir, () => {
       // Another process judged this lock stale and took it over.
