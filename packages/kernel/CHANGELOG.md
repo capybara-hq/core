@@ -1,5 +1,60 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.152
+
+### Minor Changes
+
+- 8b436c3: Extensions declare the `net.privateEndpoints` aliases they may use:
+  `permissions.net.privateEndpoints: [{ alias, purpose: { zh, en } }]` (at most 10 aliases; the
+  purpose is required). Each alias matches the new `PRIVATE_ENDPOINT_ALIAS_RE`: lower-case words of
+  letters and digits joined by single hyphens, at most 63 characters. The kernel config's alias rule
+  is now the same, so an alias such as `a-` or `a--b`, which has no environment form, is refused
+  there too. Each alias is one sensitive, isolatable, blocking permission key
+  `permissions.net.privateendpoints:<alias>` (new catalog family; `PERMISSION_CATALOG_VERSION` is 3,
+  so every review hash and the Compose bootstrap preseed change), shown as sensitive in the legacy
+  approval views too (its own "privateEndpoints" group, reason `private_endpoint`).
+  
+  The permission review route and `capybara extensions review` show, beside the review, each
+  declared alias with the origin this deployment's alias of that name grants the plugin, and every
+  alias that lists the plugin without its declaring it (admitted in shadow mode only). That
+  deployment config is not part of the review hash. The admin overview's private endpoint list
+  reports such undeclared aliases too (kind `undeclared`, never blocking yet).
+  
+  Shadow mode: aliases still admit the plugins they list; the enforcing cutover (plan task 1.5a)
+  admits only a plugin whose revision grant holds the alias key. The manifest fixes the alias name:
+  configure exactly `object-store`, `llm-gateway`, `e2b`, `telegram-api` or `web-gateway`
+  (docs/deploy/upgrade.md).
+  
+  Upgrade notes: a kernel without this release refuses a plugin version that declares an alias, so
+  upgrade the kernel before such plugins. Upgrading a plugin that is not a bootstrap plugin to the
+  version that declares an alias needs a new approval even when the deployment configures no alias:
+  the new key holds the upgrade until a super admin approves it.
+
+### Patch Changes
+
+- 2517f96: Kernel consumers of approved extension permissions (lifecycle and usage hook subscribers, declared
+  device services, isolated broker grants, the client build query, the disabled-extension inbox,
+  storage's plugin list and erasure's extension history) read them through one module,
+  `extensions/approved-permissions.ts`, which the enforcing cutover re-implements on revision grants.
+  No behavior change.
+- 31fc65b: A deployment config save or an org copy save no longer fails on fields that were already missing before it, at paths it did not touch (one capability section saved while another is incomplete): the save is stored and the extension stays pending configuration, or the org needs configuration, until they are given. A new org copy may be saved without the secrets the platform holds. A save never makes a config that loads unloadable, invalid values that are sent still fail, and an org whose effective config is incomplete still gets no call. A refinement over an incomplete object is checked once the object is complete.
+- 9be6b61: Withdrawing a revoked registration now aborts only its own in-flight work: the tool, hook and
+  provider calls entered under the revoked key (through the instance's in-flight tracker, ending with
+  `RegistrationWithdrawnError`; channel webhooks and file previewers included) and the requests of a
+  revoked route, whose connection is closed and whose late result becomes 503
+  `extension.unavailable`. The extension's other in-flight work keeps running. Replacing or removing
+  an instance keeps its behaviour: route requests see `req.signal` abort and a handler that still
+  returns has its response sent. A request whose route stops being served while its body uploads
+  answers 503 without reaching the handler. The model sees `PLUGIN_WITHDRAWN_TOOL_ERROR` for an
+  aborted tool call. Takes effect once revocation is enforced (plan task 1.5a).
+- cd5154d: Members can connect channels to agents they own: they see every channel connection of the org
+  (others' without config or secrets), change and remove only their own, and never set the unbound
+  policy or webhook inbound. The org switch `channelsMemberConnect` (on by default; an API token or
+  the Platform tool may only turn it off) stops new member connections.
+- b885a3a: From 600 up the search on every page with tabs leads the filter row under the description, left-aligned, and the tabs stand alone on their row with the divider across the whole content column (option A, #54 acceptance; it replaces the search at the tabs row's right end). The plugins page drops its pointer to 组织设置 → 外观, and 文件预览 moves to 组织设置 → 外观 as its own section: org admins reorder and switch previewers there, members read the order. Members may now read the org's file previewer order (`GET /api/v1/orgs/:orgId/file-previewers` and the Platform `extensions.previewers` need `ui.use`); changing it stays with org admins.
+- Updated dependencies [8b436c3]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.106
+
 ## 0.1.0-rc.151
 
 ### Minor Changes
