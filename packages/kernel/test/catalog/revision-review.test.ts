@@ -847,9 +847,13 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     }
     expect(res.statusCode, res.body).toBe(409);
     expect(res.json()).toMatchObject({ error: { code: "extension.permission_review_stale" } });
-    // the extension is back on 1.1.0, 1.0.0 has no grant and the platform did not move
+    // the extension is back on 1.1.0, the review recorded no grant of 1.0.0 and the platform did
+    // not move (the host's load while 1.0.0 was installed may have granted it automatically: this
+    // test deployment runs with autoApprove)
     expect(await installRow("rr-late")).toMatchObject({ version: "1.1.0" });
-    expect((await grantRows("rr-late")).map((g) => g.version)).toEqual(["1.1.0"]);
+    expect(
+      (await grantRows("rr-late")).filter((g) => g.source !== "auto").map((g) => g.version),
+    ).toEqual(["1.1.0"]);
     const updated = await db
       .selectFrom("audit_events")
       .select("action")
