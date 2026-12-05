@@ -101,7 +101,7 @@ export default defineExtension(
       ctx.queue.define("jobs", async (data: unknown) => {
         probe.jobs.push(data);
       });
-      // 理会 ctx.signal 的慢任务：300ms 后结束，ctx.signal 中止就提前结束
+      // a slow job that honors ctx.signal: done after 300 ms, earlier when ctx.signal aborts
       ctx.queue.define("slowjobs", async () => {
         probe.slowStarted += 1;
         await new Promise<void>((resolve) => {
