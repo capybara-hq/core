@@ -268,6 +268,15 @@ export const KC_EXCEPTIONS: readonly KcException[] = [
   },
   {
     rule: "kc-lock",
+    path: "packages/kernel/src/db/extension-login-provisioner.ts",
+    within: "lockDatabaseAcl",
+    reason:
+      "the provisioner's own session (a plain pg client outside the kernel transaction host) " +
+      "serialises its GRANT / REVOKE CONNECT on the database's single pg_database row for the " +
+      "rest of its transaction; concurrent reconciles fail with tuple concurrently updated otherwise",
+  },
+  {
+    rule: "kc-lock",
     path: "packages/kernel/src/extensions/migrate-lock.ts",
     reason:
       "the extension migration runner's advisory lock serialises an extension's migrations " +

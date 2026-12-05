@@ -265,7 +265,12 @@ Moving a deployment from one login to split roles is a supported transition, run
    to the provisioner, writes the login rows and the `split` marker. The reconcile then gives every
    login a fresh password sealed in PostgreSQL: a password from before stops working. A database
    already in split mode is left alone, so a later `init` with the URL still set converts nothing.
-5. `docker compose up -d`, then remove the bootstrap administrator URL from `.env`.
+5. `docker compose up -d`, then set the bootstrap administrator URL in `.env` to an empty value
+   (`CAPYBARA_DB__EXTENSION_PROVISIONING_URL=`). An `init` on a converted database never connects
+   with it, so a stale or default value cannot break a later upgrade. A Compose deployment on an
+   external database keeps its own overrides for the `db-roles` service (pointed at the external
+   cluster, or in a profile that never runs) when a later release makes split roles the Compose
+   default.
 
 A deployment that already ran split roles with password files (`db.extensionCredentialsDir`) moves
 the same way: those keys and `db.extensionsUrl` are gone from the config (the new release refuses

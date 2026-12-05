@@ -184,6 +184,16 @@ async function transaction<T>(client: pg.ClientBase, run: () => Promise<T>): Pro
   }
 }
 
+/**
+ * Inside a transaction: serializes changes to the database's ACL (one `pg_database` row) across
+ * provisioner sessions until the transaction ends.
+ */
+async function lockDatabaseAcl(client: pg.ClientBase): Promise<void> {
+  await client.query(
+    "select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('capybara-extension-connect-grant'))",
+  );
+}
+
 /** Inside a transaction: act as `role`, with the provisioner's search path. */
 async function asRole<T>(client: pg.ClientBase, role: string, run: () => Promise<T>) {
   await client.query(`set role ${id(role)}`);
@@ -547,13 +557,23 @@ export async function provisionExtensionLogin(
       await client.query(`alter role ${login} login`);
 
       // PUBLIC has no CONNECT. Without the grant option PostgreSQL only warns, so check.
-      await client.query(`grant connect on database ${id(target.database)} to ${login}`);
-      const { rows: connect } = await client.query<{ grantor: string; privilege: string }>(
-        `select pg_catalog.pg_get_userbyid(a.grantor) as grantor, a.privilege_type as privilege
-         from pg_catalog.pg_database d, pg_catalog.aclexplode(d.datacl) a
-         where d.datname = pg_catalog.current_database() and a.grantee = $1::oid`,
-        [role.oid],
-      );
+      const databaseGrants = async () =>
+        (
+          await client.query<{ grantor: string; privilege: string }>(
+            `select pg_catalog.pg_get_userbyid(a.grantor) as grantor, a.privilege_type as privilege
+             from pg_catalog.pg_database d, pg_catalog.aclexplode(d.datacl) a
+             where d.datname = pg_catalog.current_database() and a.grantee = $1::oid`,
+            [role.oid],
+          )
+        ).rows;
+      let connect = await databaseGrants();
+      if (!connect.some((g) => g.grantor === target.provisioner && g.privilege === "CONNECT")) {
+        // Every grant rewrites the database's one pg_database row: concurrent reconciles of other
+        // extensions would fail with "tuple concurrently updated", so they take turns.
+        await lockDatabaseAcl(client);
+        await client.query(`grant connect on database ${id(target.database)} to ${login}`);
+        connect = await databaseGrants();
+      }
       const own = (grant: { grantor: string; privilege: string }) =>
         grant.grantor === target.provisioner && grant.privilege === "CONNECT";
       if (!connect.some(own)) {
@@ -793,6 +813,7 @@ export async function purgeExtensionLogin(
         if (namespace) await client.query(`drop schema ${id(schema)} cascade`);
         await client.query(`drop owned by ${id(login)}`);
       });
+      await lockDatabaseAcl(client);
       await client.query(`revoke connect on database ${id(target.database)} from ${id(login)}`);
       try {
         await client.query(`drop role ${id(login)}`);
