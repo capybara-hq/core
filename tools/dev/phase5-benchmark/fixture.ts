@@ -63,6 +63,8 @@ const config = KernelConfigSchema.parse({
     mode: "split",
     rls: mode === "enforce" ? "enforce" : "off",
     poolMax: 10,
+    // the worker role reconciles extension logins in split mode
+    provisionerUrl: conn("capybara_provisioner"),
   },
   redis: { url: `redis://127.0.0.1:${BENCH_REDIS_PORT}/${BENCH_REDIS_DB}` },
   roles: ["api", "worker"],
@@ -108,6 +110,15 @@ await migrateAll(
   },
   fixtureTrust,
 );
+// The one-shot transfer records no handoff relation; record each as the login reconcile does,
+// since split mode relays only from the recorded OID and owner.
+await probe.query(`INSERT INTO capybara.extension_handoff_tables (schema_name, handoff_oid, handoff_owner)
+  SELECT n.nspname, c.oid, pg_catalog.pg_get_userbyid(c.relowner)
+  FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE c.relname = '_capybara_effect_handoff' AND c.relkind = 'r'
+    AND n.nspname ~ '^plugin_[a-z][a-z0-9_]{1,40}$'
+  ON CONFLICT (schema_name) DO UPDATE
+    SET handoff_oid = excluded.handoff_oid, handoff_owner = excluded.handoff_owner`);
 if (mode === "off") {
   // The #1279 control had dark policies. Reproduce that state in this disposable database.
   await probe.query(`
