@@ -23,7 +23,7 @@ describe("template forms per size class", () => {
       "minmax(0, 1fr)",
     );
     const columns =
-      '.cb-template:not([data-template="SettingsPage"], [data-template="DetailPage"]):has(.cb-form-section ~ .cb-form-section ~ .cb-form-section) .cb-form-section:not([data-layout="stacked"])';
+      '.cb-template:not([data-template="SettingsPage"]):has(.cb-form-section ~ .cb-form-section ~ .cb-form-section) .cb-form-section:not([data-layout="stacked"])';
     expect(
       decl("templates.css", columns, "grid-template-columns", "cb-body (min-width: 792px)"),
     ).toBe("240px minmax(0, 1fr)");

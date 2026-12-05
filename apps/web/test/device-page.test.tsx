@@ -279,15 +279,15 @@ describe("one device page for every provider", () => {
     expect(plate().textContent).toContain(Z.state.unavailable);
   });
 
-  it("概览 is stacked sections: about, network, files, then the danger zone", async () => {
+  it("概览 is sections in columns: about, network, files, then the danger zone", async () => {
     await renderDevice(dev({ provider: "device-local", online: true, report: REPORT }));
     await screen.findByRole("tab", { name: E.detail.tabOverview });
     const ids = [...document.querySelectorAll('[data-part="form-section"]')].map((s) => s.id);
     expect(ids).toEqual(["about", "network", "files"]);
     const template = document.querySelector('[data-template="DetailPage"]') as HTMLElement;
-    // a DetailPage stacks its sections at every count (design spec §5.2)
-    expect(formSectionLayout(template)).toBe("stacked");
-    // the danger zone is the sections' sibling, so it spans their width
+    // three sections: the template stands them in two columns (spec §5.3 "Columns by count")
+    expect(formSectionLayout(template)).toBe("columns");
+    // the danger zone is the sections' sibling, so it lines up with their field column
     const zone = document.querySelector('[data-part="danger-zone"]') as HTMLElement;
     expect(zone.parentElement).toBe(document.getElementById("files")?.parentElement);
     expect(findNestedBoxes(document.body)).toEqual([]);

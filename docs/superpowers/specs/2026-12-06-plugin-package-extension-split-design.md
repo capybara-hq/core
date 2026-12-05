@@ -175,13 +175,12 @@ Examples (prototype `?ext=`): Slack → 运行状态 · 渠道 · 登录 (its fi
 point, no fields) → 运行状态 · 扩展详情; a third-party extension with no point and two fields → 运行状态 ·
 配置 · 扩展详情.
 
-**One layout whatever the section count.** Recommendation: the extension page is always one
-column, each section's head above its card. The template does it, not a page prop: a
-**`DetailPage` stacks its `FormSection`s at every count**, like `SettingsPage` (whose sub-nav is the
-title column). A detail page already has a nameplate and a centred column; a 240 title column
-beside each card takes width from the fields (Slack's login section) and is what made two
-extensions of the same kind look like different pages. `FormPage` and `ListPage` keep "Columns by
-count".
+**Layout by section count (unchanged template rule).** The extension page is a `DetailPage` and
+follows the template's standing rule: fewer than three `FormSection`s stack, three or more go two
+columns (each section's title beside its card). Extensions of the same kind look alike because
+their sections come from the same generic derivation (§3), not from a one-column override.
+(2026-12-06: the maintainer restated this rule; the earlier "DetailPage stacks at every count"
+recommendation, shipped in core#1540, was reverted.)
 
 - Design package: `section-layout.ts` returns `stacked` for `data-template="DetailPage"`, the
   `templates.css` rule excludes it, spec §5.3 records the exception next to SettingsPage's, the
@@ -308,7 +307,8 @@ Two small kernel changes come from the issues this design settles, not from the 
 The maintainer reviewed the prototype and took the recommendation on every open question:
 
 1. The package tab is **范围**.
-2. **Every DetailPage stacks its `FormSection`s** at every count (a template rule, §3).
+2. ~~Every DetailPage stacks its `FormSection`s at every count~~ (withdrawn 2026-12-06: the
+   template keeps "fewer than three stack, three or more two columns", §3).
 3. **卸载扩展 and 清空配置** are in the extension page head's **⋯ menu**; 卸载 stays disabled with its
    reason while the extension runs.
 4. Members get **no 权限 tab** on the package page.
@@ -324,15 +324,17 @@ Decision log:
   inside section-nav layouts is a separate generic fix (core#1533), outside this design.
 - 2026-12-06 (maintainer, after the plan core#1535): decision 7 is about the models pages' content
   and entries, not the template's layout rule. A models detail page (`/admin/models/<plugin>`,
-  `/settings/models/<plugin>`) that restacks under "every DetailPage stacks its sections" is fine;
-  its baselines are re-rendered.
+  `/settings/models/<plugin>`) keeps the template's layout rule.
+- 2026-12-06 (maintainer): the layout rule was never meant to change: fewer than three sections
+  stack, three or more go two columns. The "DetailPage stacks at every count" change (core#1540,
+  wave D) is reverted; the device page and other detail pages are two columns again.
 
 ## Rollout
 
 1. core#1532: the spec and the `/dev/ui` prototype (`pages/proto-pkg-*`, no visual spec).
 2. The plan `docs/superpowers/plans/2026-12-06-plugin-package-extension-split.md`, after
    core#1533 (it touches the `/plugins` pages) merges.
-3. Implementation in the plan's waves: K (the guide `capability` field), D (DetailPage stacks),
+3. Implementation in the plan's waves: K (the guide `capability` field), D (DetailPage stacks; reverted 2026-12-06),
    W-platform, W-org, then hrefs, redirects and wording. The last web wave removes the prototype.
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
 
@@ -357,8 +359,8 @@ Decision log:
   writing-extensions and writing-extension-ui mention the Extension tab and get the same edit. The
   component management spec's line "Its Extension tab holds deployment status, permissions and
   config" is superseded by this design.
-- **Mobile and shells:** the size-class adaptation stays in the template: "DetailPage stacks its
-  sections" is a design template rule (design spec §5.3), never a page branch.
+- **Mobile and shells:** the size-class adaptation stays in the template (design spec §5.3), never a
+  page branch.
 - **Extensions:** "an org call carries its effective config" is unchanged; the org extension page
   edits the same org config.
 - **Plugins and the catalog:** "the review binds the revision grant" is unchanged; consent stays
