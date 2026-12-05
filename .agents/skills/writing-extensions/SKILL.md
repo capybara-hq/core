@@ -23,9 +23,11 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   model providers. Failed isolation refuses activation. Lifecycle changes never restart. Migrations
   expand during replica overlap and contract in a later release after old readers and writers are
   fenced and queued work is drained or transferred. Split `ctx.db` pools authenticate directly as
-  the resolved extension login and are bounded per active instance, with its schema followed by
+  the resolved extension login, whose kernel-generated password is sealed in PostgreSQL and
+  rotated intent first, and are bounded per active instance, with its schema followed by
   `public` in `search_path`. The host closes them with the instance. Never change roles on a shared
-  connection.
+  connection. In split mode an extension without a ready login stays off. The isolated child never
+  holds a database password: the gate authenticates for it with per-connection lane tokens.
   Bootstrap plugins are pinned in `packages/kernel/bootstrap.json`
   (required ones are `builtin`; `builtin: true` entries are builtin but imported after the
   extensions load and may fail without stopping the start; the required / builtin set is exactly
