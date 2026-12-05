@@ -428,7 +428,7 @@ export const PLUGIN_CATALOG: OrgCatalogItem[] = (
   request: null,
 })) as OrgCatalogItem[];
 
-/** The org's file previewers (组织设置 › 外观 › 文件预览): a document and a page previewer. */
+/** The org's file previewers (Org settings › Appearance › File previewers): a document and a page previewer. */
 const PREVIEWERS: OrgFilePreviewer[] = [
   { id: "docx", title: { zh: "Word 文档", en: "Word document" }, disabled: false },
   { id: "html-page", title: { zh: "网页", en: "Web page" }, disabled: true },
@@ -502,7 +502,7 @@ export function seeded(): QueryClient {
   qc.setQueryData(orgCatalogQuery(ORG).queryKey, { items: PLUGIN_CATALOG });
   qc.setQueryData(orgExtensionsQuery(ORG).queryKey, { extensions: [] });
   qc.setQueryData(orgMarketplaceEntriesQuery(ORG, "", "").queryKey, { items: [] });
-  // 组织设置 › 外观: the built-in theme only, no arrangement, two file previewers (one off)
+  // Org settings › Appearance: the built-in theme only, no arrangement, two file previewers (one off)
   qc.setQueryData(orgThemesQuery(ORG).queryKey, {
     themes: [],
     resolved: null,
@@ -570,7 +570,7 @@ function Page({ page }: { page: MemberPage }) {
 export function MemberPageCatalog({ page }: { page: MemberPage }) {
   const [client] = useState(seeded);
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
-    // the fixture sidebar's merged Skills · Connectors entry stands for the 个性化 sub-pages
+    // the fixture sidebar's merged Skills · Connectors entry stands for the Customize sub-pages
     {
       active:
         page === "skills" || page === "connectors" || page === "plugins"

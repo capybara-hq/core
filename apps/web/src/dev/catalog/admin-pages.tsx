@@ -446,7 +446,7 @@ function seededAdmin(): QueryClient {
     valid: true,
   });
   qc.setQueryData(orgCatalogQuery(ORG).queryKey, { items: PLUGIN_CATALOG });
-  // 组织设置 › 模型: its section tabs (模型 / 用途默认) over an org without providers yet
+  // Org settings › Models: its section tabs (models / purpose defaults) over an org without providers yet
   qc.setQueryData(orgPurposesQuery(ORG).queryKey, { purposes: [] });
   qc.setQueryData(allModelsQuery(ORG).queryKey, { providers: [] });
   qc.setQueryData(modelsCatalogQuery(ORG).queryKey, { providers: [] });

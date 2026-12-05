@@ -12,7 +12,7 @@ import { uiLocale } from "../lib/ui";
 import { useErrorMessage } from "../lib/use-error-message";
 
 /**
- * The org's file previewers (`file-preview@1`, UI refresh B Task 11) on 组织设置 › 外观 (workspace
+ * The org's file previewers (`file-preview@1`, UI refresh B Task 11) on Org settings › Appearance (workspace
  * nav decision 2026-12-05): one row per previewer of an enabled extension, in the org's order; for
  * an org admin (`canEdit`) with up / down and an enable switch, every change saved at once (PUT);
  * for a member the same rows read-only, each with its state. Hidden when no enabled extension

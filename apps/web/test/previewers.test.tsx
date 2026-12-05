@@ -168,7 +168,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Workspace nav decision 2026-12-05: 文件预览 lives on 组织设置 › 外观, not on /plugins
+// Workspace nav decision 2026-12-05: file previewers live on Org settings › Appearance, not on /plugins
 const appearanceRoutes = (items: OrgFilePreviewer[]) => ({
   [`GET ${BASE}/themes`]: () =>
     json(200, { themes: [], resolved: null, org: { id: null, personal: "allowed" } }),

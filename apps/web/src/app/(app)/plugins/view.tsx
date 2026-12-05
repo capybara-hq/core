@@ -73,7 +73,7 @@ import NotFound from "../not-found";
  * the plugin's detail, where Overview owns the plugin's switch and the Extension tab the
  * extension's. Under it, Deployment extensions: the extensions without a single canonical plugin
  * (declared in the startup configuration, or shipped by several plugins), each opening its own page
- * (`/plugins/extensions/<name>`); then the org's default providers (its file previewers are on 组织设置 › 外观). The
+ * (`/plugins/extensions/<name>`); then the org's default providers (its file previewers are on Org settings › Appearance). The
  * head keeps Upload and the Marketplace tab (spec §5.1; left out while the deployment keeps the entries from orgs). An old link to
  * an extension (`#plugin=<name>`, the retired `/extensions` page's Sheet, which redirects here)
  * goes on to that extension's tab. From the query cache (the layout prefetched the catalog, the

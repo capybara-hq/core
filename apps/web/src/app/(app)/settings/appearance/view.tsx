@@ -51,8 +51,8 @@ const FOLLOW = "platform";
  * offered to the org with the org admin's switch each (the platform default theme is locked on);
  * 默认主题: 跟随平台 or a theme on in the org, and 允许成员自选 (off locks the personal picker).
  * Then the org's arrangement of extension UI (ui-slots spec §5, client extensions spec §6.3):
- * 替换 (侧边栏品牌 / 新对话主视觉) and 界面位置 (hide and order per slot), each saved at once; then
- * 文件预览, the org's order of file previewers (moved here from /plugins, workspace nav decision
+ * Replacements (sidebar brand / new conversation hero) and UI placement (hide and order per slot),
+ * each saved at once; then File previewers, the org's order of file previewers (moved here from /plugins, workspace nav decision
  * 2026-12-05). Members read it all, without controls that act (roles everywhere). From the query cache: the
  * org's themes (the page), the theme components, the arrangement and the file previewers (sections).
  */

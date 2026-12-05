@@ -70,7 +70,7 @@ class SkillFilePreviewQueryDto extends createZodDto(
  *   skill file browser spec): the same for one file of a skill version, visibility as
  *   `GET /skills/:id` (404 `skill.not_found`, `skill.file_not_found`; a changed object 409
  *   `skill.file_changed`); an embed previewer's token takes `{ skillId, version, path }`;
- * - `GET /api/v1/orgs/:orgId/file-previewers` (`ui.use`: members read it on 组织设置 › 外观, as the
+ * - `GET /api/v1/orgs/:orgId/file-previewers` (`ui.use`: members read it on Org settings › Appearance, as the
  *   UI arrangement) and `PUT` (`org.extensions.manage`) → `{ items }`: the org's order; PUT lists
  *   `{ plugin, id, disabled }` first-to-last, the rest follow.
  */

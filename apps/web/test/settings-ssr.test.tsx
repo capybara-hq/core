@@ -525,7 +525,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(browser).toEqual([]);
   });
 
-  // 文件预览 lives on 组织设置 › 外观 (workspace nav decision 2026-12-05)
+  // File previewers live on Org settings › Appearance (workspace nav decision 2026-12-05)
   const APPEARANCE: Routes = {
     ...ROUTES,
     [`GET ${O}/themes`]: () =>

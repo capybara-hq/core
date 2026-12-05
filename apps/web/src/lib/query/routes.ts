@@ -1595,7 +1595,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/settings/appearance",
     // Members read it: the org's themes and setting, the theme components with their switches,
-    // the arrangement of extension UI (替换, 界面位置) and the file previewers (文件预览).
+    // the arrangement of extension UI (replacements, placement) and the file previewers.
     queries: ({ orgId, me }) =>
       orgId === null || !atLeast(me, "member")
         ? []

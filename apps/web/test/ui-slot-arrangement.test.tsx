@@ -209,7 +209,7 @@ describe("/plugins carries no arrangement", () => {
     });
   }
 
-  // Workspace nav decision 2026-12-05: the pointer to 外观 is gone, with no replacement copy
+  // Workspace nav decision 2026-12-05: the pointer to Appearance is gone, with no replacement copy
   it("an org admin finds neither the arrangement nor a pointer to 组织设置 › 外观", async () => {
     resetNavigation("/plugins");
     const calls = pluginsApi();
