@@ -1,7 +1,8 @@
 // A head without tabs gives its search to the filter row (design spec §4.2 row 4, §5.1 "Filters",
 // SettingsPage §5.8 "Filters"; maintainer decision 2026-12-05, acceptance item #47): from 600 the
-// search is the row's first item and the head draws no tab row; below 600 nothing changes. A head
-// with tabs, or a ListPage with a scope, keeps the search in the head's tab row.
+// search is the row's first item and the head draws no tab row; below 600 nothing changes. A
+// ListPage head with tabs, or with a scope, keeps the search in the head's tab row; a SettingsPage
+// with section tabs puts it at the end of its tabs row in the content column (item #54).
 import { cleanup, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { renderToString } from "react-dom/server";
@@ -210,15 +211,46 @@ describe("SettingsPage without section tabs", () => {
     const { container } = renderAtClass(1440, settings({ loading: { sections: [{ fields: 2 }] } }));
     expect(items(row(container) as HTMLElement)[0]).toBe("search");
   });
+});
 
-  it("with section tabs the search stays the head's", () => {
-    const tabs = [
-      { id: "a", label: "模型" },
-      { id: "b", label: "用途默认" },
-    ];
-    const { container } = renderAtClass(1440, settings({ header: { ...head(), tabs } }));
-    expect(within(pageHeader(container)).getByRole("searchbox", { name: "搜索对象" })).toBeTruthy();
-    expect(container.querySelector('[data-part="list-search"]')).toBeNull();
+describe("SettingsPage with section tabs (item #54)", () => {
+  const tabs = [
+    { id: "a", label: "插件" },
+    { id: "b", label: "插件市场" },
+  ];
+  const withTabs = () =>
+    settings({
+      header: { ...head({ path: [{ label: "settings" }, { label: "audit" }] }), tabs },
+      filters: undefined,
+    });
+
+  it.each([768, 1440])("at %i the search sits at the right end of the tabs row", (w) => {
+    const { container } = renderAtClass(w, withTabs());
+    expect(within(pageHeader(container)).queryByRole("searchbox")).toBeNull();
+    const tabRow = container.querySelector('[data-part="settings-tabs"]') as HTMLElement;
+    expect(tabRow.closest(".cb-settings-content")).not.toBeNull();
+    const field = within(tabRow).getByRole("searchbox", { name: "搜索对象" });
+    // after the tabs, in the same row
+    const tabList = within(tabRow).getByRole("tablist");
+    expect(tabList.compareDocumentPosition(field)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(row(container)).toBeNull();
+    expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+  });
+
+  it("below 600 the head keeps the search line", () => {
+    const { container } = renderAtClass(390, withTabs());
+    const head = container.querySelector('[data-part="template-head"]') as HTMLElement;
+    expect(within(head).getByRole("searchbox", { name: "搜索对象" })).toBeTruthy();
+    expect(container.querySelector('[data-part="settings-tabs-search"]')).toBeNull();
+    expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+  });
+
+  it("the tabs row's search is 240 wide at the row's end", () => {
+    const rules = parseCss(css("templates.css")).filter((r) => r.at === null);
+    expect(rules.find((r) => r.selector === ".cb-settings-tabs-search")?.decls).toMatchObject({
+      width: "240px",
+      "margin-left": "auto",
+    });
   });
 });
 

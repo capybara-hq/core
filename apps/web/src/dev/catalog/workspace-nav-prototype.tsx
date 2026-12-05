@@ -5,6 +5,9 @@ import {
   Button,
   Callout,
   CardGrid,
+  CellTitle,
+  type Column,
+  DataTable,
   Dialog,
   type DrawerNavData,
   Field,
@@ -16,6 +19,7 @@ import {
   PageLevelContext,
   RadioGroup,
   Segmented,
+  Select,
   SettingsPage,
   type SidebarNavItem,
   type SidebarProps,
@@ -199,12 +203,13 @@ function personalizeNav(role: Role): SettingsNavGroup[] {
   ];
 }
 
-// ---------- the four pages: the real pages' cards ----------
+// ---------- the four pages: as they are today ----------
 
 /**
- * The cards follow the real pages (`apps/web/src/app/(app)/{skills,connectors,channels}/view.tsx`):
- * the same `ObjectCard` fields and states in a `CardGrid`, the channel connections through the real
- * `ChannelCard`. Plugins, a DataTable today, becomes a grid of the same cards (spec §3).
+ * Each sub-page keeps its page's layout and content (`apps/web/src/app/(app)/{skills,connectors,
+ * channels,plugins}/view.tsx`): skills, connectors and channels as their `ObjectCard` /
+ * `ChannelCard` grids, plugins as its table with the Installed / Marketplace tabs, its search and the
+ * deployment extensions block (spec §3). Only the sub-nav beside them is new.
  */
 
 type Skill = {
@@ -257,11 +262,12 @@ const SKILLS: Skill[] = [
   },
 ];
 
-function SkillCards({ role }: { role: Role }) {
+function SkillCards({ role, plugin }: { role: Role; plugin: string }) {
   const admin = role === "admin";
+  const shown = SKILLS.filter((s) => plugin === "all" || (s.plugin ?? "self") === plugin);
   return (
     <CardGrid label="技能">
-      {SKILLS.map((s) => {
+      {shown.map((s) => {
         const chips = [{ label: s.owner === "org" ? "本组织" : "平台" }];
         const meta = [
           s.plugin === null ? "本组织上传" : `来自 ${s.plugin}`,
@@ -370,6 +376,14 @@ const CONNECTORS: Connector[] = [
     state: "needsConfig",
   },
   {
+    id: "linear",
+    name: "Linear",
+    slug: "linear",
+    description: "Linear 的议题与项目。",
+    auth: "OAuth（每人）",
+    state: "off",
+  },
+  {
     id: "search",
     name: "网页搜索",
     slug: "web-search",
@@ -379,11 +393,15 @@ const CONNECTORS: Connector[] = [
   },
 ];
 
-function ConnectorCards({ role }: { role: Role }) {
+function ConnectorCards({ role, tab }: { role: Role; tab: "all" | "disabled" }) {
   const manage = role === "admin";
+  // all: everything but the disabled ones, which the admin's Disabled tab lists
+  const shown = CONNECTORS.filter((c) =>
+    tab === "disabled" ? c.state === "off" : c.state !== "off",
+  );
   return (
     <CardGrid label="连接器">
-      {CONNECTORS.map((c) => {
+      {shown.map((c) => {
         const base = {
           avatar: { image: null },
           title: c.name,
@@ -431,6 +449,9 @@ function ConnectorCards({ role }: { role: Role }) {
               menu={[{ label: "断开连接", onSelect: noop }, ...(base.menu ?? [])]}
             />
           );
+        }
+        if (c.state === "off") {
+          return <ObjectCard key={c.id} {...base} state={{ label: "已停用", tone: "muted" }} />;
         }
         return <ObjectCard key={c.id} {...base} state={{ label: "可用", tone: "ok" }} />;
       })}
@@ -500,128 +521,199 @@ const CHANNELS: { c: ChannelConnection; agent: string; mine: boolean }[] = [
   },
 ];
 
-function ChannelCards({ role }: { role: Role }) {
+function ChannelCards({ role, tab }: { role: Role; tab: "all" | "error" }) {
   // an admin opens every connection; a member opens the ones they made, the rest are read-only
   return (
     <CardGrid label="渠道">
-      {CHANNELS.map(({ c, agent, mine }) => (
-        <ChannelCard key={c.id} channel={c} agent={agent} link={role === "admin" || mine} />
-      ))}
+      {CHANNELS.filter(({ c }) => tab === "all" || c.status === "error").map(
+        ({ c, agent, mine }) => (
+          <ChannelCard key={c.id} channel={c} agent={agent} link={role === "admin" || mine} />
+        ),
+      )}
     </CardGrid>
   );
 }
 
+/** A plugin row of the real `/plugins` table (Package, Availability, Status). */
 type Plugin = {
   id: string;
   name: string;
-  version: string;
   brings: string;
   availability: string;
-  state: "on" | "off" | "needsConfig" | "failed" | "builtin";
+  status: { label: string; tone: "ok" | "warn" | "fail" | "muted"; link?: boolean };
 };
 const PLUGINS: Plugin[] = [
   {
     id: "slack",
     name: "Slack",
-    version: "0.1.0-rc.21",
     brings: "渠道 · 登录 · 通讯录",
-    availability: "所有组织",
-    state: "needsConfig",
-  },
-  {
-    id: "github",
-    name: "GitHub",
-    version: "0.1.0-rc.6",
-    brings: "连接器 · 技能 ×2",
-    availability: "组织自选",
-    state: "on",
-  },
-  {
-    id: "skills-core",
-    name: "skills-core",
-    version: "0.1.0-rc.4",
-    brings: "技能 ×6",
-    availability: "内置",
-    state: "builtin",
+    availability: "全部组织",
+    status: { label: "需要配置", tone: "warn", link: true },
   },
   {
     id: "memory",
     name: "记忆",
-    version: "0.1.0-rc.4",
     brings: "扩展 · 技能",
-    availability: "组织自选",
-    state: "failed",
+    availability: "由组织选择",
+    status: { label: "设置失败", tone: "fail", link: true },
+  },
+  {
+    id: "github",
+    name: "GitHub",
+    brings: "连接器 · 技能 ×2",
+    availability: "由组织选择",
+    status: { label: "已启用", tone: "ok" },
+  },
+  {
+    id: "skills-core",
+    name: "Skills",
+    brings: "技能 ×6",
+    availability: "内置",
+    status: { label: "始终启用", tone: "muted" },
   },
   {
     id: "collab",
     name: "协作",
-    version: "0.1.0-rc.3",
     brings: "扩展 · 页面",
     availability: "本组织上传",
-    state: "off",
+    status: { label: "已关闭", tone: "muted" },
   },
 ];
 
-const PLUGIN_STATE: Record<
-  Plugin["state"],
-  { label: string; tone: "ok" | "warn" | "fail" | "muted" }
-> = {
-  on: { label: "已开启", tone: "ok" },
-  builtin: { label: "内置 · 始终开启", tone: "ok" },
-  off: { label: "已关闭", tone: "muted" },
-  needsConfig: { label: "待配置", tone: "warn" },
-  failed: { label: "启动失败", tone: "fail" },
-};
-
-function PluginCards({ role }: { role: Role }) {
+/** The plugins tab as on `/plugins`: the table, then the deployment extensions block. */
+function PluginTable({ role, search }: { role: Role; search: string }) {
   const admin = role === "admin";
+  const q = search.trim().toLowerCase();
+  const rows = PLUGINS.filter((p) => admin || p.status.label !== "已关闭").filter(
+    (p) => q === "" || p.name.toLowerCase().includes(q) || p.id.includes(q),
+  );
+  const columns: Column<Plugin>[] = [
+    {
+      key: "package",
+      header: "插件包",
+      width: 320,
+      cell: (p) => <CellTitle title={p.name} initial={p.name.slice(0, 1)} description={p.brings} />,
+    },
+    { key: "availability", header: "可用范围", cell: (p) => p.availability },
+    {
+      key: "status",
+      header: "状态",
+      interactive: true,
+      cell: (p) =>
+        // its links (setup failed, needs configuration) go to the detail; members read the state
+        p.status.link === true && admin ? (
+          <TextLink href="#">{p.status.label}</TextLink>
+        ) : (
+          <Text tone={p.status.tone === "muted" ? "muted" : p.status.tone}>{p.status.label}</Text>
+        ),
+    },
+  ];
   return (
     <Stack gap={24}>
-      <CardGrid label="插件">
-        {PLUGINS.filter((p) => admin || p.state !== "off").map((p) => (
-          <ObjectCard
-            key={p.id}
-            avatar={{ image: null }}
-            title={p.name}
-            href="#"
-            chips={[
-              { label: p.availability },
-              ...(p.state === "needsConfig" ? [{ label: "待配置", tone: "warn" as const }] : []),
-            ]}
-            description={p.brings}
-            meta={[p.id, p.version]}
-            state={PLUGIN_STATE[p.state]}
-            {...(admin && p.state === "needsConfig"
-              ? { primary: { label: "配置", onSelect: noop } }
-              : admin && p.state === "off"
-                ? { primary: { label: "开启", onSelect: noop } }
-                : {})}
-          />
-        ))}
-      </CardGrid>
-      {admin ? (
+      <DataTable<Plugin>
+        label="插件"
+        columns={columns}
+        rows={rows}
+        paging={{ page: 1, size: 20, total: rows.length, onPage: noop, onSize: noop }}
+        rowKey={(p) => p.id}
+        rowLabel={(p) => p.name}
+        rowHeight="roomy"
+        onOpen={noop}
+        empty={{ title: "本组织还没有插件" }}
+        {...(q !== ""
+          ? { noResults: { description: `没有匹配「${search}」的插件`, onClear: noop } }
+          : {})}
+      />
+      {admin && q === "" ? (
         <Stack gap={8}>
           <Text variant="h2" as="h2">
             部署扩展
           </Text>
           <Text variant="prose" tone="muted">
-            写在启动配置里、或由多个插件提供的扩展。
+            部署直接提供、不属于单个插件的扩展：在启动配置中声明，或由多个插件提供。
           </Text>
-          <CardGrid label="部署扩展">
-            <ObjectCard
-              avatar={{ image: null }}
-              title="object-store-s3"
-              mono
-              href="#"
-              chips={[{ label: "部署管理" }]}
-              description="对象存储（S3 兼容）"
-              meta={["object-store-s3", "0.1.0-rc.9"]}
-              state={{ label: "运行中", tone: "ok" }}
-            />
-          </CardGrid>
+          <DataTable<{ id: string; name: string }>
+            label="部署扩展"
+            columns={[
+              {
+                key: "package",
+                header: "插件包",
+                width: 320,
+                cell: (r) => (
+                  <CellTitle
+                    title={r.name}
+                    initial={r.name.slice(0, 1)}
+                    description={`${r.id} · 0.1.0-rc.9`}
+                    mono
+                  />
+                ),
+              },
+              { key: "availability", header: "可用范围", cell: () => "部署必需" },
+              {
+                key: "status",
+                header: "状态",
+                cell: () => <Text tone="muted">由部署设置管理</Text>,
+              },
+            ]}
+            rows={[{ id: "object-store-s3", name: "对象存储" }]}
+            rowKey={(r) => r.id}
+            rowLabel={(r) => r.name}
+            onOpen={noop}
+          />
+        </Stack>
+      ) : null}
+      {admin && q === "" ? (
+        <Stack direction="row" gap={12} align="center" wrap>
+          <Text variant="prose" tone="muted">
+            扩展界面的替换、显示、隐藏和顺序在组织设置的外观页调整。
+          </Text>
+          <TextLink href="#">界面位置在 组织设置 → 外观</TextLink>
         </Stack>
       ) : null}
     </Stack>
+  );
+}
+
+type MarketEntry = { id: string; name: string; source: string; version: string; summary: string };
+const MARKET: MarketEntry[] = [
+  {
+    id: "notion",
+    name: "Notion",
+    source: "官方市场",
+    version: "0.1.0-rc.3",
+    summary: "Notion 连接器和写作技能。",
+  },
+  {
+    id: "linear",
+    name: "Linear",
+    source: "官方市场",
+    version: "0.1.0-rc.2",
+    summary: "Linear 议题与项目的连接器。",
+  },
+  {
+    id: "wecom",
+    name: "企业微信",
+    source: "官方市场",
+    version: "0.1.0-rc.1",
+    summary: "企业微信渠道和扫码登录。",
+  },
+];
+
+/** The Marketplace tab as on `/plugins`: the entries as cards, each with Request install. */
+function MarketCards() {
+  return (
+    <CardGrid label="市场">
+      {MARKET.map((m) => (
+        <ObjectCard
+          key={m.id}
+          avatar={{ image: null }}
+          title={m.name}
+          description={m.summary}
+          meta={[m.source, m.version]}
+          primary={{ label: "申请安装", onSelect: noop }}
+        />
+      ))}
+    </CardGrid>
   );
 }
 
@@ -665,9 +757,9 @@ const PAGE: Record<
     title: "插件",
     description: (role) =>
       role === "admin"
-        ? "本组织开启的插件和它们带来的技能、连接器、渠道与扩展。"
+        ? "平台提供给本组织的插件，和本组织申请到的。打开一个插件即可启用或停用它、配置它的扩展、查看它的组件。"
         : "本组织开启的插件和它们带来的内容。开关和配置由管理员处理。",
-    action: (role) => (role === "admin" ? "上传插件" : null),
+    action: (role) => (role === "admin" ? "上传插件包" : null),
     note: (role) => (role === "member" ? "成员：只读，不显示配置和密钥" : undefined),
   },
 };
@@ -677,14 +769,94 @@ function PersonalizePage({ sub, role, onRole }: { sub: Sub; role: Role; onRole(r
   const shown: Sub = subsOf(role).includes(sub) ? sub : "connectors";
   const page = PAGE[shown];
   const action = page.action?.(role) ?? null;
+  const admin = role === "admin";
   const [uploading, setUploading] = useState(false);
   const [search, setSearch] = useState("");
+  const [pluginTab, setPluginTab] = useState<"plugins" | "market">("plugins");
+  const [connectorTab, setConnectorTab] = useState<"all" | "disabled">("all");
+  const [channelTab, setChannelTab] = useState<"all" | "error">("all");
+  const [skillPlugin, setSkillPlugin] = useState("all");
+  const failing = CHANNELS.filter(({ c }) => c.status === "error").length;
+  const disabled = CONNECTORS.filter((c) => c.state === "off").length;
+  // Each page's own views, as on its page today, now in the content column (SettingsPage): the
+  // plugins page's tabs with its search at the row's end; the connectors' All / Disabled and the
+  // channels' All / Failing as section tabs; the skills' plugin filter in the filter row.
+  const views =
+    shown === "plugins"
+      ? {
+          ...(admin
+            ? {
+                tabs: [
+                  {
+                    id: "plugins",
+                    label: "已安装",
+                    count: PLUGINS.length,
+                    onSelect: () => setPluginTab("plugins"),
+                  },
+                  {
+                    id: "market",
+                    label: "市场",
+                    count: MARKET.length,
+                    onSelect: () => setPluginTab("market"),
+                  },
+                ],
+                activeTab: pluginTab,
+              }
+            : {}),
+          // as on /plugins: the search filters the plugins tab; the market tab has none
+          ...(admin && pluginTab === "market"
+            ? {}
+            : { search: { label: "搜索插件", value: search, onChange: setSearch } }),
+        }
+      : shown === "connectors" && admin && disabled > 0
+        ? {
+            tabs: [
+              {
+                id: "all",
+                label: "全部",
+                count: CONNECTORS.length - disabled,
+                onSelect: () => setConnectorTab("all"),
+              },
+              {
+                id: "disabled",
+                label: "已停用",
+                count: disabled,
+                onSelect: () => setConnectorTab("disabled"),
+              },
+            ],
+            activeTab: connectorTab,
+          }
+        : shown === "channels" && failing > 0
+          ? {
+              tabs: [
+                {
+                  id: "all",
+                  label: "全部",
+                  count: CHANNELS.length,
+                  onSelect: () => setChannelTab("all"),
+                },
+                {
+                  id: "error",
+                  label: "出错",
+                  count: failing,
+                  onSelect: () => setChannelTab("error"),
+                },
+              ],
+              activeTab: channelTab,
+            }
+          : {};
   return (
     <>
       <SettingsPage
         header={{
-          path: [{ label: "Capybara", href: "#" }, { label: "个性化" }, { label: page.title }],
-          title: "个性化",
+          // the sub-page's own head (its title, actions, tabs and search), as on its page today;
+          // Personalize is the path segment and the sub-nav's group
+          path: [
+            { label: "Capybara", href: "#" },
+            { label: "个性化", href: "#" },
+            { label: page.title },
+          ],
+          title: page.title,
           description: page.description(role),
           ...(action !== null
             ? {
@@ -697,33 +869,41 @@ function PersonalizePage({ sub, role, onRole }: { sub: Sub; role: Role; onRole(r
                 ],
               }
             : {}),
-          // the plugins page keeps its Marketplace tab (admins) and its search
-          ...(shown === "plugins" && role === "admin"
-            ? {
-                tabs: [
-                  { id: "plugins", label: "插件", count: PLUGINS.length },
-                  { id: "market", label: "插件市场", count: 12, href: "#" },
-                ],
-                activeTab: "plugins",
-              }
-            : {}),
-          ...(shown === "plugins"
-            ? { search: { label: "搜索插件", value: search, onChange: setSearch } }
-            : {}),
+          ...views,
         }}
         nav={personalizeNav(role)}
         activeNav={shown}
+        {...(shown === "skills"
+          ? {
+              filters: (
+                <Select
+                  aria-label="插件"
+                  value={skillPlugin}
+                  onChange={(e) => setSkillPlugin(e.target.value)}
+                  options={[
+                    { value: "all", label: "全部插件" },
+                    { value: "skills-core", label: "Skills" },
+                    { value: "design-skills", label: "design-skills" },
+                    { value: "self", label: "本组织上传" },
+                  ]}
+                />
+              ),
+              filterCount: skillPlugin === "all" ? 0 : 1,
+            }
+          : {})}
       >
         <Stack gap={16}>
           <RoleNote role={role} onRole={onRole} note={page.note(role)} />
           {shown === "skills" ? (
-            <SkillCards role={role} />
+            <SkillCards role={role} plugin={skillPlugin} />
           ) : shown === "connectors" ? (
-            <ConnectorCards role={role} />
+            <ConnectorCards role={role} tab={admin ? connectorTab : "all"} />
           ) : shown === "channels" ? (
-            <ChannelCards role={role} />
+            <ChannelCards role={role} tab={channelTab} />
+          ) : admin && pluginTab === "market" ? (
+            <MarketCards />
           ) : (
-            <PluginCards role={role} />
+            <PluginTable role={role} search={search} />
           )}
         </Stack>
       </SettingsPage>
