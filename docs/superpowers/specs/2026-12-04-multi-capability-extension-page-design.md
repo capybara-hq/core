@@ -2,7 +2,10 @@
 
 Status: approved 2026-12-05 (acceptance item #46; decisions below). Prototype:
 `/dev/ui/pages/proto-extension-slack-page`, `…-slack-org`, `…-slack-sheet`
-(`apps/web/src/dev/catalog/extension-capability-prototype.tsx`, dev-only, design components only).
+(`apps/web/src/dev/catalog/extension-capability-prototype.tsx`), deleted with the web
+implementation (branch `feat/extension-capability-web`); the real pages are drawn at
+`/dev/ui/pages/platform-slack-extension`, `pages/org-slack-extension` and
+`pages/platform-slack-login-sheet`.
 
 ## Intent
 
@@ -103,7 +106,7 @@ every section. The save note says whether the save applies at once or reloads, a
 |---|---|---|
 | `channel@1` | connections across orgs (count, orgs, failing ones), "no deployment config: each org creates connections on 渠道", links: 在当前组织新建 <name> 连接 (`/channels/new?platform=<name>`), the `channel-connection` setup guide | this org's connections (name, bound agent, state), 新建连接, 打开渠道页 |
 | `identity-source@1` | today's `LoginSourceSection` content plus the login fields, then 部署设置 › 登录方式 and the sign-in guide | one read-only line: members can sign in with it; the platform owns the settings |
-| `directory@1` | platform default fields (组织可覆盖), then a summary line (orgs syncing, failing, people, next run) and **需要处理的组织**: an `ItemList` of the orgs whose last run failed or was partial (config source, people, time, reason), linking to the plugin's 组织 tab, where every org's row lives (a paged `DataTable` column set: 通讯录配置, 人数, 上次同步, 结果) | the last run (failure as a fail `Callout` with 立即同步 and the raw detail one click away), last success with counts, people, next run; then the org's config choice (跟随平台 / 使用本组织的值) and its fields |
+| `directory@1` | the summary line first, as the section's first status line, never a titled part (orgs syncing, failing, people, next run), then **需要处理的组织**: an `ItemList` of the orgs whose last run failed or was partial (config source, people, time, reason), linking to the plugin's 组织 tab, where every org's row lives (a paged `DataTable` column set: 通讯录配置, 人数, 上次同步, 结果), then the platform default fields (组织可覆盖) | the last run (failure as a fail `Callout` with 立即同步 and the raw detail one click away), last success with counts, people, next run; then the org's config choice (跟随平台 / 使用本组织的值) and its fields |
 | `model-provider@2` | unchanged from today (fields; model list stays on 模型) | unchanged |
 
 A deployment extension page without a canonical plugin has no 组织 tab. There the full per-org list
@@ -284,6 +287,10 @@ schema with `x-ui`, so they need no new field. The admin extension view (`admin-
 `provides: string[]` (the manifest's points, in order) so the web orders sections without parsing
 permission groups.
 
+Every capability section is titled with the capability's name (渠道, 登录, 通讯录), as the plugin
+card lists them (「渠道 · 登录 · 通讯录」); a status summary inside a section is a line, not a
+heading **(maintainer, 2026-12-05)**.
+
 ### 7. The path from 登录方式
 
 - A row of 部署设置 › 登录方式 opens the 登录 Sheet (§4) instead of navigating away. The Sheet's head
@@ -293,6 +300,56 @@ permission groups.
   部署设置 › 登录方式" (`/admin/settings#login-methods`).
 - Login method rows show their state for enabled ones too (已显示); the "others" list keeps 未开启 /
   待配置 / 未运行.
+
+### 8. Saving one section while another is incomplete (maintainer, 2026-12-05)
+
+Saves are per section (decision 1), so a save must not fail on a section it did not touch.
+
+#### 8.1 The rule
+
+- **Deployment config** (`PUT /api/v1/admin/extensions/:name/config`): a declared field that was
+  already missing before the save (`invalid_type` with nothing at that input path, failing in the
+  parse of the config as it was), on a path the save did not touch, is not an error. The save is
+  stored and the extension stays pending configuration (`pending_config`, never set up) until that
+  value is given, as with a problem in a read-only startup field. A save never makes a config that
+  loads unloadable: a value missing only because of the save (half of an optional object) fails.
+- **Org copy** (`PUT …/overrides`, `POST …/overrides/take`): the same rule. The first save creates
+  the copy from the platform's non-secret values plus the values sent, its secrets empty (a platform
+  secret never enters a copy, layering spec A §5.4). The rule is applied against the copy before
+  the save (the stored copy, or that seed): a copy missing a required secret, or another section's
+  value, is stored and the org is `needsConfig` until it is given; a copy that was valid stays
+  valid.
+- Never weakened: every issue on a path the save touches (an invalid value sent, a required value
+  cleared), root issues (refinements, unknown keys) and issues on values present still fail with
+  400 `extension.config_invalid`. A root with a pipe or a transform filters nothing (its issue
+  paths may be output paths). One helper decides it for both levels (`withoutUntouchedMissing`,
+  `extensions/config-issues.ts`).
+- zod 4 skips an object's (or the root's) `.refine` / `.superRefine` while one of its fields has an
+  issue: a refinement over an incomplete object is checked once the object is complete (by the save
+  that completes it). Since a loaded config never becomes incomplete, this never lets an invalid
+  value reach a running extension.
+- Within one section the kernel does not enforce that the section is complete; the web form asks
+  for its required values (8.3). The Platform tool still asks the person for every required secret
+  the copy does not hold (`extensions.save-org-config`).
+
+#### 8.2 Invariants
+
+1. While an org's effective config is incomplete or invalid, the extension is `needsConfig` there
+   and the kernel makes no org-bound call for that org: no tool, `ctx.ui` view or action, point
+   resolution (web search, web fetch), hook (policy hooks deny) or directory sync (manual sync 409,
+   scheduled sync skips the org). While the deployment config is incomplete the extension is not
+   loaded at all. Proven by `org-bound-calls.http.test.ts`, whose incomplete org copy is now made
+   through the API.
+2. A platform secret never reaches an org: a copy's secrets start empty, the org views give `set`
+   only, and issues carry paths and generated messages, never values
+   (`org-overrides.http.test.ts`).
+
+#### 8.3 The web
+
+A failed save's issues on another section's fields are listed above the form with the field's
+label and the section's title: a sent value can still produce them (a refinement over several
+fields). Inside one section the form still asks for a required secret that is empty, so a save from
+the section that draws it brings the key.
 
 ## What changes, by package
 
@@ -384,8 +441,8 @@ The maintainer approved the direction (PR #1413) and took all five choices as re
    and open otherwise.
 
 The three `/dev/ui` prototype pages (`pages/proto-extension-slack-page`, `-org`, `-sheet`;
-`apps/web/src/dev/catalog/extension-capability-prototype.tsx`) stay as the reference for the
-implementation and are deleted when the implementation completes.
+`apps/web/src/dev/catalog/extension-capability-prototype.tsx`) were the reference for the
+implementation and are deleted with it (branch `feat/extension-capability-web`).
 
 ## Rollout
 
@@ -414,6 +471,10 @@ the plugins.
 
 ## AGENTS.md rules touched
 
+- **Config / Extensions**: §8 keeps both lines' wording ("invalid extension config never fails
+  startup"; "an org whose effective config is invalid gets no call (`needsConfig`)") and relies on
+  them: a section saved while another is incomplete leaves the extension pending configuration or
+  the org `needsConfig`. The detail is in the writing-extensions skill.
 - **Web UI**: adds that an extension's tabs are split by capability and that a page of
   `FormSection`s never mixes in `ContentSection` (with the jsdom guard). The DataTable paging rule
   applies to the directory columns on the plugin's 组织 tab. Admin-only gating of `/admin/plugins/**` is unchanged.

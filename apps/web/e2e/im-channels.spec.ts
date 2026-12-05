@@ -62,12 +62,12 @@ test("IM binding: enable fake channel → create connection → sign in and conf
 }) => {
   await signIn(page);
 
-  // 1. fake-im's Extension tab on the Plugins surface: the organization configuration holds the
-  //    overridable fields; saving them gives the org its own directory URL; then the extension's
-  //    switch turns it on
+  // 1. fake-im's Extension tab on the Plugins surface: it covers three points and leaves its
+  //    fields unhinted, so the 配置 section holds them (english-comments-ok: zh UI label); saving
+  //    it gives the org its own directory URL; then the extension's switch turns it on
   await openExtensionTab(page, "fake-im");
   const config = page.getByRole("region", {
-    name: zh.plugins.extensionTab.config.title,
+    name: zh.extensionCapability.title.config,
     exact: true,
   });
   await config.getByRole("textbox", { name: /^directoryUrl/ }).fill(im.book("acme").url);

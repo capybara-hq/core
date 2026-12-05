@@ -64,11 +64,16 @@ export const HIT = 44;
  * invisible ring (getBoundingClientRect does not see one), so the box is probed: the edge midpoints
  * of the square around the element's center, and its corners pulled in to the inscribed circle (a
  * round control's corner is not a hit), must hit the element, something inside it, or the label of a
- * native control. `out` holds the guaranteed controls that fail, `census` the others.
+ * native control. `out` holds the guaranteed controls that fail, `census` the others. `root`, when
+ * given, limits the probe to the controls inside it: an open side sheet covers the page under it at
+ * 390, so only the sheet's own controls can be hit.
  */
-export async function findSmallTargets(page: Page): Promise<{ out: string[]; census: string[] }> {
+export async function findSmallTargets(
+  page: Page,
+  root?: string,
+): Promise<{ out: string[]; census: string[] }> {
   return page.evaluate(
-    ({ interactive, exempt, guaranteed, frame, edge, corner }) => {
+    ({ interactive, exempt, guaranteed, frame, edge, corner, root }) => {
       const out: string[] = [];
       const census: string[] = [];
       const hits = (target: Element, el: Element, x: number, y: number) => {
@@ -82,7 +87,9 @@ export async function findSmallTargets(page: Page): Promise<{ out: string[]; cen
           Array.from(el.labels).includes(label as HTMLLabelElement)
         );
       };
-      for (const el of Array.from(document.querySelectorAll(interactive))) {
+      const scope = root ? document.querySelector(root) : document;
+      if (!scope) return { out: [`no element matches ${root}`], census };
+      for (const el of Array.from(scope.querySelectorAll(interactive))) {
         if (exempt.some((s) => el.matches(s))) continue;
         if (el.closest("[hidden], [aria-hidden='true'], [inert]")) continue;
         const cs = getComputedStyle(el);
@@ -125,6 +132,7 @@ export async function findSmallTargets(page: Page): Promise<{ out: string[]; cen
       // circle of a round 44 control (14 * sqrt 2 < 22): a round control's corner is not a hit
       edge: HIT / 2 - 1,
       corner: HIT / 2 - 8,
+      root,
     },
   );
 }
