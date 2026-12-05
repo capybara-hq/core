@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import enCatalog from "../messages/en.json";
 import zhCatalog from "../messages/zh.json";
 import { defaultSlug, slugOf } from "../src/components/CatalogInstallWizard";
+import { SuperAdminPageCatalog } from "../src/dev/catalog/super-admin-pages";
 import { withProductName } from "../src/i18n/product";
 import {
   MARKETPLACE_ERROR_KINDS,
@@ -52,6 +53,7 @@ const ADMIN_DEFAULTS: Routes = {
   "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
   "GET /api/v1/admin/catalog/items": () => json(200, { items: [], nextOffset: null }),
   "GET /api/v1/admin/catalog/items?pending=true": () => json(200, { items: [], nextOffset: null }),
+  "GET /api/v1/admin/extension-permissions": () => json(200, { entries: [], missingRequired: [] }),
   "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [] }),
   // The org 插件 pages: the org's extensions (org admins; their config) and the marketplace
   // entries (org admins; the 市场 tab)
@@ -3351,7 +3353,12 @@ describe("marketplaces: the two tabs share one head", () => {
       )
         .getAllByRole("link")
         .map((a) => a.textContent);
-      expect(tabs).toEqual([`${m.tabs.installed}0`, m.tabs.market, `${m.tabs.pending}0`]);
+      expect(tabs).toEqual([
+        `${m.tabs.installed}0`,
+        m.tabs.market,
+        `${m.tabs.pending}0`,
+        m.tabs.inventory,
+      ]);
       expect(within(entriesHead).getByRole("searchbox", { name: m.entries.search })).toBeTruthy();
     },
   );
@@ -4296,6 +4303,40 @@ describe("安装向导的默认 slug", () => {
     expect(defaultSlug({ id: "crm-mcp" }, "crm")).toBe("crm_mcp");
     expect(slugOf("中文")).toBe("");
     expect(slugOf("a".repeat(30))).toHaveLength(24);
+  });
+});
+
+describe("permission inventory views", () => {
+  it("shows shadow placement and the keys that still serve after partial revocation", async () => {
+    stubApi({});
+    renderPage(<SuperAdminPageCatalog page="permission-inventory" />, { locale: "en" });
+    expect(await screen.findByText("Republish with purposes")).toBeTruthy();
+    expect(screen.getByText("Unsupported host")).toBeTruthy();
+    expect(screen.getByText("gateway-1 has no isolation supervisor")).toBeTruthy();
+    expect(screen.getByText("gateway-1 · v1.1.0 · Unavailable")).toBeTruthy();
+    expect(screen.getByText("Server permissions that need approval")).toBeTruthy();
+    expect(screen.getByText("host.no-isolation")).toBeTruthy();
+    expect(screen.getByText("Partially revoked")).toBeTruthy();
+    expect(screen.getByText("permissions.tools:publish_ticket")).toBeTruthy();
+    expect(
+      screen.getByText(/The platform still uses the previous approval to decide what runs\./),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole("link", { name: "Open extension settings to disable it" })
+        .getAttribute("href"),
+    ).toBe("/admin/plugins/extensions/ticket-triage");
+    expect(screen.getByText("permissions.tools:read_ticket")).toBeTruthy();
+  });
+
+  it("shows candidate revisions and excludes revisions that can serve in the pending queue", async () => {
+    stubApi({});
+    renderPage(<SuperAdminPageCatalog page="permission-pending" />, { locale: "en" });
+    expect(await screen.findByText("activity-digest")).toBeTruthy();
+    expect(screen.getByText("v1.3.0")).toBeTruthy();
+    expect(screen.getByText("Republish with purposes")).toBeTruthy();
+    expect(screen.getByText("Unsupported host")).toBeTruthy();
+    expect(screen.queryByText("ticket-triage")).toBeNull();
   });
 });
 

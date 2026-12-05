@@ -27,6 +27,12 @@ import { useComponentsLabel, usePluginsHead } from "../../../../../components/Pl
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { useRouter } from "../../../../../i18n/navigation";
 import {
+  hasUnsupportedHost,
+  inventoryPluginHref,
+  isPendingRevision,
+  type PermissionInventoryEntry,
+} from "../../../../../lib/admin-permission-inventory";
+import {
   type CatalogItem,
   type CatalogRequest,
   type ClientBuildSummary,
@@ -43,6 +49,7 @@ import {
   catalogItemQuery,
   deploymentRequestsQuery,
   pendingPluginsQuery,
+  permissionInventoryQuery,
   stagedImportQuery,
 } from "../../../../../lib/query/admin";
 import { pluginScopeChangeKeys } from "../../../../../lib/query/catalog";
@@ -77,11 +84,16 @@ function PendingRead({ orgId }: { orgId: string | null }) {
   const pw = usePathWord("admin");
   const head = usePluginsHead("pending");
   const read = usePageQuery(pendingPluginsQuery());
+  const inventory = usePageQuery(permissionInventoryQuery());
   const rq = deploymentRequestsQuery();
   const requests = useQuery({ ...rq, retryOnMount: retryOnMountOf(rq.queryKey) });
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
-  if (read.kind === "loading" || (requests.data === undefined && requests.isPending)) {
+  if (
+    read.kind === "loading" ||
+    inventory.kind === "loading" ||
+    (requests.data === undefined && requests.isPending)
+  ) {
     return (
       <ListPage
         header={{
@@ -93,16 +105,25 @@ function PendingRead({ orgId }: { orgId: string | null }) {
       />
     );
   }
-  return <Pending items={read.data.items} requests={requests.data?.requests ?? []} orgId={orgId} />;
+  return (
+    <Pending
+      items={read.data.items}
+      requests={requests.data?.requests ?? []}
+      revisions={inventory.kind === "ready" ? inventory.data.entries.filter(isPendingRevision) : []}
+      orgId={orgId}
+    />
+  );
 }
 
 function Pending({
   items,
   requests,
+  revisions,
   orgId,
 }: {
   items: CatalogItem[];
   requests: CatalogRequest[];
+  revisions: PermissionInventoryEntry[];
   orgId: string | null;
 }) {
   const scope = usePagePath("admin");
@@ -147,7 +168,8 @@ function Pending({
     }
   };
 
-  const total = items.length + requests.length;
+  const ti = useTranslations("catalog.admin.permissionInventory");
+  const total = items.length + requests.length + revisions.length;
   return (
     <>
       <ListPage
@@ -159,6 +181,24 @@ function Pending({
         listLabel={t("listLabel")}
         {...(total === 0 ? { empty: { text: t("empty") } } : {})}
       >
+        {revisions.map((revision) => (
+          <ObjectRow
+            key={`revision/${revision.plugin}`}
+            mark={{ text: revision.plugin }}
+            name={revision.plugin}
+            href={inventoryPluginHref(revision)}
+            description={ti("pendingRevision")}
+            meta={[versionLabel(revision.candidate?.version ?? revision.revision.version)]}
+            state={{
+              tone: "warn",
+              label: revision.candidate
+                ? ti("status.missing_grant")
+                : hasUnsupportedHost(revision)
+                  ? ti("unsupportedHost")
+                  : ti(`status.${revision.status}`),
+            }}
+          />
+        ))}
         {items.map((i) => {
           const name = displayNameOf(i, locale);
           return (

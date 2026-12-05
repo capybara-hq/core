@@ -76,6 +76,8 @@ export const PAGE_ROUTES = [
   "pages/platform-settings",
   // the super admin's Plugins surface (org usability spec, layout A)
   "pages/platform-plugins",
+  "pages/platform-permission-inventory",
+  "pages/platform-permission-pending",
   "pages/platform-plugin-extension",
   "pages/platform-deployment-extension",
   // the platform audit log with one filter set: the search leading the filter row (item #47)
