@@ -57,6 +57,7 @@ export interface ExtensionPermissionReview {
   revision: { version: string; sha512: string };
   review: RevisionPermissionReview;
   confirmUrl: string;
+  clientFiles?: { path: string; size: number }[];
   isolation: "not_configured" | "available" | "failing" | "unknown";
 }
 

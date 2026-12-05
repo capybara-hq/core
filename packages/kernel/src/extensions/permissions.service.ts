@@ -18,7 +18,12 @@ import { ExtensionBlobs } from "./blobs.js";
 import { ExtensionInstalls } from "./installs.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import { PluginInstallLock } from "./locks.js";
-import { type ExtensionPackage, permissionSetOfPackage, readExtensionPackage } from "./package.js";
+import {
+  type ExtensionPackage,
+  permissionSetOfPackage,
+  readExtensionPackage,
+  reviewPackageClient,
+} from "./package.js";
 import type { PermissionSet } from "./permission-set.js";
 import type {
   IsolationStatus,
@@ -208,6 +213,7 @@ export class ExtensionPermissions {
   async review(name: string, opts: { operator?: boolean } = {}): Promise<PermissionReviewView> {
     const installed = await this.installed(name);
     const review = await this.prepare(installed, opts.operator === true);
+    const client = reviewPackageClient(installed.pkg);
     return {
       plugin: name,
       revision: { version: installed.revision.version, sha512: installed.revision.sha512 },
@@ -219,6 +225,7 @@ export class ExtensionPermissions {
         display: review.display,
       },
       confirmUrl: permissionConfirmUrl(name),
+      ...(client !== undefined && { clientFiles: client.files }),
       isolation: await this.isolation.deployment(),
     };
   }

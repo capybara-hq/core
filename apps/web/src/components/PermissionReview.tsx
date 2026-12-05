@@ -182,8 +182,8 @@ export function PermissionReview({
   );
 }
 
-/** The files of a client build with their sizes, then the total (the 客户端代码 row's body). */
-function ClientFiles({ files }: { files: { path: string; bytes: number }[] }) {
+/** The files of a client build with their sizes and the total. */
+export function ClientFiles({ files }: { files: { path: string; bytes: number }[] }) {
   const t = useTranslations("extensions.review");
   const total = files.reduce((n, f) => n + f.bytes, 0);
   return (

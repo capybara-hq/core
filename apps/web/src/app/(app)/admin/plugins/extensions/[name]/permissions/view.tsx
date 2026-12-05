@@ -4,6 +4,7 @@ import {
   Button,
   Callout,
   Checkbox,
+  ContentSection,
   Stack,
   useToast,
   versionLabel,
@@ -15,7 +16,10 @@ import { useState } from "react";
 import { ErrorFrame } from "../../../../../../../components/ErrorFrame";
 import { FormError } from "../../../../../../../components/form-error";
 import { NoAccess } from "../../../../../../../components/NoAccess";
-import { PermissionReview as LegacyPermissionDetails } from "../../../../../../../components/PermissionReview";
+import {
+  ClientFiles,
+  PermissionReview as LegacyPermissionDetails,
+} from "../../../../../../../components/PermissionReview";
 import { PermissionReview } from "../../../../../../../components/plugins/review/PermissionReview";
 import { usePagePath, usePathWord } from "../../../../../../../components/shell/path";
 import { useRouter } from "../../../../../../../i18n/navigation";
@@ -49,6 +53,7 @@ function Review({ name, orgId }: { name: string; orgId: string | null }) {
   const t = useTranslations("admin.extensions.approve");
   const reviewCopy = useTranslations("catalog.admin.permissionReview");
   const common = useTranslations("common");
+  const extensions = useTranslations("extensions");
   const path = usePagePath("admin");
   const pw = usePathWord("admin");
   const router = useRouter();
@@ -189,6 +194,15 @@ function Review({ name, orgId }: { name: string; orgId: string | null }) {
             onChange={setChecked}
             disabled={approval.isPending}
           />
+          {data.clientFiles && (
+            <ContentSection title={extensions("category.client")}>
+              <Stack gap={4}>
+                <ClientFiles
+                  files={data.clientFiles.map(({ path, size }) => ({ path, bytes: size }))}
+                />
+              </Stack>
+            </ContentSection>
+          )}
         </Stack>
       )}
     </WizardPage>
