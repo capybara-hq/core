@@ -1326,6 +1326,14 @@ When trying the [Quickstart](../../README.md#quickstart), install `model-fake`, 
 **device-docker** in **Plugins** as an organization admin before creating the agent. The
 `device-docker` plugin is initially off in every organization.
 
+Compose sets device-docker's `runtime` to `runc`: the plugin defaults to gVisor (`runsc`), which a
+stock Docker daemon does not have. Every device then shares the host kernel, which suits one
+organization or a trusted deployment. With gVisor installed and registered as the Docker runtime
+`runsc` (`docker info --format '{{json .Runtimes}}'` lists it), set
+`CAPYBARA_DEVICE_DOCKER_RUNTIME=runsc` in `.env` and run `docker compose up -d`. The setting comes
+from the environment, so the admin console shows device-docker's runtime read-only; a value chosen
+there before is overridden.
+
 Set `CAPYBARA_DEVICE_DOCKER_ENDPOINT` in `.env` to override the default endpoint. To turn off
 Docker sandboxes for this deployment, add both lines to `.env`, then run `docker compose up -d`:
 

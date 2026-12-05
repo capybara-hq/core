@@ -58,6 +58,8 @@ services:
   # proxy, which refuses private addresses; a provider set to refuse the open network answers
   # sandbox.open_network_refused, and the org may also be on an allowlist instead).
   # 生产环境绝不要把它发布到宿主机地址上，只放在内核的内部网络里（endpoint tcp://sandbox-proxy:2375）。
+  # device-docker defaults to gVisor (runtime runsc), which Docker Desktop does not have: set the
+  # plugin's runtime to "runc" in the dev config (extensionConfig.device-docker.runtime).
   sandbox-proxy:
     profiles: ["sandbox"]
     image: haproxy:3.2-alpine@sha256:254e6370f01cd654e0744edf607c67f33777c1b6a9dc0d4b28bcba7171460122
@@ -75,14 +77,14 @@ services:
   # capybara-hq/plugins at bootstrap.json's marketplace.commit (pnpm check: bootstrap-compose-ref).
   sandbox-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#ecc903f26ba0d949cc17a7f44dade2ca0316973f:plugins/device-docker/image
+    build: https://github.com/capybara-hq/plugins.git#77336d5fbababec22504916b18f15b385a6fccbb:plugins/device-docker/image
     image: capybara-sandbox:latest
     command: ["true"]
     restart: "no"
 
   sandbox-egress-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#ecc903f26ba0d949cc17a7f44dade2ca0316973f:plugins/device-docker/egress-proxy
+    build: https://github.com/capybara-hq/plugins.git#77336d5fbababec22504916b18f15b385a6fccbb:plugins/device-docker/egress-proxy
     image: capybara-sandbox-egress:latest
     command: ["node", "-e", "0"]
     restart: "no"

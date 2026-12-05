@@ -97,6 +97,15 @@ device-docker's deployment config `runtime: "runc"` explicitly. Otherwise creati
 recreating an instance, fails with an error that names the setting. Existing instances keep their
 runtime until they are recreated. `runc` shares the host kernel across organizations.
 
+The Compose files set `runtime: runc` for the bundled device-docker (device-docker 0.1.0-rc.38 and
+later default to `runsc`), so a Compose deployment needs nothing unless it wants gVisor: install
+and register `runsc`, then set `CAPYBARA_DEVICE_DOCKER_RUNTIME=runsc` in `.env`. **If a super admin
+chose `runsc` in the admin console before**, set `CAPYBARA_DEVICE_DOCKER_RUNTIME=runsc` in `.env`
+before upgrading: the environment wins over the stored value, so without it devices fall back to
+`runc` when they are next created or recreated, and the console field becomes read-only. Any other
+deployment (a config file, Nacos, Kubernetes) sets `extensionConfig.device-docker.runtime` itself
+before upgrading the pin.
+
 ### PostgreSQL runtime connections
 
 The kernel overrides PostgreSQL's server setting with `jit=off` for its runtime pool connections.
@@ -145,6 +154,15 @@ Telegram Bot API server.
 | anthropic, openai, openai-compatible and the other model providers | the platform's base URL | `llm-gateway` |
 | device-e2b | its custom API endpoint | `e2b` |
 | telegram | its custom Bot API server | `telegram-api` |
+
+**object-store-s3 0.1.0-rc.15 and later need the alias when the endpoint is private.** From this
+pin, object-store-s3 reaches its endpoint through `ctx.net`, and the bootstrap preflight (which runs
+while the bootstrap step of the new pins is not done yet: `capybara bootstrap`, init, or the first
+start after the upgrade) **refuses** a deployment whose
+`extensionConfig.object-store-s3.endpoint` is a private address without an `object-store` alias
+that admits it (earlier pins only warned). The Compose files ship the alias for their bundled
+SeaweedFS; a deployment with its own internal S3 or MinIO adds it before the upgrade (the lines
+below). A loopback endpoint also needs `allowLoopback: true` on the alias.
 
 **Model providers change with the kernel, not the plugin.** Plugins use the kernel's copy of the
 SDK's `configUrlFetch`. From the release that adds `net.privateEndpoints`, it sends the platform's
@@ -253,6 +271,13 @@ fails, nothing was replaced: read its output, fix the cause (the registry, a mir
 [Bootstrap plugins](README.md#extensions)) and run it again. Old replicas run against the migrated
 schema in the meantime, which the one-version compatibility rule above allows; when you skip
 versions, stop them first as described there.
+
+**The release that pins plugins with permission purposes changes the batch hash.** Its pins
+declare a purpose for every permission, so the bootstrap review can grant them for the first time
+(earlier batches showed **Republish with purposes** and granted nothing). The new `compose.yaml`
+preseeds the new hash. A deployment with no live grant on an earlier revision of a pinned plugin
+(every deployment that only ran the earlier preseed, which granted nothing) matches it, and init
+grants the batch. One that approved earlier pins itself reviews and approves the new hash as below.
 
 **The bootstrap review preseed matches fresh installs only.** Each release's `compose.yaml`
 preseeds `bootstrap.approvedReviews` with the batch hash a fresh deployment of its pins has, and

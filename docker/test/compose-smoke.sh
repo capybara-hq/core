@@ -138,6 +138,10 @@ for (const role of ["api", "worker", "gateway"]) {
   if (cfg.services[role].environment.CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__ENDPOINT !== "tcp://sandbox-proxy:2375") {
     throw new Error(`missing default Docker endpoint on ${role}`);
   }
+  // device-docker defaults to runsc; the quickstart host has no gVisor, so compose sets runc
+  if (cfg.services[role].environment.CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__RUNTIME !== "runc") {
+    throw new Error(`device-docker runtime is not runc on ${role}`);
+  }
 }
 console.log(`${on("frontend")} | ${on("objectstore")} | ${on("devices")} | ${nets(cfg.services.web).join(",")} | ${on("sandbox")}`);
 ' "$TMP/config.json")"
@@ -274,24 +278,29 @@ init_log_has "the bootstrap batch $QUICKSTART_HASH (operator config)" \
   || fail "init did not apply the release's bootstrap preseed ($QUICKSTART_HASH)"
 [ "$(psql_q "SELECT count(*) FROM capybara.extension_revision_grants WHERE source <> 'operator_config'")" = "0" ] \
   || fail "a bootstrap grant was made other than from the preseed"
-# Nothing the preseed could grant is left waiting: every revision of the batch is approved, or
-# pending only for what no preseed covers (Republish with purposes, until the pins carry them,
-# plan task P1.3: until then the preseed matches and grants nothing). Reviewed from api, whose
-# environment has the preseed and none of init's one-shot database URLs.
+# The preseed grants the batch for real (the pins declare a purpose for every permission, P1.3):
+# init approved it, every extension revision of the batch has a live grant from the preseed, and
+# the shadow start gate has nothing missing. Reviewed from api, whose environment has the preseed
+# and none of init's one-shot database URLs.
+init_log_has "Approved the bootstrap batch $QUICKSTART_HASH (operator config)." \
+  || fail "init matched the preseed but granted nothing"
 review_out="$(dc exec -T api node /app/bin/capybara.mjs bootstrap review 2>&1)" \
   || fail "capybara bootstrap review failed: $review_out"
 grep -qF "Batch hash: $QUICKSTART_HASH" <<<"$review_out" || fail "the review hash is not the preseed: $review_out"
-if grep -qE ": awaiting approval|grant was revoked or retired" <<<"$review_out"; then
-  fail "the preseed left revisions awaiting approval: $review_out"
+if grep -qE "Republish with purposes|: awaiting approval|grant was revoked or retired|cannot be approved|could not be read" <<<"$review_out"; then
+  fail "the preseed left revisions without a grant: $review_out"
 fi
-# The shadow start gate: a required revision still without a grant (before P1.3: object-store-s3,
-# Republish with purposes) is logged with the command that approves this batch
+approved="$(grep -cF "approved (a live grant of its own)" <<<"$review_out" || true)"
+[ "$approved" -gt 0 ] || fail "the review shows no approved revision: $review_out"
+[ "$(psql_q "SELECT count(*) FROM capybara.extension_revision_grants WHERE source = 'operator_config' AND state = 'approved'")" = "$approved" ] \
+  || fail "expected $approved preseed grants, got $(psql_q "SELECT count(*) FROM capybara.extension_revision_grants WHERE source = 'operator_config' AND state = 'approved'")"
+grep -qF "Start gate: every required revision has a grant." <<<"$review_out" \
+  || fail "the start gate still misses a required revision: $review_out"
 api_log="$(dc logs --no-color api)"
 if grep -qF "missing required approval" <<<"$api_log"; then
-  grep -qF "capybara bootstrap approve --review-hash $QUICKSTART_HASH" <<<"$api_log" \
-    || fail "the start gate did not name the approve command for $QUICKSTART_HASH"
-  echo "    shadow start gate: missing required approval logged with the approve command"
+  fail "the start logged a missing required approval after the preseed"
 fi
+echo "    init granted $approved revisions from the bootstrap preseed (operator config); the start gate is clear"
 echo "    init applied the bootstrap preseed $QUICKSTART_HASH (operator config)"
 [ "$(dc ps -q worker | grep -c .)" = "2" ] || fail "expected two worker containers"
 [ "$(admin_count)" = "0" ] || fail "a super admin exists without a password file"
