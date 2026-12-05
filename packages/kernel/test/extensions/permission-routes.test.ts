@@ -2,8 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { defineExtension, SDK_VERSION, staticManifestOf } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CatalogScopeService } from "../../src/catalog/catalog-scope.service.js";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -17,7 +18,13 @@ import {
   IsolationStatusReader,
   ReplicaIsolationStore,
 } from "../../src/extensions/isolated/status.js";
+import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { ExtensionPermissions } from "../../src/extensions/permissions.service.js";
+import {
+  ExtensionRevisionGrants,
+  RevisionGrantError,
+} from "../../src/extensions/revision-grants.js";
+import { RevisionReviews } from "../../src/extensions/revision-review.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
@@ -68,6 +75,8 @@ const tgz = (name: string, version = "1.0.0", blocked = false) =>
     manifest: { name, version },
     packageName: `@acme/plugin-${name}`,
     extension: {
+      // a blocked revision keeps its permission without a purpose
+      purposes: !blocked,
       entry: "export default {}",
       manifest: {
         permissions: {
@@ -858,5 +867,177 @@ describe("catalog: the org disclosure and the scope edit", () => {
     });
     expect(viaToken.statusCode, viaToken.body).toBe(403);
     expect(viaToken.json()).toMatchObject({ error: { code: "plugin.scope_widening_not_allowed" } });
+  });
+});
+
+/**
+ * `extensionPermissions.autoApprove` mints `auto` revision grants for installs (plan task 1.5a,
+ * PR5a): outside production only, marked as automatic (source and authority `auto`) in the store
+ * and the audit, never written in production, and skipped for a revision whose review is blocked.
+ * Shadow mode: the legacy snapshot still governs admission.
+ */
+const cache = { zh: "缓存查询结果", en: "Caches query results" };
+const egress = { zh: "通过长连接接收事件", en: "Receives events over a long-lived connection" };
+const nodeEnv = process.env.NODE_ENV;
+
+/**
+ * A package whose entry declares exactly `permissions` (the static manifest is derived from it; no
+ * generated fixture purposes, so a declaration without a purpose blocks the review).
+ */
+const autoPkg = (name: string, permissions: Record<string, unknown>) => {
+  const real = defineExtension({
+    name,
+    version: "1.0.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [],
+    permissions: permissions as never,
+    setup() {},
+  });
+  return pluginTgz({
+    manifest: { name, version: "1.0.0" },
+    packageName: `@acme/plugin-${name}`,
+    extension: {
+      purposes: false,
+      manifest: staticManifestOf(real) as unknown as Record<string, unknown>,
+      entry: [
+        'import { defineExtension } from "@capybara-hq/plugin-sdk";',
+        `export default defineExtension({ name: ${JSON.stringify(name)}, version: "1.0.0", sdk: "^0.1.0-rc.0", provides: [], permissions: ${JSON.stringify(permissions)}, setup() {} });`,
+      ].join("\n"),
+    },
+  });
+};
+
+/** Stores, installs and enables a package, then converges the host. */
+async function autoInstallEnabled(name: string, permissions: Record<string, unknown>) {
+  const bytes = await autoPkg(name, permissions);
+  const ingested = await asPlatform("store the package", () =>
+    k.app.get(ExtensionInstalls).ingest(null, bytes, { source: "file", ref: `${name}-1.0.0` }),
+  );
+  await asPlatform("install and enable it", async () => {
+    const ops = k.app.get(ExtensionAdminOps);
+    await ops.install(name, ingested.sha256, null);
+    await ops.enable(name, null);
+  });
+  await k.app.get(ExtensionHost).converge();
+  return { bytes, sha256: ingested.sha256, sha512: sha512(bytes) };
+}
+
+const autoGrantsOf = (plugin: string) =>
+  db.selectFrom("extension_revision_grants").selectAll().where("plugin", "=", plugin).execute();
+
+describe("autoApprove (PR5a): grants an install's revision", () => {
+  it("records an auto grant with the review's realms, promotes it and audits it as automatic", async () => {
+    const { sha512: digest } = await autoInstallEnabled("aa-granted", {
+      kv: { purpose: cache },
+      fullAccess: { rawEgress: { purpose: egress } },
+    });
+    const [grant] = await autoGrantsOf("aa-granted");
+    expect(grant).toMatchObject({
+      version: "1.0.0",
+      sha512: digest,
+      source: "auto",
+      authority: "auto",
+      state: "approved",
+      approved_by: null,
+      publisher_evidence: "none",
+      approval_scope: "all",
+    });
+    // full access too, as a reviewed grant would hold it: tests only
+    expect(grant?.realms).toHaveProperty("server");
+    const install = await db
+      .selectFrom("extension_installs")
+      .select(["approved_version", "approved_sha512", "approved_generation"])
+      .where("name", "=", "aa-granted")
+      .executeTakeFirstOrThrow();
+    expect(install).toEqual({
+      approved_version: "1.0.0",
+      approved_sha512: digest,
+      approved_generation: grant?.generation,
+    });
+    const audits = await db
+      .selectFrom("audit_events")
+      .select(["action", "actor_account_id", "detail"])
+      .where("target", "=", "aa-granted")
+      .where("action", "=", "extension.revision_granted")
+      .execute();
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({
+      actor_account_id: null,
+      detail: { source: "auto", authority: "auto", actor: "auto" },
+    });
+    // converging again keeps the one grant
+    await k.app.get(ExtensionHost).converge();
+    expect(await autoGrantsOf("aa-granted")).toHaveLength(1);
+  });
+
+  it("skips a revision whose review is blocked by missing purposes; the legacy path still loads it", async () => {
+    await autoInstallEnabled("aa-blocked", { kv: true });
+    expect(await autoGrantsOf("aa-blocked")).toEqual([]);
+    const status = await db
+      .selectFrom("extension_replica_status")
+      .select("state")
+      .where("plugin", "=", "aa-blocked")
+      .execute();
+    expect(status.map((s) => s.state)).toContain("loaded");
+  });
+});
+
+describe("autoApprove (PR5a): production never writes an auto grant", () => {
+  const revision = (plugin: string) => ({ plugin, version: "1.0.0", sha512: "a".repeat(128) });
+  afterEach(() => {
+    process.env.NODE_ENV = nodeEnv;
+  });
+
+  it("the grant store refuses source auto with NODE_ENV=production", async () => {
+    process.env.NODE_ENV = "production";
+    const grants = k.app.get(ExtensionRevisionGrants);
+    await expect(
+      asPlatform("record an automatic grant in production", () =>
+        grants.record({
+          revision: revision("aa-prod"),
+          purposes: [{ key: "permissions.kv", ...cache }],
+          reviewHash: `review:v1:${"0".repeat(64)}`,
+          approvalScope: { mode: "all" },
+          source: "auto",
+          publisher: { evidence: "none" },
+          approvedBy: null,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(RevisionGrantError);
+    expect(await autoGrantsOf("aa-prod")).toEqual([]);
+  });
+
+  it("autoGrant is skipped with NODE_ENV=production or with autoApprove off", async () => {
+    const bytes = await autoPkg("aa-direct", { kv: { purpose: cache } });
+    const parsed = await readExtensionPackage(bytes, {
+      maxBytes: MAX_BYTES,
+      hostSdkVersion: SDK_VERSION,
+    });
+    const input = {
+      revision: { plugin: "aa-direct", version: "1.0.0", sha512: sha512(bytes) },
+      pkg: parsed,
+      set: permissionSetOfPackage(parsed),
+      approvalScope: { mode: "all" as const },
+    };
+    const reviews = k.app.get(RevisionReviews);
+    process.env.NODE_ENV = "production";
+    expect(await asPlatform("auto grant in production", () => reviews.autoGrant(input))).toEqual({
+      status: "skipped",
+      reason: expect.stringMatching(/NODE_ENV=production/),
+    });
+    process.env.NODE_ENV = nodeEnv;
+    const config = k.app.get(KernelConfigService);
+    const before = config.get();
+    const off = vi
+      .spyOn(config, "get")
+      .mockReturnValue({ ...before, extensionPermissions: { autoApprove: false } });
+    try {
+      expect(
+        await asPlatform("auto grant with autoApprove off", () => reviews.autoGrant(input)),
+      ).toEqual({ status: "skipped", reason: "extensionPermissions.autoApprove is off" });
+    } finally {
+      off.mockRestore();
+    }
+    expect(await autoGrantsOf("aa-direct")).toEqual([]);
   });
 });

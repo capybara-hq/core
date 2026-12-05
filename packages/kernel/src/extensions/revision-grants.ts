@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import { type ExpressionBuilder, sql } from "kysely";
+import { autoApproveRefusal, isOfficialImage } from "../config/auto-approve.js";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
@@ -390,6 +391,15 @@ export class ExtensionRevisionGrants {
    */
   @Transactional()
   async record(input: NewRevisionGrant): Promise<RevisionGrant> {
+    if (input.source === "auto") {
+      // Defense in depth behind the config refusal: automatic approval never writes a grant in
+      // an official image or with NODE_ENV=production, whatever the configuration says.
+      const refused = autoApproveRefusal({
+        nodeEnv: process.env.NODE_ENV,
+        officialImage: isOfficialImage(),
+      });
+      if (refused !== undefined) throw new RevisionGrantError("invalid", refused);
+    }
     const { purposes, realms, keys } = normalize(input);
     const { revision } = input;
     const live = await this.liveRow(revision, "update");

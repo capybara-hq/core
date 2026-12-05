@@ -1,8 +1,10 @@
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import semver from "semver";
 import type { PublisherEvidence } from "../catalog/provenance.js";
+import { autoApproveRefusal, isOfficialImage } from "../config/auto-approve.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
@@ -111,10 +113,11 @@ export interface RevisionReviewInput {
   /** The newest grant of this exact revision in any state, if any. */
   own?: RevisionGrant | undefined;
   /**
-   * The authority a review grant would exercise: `super_admin` (a person on the web, default) or
-   * `operator` (`capybara extensions approve`). The display binds it.
+   * The authority a review grant would exercise: `super_admin` (a person on the web, default),
+   * `operator` (`capybara extensions approve`) or `auto` (`extensionPermissions.autoApprove`,
+   * outside production only, {@link RevisionReviews.autoGrant}). The display binds it.
    */
-  authority?: "super_admin" | "operator" | undefined;
+  authority?: "super_admin" | "operator" | "auto" | undefined;
 }
 
 const sortedScope = (scope: ApprovalScope): ApprovalScope =>
@@ -267,6 +270,8 @@ export class RevisionReviews {
     /** The host profile a review binds (plan task 1.4j): configured or not. */
     @Inject(IsolationStatusReader)
     private readonly isolation: Pick<IsolationStatusReader, "reviewProfile">,
+    /** Whether `extensionPermissions.autoApprove` is on ({@link autoGrant}). */
+    @Inject(KernelConfigService) private readonly config: KernelConfigService,
     /** A minted grant wants the extension's login active (split mode, enabled installs). */
     @Optional()
     @Inject(ExtensionDbLogins)
@@ -419,6 +424,81 @@ export class RevisionReviews {
         acknowledged: input.ack?.realms ?? [],
         acknowledgedReviewHash: input.ack?.reviewHash ?? null,
         preparedReviewHash: prepared.hash,
+      },
+    });
+    return { status: "granted", generation: grant.generation };
+  }
+
+  /**
+   * `extensionPermissions.autoApprove` (development and tests only): records an `auto` grant
+   * (source and authority `auto`) for a revision that has no live grant, full access included, so
+   * a test deployment holds the grants a reviewed one would. Reachable only while the deployment
+   * config has autoApprove on, which the config refuses in the official images and with
+   * NODE_ENV=production; the grant store refuses an `auto` grant there too. No person's
+   * acknowledgement is involved, so no other entry point may use it in place of a review. Skips
+   * (with the reason) a revision whose review is blocked (missing purposes, unknown keys) or whose
+   * grant was revoked or retired (only a new review restores it).
+   */
+  @Transactional()
+  async autoGrant(input: {
+    revision: RevisionIdentity;
+    pkg: Pick<ExtensionPackage, "section">;
+    set: PermissionSet;
+    approvalScope: ApprovalScope;
+  }): Promise<RevisionGrantOutcome> {
+    const cfg = this.config.get();
+    const refused = cfg.extensionPermissions.autoApprove
+      ? autoApproveRefusal({ nodeEnv: process.env.NODE_ENV, officialImage: isOfficialImage() })
+      : "extensionPermissions.autoApprove is off";
+    if (refused !== undefined) return { status: "skipped", reason: refused };
+    const own = await this.grants.get(input.revision);
+    if (own !== undefined && isLive(own.state)) {
+      return { status: "kept", generation: own.generation };
+    }
+    const host = await this.isolation.reviewProfile();
+    const review = buildRevisionReview({
+      ...input,
+      host,
+      publisher: { evidence: "none" },
+      previous: await this.previousGrant(input.revision.plugin),
+      own,
+      authority: "auto",
+    });
+    if (review.blocked !== undefined) return { status: "skipped", reason: review.blocked };
+    const decision = executionDecision({ ...revisionExecutionInput(input.pkg, input.set), host });
+    const { rows } = grantPurposeRows(input.set, decision);
+    let grant: RevisionGrant;
+    try {
+      grant = await this.grants.record({
+        revision: input.revision,
+        purposes: rows,
+        realms: decision.fullAccess,
+        reviewHash: review.hash,
+        approvalScope: input.approvalScope,
+        source: "auto",
+        publisher: { evidence: "none" },
+        approvedBy: null,
+      });
+    } catch (err) {
+      if (err instanceof RevisionGrantError) return { status: "skipped", reason: err.message };
+      throw err;
+    }
+    await this.dbLogins?.desireOnGrant(grant.revision.plugin);
+    await audit(this.kdb.db, {
+      action: "extension.revision_granted",
+      target: grant.revision.plugin,
+      detail: {
+        plugin: grant.revision.plugin,
+        version: grant.revision.version,
+        sha512: grant.revision.sha512,
+        generation: grant.generation,
+        reviewHash: grant.reviewHash,
+        realms: grant.realms,
+        source: grant.source,
+        authority: grant.authority,
+        publisherEvidence: grant.publisherEvidence,
+        // no person approved: extensionPermissions.autoApprove (development and tests only)
+        actor: "auto",
       },
     });
     return { status: "granted", generation: grant.generation };
