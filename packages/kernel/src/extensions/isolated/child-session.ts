@@ -31,6 +31,8 @@ import {
   type ChildRegistration,
   childInitSchema,
   childInvokeSchema,
+  ISOLATED_GATE_TOKEN,
+  ISOLATED_GATE_TOKEN_MAX,
   ISOLATED_MODEL_RESULT_BYTES,
   ISOLATED_STREAM_CHUNK,
 } from "./child-protocol.js";
@@ -58,23 +60,36 @@ function cleanCause(event: TriggerEvent): TriggerEvent {
   return { ...event, cause: { call: true as unknown as typeof event.cause.call } };
 }
 
-function dbFor(init: ChildInit, plugin: string) {
+/** The sandbox path of the gate socket's directory (engine-policy's `SANDBOX_POSTGRES_DIR`). */
+const POSTGRES_DIR = "/run/extension-postgres";
+
+/**
+ * The org lane's pool connects to its gate socket. Each connection's password is a fresh
+ * single-use gate token from the host: the endpoint carries no database password.
+ */
+function dbFor(init: ChildInit, plugin: string, token: () => Promise<string>, postgresDir: string) {
   if (init.mode !== "org") return undefined;
   if (!init.orgId || !init.db)
-    throw new Error("An extension org lane requires its own credentials");
+    throw new Error("An extension org lane requires its own database endpoint");
   const client = new pg.Client({ connectionString: init.db.url });
-  if (client.user !== init.db.login || client.host !== "/run/extension-postgres") {
+  if (client.user !== init.db.login || client.host !== postgresDir || client.password) {
     throw new Error("The isolated database endpoint is invalid");
   }
   return extensionDbPool({ ...init.db, separate: true, dedicated: true }, plugin, {
     rls: init.rls ?? "enforce",
     extensionPoolMax: 2,
     connectTimeoutMs: 3000,
+    password: token,
   });
 }
 
 /** Dispatches only parent-issued calls and retains no live broker authority once a call settles. */
-export function createChildSession(root: string, send: ChildBrokerCall) {
+export function createChildSession(
+  root: string,
+  send: ChildBrokerCall,
+  // tests only: where the gate socket is (the sandbox mounts it at POSTGRES_DIR)
+  options: { postgresDir?: string } = {},
+) {
   const scope = new AsyncLocalStorage<Invocation>();
   const lifecycle = new AbortController();
   const ledger = new ChildRegistrationLedger();
@@ -113,6 +128,19 @@ export function createChildSession(root: string, send: ChildBrokerCall) {
       { signal: signal ? AbortSignal.any([state.signal, signal]) : state.signal },
     )) as T;
   };
+
+  /** A gate token for one new connection, asked for by the invocation that opens it. */
+  async function gateToken(): Promise<string> {
+    const state = invocation();
+    const token = await send(
+      ISOLATED_GATE_TOKEN,
+      { invocation: state.id, args: [] },
+      { signal: state.signal },
+    );
+    if (typeof token !== "string" || token.length === 0 || token.length > ISOLATED_GATE_TOKEN_MAX)
+      throw new Error("Invalid isolated database gate token");
+    return token;
+  }
 
   async function stage(
     effect: ExtensionEffect,
@@ -320,7 +348,7 @@ export function createChildSession(root: string, send: ChildBrokerCall) {
     mode = init.mode;
     orgId = init.orgId;
     if (mode !== "org" && init.db)
-      throw new Error("Database credentials require an organization lane");
+      throw new Error("A database endpoint requires an organization lane");
     if (mode === "org" && (!orgId || !init.db))
       throw new Error("The isolated organization lane is not configured");
     const entry = pathToFileURL(join(root, init.entry));
@@ -331,7 +359,7 @@ export function createChildSession(root: string, send: ChildBrokerCall) {
     if ((declared.permissions?.policyHooks?.length ?? 0) > 0)
       throw new Error("Policy hooks require a trusted extension");
     manifest = declared;
-    pool = dbFor(init, manifest.name);
+    pool = dbFor(init, manifest.name, gateToken, options.postgresDir ?? POSTGRES_DIR);
     database =
       pool &&
       guardDb(pool.withSchema(pluginSchemaName(manifest.name)), manifest.name, transactions);

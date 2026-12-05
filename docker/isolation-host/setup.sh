@@ -1004,7 +1004,7 @@ check_db_roles() {
   info "database settings read from $db_sources${db_keys:+: ${db_keys% }}"
   if [[ $db_mode == split ]]; then
     ok 'split database roles with provisioned extension logins (db.mode: split)'
-    info 'per the provisioning design (#1445), isolated extensions in split mode need the gate to authenticate them; until that lands the start gate refuses them (isolated_auth)'
+    info 'isolated extensions log in through their lane gate, which authenticates upstream with the sealed password (the sandbox holds none)'
   elif [[ -n $db_blind ]]; then
     warn "cannot confirm split database roles: $db_blind; isolated extensions need dedicated logins (db.mode: split)"
   else

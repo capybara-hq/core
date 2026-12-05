@@ -292,27 +292,44 @@ operator CLI in the worker or init context) or by reconcile re-enabling a disabl
   `extension.db_login.verifier_reasserted`. The kernel never gives up and never falls back to
   another login.
 
-**Isolated tier.** Today the child does hold the password:
-- `revision.ts` builds a `childUrl` with it;
-- `lanes.ts` sends it in `initialize`;
-- `child-session.ts` opens its own pool;
-- `postgres-gate.ts` only filters the startup packet, so SCRAM runs from the child.
+**Isolated tier.** Authentication lives in the gate, so **the child never holds a database
+password**. That means never the kernel's password: the child can still set its own login's
+password (`ALTER ROLE CURRENT_USER PASSWORD`), which stays harmless only while the sandbox has no
+route to PostgreSQL other than its gate.
+- The child connects to its lane's gate socket and authenticates to the gate with a lane token:
+  32 random bytes the gate issues in the host process, handed to the child over the private RPC
+  (`gate.token`) only while one of its calls is live. A token is single use, unused ones expire
+  after 10 s on the monotonic clock, a lane holds at most four, and the gate compares digests in
+  constant time. Each lane start has its own gate, so another lane's or a replayed token is
+  refused. It is not a database credential: PostgreSQL never sees it.
+- The gate opens the upstream connection and performs the SCRAM-SHA-256 exchange itself, with the
+  password the host holds for the revision (`IsolatedDbCredential`; the gate runs in the host's
+  trust domain). It verifies the server signature, forwards `AuthenticationOk` and the rest of
+  the startup (the child gets a random cancel secret, the gate keeps the real key), and then
+  relays the protocol unchanged. The startup filter is unchanged.
+- The gate refuses every other upstream method (trust, cleartext, MD5, GSS, SSPI), a SCRAM
+  mandatory extension (`m=`), and a verifier above 16384 iterations without deriving anything:
+  provisioning sets 4096, and an extension can set its own verifier, whose derivation would run
+  on the shared libuv pool and cannot be cancelled. Derived keys are cached per password, salt and
+  iteration count, so a stable verifier costs one derivation; a different salt or count for a
+  known password is a replaced verifier and is refused without deriving. Each refusal is a host
+  warning with the plugin name and reason, never the secret.
+- On rotation the hint pushes the promoted password into the revision's credential, which the
+  host tracks like a `ctx.db` pool. New upstream connections use it and existing ones finish. A
+  refused password (`28P01`) or a replaced verifier re-reads the row once, the current password
+  and then the pending one, under its own deadline. Recovery runs at most once per revision per
+  30 s with jitter; inside that window a failing login gets the cached failure without a row read
+  or a probe. A recovery without a verdict (probes that only erred, a failed row read) still tries
+  the pending password and arms a 5 s backoff instead (task 4's shared bound replaces this one).
+- `initialize`, `childUrl`, the child's pool and environment carry no password; the child's pool
+  asks for a fresh token per connection. `isolated_auth` is gone: split mode runs the isolated
+  tier through the gate.
+- Deviations recorded at review: TLS per `sslmode` does not apply, because the upstream is always
+  the configured Unix socket, where PostgreSQL negotiates no TLS (R23). A child's CancelRequest
+  stays refused, as the gate already refused it before this change; the gate cancels a session's
+  backend when the session closes (R24).
 
-This design moves authentication into the gate, so **the child never holds the password**:
-- The child connects to its lane's gate socket and authenticates to the gate with a per-lane
-  token issued by the host over the private RPC. The token is single-use per connection and is
-  not a database credential.
-- The gate opens the upstream connection and performs the SCRAM exchange itself, with the
-  password the host hands it over the private RPC (the gate runs in the host's trust domain, not
-  in the child). It forwards the server's `AuthenticationOk` and the rest of the startup, and
-  then relays the protocol unchanged.
-- On rotation the host pushes the new revision's password to the gate. New upstream connections
-  use it and existing ones finish.
-- `initialize` and `childUrl` no longer carry a password.
-
-This is a trust-boundary change of the isolated tier and gets its own task and review. Until it
-lands, split mode with the isolated tier is not enabled: the start gate refuses isolated
-extensions in split mode with `failed: isolated_auth`.
+This is a trust-boundary change of the isolated tier and had its own task and review.
 
 ## Conversion: single login to split mode, including prod
 

@@ -391,6 +391,8 @@ export function extensionDbPool(
     connectTimeoutMs?: number | undefined;
     rls: KernelConfig["db"]["rls"];
     extensionPoolMax: number;
+    /** Each new connection's password (the isolated child: a gate token); `identity.url` has none. */
+    password?: (() => Promise<string>) | undefined;
   },
   onError: (error: Error) => void = (err) => console.error("[db] idle client error:", err),
   credentials?: ExtensionDbCredentials,
@@ -404,6 +406,7 @@ export function extensionDbPool(
     onError,
     {
       connectTimeoutMs: config.connectTimeoutMs,
+      ...(config.password && { password: config.password }),
       onConnect: async (client) => {
         if (!identity.separate) return;
         await assertExtensionSession(

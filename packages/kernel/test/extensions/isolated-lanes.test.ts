@@ -12,6 +12,10 @@ import {
   type ServingRole,
 } from "../../src/extensions/isolated/lanes.js";
 import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
+import type {
+  GateCredentialSource,
+  PostgresGateOptions,
+} from "../../src/extensions/isolated/postgres-gate.js";
 import {
   IsolatedRpcError,
   IsolatedRpcPeer,
@@ -26,9 +30,16 @@ import {
 import { ExtensionUsageCounters } from "../../src/extensions/isolated/usage.js";
 
 vi.mock("../../src/extensions/isolated/postgres-gate.js", () => ({
-  startPostgresGate: async ({ signal }: { signal: AbortSignal }) => {
-    gateSignals.push(signal);
-    return { socket: "/gate/.s.PGSQL.5432", close: async () => {} };
+  GateTokenLimitError: class extends Error {},
+  startPostgresGate: async (options: PostgresGateOptions & { signal: AbortSignal }) => {
+    gateSignals.push(options.signal);
+    gateOptions.push(options);
+    let issued = 0;
+    return {
+      socket: "/gate/.s.PGSQL.5432",
+      issueToken: () => `gate-token-${++issued}`,
+      close: async () => {},
+    };
   },
 }));
 vi.mock("../../src/extensions/isolated/sandbox.js", { spy: true });
@@ -36,6 +47,13 @@ vi.mock("../../src/extensions/isolated/sandbox.js", { spy: true });
 const manifest = { name: "isolated-fixture" } as StaticExtensionManifest;
 const live = new Set<IsolatedRpcPeer>();
 const gateSignals: AbortSignal[] = [];
+const gateOptions: PostgresGateOptions[] = [];
+/** Held by the host for the gate's upstream login: never sent to the child. */
+const GATE_PASSWORD = "gate-only-dedicated-password";
+const gateCredential: GateCredentialSource = {
+  current: () => ({ revision: 1, password: GATE_PASSWORD }),
+  recover: async () => undefined,
+};
 const supervisors: IsolatedLanes[] = [];
 let handleInvocation: RpcHandler;
 let beforeInitialize: ((orgId: string | undefined) => Promise<void> | undefined) | undefined;
@@ -59,7 +77,12 @@ function supervisor(
       postgresSocket: "/db/.s.PGSQL.5432",
       packageRoot: "/test-extension",
     },
-    credential: { login: "test", url: "postgresql:///db", database: "db" },
+    credential: {
+      login: "test",
+      url: "postgresql://test@localhost:5432/db?host=%2Frun%2Fextension-postgres",
+      database: "db",
+      source: gateCredential,
+    },
     socketDir: "/test-gates",
     rls: "enforce",
     signal: new AbortController().signal,
@@ -83,12 +106,14 @@ type FixtureLane = {
   org?: string;
   peer: IsolatedRpcPeer;
   scope: string;
+  init: Record<string, unknown>;
 };
 const created: FixtureLane[] = [];
 
 beforeEach(() => {
   created.length = 0;
   gateSignals.length = 0;
+  gateOptions.length = 0;
   beforeInitialize = undefined;
   handleInvocation = (_method, payload) => (payload as Request).args.at(0);
   vi.mocked(startExtensionSandbox).mockImplementation(async () => {
@@ -110,6 +135,7 @@ beforeEach(() => {
           created.push({
             peer,
             scope: init.mode,
+            init: payload as Record<string, unknown>,
             ...(init.orgId !== undefined ? { org: init.orgId } : {}),
           });
           await beforeInitialize?.(init.orgId);
@@ -169,6 +195,59 @@ it("evicts the least recently used idle lane when a fifth organization arrives",
     "d",
     "e",
   ]);
+});
+
+it("gives an org lane gate tokens while a call is live and never the database password", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  let handle = "";
+  handleInvocation = async (_method, payload) => {
+    const { invocation } = payload as Request;
+    handle = invocation;
+    const lane = created.at(-1);
+    if (!lane) throw new Error("Expected a serving lane");
+    await expect(
+      lane.peer.call("gate.token", { invocation: "invented", args: [] }),
+    ).rejects.toMatchObject({ code: "refused" });
+    await expect(
+      lane.peer.call("gate.token", { invocation, args: ["extra"] }),
+    ).rejects.toMatchObject({ code: "refused" });
+    return [
+      await lane.peer.call("gate.token", { invocation, args: [] }),
+      await lane.peer.call("gate.token", { invocation, args: [] }),
+    ];
+  };
+  await expect(lanes.invoke("run", [], org("a"))).resolves.toEqual([
+    "gate-token-1",
+    "gate-token-2",
+  ]);
+  const lane = created.find((entry) => entry.org === "a");
+  if (!lane) throw new Error("Expected the org lane");
+  // a settled call's handle issues nothing
+  await expect(
+    lane.peer.call("gate.token", { invocation: handle, args: [] }),
+  ).rejects.toMatchObject({ code: "refused" });
+  // the gate gets the host's credential source; the child's endpoint and sandbox carry no password
+  expect(gateOptions).toHaveLength(1);
+  expect(gateOptions[0]?.credential.current().password).toBe(GATE_PASSWORD);
+  expect(lane.init.db).toEqual({
+    login: "test",
+    url: "postgresql://test@localhost:5432/db?host=%2Frun%2Fextension-postgres",
+  });
+  expect(JSON.stringify(created.map((entry) => entry.init))).not.toContain(GATE_PASSWORD);
+  expect(JSON.stringify(vi.mocked(startExtensionSandbox).mock.calls)).not.toContain(GATE_PASSWORD);
+  // a deployment lane has no gate
+  handleInvocation = async (_method, payload) => {
+    const { invocation } = payload as Request;
+    const deployment = created.at(-1);
+    return deployment?.peer
+      .call("gate.token", { invocation, args: [] })
+      .catch((error: { code?: string }) => error.code);
+  };
+  await expect(lanes.invoke("run", [], { mode: "deployment", role: "api" })).resolves.toBe(
+    "refused",
+  );
+  expect(gateOptions).toHaveLength(1);
 });
 
 it("waits for a serving lane while running setup in the reserved slot", async () => {

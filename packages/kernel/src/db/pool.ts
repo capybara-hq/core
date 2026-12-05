@@ -66,7 +66,33 @@ export type PgPoolOptions = {
   idleTimeoutMs?: number | undefined;
   onClientError?: ((err: Error) => void) | undefined;
   onConnect?: (client: pg.ClientBase) => Promise<void>;
+  /**
+   * Each new connection's password, asked for when the server requests it. The URL then names
+   * only the login, database, port and socket directory (`?host=`), and carries no password.
+   */
+  password?: () => Promise<string>;
 };
+
+/** The target of a pool whose password is a function: node-postgres lets a URL's empty password win. */
+function passwordFunctionTarget(url: string, password: () => Promise<string>): pg.PoolConfig {
+  const parsed = new URL(url);
+  const params = [...parsed.searchParams.keys()];
+  if (
+    !["postgres:", "postgresql:"].includes(parsed.protocol) ||
+    parsed.password ||
+    !parsed.username ||
+    params.some((key) => key !== "host")
+  ) {
+    throw new Error("A pool with a password function needs a plain URL without a password");
+  }
+  return {
+    user: decodeURIComponent(parsed.username),
+    database: decodeURIComponent(parsed.pathname.slice(1)),
+    host: parsed.searchParams.get("host") ?? parsed.hostname,
+    ...(parsed.port && { port: Number(parsed.port) }),
+    password,
+  };
+}
 
 /** A node-postgres pool with the kernel's connect options and error listeners (see {@link createDb}). */
 export function createPgPool(
@@ -76,7 +102,7 @@ export function createPgPool(
   opts: PgPoolOptions = {},
 ): pg.Pool {
   const pool = new pg.Pool({
-    connectionString: url,
+    ...(opts.password ? passwordFunctionTarget(url, opts.password) : { connectionString: url }),
     max: poolMax,
     ...pgConnectOptions(opts),
     ...(opts.idleTimeoutMs !== undefined && { idleTimeoutMillis: opts.idleTimeoutMs }),

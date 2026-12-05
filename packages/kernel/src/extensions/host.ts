@@ -151,7 +151,6 @@ import {
   type SandboxProbe,
   sweepExtensionSandboxOrphans,
 } from "./isolated/sandbox.js";
-import { assertIsolatedDatabaseAuth } from "./isolated/split-auth.js";
 import type { ReplicaIsolationRecord } from "./isolated/status.js";
 import {
   type ExtensionTier,
@@ -2693,15 +2692,6 @@ export class ExtensionHost {
     }
     if (a.isolated) {
       try {
-        assertIsolatedDatabaseAuth(this.dbIdentity.mode);
-      } catch (error) {
-        return failSoft("setup_failed", error, {
-          action:
-            "Isolated extensions cannot run in split database mode yet; remove the extension or run with db.mode single.",
-          refuseDeclaration: true,
-        });
-      }
-      try {
         const identity = await this.dbIdentity.resolve(name);
         if (!identity.dedicated) {
           throw new Error("Isolated extension migrations require the dedicated login");
@@ -3219,6 +3209,8 @@ export class ExtensionHost {
           section: spec.isolated.section,
           grant: await this.isolatedGrantFor(spec),
           identity,
+          // the revision's gate follows rotations: the hint and the 28P01 path re-read the row
+          credentials: this.dbIdentity.mode === "split" ? this.dbCredentials(name) : undefined,
           sandbox: {
             engineUrl: isolation.engineUrl,
             image: isolation.image,
@@ -3248,6 +3240,13 @@ export class ExtensionHost {
                   : `Isolated sandbox failed to start. Retry is delayed by ${retryAfterMs} ms.`,
               )
               .catch(() => {});
+          },
+          onGateRefusal: (reason, suppressed) => {
+            this.log.warn("Isolated PostgreSQL gate refused an upstream login", {
+              plugin: name,
+              reason,
+              suppressed,
+            });
           },
           cleanupFault: () => {
             this.log.error("Isolated extension sandbox removal could not be confirmed", {
