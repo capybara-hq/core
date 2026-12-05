@@ -2,7 +2,6 @@
 
 import {
   Button,
-  Callout,
   Checkbox,
   ContentSection,
   Stack,
@@ -20,7 +19,10 @@ import {
   ClientFiles,
   PermissionReview as LegacyPermissionDetails,
 } from "../../../../../../../components/PermissionReview";
-import { PermissionReview } from "../../../../../../../components/plugins/review/PermissionReview";
+import {
+  PermissionReview,
+  useAcknowledgeLabel,
+} from "../../../../../../../components/plugins/review/PermissionReview";
 import { usePagePath, usePathWord } from "../../../../../../../components/shell/path";
 import { useRouter } from "../../../../../../../i18n/navigation";
 import { approveExtension } from "../../../../../../../lib/admin-extensions";
@@ -51,9 +53,9 @@ export default function ExtensionPermissionConfirmView({ name }: { name: string 
 
 function Review({ name, orgId }: { name: string; orgId: string | null }) {
   const t = useTranslations("admin.extensions.approve");
-  const reviewCopy = useTranslations("catalog.admin.permissionReview");
   const common = useTranslations("common");
   const extensions = useTranslations("extensions");
+  const acknowledgeLabel = useAcknowledgeLabel();
   const path = usePagePath("admin");
   const pw = usePathWord("admin");
   const router = useRouter();
@@ -94,10 +96,13 @@ function Review({ name, orgId }: { name: string; orgId: string | null }) {
   const stale =
     error?.code === "extension.permission_review_stale" ||
     error?.code === "plugin.full_access_ack_invalid";
+  const blocked = review?.blocked !== undefined;
+  const needsAck = review !== undefined && !blocked && review.acknowledge.length > 0;
 
   const submit = async () => {
     if (
       data === undefined ||
+      blocked ||
       warningsPending ||
       (data.review.acknowledge.length > 0 && acknowledgement === undefined)
     )
@@ -130,10 +135,33 @@ function Review({ name, orgId }: { name: string; orgId: string | null }) {
           { label: t("title") },
         ],
         title: data ? `${name} · ${versionLabel(data.revision.version)}` : t("title"),
+        ...(review !== undefined && {
+          description: blocked
+            ? t("descriptionBlocked")
+            : review.acknowledge.length > 0
+              ? t("descriptionFullAccess")
+              : t("descriptionIsolated"),
+        }),
       }}
       steps={[t("title")]}
       current={0}
       actionRow={{
+        // the acknowledgement sits beside the button it unlocks (option A)
+        ...(needsAck &&
+          review !== undefined && {
+            consent: [
+              {
+                label: acknowledgeLabel(review.acknowledge),
+                checked: acknowledgement !== undefined,
+                disabled: approval.isPending,
+                onChange: (value: boolean) =>
+                  setChecked(
+                    value ? { reviewHash: review.hash, realms: review.acknowledge } : undefined,
+                  ),
+              },
+            ],
+          }),
+        ...(blocked && { note: t("blockedNote") }),
         cancel: { label: common("cancel"), onSelect: () => router.push(back) },
         primary: {
           label: t("submit"),
@@ -145,6 +173,7 @@ function Review({ name, orgId }: { name: string; orgId: string | null }) {
             read.refreshing ||
             (live.kind === "ready" && live.refreshing) ||
             stale ||
+            blocked ||
             warningsPending ||
             (data.review.acknowledge.length > 0 && acknowledgement === undefined),
         },
@@ -153,7 +182,6 @@ function Review({ name, orgId }: { name: string; orgId: string | null }) {
     >
       {data && review && (
         <Stack gap={16}>
-          <Callout tone="info">{reviewCopy(`liveIsolation.${data.isolation}`)}</Callout>
           {error && <FormError message={error.message} />}
           {stale && (
             <Stack direction="row">
@@ -190,9 +218,10 @@ function Review({ name, orgId }: { name: string; orgId: string | null }) {
           )}
           <PermissionReview
             review={review}
-            checked={checked}
-            onChange={setChecked}
-            disabled={approval.isPending}
+            placement={data.placement}
+            isolation={data.isolation}
+            version={data.revision.version}
+            clientFiles={data.clientFiles}
           />
           {data.clientFiles && (
             <ContentSection title={extensions("category.client")}>

@@ -8,8 +8,9 @@ import type { ExtensionPermissionReview } from "../src/lib/permission-review";
 import { extensionPermissionReviewQuery } from "../src/lib/query/admin";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi as stubFetch } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
-import { renderRouteWithCache } from "./support/query";
+import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { pickOption } from "./support/select";
+import { expectNoFirstPaintFetch } from "./support/server";
 import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -44,17 +45,23 @@ const permissionHash = `review:v1:${"b".repeat(64)}`;
 
 function permissionReview(
   acknowledge: ExtensionPermissionReview["review"]["acknowledge"] = [],
+  rows: ExtensionPermissionReview["review"]["display"]["rows"] = [],
 ): ExtensionPermissionReview {
   return {
     plugin: "demo",
     revision,
     confirmUrl: APPROVE_PAGE,
     isolation: "available",
+    placement: {
+      server: acknowledge.includes("server") ? "full-access" : "isolated",
+      browser: acknowledge.includes("browser") ? "full-access" : "none",
+      device: acknowledge.includes("device") ? "full-access" : "none",
+    },
     review: {
       hash: permissionHash,
       acknowledge,
       display: {
-        rows: [],
+        rows,
         missingPurposes: [],
         unknownKeys: [],
         removed: [],
@@ -253,6 +260,8 @@ function pluginsRoutes(items: View[] = []) {
 function listRoutes(extensions: View[], items: View[] = [catalogItem()]) {
   return stubApi({
     ...pluginsRoutes(items),
+    "GET /api/v1/admin/extension-permissions": () =>
+      json(200, { entries: [], missingRequired: [] }),
     "GET /api/v1/admin/extensions": () => json(200, { extensions, drainSeconds: 30 }),
     ...Object.fromEntries(
       extensions.map((v) => [
@@ -1042,7 +1051,7 @@ function extensionTabOrder() {
 describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", () => {
   const CONFIG_PATH = "/api/v1/admin/extensions/crm-ext/config";
   const own = plugin({ name: "crm-ext", canonicalItemId: ITEM_ID, sourceItemIds: [ITEM_ID] });
-  function itemRoutes() {
+  function itemRoutes(inventory: unknown = { entries: [], missingRequired: [] }) {
     return stubApi({
       ...pluginsRoutes([catalogItem()]),
       "GET /api/v1/admin/components?kind=skill": () => json(200, { components: [] }),
@@ -1067,6 +1076,7 @@ describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", ()
           ],
           hasIcon: false,
         }),
+      "GET /api/v1/admin/extension-permissions": () => json(200, inventory),
       "GET /api/v1/admin/extensions": () => json(200, { extensions: [own], drainSeconds: 30 }),
       "GET /api/v1/admin/extensions/crm-ext": () => json(200, own),
       "GET /api/v1/admin/extensions/crm-ext/guides": () => json(200, { guides: [] }),
@@ -1115,6 +1125,44 @@ describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", ()
     expect((await screen.findByLabelText("baseUrl")) as HTMLInputElement).toBeTruthy();
   });
 
+  it("a revision the grant model holds back: the callout above 部署状态 leads to the confirm page (#1512)", async () => {
+    itemRoutes({
+      missingRequired: [],
+      entries: [
+        {
+          plugin: "crm-ext",
+          revision: { version: "1.1.0", sha512: "a".repeat(128) },
+          source: "catalog",
+          catalogItemId: ITEM_ID,
+          required: false,
+          status: "awaiting_acknowledgement",
+          decision: {
+            status: "awaiting_acknowledgement",
+            legacy: "approved",
+            wouldServe: false,
+            diverges: true,
+            missingPurposes: [],
+            uncoveredForcing: { server: ["host.no-isolation"] },
+          },
+          grant: null,
+          approved: { version: "1.0.0", sha512: "b".repeat(128), generation: 1 },
+          candidate: { version: "1.1.0", sha512: "a".repeat(128) },
+          executions: [],
+        },
+      ],
+    });
+    await open();
+    const need = en.catalog.admin.permissionInventory.need;
+    const line = `${fill(need.callout, {
+      version: "v1.1.0",
+      need: fill(need.fullAccess, { realms: "the server" }),
+    })}${fill(need.keepsRunning, { approved: "v1.0.0" })}`;
+    expect(await screen.findByText(line)).toBeTruthy();
+    expect(screen.getByRole("link", { name: need.confirm }).getAttribute("href")).toBe(
+      "/admin/plugins/extensions/crm-ext/permissions",
+    );
+  });
+
   it("layout A: deployment status, then configuration, then the extension details; no plugin facts above", async () => {
     itemRoutes();
     await open();
@@ -1151,9 +1199,15 @@ describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", ()
 });
 
 /** The routes of an extension's page: the list (the page reads it from there, with drainSeconds) and its config. */
-function detailRoutes(view: View, extra: Record<string, (c: Call) => Response> = {}) {
+function detailRoutes(
+  view: View,
+  extra: Record<string, (c: Call) => Response | Promise<Response>> = {},
+) {
   return stubApi({
     "GET /api/v1/admin/extensions": () => json(200, { extensions: [view], drainSeconds: 45 }),
+    // the revision's grant state (the callout leading to the confirm page)
+    "GET /api/v1/admin/extension-permissions": () =>
+      json(200, { entries: [], missingRequired: [] }),
     // the detail page reads the deployment config on the server too
     [`GET /api/v1/admin/extensions/${String(view.name)}/guides`]: () => json(200, { guides: [] }),
     [`GET /api/v1/admin/extensions/${String(view.name)}/config`]: () =>
@@ -1313,6 +1367,8 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
   it("a built-in extension that is not required: built in is a fact, the switch works and turning it off asks first", async () => {
     let current = plugin({ builtin: true, required: false, installSource: "bootstrap" });
     const calls = detailRoutes(current, {
+      "GET /api/v1/admin/extension-permissions": () =>
+        json(200, { entries: [], missingRequired: [] }),
       "GET /api/v1/admin/extensions": () => json(200, { extensions: [current], drainSeconds: 45 }),
       "POST /api/v1/admin/extensions/demo/disable": () => {
         current = plugin({
@@ -1426,6 +1482,8 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     // the page renders again on the server after the change: the list then answers with the new state
     let current = plugin();
     const calls = detailRoutes(plugin(), {
+      "GET /api/v1/admin/extension-permissions": () =>
+        json(200, { entries: [], missingRequired: [] }),
       "GET /api/v1/admin/extensions": () => json(200, { extensions: [current], drainSeconds: 45 }),
       "POST /api/v1/admin/extensions/demo/disable": () => {
         current = plugin({
@@ -1460,7 +1518,7 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     );
   });
 
-  it("approves the exact revision and requires a separate acknowledgement for each realm", async () => {
+  it("approves the exact revision with one acknowledgement naming every realm, in the action row (#1512)", async () => {
     const calls = detailRoutes(plugin(), {
       "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
       [`GET ${PERMISSION_API}/review`]: () => json(200, permissionReview(["server", "device"])),
@@ -1470,24 +1528,32 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     const { client } = await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
     const submit = await screen.findByRole("button", { name: en.admin.extensions.approve.submit });
     const user = userEvent.setup();
+    const copy = en.catalog.admin.permissionReview;
+    // one checkbox, its sentence naming both realms, inside the action row beside Approve
     const checks = screen.getAllByRole("checkbox");
+    expect(checks).toHaveLength(1);
+    const check = screen.getByRole("checkbox", {
+      name: fill(copy.acknowledgeAll, { realms: "the server and the device" }),
+    });
+    expect(check.closest('[data-part="action-row"]')).not.toBeNull();
+    expect(submit.closest('[data-part="action-row"]')).toBe(
+      check.closest('[data-part="action-row"]'),
+    );
+    // where each realm runs, not the host's state
+    expect(screen.getByText(copy.placement.server["full-access"])).toBeTruthy();
+    expect(screen.getByText(copy.placement.device["full-access"])).toBeTruthy();
+    expect(screen.getByText(copy.placement.browser.none)).toBeTruthy();
     expect(submit).toHaveProperty("disabled", true);
-    await user.click(checks[0] as HTMLElement);
-    expect(submit).toHaveProperty("disabled", true);
-    await user.click(checks[1] as HTMLElement);
-    const isolation = en.catalog.admin.permissionReview.liveIsolation;
-    expect(screen.getByText(isolation.available)).toBeTruthy();
-    for (const state of ["failing", "unknown", "not_configured"] as const) {
-      await act(async () => {
-        client.setQueryData(extensionPermissionReviewQuery("demo").queryKey, {
-          ...permissionReview(["server", "device"]),
-          isolation: state,
-        });
+    await user.click(check);
+    expect(submit).toHaveProperty("disabled", false);
+    // a live isolation change does not drop the acknowledgement of the same review
+    await act(async () => {
+      client.setQueryData(extensionPermissionReviewQuery("demo").queryKey, {
+        ...permissionReview(["server", "device"]),
+        isolation: "failing",
       });
-      expect(await screen.findByText(isolation[state])).toBeTruthy();
-      expect(checks.every((check) => (check as HTMLInputElement).checked)).toBe(true);
-      expect(submit).toHaveProperty("disabled", false);
-    }
+    });
+    expect((check as HTMLInputElement).checked).toBe(true);
     await user.click(submit);
     await vi.waitFor(() => {
       expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
@@ -1499,6 +1565,111 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     await vi.waitFor(() =>
       expect(router.replace).toHaveBeenCalledWith("/admin/plugins/extensions/demo"),
     );
+  });
+
+  it("a first render of the confirm page from the hydrated cache makes no browser read", async () => {
+    detailRoutes(plugin(), {
+      "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+      [`GET ${PERMISSION_API}/review`]: () => json(200, permissionReview(["server"])),
+    });
+    const routes = lastStubRoutes();
+    const browser = expectNoFirstPaintFetch();
+    await renderRouteWithCache(APPROVE_PAGE, routes);
+    expect(screen.getByText(en.catalog.admin.permissionReview.placementTitle)).toBeTruthy();
+    expect(browser).toEqual([]);
+  });
+
+  it("an empty cache shows the template's loading state, then the review", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    detailRoutes(plugin(), {
+      "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+      [`GET ${PERMISSION_API}/review`]: async () => {
+        await gate;
+        return json(200, permissionReview(["server"]));
+      },
+    });
+    await renderRouteEmptyCache(APPROVE_PAGE, lastStubRoutes());
+    const title = en.catalog.admin.permissionReview.placementTitle;
+    await vi.waitFor(() => expect(document.querySelector("[aria-busy='true']")).not.toBeNull());
+    expect(screen.queryByText(title)).toBeNull();
+    await act(async () => release());
+    expect(await screen.findByText(title)).toBeTruthy();
+  });
+
+  it("groups permissions by purpose and family; standard ones fold with their counts; no checkbox without full access", async () => {
+    const tool = (name: string) => ({
+      key: `permissions.tools:${name}`,
+      family: "permissions.tools",
+      zh: "操作浏览器",
+      en: "Drives the browser",
+      risk: "standard" as const,
+      reason: null,
+      change: "added" as const,
+    });
+    const rows = [
+      tool("browser_click"),
+      tool("browser_type"),
+      tool("browser_open"),
+      {
+        key: "permissions.secrets",
+        family: "permissions.secrets",
+        zh: "读取令牌",
+        en: "Reads the token",
+        risk: "sensitive" as const,
+        reason: "Reads deployment secrets",
+        change: "added" as const,
+      },
+    ];
+    detailRoutes(plugin(), {
+      "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+      [`GET ${PERMISSION_API}/review`]: () => json(200, permissionReview([], rows)),
+    });
+    await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
+    const copy = en.catalog.admin.permissionReview;
+    const submit = await screen.findByRole("button", { name: en.admin.extensions.approve.submit });
+    // nothing to acknowledge: no checkbox, Approve enabled at once
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    expect(submit).toHaveProperty("disabled", false);
+    // the sensitive row is open under the attention card
+    expect(screen.getByText(copy.attentionTitle)).toBeTruthy();
+    expect(screen.getByText("Reads the token")).toBeTruthy();
+    // the three tools are one closed line counting entries and purposes
+    const summary = screen.getByRole("button", {
+      name: new RegExp(`${copy.risk.standard} · 3 entries, 1 purpose`),
+    });
+    expect(summary.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Drives the browser")).toBeNull();
+    await userEvent.setup().click(summary);
+    expect(screen.getAllByText("Drives the browser")).toHaveLength(1);
+    expect(screen.getByText("browser_click")).toBeTruthy();
+    expect(screen.getByText("browser_type")).toBeTruthy();
+  });
+
+  it("a revision missing purposes reads only: the note replaces the consent and 批准 stays off", async () => {
+    detailRoutes(plugin(), {
+      "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+      [`GET ${PERMISSION_API}/review`]: () =>
+        json(200, {
+          ...permissionReview(["server"]),
+          review: {
+            ...permissionReview(["server"]).review,
+            blocked: "missing purposes: permissions.secrets; republish with purposes",
+            display: {
+              ...permissionReview(["server"]).review.display,
+              missingPurposes: ["permissions.secrets"],
+            },
+          },
+        }),
+    });
+    await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
+    const p = en.admin.extensions.approve;
+    const submit = await screen.findByRole("button", { name: p.submit });
+    expect(screen.getByText(p.blockedNote)).toBeTruthy();
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    expect(submit).toHaveProperty("disabled", true);
   });
 
   it("a stale approval refreshes the review and clears its acknowledgement", async () => {

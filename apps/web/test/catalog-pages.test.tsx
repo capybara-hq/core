@@ -9,6 +9,7 @@ import { defaultSlug, slugOf } from "../src/components/CatalogInstallWizard";
 import { PERMISSION_REVIEW_FIXTURE } from "../src/dev/catalog/permission-review";
 import { SuperAdminPageCatalog } from "../src/dev/catalog/super-admin-pages";
 import { withProductName } from "../src/i18n/product";
+import type { PermissionInventoryEntry } from "../src/lib/admin-permission-inventory";
 import {
   MARKETPLACE_ERROR_KINDS,
   MARKETPLACE_SKIP_REASONS,
@@ -1835,7 +1836,7 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
     calls.filter((c) => c.url.endsWith("/update-preview"));
 
   it.each(["confirm", "update"] as const)(
-    "binds separate realm acknowledgements to the revision review for %s",
+    "binds one acknowledgement of every realm to the revision review for %s",
     async (operation) => {
       window.history.replaceState(null, "", "/admin/plugins/import?staging=st7");
       const endpoint = `/api/v1/admin/catalog/imports/st7/${operation}`;
@@ -1883,18 +1884,18 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
           (earlier?.compareDocumentPosition(later as Node) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING,
         ).toBeTruthy();
       }
-      const review = screen.getByRole("region", { name: copy.title });
-      const [server, device] = within(review).getAllByRole<HTMLInputElement>("checkbox");
-      expect(server?.checked).toBe(false);
-      expect(device?.checked).toBe(false);
+      // one acknowledgement naming both realms, in the action row beside the confirm (#1512)
+      const ack = screen.getByRole<HTMLInputElement>("checkbox", {
+        name: fill(copy.acknowledgeAll, { realms: "the server and the device" }),
+      });
+      expect(ack.closest('[data-part="action-row"]')).not.toBeNull();
+      expect(ack.checked).toBe(false);
       const confirm = screen.getByRole<HTMLButtonElement>("button", {
         name: updates ? updateTo() : en.catalog.admin.review.confirm,
       });
       expect(confirm.disabled).toBe(true);
       const user = userEvent.setup();
-      await user.click(device as HTMLInputElement);
-      expect(confirm.disabled).toBe(true);
-      await user.click(server as HTMLInputElement);
+      await user.click(ack);
       expect(confirm.disabled).toBe(false);
       await user.click(confirm);
       await waitFor(() => {
@@ -4456,6 +4457,58 @@ describe("permission inventory views", () => {
     expect(screen.getByText("Republish with purposes")).toBeTruthy();
     expect(screen.getByText("Unsupported host")).toBeTruthy();
     expect(screen.queryByText("ticket-triage")).toBeNull();
+  });
+});
+
+describe("/admin/plugins/pending: held-back revisions lead straight to the confirm page (#1512)", () => {
+  const entry = (
+    plugin: string,
+    status: PermissionInventoryEntry["status"],
+    decision: Partial<PermissionInventoryEntry["decision"]> = {},
+  ): PermissionInventoryEntry => ({
+    plugin,
+    revision: { version: "0.1.0-rc.27", sha512: "a".repeat(128) },
+    source: "catalog",
+    catalogItemId: ID,
+    required: false,
+    status,
+    decision: {
+      status,
+      legacy: "approved",
+      wouldServe: false,
+      diverges: true,
+      missingPurposes: [],
+      ...decision,
+    },
+    grant: null,
+    approved: null,
+    candidate: null,
+    executions: [],
+  });
+
+  it("a confirmable revision links to its confirm page; one missing purposes to the plugin", async () => {
+    stubApi({
+      "GET /api/v1/admin/extension-permissions": () =>
+        json(200, {
+          missingRequired: [],
+          entries: [
+            entry("browser", "realm_uncovered", {
+              uncoveredForcing: { server: ["permissions.http:GET /a"] },
+            }),
+            entry("memo", "missing_purposes", { missingPurposes: ["a", "b", "c"] }),
+          ],
+        }),
+    });
+    await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes(), { locale: "zh" });
+    const need = zh.catalog.admin.permissionInventory.need;
+    expect(await screen.findByText(fill(need.fullAccess, { realms: "服务器" }))).toBeTruthy();
+    expect(screen.getByText(fill(need.republish, { count: 3 }))).toBeTruthy();
+    expect(screen.getByRole("link", { name: need.confirm }).getAttribute("href")).toBe(
+      "/admin/plugins/extensions/browser/permissions",
+    );
+    expect(screen.getByRole("link", { name: need.view }).getAttribute("href")).toBe(
+      `/admin/plugins/${ID}`,
+    );
   });
 });
 

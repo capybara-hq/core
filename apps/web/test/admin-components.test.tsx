@@ -1138,6 +1138,77 @@ describe("admin plugin detail: components and the platform update", () => {
     expect(within(dialog).getByRole("button", { name: en.catalog.update.confirm })).toBeTruthy();
   });
 
+  it("更新到 to a version that needs full access asks for the acknowledgement and sends it with the update (#1512)", async () => {
+    const hash = `review:v1:${"c".repeat(64)}`;
+    const calls = await open(
+      `/admin/plugins/${ITEM}`,
+      routes({
+        [`GET /api/v1/admin/catalog/items/${ITEM}`]: () =>
+          json(200, {
+            item: { ...item, platformVersion: "1.3.0", newerInMarketplace: false },
+            versions: [version("1.3.0"), version("1.2.0")],
+            hasIcon: false,
+          }),
+        [`POST /api/v1/admin/catalog/items/${ITEM}/update/preview`]: () =>
+          json(200, {
+            ...PREVIEW,
+            from: "1.3.0",
+            to: "1.2.0",
+            extension: {
+              from: "1.3.0",
+              to: "1.2.0",
+              orgs: [],
+              needsApproval: false,
+              review: {
+                hash,
+                acknowledge: ["server"],
+                consent: { kind: "review", reason: "a rollback needs its own grant" },
+              },
+            },
+          }),
+        [`PUT /api/v1/admin/catalog/items/${ITEM}/update`]: () =>
+          json(200, {
+            itemId: ITEM,
+            version: "1.2.0",
+            components: [],
+            extension: null,
+            connectorOrgs: [],
+            grant: { status: "granted", generation: 2 },
+          }),
+      }),
+    );
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("tab", { name: new RegExp(en.catalog.admin.detail.tabs.versions) }),
+    );
+    const table = await screen.findByRole("table", {
+      name: en.catalog.admin.detail.versionColumns.version,
+    });
+    const row = within(table).getByText("v1.2.0").closest("tr") as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: "Row actions" }));
+    await user.click(
+      await screen.findByRole("menuitem", {
+        name: fill(en.catalog.admin.detail.actions.rollback, { version: "v1.2.0" }),
+      }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    const ack = await within(dialog).findByRole("checkbox", {
+      name: fill(en.catalog.admin.permissionReview.acknowledgeAll, { realms: "the server" }),
+    });
+    const confirm = within(dialog).getByRole("button", { name: en.catalog.update.confirm });
+    expect(confirm).toHaveProperty("disabled", true);
+    await user.click(ack);
+    expect(confirm).toHaveProperty("disabled", false);
+    await user.click(confirm);
+    await waitFor(() =>
+      expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
+        version: "1.2.0",
+        diffHash: PREVIEW.diffHash,
+        fullAccessAcknowledgement: { reviewHash: hash, realms: ["server"] },
+      }),
+    );
+  });
+
   it("更新到 picks the highest version, and offers none when the versions do not compare", async () => {
     const detailWith = (versions: string[]) => () =>
       json(200, {

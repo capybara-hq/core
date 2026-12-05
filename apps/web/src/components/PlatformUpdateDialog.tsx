@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   Callout,
+  Checkbox,
   type Column,
   DataTable,
   Dialog,
@@ -30,14 +31,17 @@ import {
 } from "../lib/catalog";
 import { capabilityOfPoint } from "../lib/extension-capabilities";
 import { extensionLabel, labelLocale } from "../lib/extension-label";
+import type { FullAccessAcknowledgement } from "../lib/permission-review";
 import { adminOrgsQuery } from "../lib/query/admin";
 import { pluginScopeChangeKeys } from "../lib/query/catalog";
 import { retryOnMountOf } from "../lib/query/client";
+import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import { useErrorMessage } from "../lib/use-error-message";
 import { useCatalogErrorLines } from "./CatalogParts";
 import { useCapabilityLabel } from "./ExtensionTabs";
 import { FormError } from "./form-error";
+import { useAcknowledgeLabel } from "./plugins/review/PermissionReview";
 import { useAdminThemeName, useThemeImpactGroup } from "./ThemeImpact";
 
 const optVersion = (v: string | null) => (v === null ? "—" : versionLabel(v));
@@ -86,9 +90,24 @@ export function PlatformUpdateDialog({
     invalidates: () => [],
   });
   const update = useAppMutation({
-    fn: (diffHash: string) => updatePlatformPlugin(item.id, { version, diffHash }),
-    invalidates: () => pluginScopeChangeKeys(orgId),
+    fn: (body: { diffHash: string; fullAccessAcknowledgement?: FullAccessAcknowledgement }) =>
+      updatePlatformPlugin(item.id, { version, ...body }),
+    invalidates: () => [
+      ...pluginScopeChangeKeys(orgId),
+      keys.deployment().permissionInventory(),
+      keys.deployment().catalogPending(),
+    ],
   });
+  const acknowledgeLabel = useAcknowledgeLabel();
+  // The target revision needs full access acknowledged: asked here, granted with the update (#1512)
+  const review = preview?.extension?.review;
+  const needsAck =
+    review !== undefined &&
+    review.blocked === undefined &&
+    review.consent.kind === "review" &&
+    review.acknowledge.length > 0;
+  const [acked, setAcked] = useState<string>();
+  const acknowledged = needsAck && acked === review.hash;
   const { mutateAsync: ask } = previewIt;
   const load = useCallback(
     () =>
@@ -108,7 +127,13 @@ export function PlatformUpdateDialog({
     setError(undefined);
     setNotice(undefined);
     try {
-      const r = await update.mutateAsync(preview.diffHash);
+      const r = await update.mutateAsync({
+        diffHash: preview.diffHash,
+        ...(needsAck &&
+          acknowledged && {
+            fullAccessAcknowledgement: { reviewHash: review.hash, realms: review.acknowledge },
+          }),
+      });
       toast.success(t("done", { name, version: versionLabel(version) }));
       if (r.extensionLeftDisabled !== undefined) {
         toast.error(leftDisabledLine(r.extensionLeftDisabled, name));
@@ -139,7 +164,7 @@ export function PlatformUpdateDialog({
           <Button
             variant="primary"
             loading={update.isPending}
-            disabled={preview === null || update.isPending}
+            disabled={preview === null || update.isPending || (needsAck && !acknowledged)}
             onClick={() => void confirm()}
           >
             {t("confirm")}
@@ -162,6 +187,20 @@ export function PlatformUpdateDialog({
             themeName={adminThemeName}
           />
         )}
+        {needsAck && (
+          <Stack gap={8}>
+            <Callout tone="warn">
+              {t("fullAccess", { realms: acknowledgeLabel.realms(review.acknowledge) })}
+            </Callout>
+            <Checkbox
+              label={acknowledgeLabel(review.acknowledge)}
+              checked={acknowledged}
+              disabled={update.isPending}
+              onChange={(value) => setAcked(value ? review.hash : undefined)}
+            />
+          </Stack>
+        )}
+        {review?.blocked !== undefined && <Callout tone="warn">{t("fullAccessBlocked")}</Callout>}
         {error !== undefined && <FormError message={error.message} extra={error.extra} />}
       </Stack>
     </Dialog>

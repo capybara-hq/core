@@ -31,7 +31,10 @@ import { ScopeFields } from "../../../../../components/PluginScopeDialog";
 import { fromReview } from "../../../../../components/plugin-contents/from-review";
 import { PluginContents } from "../../../../../components/plugin-contents/PluginContents";
 import { withUpdateMarks } from "../../../../../components/plugin-contents/update-marks";
-import { PermissionReview } from "../../../../../components/plugins/review/PermissionReview";
+import {
+  PermissionReview,
+  useAcknowledgeLabel,
+} from "../../../../../components/plugins/review/PermissionReview";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { useAdminThemeName } from "../../../../../components/ThemeImpact";
 import { Link, useRouter } from "../../../../../i18n/navigation";
@@ -379,13 +382,24 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
   const fullAccessPending = !!revision?.acknowledge.length && acknowledgement === undefined;
   const permissionReview =
     revision === undefined ? null : (
-      <PermissionReview
-        review={revision}
-        checked={realmChecks}
-        onChange={setRealmChecks}
-        disabled={submitting}
-      />
+      <PermissionReview review={revision} version={review?.version} />
     );
+  // The full-access acknowledgement sits in the ActionRow beside the confirm it unlocks
+  const acknowledgeLabel = useAcknowledgeLabel();
+  const consent =
+    revision !== undefined && revision.blocked === undefined && revision.acknowledge.length > 0
+      ? [
+          {
+            label: acknowledgeLabel(revision.acknowledge),
+            checked: acknowledgement !== undefined,
+            disabled: submitting,
+            onChange: (value: boolean) =>
+              setRealmChecks(
+                value ? { reviewHash: revision.hash, realms: revision.acknowledge } : undefined,
+              ),
+          },
+        ]
+      : undefined;
   // The catalog decides install or update: a live platform item of the review's name is updated
   // (a section: until it is read the next step waits; a failed read installs, as before)
   const cq = catalogItemsQuery();
@@ -554,6 +568,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
         }
       : step === 1 && !shownUpdating
         ? {
+            ...(consent !== undefined && { consent }),
             cancel,
             ...(!fromElsewhere && {
               secondary: { label: tw("back"), onSelect: back, disabled: submitting },
@@ -576,6 +591,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
             },
           }
         : {
+            ...(consent !== undefined && importedNotUpdated === null && { consent }),
             cancel,
             ...(!fromElsewhere && {
               secondary: {

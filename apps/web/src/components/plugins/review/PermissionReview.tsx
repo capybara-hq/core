@@ -1,38 +1,99 @@
 "use client";
 
-import { Callout, Checkbox, CodeBlock, ContentSection, Stack, Text } from "@capybara-hq/design";
+import {
+  Badge,
+  Callout,
+  Card,
+  CodeBlock,
+  ContentSection,
+  Disclosure,
+  ItemList,
+  ItemListItem,
+  KeyValue,
+  Stack,
+  Subsection,
+  Text,
+  versionLabel,
+} from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
 import {
-  type FullAccessAcknowledgement,
+  type ExtensionPermissionReview,
+  type ForcingReason,
+  familyMessageKey,
   ISOLATION_GUIDANCE,
   ISOLATION_HOST_CHECK,
   type PermissionReviewRow,
+  type PurposeGroup,
+  permissionReviewModel,
   permissionUpgradeDiff,
-  REVIEW_REALMS,
-  REVIEW_RISKS,
+  type RealmRow,
+  type ReviewPlacement,
+  type ReviewRealm,
   type RevisionPermissionReview,
+  type RiskTier,
 } from "../../../lib/permission-review";
 
+/**
+ * A revision's permission review (option A, spec 2026-12-05-permission-confirm-option-a): one
+ * column by risk. Where it runs (each realm and why), the changes since the last approval, the
+ * permissions to read (full access, custodian, sensitive: grouped by family and purpose, open),
+ * the other permissions (standard and informational folded with their counts), then the source.
+ * The acknowledgement is not
+ * here: the page puts it into its ActionRow (`consent`), beside the button it unlocks.
+ */
 export function PermissionReview({
   review,
-  checked,
-  onChange,
-  disabled,
+  placement,
+  isolation,
+  version,
+  clientFiles,
 }: {
   review: RevisionPermissionReview;
-  checked?: FullAccessAcknowledgement | undefined;
-  onChange: (checked: FullAccessAcknowledgement) => void;
-  disabled?: boolean;
+  /** The live placement (the confirm page); without it the review display's own modes. */
+  placement?: ReviewPlacement | undefined;
+  /** The host's isolation state now (the confirm page). */
+  isolation?: ExtensionPermissionReview["isolation"] | undefined;
+  version?: string | undefined;
+  clientFiles?: { path: string; size: number }[] | undefined;
 }) {
   const t = useTranslations("catalog.admin.permissionReview");
   const zh = useLocale().startsWith("zh");
   const { display } = review;
-  const selected = checked?.reviewHash === review.hash ? checked.realms : [];
+  const model = permissionReviewModel(review, placement);
   const diff = permissionUpgradeDiff(display);
-  const purpose = (row: PermissionReviewRow) => (zh ? row.zh : row.en);
+  const purpose = (row: Pick<PermissionReviewRow, "zh" | "en">) => (zh ? row.zh : row.en);
+  const familyLabel = (family: string | null) =>
+    family === null
+      ? t("family.unknown")
+      : t.has(`family.${familyMessageKey(family)}`)
+        ? t(`family.${familyMessageKey(family)}`)
+        : family;
+  const tierTitle = (tier: RiskTier) => t(`risk.${tier.risk}`);
+  const clientBytes = (clientFiles ?? []).reduce((n, f) => n + f.size, 0);
 
   return (
     <Stack gap={16}>
+      {review.blocked !== undefined && (
+        <Callout tone="fail">
+          <Stack gap={4}>
+            {display.missingPurposes.length > 0 && (
+              <Text variant="prose">
+                {t("missingPurposes", { count: display.missingPurposes.length })}
+              </Text>
+            )}
+            {display.unknownKeys.length > 0 && (
+              <Text variant="prose">{t("unknownKeys", { count: display.unknownKeys.length })}</Text>
+            )}
+          </Stack>
+        </Callout>
+      )}
+      <Card title={t("placementTitle")}>
+        <ItemList label={t("placementTitle")}>
+          {model.realms.map((row) => (
+            <RealmItem key={row.realm} row={row} isolation={isolation} familyLabel={familyLabel} />
+          ))}
+        </ItemList>
+      </Card>
       {diff && (
         <ContentSection title={t("changes")}>
           <Stack gap={8}>
@@ -72,84 +133,212 @@ export function PermissionReview({
           </Stack>
         </ContentSection>
       )}
-      <ContentSection title={t("title")}>
-        <Stack gap={12}>
-          {display.missingPurposes.length > 0 && (
-            <Callout tone="warn">
-              {t("missingPurposes", { count: display.missingPurposes.length })}
-            </Callout>
-          )}
-          {display.unknownKeys.length > 0 && (
-            <Callout tone="warn">{t("unknownKeys", { count: display.unknownKeys.length })}</Callout>
-          )}
-          <Text variant="prose" tone="muted">
-            {t("offeredTo", { scope: t(`scope.${display.approvalScope.mode}`) })}
-          </Text>
-          <Text variant="prose" tone="muted">
-            {t("publisherEvidence", { evidence: t(`publisher.${display.publisher.evidence}`) })}
-          </Text>
-          {REVIEW_REALMS.map((realm) => {
-            const forcing = display.execution.realms[realm];
-            const requiresAcknowledgement = review.acknowledge.includes(realm);
-            if (forcing === undefined && !requiresAcknowledgement) return null;
-            const realmLabel = t(`realm.${realm}`);
-            return (
-              <Stack gap={8} key={realm}>
-                <Text variant="h3">{t("realmTitle", { realm: realmLabel })}</Text>
-                <Callout tone="warn">{t(`realmWarning.${realm}`)}</Callout>
-                {forcing?.includes("host.no-isolation") && (
-                  <>
-                    <Callout
-                      tone="warn"
-                      action={{ label: t("hostGuidance"), href: ISOLATION_GUIDANCE }}
-                    >
-                      {t("hostNoIsolation")}
-                    </Callout>
-                    <CodeBlock text={ISOLATION_HOST_CHECK} language="sh" copyable />
-                  </>
-                )}
-                {requiresAcknowledgement && (
-                  <Checkbox
-                    checked={selected.includes(realm)}
-                    disabled={disabled ?? false}
-                    label={t("acknowledge", { realm: realmLabel })}
-                    onChange={(value) =>
-                      onChange({
-                        reviewHash: review.hash,
-                        realms: value
-                          ? [...selected, realm]
-                          : selected.filter((entry) => entry !== realm),
-                      })
-                    }
-                  />
-                )}
-              </Stack>
-            );
-          })}
-          {REVIEW_RISKS.map((risk) => {
-            const rows = display.rows.filter((row) => (row.risk ?? "unknown") === risk);
-            if (rows.length === 0) return null;
-            return (
-              <Stack gap={8} key={risk}>
-                <Text variant="h3">{t(`risk.${risk}`)}</Text>
-                {rows.map((row) => (
-                  <Stack gap={4} key={row.key}>
-                    <Text variant="small" pre>
-                      {row.key}
-                    </Text>
-                    <Text variant="prose">{purpose(row)}</Text>
-                    {!zh && row.reason && (
-                      <Text variant="prose" tone="muted">
-                        {row.reason}
-                      </Text>
-                    )}
-                  </Stack>
-                ))}
-              </Stack>
-            );
-          })}
-        </Stack>
-      </ContentSection>
+      {model.attention.length > 0 && (
+        <Card title={t("attentionTitle")}>
+          <Stack gap={16}>
+            {model.attention.map((tier) => (
+              <Subsection key={tier.risk} title={tierTitle(tier)} count={tier.count}>
+                <GroupList
+                  label={tierTitle(tier)}
+                  groups={tier.groups}
+                  familyLabel={familyLabel}
+                  zh={zh}
+                />
+              </Subsection>
+            ))}
+          </Stack>
+        </Card>
+      )}
+      {model.quiet.length > 0 && (
+        <Card title={model.attention.length > 0 ? t("otherTitle") : t("permissionsTitle")}>
+          <Stack gap={8}>
+            {model.quiet.map((tier) => (
+              <Disclosure
+                key={tier.risk}
+                defaultOpen={model.attention.length === 0}
+                summary={t("tierSummary", {
+                  tier: tierTitle(tier),
+                  count: tier.count,
+                  purposes: tier.purposes,
+                })}
+              >
+                <GroupList
+                  label={tierTitle(tier)}
+                  groups={tier.groups}
+                  familyLabel={familyLabel}
+                  zh={zh}
+                />
+              </Disclosure>
+            ))}
+          </Stack>
+        </Card>
+      )}
+      <Card title={t("sourceTitle")}>
+        <KeyValue
+          keyWidth="10ch"
+          rows={[
+            { k: t("publisherKey"), v: t(`publisher.${display.publisher.evidence}`) },
+            { k: t("scopeKey"), v: t(`scope.${display.approvalScope.mode}`) },
+            ...(clientFiles !== undefined && clientFiles.length > 0
+              ? [
+                  {
+                    k: t("clientKey"),
+                    v: t("clientValue", {
+                      files: clientFiles.length,
+                      kb: Math.max(1, Math.round(clientBytes / 1024)),
+                    }),
+                  },
+                ]
+              : []),
+            ...(version !== undefined ? [{ k: t("versionKey"), v: versionLabel(version) }] : []),
+          ]}
+        />
+      </Card>
     </Stack>
+  );
+}
+
+/**
+ * The one acknowledgement sentence naming every realm a review needs acknowledged
+ * ("I acknowledge full access to the server and the browser."), for the ActionRow `consent`.
+ */
+export function useAcknowledgeLabel(): ((realms: readonly ReviewRealm[]) => string) & {
+  /** The realms as a list in the UI language ("the server and the browser"). */
+  realms(realms: readonly ReviewRealm[]): string;
+} {
+  const t = useTranslations("catalog.admin.permissionReview");
+  const locale = useLocale();
+  const list = (realms: readonly ReviewRealm[]) =>
+    new Intl.ListFormat(locale, { type: "conjunction" }).format(
+      realms.map((realm) => t(`realmAck.${realm}`)),
+    );
+  return Object.assign(
+    (realms: readonly ReviewRealm[]) => t("acknowledgeAll", { realms: list(realms) }),
+    { realms: list },
+  );
+}
+
+function RealmItem({
+  row,
+  isolation,
+  familyLabel,
+}: {
+  row: RealmRow;
+  isolation: ExtensionPermissionReview["isolation"] | undefined;
+  familyLabel: (family: string | null) => string;
+}) {
+  const t = useTranslations("catalog.admin.permissionReview");
+  const full = row.placement === "full-access";
+  const host = row.reasons.some((r) => r.kind === "host");
+  const reasons = row.reasons.filter((r) => r.kind !== "host");
+  return (
+    <ItemListItem
+      title={t(`realmName.${row.realm}`)}
+      marks={
+        full ? (
+          <Badge tone="warn">{t("risk.fullAccess")}</Badge>
+        ) : row.placement === "isolated" ? (
+          <Badge>{t("isolatedMark")}</Badge>
+        ) : row.placement === "unavailable" ? (
+          <Badge tone="fail">{t("unavailableMark")}</Badge>
+        ) : undefined
+      }
+    >
+      <Stack gap={4}>
+        <Text variant="prose">{t(`placement.${row.realm}.${row.placement}`)}</Text>
+        {full && (
+          <Text variant="prose" tone="muted">
+            {reasons.length > 0
+              ? t(`realmWhy.${row.realm}`)
+              : t(`realmWarning.${row.realm satisfies ReviewRealm}`)}
+          </Text>
+        )}
+        {reasons.map((reason) => (
+          <Text key={reasonKey(reason)} variant="small">
+            {reasonText(reason, t, familyLabel)}
+          </Text>
+        ))}
+        {full && row.realm === "server" && isolation === "available" && !host && (
+          <Text variant="prose" tone="muted">
+            {t("hostAvailableInProcess")}
+          </Text>
+        )}
+        {host && (
+          <Stack gap={8}>
+            <Callout tone="warn" action={{ label: t("hostGuidance"), href: ISOLATION_GUIDANCE }}>
+              {t("hostNoIsolation")}
+            </Callout>
+            <CodeBlock text={ISOLATION_HOST_CHECK} language="sh" copyable />
+          </Stack>
+        )}
+      </Stack>
+    </ItemListItem>
+  );
+}
+
+const reasonKey = (reason: ForcingReason) =>
+  reason.kind === "family"
+    ? `family:${reason.family}`
+    : reason.kind === "provider"
+      ? `provider:${reason.point}`
+      : reason.kind;
+
+function reasonText(
+  reason: ForcingReason,
+  t: ReturnType<typeof useTranslations<"catalog.admin.permissionReview">>,
+  familyLabel: (family: string | null) => string,
+): string {
+  switch (reason.kind) {
+    case "family":
+      return reason.count > 1
+        ? t("reason.familyCount", { family: familyLabel(reason.family), count: reason.count })
+        : familyLabel(reason.family);
+    case "provider":
+      return t("reason.provider", { point: reason.point });
+    case "config":
+      return t("reason.config");
+    case "host":
+      return t("hostNoIsolation");
+  }
+}
+
+function GroupList({
+  label,
+  groups,
+  familyLabel,
+  zh,
+}: {
+  label: string;
+  groups: PurposeGroup[];
+  familyLabel: (family: string | null) => string;
+  zh: boolean;
+}) {
+  const t = useTranslations("catalog.admin.permissionReview");
+  return (
+    <ItemList label={label} inset="flush">
+      {groups.map((group) => (
+        <ItemListItem
+          key={`${group.family}:${group.zh}:${group.en}`}
+          title={familyLabel(group.family)}
+          code={t("entries", { count: group.keys.length })}
+        >
+          <Stack gap={4}>
+            <Text variant="prose">{zh ? group.zh : group.en}</Text>
+            {!zh && group.reason && (
+              <Text variant="prose" tone="muted">
+                {group.reason}
+              </Text>
+            )}
+            <Stack direction="row" gap={8} wrap>
+              {group.keys.map((key) => (
+                <Text key={key} variant="small" tone="faint">
+                  {key}
+                </Text>
+              ))}
+            </Stack>
+          </Stack>
+        </ItemListItem>
+      ))}
+    </ItemList>
   );
 }

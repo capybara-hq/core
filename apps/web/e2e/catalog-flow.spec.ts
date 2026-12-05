@@ -90,8 +90,9 @@ test("catalog: refresh the official marketplace -> import a dependency plugin wi
     await expect(page.getByText(D.admin.review.deployOn)).toBeVisible();
     await expect(page.getByRole("radio", { name: new RegExp(D.scope.optional) })).toBeChecked();
     const permissions = D.admin.permissionReview;
-    const fullAccess = page.getByRole("region", { name: permissions.title }).getByRole("checkbox", {
-      name: fill(permissions.acknowledge, { realm: permissions.realm.server }),
+    // one acknowledgement naming every realm, in the action row (#1512)
+    const fullAccess = page.getByRole("checkbox", {
+      name: fill(permissions.acknowledgeAll, { realms: permissions.realmAck.server }),
     });
     const confirm = page.getByRole("button", { name: D.admin.review.confirm });
     await expect(fullAccess).not.toBeChecked();

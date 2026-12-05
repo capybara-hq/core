@@ -47,8 +47,14 @@ export interface PermissionInventoryEntry {
     legacy: "approved" | "pending";
     wouldServe: boolean;
     diverges: boolean;
+    /** Keys without a bilingual purpose: the revision must be republished. */
+    missingPurposes: string[];
+    /** Per realm, the forcing keys its own grant does not cover. */
+    uncoveredForcing?: Partial<Record<ExecutionRealm, string[]>>;
   };
   grant: { withdrawn: string[]; serving: string[] } | null;
+  /** The install's approved revision when it is another one (an upgrade waiting for review). */
+  approved: (Revision & { generation: number }) | null;
   candidate: Revision | null;
   executions: ShadowExecution[];
 }
@@ -73,3 +79,22 @@ export const inventoryPluginHref = (entry: PermissionInventoryEntry) =>
   entry.catalogItemId === null
     ? `/admin/plugins/extensions/${encodeURIComponent(entry.plugin)}`
     : `/admin/plugins/${encodeURIComponent(entry.catalogItemId)}`;
+
+/** A held-back revision that cannot be confirmed: it must be republished with its purposes. */
+export const needsRepublish = (entry: PermissionInventoryEntry) =>
+  entry.status === "missing_purposes" || entry.decision.missingPurposes.length > 0;
+
+/**
+ * Where a held-back revision is acted on (#1512): the confirm page, unless it cannot be confirmed
+ * (missing purposes), then the plugin's page.
+ */
+export const inventoryActionHref = (entry: PermissionInventoryEntry) =>
+  needsRepublish(entry)
+    ? inventoryPluginHref(entry)
+    : `/admin/plugins/extensions/${encodeURIComponent(entry.plugin)}/permissions`;
+
+/** The realms whose full access the revision still needs confirmed (from its shadow decision). */
+export const pendingFullAccessRealms = (entry: PermissionInventoryEntry): ExecutionRealm[] =>
+  (["server", "browser", "device"] as const).filter(
+    (realm) => (entry.decision.uncoveredForcing?.[realm] ?? []).length > 0,
+  );

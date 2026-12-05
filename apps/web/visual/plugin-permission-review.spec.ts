@@ -19,25 +19,23 @@ for (const [locale, messages] of [
       await open(page, locale, width, baseURL ?? "http://localhost:3100");
       const copy = messages.catalog.admin.permissionReview;
       const confirm = page.getByRole("button", { name: messages.catalog.admin.review.confirm });
-      const acknowledgements = page.getByRole("checkbox");
-      await expect(page.getByRole("region", { name: copy.title })).toBeVisible();
-      await expect(acknowledgements).toHaveCount(2);
-      await expect(acknowledgements.nth(0)).not.toBeChecked();
-      await expect(acknowledgements.nth(1)).not.toBeChecked();
+      // one acknowledgement naming every realm, in the action row beside the confirm (#1512)
+      const acknowledgement = page.getByRole("checkbox");
+      await expect(page.getByText(copy.placementTitle, { exact: true })).toBeVisible();
+      await expect(acknowledgement).toHaveCount(1);
+      await expect(acknowledgement).not.toBeChecked();
       await expect(confirm).toBeDisabled();
       await expect(page.getByText("capybara doctor isolation")).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
         width,
       );
-      await acknowledgements.nth(0).check();
-      await expect(confirm).toBeDisabled();
-      await acknowledgements.nth(1).check();
+      await acknowledgement.check();
       await expect(confirm).toBeEnabled();
     });
     test(`plugin permission review snapshot ${target}`, async ({ page, baseURL }) => {
       await open(page, locale, width, baseURL ?? "http://localhost:3100");
       await expect(
-        page.getByRole("region", { name: messages.catalog.admin.permissionReview.title }),
+        page.getByText(messages.catalog.admin.permissionReview.placementTitle, { exact: true }),
       ).toBeVisible();
       await expect(page).toHaveScreenshot(`plugin-permission-review-${locale}-${width}.png`, {
         fullPage: true,

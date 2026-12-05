@@ -111,6 +111,8 @@ describe("登录 on an identity source's extension page", () => {
   /** The extension page's routes with the given login method; PUTs answer `answer`. */
   function routes(item: Source | null, ext = extension("slack"), answer?: (c: Call) => Response) {
     return stubApi({
+      "GET /api/v1/admin/extension-permissions": () =>
+        json(200, { entries: [], missingRequired: [] }),
       "GET /api/v1/admin/extensions": () => json(200, { extensions: [ext], drainSeconds: 30 }),
       // the running state's org counts
       "GET /api/v1/admin/extensions/counts/orgs": () =>
@@ -281,6 +283,8 @@ describe("登录方式 on /admin/settings", () => {
       "GET /api/v1/admin/settings": () => json(200, SETTINGS),
       "GET /api/v1/admin/components?kind=theme": () => json(200, { components: [] }),
       "GET /api/v1/admin/ui/arrangement": () => json(200, { slots: [] }),
+      "GET /api/v1/admin/extension-permissions": () =>
+        json(200, { entries: [], missingRequired: [] }),
       "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
       "GET /api/v1/admin/login-sources": () => json(200, { items }),
       "PUT /api/v1/admin/login-sources/order": (c: Call) => {

@@ -27,10 +27,16 @@ type Publisher = {
   identity?: PublisherIdentity | null;
 };
 
+/** Where a realm runs: the kernel's execution decision mode. */
+export type RealmPlacement = "none" | "isolated" | "full-access" | "unavailable";
+export type ReviewPlacement = Record<ReviewRealm, RealmPlacement>;
+
 export interface PermissionReviewRow {
   key: string;
   zh: string;
   en: string;
+  /** The permission catalog family of the key (null: no catalog row matched it). */
+  family?: string | null;
   risk: ReviewRisk | null;
   reason: string | null;
   change: "added" | "retained" | "purpose_changed" | "regranted" | "broadened";
@@ -45,7 +51,13 @@ export interface RevisionPermissionReview {
     missingPurposes: string[];
     unknownKeys: string[];
     removed: string[];
-    execution: { realms: Partial<Record<ReviewRealm, string[]>> };
+    execution: {
+      realms: Partial<Record<ReviewRealm, string[]>>;
+      /** The decision's modes on the host profile the review binds (configured or not). */
+      server?: RealmPlacement;
+      browser?: RealmPlacement;
+      device?: RealmPlacement;
+    };
     approvalScope: Scope;
     publisher: Publisher;
     previous: { approvalScope: Scope; publisher: Publisher } | null;
@@ -59,6 +71,8 @@ export interface ExtensionPermissionReview {
   confirmUrl: string;
   clientFiles?: { path: string; size: number }[];
   isolation: "not_configured" | "available" | "failing" | "unknown";
+  /** Where each realm runs on the host now (live isolation; not bound by the review hash). */
+  placement: ReviewPlacement;
 }
 
 export interface ExtensionPermissionApproval {
@@ -137,3 +151,157 @@ export function permissionUpgradeDiff(display: RevisionPermissionReview["display
 export const ISOLATION_GUIDANCE =
   "https://github.com/capybara-hq/core/blob/main/docs/deploy/README.md#host-preflight";
 export const ISOLATION_HOST_CHECK = "capybara doctor isolation";
+
+// ---- the confirm page's view model (option A, #1512) -----------------------------------------
+
+/** The kernel's own forcing keys, which name no declared permission. */
+const HOST_NO_ISOLATION = "host.no-isolation";
+const CONFIG_UNSUPPORTED = "execution.config.unsupported";
+const PROVIDER_UNSUPPORTED = "execution.provider.unsupported:";
+const FULL_ACCESS_ROW = "execution.full-access:";
+
+/** One reason a realm runs with full access: a family of forcing keys, counted. */
+export type ForcingReason =
+  | { kind: "family"; family: string; count: number }
+  | { kind: "provider"; point: string }
+  | { kind: "host" }
+  | { kind: "config" };
+
+export interface RealmRow {
+  realm: ReviewRealm;
+  placement: RealmPlacement;
+  /** Why the realm runs with full access (empty unless `full-access`). */
+  reasons: ForcingReason[];
+}
+
+/** Rows of one family that share one purpose: one line on the page. */
+export interface PurposeGroup {
+  family: string | null;
+  zh: string;
+  en: string;
+  reason: string | null;
+  /** The keys without their family prefix (`browser_click`, `POST /ui/stream-ticket`). */
+  keys: string[];
+}
+
+export interface RiskTier {
+  risk: (typeof REVIEW_RISKS)[number];
+  /** Rows in the tier. */
+  count: number;
+  /** Distinct purposes in the tier. */
+  purposes: number;
+  groups: PurposeGroup[];
+}
+
+export interface PermissionReviewModel {
+  realms: RealmRow[];
+  /** Full access, custodian, sensitive: open, they need reading. */
+  attention: RiskTier[];
+  /** Standard, informational, unknown keys: folded with their counts. */
+  quiet: RiskTier[];
+}
+
+const ATTENTION = new Set<string>(["fullAccess", "custodian", "sensitive"]);
+
+/** The part of a key after its family prefix: what the page shows in mono. */
+export function shortKey(key: string): string {
+  const colon = key.indexOf(":");
+  return colon < 0 ? key : key.slice(colon + 1);
+}
+
+/** The family of a key: the kernel's row family, else the part before the first colon. */
+const familyOf = (key: string, rows: Map<string, PermissionReviewRow>): string => {
+  const family = rows.get(key)?.family;
+  if (family) return family;
+  const colon = key.indexOf(":");
+  return colon < 0 ? key : key.slice(0, colon);
+};
+
+/**
+ * Where each realm runs and why. `placement` is the live one (the review route's); without it
+ * (the import review) the display's own modes. The server and the browser are always listed,
+ * the device only with full access.
+ */
+export function realmRows(
+  display: RevisionPermissionReview["display"],
+  placement?: ReviewPlacement,
+): RealmRow[] {
+  const rows = new Map(display.rows.map((row) => [row.key, row]));
+  const out: RealmRow[] = [];
+  for (const realm of REVIEW_REALMS) {
+    const forcing = display.execution.realms[realm];
+    const mode: RealmPlacement =
+      placement?.[realm] ??
+      display.execution[realm] ??
+      (forcing !== undefined ? "full-access" : "none");
+    if (realm === "device" && mode !== "full-access") continue;
+    const reasons: ForcingReason[] = [];
+    if (mode === "full-access") {
+      const families = new Map<string, number>();
+      for (const key of forcing ?? []) {
+        if (key === HOST_NO_ISOLATION) reasons.push({ kind: "host" });
+        else if (key === CONFIG_UNSUPPORTED) reasons.push({ kind: "config" });
+        else if (key.startsWith(PROVIDER_UNSUPPORTED)) {
+          reasons.push({ kind: "provider", point: key.slice(PROVIDER_UNSUPPORTED.length) });
+        } else {
+          const family = familyOf(key, rows);
+          families.set(family, (families.get(family) ?? 0) + 1);
+        }
+      }
+      for (const [family, count] of families) reasons.push({ kind: "family", family, count });
+    }
+    out.push({ realm, placement: mode, reasons });
+  }
+  return out;
+}
+
+/** The rows of one risk tier grouped by family, then by identical purpose. */
+function tierOf(risk: RiskTier["risk"], rows: PermissionReviewRow[]): RiskTier {
+  const groups = new Map<string, PurposeGroup>();
+  for (const row of rows) {
+    const family = row.family ?? null;
+    const id = JSON.stringify([family, row.zh, row.en]);
+    const group = groups.get(id);
+    if (group) group.keys.push(shortKey(row.key));
+    else {
+      groups.set(id, {
+        family,
+        zh: row.zh,
+        en: row.en,
+        reason: row.reason,
+        keys: [shortKey(row.key)],
+      });
+    }
+  }
+  const list = [...groups.values()].sort(
+    (a, b) => (a.family ?? "").localeCompare(b.family ?? "") || b.keys.length - a.keys.length,
+  );
+  return {
+    risk,
+    count: rows.length,
+    purposes: new Set(rows.map((row) => `${row.zh}\u0000${row.en}`)).size,
+    groups: list,
+  };
+}
+
+/**
+ * The confirm page's model: realms with their reasons, then the risk tiers. The kernel-written
+ * `execution.full-access:*` rows are left out of the tiers: the placement card shows them.
+ */
+export function permissionReviewModel(
+  review: RevisionPermissionReview,
+  placement?: ReviewPlacement,
+): PermissionReviewModel {
+  const rows = review.display.rows.filter((row) => !row.key.startsWith(FULL_ACCESS_ROW));
+  const attention: RiskTier[] = [];
+  const quiet: RiskTier[] = [];
+  for (const risk of REVIEW_RISKS) {
+    const inTier = rows.filter((row) => (row.risk ?? "unknown") === risk);
+    if (inTier.length === 0) continue;
+    (ATTENTION.has(risk) ? attention : quiet).push(tierOf(risk, inTier));
+  }
+  return { realms: realmRows(review.display, placement), attention, quiet };
+}
+
+/** The family's i18n key under `catalog.admin.permissionReview.family` (dots are nesting there). */
+export const familyMessageKey = (family: string) => family.replaceAll(".", "_");

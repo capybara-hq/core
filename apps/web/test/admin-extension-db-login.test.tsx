@@ -91,6 +91,8 @@ function routes(
 ) {
   const names = [...extensions, ...dataKept].map((v) => String(v.name));
   return stubApi({
+    "GET /api/v1/admin/extension-permissions": () =>
+      json(200, { entries: [], missingRequired: [] }),
     "GET /api/v1/admin/extensions": () => json(200, { extensions, drainSeconds: 30, dataKept }),
     "GET /api/v1/admin/extensions/counts/orgs": () =>
       json(200, { counts: extensions.map((e) => ({ name: e.name, enabledOrgs: 0 })) }),
@@ -488,6 +490,8 @@ describe("an uninstalled extension whose data is kept", () => {
       "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [] }),
       "GET /api/v1/admin/marketplaces": () => json(200, { items: [], offline: false }),
       "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: [] }),
+      "GET /api/v1/admin/extension-permissions": () =>
+        json(200, { entries: [], missingRequired: [] }),
       "GET /api/v1/admin/extensions": () =>
         json(200, {
           extensions: [],
