@@ -11,7 +11,10 @@ bootstrap or config-declared revision without a serving grant stops the kernel f
 does a required plugin whose package cannot be read. An `auto` grant does not count in the official images or with `NODE_ENV=production`: it is shown as
 needing review, is no continuity source, and a person's review (or the operator CLI) retires it and
 records the next generation. `extensionPermissions.autoApprove` also grants a required install a
-super admin moved off its pin. `capybara extensions approve` requires `--review-hash`.
+super admin moved off its pin. A replica is bound to the grant of exactly the revision it serves
+(`extension_replica_status.serving_sha512`, migration 0244), so a replica still running an older
+package of the same version never borrows a newer one's grant. Isolated deployment config schemas
+accept the `purpose` annotation. `capybara extensions approve` requires `--review-hash`.
 
 Upgrading is a one-time stop-the-world step at this milestone: review and approve the bootstrap
 batch (`capybara bootstrap review`, then `capybara bootstrap approve --review-hash <hash>`) and
