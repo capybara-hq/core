@@ -1,4 +1,4 @@
-// A deployment extension's page at 390 (the Extension tab in one column, its switch usable with
+// A deployment extension's page at 390 (the extension page in one column, its switch usable with
 // no nested box), and /trajectories with compact rows: at 390 the rows are grouped (title,
 // subtitle, trailing), the trajectory filters move into the Filter sheet and later pages are read
 // as the list's end comes into view (spec §4, §6.1).

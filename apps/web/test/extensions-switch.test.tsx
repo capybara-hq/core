@@ -37,7 +37,7 @@ const TODO = {
 /** Declared in the startup config: no plugin path, its own page on the Plugins surface. */
 const LOCAL = { ...TODO, plugin: "local-ext", catalogItem: null, pluginUsable: null };
 
-/** The plugin `todo` ships in (the canonical plugin of its Extension tab). */
+/** The plugin `todo` ships in (the canonical plugin of its extension page). */
 const ITEM = {
   id: "i1",
   name: "todo",
@@ -107,7 +107,7 @@ afterEach(() => {
 const puts = (calls: Call[]) => calls.filter((c) => c.method === "PUT");
 
 /** Extension switch spec 2026-12-02: the switch starts or stops the extension, never its plugin. */
-describe("the Extension tab: the extension's own switch", () => {
+describe("the extension page: the extension's own switch", () => {
   it.each(["zh", "en"] as const)(
     "switching off asks once, with no uninstall preview, then writes the switch alone (%s)",
     async (locale) => {

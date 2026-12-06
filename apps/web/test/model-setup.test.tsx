@@ -486,7 +486,7 @@ describe("/settings/models: model services", () => {
   });
 
   it.each(["needs_config", "error"] as const)(
-    "links to the Extension tab for configuration from the %s detail state",
+    "links to the extension page for configuration from the %s detail state",
     async (status) => {
       orgKernel([
         anthropic({
@@ -575,7 +575,7 @@ describe("/settings/models: model services", () => {
     },
   );
 
-  it("the list links an overridable service to its Extension tab for configuration", async () => {
+  it("the list links an overridable service to its extension page for configuration", async () => {
     orgKernel([
       anthropic({
         configurable: true,
@@ -606,7 +606,7 @@ describe("/settings/models: model services", () => {
     }) as HTMLButtonElement;
     expect(toggle.disabled).toBe(false);
     expect(toggle.getAttribute("aria-checked")).toBe("false");
-    // its one plugin's Extension tab; each Configure is named for its service
+    // its one plugin's extension page; each Configure is named for its service
     const configureOf = (name: string) =>
       en.models.org.providers.configureLabel.replace("{plugin}", name);
     expect(

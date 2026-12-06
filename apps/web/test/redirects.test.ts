@@ -109,7 +109,7 @@ describe("next.config redirects", () => {
       },
     ]);
     // no page answers there any more; an extension's page lives in the Plugins family and goes on
-    // to its plugin's Extension tab when it has one
+    // to its plugin's extension page when it has one
     const app = join(dirname(fileURLToPath(import.meta.url)), "../src/app/(app)");
     expect(existsSync(join(app, "admin/extensions"))).toBe(false);
     expect(existsSync(join(app, "admin/plugins/extensions/[name]/page.tsx"))).toBe(true);

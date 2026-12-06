@@ -128,7 +128,7 @@ async function open() {
   return screen.findByRole("region", { name: C.title.directory });
 }
 
-describe("the org Extension tab of a multi-capability extension (spec §1, §2)", () => {
+describe("the org extension page of a multi-capability extension (spec §1, §2)", () => {
   it("org tab shows this org's channel connections with 新建连接", async () => {
     routes();
     await open();

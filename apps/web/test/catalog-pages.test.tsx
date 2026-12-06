@@ -300,7 +300,7 @@ describe("/plugins: the org admin's table of plugins", () => {
     has("offered", p.state.not_offered);
     has("asked", p.state.requested);
     // Needs configuration only once installed (not installed it is off); it links to the
-    // plugin, where its Extension tab holds the configuration
+    // plugin, where its extension page holds the configuration
     has("needs", p.state.off);
     expect(
       within(tableRow(table, "broken"))
@@ -349,7 +349,7 @@ describe("/plugins: the org admin's table of plugins", () => {
   });
 
   it.each(LOCALES)(
-    "rows needing attention come first: needs configuration and an extension turned off link to the Extension tab (%s)",
+    "rows needing attention come first: needs configuration and an extension turned off link to the extension page (%s)",
     async (locale) => {
       const p = msgs[locale].plugins;
       const own = (plugin: string, itemId: string, over: Record<string, unknown>) => ({
@@ -3191,7 +3191,7 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
     expect(switchInputs(calls)).toBeUndefined();
   });
 
-  it("an installed extension that still needs config sends the person on to its Extension tab", async () => {
+  it("an installed extension that still needs config sends the person on to its extension page", async () => {
     params.current = { itemId: ID };
     const t = en.catalog.org.install;
     stubApi({
@@ -6951,7 +6951,7 @@ const cardName = (name: string) =>
   ) ?? null;
 
 describe("/plugins: rows without a configure action, market source filter", () => {
-  it("a plugin whose extension needs configuration has no configure button in its row, only its status linking to its Extension tab", async () => {
+  it("a plugin whose extension needs configuration has no configure button in its row, only its status linking to its extension page", async () => {
     const p = en.plugins;
     const ext = (itemId: string, name: string) => ({
       plugin: name,
