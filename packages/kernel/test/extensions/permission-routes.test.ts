@@ -22,13 +22,14 @@ import type { PermissionReviewView } from "../../src/extensions/permissions.sche
 import { ExtensionPermissions } from "../../src/extensions/permissions.service.js";
 import {
   ExtensionRevisionGrants,
+  effectiveKeys,
   RevisionGrantError,
 } from "../../src/extensions/revision-grants.js";
 import { RevisionReviews } from "../../src/extensions/revision-review.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
-import { asPlatform } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { PLATFORM_EXCLUSIONS } from "../../src/platform/exclusions.js";
 import { ExtensionPermissionOperations } from "../../src/platform/ops/extension-permissions.ops.js";
@@ -567,9 +568,44 @@ describe("inventory and revocation", () => {
   });
 });
 
+async function importScoped(name: string, scope: "named" | "optional"): Promise<string> {
+  const prepared = await admin({
+    method: "POST",
+    url: "/api/v1/admin/catalog/import/file",
+    headers: { "content-type": "application/octet-stream" },
+    payload: Buffer.from(await tgz(name)),
+  });
+  expect(prepared.statusCode, prepared.body).toBe(200);
+  const { stagingId } = prepared.json();
+  const orgQuery = scope === "named" ? `&orgs=${orgA}` : "";
+  const scoped = await admin({
+    method: "GET",
+    url: `/api/v1/admin/catalog/imports/${stagingId}?scope=${scope}${orgQuery}`,
+  });
+  expect(scoped.statusCode, scoped.body).toBe(200);
+  const { review } = scoped.json();
+  const confirmed = await admin({
+    method: "POST",
+    url: `/api/v1/admin/catalog/imports/${stagingId}/confirm`,
+    payload: {
+      reviewHash: review.reviewHash,
+      scope,
+      ...(scope === "named" && { orgs: [orgA] }),
+      fullAccessAcknowledgement: {
+        reviewHash: review.extension.revision.hash,
+        realms: review.extension.revision.acknowledge,
+      },
+    },
+  });
+  expect(confirmed.statusCode, confirmed.body).toBe(201);
+  expect(confirmed.json()).toMatchObject({ grant: { status: "granted" } });
+  return confirmed.json().item.id;
+}
+
 describe("restoring reviewed revoked keys", () => {
-  async function revoked(name: string, key: string, also: string[] = []) {
-    await installed(name);
+  async function revoked(name: string, key: string, also: string[] = [], fromCatalog = false) {
+    if (fromCatalog) await importScoped(name, "named");
+    else await installed(name);
     const review = await getReview(name);
     const approved = await admin({
       method: "POST",
@@ -657,6 +693,100 @@ describe("restoring reviewed revoked keys", () => {
     expect((await admin({ method: "POST", url, payload })).statusCode).toBe(409);
   });
 
+  it("refuses unreviewed or effective keys, stale hashes and identities, and extra realm consent", async () => {
+    const { url, payload } = await revoked("pr-restore-binding", "permissions.kv");
+    for (const key of ["permissions.network:api.example.com", "permissions.outbox"]) {
+      const rejected = await admin({ method: "POST", url, payload: { ...payload, keys: [key] } });
+      expect(rejected.statusCode, rejected.body).toBe(409);
+      expect(rejected.json().error.code).toBe("extension.permission_keys_unknown");
+    }
+    for (const altered of [
+      { ...payload, revision: { ...payload.revision, version: "2.0.0" } },
+      { ...payload, revision: { ...payload.revision, sha512: "f".repeat(128) } },
+      { ...payload, reviewHash: `restore:v1:${"f".repeat(64)}` },
+    ]) {
+      const rejected = await admin({ method: "POST", url, payload: altered });
+      expect(rejected.statusCode, rejected.body).toBe(409);
+      expect(rejected.json().error.code).toBe("extension.permission_review_stale");
+    }
+    const extra = await admin({
+      method: "POST",
+      url,
+      payload: {
+        ...payload,
+        fullAccessAcknowledgement: { reviewHash: payload.reviewHash, realms: ["server"] },
+      },
+    });
+    expect(extra.statusCode, extra.body).toBe(409);
+    expect(extra.json().error.code).toBe("plugin.full_access_ack_invalid");
+    const revision = { plugin: "pr-restore-binding", ...payload.revision };
+    await asPlatform("retire the reviewed grant", () =>
+      k.app.get(ExtensionRevisionGrants).retire(revision, rootId),
+    );
+    expect((await getReview(revision.plugin)).restoration).toBeUndefined();
+    expect((await admin({ method: "POST", url, payload })).statusCode).toBe(409);
+  });
+
+  it("requires a fresh review after a whole revocation even when the remaining keys were retired", async () => {
+    const plugin = "pr-restore-whole";
+    const { url, payload, revoke } = await revoked(plugin, "permissions.kv");
+    const grants = k.app.get(ExtensionRevisionGrants);
+    const revision = { plugin, ...payload.revision };
+    await asPlatform("retire the remaining keys before revoking the whole grant", async () => {
+      const current = await grants.get(revision);
+      if (!current) throw new Error("expected the partly revoked grant");
+      await grants.retireKeys(revision, effectiveKeys(current), rootId);
+    });
+    const whole = await revoke();
+    expect(whole.statusCode, whole.body).toBe(200);
+    expect((await getReview(plugin)).restoration).toBeUndefined();
+    expect((await admin({ method: "POST", url, payload })).statusCode).toBe(409);
+  });
+
+  it("rechecks current review limits inside restoration", async () => {
+    const { url, payload } = await revoked("pr-restore-policy", "permissions.kv");
+    const reviews = k.app.get(RevisionReviews);
+    const prepare = reviews.prepare.bind(reviews);
+    vi.spyOn(reviews, "prepare").mockImplementationOnce(async (facts) => ({
+      ...(await prepare(facts)),
+      blocked: "test permission policy has changed",
+    }));
+    const response = await admin({ method: "POST", url, payload });
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.json().error).toMatchObject({
+      code: "extension.permission_review_blocked",
+      message: expect.stringMatching(/Review the extension again/),
+    });
+    expect((await getReview("pr-restore-policy")).restoration?.disabledKeys).toEqual(payload.keys);
+  });
+
+  it("refuses to restore a key if current official publisher policy requires missing proof", async () => {
+    const plugin = "pr-restore-publisher";
+    const { url, payload } = await revoked(plugin, "permissions.kv", [], true);
+    const item = await db
+      .selectFrom("extension_installs")
+      .select("catalog_item_id")
+      .where("name", "=", plugin)
+      .executeTakeFirstOrThrow();
+    if (!item.catalog_item_id) throw new Error("expected the catalogue install");
+    await db
+      .updateTable("catalog_items")
+      .set({ marketplace_id: "official" })
+      .where("id", "=", item.catalog_item_id)
+      .execute();
+    await db
+      .updateTable("catalog_item_versions")
+      .set({ source: "marketplace", source_detail: "{}" })
+      .where("item_id", "=", item.catalog_item_id)
+      .execute();
+    const response = await admin({ method: "POST", url, payload });
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.json().error).toMatchObject({
+      code: "extension.permission_review_blocked",
+      message: expect.stringContaining("publisher proof"),
+    });
+  });
+
   it("requires fresh consent for exactly the full-access realm being restored", async () => {
     const key = "execution.full-access:server";
     const { url, payload } = await revoked("pr-restore-realm", key);
@@ -682,6 +812,54 @@ describe("restoring reviewed revoked keys", () => {
     });
     expect(allowed.statusCode, allowed.body).toBe(200);
     expect(allowed.json().restored).toEqual([key]);
+  });
+
+  it("copies restoration to organization audit only for a restored full-access realm", async () => {
+    const plugin = "pr-restore-org-audit";
+    const realm = "execution.full-access:server";
+    const key = "permissions.kv";
+    const { url, payload } = await revoked(plugin, realm, [key], true);
+    const first = await admin({
+      method: "POST",
+      url,
+      payload: {
+        ...payload,
+        fullAccessAcknowledgement: { reviewHash: payload.reviewHash, realms: ["server"] },
+      },
+    });
+    expect(first.statusCode, first.body).toBe(200);
+    const current = await getReview(plugin);
+    const restore = current.restoration;
+    if (!restore) throw new Error("the ordinary key is still revoked");
+    const second = await admin({
+      method: "POST",
+      url,
+      payload: {
+        revision: current.revision,
+        reviewHash: restore.hash,
+        generation: restore.generation,
+        disabledKeys: restore.disabledKeys,
+        keys: [key],
+      },
+    });
+    expect(second.statusCode, second.body).toBe(200);
+    const copies = await withOrgScope(orgA, () =>
+      db
+        .selectFrom("audit_events")
+        .select("detail")
+        .where("org_id", "=", orgA)
+        .where("target", "=", plugin)
+        .where("action", "=", "extension.permission_keys_restored")
+        .execute(),
+    );
+    expect(copies).toEqual([
+      {
+        detail: expect.objectContaining({
+          restored: [realm],
+          realms: { server: ["host.no-isolation"] },
+        }),
+      },
+    ]);
   });
 });
 
@@ -862,40 +1040,6 @@ describe("the isolation rows each replica writes", () => {
 
 describe("catalog: the org disclosure and the scope edit", () => {
   let itemId: string;
-
-  async function importScoped(name: string, scope: "named" | "optional"): Promise<string> {
-    const prepared = await admin({
-      method: "POST",
-      url: "/api/v1/admin/catalog/import/file",
-      headers: { "content-type": "application/octet-stream" },
-      payload: Buffer.from(await tgz(name)),
-    });
-    expect(prepared.statusCode, prepared.body).toBe(200);
-    const { stagingId } = prepared.json();
-    const orgQuery = scope === "named" ? `&orgs=${orgA}` : "";
-    const scoped = await admin({
-      method: "GET",
-      url: `/api/v1/admin/catalog/imports/${stagingId}?scope=${scope}${orgQuery}`,
-    });
-    expect(scoped.statusCode, scoped.body).toBe(200);
-    const { review } = scoped.json();
-    const confirmed = await admin({
-      method: "POST",
-      url: `/api/v1/admin/catalog/imports/${stagingId}/confirm`,
-      payload: {
-        reviewHash: review.reviewHash,
-        scope,
-        ...(scope === "named" && { orgs: [orgA] }),
-        fullAccessAcknowledgement: {
-          reviewHash: review.extension.revision.hash,
-          realms: review.extension.revision.acknowledge,
-        },
-      },
-    });
-    expect(confirmed.statusCode, confirmed.body).toBe(201);
-    expect(confirmed.json()).toMatchObject({ grant: { status: "granted" } });
-    return confirmed.json().item.id;
-  }
 
   beforeAll(async () => {
     itemId = await importScoped("pr-catalog", "named");

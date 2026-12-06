@@ -82,6 +82,7 @@ const previousGrant = (over: Partial<RevisionGrant> = {}): RevisionGrant => {
     publisherEvidence: "verified",
     continuedFrom: null,
     state: "approved",
+    revokedByKeys: false,
     disabledKeys: [],
     retiredKeys: [],
     retiredForcing: {},
