@@ -746,10 +746,23 @@ export class BootstrapReviewService {
     const granted: BootstrapApproval["granted"] = [];
     const skipped: BootstrapApproval["skipped"] = [];
     const byName = new Map(inputs.map((i) => [`${i.origin}:${i.name}`, i]));
+    const grantable = (entry: BootstrapReviewEntry) =>
+      entry.status === "approvable" || (entry.status === "revoked" && via === "cli");
+    const names = review.entries.filter(grantable).map((entry) => entry.name);
+    if (names.length > 0) {
+      // A replacement can move an install's approved generation. Lock installs before any
+      // grant rows, like replica promotion, and take the install locks in name order.
+      await this.kdb.db
+        .selectFrom("extension_installs")
+        .select("name")
+        .where("name", "in", names)
+        .orderBy("name")
+        .forNoKeyUpdate()
+        .execute();
+    }
     for (const e of review.entries) {
       const input = byName.get(`${e.origin}:${e.name}`);
-      const grantable = e.status === "approvable" || (e.status === "revoked" && via === "cli");
-      if (!grantable || !input || !e.display || !e.reviewHash) {
+      if (!grantable(e) || !input || !e.display || !e.reviewHash) {
         if (e.status !== "granted" && e.status !== "declarative") {
           skipped.push({ name: e.name, version: e.version, reason: skipReason(e, via) });
         }

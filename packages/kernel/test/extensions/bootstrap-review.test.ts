@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -18,6 +19,7 @@ import {
   freshBootstrapReview,
 } from "../../src/extensions/bootstrap-review.js";
 import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
+import { ExtensionPermissions } from "../../src/extensions/permissions.service.js";
 import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
@@ -29,8 +31,9 @@ import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { WorkerRole } from "../../src/roles/worker-role.js";
 import { truncateTables } from "../helpers/db.js";
+import { accountsFor } from "../helpers/identity.js";
 import { bootstrapFixture, pluginTgz } from "../helpers/plugin-packages.js";
-import { buildKernel, runConfig, type TestKernel } from "../helpers/runs.js";
+import { buildKernel, gate, PW, runConfig, type TestKernel, waitFor } from "../helpers/runs.js";
 
 /**
  * `capybara bootstrap review | approve` and the start gate (plan tasks 1.3c, 1.5a): offline approval
@@ -382,6 +385,114 @@ describe("bootstrap review and approve", () => {
       } finally {
         process.env.NODE_ENV = nodeEnv;
       }
+    },
+  );
+});
+
+describe("grant replacement concurrent with replica promotion", () => {
+  it.each(["extension review", "bootstrap batch"] as const)(
+    "lets the %s finish while a replica is promoting the previous grant",
+    async (via) => {
+      const { k } = await boot();
+      const plugin = "rv-alpha";
+      const { service, inputs } = await review(k);
+      const input = inputs.find(({ name }) => name === plugin);
+      if (!input) throw new Error("The required pin is missing");
+      const revision = { plugin, version: input.version, sha512: input.sha512 };
+      const store = k.app.get(ExtensionRevisionGrants);
+      const revisions = k.app.get(ExtensionRevisionApprovals);
+      const permissions = k.app.get(ExtensionPermissions);
+
+      // The pin's existing grant was reviewed on an isolating host. This deployment now requires
+      // a full-access grant, so both review paths replace the old live generation.
+      await asPlatform("record the prior approval", () =>
+        store.record({
+          revision,
+          purposes: [],
+          realms: {},
+          reviewHash: "previous review",
+          approvalScope: { mode: "all" },
+          source: "operator_cli",
+          publisher: { evidence: "pin_only" },
+          approvedBy: null,
+        }),
+      );
+      await asPlatform("promote the prior approval", () => revisions.promoteIfCurrent(revision));
+      const onlyPin = [input];
+      const batch = await asPlatform("review the bootstrap pin", () => service.review(onlyPin));
+      expect(batch.entries[0]).toMatchObject({ status: "approvable", replaces: 1 });
+      const view = await asPlatform("review the installed extension", () =>
+        permissions.review(plugin),
+      );
+      expect(view.review.acknowledge).toContain("server");
+      const actor = await accountsFor(db).createLocal({
+        login: `lock-order-${via.replace(" ", "-")}`,
+        password: PW,
+        displayName: "Lock order",
+        superAdmin: true,
+      });
+      const approve = () =>
+        via === "bootstrap batch"
+          ? asPlatform("approve the bootstrap batch", () =>
+              service.approve(onlyPin, batch.hash, "cli"),
+            )
+          : asPlatform("approve the extension review", () =>
+              permissions.approve(actor.id, plugin, {
+                revision: view.revision,
+                reviewHash: view.review.hash,
+                fullAccessAcknowledgement: {
+                  reviewHash: view.review.hash,
+                  realms: view.review.acknowledge,
+                },
+              }),
+            );
+
+      // Pause the replica just after it locks the install row and before it touches the grant.
+      const resume = gate();
+      let replicaPid: number | undefined;
+      const promote = store.promote.bind(store);
+      const pause = vi.spyOn(store, "promote").mockImplementationOnce(async (target) => {
+        const { rows } = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(
+          k.app.get(KernelDb).db,
+        );
+        replicaPid = rows[0]?.pid;
+        await resume.promise;
+        return promote(target);
+      });
+      const promotion = Promise.allSettled([
+        asPlatform("promote as the replica reconciles", () => revisions.promoteIfCurrent(revision)),
+      ]);
+      let approval: Promise<PromiseSettledResult<unknown>[]> | undefined;
+      try {
+        const pid = await waitFor(async () => replicaPid, 10_000, "the replica's install lock");
+        approval = Promise.allSettled([approve()]);
+        await waitFor(
+          async () => {
+            const { rows } = await sql<{ waiting: boolean }>`
+              select exists (
+                select from pg_stat_activity
+                where ${pid} = any(pg_blocking_pids(pid))
+                  and query like '%extension_installs%'
+              ) as waiting
+            `.execute(db);
+            return rows[0]?.waiting;
+          },
+          10_000,
+          "approval waiting on the replica's install lock",
+        );
+      } finally {
+        resume.open();
+        await promotion;
+        await approval;
+        pause.mockRestore();
+      }
+      const [promoted] = await promotion;
+      const [approved] = (await approval) ?? [];
+      if (promoted.status === "rejected") throw promoted.reason;
+      if (approved?.status === "rejected") throw approved.reason;
+      expect(promoted.value).toBe(true);
+      expect(approved?.status).toBe("fulfilled");
+      expect(await store.installRevisions(plugin)).toMatchObject({ approved: { generation: 2 } });
     },
   );
 });
