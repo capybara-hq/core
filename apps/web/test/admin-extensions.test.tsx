@@ -1931,7 +1931,7 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     await user.click(screen.getByRole("button", { name: "Restore all revoked keys" }));
     const dialog = await screen.findByRole("dialog");
     const confirm = within(dialog).getByRole("button", { name: "Restore permissions" });
-    expect(confirm).toBeDisabled();
+    expect(confirm).toHaveProperty("disabled", true);
     expect(calls.some((call) => call.url.endsWith("/restore"))).toBe(false);
     await user.click(within(dialog).getByRole("checkbox"));
     await user.click(confirm);
