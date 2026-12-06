@@ -598,7 +598,7 @@ describe("客户端代码 with sizes in the reviews", () => {
     },
   );
 
-  it("the org Extension tab's permission review lists the running build's files with sizes", async () => {
+  it("the org extension page's permission review lists the running build's files with sizes", async () => {
     resetNavigation("/plugins/extensions/theme-neon");
     stubApi({
       "GET /api/v1/orgs/o1/extensions": () =>

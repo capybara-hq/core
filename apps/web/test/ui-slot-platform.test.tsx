@@ -212,7 +212,7 @@ describe("/admin/p/[plugin]/[id]", () => {
   });
 });
 
-describe("UI left out, on the Extension tab", () => {
+describe("UI left out, on the extension page", () => {
   const SHA = "a".repeat(64);
   const ext = (uiDropped: unknown[]) => ({
     name: "demo",

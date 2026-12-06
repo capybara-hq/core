@@ -52,12 +52,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** The Extension tab's status section. */
+/** The extension page's status section. */
 const statusSection = () =>
   screen.findByRole("region", { name: en.plugins.extensionTab.status.title });
 
 /** Spec §14.2 problem 1 / §14.5 item 4: the extension's tab shows why, and the next step by role. */
-describe("the Extension tab: an unavailable extension shows its reason", () => {
+describe("the extension page: an unavailable extension shows its reason", () => {
   it.each(["zh", "en"] as const)(
     "it says unavailable with the reason; the super admin gets the admin console link (%s)",
     async (locale) => {

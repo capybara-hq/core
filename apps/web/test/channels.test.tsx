@@ -359,7 +359,7 @@ describe("新建渠道连接（FormPage）", () => {
     expect(await screen.findByText(`${zh.errors.channel.verify_failed}`)).toBeTruthy();
   });
 
-  it("a channel extension that is off: only the empty state pointing at its Extension tab, no form", async () => {
+  it("a channel extension that is off: only the empty state pointing at its extension page, no form", async () => {
     stubApi({
       [`GET ${BASE}/extensions`]: () =>
         json(200, { extensions: [{ ...PLUGINS[0], enabled: false }, PLUGINS[1]] }),

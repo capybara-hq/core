@@ -389,7 +389,7 @@ const as = (role: "owner" | "admin" | "member"): Me => ({
   memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role }],
 });
 
-describe("应用此插件的外观 on the Extension tab", () => {
+describe("应用此插件的外观 on the extension page", () => {
   const PAGE = "/plugins/extensions/theme-neon";
   beforeEach(() => resetNavigation(PAGE));
 

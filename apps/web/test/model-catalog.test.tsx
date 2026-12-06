@@ -338,7 +338,7 @@ function orgRoutes(state: "following" | "copy", extra: Record<string, (c: Call) 
 
 describe("/settings/models: the org's catalog", () => {
   it.each(["zh", "en"] as const)(
-    "the detail header links to the provider's Extension tab for its configuration (%s)",
+    "the detail header links to the provider's extension page for its configuration (%s)",
     async (locale) => {
       orgRoutes("following");
       await renderRouteWithCache("/settings/models/alpha", lastStubRoutes(), { locale });

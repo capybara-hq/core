@@ -110,7 +110,7 @@ function routes(view: unknown, extra: Parameters<typeof stubApi>[0] = {}) {
   });
 }
 
-/** The deployment extension's page on the Plugins surface: the Extension tab alone. */
+/** The deployment extension's page on the Plugins surface: the extension page alone. */
 const PAGE = "/plugins/extensions/bailian";
 
 beforeEach(() => {
@@ -122,7 +122,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** Opens the Extension tab; `sheet` is its 模型服务 section (the org copy of its fields). (english-comments-ok: zh UI label) */
+/** Opens the extension page; `sheet` is its 模型服务 section (the org copy of its fields). (english-comments-ok: zh UI label) */
 async function openSheet(locale: "zh" | "en" = "en") {
   await renderRouteWithCache(PAGE, lastStubRoutes(), { locale });
   const user = userEvent.setup();
@@ -132,7 +132,7 @@ async function openSheet(locale: "zh" | "en" = "en") {
   return { user, sheet };
 }
 
-describe("the org form of a two-level extension config (Extension tab)", () => {
+describe("the org form of a two-level extension config (extension page)", () => {
   it.each(["zh", "en"] as const)(
     "following: no read-only field, one form, a secret shows who holds it and no value (%s)",
     async (locale) => {

@@ -111,7 +111,7 @@ afterEach(() => {
 const isDisabled = (el: HTMLElement) =>
   el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true";
 
-/** A deployment extension's page (no canonical plugin): the Extension tab's content alone. */
+/** A deployment extension's page (no canonical plugin): the extension page's content alone. */
 const PAGE = (plugin = "fake-im") => `/plugins/extensions/${plugin}`;
 async function renderTab(locale: "zh" | "en" = "en", plugin = "fake-im", me?: Me) {
   resetNavigation(PAGE(plugin));
@@ -119,7 +119,7 @@ async function renderTab(locale: "zh" | "en" = "en", plugin = "fake-im", me?: Me
   return screen.findByRole("region", { name: msgs[locale].plugins.extensionTab.status.title });
 }
 
-describe("the Extension tab (switch, org configuration, details)", () => {
+describe("the extension page (switch, org configuration, details)", () => {
   it.each(["zh", "en"] as const)(
     "the switch section first, then the org configuration, then the details with the permissions folded into one line (%s)",
     async (locale) => {
