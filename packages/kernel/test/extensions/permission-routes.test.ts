@@ -788,7 +788,7 @@ describe("restoring reviewed revoked keys", () => {
     expect((await getReview("pr-restore-policy")).restoration?.disabledKeys).toEqual(payload.keys);
   });
 
-  it("refuses restoration and fresh approval when required official publisher proof is missing", async () => {
+  it("refuses restoration and web or operator approval when required official publisher proof is missing", async () => {
     const plugin = "pr-restore-publisher";
     const { url, payload } = await revoked(plugin, "permissions.kv", [], true);
     const item = await db
@@ -824,7 +824,78 @@ describe("restoring reviewed revoked keys", () => {
       code: "extension.permission_review_blocked",
       message: expect.stringContaining("publisher proof"),
     });
+    const permissions = k.app.get(ExtensionPermissions);
+    const operator = await permissions.review(plugin, { operator: true });
+    await expect(
+      permissions.approveAsOperator(plugin, {
+        revision: operator.revision,
+        reviewHash: operator.review.hash,
+        fullAccessAcknowledgement: {
+          reviewHash: operator.review.hash,
+          realms: operator.review.acknowledge,
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "extension.permission_review_blocked",
+      message: expect.stringContaining("publisher proof"),
+    });
     expect((await getReview(plugin)).restoration?.generation).toBe(payload.generation);
+  });
+
+  it("rejects approval when publisher evidence changes after preparing the review", async () => {
+    const plugin = "pr-approve-publisher-race";
+    const itemId = await importScoped(plugin, "named");
+    const view = await getReview(plugin);
+    const revision = { plugin, ...view.revision };
+    const grants = k.app.get(ExtensionRevisionGrants);
+    await grants.revoke(revision, rootId);
+    const pending = await getReview(plugin);
+    expect(pending.review.display.publisher.evidence).toBe("none");
+
+    const reviews = k.app.get(RevisionReviews);
+    const prepare = reviews.prepare.bind(reviews);
+    vi.spyOn(reviews, "prepare").mockImplementationOnce(async (input) => {
+      const prepared = await prepare(input);
+      await db
+        .updateTable("catalog_items")
+        .set({ marketplace_id: "official" })
+        .where("id", "=", itemId)
+        .execute();
+      // Model the persisted proof from a completed catalog update while the approval was prepared.
+      await db
+        .updateTable("catalog_item_versions")
+        .set({
+          source: "marketplace",
+          source_detail: JSON.stringify({
+            publisherProof: { publisher: { evidence: "verified" } },
+          }),
+        })
+        .where("item_id", "=", itemId)
+        .execute();
+      return prepared;
+    });
+    const response = await admin({
+      method: "POST",
+      url: approveUrl(plugin),
+      payload: approveBody(pending),
+    });
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.json().error.code).toBe("extension.permission_review_stale");
+    expect(await grants.get(revision)).toMatchObject({ state: "revoked", generation: 1 });
+
+    const fresh = await getReview(plugin);
+    expect(fresh.review.display.publisher.evidence).toBe("verified");
+    const approved = await admin({
+      method: "POST",
+      url: approveUrl(plugin),
+      payload: approveBody(fresh),
+    });
+    expect(approved.statusCode, approved.body).toBe(200);
+    expect(await grants.get(revision)).toMatchObject({
+      state: "approved",
+      generation: 2,
+      publisherEvidence: "verified",
+    });
   });
 
   it("restores the only revoked key when it is full access forced on this host", async () => {
