@@ -1,7 +1,6 @@
 import {
   type AuthInjection,
   connectorToolKey,
-  type Logger,
   TOOL_TITLE_MAX,
   type ToolAnnotations,
   ToolError,
@@ -20,6 +19,7 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import type { KernelLogger } from "../log.js";
 import { firstOrgOwner } from "../orgs/org-owner.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { HIDDEN_FORMAT_RE } from "../text.js";
@@ -275,7 +275,7 @@ export class ToolDrift {
       "injection" | "onUnauthorized" | "personalHolders"
     >,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
-    @Inject(KERNEL_LOGGER) private readonly log: Logger,
+    @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     /** The maintenance queue's producer (`drift-connector` jobs). */
     @Inject(getQueueToken(MAINTENANCE_QUEUE_NAME)) private readonly queue: Pick<Queue, "add">,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
@@ -564,7 +564,7 @@ export class ToolDrift {
     if (!app) return { status: "skipped", reason: "not_found" };
     if (app.status !== "active") return { status: "skipped", reason: "inactive" };
     if (!(await this.registry.findEnabledConnector(orgId, app.connector))) {
-      log.warn("tool drift check skipped: connector unavailable in the organization", {
+      log.debug("tool drift check skipped: connector unavailable in the organization", {
         orgId,
         connectorId,
         connector: app.connector,

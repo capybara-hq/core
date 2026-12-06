@@ -112,12 +112,11 @@ export function extensionIntent(
       ? extensionSwitch(db, orgId, plugin)
       : db.selectNoFrom(sql<boolean>`${proposedChoice}::boolean`.as("enabled"));
   return sql<boolean>`
-    exists (${org}) AND (
+    exists (${org}) AND (${installedGrantsReachOrg(db, plugin, orgId)}) AND (
       exists (${required})
       OR (
         SELECT CASE
           WHEN summary.builtin THEN true
-          WHEN NOT (${installedGrantsReachOrg(db, plugin, orgId)}) THEN false
           WHEN summary.all_sources = 0 THEN choice.enabled IS TRUE
           WHEN summary.live_sources = 1 THEN summary.follows AND choice.enabled IS NOT FALSE
           WHEN summary.live_sources > 1 THEN summary.authorized AND choice.enabled IS TRUE

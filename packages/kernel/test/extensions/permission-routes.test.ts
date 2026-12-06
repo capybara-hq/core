@@ -16,6 +16,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
+import { BootstrapReviewService } from "../../src/extensions/bootstrap-review.js";
 import { enabledExtensionsByOrg, isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
@@ -32,6 +33,7 @@ import {
 } from "../../src/extensions/revision-grants.js";
 import { RevisionReviews } from "../../src/extensions/revision-review.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
+import { ReplicaStatusStore } from "../../src/extensions/sources.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -45,7 +47,7 @@ import { ToolDrift } from "../../src/tools/drift.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { accountsFor } from "../helpers/identity.js";
 import { approveBody, approveUrl, reviewUrl } from "../helpers/permissions.js";
-import { pluginTgz } from "../helpers/plugin-packages.js";
+import { bootstrapFixture, pluginTgz } from "../helpers/plugin-packages.js";
 import {
   createAgent,
   createConv,
@@ -883,10 +885,12 @@ describe("catalog: the org disclosure and the scope edit", () => {
       ),
     ).toEqual([{ org_id: orgA, plugin: servingPlugin }]);
 
-    const enabledInB = () => withOrgScope(orgB, () => isExtensionEnabled(db, orgB, servingPlugin));
+    const enabled = (orgId: string) =>
+      withOrgScope(orgId, () => isExtensionEnabled(db, orgId, servingPlugin));
     await db.updateTable("catalog_items").set({ builtin: true }).where("id", "=", id).execute();
     try {
-      expect(await enabledInB()).toBe(true);
+      expect(await enabled(orgA)).toBe(true);
+      expect(await enabled(orgB)).toBe(false);
     } finally {
       await db.updateTable("catalog_items").set({ builtin: false }).where("id", "=", id).execute();
     }
@@ -896,7 +900,8 @@ describe("catalog: the org disclosure and the scope edit", () => {
       .where("name", "=", servingPlugin)
       .execute();
     try {
-      expect(await enabledInB()).toBe(true);
+      expect(await enabled(orgA)).toBe(true);
+      expect(await enabled(orgB)).toBe(false);
     } finally {
       await db
         .updateTable("extension_installs")
@@ -1062,6 +1067,19 @@ describe("catalog: the org disclosure and the scope edit", () => {
         .execute(),
     );
     expect((await resolveTools()).tools.some(({ key }) => key === tool)).toBe(false);
+    const unknown = await otherBoss({
+      method: "POST",
+      url: `/api/v1/orgs/${orgB}/connectors`,
+      payload: {
+        name: "Unknown",
+        connector: "not-installed",
+        endpoint: {},
+        auth: { type: "none" },
+      },
+    });
+    expect(unknown.json().error.code).toBe("validation_failed");
+    expect(unknown.body).toContain("connectors available in this organization");
+    expect(unknown.body).not.toContain("scope-test");
     await expect(resources()).rejects.toMatchObject({ code: "connector.connect_failed" });
     expect(await withOrgScope(orgB, () => drift.check(orgB, connector.id, "schedule"))).toEqual({
       status: "skipped",
@@ -1207,15 +1225,66 @@ describe("catalog: the org disclosure and the scope edit", () => {
     });
   });
 
+  it("repairs the serving digest on reconciliation when activation could not persist it", async () => {
+    const plugin = "pr-scope-status-retry";
+    const older = await servingPackage(plugin, "1.0.0");
+    const itemId = await importScoped(plugin, "named", older);
+    const host = k.app.get(ExtensionHost);
+    const status = k.app.get(ReplicaStatusStore);
+    const servingDigest = async () =>
+      (
+        await db
+          .selectFrom("extension_replica_status")
+          .select("serving_sha512")
+          .where("plugin", "=", plugin)
+          .where("replica_id", "=", status.replicaId)
+          .executeTakeFirst()
+      )?.serving_sha512;
+    await waitFor(async () => (await servingDigest()) === sha512(older));
+    await db.updateTable("catalog_items").set({ scope: "all" }).where("id", "=", itemId).execute();
+    const newer = await servingPackage(plugin, "1.1.0");
+    const write = status.write.bind(status);
+    const unavailable = vi.spyOn(status, "write").mockImplementation(async (row) => {
+      if (row.plugin === plugin && row.version === "1.1.0" && row.state === "loaded") {
+        throw new Error("Replica status temporarily unavailable");
+      }
+      await write(row);
+    });
+    const enabledInB = () => withOrgScope(orgB, () => isExtensionEnabled(db, orgB, plugin));
+    try {
+      await asPlatform("install the approved wider revision", async () => {
+        const pkg = await k.app.get(ExtensionInstalls).ingest(null, newer, {
+          source: "file",
+          ref: "status write retry",
+        });
+        await grantPackageRevision(k.app as never, newer, {
+          approvalScope: { mode: "named", orgs: [orgA, orgB] },
+        });
+        await k.app.get(ExtensionAdminOps).install(plugin, pkg.sha256, null);
+      });
+      await host.converge();
+      expect(host.current(plugin)?.version).toBe("1.1.0");
+      expect(await servingDigest()).toBe(sha512(older));
+      expect(await enabledInB()).toBe(false);
+    } finally {
+      unavailable.mockRestore();
+    }
+    await host.converge();
+    expect(await servingDigest()).toBe(sha512(newer));
+    expect(await enabledInB()).toBe(true);
+  });
+
   it.each(["builtin", "required"])(
-    "rejects a named approval scope for a %s extension",
+    "serves a promoted %s extension outside its named grant only after operator approval",
     async (kind) => {
       const plugin = `pr-scope-${kind}`;
-      const itemId = await importScoped(plugin, "named", await servingPackage(plugin, "1.0.0"));
+      const bytes = await servingPackage(plugin, "1.0.0");
+      const itemId = await importScoped(plugin, "named", bytes);
+      await waitFor(async () => k.app.get(ExtensionHost).current(plugin) !== undefined);
       if (kind === "builtin") {
         await db
           .updateTable("catalog_items")
-          .set({ builtin: true })
+          .set({ builtin: true, scope: "all" })
           .where("id", "=", itemId)
           .execute();
       } else {
@@ -1225,6 +1294,13 @@ describe("catalog: the org disclosure and the scope edit", () => {
           .where("name", "=", plugin)
           .execute();
       }
+      const offered = (orgId: string) =>
+        withOrgScope(orgId, async () => {
+          const { tools } = await k.app.get(ToolRegistry).forAgent(orgId, { source: "web" });
+          return tools.some(({ key }) => key === `plugin__${plugin}__ping`);
+        });
+      expect(await offered(orgA)).toBe(true);
+      expect(await offered(orgB)).toBe(false);
       const inclusive = await getReview(plugin);
       expect(inclusive.review.display.approvalScope.mode).toBe("all");
       const scoped = await admin({
@@ -1241,6 +1317,39 @@ describe("catalog: the org disclosure and the scope edit", () => {
         payload: { ...approveBody(inclusive), approvalScope: { mode: "named", orgs: [orgA] } },
       });
       expect(refused.json().error.code).toBe("validation_failed");
+      const fixture = await bootstrapFixture([
+        { bytes, builtin: kind === "builtin", required: kind === "required" },
+      ]);
+      try {
+        const bootstrap = k.app.get(BootstrapReviewService);
+        const { inputs, batch } = await asPlatform(
+          "review the promoted bootstrap pin",
+          async () => {
+            const inputs = await bootstrap.collect({
+              manifest: fixture.manifest,
+              dir: fixture.dir,
+              network: false,
+              declared: false,
+            });
+            return { inputs, batch: await bootstrap.review(inputs) };
+          },
+        );
+        expect(batch.entries).toMatchObject([
+          { name: plugin, status: "approvable", scope: "all", replaces: 1 },
+        ]);
+        const preseed = await asPlatform("try a preseed for the promoted pin", () =>
+          bootstrap.approve(inputs, batch.hash, "config"),
+        );
+        expect(preseed.granted).toEqual([]);
+        expect(await offered(orgB)).toBe(false);
+        const approved = await asPlatform("approve the promoted pin as an operator", () =>
+          bootstrap.approve(inputs, batch.hash, "cli"),
+        );
+        expect(approved.granted).toEqual([{ name: plugin, version: "1.0.0", generation: 2 }]);
+        expect(await offered(orgB)).toBe(true);
+      } finally {
+        await fixture.cleanup();
+      }
     },
   );
 

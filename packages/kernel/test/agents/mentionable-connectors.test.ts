@@ -18,7 +18,10 @@ import {
   type CreateConnectorInput,
 } from "../../src/tools/connectors.service.js";
 import { Credentials } from "../../src/tools/credentials.js";
-import type { MentionableConnector } from "../../src/tools/mentionable-connectors.js";
+import {
+  type MentionableConnector,
+  MentionableConnectorsService,
+} from "../../src/tools/mentionable-connectors.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -208,6 +211,31 @@ describe("mentionable connectors", () => {
     await connector({ description: "Company docs" });
     const [row] = await list(await agent());
     expect(row?.description).toBe("Company docs");
+  });
+
+  it("hides a connector that needs configuration when its extension is off", async () => {
+    const id = await connector({ credential: undefined });
+    const agentId = await agent();
+    expect(await list(agentId)).toContainEqual(
+      expect.objectContaining({ id, state: "needs_config" }),
+    );
+    const response = await req({
+      method: "PUT",
+      url: `/api/v1/orgs/${orgId}/extensions/fake-connector`,
+      payload: { enabled: false },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(await list(agentId)).toEqual([]);
+    await expect(
+      withOrgScope(orgId, () =>
+        k.app
+          .get(MentionableConnectorsService)
+          .resolveForMessage(orgId, { disabledTools: [] }, { source: "web" }, [id]),
+      ),
+    ).rejects.toMatchObject({
+      code: "conversation.connector_unavailable",
+      details: [{ connectorId: id, reason: "not_offered" }],
+    });
   });
 
   it("shows needs_config disabled", async () => {
