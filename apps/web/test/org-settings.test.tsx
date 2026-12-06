@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import type {
@@ -14,9 +14,10 @@ import type {
 import { keys } from "../src/lib/query/keys";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
+import { enter } from "./support/input";
 import { resetNavigation } from "./support/navigation";
 import { ORG_SETTINGS, orgSettingsReply } from "./support/org-settings";
-import { renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { pickOption } from "./support/select";
 
@@ -34,6 +35,10 @@ const NETWORK = "/api/v1/orgs/o1/network-allowances";
 
 const actionRow = (locale: "zh" | "en") =>
   screen.queryByRole("region", { name: locale === "zh" ? "待提交改动" : "Pending changes" });
+
+// The routes' page modules load outside the 5 s per-test timeout: the first test rendering a
+// route does not pay Vite's cold transform under parallel load (issue #1582).
+beforeAll(() => preloadRoute("/settings/organization"));
 
 beforeEach(() => resetNavigation("/settings/organization"));
 afterEach(() => {
@@ -380,7 +385,7 @@ it("shows the effective retention and clears only the edited organization overri
   expect(screen.queryByRole("textbox", { name: "Platform audit retention (days)" })).toBeNull();
   const user = userEvent.setup();
   await user.clear(field);
-  await user.type(field, "0");
+  await enter(user, field, "0");
   expect(screen.getByRole("button", { name: en.orgSettings.save })).toHaveProperty(
     "disabled",
     true,
@@ -412,7 +417,7 @@ it("lets an organization cancel a shortening and asks again before submitting ap
   await renderRouteWithCache("/settings/organization", lastStubRoutes());
   const user = userEvent.setup();
   const field = await screen.findByRole("textbox", { name: "Organization audit retention (days)" });
-  await user.type(field, "10");
+  await enter(user, field, "10");
   await user.click(screen.getByRole("button", { name: en.orgSettings.save }));
   const dialog = await screen.findByRole("dialog", { name: "Shorten data retention?" });
   await user.click(within(dialog).getByRole("button", { name: en.common.cancel }));

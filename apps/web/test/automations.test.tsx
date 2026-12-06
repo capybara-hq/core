@@ -1,6 +1,6 @@
 import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import type { Me } from "../src/lib/session";
@@ -13,9 +13,10 @@ import {
   noContent,
   stubApi,
 } from "./support/api";
+import { enter } from "./support/input";
 import { resetNavigation, router } from "./support/navigation";
 import { personAvatarSrc } from "./support/person";
-import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
@@ -185,6 +186,12 @@ const common = {
 const settle = () => act(() => new Promise((r) => setTimeout(r, 20)));
 const template = (name: string) => document.querySelector(`[data-template="${name}"]`);
 const actionRow = () => screen.queryByRole("region", { name: "Pending changes" });
+
+// The routes' page modules load outside the 5 s per-test timeout: the first test rendering a
+// route does not pay Vite's cold transform under parallel load (issue #1582).
+beforeAll(() =>
+  preloadRoute("/automations", "/automations/new", "/automations/s1", "/settings/automations"),
+);
 
 beforeEach(() => resetNavigation("/automations"));
 afterEach(() => {
@@ -418,8 +425,8 @@ describe("/automations/new", () => {
     const create = screen.getByRole("button", { name: E.form.create });
     expect(create).toHaveProperty("disabled", true);
     const user = userEvent.setup();
-    await user.type(screen.getByRole("textbox", { name: E.form.name }), "Morning brief");
-    await user.type(screen.getByRole("textbox", { name: E.form.prompt }), "What's new?");
+    await enter(user, screen.getByRole("textbox", { name: E.form.name }), "Morning brief");
+    await enter(user, screen.getByRole("textbox", { name: E.form.prompt }), "What's new?");
     await pickOption(
       screen.getByRole("combobox", { name: E.form.preset }),
       E.form.presets.weekdays,
@@ -460,14 +467,15 @@ describe("/automations/new", () => {
     });
     await renderRouteWithCache("/automations/new", lastStubRoutes());
     const user = userEvent.setup();
-    await user.type(screen.getByRole("textbox", { name: E.form.name }), "Export");
-    await user.type(screen.getByRole("textbox", { name: E.form.prompt }), "Export it");
+    await enter(user, screen.getByRole("textbox", { name: E.form.name }), "Export");
+    await enter(user, screen.getByRole("textbox", { name: E.form.prompt }), "Export it");
     const domain = screen.getByRole("textbox", { name: E.form.domain });
-    await user.type(domain, "*.example.com");
+    await enter(user, domain, "*.example.com");
     await user.click(screen.getByRole("button", { name: E.form.addDomain }));
     expect(screen.getByText(E.form.networkWildcard)).toBeTruthy();
     await user.clear(domain);
-    await user.type(domain, "API.example.com{enter}");
+    await enter(user, domain, "API.example.com");
+    await user.keyboard("{Enter}");
     const list = within(screen.getByRole("list", { name: E.form.networkLabel }));
     expect(list.getByText("api.example.com")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: E.form.create }));
@@ -495,8 +503,8 @@ describe("/automations/new", () => {
     });
     await renderRouteWithCache("/automations/new", lastStubRoutes());
     const user = userEvent.setup();
-    await user.type(screen.getByRole("textbox", { name: E.form.name }), "Chat brief");
-    await user.type(screen.getByRole("textbox", { name: E.form.prompt }), "Go.");
+    await enter(user, screen.getByRole("textbox", { name: E.form.name }), "Chat brief");
+    await enter(user, screen.getByRole("textbox", { name: E.form.prompt }), "Go.");
     await user.click(screen.getByRole("radio", { name: new RegExp(`^${E.form.mode.chat}`) }));
     await pickOption(
       screen.getByRole("combobox", { name: E.form.chatTarget }),
@@ -531,8 +539,8 @@ describe("/automations/new", () => {
     await renderRouteWithCache("/automations/new", lastStubRoutes());
     expect(screen.getByText(E.form.zoneCreate.replace("{zone}", "America/New_York"))).toBeTruthy();
     const user = userEvent.setup();
-    await user.type(screen.getByRole("textbox", { name: E.form.name }), "Brief");
-    await user.type(screen.getByRole("textbox", { name: E.form.prompt }), "Go.");
+    await enter(user, screen.getByRole("textbox", { name: E.form.name }), "Brief");
+    await enter(user, screen.getByRole("textbox", { name: E.form.prompt }), "Go.");
     await user.type(
       screen.getByLabelText(new RegExp(`^${E.form.expires}`)) as HTMLInputElement,
       "2026-12-31",
@@ -546,8 +554,8 @@ describe("/automations/new", () => {
     resetNavigation("/automations/new");
     cleanup();
     await renderRouteWithCache("/automations/new", lastStubRoutes());
-    await user.type(screen.getByRole("textbox", { name: E.form.name }), "Once");
-    await user.type(screen.getByRole("textbox", { name: E.form.prompt }), "Go.");
+    await enter(user, screen.getByRole("textbox", { name: E.form.name }), "Once");
+    await enter(user, screen.getByRole("textbox", { name: E.form.prompt }), "Go.");
     await user.type(
       screen.getByLabelText(new RegExp(`^${E.form.expires}`)) as HTMLInputElement,
       "2026-12-31",
@@ -679,7 +687,7 @@ describe("/automations/[id]", () => {
     const user = userEvent.setup();
     const name = screen.getByRole("textbox", { name: E.form.name });
     await user.clear(name);
-    await user.type(name, "Daily digest");
+    await enter(user, name, "Daily digest");
     await pickOption(screen.getByRole("combobox", { name: E.form.effort }), "High", user);
     expect(actionRow()).not.toBeNull();
     await user.click(within(actionRow() as HTMLElement).getByRole("button", { name: E.form.save }));
@@ -801,7 +809,7 @@ describe("/automations/[id]", () => {
     const user = userEvent.setup();
     const name = screen.getByRole("textbox", { name: E.form.name });
     await user.clear(name);
-    await user.type(name, "Unsaved name");
+    await enter(user, name, "Unsaved name");
     await user.click(screen.getByRole("button", { name: E.actions.pause }));
     expect(await screen.findByRole("button", { name: E.actions.resume })).toBeTruthy();
     await vi.waitFor(() =>
@@ -984,8 +992,8 @@ describe("/settings/automations (org admins)", () => {
       await user.click(screen.getByRole("radio", { name: new RegExp(`^${s.ask.wait}`) }));
       const runs = screen.getByRole("textbox", { name: s.maxRunsPerHour });
       await user.clear(runs);
-      await user.type(runs, "30");
-      await user.type(screen.getByRole("textbox", { name: s.defaultExpiryDays }), "90");
+      await enter(user, runs, "30");
+      await enter(user, screen.getByRole("textbox", { name: s.defaultExpiryDays }), "90");
       const row = screen.getByRole("region", {
         name: locale === "zh" ? "待提交改动" : "Pending changes",
       });
@@ -1008,7 +1016,7 @@ describe("/settings/automations (org admins)", () => {
     const user = userEvent.setup();
     const min = screen.getByRole("textbox", { name: S.minIntervalMinutes });
     await user.clear(min);
-    await user.type(min, "0");
+    await enter(user, min, "0");
     expect(screen.getByText(S.invalid)).toBeTruthy();
     expect(within(actionRow() as HTMLElement).getByRole("button", { name: S.save })).toHaveProperty(
       "disabled",
