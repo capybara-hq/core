@@ -184,7 +184,9 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
   // The live grant no longer covers a full-access realm this host forces (isolation lost, a realm
   // revoked): a new review of the whole revision replaces it
   const ownUncovered = ownLive ? unreviewedForcing(decision, own) : {};
-  const realmsUncovered = Object.keys(ownUncovered).length > 0;
+  // a key of this review its grant never reviewed (no revoked key counts: only a review restores)
+  const ownMissing = ownLive ? rows.map((r) => r.key).filter((key) => !own.keys.includes(key)) : [];
+  const realmsUncovered = Object.keys(ownUncovered).length > 0 || ownMissing.length > 0;
   const scopeWidened = ownLive && !realmsUncovered && scopeWider(approvalScope, own.approvalScope);
   const lower =
     previous !== undefined &&
@@ -200,9 +202,11 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
       : own !== undefined && !ownLive
         ? `its grant is ${own.state}; only a new review restores it`
         : realmsUncovered
-          ? `its grant does not cover full access for ${Object.entries(ownUncovered)
-              .map(([realm, keys]) => `${realm} (${(keys ?? []).join(", ")})`)
-              .join(", ")}; review it`
+          ? Object.keys(ownUncovered).length > 0
+            ? `its grant does not cover full access for ${Object.entries(ownUncovered)
+                .map(([realm, keys]) => `${realm} (${(keys ?? []).join(", ")})`)
+                .join(", ")}; review it`
+            : `its grant never reviewed ${ownMissing.join(", ")}; review it`
           : scopeWidened
             ? `the live grant of this revision covers the ${own.approvalScope.mode} scope only; review the ${approvalScope.mode} scope`
             : // a rollback is served only under the selected revision's own grant, never continuity
@@ -438,7 +442,9 @@ export class RevisionReviews {
     // whatever scope it asks for; the revocations of the old generation do not carry over: the
     // person consented to every key of this review
     const reviewsRealms =
-      ownReplaceable && Object.keys(unreviewedForcing(decision, own)).length > 0;
+      ownReplaceable &&
+      (Object.keys(unreviewedForcing(decision, own)).length > 0 ||
+        rows.some((r) => !own.keys.includes(r.key)));
     const replaced =
       ownReplaceable &&
       (reviewsRealms || (input.replaceScope && scopeWider(input.approvalScope, own.approvalScope)))

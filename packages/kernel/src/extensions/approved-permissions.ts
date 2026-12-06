@@ -207,27 +207,33 @@ export async function queryDeclaredDeviceServices(db: KernelSchemaDb): Promise<s
 }
 
 /**
- * Whether the deployment's grant of `plugin`, as admitted for one invocation, serves `required`
- * (every key of it that needs approval), read in one statement under the caller's org scope. With
- * `installedSha`, the plugin's enabled install must be of that package and the grant is its exact
- * revision's (`null`: no install, never admitted); without it (a config-declared extension) any live
- * grant of the plugin that serves those keys counts. With `orgId`, the org must be live and have
- * the plugin enabled. False when nothing is admitted.
+ * Whether the live grant of exactly the revision admitted for one invocation reviewed `required`
+ * (every key of it that needs approval), read in one statement under the caller's org scope. An
+ * install's revision is its enabled package `installedSha` (`null`: no install, never admitted); a
+ * config-declared extension's is `revision` (its version and sha512). A key revoked from a live
+ * grant does not refuse the invocation here: the instance's permission lease refuses that key's
+ * calls within the revocation bound, and the rest keep serving (a partially revoked grant). With
+ * `orgId`, the org must be live and have the plugin enabled. False when nothing is admitted.
  */
 export async function admittedApprovalCovers(
   db: KernelSchemaDb,
   admission: {
     plugin: string;
     installedSha: string | null | undefined;
+    /** A config-declared extension's revision (no install package). */
+    revision?: { version: string; sha512: string } | undefined;
     orgId: string | undefined;
   },
   required: PermissionSet,
 ): Promise<boolean> {
-  const { plugin, installedSha, orgId } = admission;
-  if (installedSha === null) return false;
+  const { plugin, installedSha, revision, orgId } = admission;
+  if (installedSha === null || (installedSha === undefined && revision === undefined)) return false;
   const keys = blockingKeys(permissionKeysOf(required));
   let query = grants(db).select("g.plugin").where("g.plugin", "=", plugin).where(liveGrant);
-  for (const key of keys) query = query.where(servesKey(key));
+  for (const key of keys) query = query.where(sql<boolean>`g.keys ? ${key}::text`);
+  if (installedSha === undefined && revision !== undefined) {
+    query = query.where("g.version", "=", revision.version).where("g.sha512", "=", revision.sha512);
+  }
   if (installedSha !== undefined) {
     query = query.where(({ exists, selectFrom }) =>
       exists(

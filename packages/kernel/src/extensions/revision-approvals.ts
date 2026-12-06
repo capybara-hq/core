@@ -202,6 +202,11 @@ export function resolveRevisionGrant(input: {
     const uncovered = Object.fromEntries(
       Object.entries(input.uncovered ?? {}).filter(([, forcing]) => (forcing ?? []).length > 0),
     ) as Partial<Record<ExecutionRealm, string[]>>;
+    if (ungrantedKeys.length > 0) {
+      // a key this revision declares that its grant never reviewed: it waits for a new review
+      // (only a revoked key, `refusedKeys`, lets the rest of the revision serve)
+      return decide("missing_grant", { generation: own.generation, refusedKeys, ungrantedKeys });
+    }
     if (Object.keys(uncovered).length > 0) {
       return decide("realm_uncovered", {
         generation: own.generation,

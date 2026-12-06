@@ -290,7 +290,7 @@ describe("migration warnings, keys and automatic grants", () => {
     ).toBe("migration.warnings:def is not served by the grant it continues");
   });
 
-  it("tells revoked keys from keys the grant never had, for a required install too", () => {
+  it("waits for a review when the grant never had a key, telling it from revoked keys (required too)", () => {
     const decision = resolve({
       revision: revision("1.0.0"),
       set: complete,
@@ -304,12 +304,22 @@ describe("migration warnings, keys and automatic grants", () => {
       approved: undefined,
     });
     expect(decision).toMatchObject({
-      status: "partially_revoked",
+      status: "missing_grant",
       required: true,
       refusedKeys: [KEYS[0]],
       ungrantedKeys: [KEYS[1]],
-      wouldServe: true,
+      wouldServe: false,
     });
+    // only revoked keys: the rest of the revision keeps serving
+    expect(
+      resolve({
+        revision: revision("1.0.0"),
+        set: complete,
+        required: true,
+        own: grantOf("1.0.0", { state: "partially_revoked", disabledKeys: [KEYS[0] as string] }),
+        approved: undefined,
+      }),
+    ).toMatchObject({ status: "partially_revoked", refusedKeys: [KEYS[0]], wouldServe: true });
   });
 
   it("refuses a live auto grant where automatic approval is not valid, and serves it elsewhere", () => {

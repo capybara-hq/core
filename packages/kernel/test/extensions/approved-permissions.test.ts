@@ -6,7 +6,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
-import { deployedPluginsDeclaringHook } from "../../src/extensions/approved-permissions.js";
+import {
+  admittedApprovalCovers,
+  deployedPluginsDeclaringHook,
+} from "../../src/extensions/approved-permissions.js";
+import { buildPermissionSet } from "../../src/extensions/permission-set.js";
 import { truncateTables } from "../helpers/db.js";
 import { replicaStatusFor } from "../helpers/extensions.js";
 
@@ -143,5 +147,53 @@ describe("a replica's deployed revision", () => {
     expect(await deployedPluginsDeclaringHook(db, HOOK)).toEqual([PLUGIN]);
     await write(NEW.sha512, "unloaded");
     expect(await deployedPluginsDeclaringHook(db, HOOK)).toEqual([]);
+  });
+});
+
+describe("an invocation's admission (the isolated broker)", () => {
+  // the hook the grant reviewed: a key that needs approval
+  const required = buildPermissionSet({
+    provides: [],
+    config: { deployment: [] },
+    tables: [],
+    permissions: { hooks: [HOOK] },
+  });
+
+  it("a config-declared revision is admitted only under its own grant, never another revision's", async () => {
+    await grant(NEW.sha512);
+    const admitted = (sha512: string | undefined) =>
+      admittedApprovalCovers(
+        db,
+        {
+          plugin: PLUGIN,
+          installedSha: undefined,
+          ...(sha512 !== undefined && { revision: { version: "1.0.0", sha512 } }),
+          orgId: undefined,
+        },
+        required,
+      );
+    expect(await admitted(NEW.sha512)).toBe(true);
+    // the operator swapped the declared archive: the old grant admits nothing for it
+    expect(await admitted(OLD.sha512)).toBe(false);
+    // no revision at all: fail closed
+    expect(await admitted(undefined)).toBe(false);
+  });
+
+  it("a partially revoked grant still admits the invocation: the lease refuses the revoked key", async () => {
+    await grant(NEW.sha512);
+    await sql`UPDATE capybara.extension_revision_grants SET state = 'partially_revoked',
+      disabled_keys = keys WHERE sha512 = ${NEW.sha512}`.execute(pool);
+    expect(
+      await admittedApprovalCovers(
+        db,
+        {
+          plugin: PLUGIN,
+          installedSha: undefined,
+          revision: { version: "1.0.0", sha512: NEW.sha512 },
+          orgId: undefined,
+        },
+        required,
+      ),
+    ).toBe(true);
   });
 });
