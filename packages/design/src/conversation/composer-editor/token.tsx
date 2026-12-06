@@ -70,17 +70,25 @@ export function InlineToken({
   token,
   selected,
   hidden,
+  adjacent,
   action,
 }: {
   token: ComposerTokenData;
   selected?: boolean;
   hidden?: boolean;
+  /** In a sent message, the preceding segment is also a token. */
+  adjacent?: boolean;
   /** The bubble's tokens that open something: a link or a button around the token. */
   action?: InlineTokenAction;
 }): JSX.Element {
   const Link = useDesignLink();
   const box = (
-    <TokenBox token={token} {...(selected ? { selected } : {})} {...(hidden ? { hidden } : {})} />
+    <TokenBox
+      token={token}
+      {...(selected ? { selected } : {})}
+      {...(hidden ? { hidden } : {})}
+      {...(adjacent ? { adjacent } : {})}
+    />
   );
   if (action === undefined || hidden) return box;
   return "href" in action ? (
@@ -104,10 +112,12 @@ function TokenBox({
   token,
   selected,
   hidden,
+  adjacent,
 }: {
   token: ComposerTokenData;
   selected?: boolean;
   hidden?: boolean;
+  adjacent?: boolean;
 }): JSX.Element {
   const name = useTokenName()(token);
   const label = token.kind === "skill" ? skillText(token.label) : token.label;
@@ -121,6 +131,7 @@ function TokenBox({
       data-state={token.state}
       data-selected={selected ? "true" : undefined}
       data-hidden={hidden ? "true" : undefined}
+      data-adjacent={adjacent ? "true" : undefined}
       {...(hidden
         ? { "aria-hidden": true }
         : {

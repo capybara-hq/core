@@ -406,21 +406,9 @@ button.cb-tool-line:focus-visible {
   -webkit-mask-image: linear-gradient(black calc(100% - var(--cb-type-prose-line)), transparent);
   mask-image: linear-gradient(black calc(100% - var(--cb-type-prose-line)), transparent);
 }
-/* A token inside the bubble (composer inline tokens spec §1): read-only, so no outline. The bubble
- * itself is `selected`, so a reference token takes `raised`; the skill token keeps its tint. */
-/* the connector mark reads as a tile on the token's raised ground */
-.cb-bubble .cb-inline-token-mark {
-  background: var(--cb-selected);
-}
+/* Sent tokens share the composer's appearance and inherit the bubble's cursor when read-only. */
 .cb-bubble .cb-inline-token {
-  background: var(--cb-raised);
   cursor: inherit;
-}
-.cb-bubble .cb-inline-token[data-kind="skill"] {
-  background: var(--cb-accent-tint);
-}
-.cb-bubble .cb-inline-token[data-state="refused"] {
-  background: transparent;
 }
 .cb-bubble-more {
   font-size: var(--cb-type-small-size);

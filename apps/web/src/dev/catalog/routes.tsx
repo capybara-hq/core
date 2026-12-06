@@ -109,8 +109,6 @@ export const PAGE_ROUTES = [
   "pages/collab-projects",
   "pages/collab-project",
   "pages/collab-item",
-  // The composer token polish prototype, no visual spec.
-  "pages/proto-token-polish",
 ] as const;
 
 /** The member pages drawn at `pages/member-<page>` (`member-pages.tsx`). */
