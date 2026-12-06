@@ -133,46 +133,37 @@ describe("/dev/ui/reference (the reference-set blocks, spec §9.2)", () => {
     expect(container.textContent?.length ?? 0).toBeGreaterThan(0);
   });
 
-  // The two whole-catalog tests render every reference block in turn (seconds alone, more under a
-  // loaded run), so they get a budget sized to that work instead of the 5 s default.
-  it("renders a block for every listed state of every accepted component", {
-    timeout: 30_000,
-  }, () => {
-    const lists = parseStateLists(spec);
-    for (const c of ACCEPTED) {
+  // Every accepted component's reference page, one case each: it renders the page once and checks
+  // both of what the visual specs measure there. The two whole-catalog cases this replaces each
+  // rendered all 104 pages in turn (7.5 s of CPU for one of them) and needed a 30 s budget, which
+  // a loaded run still passed (#1582).
+  // - Every listed state has its block.
+  // - Every size-table row's `<component>-<state>` block has its part (sizes and colors stay
+  //   Playwright's, visual/fidelity.spec.ts). A forced pseudo-state is marked `data-ref-forced` by
+  //   Playwright (reference-page.ts), so here the part itself is looked up; image parts render only
+  //   once their image has loaded, which jsdom never does, so they are left to Playwright.
+  const AFTER_IMAGE_LOAD = new Set(["image-frame", "preview-image", "icon-button"]);
+  const stateLists = parseStateLists(spec);
+  const sizeTables = parseSizeTables(spec);
+  it.each(ACCEPTED)(
+    "reference/%s renders a block for every listed state and the part of every size-table row",
+    (c) => {
       const { container } = renderRoute(`reference/${c}`);
       const ids = [...container.querySelectorAll("[data-ref-block]")].map(
         (b) => b.getAttribute("data-ref-block") ?? "",
       );
-      expect(missingStates(lists, ids, [c])).toEqual([]);
-      cleanup();
-    }
-  });
-
-  // What visual/fidelity.spec.ts measures must exist before it can be measured: every size-table
-  // row's `<component>-<state>` block and its part (sizes and colors stay Playwright's). A forced
-  // pseudo-state is marked `data-ref-forced` by Playwright (reference-page.ts), so here the part
-  // itself is looked up; image parts render only once their image has loaded, which jsdom never
-  // does, so they are left to Playwright.
-  it("renders the block and part of every size-table row of every accepted component", {
-    timeout: 30_000,
-  }, () => {
-    const tables = parseSizeTables(spec);
-    const afterImageLoad = new Set(["image-frame", "preview-image", "icon-button"]);
-    const missing: string[] = [];
-    for (const c of ACCEPTED) {
-      const { container } = renderRoute(`reference/${c}`);
-      for (const r of tables.find((t) => t.component === c)?.rows ?? []) {
-        if (c.startsWith("file-") && afterImageLoad.has(r.part)) continue;
+      expect(missingStates(stateLists, ids, [c])).toEqual([]);
+      const missing: string[] = [];
+      for (const r of sizeTables.find((t) => t.component === c)?.rows ?? []) {
+        if (c.startsWith("file-") && AFTER_IMAGE_LOAD.has(r.part)) continue;
         const block = container.querySelector(`[data-ref-block="${c}-${r.state}"]`);
         const sel = partSelector(r.part.replace("[data-ref-forced=true]", ""));
         const el = block === null ? null : sel === ":scope" ? block : block.querySelector(sel);
         if (el === null) missing.push(`${c}-${r.state} ${r.part} (spec.md:${r.line})`);
       }
-      cleanup();
-    }
-    expect(missing).toEqual([]);
-  });
+      expect(missing).toEqual([]);
+    },
+  );
 
   it("is served by the dev/ui page", async () => {
     const { default: Page } = await import("../src/app/dev/ui/[[...slug]]/page");
