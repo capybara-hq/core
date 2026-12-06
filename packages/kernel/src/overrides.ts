@@ -8,7 +8,6 @@ import { EXTENSION_NET_SEAMS, type ExtensionNetSeams } from "./ctx/net.js";
 import type { EvalReplayHooks } from "./evals/run-replay.js";
 import { EVAL_REPLAY_HOOKS } from "./evals/worker.js";
 import { BOOTSTRAP_LOCK_TTL } from "./extensions/bootstrap.js";
-import { REVOCATION_ENFORCEMENT } from "./extensions/revocation-leases.js";
 import { USAGE_SUBSCRIBERS_CLOCK } from "./extensions/usage-subscribers.js";
 import { FILE_PREVIEW_TIMEOUT } from "./files/previewers.js";
 import { GIT_UPSTREAM_ORIGIN, type GitUpstreamOrigin } from "./git/gateway.js";
@@ -88,9 +87,7 @@ import { EMBED_TOKEN_CLOCK } from "./ui/embed-token.js";
  * - `APP_INTERCEPTOR`: one more global interceptor (a probe of the matched routes);
  * - `TOOL_WATCH_TIMINGS`: shorter watched-wait poll timings (interval, watcher timeout);
  * - `PERMISSION_AUTO_GRANT_HOOKS`: a barrier after a Full access auto-grant's precheck (two
- *   replicas racing the same crossing);
- * - `REVOCATION_ENFORCEMENT`: enforce grant revocation before plan task 1.5a (the dual-replica tests
- *   of the enforcing branches; removed with the shadow switch by 1.5a).
+ *   replicas racing the same crossing).
  */
 interface KernelSeams {
   [AGENT_LOOP_FACTORY]: AgentLoopFactory;
@@ -125,7 +122,6 @@ interface KernelSeams {
   [APP_INTERCEPTOR]: NestInterceptor;
   [PERMISSION_AUTO_GRANT_HOOKS]: PermissionAutoGrantHooks;
   [TOOL_WATCH_TIMINGS]: Partial<ToolWatchTimings>;
-  [REVOCATION_ENFORCEMENT]: boolean;
 }
 
 /**
@@ -171,7 +167,6 @@ const SEAM_TOKENS = [
   APP_INTERCEPTOR,
   PERMISSION_AUTO_GRANT_HOOKS,
   TOOL_WATCH_TIMINGS,
-  REVOCATION_ENFORCEMENT,
 ] as const satisfies readonly (keyof KernelSeams)[];
 
 /** Compiles only while {@link SEAM_TOKENS} lists every key of {@link KernelSeams}. */

@@ -34,7 +34,6 @@ import {
 } from "../../src/extensions/revision-grants.js";
 import { revisionExecutionInput } from "../../src/extensions/revision-review.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
-import { REVOCATION_ENFORCEMENT } from "../../src/extensions/revocation-leases.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
@@ -48,8 +47,7 @@ import { PW, type Req, runConfig, session } from "./runs.js";
 /**
  * Two replicas serving one in-process extension under a revision grant, for the revocation
  * dual-replica tests (plan task 1.3e). The sibling drops the fan-out hint, so only the grant epoch
- * reaches it. `enforce` turns on the enforcing branches through the `REVOCATION_ENFORCEMENT` seam
- * (shadow mode otherwise, as in production until plan task 1.5a).
+ * reaches it.
  */
 
 export const REVOCATION_FIXTURE = "revocation-dual";
@@ -168,7 +166,7 @@ export default defineExtension({
   });
 }
 
-export async function startRevocationReplicas(opts: { enforce: boolean; inflight?: boolean }) {
+export async function startRevocationReplicas(opts: { inflight?: boolean } = {}) {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-revocation-dual-"));
   const raw = createDb(postgres.url, 2);
@@ -246,9 +244,7 @@ export async function startRevocationReplicas(opts: { enforce: boolean; inflight
       approvedBy: null,
     });
 
-    const overrides: KernelOverride[] = opts.enforce
-      ? [{ provide: REVOCATION_ENFORCEMENT, useValue: true }]
-      : [];
+    const overrides: KernelOverride[] = [];
     const ctxs: ExtensionContext[] = [];
     for (const replica of [0, 1]) {
       const loadedBefore = globalThis.__revocationCtxs.length;

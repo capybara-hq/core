@@ -556,6 +556,8 @@ export function createExtensionContext(
   /** The package this instance was loaded from (null: not from an install record). */
   identity: {
     sha256: string | null;
+    /** A config-declared extension's revision (no package): its lease is keyed by it. */
+    revision?: { version: string; sha512: string } | undefined;
     // biome-ignore lint/suspicious/noExplicitAny: The extension supplies its own schema types.
     db?: Kysely<any>;
     /** The instance runs in the kernel process (default); false for an isolated instance. */
@@ -601,13 +603,13 @@ export function createExtensionContext(
     audits.add(p);
     throw new ExtensionPermissionError(name, item);
   };
-  // Revocation (plan task 1.3e): the lease of this instance's revision grant. Once enforcing (plan
-  // task 1.5a), a capability key the grant no longer serves is refused (ExtensionPermissionError,
-  // audited like any denial) and the handles opened under it are aborted; unaffected keys keep
-  // serving. In shadow mode the lease only reports what it would refuse and never waits.
+  // Revocation (plan task 1.3e, enforced from 1.5a): the lease of this instance's revision grant.
+  // A capability key the grant no longer serves is refused (ExtensionPermissionError, audited like
+  // any denial) and the handles opened under it are aborted; unaffected keys keep serving.
   const lease = deps.leases?.open({
     plugin: name,
     sha256: identity.sha256,
+    revision: identity.revision,
     inProcess: identity.inProcess ?? true,
   });
   const revoked = async (key: string): Promise<void> => {
@@ -1035,6 +1037,13 @@ export function createExtensionContext(
             const snap = snapshotTriggerEvent(event);
             if (typeof snap.orgId !== "string" || snap.orgId === "")
               throw new TriggerError("invalid_event", "invalid event: missing_org_id");
+            // an undeclared type has no key in the grant: say what is wrong with the event
+            // rather than refusing a permission the manifest never asked for
+            if (!(perms.triggers?.emit ?? []).includes(String(snap.type)))
+              throw new TriggerError(
+                "type_not_declared",
+                `event type "${String(snap.type)}" is not declared in permissions.triggers.emit of ${name}`,
+              );
             await revoked(`${TRIGGERS_KEY_PREFIX}${String(snap.type)}`);
             return durable(snap.orgId, { kind: "trigger", data: snap }, options);
           }) as TriggersCtx["emit"],
@@ -1736,7 +1745,7 @@ export function createExtensionContext(
     sealTools() {
       toolsSealed = true;
       uiReg.seal();
-      if (lease?.enforced) withdraw(lease.refusedKeys());
+      if (lease) withdraw(lease.refusedKeys());
     },
     /** 幂等：重复 / 并发调用共享同一次关闭。 */
     close() {

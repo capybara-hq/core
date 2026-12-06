@@ -426,6 +426,8 @@ export async function setupInstance(
     extensionDb?: ReturnType<typeof extensionDbPool>;
     /** The instance runs in the kernel process (default); false for an isolated instance. */
     inProcess?: boolean;
+    /** A config-declared extension's revision (no package): its permission lease's key. */
+    revision?: { version: string; sha512: string } | undefined;
   },
 ): Promise<ExtensionInstance> {
   const live = new LiveConfig(input.config);
@@ -433,6 +435,7 @@ export async function setupInstance(
   const inflight = new InflightTracker(manifest.name);
   const ctx = createExtensionContext(deps.kernel, manifest, live, deps.objectStore, {
     sha256: input.sha256,
+    ...(input.revision !== undefined && { revision: input.revision }),
     inflight,
     ...(input.extensionDb && { db: input.extensionDb }),
     ...(input.inProcess !== undefined && { inProcess: input.inProcess }),

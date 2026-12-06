@@ -66,7 +66,7 @@ import {
   revisionPlacement,
 } from "./revision-review.js";
 import { ExtensionRevocations } from "./revocation.js";
-import { classifyKey, REVOCATION_ENFORCED, revocationView } from "./revocation-leases.js";
+import { classifyKey, revocationView } from "./revocation-leases.js";
 
 /**
  * The extension permission routes (extension permission model plan task 1.4a; spec "Review,
@@ -594,7 +594,6 @@ export class ExtensionPermissions {
       grant: grantSummary(outcome.grant),
       withdrawn: outcome.withdrawn,
       fullAccess: outcome.view.fullAccess,
-      enforced: REVOCATION_ENFORCED,
     };
   }
 

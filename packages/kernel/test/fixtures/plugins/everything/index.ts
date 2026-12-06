@@ -53,6 +53,9 @@ export default defineExtension(
     provides: ["counter@1"],
     ui: [{ id: "panel", title: t("面板", "Panel"), slot: "conversation.panel", kind: "view" }],
     permissions: {
+      bus: true,
+      lock: true,
+      queue: true,
       tools: ["hang", "polite"],
       http: [{ method: "GET", path: "/hello", access: "public" }],
       ui: { views: ["panel"] },

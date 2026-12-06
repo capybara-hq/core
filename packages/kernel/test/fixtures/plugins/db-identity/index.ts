@@ -9,6 +9,8 @@ export default defineExtension(
     sdk: "^0.1.0-rc.0",
     provides: ["context@1"],
     permissions: {
+      queue: true,
+      outbox: true,
       http: [{ method: "GET", path: "/scope", access: "member" }],
       tools: ["scope_probe"],
       hooks: ["run.lifecycle"],

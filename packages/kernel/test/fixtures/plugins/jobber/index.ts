@@ -20,6 +20,7 @@ export default defineExtension(
     version: "0.1.0",
     sdk: "^0.1.0-rc.0",
     provides: [],
+    permissions: { kv: true, queue: true },
     async setup(ctx) {
       const replica = (ctx.config as { replica?: unknown }).replica ?? null;
       ctx.queue.define("job", async (raw) => {

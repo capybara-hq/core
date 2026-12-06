@@ -5,12 +5,11 @@ import { REVOCATION_FIXTURE, startRevocationReplicas } from "../helpers/revocati
 import type { Req } from "../helpers/runs.js";
 
 /**
- * The enforcing branches plan task 1.5a turns on, through the kernel's `REVOCATION_ENFORCEMENT`
- * test seam: on a sibling that dropped every hint, each revocation takes effect within 5 s while
- * unaffected permissions keep serving.
+ * Revocation is enforced (plan task 1.5a): on a sibling that dropped every hint, each revocation
+ * takes effect within 5 s while unaffected permissions keep serving.
  */
 it("enforces each revocation on a sibling that dropped the hint within 5 s", async () => {
-  const r = await startRevocationReplicas({ enforce: true });
+  const r = await startRevocationReplicas();
   const redis = new Redis(r.redisUrl);
   try {
     const { siblingCtx, revocations, revision } = r;

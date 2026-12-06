@@ -155,6 +155,7 @@ export default defineExtension(
     sdk: "^0.1.0-rc.0",
     provides: [DEVICE_PROVIDER_EXTENSION_POINT],
     permissions: {
+      kv: true,
       dialIn: { protocol: PROTOCOL },
       http: [
         { method: "POST", path: "/request", access: "public" },

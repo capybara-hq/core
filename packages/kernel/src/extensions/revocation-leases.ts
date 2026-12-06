@@ -39,24 +39,12 @@ import {
  * so a replica that missed the fan-out hint still revalidates within the 5 s bound. Revalidations
  * are coalesced, and a read started before a change can only confirm the epoch it started at.
  *
- * Shadow mode until plan task 1.5a (the plan's rollout fence): the revocation is written, audited and
- * advances the epoch, and every lease computes its decision within the bound and reports it (logs,
- * {@link RevisionLeases.statesOf}, the Partially revoked view), but nothing is refused, aborted,
- * withdrawn or unloaded on account of it, and no call waits on a lease read: the legacy approval
- * path keeps governing. Task 1.5a sets {@link REVOCATION_ENFORCED} and removes the shadow branch.
- * When enforcing, a revision with no grant never refuses, and one with a grant fails closed while
- * its state cannot be confirmed.
+ * A revocation is enforced (plan task 1.5a): a refused key is refused, its handles abort, its
+ * registrations are withdrawn, and a generation that lost its server full access or its whole grant
+ * is unloaded. A key a revocation can withdraw serves only while the grant serves it (never a key
+ * the grant never had, nothing without a grant), and a revision with a grant fails closed while its
+ * state cannot be confirmed.
  */
-
-/** The rollout fence: false until plan task 1.5a turns enforcement on and deletes this switch. */
-export const REVOCATION_ENFORCED = false as boolean;
-
-/**
- * The kernel test seam that enforces revocation before task 1.5a (a kernel test's
- * `KernelAppOptions.overrides`, value `true`), so the dual-replica tests exercise the enforcing
- * branches. Task 1.5a removes it with {@link REVOCATION_ENFORCED}.
- */
-export const REVOCATION_ENFORCEMENT = Symbol("REVOCATION_ENFORCEMENT");
 
 /**
  * A revision whose grant no longer lets it run where it would (whole grant revoked, or server full
@@ -220,11 +208,18 @@ export interface LeaseState {
   generation?: number;
   /** Grant keys that no longer serve: revoked or retired, every key once the grant is revoked. */
   refused: ReadonlySet<string>;
+  /** The keys the grant serves (reviewed, neither revoked nor retired); empty without a grant. */
+  serving: ReadonlySet<string>;
   /** Realms the grant reviewed whose full access no longer serves. */
   realmsRevoked: readonly ExecutionRealm[];
 }
 
-export const NO_GRANT: LeaseState = { status: "no_grant", refused: new Set(), realmsRevoked: [] };
+export const NO_GRANT: LeaseState = {
+  status: "no_grant",
+  refused: new Set(),
+  serving: new Set(),
+  realmsRevoked: [],
+};
 
 /**
  * The lease state of a revision's newest grant generation. A retired grant is not a revocation
@@ -238,6 +233,7 @@ export function leaseStateOf(grant: GrantSurface | undefined): LeaseState {
       status: "retired",
       generation: grant.generation,
       refused: new Set(),
+      serving: new Set(grant.keys),
       realmsRevoked: [],
     };
   }
@@ -246,6 +242,7 @@ export function leaseStateOf(grant: GrantSurface | undefined): LeaseState {
     status: grant.state,
     generation: grant.generation,
     refused: new Set(grant.keys.filter((key) => !serving.has(key))),
+    serving,
     realmsRevoked: revokedRealms(grant),
   };
 }
@@ -301,6 +298,77 @@ export async function readGrantSurfacesBySha256(
   return out;
 }
 
+/** The lease key of a config-declared revision (no package): its exact revision. */
+export const revisionLeaseKey = (
+  plugin: string,
+  revision: { version: string; sha512: string },
+): string => `rev:${plugin}@${revision.version}#${revision.sha512}`;
+
+/**
+ * The newest grant generation of each lease key: a package sha256 ({@link
+ * readGrantSurfacesBySha256}), or a config-declared revision's {@link revisionLeaseKey}. One query
+ * per kind.
+ */
+export async function readGrantSurfacesByLeaseKey(
+  db: KernelSchemaDb,
+  keys: readonly string[],
+): Promise<Map<string, GrantSurface>> {
+  const revisions = keys.filter((key) => key.startsWith("rev:"));
+  const out = await readGrantSurfacesBySha256(
+    db,
+    keys.filter((key) => !key.startsWith("rev:")),
+  );
+  if (revisions.length === 0) return out;
+  const parsed = revisions.flatMap((key) => {
+    const m = /^rev:(.+)@([^@#]+)#([0-9a-f]{128})$/.exec(key);
+    return m
+      ? [{ key, plugin: m[1] as string, version: m[2] as string, sha512: m[3] as string }]
+      : [];
+  });
+  if (parsed.length === 0) return out;
+  const rows = await db
+    .selectFrom("extension_revision_grants as g")
+    .select([
+      "g.plugin",
+      "g.version",
+      "g.sha512",
+      "g.generation",
+      "g.keys",
+      "g.disabled_keys",
+      "g.retired_keys",
+      "g.realms",
+      "g.retired_forcing",
+      "g.state",
+    ])
+    .where((eb) =>
+      eb.or(
+        parsed.map((r) =>
+          eb.and([
+            eb("g.plugin", "=", r.plugin),
+            eb("g.version", "=", r.version),
+            eb("g.sha512", "=", r.sha512),
+          ]),
+        ),
+      ),
+    )
+    .orderBy("g.generation", "desc")
+    .execute();
+  for (const row of rows) {
+    const key = revisionLeaseKey(row.plugin, row);
+    if (out.has(key)) continue;
+    out.set(key, {
+      generation: row.generation,
+      keys: row.keys as string[],
+      disabledKeys: row.disabled_keys,
+      retiredKeys: row.retired_keys,
+      realms: row.realms as GrantSurface["realms"],
+      retiredForcing: row.retired_forcing as GrantSurface["retiredForcing"],
+      state: row.state,
+    });
+  }
+  return out;
+}
+
 /** The newest grant generation of the revision stored under one package sha256, or undefined. */
 export async function readGrantSurfaceBySha256(
   db: KernelSchemaDb,
@@ -314,8 +382,13 @@ export type LeaseRefusalListener = (keys: string[], state: LeaseState) => void;
 
 export interface LeaseOptions {
   plugin: string;
-  /** The package of the instance; null (a config-declared extension): no lease. */
+  /** The package of the instance; null for a config-declared extension. */
   sha256: string | null;
+  /**
+   * A config-declared extension's revision: its lease is keyed by it ({@link revisionLeaseKey}),
+   * never by its archive's digest (a configured archive is no stored package).
+   */
+  revision?: { version: string; sha512: string } | undefined;
   /** The instance runs in the kernel process (full access for the server realm, today's trusted tier). */
   inProcess: boolean;
 }
@@ -327,10 +400,11 @@ export interface LeaseOptions {
  */
 export function leaseAllows(state: LeaseState, key: string, inProcess: boolean): boolean {
   if (inProcess && state.realmsRevoked.includes("server")) return false;
-  return !state.refused.has(key);
+  if (state.refused.has(key)) return false;
+  // a key a revocation can withdraw serves only when the grant serves it: never a key the grant
+  // never had, and nothing without a grant (an admitted revision always has one)
+  return classifyKey(key).kind === "unenforced" || state.serving.has(key);
 }
-
-const NEVER_ABORTED = new AbortController().signal;
 
 /** One revalidation's read: the epoch captured before it, and the state (undefined: it failed). */
 interface LeaseRead {
@@ -355,8 +429,6 @@ export class PermissionLease {
   /** Aborted when the whole lease is fenced: closes every handle that relied on it. */
   private fenced = new AbortController();
   private readonly listeners = new Set<LeaseRefusalListener>();
-  /** Keys whose computed refusal was already reported in shadow mode. */
-  private readonly reported = new Set<string>();
   closed = false;
 
   constructor(
@@ -366,32 +438,19 @@ export class PermissionLease {
     readonly inProcess: boolean,
   ) {}
 
-  /** Whether this replica enforces revocation (false until plan task 1.5a). */
-  get enforced(): boolean {
-    return this.owner.enforced;
-  }
-
   /**
-   * Whether `key` may be used now. In shadow mode always true and never waiting: a stale lease
-   * refreshes in the background, and a computed refusal is reported once per key. When enforcing:
-   * {@link wouldAllow} after one coalesced revalidation when the state is not confirmed.
+   * Whether `key` may be used now: {@link wouldAllow} after one coalesced revalidation when the
+   * state is not confirmed.
    */
   check(key: string): boolean | Promise<boolean> {
     const epoch = this.owner.epochs.fresh();
     const confirmed = epoch !== undefined && this.valid(epoch);
-    if (!this.owner.enforced) {
-      if (!confirmed) void this.revalidate();
-      if (!this.wouldAllow(key) && !this.reported.has(key)) {
-        this.reported.add(key);
-        this.owner.shadow(this, { refusedCall: key });
-      }
-      return true;
-    }
     if (confirmed) return this.wouldAllow(key);
     if (this.state !== undefined && !hasGrant(this.state) && !this.readFailed) {
-      // no grant: nothing to revoke; never block a call on a read, refresh in the background
+      // no grant: nothing a revocation could change; never block a call on a read, refresh in the
+      // background (a key a revocation can withdraw is refused without a grant)
       void this.revalidate();
-      return true;
+      return this.wouldAllow(key);
     }
     return this.revalidate().then(() => this.wouldAllow(key));
   }
@@ -417,11 +476,10 @@ export class PermissionLease {
   }
 
   /**
-   * Aborted when `key` is refused or the lease is fenced (enforcing only): the handles that relied
-   * on it close. A key restored by a new grant gets a fresh signal.
+   * Aborted when `key` is refused or the lease is fenced: the handles that relied on it close. A
+   * key restored by a new grant gets a fresh signal.
    */
   signal(key: string): AbortSignal {
-    if (!this.owner.enforced) return NEVER_ABORTED;
     let controller = this.controllers.get(key);
     if (!controller) {
       controller = new AbortController();
@@ -450,13 +508,12 @@ export class PermissionLease {
 
   /**
    * The settle deadline or an epoch outage: a lease with a grant that is not confirmed at the
-   * current epoch is unconfirmed; when enforcing it also closes its handles, and the next check
-   * revalidates (failing closed if it cannot).
+   * current epoch is unconfirmed: its handles close, and the next check revalidates (failing
+   * closed if it cannot).
    */
   fenceIfStale(epoch: string | undefined): void {
     if (!hasGrant(this.state) || (epoch !== undefined && this.valid(epoch))) return;
     this.invalidate();
-    if (!this.owner.enforced) return;
     this.fenced.abort();
     this.fenced = new AbortController();
   }
@@ -507,18 +564,6 @@ export class PermissionLease {
     const lostServer = this.inProcess && next.realmsRevoked.includes("server") && !hadServer;
     const regainedServer = this.inProcess && hadServer && !next.realmsRevoked.includes("server");
     const revokedWhole = next.status === "revoked" && previous?.status !== "revoked";
-    if (!this.owner.enforced) {
-      // computed and reported only: nothing is aborted, withdrawn or unloaded before 1.5a
-      if (added.length > 0 || lostServer || revokedWhole) {
-        this.owner.shadow(this, {
-          refused: added,
-          lostServerFullAccess: lostServer,
-          revoked: revokedWhole,
-          state: next,
-        });
-      }
-      return;
-    }
     // A key a new grant serves again gets a fresh controller (an aborted one would refuse it).
     for (const key of restored) this.controllers.delete(key);
     if (regainedServer) this.controllers.clear();
@@ -548,49 +593,42 @@ export interface RevisionLeasesOptions {
   /** The lease states of the revisions stored under package sha256s (one query for all). */
   read: (sha256s: readonly string[]) => Promise<Map<string, LeaseState>>;
   /**
-   * An in-process generation lost its server full access, or the whole grant was revoked
-   * (enforcing only): converge, so the generation is unloaded (and restarted isolated when the
+   * An in-process generation lost its server full access, or the whole grant was revoked: converge, so the generation is unloaded (and restarted isolated when the
    * remaining grant fits).
    */
   onUnload: (plugin: string) => void;
   /**
-   * A new grant serves withdrawn keys again (enforcing only): reload the instance, since withdrawn
+   * A new grant serves withdrawn keys again: reload the instance, since withdrawn
    * registrations come back only with a new setup.
    */
   onRestored: (plugin: string) => void;
   onFault?: (plugin: string, err: unknown) => void;
-  /** A decision computed but not enforced (shadow mode): what enforcement would do. */
-  onShadow?: (plugin: string, decision: ShadowRevocation) => void;
-  /**
-   * Enforce the decisions; defaults to {@link REVOCATION_ENFORCED}. Only the tests of the
-   * enforcing branch pass true; task 1.5a removes this option with the shadow branch.
-   */
-  enforce?: boolean;
   now?: () => number;
 }
-
-/** What a lease would enforce, reported while revocation is computed only. */
-export type ShadowRevocation =
-  | { refusedCall: string }
-  | { refused: string[]; lostServerFullAccess: boolean; revoked: boolean; state: LeaseState };
 
 /** The leases of every instance on this replica (one per instance with a package). */
 export class RevisionLeases {
   private readonly leases = new Set<PermissionLease>();
   readonly epochs: GrantEpochView;
   readonly now: () => number;
-  readonly enforced: boolean;
   /** Callbacks run in the context the leases were built in, never a caller's org scope. */
   private readonly inOwnContext = AsyncLocalStorage.snapshot();
 
   constructor(private readonly options: RevisionLeasesOptions) {
     this.epochs = options.epochs;
     this.now = options.now ?? (() => performance.now());
-    this.enforced = options.enforce ?? REVOCATION_ENFORCED;
   }
 
   /** Opens the lease of an instance and starts confirming it; undefined without a package. */
-  open({ plugin, sha256, inProcess }: LeaseOptions): PermissionLease | undefined {
+  open({
+    plugin,
+    sha256: packageSha,
+    revision,
+    inProcess,
+  }: LeaseOptions): PermissionLease | undefined {
+    // a config-declared revision's key (its archive is no stored package, whatever its digest),
+    // else the install's package sha256; neither: no lease
+    const sha256 = revision !== undefined ? revisionLeaseKey(plugin, revision) : packageSha;
     if (sha256 === null) return undefined;
     this.epochs.start();
     const lease = new PermissionLease(this, plugin, sha256, inProcess);
@@ -672,10 +710,6 @@ export class RevisionLeases {
 
   restored(lease: PermissionLease): void {
     this.inOwnContext(() => this.options.onRestored(lease.plugin));
-  }
-
-  shadow(lease: PermissionLease, decision: ShadowRevocation): void {
-    this.options.onShadow?.(lease.plugin, decision);
   }
 
   fault(lease: PermissionLease, err: unknown): void {

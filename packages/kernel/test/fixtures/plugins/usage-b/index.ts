@@ -9,6 +9,7 @@ export default defineExtension(
     sdk: "^0.1.0-rc.0",
     provides: [],
     permissions: {
+      kv: true,
       hooks: ["usage.report"],
       http: [{ method: "GET", path: "/seen", access: "public" }],
     },

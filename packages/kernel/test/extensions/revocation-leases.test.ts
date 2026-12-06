@@ -7,9 +7,9 @@ import {
   leaseAllows,
   leaseStateOf,
   NO_GRANT,
-  REVOCATION_ENFORCED,
   RevisionLeases,
   realmAfterRevocation,
+  revisionLeaseKey,
   revocationView,
   unrevocableKeys,
 } from "../../src/extensions/revocation-leases.js";
@@ -25,11 +25,8 @@ const grant = (over: Partial<GrantSurface> = {}): GrantSurface => ({
   ...over,
 });
 
-/**
- * Leases over a controllable epoch and grant store. `enforce` defaults to true: these tests cover
- * the enforcing branch plan task 1.5a turns on; the shadow tests pass false.
- */
-function leases(initial: LeaseState = NO_GRANT, enforce = true) {
+/** Leases over a controllable epoch and grant store. */
+function leases(initial: LeaseState = NO_GRANT) {
   const state: { epoch: string | undefined; grant: LeaseState; failRead: boolean } = {
     epoch: "1",
     grant: initial,
@@ -43,17 +40,14 @@ function leases(initial: LeaseState = NO_GRANT, enforce = true) {
   });
   const onFullAccessRevoked = vi.fn();
   const onRestored = vi.fn();
-  const onShadow = vi.fn();
   const owner = new RevisionLeases({
     epochs,
     read,
     onUnload: onFullAccessRevoked,
     onRestored,
-    onShadow,
-    enforce,
     now: () => 0,
   });
-  return { owner, state, read, onFullAccessRevoked, onRestored, onShadow };
+  return { owner, state, read, onFullAccessRevoked, onRestored };
 }
 
 it("classifies keys by what revoking them does", () => {
@@ -152,8 +146,9 @@ it("refuses a revoked key after a fence while unaffected keys keep serving", asy
   expect(held.aborted).toBe(true);
   expect(other.aborted).toBe(false);
   expect(refused).toHaveBeenCalledWith(["permissions.secrets"], expect.anything());
-  // keys the grant never reviewed are not the lease's to refuse
-  expect(await lease.check("permissions.storage")).toBe(true);
+  // a key the grant never had is refused too; an unenforced key (network) is not the lease's
+  expect(await lease.check("permissions.storage")).toBe(false);
+  expect(await lease.check("permissions.network:api.example.com")).toBe(true);
 });
 
 it("revalidates every lease once the epoch moves, without a hint", async () => {
@@ -201,7 +196,7 @@ it("coalesces revalidations and lets a hint supersede a read in flight", async (
   expect(await stale).toBe(false);
 });
 
-it("fails closed for a granted revision whose state cannot be confirmed, never for one without a grant", async () => {
+it("fails closed while a granted revision's state cannot be confirmed, and serves again once read", async () => {
   const granted = leases(leaseStateOf(grant()));
   const lease = granted.owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: false });
   await lease?.revalidate();
@@ -216,14 +211,13 @@ it("fails closed for a granted revision whose state cannot be confirmed, never f
   granted.state.failRead = false;
   expect(await lease?.check("permissions.kv")).toBe(true);
 
-  // the legacy path governs a revision without a grant: no refusal, no blocking read
-  const legacy = leases();
-  const open = legacy.owner.open({ plugin: "q", sha256: "b".repeat(64), inProcess: true });
+  // without a grant (never admitted): a key a revocation can withdraw is refused, no blocking read
+  const none = leases();
+  const open = none.owner.open({ plugin: "q", sha256: "b".repeat(64), inProcess: true });
   await open?.revalidate();
-  legacy.state.epoch = undefined;
-  legacy.owner.fenceAll();
-  expect(open?.check("permissions.secrets")).toBe(true);
-  expect(legacy.owner.open({ plugin: "c", sha256: null, inProcess: true })).toBeUndefined();
+  expect(open?.check("permissions.secrets")).toBe(false);
+  expect(open?.check("permissions.network:api.example.com")).toBe(true);
+  expect(none.owner.open({ plugin: "c", sha256: null, inProcess: true })).toBeUndefined();
 });
 
 it("closes an in-process generation that lost server full access, and converges", async () => {
@@ -255,8 +249,9 @@ it("decides each key from the confirmed state (the enforcing decision)", () => {
   );
   expect(leaseAllows(partial, "permissions.secrets", false)).toBe(false);
   expect(leaseAllows(partial, "permissions.kv", false)).toBe(true);
-  // a key the grant never reviewed is not revocation's to refuse
-  expect(leaseAllows(partial, "permissions.storage", false)).toBe(true);
+  // a key the grant never had is refused; an unenforced key is not the lease's to refuse
+  expect(leaseAllows(partial, "permissions.storage", false)).toBe(false);
+  expect(leaseAllows(partial, "permissions.network:api.example.com", false)).toBe(true);
   const revoked = leaseStateOf(grant({ state: "revoked" }));
   expect(leaseAllows(revoked, "permissions.kv", true)).toBe(false);
   expect(leaseAllows(leaseStateOf(grant({ state: "retired" })), "permissions.kv", true)).toBe(true);
@@ -273,59 +268,7 @@ it("decides each key from the confirmed state (the enforcing decision)", () => {
   expect(leaseAllows(lostServer, "permissions.kv", false)).toBe(true);
 });
 
-it("computes and reports in shadow mode without refusing, aborting, withdrawing or waiting", async () => {
-  expect(REVOCATION_ENFORCED).toBe(false);
-  const fullAccess = grant({
-    keys: ["execution.full-access:server", "permissions.kv", "permissions.secrets"],
-    realms: { server: ["host.no-isolation"] },
-  });
-  const { owner, state, onShadow, onFullAccessRevoked, read } = leases(
-    leaseStateOf(fullAccess),
-    false,
-  );
-  const lease = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: true });
-  if (!lease) throw new Error("A packaged instance gets a lease");
-  await lease.revalidate();
-  const held = lease.signal("permissions.secrets");
-  const refused = vi.fn();
-  lease.onRefused(refused);
-
-  state.grant = leaseStateOf({
-    ...fullAccess,
-    state: "partially_revoked",
-    disabledKeys: ["permissions.secrets", "execution.full-access:server"],
-  });
-  await owner.fence("p");
-  // the decision is computed and readable
-  expect(owner.statesOf("p")[0]?.refused).toEqual(
-    new Set(["permissions.secrets", "execution.full-access:server"]),
-  );
-  expect(onShadow).toHaveBeenCalledWith("p", {
-    refused: ["execution.full-access:server", "permissions.secrets"],
-    lostServerFullAccess: true,
-    revoked: false,
-    state: expect.anything(),
-  });
-  // and nothing is enforced
-  expect(lease.check("permissions.secrets")).toBe(true);
-  expect(lease.check("permissions.secrets")).toBe(true);
-  expect(onShadow).toHaveBeenCalledWith("p", { refusedCall: "permissions.secrets" });
-  expect(onShadow.mock.calls.filter(([, d]) => "refusedCall" in d)).toHaveLength(1);
-  expect(held.aborted).toBe(false);
-  expect(refused).not.toHaveBeenCalled();
-  expect(onFullAccessRevoked).not.toHaveBeenCalled();
-
-  // an epoch outage neither fences nor blocks: a stale lease answers at once and reads later
-  state.epoch = undefined;
-  owner.fenceAll();
-  expect(held.aborted).toBe(false);
-  read.mockClear();
-  state.epoch = "2";
-  expect(lease.check("permissions.kv")).toBe(true);
-  await vi.waitFor(() => expect(read).toHaveBeenCalled());
-});
-
-it("fails closed when a lease's first read fails, and reports it in shadow mode", async () => {
+it("fails closed when a lease's first read fails, and serves again once it can be read", async () => {
   const enforcing = leases(leaseStateOf(grant()));
   enforcing.state.failRead = true;
   const lease = enforcing.owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: false });
@@ -334,14 +277,6 @@ it("fails closed when a lease's first read fails, and reports it in shadow mode"
   expect(await lease?.check("permissions.kv")).toBe(false);
   enforcing.state.failRead = false;
   expect(await lease?.check("permissions.kv")).toBe(true);
-
-  const shadow = leases(leaseStateOf(grant()), false);
-  shadow.state.failRead = true;
-  const observed = shadow.owner.open({ plugin: "q", sha256: "b".repeat(64), inProcess: false });
-  await observed?.revalidate();
-  expect(observed?.wouldAllow("permissions.kv")).toBe(false);
-  expect(observed?.check("permissions.kv")).toBe(true);
-  expect(shadow.onShadow).toHaveBeenCalledWith("q", { refusedCall: "permissions.kv" });
 });
 
 it("restores a re-granted key with a fresh signal and reloads the instance", async () => {
@@ -404,7 +339,6 @@ it("checks a key across every lease of a plugin: all must allow, none allows, an
     },
     onUnload: () => {},
     onRestored: () => {},
-    enforce: true,
     now: () => 0,
   });
   // no lease: no instance of the plugin runs here, nothing of it can be dispatched
@@ -438,18 +372,6 @@ it("checks a key across every lease of a plugin: all must allow, none allows, an
   expect(await owner.check("p", browser)).toBe(false);
 });
 
-it("allows every key in shadow mode and only reports the computed refusal", async () => {
-  const browser = "execution.full-access:browser";
-  const { owner, onShadow } = leases(
-    leaseStateOf(grant({ keys: [browser], state: "partially_revoked", disabledKeys: [browser] })),
-    false,
-  );
-  const lease = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: true });
-  await lease?.revalidate();
-  expect(await owner.check("p", browser)).toBe(true);
-  expect(onShadow).toHaveBeenCalledWith("p", { refusedCall: browser });
-});
-
 it("checks only the leases of one package when given, and leaves no rejection unhandled", async () => {
   const browser = "execution.full-access:browser";
   const full = grant({ keys: [browser], realms: { browser: ["c"] } });
@@ -463,7 +385,6 @@ it("checks only the leases of one package when given, and leaves no rejection un
     read: async (sha256s) => new Map(sha256s.map((s) => [s, states.get(s) ?? NO_GRANT])),
     onUnload: () => {},
     onRestored: () => {},
-    enforce: true,
     now: () => 0,
   });
   const draining = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: true });
@@ -486,4 +407,40 @@ it("checks only the leases of one package when given, and leaves no rejection un
   vi.spyOn(serving, "check").mockReturnValue(pending);
   expect(owner.check("p", browser)).toBe(false);
   expect(handled).toHaveBeenCalledTimes(1);
+});
+
+it("keys a config-declared archive's lease by its revision, never its archive digest", async () => {
+  const revision = { version: "1.0.0", sha512: "c".repeat(128) };
+  const key = revisionLeaseKey("cfg", revision);
+  const granted = leaseStateOf(grant({ keys: ["permissions.kv", "permissions.secrets"] }));
+  const states = new Map<string, LeaseState>([[key, granted]]);
+  const read = vi.fn(async (keys: readonly string[]) => {
+    return new Map(keys.map((k) => [k, states.get(k) ?? NO_GRANT]));
+  });
+  const owner = new RevisionLeases({
+    epochs: { start: () => {}, fresh: () => "1", ensureFresh: async () => "1" },
+    read,
+    onUnload: () => {},
+    onRestored: () => {},
+    now: () => 0,
+  });
+  // the configured archive has a digest (sha256), but no stored package resolves it
+  const lease = owner.open({ plugin: "cfg", sha256: "d".repeat(64), revision, inProcess: false });
+  await lease?.revalidate();
+  expect(read).toHaveBeenCalledWith([key]);
+  expect(await lease?.check("permissions.kv")).toBe(true);
+  // a revocation reaches it: the revoked key is refused, the others keep serving
+  states.set(
+    key,
+    leaseStateOf(
+      grant({
+        keys: ["permissions.kv", "permissions.secrets"],
+        state: "partially_revoked",
+        disabledKeys: ["permissions.kv"],
+      }),
+    ),
+  );
+  await owner.fence("cfg");
+  expect(await lease?.check("permissions.kv")).toBe(false);
+  expect(await lease?.check("permissions.secrets")).toBe(true);
 });

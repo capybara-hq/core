@@ -172,7 +172,6 @@ export function testHost(
       config,
     ),
     undefined,
-    undefined,
     new RevisionReviews(
       h.db,
       h.txHost,

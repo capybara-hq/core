@@ -201,10 +201,10 @@ import {
   type GrantSurface,
   type LeaseState,
   leaseStateOf,
-  REVOCATION_ENFORCEMENT,
   RevisionLeases,
   RevocationPendingError,
   readGrantSurfaceBySha256,
+  readGrantSurfacesByLeaseKey,
   readGrantSurfacesBySha256,
   realmAfterRevocation,
 } from "./revocation-leases.js";
@@ -1119,8 +1119,6 @@ export class ExtensionHost {
       ExtensionRevisionApprovals,
       "startGate" | "installedRevision" | "promoteIfCurrent" | "decideRevision"
     >,
-    /** Kernel tests only: enforce revocation before plan task 1.5a (`REVOCATION_ENFORCEMENT`). */
-    @Optional() @Inject(REVOCATION_ENFORCEMENT) revocationEnforcement?: boolean,
     /** Split mode: the `28P01` path owes the reconcile that re-asserts a changed verifier. */
     @Optional()
     @Inject(ExtensionDbLogins)
@@ -1185,10 +1183,9 @@ export class ExtensionHost {
       epochs: this.grantEpoch,
       // one query for every lease of a fence or epoch change
       read: async (sha256s) => {
-        const grants = await readGrantSurfacesBySha256(grantReads, sha256s);
+        const grants = await readGrantSurfacesByLeaseKey(grantReads, sha256s);
         return new Map(sha256s.map((sha256) => [sha256, leaseStateOf(grants.get(sha256))]));
       },
-      ...(revocationEnforcement === true && { enforce: true }),
       onUnload: (plugin) => {
         this.log.warn("extension grant revoked: unloading its generation", { plugin });
         void this.converge().catch((err: unknown) =>
@@ -1204,19 +1201,6 @@ export class ExtensionHost {
       },
       onFault: (plugin, err) =>
         this.log.warn("reading an extension's revision grant failed", { plugin, err }),
-      // shadow mode until plan task 1.5a: what enforcement would do, logged and never enforced
-      onShadow: (plugin, decision) =>
-        this.log.warn("extension revocation computed (shadow mode, not enforced)", {
-          plugin,
-          ...("refusedCall" in decision
-            ? { wouldRefuseCall: decision.refusedCall }
-            : {
-                wouldWithdrawOrRefuse: decision.refused,
-                wouldUnloadInProcess: decision.lostServerFullAccess,
-                wouldUnload: decision.revoked,
-                status: decision.state.status,
-              }),
-        }),
     });
     this.unobserveEpochLag = observeGrantEpochLag(() => this.grantEpoch.lagSeconds());
     this.orgLabels = new OrgLabels({
@@ -1919,23 +1903,9 @@ export class ExtensionHost {
     verifyBytes: boolean,
   ): Promise<ExtensionTier> {
     const fixtures = this.options[KERNEL_FIXTURE_TRUST];
-    // Shadow mode (plan task 1.3b, until 1.5a): a pin-only revision is placed by its grant at
-    // admission only. While its generation serves, a grant change (a retired host reason, a
-    // revoked realm or grant) moves or refuses nothing; 1.3e's afterRevocation does that once
-    // enforcing. Its bytes were verified at admission and a package sha256 never changes.
-    const serving = this.servingTier(revision);
-    // An extra-manifest pin placed by its grant (#1371) likewise keeps its serving tier
-    const cause = publisherProofMissing(revision)
-      ? "pin_only_grant"
-      : revision.source === "bootstrap"
-        ? "extra_pin_grant"
-        : undefined;
-    if (
-      cause !== undefined &&
-      keepsServingAdmission({ serving, enforced: this.revisionLeases.enforced, cause })
-    ) {
-      return Promise.resolve(serving as ExtensionTier);
-    }
+    // A pin-only or extra-manifest pin revision is placed by its grant on every convergence: a
+    // grant change (a retired host reason, a revoked realm or grant) moves or refuses it
+    // ({@link afterRevocation}).
     const tier =
       fixtures === true || fixtures?.installDigests.includes(revision.sha256)
         ? Promise.resolve<ExtensionTier>("trusted")
@@ -1944,9 +1914,8 @@ export class ExtensionHost {
   }
 
   /**
-   * What the isolated admission of an instance start takes from its grant. In shadow mode the
-   * activation's decision (a reload reuses it; a grant change is reported, not enforced); once
-   * enforcing (task 1.5a) the grant is read again, so a reload follows a revoked browser realm.
+   * What the isolated admission of an instance start takes from its grant, read again at each
+   * start: a reload follows a revoked browser realm.
    */
   private async isolatedGrantFor(spec: {
     manifest: { name: string; version: string };
@@ -1954,7 +1923,7 @@ export class ExtensionHost {
     isolated?: IsolatedSource | undefined;
   }): Promise<IsolatedSectionGrant | undefined> {
     const isolated = spec.isolated;
-    if (!isolated || !this.revisionLeases.enforced || !spec.sha256) return isolated?.grant;
+    if (!isolated || !spec.sha256) return isolated?.grant;
     const grant = await readGrantSurfaceBySha256(kernelDb(this.deps.db), spec.sha256);
     return isolatedSectionGrant(
       { name: spec.manifest.name, version: spec.manifest.version, section: isolated.section },
@@ -1970,8 +1939,7 @@ export class ExtensionHost {
   }
 
   /**
-   * The tier after a revocation (plan task 1.3e; enforced from task 1.5a, until then the leases
-   * only report it). A revision whose whole grant is revoked waits for a new review. A trusted
+   * The tier after a revocation (plan task 1.3e). A revision whose whole grant is revoked waits for a new review. A trusted
    * (in-process) revision whose grant no longer serves server full access runs isolated when the
    * remaining grant fits the sandbox and the package has an isolated form, and otherwise waits for
    * a new review ({@link RevocationPendingError}: reported pending, not failed).
@@ -1980,7 +1948,6 @@ export class ExtensionHost {
     revision: DesiredExtension,
     tier: ExtensionTier,
   ): Promise<ExtensionTier> {
-    if (!this.revisionLeases.enforced) return tier;
     const grant = await readGrantSurfaceBySha256(kernelDb(this.deps.db), revision.sha256);
     if (!grant) return tier;
     if (grant.state === "revoked") {
@@ -2050,30 +2017,17 @@ export class ExtensionHost {
           continue;
         }
         // A serving revision keeps its isolated admission when the grant read failed (a read
-        // error is no refusal) and, in shadow mode, when its grant changed (the browser realm
-        // revoked): reported now, enforced from task 1.5a.
+        // error is no refusal); a revision not serving here is not admitted without its grant.
         const serving = this.servingTier(d);
         const keep =
-          serving === tier &&
-          keepsServingAdmission({
-            serving,
-            tier,
-            enforced: this.revisionLeases.enforced,
-            cause: grantsBySha === undefined ? "grant_read_failed" : "browser_grant",
-          });
+          serving === tier && grantsBySha === undefined && keepsServingAdmission({ serving });
         if (tier === "isolated" && !keep) {
           assertIsolatedSection(d.section, isolatedSectionGrant(d, grantsBySha?.get(d.sha256)));
         }
         tiers.set(d.name, tier);
       } catch (error) {
         const serving = this.servingTier(d);
-        const keep =
-          error instanceof GrantReadError &&
-          keepsServingAdmission({
-            serving,
-            enforced: this.revisionLeases.enforced,
-            cause: "grant_read_failed",
-          });
+        const keep = error instanceof GrantReadError && keepsServingAdmission({ serving });
         if (keep) tiers.set(d.name, serving as ExtensionTier);
         else if (error instanceof GrantReadError) grantUnavailable.add(d.name);
         else if (error instanceof RevocationPendingError) awaitingReview.set(d.name, error.message);
@@ -3635,10 +3589,17 @@ export class ExtensionHost {
           this.deps.connectTimeoutMs,
         );
       }
+      const declaredSha512 =
+        spec.source === "install"
+          ? null
+          : declaredRevisionFacts(spec.manifest, spec.permissions, spec.isolated).revision.sha512;
       active = await setupInstance(this.loadDeps, manifest, {
         entryUrl: spec.entryUrl,
         source: spec.source,
         sha256: spec.sha256,
+        ...(declaredSha512 !== null && {
+          revision: { version: spec.manifest.version, sha512: declaredSha512 },
+        }),
         config: spec.config,
         configHash: spec.configHash,
         permissions: spec.permissions,

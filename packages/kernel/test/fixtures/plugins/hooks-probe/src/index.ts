@@ -43,6 +43,12 @@ export default defineExtension({
   sdk: "^0.1.0-rc.0",
   provides: [],
   permissions: {
+    kv: {
+      purpose: {
+        en: "Test fixture: keeps its state in ctx.kv",
+        zh: "测试夹具：在 ctx.kv 中保存状态",
+      },
+    },
     hooks: (
       [
         "model.request",

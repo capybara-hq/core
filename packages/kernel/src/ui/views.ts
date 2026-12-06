@@ -896,8 +896,7 @@ export class UiViews {
    * and query calls are its client code's kernel bridge, refused once the code lost browser full
    * access.
    * - The instance that serves the call: its permission lease on the grant epoch (refused within
-   *   5 s on every replica, failing closed when the epoch cannot be read; shadow mode until plan
-   *   task 1.5a: reported, never refused).
+   *   5 s on every replica, failing closed when the epoch cannot be read).
    * - The build the page runs (`clientBuild`), when it is not the serving instance's package (an
    *   upgrade in progress): refused when that build was killed, or is not a package of the plugin.
    * - A call without the build (not from the web host) takes the conservative rule: every

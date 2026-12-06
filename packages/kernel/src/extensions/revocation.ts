@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable, Optional } from "@nestjs/common";
+import { Inject, Injectable } from "@nestjs/common";
 import { BROWSER_KILLED_ACTION } from "../audit/full-access.js";
 import {
   BROWSER_FULL_ACCESS_KEY,
@@ -25,13 +25,7 @@ import {
   RevisionGrantError,
   type RevisionIdentity,
 } from "./revision-grants.js";
-import {
-  REVOCATION_ENFORCED,
-  REVOCATION_ENFORCEMENT,
-  type RevocationView,
-  revocationView,
-  unrevocableKeys,
-} from "./revocation-leases.js";
+import { type RevocationView, revocationView, unrevocableKeys } from "./revocation-leases.js";
 
 export {
   classifyKey,
@@ -55,9 +49,7 @@ export {
  * the others. The hint is only the fast path: a replica that misses it sees the epoch change and
  * revalidates its leases within the 5 s bound (`grant-epoch.ts`).
  *
- * Shadow mode until plan task 1.5a (`REVOCATION_ENFORCED`): the write, audit, epoch bump, fence and
- * hint are real, and the leases compute and report the decision (logs, the Partially revoked view),
- * but nothing below is enforced yet. Once enforcing, on each replica the leases:
+ * On each replica the leases (enforced from plan task 1.5a):
  * - withdraw the registrations of revoked registration keys (routes, tools, providers, hooks,
  *   views, setup checks); a revoked policy hook stays registered and denies, so a required
  *   policy mount fails closed until the admin disables the extension;
@@ -99,18 +91,11 @@ export class ExtensionRevocations {
     @Inject(KERNEL_BUS)
     private readonly bus: Pick<ExtensionContext["bus"], "publish" | "subscribe">,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
-    /** Enforcing only (plan task 1.5a): a whole-grant revocation disables the extension's login. */
+    /** A whole-grant revocation disables the extension's login. */
     @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desire">,
     /** The browser kill's fan-out to open pages (plan task 1.5b), owed in the revocation. */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
-    /** Kernel tests only: enforce revocation before plan task 1.5a (`REVOCATION_ENFORCEMENT`). */
-    @Optional() @Inject(REVOCATION_ENFORCEMENT) revocationEnforcement?: boolean,
-  ) {
-    this.enforced = REVOCATION_ENFORCED || revocationEnforcement === true;
-  }
-
-  /** Whether revocation is enforced (false until plan task 1.5a, outside the kernel test seam). */
-  private readonly enforced: boolean;
+  ) {}
 
   /**
    * Every replica takes the hints of the others (and its own, a no-op after the local fence).
@@ -233,11 +218,10 @@ export class ExtensionRevocations {
         ...(by.reason !== undefined && { reason: by.reason }),
       },
     });
-    // Split mode: a whole-grant revocation disables the extension's login, only once enforcement
-    // is on (plan task 1.5a); in shadow mode a revocation never disables it. No key withdraws
+    // Split mode: a whole-grant revocation disables the extension's login. No key withdraws
     // database use on its own (`ctx.db` needs no key, and table keys are revoked only with the
     // whole grant).
-    if (REVOCATION_ENFORCED && after.state === "revoked") {
+    if (after.state === "revoked") {
       await this.dbLogins.desire(plugin, "disabled");
     }
     if (browserKilledBy(before, after)) await this.killBrowser(after, by);
@@ -260,17 +244,13 @@ export class ExtensionRevocations {
 
   /**
    * The browser kill switch (plan task 1.5b, `client/browser-kill.ts`): the revision lost browser
-   * full access, so its client code stops. Enforcing: the `extension.browser_killed` audit event
-   * (deployment audit, copied into each affected org) and the fan-out job to open pages, both in
-   * this transaction. Shadow mode: only logged.
+   * full access, so its client code stops: the `extension.browser_killed` audit event (deployment
+   * audit, copied into each affected org) and the fan-out job to open pages, both in this
+   * transaction.
    */
   private async killBrowser(after: RevisionGrant, by: RevocationActor): Promise<void> {
     const { plugin, version, sha512 } = after.revision;
     const data: ClientKillJobData = { plugin, version, sha512, generation: after.generation };
-    if (!this.enforced) {
-      this.log.warn("browser kill computed (shadow mode, not enforced)", { ...data });
-      return;
-    }
     await audit(this.kdb.db, {
       actorAccountId: by.accountId,
       ...(by.tokenId !== undefined && { actorTokenId: by.tokenId }),

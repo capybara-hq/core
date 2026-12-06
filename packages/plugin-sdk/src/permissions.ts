@@ -36,7 +36,11 @@ export interface ExtensionPermissions {
   net?: { privateEndpoints: { alias: string; purpose: PermissionPurpose }[] };
   /** ctx.secrets */
   secrets?: boolean;
-  /** Namespaced kernel capabilities declared for permission review. */
+  /**
+   * Namespaced kernel capabilities (`ctx.kv`, `ctx.lock`, `ctx.bus`, `ctx.queue`, `ctx.outbox`):
+   * each one an extension uses must be declared (reviewed and granted); an undeclared one is
+   * refused.
+   */
   kv?: boolean;
   lock?: boolean;
   bus?: boolean;

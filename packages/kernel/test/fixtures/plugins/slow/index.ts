@@ -26,6 +26,7 @@ export default defineExtension(
     version: "0.1.0",
     sdk: "^0.1.0-rc.0",
     provides: [],
+    permissions: { queue: true },
     async setup(ctx) {
       const key = (ctx.config as { key?: unknown }).key;
       const g = typeof key === "string" ? gates().get(key) : undefined;
