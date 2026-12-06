@@ -126,11 +126,13 @@ async function grantsOf() {
 }
 
 /** Grants configured archives' revisions as `capybara bootstrap approve` would. */
-async function grantConfigured(...entries: string[]) {
+async function grantConfigured(entries: string[], only?: string) {
   const specs = entries.map((entry) => staticFixtures.get(entry) as string);
   const raw = createDb(pg.url, 1);
   try {
-    for (const p of await ExtensionHost.inspect(specs)) await grantDeclaredRevision(raw, p.facts);
+    for (const p of await ExtensionHost.inspect(specs)) {
+      if (only === undefined || p.manifest.name === only) await grantDeclaredRevision(raw, p.facts);
+    }
   } finally {
     await raw.destroy();
   }
@@ -172,7 +174,7 @@ describe("capybara extensions review / approve: config-declared extensions", () 
   }, 60_000);
 
   it("once granted (as capybara bootstrap approve grants it), review lists nothing", async () => {
-    await grantConfigured(TOOLS_UI, COUNTER);
+    await grantConfigured([TOOLS_UI, COUNTER]);
     expect((await grantsOf()).map((g) => g.plugin)).toEqual(["fake-dep-provider", "fake-tools-ui"]);
     const review = await run(["extensions", "review"]);
     expect(review.code).toBe(0);
@@ -181,8 +183,10 @@ describe("capybara extensions review / approve: config-declared extensions", () 
 
   it("a granted extension blocked only by a provider without a grant names the provider", async () => {
     const plugins = [PERM_A, PERM_DEP];
-    await grantConfigured(PERM_DEP);
+    await grantConfigured(plugins, "perm-dep");
+    expect((await grantsOf()).map((g) => g.plugin)).toContain("perm-dep");
     const review = await run(["extensions", "review"], "", plugins);
+    expect(review.code, review.stderr).toBe(0);
     expect(review.stdout).toContain("perm-a 0.1.0: awaiting approval (missing_grant)");
     expect(review.stdout).toContain(
       "perm-dep 0.1.0: not loaded: requires counter@1 (provided only by perm-a), awaiting approval",
@@ -226,8 +230,7 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
     rd = await startTestRedis();
     work = await mkdtemp(join(tmpdir(), "cli-plugins-"));
     tgzPath = join(work, "life-1.0.0.tgz");
-    // no generated purposes: this test shows how the CLI reviews a revision without them
-    await writeFile(tgzPath, await lifePkg({ version: "1.0.0", purposes: false }));
+    await writeFile(tgzPath, await lifePkg({ version: "1.0.0" }));
     const config = KernelConfigSchema.parse({
       db: { url: pg.url, poolMax: 3 },
       redis: { url: rd.url },
@@ -316,6 +319,7 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
     ]);
     expect(unacknowledged.code).toBe(1);
     expect(unacknowledged.stderr).toContain("full access acknowledged for server");
+    expect((await grantsOf()).find((g) => g.plugin === "life")).toBeUndefined();
 
     const enable = await cli(["extensions", "enable", "life"]);
     expect(enable.code, enable.stderr).toBe(0);
@@ -398,6 +402,37 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
     const after = await cli(["extensions", "list"]);
     expect(after.stdout).not.toMatch(/^life\t/m);
   }, 180_000);
+
+  it("refuses a revision without permission purposes even with full-access acknowledgement", async () => {
+    const name = "life-without-purposes";
+    const path = join(work, `${name}.tgz`);
+    await writeFile(path, await lifePkg({ name, version: "1.0.0", purposes: false }));
+    const installed = await cli(["extensions", "install", path, "--yes"]);
+    expect(installed.code, installed.stderr).toBe(0);
+    try {
+      const review = await cli(["extensions", "review"]);
+      expect(review.code, review.stderr).toBe(0);
+      const hash = /Review hash: (review:v1:[0-9a-f]{64})/.exec(review.stdout)?.[1];
+      if (!hash) throw new Error(`Missing review hash: ${review.stdout}`);
+      const approved = await cli([
+        "extensions",
+        "approve",
+        name,
+        "--yes",
+        "--review-hash",
+        hash,
+        "--acknowledge-full-access",
+        "server",
+      ]);
+      expect(approved.code).toBe(1);
+      expect(approved.stderr).toContain("this review cannot be approved: missing purposes:");
+      expect(approved.stderr).toContain("permissions.tools:wait");
+      expect((await grantsOf()).find((grant) => grant.plugin === name)).toBeUndefined();
+    } finally {
+      const removed = await cli(["extensions", "uninstall", name]);
+      expect(removed.code, removed.stderr).toBe(0);
+    }
+  });
 
   it("包存在 CLI 读不到的对象存储里（网页安装）：disable 已生效 → 退出码 0，附说明", async () => {
     const raw = createDb(pg.url, 1);
@@ -491,8 +526,9 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
   }, 60_000);
 });
 
-describe("capybara extensions review：部署配置问题（C10）", () => {
-  it("缺必填字段时列出路径与说明（不含值）；PG 里补上后不再列出", async () => {
+describe("capybara extensions review: deployment configuration (C10)", () => {
+  it("reports the missing field of a granted revision until its configuration is saved", async () => {
+    await grantConfigured([BAD_CONFIG]);
     const r = await run(["extensions", "review"], "", [BAD_CONFIG]);
     expect(r.code, r.stderr).toBe(0);
     expect(r.stdout).toContain("badconfig 0.1.0: not loaded until its deployment config is fixed:");
@@ -510,6 +546,6 @@ describe("capybara extensions review：部署配置问题（C10）", () => {
     }
     const after = await run(["extensions", "review"], "", [BAD_CONFIG]);
     expect(after.code, after.stderr).toBe(0);
-    expect(after.stdout).not.toContain("badconfig 0.1.0: not loaded");
+    expect(after.stdout).not.toContain("badconfig");
   }, 60_000);
 });
