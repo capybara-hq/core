@@ -93,7 +93,7 @@ export const PRIVATE_ENDPOINTS_DOC = "docs/deploy/upgrade.md#private-endpoints-f
  * to an address it may not reach (`address`: loopback without `allowLoopback`, link-local,
  * metadata, the Engine's port), the host does not resolve where the check runs (`unresolved`), or
  * an alias lists a plugin that does not declare it in `permissions.net.privateEndpoints`
- * (`undeclared`: admitted in shadow mode only; the enforcing cutover, plan task 1.5a, refuses it).
+ * (`undeclared`: the extension cannot use this alias).
  */
 export type PrivateEndpointGapKind = "missing" | "narrow" | "address" | "unresolved" | "undeclared";
 
@@ -113,7 +113,7 @@ export type PrivateEndpointGap = {
   ctxNet: boolean | null;
   /** The config field holding the URL (the generic scan), e.g. `endpoints[0].baseUrl`. */
   field?: string;
-  /** `ctxNet` and the gap is certain (not `unresolved`): the endpoint is unreachable. */
+  /** The gap blocks a known ctx.net endpoint or a configured alias the extension cannot use. */
   blocking: boolean;
   /** English, actionable: what to change and where it is documented. */
   message: string;
@@ -358,7 +358,6 @@ export async function privateEndpointGaps(o: {
     const effective = { ...((await o.storedConfig(pin.plugin)) ?? {}), ...fromFile };
     const target = pin.target(effective);
     if (target === undefined) continue;
-    const origin = target.origin;
     const verdict = await verdictFor(pin, target, o.config, o.lookup ?? defaultLookup);
     if (verdict.kind === "ok") continue;
     const ctxNet = routesThroughCtxNet(pin, entry.version);
@@ -445,10 +444,9 @@ export type ScannedExtension = {
 
 /**
  * The aliases of `net.privateEndpoints` that list an extension which does not declare them in its
- * manifest (`permissions.net.privateEndpoints`). Shadow mode admits them; the enforcing cutover
- * (plan task 1.5a) admits an alias only for a plugin whose revision grant holds its key, so these
- * requests would be refused there. Never blocking now. When the plugin declares other aliases, the
- * env lines move the origin to the first of them.
+ * manifest (`permissions.net.privateEndpoints`). These aliases are refused because admission
+ * requires a declared key served by the revision grant. When the plugin declares other aliases,
+ * the env lines move the origin to the first of them.
  */
 export function undeclaredAliasGaps(o: {
   config: Pick<KernelConfig, "net">;
@@ -470,10 +468,10 @@ export function undeclaredAliasGaps(o: {
         origin: e.origin,
         alias,
         ctxNet: null,
-        blocking: false,
+        blocking: true,
         message:
           `The net.privateEndpoints alias ${alias} (${e.origin}) lists ${ext.name}, but ${ext.name} ${ext.version} does not declare it (permissions.net.privateEndpoints${declared === undefined ? "" : `: ${aliases.join(", ")}`}). ` +
-          `Shadow mode admits it; the enforcing release refuses it. ${declared === undefined ? `Remove ${ext.name} from the alias, or upgrade ${ext.name} to a version that declares it.` : `Rename the alias to ${declared}.`} See ${PRIVATE_ENDPOINTS_DOC}.`,
+          `The kernel refuses requests through this alias. ${declared === undefined ? `Remove ${ext.name} from the alias, or upgrade ${ext.name} to a version that declares it.` : `Rename the alias to ${declared}.`} See ${PRIVATE_ENDPOINTS_DOC}.`,
         env: declared === undefined ? "" : aliasEnvLines(declared, e.origin, ext.name),
       });
     }

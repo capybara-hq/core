@@ -9,6 +9,7 @@ import {
 } from "../../ctx/durable-effects.service.js";
 import type { ExtensionEffectKeys } from "../../ctx/durable-keys.js";
 import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
+import { matchPrivateEndpoint, type PrivateEndpoint } from "../../net/private-endpoints.js";
 import { ISOLATED_MODEL_RESULT_BYTES } from "./child-protocol.js";
 import type { BrokerCall, Invocation } from "./lanes.js";
 import type { CallLabels, IsolationObserver, StreamKind } from "./metrics.js";
@@ -192,6 +193,7 @@ export interface BrokerOptions {
   keys: () => ExtensionEffectKeys;
   current: () => boolean;
   network: (url: URL, orgId?: string) => Promise<boolean>;
+  privateEndpoints: () => Readonly<Record<string, PrivateEndpoint>>;
   redactLog?: (message: string, config: unknown) => string;
   /** Metrics (streams, frames) and usage counters (ctx.net bytes) of the revision. */
   observer?: IsolationObserver | undefined;
@@ -285,8 +287,19 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     signal: AbortSignal,
   ) => {
     const url = new URL(string(urlValue));
-    if (!(await options.network(url, org)) || !isCurrent(signal)) return refuse();
     const init = requestInit.parse(initValue);
+    // Only a platform setup probe can reach this branch without an org. The host ctx.net
+    // checks the exact instance's alias grant before it allows any private address.
+    const alias =
+      org === undefined &&
+      matchPrivateEndpoint(
+        options.privateEndpoints(),
+        options.plugin,
+        url.href,
+        init.method,
+        init.headers,
+      );
+    if ((!alias && !(await options.network(url, org))) || !isCurrent(signal)) return refuse();
     if (init.body !== undefined) observer?.netBytesOut(org, Buffer.byteLength(init.body, "base64"));
     return ctx.net.fetch(
       url.href,

@@ -158,10 +158,9 @@ Telegram Bot API server, an internal proxy for web search and page reading.
 
 **The alias name is fixed by the plugin.** Each plugin declares the aliases it may use in its
 manifest (`permissions.net.privateEndpoints`), and its permission review lists them with the
-origin your alias of that name points at (`capybara extensions review` prints it). Shadow mode still
-lets an alias admit every plugin it lists. From the enforcing cutover (extension permission model
-plan task 1.5a), an alias admits a plugin only when the plugin's approved revision declares that
-alias name. Configure exactly the names in this table (env `…__OBJECT_STORE__…` is the alias
+origin your alias of that name points at (`capybara extensions review` prints it). The kernel admits
+requests through an alias only while the plugin's revision declares it and its grant serves that
+key. Configure exactly the names in this table (env `…__OBJECT_STORE__…` is the alias
 `object-store`). If you configured an alias under another name, rename it before you upgrade to
 the enforcing release: for example, move `net.privateEndpoints.minio` to
 `net.privateEndpoints.object-store`, keeping its origin and plugins. The Compose files already use

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +41,7 @@ async function installedStore(
   setup = 'ctx.provide("object-store@1", { kind: "fake" });',
 ): Promise<Installed> {
   const npmName = `@capybara-hq/plugin-${name}`;
+  const permissions = extra.permissions ?? {};
   const bytes = await pluginTgz({
     packageName: npmName,
     manifest: { name, version: "1.0.0" },
@@ -46,7 +49,7 @@ async function installedStore(
       manifest: { provides: ["object-store@1"], ...extra },
       entry: [
         'import { defineExtension } from "@capybara-hq/plugin-sdk";',
-        `export default defineExtension({ name: ${JSON.stringify(name)}, version: "1.0.0", sdk: "^0.1.0-rc.0", provides: ["object-store@1"], permissions: {}, setup(ctx) { ${setup} } });`,
+        `export default defineExtension({ name: ${JSON.stringify(name)}, version: "1.0.0", sdk: "^0.1.0-rc.0", provides: ["object-store@1"], permissions: ${JSON.stringify(permissions)}, setup(ctx) { ${setup} } });`,
       ].join("\n"),
     },
   });
@@ -90,6 +93,7 @@ async function cliOf(
   granted: string[] = [],
   grantAll = false,
   installed: Installed[] = [],
+  refusedKeys: string[] = [],
 ): Promise<Parameters<typeof loadCliObjectStore>[0]> {
   const inspected = await ExtensionHost.inspect(plugins, { [KERNEL_FIXTURE_TRUST]: true });
   const packages = new Map(installed.map((i) => [i.desired.sha256, i.bytes]));
@@ -115,8 +119,11 @@ async function cliOf(
         new Map(inspected.map((p) => [p.manifest.name, grantOf(p.manifest.name)])),
       ),
     revisionApprovals: {
-      decideRevision: async (facts: { revision: { plugin: string } }) =>
-        grantOf(facts.revision.plugin),
+      decideRevision: async (facts: { revision: { plugin: string } }) => ({
+        ...grantOf(facts.revision.plugin),
+        refusedKeys,
+        ungrantedKeys: [],
+      }),
     } as unknown as ExtensionCli["revisionApprovals"],
     config: {
       packages: { maxBytes: 16 * 1024 * 1024 },
@@ -183,6 +190,54 @@ describe("loadCliObjectStore", () => {
       name: "NetDeniedError",
       message: expect.stringMatching(/net\.privateEndpoints|private/),
     });
+  });
+
+  it("checks the installed revision's object-store alias grant before making a request", async () => {
+    let requests = 0;
+    const server = createServer((_req, res) => {
+      requests++;
+      res.end("stored object");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const name = "object-store-s3";
+      const setup = 'ctx.provide("object-store@1", { probe: (url) => ctx.net.fetch(url) });';
+      const undeclared = await installedStore(name, {}, setup);
+      const declared = await installedStore(
+        name,
+        {
+          permissions: {
+            net: {
+              privateEndpoints: [
+                { alias: "object-store", purpose: { en: "Reads objects", zh: "读取对象" } },
+              ],
+            },
+          },
+        },
+        setup,
+      );
+      const storeFor = async (fixture: Installed, refusedKeys: string[] = []) => {
+        const cli = await cliOf([], [name], false, [fixture], refusedKeys);
+        cli.config.net.privateEndpoints = {
+          "object-store": { origin, pathPrefix: "/", plugins: [name], allowLoopback: true },
+        };
+        const result = await loadCliObjectStore(cli, log, syncDir);
+        expect(result.store).toBeDefined();
+        return result.store as unknown as { probe(url: string): Promise<Response> };
+      };
+      const url = `${origin}/bucket/key`;
+      expect(await (await (await storeFor(declared)).probe(url)).text()).toBe("stored object");
+      await expect((await storeFor(undeclared)).probe(url)).rejects.toMatchObject({
+        code: "net.private_address",
+      });
+      const revoked = await storeFor(declared, ["permissions.net.privateendpoints:object-store"]);
+      await expect(revoked.probe(url)).rejects.toMatchObject({ code: "net.private_address" });
+      expect(requests).toBe(1);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("refuses an unverified package even with a grant", async () => {

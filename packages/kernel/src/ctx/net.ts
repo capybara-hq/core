@@ -11,7 +11,12 @@ import {
   matchPrivateEndpoint,
   type PrivateEndpointMatch,
 } from "../net/private-endpoints.js";
-import { type LookupFn, NetDeniedError, type NetPolicy } from "../net/public-address.js";
+import {
+  type LookupFn,
+  NetDeniedError,
+  type NetPolicy,
+  normalizeHost,
+} from "../net/public-address.js";
 import { safeFetch } from "../net/safe-fetch.js";
 import type { OrgNetworkAllowances } from "../orgs/network-allowances.service.js";
 
@@ -81,6 +86,8 @@ export function createExtensionNet(
   deps: ExtensionNetServices & {
     log: Pick<Logger, "warn">;
     plugin: string;
+    /** Whether this instance declares the alias and its revision grant still serves it. */
+    privateEndpointGranted(alias: string): boolean | Promise<boolean>;
     /** `ctx.signal`: aborts every request of the instance. */
     signal: AbortSignal;
   },
@@ -93,9 +100,10 @@ export function createExtensionNet(
       const exemptions = orgId
         ? await deps.allowances.policyFor(orgId)
         : { allowPrivateHosts: [], trustedOrigins: [] };
-      let alias: (PrivateEndpointMatch & NonNullable<NetPolicy["privateEndpoint"]>) | undefined;
+      let match: PrivateEndpointMatch | undefined;
+      let privateEndpoint: NetPolicy["privateEndpoint"];
       try {
-        const match =
+        match =
           orgId === undefined
             ? matchPrivateEndpoint(
                 net.privateEndpoints ?? {},
@@ -106,13 +114,18 @@ export function createExtensionNet(
               )
             : undefined;
         if (match !== undefined) {
-          alias = {
-            ...match,
-            ...aliasNetPolicy(match, cfg.extensionHost?.isolation?.engineUrl),
-          };
+          if (!(await deps.privateEndpointGranted(match.alias))) {
+            const host = normalizeHost(new URL(match.origin).hostname);
+            throw new NetDeniedError(
+              "net.private_address",
+              host,
+              `Access to ${host} is refused: the extension has no serving grant for the private endpoint alias ${match.alias}.`,
+            );
+          }
+          privateEndpoint = aliasNetPolicy(match, cfg.extensionHost?.isolation?.engineUrl);
         }
       } catch (e) {
-        throw refusal(e, orgId);
+        throw refusal(e, orgId, match?.alias);
       }
       const policy: NetPolicy = {
         allowInsecureLoopback: net.allowInsecureLoopback,
@@ -127,12 +140,7 @@ export function createExtensionNet(
               privateHint: noOrgPrivateHint(url, deps.plugin),
               insecureHint: noOrgPrivateHint(url, deps.plugin),
             },
-        ...(alias !== undefined && {
-          privateEndpoint: {
-            origin: alias.origin,
-            allowLoopback: alias.allowLoopback,
-          },
-        }),
+        ...(privateEndpoint !== undefined && { privateEndpoint }),
       };
       const signal = init?.signal ? AbortSignal.any([deps.signal, init.signal]) : deps.signal;
       try {
@@ -141,7 +149,7 @@ export function createExtensionNet(
           ...deps.seams,
         });
       } catch (e) {
-        throw refusal(e, orgId, alias?.alias);
+        throw refusal(e, orgId, match?.alias);
       }
     },
   };

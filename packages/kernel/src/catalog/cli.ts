@@ -6,6 +6,7 @@ import {
   extensionPointRefs,
   OBJECT_STORE_EXTENSION_POINT,
   type ObjectStore,
+  PRIVATE_ENDPOINT_KEY_PREFIX,
 } from "@capybara-hq/plugin-sdk";
 import { ClientBuilds } from "../client/client-builds.service.js";
 import type { KernelConfig } from "../config/schema.js";
@@ -16,7 +17,8 @@ import { type ExtensionCli, openExtensionCli } from "../extensions/cli.js";
 import { assertSecretsReachable } from "../extensions/host.js";
 import { importExtensionModule, matchesSection } from "../extensions/instance.js";
 import { installedExtensionTier } from "../extensions/isolated/tier.js";
-import type { PermissionSet } from "../extensions/permission-set.js";
+import { type PermissionSet, permissionKeys } from "../extensions/permission-set.js";
+import type { RevisionDecision } from "../extensions/revision-approvals.js";
 import { packageRootOf, syncPackage } from "../extensions/sync.js";
 import type { KernelLogger } from "../log.js";
 import { packagePath } from "../packages/tgz.js";
@@ -88,8 +90,15 @@ export async function loadCliObjectStore(
   const decisions = await cli.declaredAdmission();
   const reasons: string[] = [];
   /** Runs `setup` with the restricted context; the store it provided, or undefined (reason noted). */
-  const setUp = async (manifest: ExtensionManifest, config: unknown) => {
+  const setUp = async (
+    manifest: ExtensionManifest,
+    config: unknown,
+    permissions: PermissionSet,
+    grant: RevisionDecision,
+  ) => {
     const name = manifest.name;
+    const served = new Set(permissionKeys(permissions));
+    for (const key of [...grant.refusedKeys, ...grant.ungrantedKeys]) served.delete(key);
     let store: ObjectStore | undefined;
     const ctx = new Proxy(
       {
@@ -109,6 +118,7 @@ export async function loadCliObjectStore(
           },
           log,
           plugin: name,
+          privateEndpointGranted: (alias) => served.has(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`),
           signal: new AbortController().signal,
         }),
       },
@@ -146,7 +156,17 @@ export async function loadCliObjectStore(
       reasons.push(`${name} is not configured (pending deployment config)`);
       continue;
     }
-    const store = await setUp(provider.manifest, cli.deploymentConfigs.get(name) ?? {});
+    const grant = await cli.revisionApprovals.decideRevision(provider.facts);
+    if (!grant.wouldServe) {
+      reasons.push(`${name} awaits permission approval (${grant.status})`);
+      continue;
+    }
+    const store = await setUp(
+      provider.manifest,
+      cli.deploymentConfigs.get(name) ?? {},
+      provider.permissions,
+      grant,
+    );
     if (store) return { store };
   }
   for (const d of installed) {
@@ -221,7 +241,7 @@ export async function loadCliObjectStore(
       reasons.push(`${d.name} is not configured (pending deployment config)`);
       continue;
     }
-    const store = await setUp(manifest, config.value);
+    const store = await setUp(manifest, config.value, set, grant);
     if (store) return { store };
   }
   return { store: undefined, reason: reasons.join("; ") };

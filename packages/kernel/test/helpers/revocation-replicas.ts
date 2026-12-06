@@ -52,6 +52,7 @@ import { PW, type Req, runConfig, session } from "./runs.js";
  */
 
 export const REVOCATION_FIXTURE = "revocation-dual";
+const ENDPOINT_ALIAS = "revocation-test";
 const ORG = "6f0d7a52-5d43-4a8e-9a33-0f8b7d0e2c11";
 const PERMISSIONS: ExtensionPermissionDeclarations = {
   kv: true,
@@ -150,8 +151,17 @@ export const REVOCATION_QUEUE = "revocation-jobs";
 /** The extension point the `provider: true` fixture provides (a provider the kernel does not call at load). */
 export const REVOCATION_PROVIDED = "web-search@1";
 
-async function fixture(inflight: boolean, provider: boolean): Promise<Uint8Array> {
-  const permissions = permissionsOf(inflight);
+async function fixture(inflight: boolean, provider: boolean, privateEndpoint: boolean): Promise<Uint8Array> {
+  const permissions: ExtensionPermissionDeclarations = {
+    ...permissionsOf(inflight),
+    ...(privateEndpoint && {
+      net: {
+        privateEndpoints: [
+          { alias: ENDPOINT_ALIAS, purpose: { en: "Reads the test endpoint", zh: "读取测试端点" } },
+        ],
+      },
+    }),
+  };
   const provides: ExtensionPointDeclarations = provider ? [REVOCATION_PROVIDED] : [];
   const real = defineExtension({
     name: REVOCATION_FIXTURE,
@@ -194,13 +204,14 @@ export default defineExtension({
 
 export async function startRevocationReplicas(
   /** `worker`: both replicas also run the worker role (extension queue workers run). */
-  opts: { inflight?: boolean; provider?: boolean; worker?: boolean } = {},
+  opts: { inflight?: boolean; provider?: boolean; worker?: boolean; privateEndpointOrigin?: string } = {},
 ) {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-revocation-dual-"));
   const raw = createDb(postgres.url, 2);
   const db = kernelDb(raw);
   const log = createLogger("error");
+  const origin = opts.privateEndpointOrigin;
   const config = runConfig(
     { pg: postgres.url, redis: redis.url },
     {
@@ -208,6 +219,24 @@ export async function startRevocationReplicas(
       extensionPermissions: { autoApprove: false },
       extensionHost: { dir: join(root, "cache") },
       roles: opts.worker ? ["api", "worker"] : ["api"],
+      ...(origin !== undefined && {
+        net: {
+          privateEndpoints: {
+            [ENDPOINT_ALIAS]: {
+              origin,
+              plugins: [REVOCATION_FIXTURE],
+              pathPrefix: "/probe",
+              allowLoopback: true,
+            },
+            "undeclared-test": {
+              origin,
+              plugins: [REVOCATION_FIXTURE],
+              pathPrefix: "/undeclared",
+              allowLoopback: true,
+            },
+          },
+        },
+      }),
     },
   );
   const apps: Awaited<ReturnType<typeof startKernelApp>>[] = [];
@@ -227,7 +256,7 @@ export async function startRevocationReplicas(
     await Promise.all([postgres.stop(), redis.stop(), rm(root, { force: true, recursive: true })]);
   };
   try {
-    const artifact = await fixture(opts.inflight === true, opts.provider === true);
+    const artifact = await fixture(opts.inflight === true, opts.provider === true, origin !== undefined);
     const sha256 = createHash("sha256").update(artifact).digest("hex");
     await asPlatform("stage the revocation fixture", async () => {
       const review = await cli.installs.ingest(null, artifact, { source: "file", ref: "dual" });
