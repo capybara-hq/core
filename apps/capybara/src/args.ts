@@ -56,6 +56,11 @@ export type Command =
   | { command: "plugins-list" }
   | { command: "plugins-import"; target: string; yes: boolean }
   | { command: "secrets-rewrap" }
+  | {
+      command: "doctor-isolation";
+      /** Options forwarded verbatim to `docker/isolation-host/setup.sh precheck`. */
+      precheckArgs: string[];
+    }
   | { command: "help" };
 
 export const USAGE = `Usage:
@@ -152,6 +157,13 @@ export const USAGE = `Usage:
                                                key in masterKeyPrevious with masterKey (in
                                                batches; a re-run does nothing); prints counts,
                                                never a key. See docs/deploy/README.md
+  capybara doctor isolation [--compose-dir <dir>] [--pg-socket <path>] [--pg-container <name>]
+                         [--bundled-postgres] [--any-os] [...]
+                                               Run the read-only host isolation precheck
+                                               (docker/isolation-host/setup.sh precheck) on a
+                                               host checkout, forwarding setup.sh precheck
+                                               options. Inside a container it prints the
+                                               standalone host command instead of guessing
   capybara help                                Show this help
 
 Every command first loads .env from the working directory when it exists (variables already set
@@ -165,6 +177,34 @@ const ADMIN_CREATE_OPTIONS = [
   "if-none",
   "password-file",
 ] as const;
+
+/** String options `doctor isolation` forwards to `docker/isolation-host/setup.sh precheck`. */
+const DOCTOR_ISOLATION_STRING_OPTIONS = [
+  "compose-dir",
+  "pg-socket",
+  "pg-container",
+  "version",
+  "image-prefix",
+  "release-dir",
+  "data-root",
+  "state-image",
+  "state-size",
+  "state-mount",
+  "bridge-address",
+  "slice-memory",
+  "slice-cpu",
+  "slice-tasks",
+] as const;
+
+/** Boolean options `doctor isolation` forwards to `docker/isolation-host/setup.sh precheck`. */
+const DOCTOR_ISOLATION_BOOLEAN_OPTIONS = ["bundled-postgres", "any-os"] as const;
+
+const DOCTOR_ISOLATION_OPTIONS = [
+  ...DOCTOR_ISOLATION_STRING_OPTIONS,
+  ...DOCTOR_ISOLATION_BOOLEAN_OPTIONS,
+] as const;
+
+const DOCTOR_ISOLATION_OPTION_SET = new Set<string>(DOCTOR_ISOLATION_OPTIONS);
 
 /** 命令行参数错误。 */
 export class UsageError extends Error {
@@ -223,6 +263,39 @@ export function parseCli(argv: string[]): Command {
   }
   if (v["acknowledge-full-access"] !== undefined && !extensionsApprove) {
     throw new UsageError("--acknowledge-full-access is only valid for extensions approve");
+  }
+  const doctorIsolation = command === "doctor" && rest[0] === "isolation";
+  if (!doctorIsolation) {
+    for (const opt of DOCTOR_ISOLATION_OPTIONS) {
+      if (v[opt] !== undefined) {
+        throw new UsageError(`--${opt} is only valid for doctor isolation`);
+      }
+    }
+  }
+  if (command === "doctor") {
+    const [sub, ...extra] = rest;
+    if (sub === undefined) throw new UsageError("missing doctor command (expected isolation)");
+    if (sub !== "isolation") throw new UsageError(`unknown doctor command "${sub}"`);
+    if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
+    if (v.role !== undefined) throw new UsageError("--role is only valid for start");
+    if (v.restore !== undefined)
+      throw new UsageError("--restore is only valid for bootstrap approve");
+    for (const opt of ADMIN_CREATE_OPTIONS) {
+      if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
+    }
+    const precheckArgs: string[] = [];
+    for (const token of parsed.tokens) {
+      if (token.kind !== "option" || !DOCTOR_ISOLATION_OPTION_SET.has(token.name)) continue;
+      if (token.value !== undefined) {
+        if (token.name !== "image-prefix" && token.value.trim() === "") {
+          throw new UsageError(`--${token.name} needs a value`);
+        }
+        precheckArgs.push(`--${token.name}`, token.value);
+      } else {
+        precheckArgs.push(`--${token.name}`);
+      }
+    }
+    return { command: "doctor-isolation", precheckArgs };
   }
   if (command === "plugins") {
     const [sub, ...args] = rest;
@@ -482,6 +555,22 @@ function parse(argv: string[]) {
       "review-hash": { type: "string" },
       restore: { type: "string" },
       "acknowledge-full-access": { type: "string" },
+      "compose-dir": { type: "string" },
+      "pg-socket": { type: "string" },
+      "pg-container": { type: "string" },
+      "bundled-postgres": { type: "boolean" },
+      version: { type: "string" },
+      "image-prefix": { type: "string" },
+      "release-dir": { type: "string" },
+      "data-root": { type: "string" },
+      "state-image": { type: "string" },
+      "state-size": { type: "string" },
+      "state-mount": { type: "string" },
+      "bridge-address": { type: "string" },
+      "slice-memory": { type: "string" },
+      "slice-cpu": { type: "string" },
+      "slice-tasks": { type: "string" },
+      "any-os": { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
