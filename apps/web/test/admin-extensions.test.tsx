@@ -6,14 +6,14 @@ import {
 } from "@capybara-hq/design/reference";
 import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import type { ExtensionPermissionReview } from "../src/lib/permission-review";
 import { extensionPermissionReviewQuery } from "../src/lib/query/admin";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi as stubFetch } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
-import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
 import { stubWindowWidth } from "./support/width";
@@ -178,6 +178,10 @@ const S3 = plugin({
   },
   removable: false,
 });
+
+// Both routes' page modules load outside the 5 s per-test timeout, so the first test rendering a
+// route does not pay Vite's cold transform under parallel load (issue #1569).
+beforeAll(() => preloadRoute("/admin/plugins", "/admin/plugins/extensions/demo"));
 
 beforeEach(() => {
   resetNavigation("/admin/plugins");
@@ -2403,8 +2407,12 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     ).toBeTruthy();
   });
 
-  it("pending config without hints: opens on the form, lists what is missing; endpoints as a repeater, keys as a record", async () => {
-    const p = msgs.en.admin.extensions;
+  /**
+   * The pending-config detail page of a plugin without startup-config hints: a required repeater
+   * `endpoints` (each a name and a base URL) and a secret record `apiKeys`, nothing set. Returns
+   * the stub calls.
+   */
+  const renderPendingConfig = async () => {
     const calls = detailRoutes(plugin({ status: "pending_config", configValid: false }), {
       "GET /api/v1/admin/extensions/demo/guides": () => json(200, { guides: [] }),
       "GET /api/v1/admin/extensions/demo/config": () =>
@@ -2462,6 +2470,12 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
         }),
     });
     await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale: "en" });
+    return calls;
+  };
+
+  it("pending config without hints: opens on the form and lists what is missing, without an error", async () => {
+    const p = msgs.en.admin.extensions;
+    await renderPendingConfig();
     expect(
       await screen.findByText(fill(p.config.pendingMissing, { fields: "endpoints" })),
     ).toBeTruthy();
@@ -2472,15 +2486,27 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     expect(screen.queryByText(msgs.en.configForm.errors.addOne)).toBeNull();
     // no startup-config field: no read-only hint
     expect(screen.queryByText(p.config.hint)).toBeNull();
+  });
+
+  it("pending config without hints: endpoints as a repeater, keys as a record, saved as entered", async () => {
+    const p = msgs.en.admin.extensions;
+    const calls = await renderPendingConfig();
+    await screen.findByText(fill(p.config.pendingMissing, { fields: "endpoints" }));
     const user = userEvent.setup();
+    // one input event per field (a paste) rather than one per character: every input re-renders
+    // the whole page, and 35 keystrokes in a row passed the 5 s deadline under load (issue #1569)
+    const enter = async (field: HTMLElement, text: string) => {
+      await user.click(field);
+      await user.paste(text);
+    };
     const list = screen.getByRole("group", { name: "endpoints" });
     await user.click(within(list).getByRole("button", { name: /Add/ }));
-    await user.type(within(list).getByLabelText(/^name/), "vllm");
-    await user.type(within(list).getByLabelText(/^baseUrl/), "http://vllm.internal/v1");
+    await enter(within(list).getByLabelText(/^name/), "vllm");
+    await enter(within(list).getByLabelText(/^baseUrl/), "http://vllm.internal/v1");
     const keys = screen.getByRole("group", { name: "apiKeys" });
     await user.click(within(keys).getByRole("button", { name: /Add/ }));
-    await user.type(within(keys).getByLabelText("Key 1"), "vllm");
-    await user.type(within(keys).getByLabelText("Value 1"), "sk-1");
+    await enter(within(keys).getByLabelText("Key 1"), "vllm");
+    await enter(within(keys).getByLabelText("Value 1"), "sk-1");
     await user.click(screen.getByRole("button", { name: p.config.save }));
     await vi.waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
     expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
