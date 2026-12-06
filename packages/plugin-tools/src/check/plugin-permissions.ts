@@ -1,3 +1,4 @@
+import { dirname, resolve as resolvePath } from "node:path";
 import {
   type Finding,
   isParseError,
@@ -10,6 +11,9 @@ import {
 } from "./source.js";
 
 export type { Finding };
+
+const REVOCABLE_CAPABILITIES = ["kv", "lock", "bus", "queue", "outbox"] as const;
+type RevocableCapability = (typeof REVOCABLE_CAPABILITIES)[number];
 
 const MARKER = "capybara:allow-dynamic-permission";
 
@@ -98,6 +102,7 @@ function findMarker(f: ParsedFile, at: Node): { reason: string } | undefined {
 }
 
 interface Manifest {
+  revocable: ReadonlySet<string>;
   secrets: boolean;
   http: Set<string>;
   tools: Set<string>;
@@ -132,6 +137,7 @@ interface Manifest {
   /** The literal extension name, when it is one. */
   name: string | undefined;
   setup: Node | undefined;
+  dispose: Node | undefined;
 }
 
 /** A `ctx.tools.register({ name })` call found in an extension's setup. */
@@ -182,7 +188,9 @@ function policyMode(opts: Node | undefined, decls: Map<string, Node>): boolean {
 }
 
 function readManifest(obj: Node, decls: Map<string, Node>): Manifest {
+  const revocable = new Set<RevocableCapability>();
   const m: Manifest = {
+    revocable,
     secrets: false,
     http: new Set(),
     tools: new Set(),
@@ -204,6 +212,7 @@ function readManifest(obj: Node, decls: Map<string, Node>): Manifest {
       prop(obj, "name")?.value ? resolve(prop(obj, "name")?.value as Node, decls) : undefined,
     ),
     setup: undefined,
+    dispose: undefined,
   };
   for (const point of strings(prop(obj, "provides")?.value as Node | undefined, decls)) {
     m.caps.add(point);
@@ -220,6 +229,7 @@ function readManifest(obj: Node, decls: Map<string, Node>): Manifest {
         (flag.type === "ObjectExpression" && prop(flag, "purpose") !== undefined)
       );
     };
+    for (const name of REVOCABLE_CAPABILITIES) if (flag(name)) revocable.add(name);
     m.secrets = flag("secrets");
     m.storage = flag("storage");
     // an empty list declares nothing (ctx.models is gated on at least one purpose)
@@ -265,26 +275,71 @@ function readManifest(obj: Node, decls: Map<string, Node>): Manifest {
       if (method !== undefined && path !== undefined) m.http.add(`${method} ${path}`);
     }
   }
-  const setup = prop(obj, "setup");
-  if (setup) {
-    const v = resolve(setup.value as Node, decls);
-    if (isFn(v)) m.setup = v;
+  for (const method of ["setup", "dispose"] as const) {
+    const value = prop(obj, method)?.value as Node | undefined;
+    if (!value) continue;
+    const fn = resolve(value, decls);
+    if (isFn(fn)) m[method] = fn;
   }
   return m;
 }
 
 interface Scope {
+  file: ParsedFile;
+  decls: Map<string, Node>;
   fn: Node;
-  /** 持有 ctx 的标识符名（参数名及其本地别名）。 */
   names: Set<string>;
+  legacyChecks: boolean;
 }
 
-function scanSetup(
+type SourceLookup = (path: string) => ParsedFile | undefined;
+
+/** Resolve a directly exported function brought in by a relative named import. */
+function importedHelper(file: ParsedFile, name: string, lookup: SourceLookup) {
+  for (const statement of file.program.body as Node[]) {
+    if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
+    const specifier = stringValue(statement.source);
+    if (!specifier?.startsWith("./") && !specifier?.startsWith("../")) continue;
+    for (const spec of statement.specifiers as Node[]) {
+      if (
+        spec.type !== "ImportSpecifier" ||
+        spec.importKind === "type" ||
+        (spec.local as Node).name !== name
+      ) {
+        continue;
+      }
+      const path = resolvePath(dirname(file.file), specifier);
+      const target = lookup(path) ?? lookup(path.replace(/\.js$/, ".ts")) ?? lookup(`${path}.ts`);
+      if (!target) return undefined;
+      const imported = (spec.imported as Node).name;
+      for (const exported of target.program.body as Node[]) {
+        if (exported.type !== "ExportNamedDeclaration") continue;
+        const declaration = exported.declaration as Node | null;
+        if (
+          declaration?.type === "FunctionDeclaration" &&
+          (declaration.id as Node)?.name === imported
+        ) {
+          return { file: target, fn: declaration };
+        }
+        if (declaration?.type !== "VariableDeclaration") continue;
+        for (const binding of declaration.declarations as Node[]) {
+          if ((binding.id as Node).name !== imported || !binding.init) continue;
+          const fn = unwrap(binding.init as Node);
+          if (isFn(fn)) return { file: target, fn };
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+function scanContext(
   f: ParsedFile,
   m: Manifest,
   decls: Map<string, Node>,
   onTool?: (r: ToolRegistration) => void,
   onCall?: (area: string, method: string | undefined) => void,
+  lookup?: SourceLookup,
 ): Finding[] {
   const out: Finding[] = [];
   /** 明确的违规：豁免注释不起作用。 */
@@ -304,53 +359,116 @@ function scanSetup(
     );
   };
 
-  let first = (m.setup?.params as Node[] | undefined)?.[0];
-  if (first?.type === "AssignmentPattern") first = first.left as Node;
-  if (!m.setup || !first) return out;
+  const reportedCapabilities = new Set<string>();
+  const checkCapability = (file: ParsedFile, at: Node, name: string | undefined): void => {
+    if (
+      name === undefined ||
+      !REVOCABLE_CAPABILITIES.some((capability) => capability === name) ||
+      m.revocable.has(name)
+    ) {
+      return;
+    }
+    const key = `${file.file}:${at.start}:${name}`;
+    if (reportedCapabilities.has(key)) return;
+    reportedCapabilities.add(key);
+    out.push({
+      file: file.file,
+      line: file.lineOf(at.start),
+      rule: "capability-undeclared",
+      message: `ctx.${name} is used but not declared; set permissions.${name} to true or add a bilingual purpose declaration in the extension manifest`,
+    });
+  };
+  const checkPattern = (file: ParsedFile, pattern: Node): void => {
+    if (pattern.type !== "ObjectPattern") return;
+    for (const property of pattern.properties as Node[]) {
+      checkCapability(file, property, propName(property));
+    }
+  };
+
   const queue: Scope[] = [];
   const seen = new Set<string>();
-  const enqueue = (fn: Node, param: Node | undefined): void => {
-    if (param?.type !== "Identifier") return;
-    const key = `${fn.start}|${param.name as string}`;
+  const declarations = new Map([[f, decls]]);
+  const enqueue = (
+    file: ParsedFile,
+    fn: Node,
+    param: Node | undefined,
+    legacyChecks: boolean,
+  ): void => {
+    const binding = param?.type === "AssignmentPattern" ? (param.left as Node) : param;
+    if (!binding) return;
+    if (binding.type === "ObjectPattern") {
+      checkPattern(file, binding);
+      return;
+    }
+    if (binding.type !== "Identifier") return;
+    const key = `${file.file}:${fn.start}:${binding.name as string}:${legacyChecks}`;
     if (seen.has(key)) return;
     seen.add(key);
-    queue.push({ fn, names: new Set([param.name as string]) });
+    let fileDecls = declarations.get(file);
+    if (!fileDecls) {
+      fileDecls = buildDecls(file);
+      declarations.set(file, fileDecls);
+    }
+    queue.push({
+      file,
+      decls: fileDecls,
+      fn,
+      names: new Set([binding.name as string]),
+      legacyChecks,
+    });
   };
-  enqueue(m.setup, first);
-  if (first.type === "ObjectPattern") {
-    dynamic(first, "perm-reserved", "platform access through a destructured setup parameter");
+  for (const method of ["setup", "dispose"] as const) {
+    const fn = m[method];
+    const first = (fn?.params as Node[] | undefined)?.[0];
+    if (!fn || !first) continue;
+    enqueue(f, fn, first, method === "setup");
+    const binding = first.type === "AssignmentPattern" ? (first.left as Node) : first;
+    if (method === "setup" && binding.type === "ObjectPattern") {
+      dynamic(binding, "perm-reserved", "platform access through a destructured setup parameter");
+    }
   }
 
   while (queue.length > 0) {
-    const { fn, names } = queue.shift() as Scope;
+    const { file, decls: fileDecls, fn, names, legacyChecks } = queue.shift() as Scope;
     const isCtx = (n: unknown): boolean => {
       const e = n ? unwrap(n as Node) : undefined;
       return e?.type === "Identifier" && names.has(e.name as string);
     };
-    // 先收集本地别名：const c = ctx
+    // Collect simple context aliases before checking member accesses.
     walk(fn.body, (n) => {
-      if (n.type === "VariableDeclarator" && n.init && isCtx(n.init)) {
-        const id = n.id as Node;
-        if (id.type === "Identifier") names.add(id.name as string);
-        else {
-          dynamic(n, "perm-reserved", "platform access through a destructured ctx");
-        }
+      if (n.type !== "VariableDeclarator" || !n.init || !isCtx(n.init)) return;
+      const id = n.id as Node;
+      if (id.type === "Identifier") {
+        names.add(id.name as string);
+      } else {
+        checkPattern(file, id);
+        if (legacyChecks) dynamic(n, "perm-reserved", "platform access through a destructured ctx");
       }
     });
     walk(fn.body, (n, parent) => {
       if (n.type === "CallExpression") {
         const callee = unwrap(n.callee as Node);
         const args = n.arguments as Node[];
-        // 把 ctx 传给同文件函数：继续跟踪
-        if (callee.type === "Identifier") {
-          const target = decls.get(callee.name as string);
-          const t = target ? unwrap(target) : undefined;
-          if (t && isFn(t)) {
-            args.forEach((a, i) => {
-              if (isCtx(a)) enqueue(t, (t.params as Node[])[i]);
+        if (callee.type === "Identifier" && args.some(isCtx)) {
+          const name = callee.name as string;
+          const local = fileDecls.get(name);
+          const target = local
+            ? { file, fn: unwrap(local) }
+            : lookup && importedHelper(file, name, lookup);
+          if (target && isFn(target.fn)) {
+            args.forEach((arg, i) => {
+              if (isCtx(arg)) {
+                enqueue(
+                  target.file,
+                  target.fn,
+                  (target.fn.params as Node[])[i],
+                  legacyChecks && target.file === f,
+                );
+              }
             });
           }
         }
+        if (!legacyChecks) return;
         if (callee.type !== "MemberExpression") return;
         const method = memberName(callee);
         const obj = unwrap(callee.object as Node);
@@ -439,6 +557,8 @@ function scanSetup(
         }
       } else if (n.type === "MemberExpression" && isCtx(n.object)) {
         const name = memberName(n);
+        checkCapability(file, n, name);
+        if (!legacyChecks) return;
         const unconfirmed = (rule: string, what: string) => dynamic(n, rule, what);
         if (name === undefined) return unconfirmed("perm-reserved", "a computed ctx member");
         if (name === "secrets" && !m.secrets) {
@@ -562,6 +682,7 @@ function scanFile(
   f: ParsedFile,
   onTool?: (r: ToolRegistration) => void,
   onCall?: (area: string, method: string | undefined) => void,
+  lookup?: SourceLookup,
 ): Finding[] {
   const decls = buildDecls(f);
   const out: Finding[] = [];
@@ -572,7 +693,7 @@ function scanFile(
     const arg = (n.arguments as Node[])[0];
     const obj = arg ? resolve(arg, decls) : undefined;
     if (obj?.type !== "ObjectExpression") return;
-    out.push(...scanSetup(f, readManifest(obj, decls), decls, onTool, onCall));
+    out.push(...scanContext(f, readManifest(obj, decls), decls, onTool, onCall, lookup));
   });
   return out;
 }
@@ -601,25 +722,31 @@ function scanFile(
  * - perm-agents / perm-conversations / perm-people: ctx.agents, ctx.conversations or ctx.people is
  *   used but permissions.agents is not `{ read: true }`, permissions.conversations is not
  *   `{ subjects: true }` or permissions.people is not `{ read: true }`;
+ * - capability-undeclared: ctx.kv, ctx.lock, ctx.bus, ctx.queue or ctx.outbox without its manifest flag;
  * - perm-reserved: platform access that cannot be confirmed (a destructured ctx, a computed member).
  * 路由路径、工具名、能力 ref、界面 id 须是字符串字面量或本文件的 const；动态的写法报「无法静态确认」，
  * 豁免：`// capybara:allow-dynamic-permission <原因>`（行尾或紧邻上一行，原因必填）。
- * ctx 会跟踪本地别名，以及按位置传给同文件函数的参数。
- * 已知缺口（靠评审与运行时 ExtensionPermissionError 兜底）：传给其他文件 / 方法的 ctx、闭包外的重新赋值、
- * 没有 defineExtension 的辅助文件、permissions 本身是运行时拼出的。
- * 扫描范围：传入目录下的非测试源码。
+ * The scanner follows context aliases and positional arguments to local functions. The
+ * revocable-capability rule also follows named relative function imports and scans dispose.
+ * Dynamic manifest values, reassignment and context carried inside objects require review and
+ * runtime enforcement. The scan covers non-test source files in the given directories.
  */
 export function checkPluginPermissions(pluginDirs: string[]): Finding[] {
   const findings: Finding[] = [];
   for (const dir of pluginDirs) {
+    const sources = new Map<string, ParsedFile>();
     for (const { file, isTest } of listSourceFiles(dir)) {
       if (isTest) continue;
       const parsed = parseFile(file);
-      if (isParseError(parsed)) {
-        findings.push(parsed);
-        continue;
-      }
-      findings.push(...scanFile(parsed).sort((a, b) => a.line - b.line));
+      if (isParseError(parsed)) findings.push(parsed);
+      else sources.set(resolvePath(file), parsed);
+    }
+    for (const parsed of sources.values()) {
+      findings.push(
+        ...scanFile(parsed, undefined, undefined, (path) => sources.get(path)).sort(
+          (a, b) => a.file.localeCompare(b.file) || a.line - b.line,
+        ),
+      );
     }
   }
   return findings;

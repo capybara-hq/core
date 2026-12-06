@@ -109,6 +109,12 @@ export default defineExtension({
     },
   ],
   permissions: {
+    bus: {
+      purpose: {
+        en: "Publish and receive fixture events across replicas for the embedded panel's event stream.",
+        zh: "跨副本发布和订阅测试事件，以验证嵌入面板的事件流。",
+      },
+    },
     http: [
       {
         covers: [

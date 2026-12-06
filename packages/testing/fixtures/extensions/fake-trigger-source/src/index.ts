@@ -125,6 +125,18 @@ export default defineExtension({
   ],
   ui: [{ id: "requests", title: { zh: "请求", en: "Requests" }, slot: "org.page", kind: "view" }],
   permissions: {
+    outbox: {
+      purpose: {
+        en: "Stage fixture effects in a database transaction to test durable delivery.",
+        zh: "在数据库事务中记录测试副作用，以验证可靠投递。",
+      },
+    },
+    queue: {
+      purpose: {
+        en: "Register the durable relay test job and record the payloads it receives.",
+        zh: "注册可靠转发测试任务，并记录任务收到的数据。",
+      },
+    },
     tools: [
       {
         value: "emit_item_event",

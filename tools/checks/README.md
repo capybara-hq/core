@@ -50,6 +50,15 @@ finding): a check nobody can trace to a rule cannot be judged when it is merged 
 - `migration-foreign-schema` and `migration-sql-syntax` (full on PRs and main: a cheap PostgreSQL parse of every plugin and fake-extension migration selected by `check:migrations`, also run by `capybara-plugin check`): report qualified foreign reads, writes and DDL as errors and report SQL that the parser cannot read. Unqualified names, the schema derived from the plugin manifest, and PostgreSQL catalog lookups are allowed. Resolve pgvector types and operators unqualified through the migration search path. The parser distinguishes aliases and ignores comments and ordinary literals. SQL assembled or stored as strings, including procedural bodies, stays under package review. The schema rule applies to plugin SQL only. Red fixtures: `packages/plugin-tools/fixtures/migrations/foreign-schema` and `invalid-sql`; positive fixture: `own-schema`.
 - `check:extension-state` (full: cheap, part of `pnpm check`; the `Extension state` check of `packages/plugin-tools`): extensions keep no timers or in-process shared state (`plugin-timer`, `plugin-module-state`).
 - `check:extension-permissions` (full: cheap, part of `pnpm check`; the `Extension permissions` check of `packages/plugin-tools`): every `ctx` use of an extension is covered by its permission manifest.
+  `capability-undeclared` is an error for access to `ctx.kv`, `ctx.lock`, `ctx.bus`, `ctx.queue`,
+  or `ctx.outbox` without the corresponding manifest permission. Declare the flag as `true` or
+  use `{ purpose: { en, zh } }` to enable it and explain the use in permission review. The check
+  follows the context from `defineExtension`'s `setup` and `dispose`, including local aliases,
+  named destructuring and positional arguments to same-file or directly named relative functions.
+  It cannot follow dynamically computed properties, context stored in containers or returned
+  from functions, or calls through object methods, re-exports or packages. The kernel enforces
+  the grant at runtime. Red and green fixtures are in
+  `packages/plugin-tools/fixtures/plugin-perm-revocable-{missing,declared}`.
 - `check:config-forms` (full: cheap, part of `pnpm check`; the `Config forms` check of `packages/plugin-tools`): plugin config schemas render as forms with UI hints and labels (`plugin-config-ui`, `plugin-config-labels`).
 - `check:i18n` (full: cheap, part of `pnpm check`): web and design messages are complete in zh and en and follow the term rules.
 - `check:web-ui` (full: cheap, part of `pnpm check`): `apps/web` and `packages/design` follow the web UI rules (rules `web-ui-*`, described in the entries around this one).

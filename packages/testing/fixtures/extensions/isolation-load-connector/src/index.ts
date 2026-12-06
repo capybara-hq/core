@@ -53,6 +53,12 @@ export default defineExtension({
     ],
   },
   permissions: {
+    kv: {
+      purpose: {
+        en: "Cache connector lookup results for one minute to exercise cache hits in the isolation load test.",
+        zh: "缓存连接器查询结果一分钟，以在隔离负载测试中验证缓存命中。",
+      },
+    },
     tools: [
       {
         value: "lookup",
