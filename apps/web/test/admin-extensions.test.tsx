@@ -12,6 +12,7 @@ import zh from "../messages/zh.json";
 import type { ExtensionPermissionReview } from "../src/lib/permission-review";
 import { extensionPermissionReviewQuery } from "../src/lib/query/admin";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi as stubFetch } from "./support/api";
+import { enter } from "./support/input";
 import { resetNavigation, router } from "./support/navigation";
 import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { pickOption } from "./support/select";
@@ -195,12 +196,27 @@ afterEach(() => {
 });
 
 /** A table's rows (the header row left out), as their first cell's name. */
+/*
+ * The table helpers find rows and tables with selectors, not role queries by name: a role query
+ * computes the accessible name of every row it walks (all of the row's text), and on these pages
+ * each call cost 50–100 ms of CPU, which parallel load stretched past the 5 s deadline (#1582).
+ * They keep the role query's contract: exactly one match, or a throw.
+ */
+const ROW = 'tr, [role="row"]';
+/** The data rows' names (the title cell), header row excluded, in order. */
 const rowNames = (table: HTMLElement) =>
-  within(table)
-    .getAllByRole("row")
-    .slice(1)
+  [...table.querySelectorAll<HTMLElement>(ROW)]
+    .filter((r) => r.querySelector(".cb-cell-title-name") !== null)
     .map((r) => r.querySelector(".cb-cell-title-name")?.textContent);
-const tableRow = (name: string) => screen.getByRole("row", { name: new RegExp(name) });
+/** The one table row whose title cell matches `name`. */
+const tableRow = (name: string): HTMLElement => {
+  const re = new RegExp(name);
+  const rows = [...document.querySelectorAll<HTMLElement>(ROW)].filter((r) =>
+    re.test(r.querySelector(".cb-cell-title-name")?.textContent ?? ""),
+  );
+  if (rows.length !== 1) throw new Error(`expected one row named ${re}, found ${rows.length}`);
+  return rows[0] as HTMLElement;
+};
 
 function stubApi(routes: Parameters<typeof stubFetch>[0]) {
   const list = routes["GET /api/v1/admin/extensions"];
@@ -303,8 +319,15 @@ function listRoutes(extensions: View[], items: View[] = [catalogItem()]) {
   });
 }
 
-const deploymentTable = (locale: "zh" | "en" = "en") =>
-  screen.getByRole("table", { name: msgs[locale].catalog.admin.deployment.title });
+/** The Deployment extensions table (named by its `aria-label`, expanded or compact). */
+const deploymentTable = (locale: "zh" | "en" = "en"): HTMLElement => {
+  const label = CSS.escape(msgs[locale].catalog.admin.deployment.title);
+  const tables = document.querySelectorAll<HTMLElement>(
+    `table[aria-label="${label}"], [role="table"][aria-label="${label}"]`,
+  );
+  if (tables.length !== 1) throw new Error(`expected one deployment table, found ${tables.length}`);
+  return tables[0] as HTMLElement;
+};
 
 describe("/admin/plugins: deployment extensions, the attention callout and the capability filter", () => {
   it.each(LOCALES)(
@@ -913,7 +936,7 @@ describe("/admin/plugins/extensions/[name]: the extension page's content", () =>
       expect(within(dialog).getByText(p.config.clearConfirm.hint)).toBeTruthy();
       const confirm = within(dialog).getByRole("button", { name: p.config.clearConfirm.confirm });
       expect(confirm).toHaveProperty("disabled", true);
-      await user.type(within(dialog).getByRole("textbox"), "openai-compatible");
+      await enter(user, within(dialog).getByRole("textbox"), "openai-compatible");
       await user.click(confirm);
       await vi.waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
       expect(await screen.findByText(p.config.cleared)).toBeTruthy();
