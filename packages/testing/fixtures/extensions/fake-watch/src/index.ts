@@ -93,6 +93,12 @@ export default defineExtension({
   sdk: "^0.1.0-rc.0",
   provides: [],
   permissions: {
+    kv: {
+      purpose: {
+        en: "Store expiring test signals, poll counts, and invocation details for tool wait assertions.",
+        zh: "保存会过期的测试信号、轮询次数和调用详情，以验证工具等待行为。",
+      },
+    },
     tools: [
       {
         covers: ["wait", "nowatch"],

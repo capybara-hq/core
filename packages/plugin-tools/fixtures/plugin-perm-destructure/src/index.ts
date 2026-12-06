@@ -7,6 +7,7 @@ export default defineExtension({
   version: "0.0.0",
   sdk: "^0.1.0-rc.0",
   provides: [],
+  permissions: { kv: true },
   setup(ctx) {
     const { secrets } = ctx; // FLAG
     void ctx[key]; // FLAG
