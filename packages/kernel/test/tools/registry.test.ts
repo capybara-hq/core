@@ -190,9 +190,9 @@ describe("ToolRegistry", () => {
     expect(specHash({ ...FIXED, title: "Search", keyArgs: ["q"] })).toBe("6cf0248e7eacad8c");
   });
 
-  it("connector(kind) 按 kind 查找；未安装抛错", () => {
-    expect(registry.connector("mem").kind).toBe("mem");
-    expect(() => registry.connector("nope")).toThrow();
+  it("finds a connector by kind on this replica", () => {
+    expect(registry.findConnector("mem")?.kind).toBe("mem");
+    expect(registry.findConnector("nope")).toBeUndefined();
   });
 
   /** The connector extension's own tools turned off (installConnector enables it). */
@@ -206,13 +206,8 @@ describe("ToolRegistry", () => {
     const before = await withOrgScope(orgId, () =>
       registry.forAgent(orgId, { ...def, source: "web" }),
     );
-    expect(before.tools.map((t) => t.key)).toEqual([
-      "AskUserQuestion",
-      "mcp__docs__drop",
-      "mcp__docs__read",
-      "mcp__docs__write",
-    ]);
-    // an extension that is off in the org is simply not offered (no reminder)
+    expect(before.tools.map((t) => t.key)).toEqual(["AskUserQuestion"]);
+    // Both kinds of tool disappear when their extension is switched off.
     expect(before.unavailable).toEqual([]);
 
     await enablePlugin("mem-connector", true);

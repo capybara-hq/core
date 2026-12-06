@@ -3,7 +3,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineExtension, SDK_VERSION, staticManifestOf } from "@capybara-hq/plugin-sdk";
-import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import {
+  grantPackageRevision,
+  startTestPostgres,
+  startTestRedis,
+  type TestContainer,
+} from "@capybara-hq/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CatalogScopeService } from "../../src/catalog/catalog-scope.service.js";
 import type { KernelConfig } from "../../src/config/schema.js";
@@ -11,6 +16,8 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
+import { BootstrapReviewService } from "../../src/extensions/bootstrap-review.js";
+import { enabledExtensionsByOrg, isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import {
@@ -26,25 +33,37 @@ import {
 } from "../../src/extensions/revision-grants.js";
 import { RevisionReviews } from "../../src/extensions/revision-review.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
+import { ReplicaStatusStore } from "../../src/extensions/sources.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
-import { asPlatform } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { PLATFORM_EXCLUSIONS } from "../../src/platform/exclusions.js";
 import { ExtensionPermissionOperations } from "../../src/platform/ops/extension-permissions.ops.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
+import { ProviderRegistry } from "../../src/runtime/providers.js";
+import { ConnectorContent } from "../../src/tools/connector-content.js";
+import { ToolDrift } from "../../src/tools/drift.js";
+import { ToolPipeline } from "../../src/tools/pipeline.js";
+import { ToolRegistry } from "../../src/tools/registry.js";
 import { accountsFor } from "../helpers/identity.js";
 import { approveBody, approveUrl, reviewUrl } from "../helpers/permissions.js";
-import { pluginTgz } from "../helpers/plugin-packages.js";
+import { bootstrapFixture, pluginTgz } from "../helpers/plugin-packages.js";
 import {
+  createAgent,
+  createConv,
   createOrg,
+  enableModelProviders,
+  eventsOf,
   PW,
+  postMessage,
   type Req,
   runConfig,
   session,
   startKernel,
   type TestKernel,
   waitFor,
+  waitForTerminal,
 } from "../helpers/runs.js";
 
 /**
@@ -745,16 +764,21 @@ describe("the isolation rows each replica writes", () => {
 describe("catalog: the org disclosure and the scope edit", () => {
   let itemId: string;
 
-  async function importScoped(name: string, scope: "named" | "optional"): Promise<string> {
+  async function importScoped(
+    name: string,
+    scope: "named" | "optional",
+    bytes?: Uint8Array,
+    orgs = [orgA],
+  ): Promise<string> {
     const prepared = await admin({
       method: "POST",
       url: "/api/v1/admin/catalog/import/file",
       headers: { "content-type": "application/octet-stream" },
-      payload: Buffer.from(await tgz(name)),
+      payload: Buffer.from(bytes ?? (await tgz(name))),
     });
     expect(prepared.statusCode, prepared.body).toBe(200);
     const { stagingId } = prepared.json();
-    const orgQuery = scope === "named" ? `&orgs=${orgA}` : "";
+    const orgQuery = scope === "named" ? orgs.map((org) => `&orgs=${org}`).join("") : "";
     const scoped = await admin({
       method: "GET",
       url: `/api/v1/admin/catalog/imports/${stagingId}?scope=${scope}${orgQuery}`,
@@ -767,7 +791,7 @@ describe("catalog: the org disclosure and the scope edit", () => {
       payload: {
         reviewHash: review.reviewHash,
         scope,
-        ...(scope === "named" && { orgs: [orgA] }),
+        ...(scope === "named" && { orgs }),
         fullAccessAcknowledgement: {
           reviewHash: review.extension.revision.hash,
           realms: review.extension.revision.acknowledge,
@@ -782,6 +806,608 @@ describe("catalog: the org disclosure and the scope edit", () => {
   beforeAll(async () => {
     itemId = await importScoped("pr-catalog", "named");
   });
+
+  const servingPlugin = "pr-scope-serving";
+  const servingPackage = (name: string, version: string) => {
+    const permissions = {
+      http: [{ method: "GET", path: "/ping", access: "member" }],
+      tools: ["ping"],
+      ui: { views: ["scope"] },
+    };
+    const ui = [
+      { id: "scope", title: { zh: "范围", en: "Scope" }, slot: "org.page", kind: "view" },
+    ];
+    return pluginTgz({
+      manifest: { name, version },
+      extension: {
+        manifest: { permissions, ui },
+        entry: `
+          import { defineExtension } from "@capybara-hq/plugin-sdk";
+          export default defineExtension({
+            name: ${JSON.stringify(name)}, version: ${JSON.stringify(version)},
+            sdk: "^0.1.0-rc.0", provides: [],
+            permissions: ${JSON.stringify(permissions)}, ui: ${JSON.stringify(ui)},
+            setup(ctx) {
+              ctx.http.route("GET", "/ping", async () => new Response("pong"));
+              ctx.ui.view("scope", async () => ({ blocks: [{ type: "heading", text: "Scope" }] }));
+              ctx.tools.register({
+                name: "ping", description: "Replies with pong.", inputSchema: { type: "object" },
+                annotations: { readOnlyHint: true },
+              }, async () => ({ content: [{ type: "text", text: "pong" }] }));
+            },
+          });
+        `,
+      },
+    });
+  };
+
+  it("serves the covered org through UI, tools and HTTP when catalog scope drifts wider", async () => {
+    const id = await importScoped(
+      servingPlugin,
+      "named",
+      await servingPackage(servingPlugin, "1.0.0"),
+    );
+    await waitFor(async () => k.app.get(ExtensionHost).current(servingPlugin) !== undefined);
+    await db.updateTable("catalog_items").set({ scope: "all" }).where("id", "=", id).execute();
+    const token = async (req: Req) => {
+      const response = await req({
+        method: "POST",
+        url: "/api/v1/me/tokens",
+        payload: { name: "scope serve" },
+      });
+      expect([200, 201]).toContain(response.statusCode);
+      return response.json().token as string;
+    };
+    const [tokenA, tokenB] = await Promise.all([token(member), token(otherBoss)]);
+    const route = (bearer: string, orgId: string) =>
+      k.http.inject({
+        method: "GET",
+        url: `/plugins/${servingPlugin}/orgs/${orgId}/ping`,
+        headers: { authorization: `Bearer ${bearer}` },
+      });
+    const view = (req: Req, orgId: string) =>
+      req({ method: "GET", url: `/api/v1/orgs/${orgId}/ui/views/${servingPlugin}/scope` });
+    const hasTool = (orgId: string) =>
+      withOrgScope(orgId, async () => {
+        const { tools } = await k.app.get(ToolRegistry).forAgent(orgId, { source: "web" });
+        return tools.some((tool) => tool.key === `plugin__${servingPlugin}__ping`);
+      });
+
+    const allowedRoute = await route(tokenA, orgA);
+    expect(allowedRoute.statusCode, allowedRoute.body).toBe(200);
+    expect((await view(member, orgA)).statusCode).toBe(200);
+    expect(await hasTool(orgA)).toBe(true);
+    expect((await route(tokenB, orgB)).statusCode).toBe(404);
+    expect((await view(otherBoss, orgB)).statusCode).toBe(404);
+    expect(await hasTool(orgB)).toBe(false);
+    expect(
+      await asPlatform("compare the two organizations' serving access", () =>
+        enabledExtensionsByOrg(db, [servingPlugin]).execute(),
+      ),
+    ).toEqual([{ org_id: orgA, plugin: servingPlugin }]);
+
+    const enabled = (orgId: string) =>
+      withOrgScope(orgId, () => isExtensionEnabled(db, orgId, servingPlugin));
+    await db.updateTable("catalog_items").set({ builtin: true }).where("id", "=", id).execute();
+    try {
+      expect(await enabled(orgA)).toBe(true);
+      expect(await enabled(orgB)).toBe(false);
+    } finally {
+      await db.updateTable("catalog_items").set({ builtin: false }).where("id", "=", id).execute();
+    }
+    await db
+      .updateTable("extension_installs")
+      .set({ required: true })
+      .where("name", "=", servingPlugin)
+      .execute();
+    try {
+      expect(await enabled(orgA)).toBe(true);
+      expect(await enabled(orgB)).toBe(false);
+    } finally {
+      await db
+        .updateTable("extension_installs")
+        .set({ required: false })
+        .where("name", "=", servingPlugin)
+        .execute();
+    }
+  });
+
+  it.each(["the model response", "tool dispatch"])(
+    "rejects a tool call when its org loses grant membership during %s",
+    async (phase) => {
+      const duringResponse = phase === "the model response";
+      const plugin = duringResponse ? "pr-scope-model" : "pr-scope-call";
+      const tool = `plugin__${plugin}__ping`;
+      const bytes = await servingPackage(plugin, "1.0.0");
+      await importScoped(plugin, "named", bytes);
+      await waitFor(async () => k.app.get(ExtensionHost).current(plugin) !== undefined);
+      await enableModelProviders(k, orgA);
+      const agent = await createAgent(admin, orgA);
+      const conv = await createConv(admin, orgA, agent);
+      let modelSawTool = false;
+      let withdrew = false;
+      const withdraw = async () => {
+        const result = await asPlatform("withdraw the tool plugin's grant membership", () =>
+          db
+            .deleteFrom("extension_revision_grant_orgs")
+            .where("plugin", "=", plugin)
+            .where("sha512", "=", sha512(bytes))
+            .where("org_id", "=", orgA)
+            .executeTakeFirst(),
+        );
+        expect(result.numDeletedRows).toBe(1n);
+        withdrew = true;
+      };
+
+      const providers = k.app.get(ProviderRegistry);
+      const resolve = providers.resolve.bind(providers);
+      const providerSpy = vi.spyOn(providers, "resolve").mockImplementation(async (...args) => {
+        const resolved = await resolve(...args);
+        const provider = resolved.provider;
+        return {
+          ...resolved,
+          provider: {
+            ...provider,
+            async *stream(request, options) {
+              if (!modelSawTool && request.tools.some(({ name }) => name === tool)) {
+                modelSawTool = true;
+                if (duringResponse) await withdraw();
+              }
+              yield* provider.stream(request, options);
+            },
+          },
+        };
+      });
+      const pipeline = k.app.get(ToolPipeline);
+      const execute = pipeline.execute.bind(pipeline);
+      const executeSpy = vi.spyOn(pipeline, "execute").mockImplementation(async (...args) => {
+        // The pipeline has resolved the target call; unrelated tool listings cannot withdraw early.
+        if (!duringResponse && !withdrew && args[0].key === tool) await withdraw();
+        return execute(...args);
+      });
+
+      try {
+        await postMessage(admin, orgA, conv, `tool:${tool}:{}`);
+        await waitForTerminal(db, conv, 1, 20_000);
+        expect(modelSawTool).toBe(true);
+        expect(withdrew).toBe(true);
+        const events = await eventsOf(db, conv);
+        const results = events.filter((event) => event.type === "tool_result");
+        expect(results.map(({ payload }) => payload)).toEqual([
+          expect.objectContaining({
+            toolKey: tool,
+            isError: true,
+            ...(!duringResponse && {
+              content: `Tool "${tool}" is unavailable: its plugin is not enabled in this organization.`,
+            }),
+          }),
+        ]);
+      } finally {
+        providerSpy.mockRestore();
+        executeSpy.mockRestore();
+      }
+    },
+  );
+
+  it("blocks existing connector sessions after the provider grant loses the organization", async () => {
+    const plugin = "pr-scope-connector";
+    const bytes = await pluginTgz({
+      manifest: { name: plugin },
+      extension: {
+        manifest: { provides: ["connector@1"] },
+        entry: `
+          import { defineExtension } from "@capybara-hq/plugin-sdk";
+          import { z } from "zod";
+          export default defineExtension({
+            name: "${plugin}", version: "1.0.0", sdk: "^0.1.0-rc.0",
+            provides: ["connector@1"], permissions: {},
+            setup(ctx) {
+              ctx.provide("connector@1", {
+                kind: "scope-test",
+                endpointSchema: z.object({}),
+                async open({ auth }) {
+                  await auth();
+                  return {
+                    async listTools() {
+                      return [{ name: "ping", description: "Replies with pong.",
+                        inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }];
+                    },
+                    async listResources() { return [{ uri: "test://scope", name: "Scope" }]; },
+                    async callTool() { return { content: [{ type: "text", text: "pong" }] }; },
+                    async close() {},
+                  };
+                },
+              });
+            },
+          });
+        `,
+      },
+    });
+    const itemId = await importScoped(plugin, "named", bytes, [orgA, orgB]);
+    await waitFor(async () => k.app.get(ExtensionHost).current(plugin) !== undefined);
+    // Leave the catalog broad so the connector admission decision depends on the grant.
+    await db.updateTable("catalog_items").set({ scope: "all" }).where("id", "=", itemId).execute();
+    const response = await otherBoss({
+      method: "POST",
+      url: `/api/v1/orgs/${orgB}/connectors`,
+      payload: { name: "Scoped", connector: "scope-test", endpoint: {}, auth: { type: "none" } },
+    });
+    expect(response.statusCode, response.body).toBe(201);
+    const connector = response.json().connector as { id: string; slug: string };
+    const registry = k.app.get(ToolRegistry);
+    const resolveTools = () => withOrgScope(orgB, () => registry.forAgent(orgB, { source: "web" }));
+    const tool = `mcp__${connector.slug}__ping`;
+    const formerTools = await resolveTools();
+    expect(formerTools.tools.some(({ key }) => key === tool)).toBe(true);
+    const content = k.app.get(ConnectorContent);
+    const drift = k.app.get(ToolDrift);
+    const { created_by: accountId } = await db
+      .selectFrom("orgs")
+      .select("created_by")
+      .where("id", "=", orgB)
+      .executeTakeFirstOrThrow();
+    if (accountId === null) throw new Error("The test organization has no creator");
+    const resources = () =>
+      withOrgScope(orgB, () =>
+        content.listResources(orgB, accountId, { connectorId: connector.id }),
+      );
+    expect((await resources()).resources).toMatchObject([{ uri: "test://scope" }]);
+
+    await asPlatform("withdraw organization access to the connector extension", () =>
+      db
+        .deleteFrom("extension_revision_grant_orgs")
+        .where("plugin", "=", plugin)
+        .where("org_id", "=", orgB)
+        .execute(),
+    );
+    expect((await resolveTools()).tools.some(({ key }) => key === tool)).toBe(false);
+    const unknown = await otherBoss({
+      method: "POST",
+      url: `/api/v1/orgs/${orgB}/connectors`,
+      payload: {
+        name: "Unknown",
+        connector: "not-installed",
+        endpoint: {},
+        auth: { type: "none" },
+      },
+    });
+    expect(unknown.json().error.code).toBe("validation_failed");
+    expect(unknown.body).toContain("connectors available in this organization");
+    expect(unknown.body).not.toContain("scope-test");
+    await expect(resources()).rejects.toMatchObject({ code: "connector.connect_failed" });
+    expect(await withOrgScope(orgB, () => drift.check(orgB, connector.id, "schedule"))).toEqual({
+      status: "skipped",
+      reason: "no_connector",
+    });
+
+    const auth = vi.fn(async () => ({ headers: {} }));
+    await expect(
+      withOrgScope(orgB, () => drift.listTools(orgB, "scope-test", {}, auth, {})),
+    ).rejects.toMatchObject({ code: "connector.connect_failed" });
+    expect(auth).not.toHaveBeenCalled();
+
+    await enableModelProviders(k, orgB);
+    const agent = await createAgent(otherBoss, orgB);
+    const conv = await createConv(otherBoss, orgB, agent);
+    // The handler gate must also reject a tool already resolved before the grant changed.
+    const staleTools = vi.spyOn(registry, "forAgent").mockResolvedValue(formerTools);
+    try {
+      await postMessage(otherBoss, orgB, conv, `tool:${tool}:{}`);
+      await waitForTerminal(db, conv, 1, 20_000);
+      expect(
+        (await eventsOf(db, conv)).find(({ type }) => type === "tool_result")?.payload,
+      ).toMatchObject({
+        toolKey: tool,
+        content: `The connector for ${tool} is unavailable in this organization.`,
+        isError: true,
+      });
+    } finally {
+      staleTools.mockRestore();
+    }
+  });
+
+  it("intersects the grants of exact revisions still serving during a rollout", async () => {
+    const plugin = "pr-scope-rollout";
+    const id = await importScoped(plugin, "named", await servingPackage(plugin, "1.0.0"));
+    await db.updateTable("catalog_items").set({ scope: "all" }).where("id", "=", id).execute();
+    const oldRow = await waitFor(() =>
+      db
+        .selectFrom("extension_replica_status")
+        .selectAll()
+        .where("plugin", "=", plugin)
+        .where("state", "=", "loaded")
+        .executeTakeFirst(),
+    );
+    const laggingReplica = randomUUID();
+    await db
+      .insertInto("extension_replica_status")
+      .values({ ...oldRow, replica_id: laggingReplica })
+      .execute();
+
+    const allowed = (orgId: string) =>
+      withOrgScope(orgId, () => isExtensionEnabled(db, orgId, plugin));
+    try {
+      const bytes = await servingPackage(plugin, "1.1.0");
+      await asPlatform("install the reviewed rollout revision", async () => {
+        const pkg = await k.app
+          .get(ExtensionInstalls)
+          .ingest(null, bytes, { source: "file", ref: "rollout" });
+        await grantPackageRevision(k.app as never, bytes, {
+          approvalScope: { mode: "named", orgs: [orgA, orgB] },
+        });
+        await k.app.get(ExtensionAdminOps).install(plugin, pkg.sha256, null);
+      });
+      await waitFor(
+        async () =>
+          (
+            await db
+              .selectFrom("extension_replica_status")
+              .select("state")
+              .where("plugin", "=", plugin)
+              .where("replica_id", "=", oldRow.replica_id)
+              .where("version", "=", "1.1.0")
+              .executeTakeFirst()
+          )?.state === "loaded",
+      );
+      expect(await allowed(orgA)).toBe(true);
+      expect(await allowed(orgB)).toBe(false);
+      await db.transaction().execute(async (trx) => {
+        await trx
+          .updateTable("extension_installs")
+          .set({ desired_state: "disabled" })
+          .where("name", "=", plugin)
+          .execute();
+        const uncoveredOrgEnabled = await withOrgScope(orgB, () =>
+          isExtensionEnabled(trx, orgB, plugin),
+        );
+        expect(uncoveredOrgEnabled).toBe(false);
+        await trx
+          .updateTable("extension_installs")
+          .set({ desired_state: "enabled" })
+          .where("name", "=", plugin)
+          .execute();
+      });
+      await db
+        .updateTable("extension_replica_status")
+        .set({ heartbeat_at: new Date(0) })
+        .where("replica_id", "=", laggingReplica)
+        .execute();
+      expect(await allowed(orgB)).toBe(true);
+    } finally {
+      await db
+        .deleteFrom("extension_replica_status")
+        .where("replica_id", "=", laggingReplica)
+        .execute();
+    }
+    expect(await allowed(orgB)).toBe(true);
+
+    const narrower = await servingPackage(plugin, "1.2.0");
+    await asPlatform("install a narrower revision", async () => {
+      const pkg = await k.app
+        .get(ExtensionInstalls)
+        .ingest(null, narrower, { source: "file", ref: "narrower rollout" });
+      await grantPackageRevision(k.app as never, narrower, {
+        approvalScope: { mode: "named", orgs: [orgA] },
+      });
+      await k.app.get(ExtensionAdminOps).install(plugin, pkg.sha256, null);
+    });
+    await waitFor(async () => k.app.get(ExtensionHost).current(plugin)?.version === "1.2.0");
+    // Activation can precede the status write. Model the replica still reporting the wider revision.
+    await db.transaction().execute(async (trx) => {
+      const current = await trx
+        .selectFrom("extension_replica_status")
+        .select("serving_sha512")
+        .where("plugin", "=", plugin)
+        .where("replica_id", "=", oldRow.replica_id)
+        .forUpdate()
+        .executeTakeFirstOrThrow();
+      const wider = await trx
+        .selectFrom("extension_packages")
+        .select("sha512")
+        .where("name", "=", plugin)
+        .where("version", "=", "1.1.0")
+        .executeTakeFirstOrThrow();
+      const status = () =>
+        trx
+          .updateTable("extension_replica_status")
+          .where("plugin", "=", plugin)
+          .where("replica_id", "=", oldRow.replica_id);
+      await status().set({ serving_sha512: wider.sha512 }).execute();
+      expect(await withOrgScope(orgA, () => isExtensionEnabled(trx, orgA, plugin))).toBe(true);
+      expect(await withOrgScope(orgB, () => isExtensionEnabled(trx, orgB, plugin))).toBe(false);
+      await status().set(current).execute();
+    });
+  });
+
+  it("uses the serving config revision's scope when it overrides a same-name install", async () => {
+    const plugin = "pr-scope-config-override";
+    const bytes = await servingPackage(plugin, "1.0.0");
+    const itemId = await importScoped(plugin, "named", bytes);
+    await db.updateTable("catalog_items").set({ scope: "all" }).where("id", "=", itemId).execute();
+    const replicaId = k.app.get(ReplicaStatusStore).replicaId;
+    const status = (db: KernelSchemaDb) =>
+      db
+        .selectFrom("extension_replica_status")
+        .selectAll()
+        .where("replica_id", "=", replicaId)
+        .where("plugin", "=", plugin);
+    await waitFor(
+      async () => (await status(db).executeTakeFirst())?.serving_sha512 === sha512(bytes),
+    );
+
+    const revision = {
+      plugin,
+      version: "2.0.0",
+      sha512: sha512(Buffer.from("configured revision")),
+    };
+    await asPlatform("approve the independently configured revision", () =>
+      k.app.get(ExtensionRevisionGrants).record({
+        revision,
+        purposes: [],
+        realms: {},
+        reviewHash: "configured revision",
+        approvalScope: { mode: "all" },
+        approvedBy: rootId,
+        source: "review",
+        publisher: { evidence: "none" },
+      }),
+    );
+    const enabledInB = (db: KernelSchemaDb) =>
+      withOrgScope(orgB, () => isExtensionEnabled(db, orgB, plugin));
+    expect(await enabledInB(db)).toBe(false);
+    await db.transaction().execute(async (trx) => {
+      const before = await status(trx).forUpdate().executeTakeFirstOrThrow();
+      const update = () =>
+        trx
+          .updateTable("extension_replica_status")
+          .where("replica_id", "=", replicaId)
+          .where("plugin", "=", plugin);
+      // Model the status this replica writes once its configured instance supersedes the install.
+      await update()
+        .set({
+          source: "config",
+          version: revision.version,
+          sha256: null,
+          serving_sha256: null,
+          serving_sha512: revision.sha512,
+        })
+        .execute();
+      expect(await enabledInB(trx)).toBe(true);
+      await update()
+        .set({ heartbeat_at: new Date(0) })
+        .execute();
+      expect(await enabledInB(trx)).toBe(false);
+      await update().set(before).execute();
+    });
+  });
+
+  it("repairs the serving digest on reconciliation when activation could not persist it", async () => {
+    const plugin = "pr-scope-status-retry";
+    const older = await servingPackage(plugin, "1.0.0");
+    const itemId = await importScoped(plugin, "named", older);
+    const host = k.app.get(ExtensionHost);
+    const status = k.app.get(ReplicaStatusStore);
+    const servingDigest = async () =>
+      (
+        await db
+          .selectFrom("extension_replica_status")
+          .select("serving_sha512")
+          .where("plugin", "=", plugin)
+          .where("replica_id", "=", status.replicaId)
+          .executeTakeFirst()
+      )?.serving_sha512;
+    await waitFor(async () => (await servingDigest()) === sha512(older));
+    await db.updateTable("catalog_items").set({ scope: "all" }).where("id", "=", itemId).execute();
+    const newer = await servingPackage(plugin, "1.1.0");
+    const write = status.write.bind(status);
+    const unavailable = vi.spyOn(status, "write").mockImplementation(async (row) => {
+      if (row.plugin === plugin && row.version === "1.1.0" && row.state === "loaded") {
+        throw new Error("Replica status temporarily unavailable");
+      }
+      await write(row);
+    });
+    const enabledInB = () => withOrgScope(orgB, () => isExtensionEnabled(db, orgB, plugin));
+    try {
+      await asPlatform("install the approved wider revision", async () => {
+        const pkg = await k.app.get(ExtensionInstalls).ingest(null, newer, {
+          source: "file",
+          ref: "status write retry",
+        });
+        await grantPackageRevision(k.app as never, newer, {
+          approvalScope: { mode: "named", orgs: [orgA, orgB] },
+        });
+        await k.app.get(ExtensionAdminOps).install(plugin, pkg.sha256, null);
+      });
+      await host.converge();
+      expect(host.current(plugin)?.version).toBe("1.1.0");
+      expect(await servingDigest()).toBe(sha512(older));
+      expect(await enabledInB()).toBe(false);
+    } finally {
+      unavailable.mockRestore();
+    }
+    await host.converge();
+    expect(await servingDigest()).toBe(sha512(newer));
+    expect(await enabledInB()).toBe(true);
+  });
+
+  it.each(["builtin", "required"])(
+    "serves a promoted %s extension outside its named grant only after operator approval",
+    async (kind) => {
+      const plugin = `pr-scope-${kind}`;
+      const bytes = await servingPackage(plugin, "1.0.0");
+      const itemId = await importScoped(plugin, "named", bytes);
+      await waitFor(async () => k.app.get(ExtensionHost).current(plugin) !== undefined);
+      if (kind === "builtin") {
+        await db
+          .updateTable("catalog_items")
+          .set({ builtin: true, scope: "all" })
+          .where("id", "=", itemId)
+          .execute();
+      } else {
+        await db
+          .updateTable("extension_installs")
+          .set({ required: true })
+          .where("name", "=", plugin)
+          .execute();
+      }
+      const offered = (orgId: string) =>
+        withOrgScope(orgId, async () => {
+          const { tools } = await k.app.get(ToolRegistry).forAgent(orgId, { source: "web" });
+          return tools.some(({ key }) => key === `plugin__${plugin}__ping`);
+        });
+      expect(await offered(orgA)).toBe(true);
+      expect(await offered(orgB)).toBe(false);
+      const inclusive = await getReview(plugin);
+      expect(inclusive.review.display.approvalScope.mode).toBe("all");
+      const scoped = await admin({
+        method: "GET",
+        url: `${reviewUrl(plugin)}?scope=named&orgs=${orgA}`,
+      });
+      expect(scoped.json().error).toMatchObject({
+        code: "validation_failed",
+        message: "Builtin and required extensions must be approved for all organizations",
+      });
+      const refused = await admin({
+        method: "POST",
+        url: approveUrl(plugin),
+        payload: { ...approveBody(inclusive), approvalScope: { mode: "named", orgs: [orgA] } },
+      });
+      expect(refused.json().error.code).toBe("validation_failed");
+      const fixture = await bootstrapFixture([
+        { bytes, builtin: kind === "builtin", required: kind === "required" },
+      ]);
+      try {
+        const bootstrap = k.app.get(BootstrapReviewService);
+        const { inputs, batch } = await asPlatform(
+          "review the promoted bootstrap pin",
+          async () => {
+            const inputs = await bootstrap.collect({
+              manifest: fixture.manifest,
+              dir: fixture.dir,
+              network: false,
+              declared: false,
+            });
+            return { inputs, batch: await bootstrap.review(inputs) };
+          },
+        );
+        expect(batch.entries).toMatchObject([
+          { name: plugin, status: "approvable", scope: "all", replaces: 1 },
+        ]);
+        const preseed = await asPlatform("try a preseed for the promoted pin", () =>
+          bootstrap.approve(inputs, batch.hash, "config"),
+        );
+        expect(preseed.granted).toEqual([]);
+        expect(await offered(orgB)).toBe(false);
+        const approved = await asPlatform("approve the promoted pin as an operator", () =>
+          bootstrap.approve(inputs, batch.hash, "cli"),
+        );
+        expect(approved.granted).toEqual([{ name: plugin, version: "1.0.0", generation: 2 }]);
+        expect(await offered(orgB)).toBe(true);
+      } finally {
+        await fixture.cleanup();
+      }
+    },
+  );
 
   it("discloses full access to the org's admins only, and nothing to members or other orgs", async () => {
     const detail = (req: Req, org: string) =>

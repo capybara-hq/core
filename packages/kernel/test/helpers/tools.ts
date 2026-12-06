@@ -161,7 +161,7 @@ export function questionsFor(
 export interface PipelineTestDeps {
   db: Kysely<any>;
   eventLog: EventLog;
-  registry: Pick<ToolRegistry, "forAgent" | "findConnector" | "handler"> &
+  registry: Pick<ToolRegistry, "forAgent" | "findEnabledConnector" | "handler"> &
     Partial<Pick<ToolRegistry, "watcher">>;
   credentials: Pick<Credentials, "injection" | "onUnauthorized">;
   breaker: Pick<Breaker, "check" | "failure" | "success">;

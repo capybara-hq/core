@@ -116,18 +116,23 @@ export class MentionableConnectorsService {
       orgId,
       rows.map((r) => ({ id: r.id, auth: r.auth as unknown as ConnectorAuth })),
     );
+    const availableKinds = new Set(
+      [...setups.values()].includes("needs_config")
+        ? (await this.registry.connectorKindsFor(orgId)).map(({ kind }) => kind)
+        : [],
+    );
     const shown = rows.flatMap((r) => {
       const state = setups.get(r.id) ?? "needs_config";
       const offered = connectorToolsFor(tools, r.id);
       if (state === "ready" && offered.length === 0) return [];
-      // a needs_config one is shown unless the agent switches it off as a whole or its connector
-      // extension is not loaded (forAgent would not offer it once configured either)
+      // Show a connector that needs configuration only if its extension and the agent would
+      // otherwise offer it in this organization.
       if (
         state === "needs_config" &&
         (disabled.some(
           (d) => d.kind === "connector" && d.connectorId === r.id && d.tools === "all",
         ) ||
-          !this.registry.findConnector(r.connector))
+          !availableKinds.has(r.connector))
       ) {
         return [];
       }
@@ -199,7 +204,7 @@ export class MentionableConnectorsService {
    * connector in `mentioned` order: `not_found` (deleted, disabled, another org's), `needs_config`
    * (an org admin must configure it, and nothing else keeps it from the agent), `not_offered` (the
    * agent switches it off, none of its tools is enabled, or its connector extension is not
-   * loaded). A personal credential the sender has not connected is no refusal: the tool call
+   * loaded and enabled in the org). A personal credential the sender has not connected is no refusal: the tool call
    * answers with the connection card. Opens no connector session.
    */
   async resolveForMessage(
@@ -251,13 +256,18 @@ export class MentionableConnectorsService {
         orgId,
         unoffered.map((r) => ({ id: r.id, auth: r.auth as unknown as ConnectorAuth })),
       );
+      const availableKinds = new Set(
+        [...setups.values()].includes("needs_config")
+          ? (await this.registry.connectorKindsFor(orgId)).map(({ kind }) => kind)
+          : [],
+      );
       for (const r of unoffered) {
         const switchedOff = disabled.some(
           (d) => d.kind === "connector" && d.connectorId === r.id && d.tools === "all",
         );
         refused.set(
           r.id,
-          setups.get(r.id) !== "ready" && !switchedOff && this.registry.findConnector(r.connector)
+          setups.get(r.id) !== "ready" && !switchedOff && availableKinds.has(r.connector)
             ? "needs_config"
             : "not_offered",
         );

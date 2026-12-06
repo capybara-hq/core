@@ -581,7 +581,10 @@ interface PipelineDeps {
   /** The kernel-schema handle of the current context (its transaction, else the pool). */
   readonly db: KernelSchemaDb;
   readonly eventLog: EventLog;
-  readonly registry: Pick<ToolRegistry, "forAgent" | "findConnector" | "handler" | "watcher">;
+  readonly registry: Pick<
+    ToolRegistry,
+    "forAgent" | "findEnabledConnector" | "handler" | "watcher"
+  >;
   readonly credentials: Pick<Credentials, "injection" | "onUnauthorized">;
   readonly breaker: Pick<Breaker, "check" | "failure" | "success">;
   readonly outputs: Pick<ToolOutputs, "save" | "load">;
@@ -1066,8 +1069,7 @@ export type ExtensionCallGate =
  * The pre-call gate of an extension tool's call, one function for the pipeline's handler call and
  * a watched wait's watcher call (browser long waits spec §5.3, R17): the org's single-tool switch
  * not off, the extension loaded on this replica and its effective config for the org valid
- * (`needsConfig` otherwise), and with `checkEnabled` the extension enabled in the org (the
- * pipeline's step already resolved its tools with the org's enablement).
+ * (`needsConfig` otherwise), and the extension still enabled in the org after tool resolution.
  */
 export async function extensionCallGate(
   deps: {
@@ -1077,10 +1079,15 @@ export async function extensionCallGate(
   orgId: string,
   toolKey: string,
   source: { plugin: string; name: string },
-  opts: { checkEnabled?: (orgId: string, plugin: string) => Promise<boolean> } = {},
+  opts: { checkEnabled: (orgId: string, plugin: string) => Promise<boolean> },
 ): Promise<ExtensionCallGate> {
-  if (opts.checkEnabled !== undefined && !(await opts.checkEnabled(orgId, source.plugin)))
-    return { ok: false, message: PLUGIN_UNLOADED_TOOL_ERROR, transient: false };
+  if (!(await opts.checkEnabled(orgId, source.plugin))) {
+    return {
+      ok: false,
+      message: unavailableText(toolKey, "its plugin is not enabled in this organization"),
+      transient: false,
+    };
+  }
   // turned off in the org since the step resolved its tools (spec A §7)
   if (await deps.switches.isToolOff(orgId, source.plugin, source.name))
     return { ok: false, message: `${toolTurnedOffReason(toolKey)}.`, transient: false };
@@ -1461,7 +1468,7 @@ export class ToolPipeline {
     @Inject(SubagentMessages) messages: Pick<SubagentMessages, "toChild" | "toParent"> | undefined,
     @Inject(ToolRegistry) registry: Pick<
       ToolRegistry,
-      "forAgent" | "findConnector" | "handler" | "watcher"
+      "forAgent" | "findEnabledConnector" | "handler" | "watcher"
     >,
     @Inject(Credentials) credentials: Pick<Credentials, "injection" | "onUnauthorized">,
     @Inject(Breaker) breaker: Pick<Breaker, "check" | "failure" | "success">,
@@ -4993,11 +5000,9 @@ export class ToolPipeline {
       // (layering spec A §6): one read per call, cached by EffectiveConfigs
       let config: { config?: unknown } = {};
       if (tool.source.kind === "plugin") {
-        // the step resolved its tools with the org's enablement; the rest is checked per call
+        // Organization enablement may have changed since the step resolved its tools.
         const gate = await extensionCallGate(this.deps, ctx.orgId, tool.key, tool.source, {
-          ...(siteAccess !== undefined && {
-            checkEnabled: (orgId, plugin) => isExtensionEnabled(this.deps.db, orgId, plugin),
-          }),
+          checkEnabled: (orgId, plugin) => isExtensionEnabled(this.deps.db, orgId, plugin),
         });
         if (!gate.ok) return { kind: "error", message: gate.message };
         config = { config: gate.config };
@@ -5086,11 +5091,11 @@ export class ToolPipeline {
     if (app?.status !== "active") {
       return { kind: "error", message: `The app providing ${tool.key} is no longer available.` };
     }
-    const connector = registry.findConnector(app.connector);
+    const connector = await registry.findEnabledConnector(orgId, app.connector);
     if (!connector) {
       return {
         kind: "error",
-        message: `The connector for ${tool.key} is not installed; ask an administrator.`,
+        message: `The connector for ${tool.key} is unavailable in this organization.`,
       };
     }
     const state = await breaker.check(orgId, connectorId);

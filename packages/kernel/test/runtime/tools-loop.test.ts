@@ -36,6 +36,7 @@ import {
   createConv,
   createOrgWithProviders,
   enableConnectorExtensions,
+  enableExtensions,
   eventsOf,
   postMessage,
   type Req,
@@ -162,7 +163,7 @@ describe("tools 节点（LangGraphLoop + 执行管线）", () => {
     });
     const registry = {
       forAgent: async () => ({ tools: [echo], unavailable: [] }),
-      findConnector: () => undefined,
+      findEnabledConnector: async () => undefined,
       handler:
         () =>
         async (input: unknown): Promise<ToolResult> => {
@@ -227,6 +228,7 @@ describe("tools 节点（LangGraphLoop + 执行管线）", () => {
       "capybara.accounts, capybara.orgs, capybara.lg_checkpoints, capybara.lg_checkpoint_writes",
     );
     seed = await seedConversation(raw);
+    await enableExtensions(raw, seed.orgId, "probe");
     runId = randomUUID();
     await eventLog.append(seed.conversationId, [
       {

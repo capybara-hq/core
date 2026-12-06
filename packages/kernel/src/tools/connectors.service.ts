@@ -486,13 +486,7 @@ export class ConnectorsService {
    */
   private parseEndpoint(connector: string, endpoint: unknown): unknown {
     const c = this.registry.findConnector(connector);
-    if (!c) {
-      const kinds = this.registry.connectorKinds();
-      throw fail(
-        "connector",
-        `Unknown connector "${connector}"; installed connectors: ${kinds.length > 0 ? kinds.join(", ") : "none"}`,
-      );
-    }
+    if (!c) throw fail("connector", `Unknown connector "${connector}"`);
     const r = c.endpointSchema.safeParse(endpoint);
     if (!r.success) {
       throw new ApiError(
@@ -1211,21 +1205,17 @@ export class ConnectorsService {
    * at the confirm for its kind.
    */
   async kindAvailable(orgId: string, kind: string): Promise<boolean> {
-    return (
-      this.registry.findConnector(kind) !== undefined &&
-      (await this.registry.connectorKindAvailable(orgId, kind))
-    );
+    return this.registry.connectorKindAvailable(orgId, kind);
   }
 
-  /** Refuses a loaded kind whose extension is not enabled in the org (the same notion as {@link kinds}). */
+  /** Refuses a kind whose extension cannot serve this org (the same notion as {@link kinds}). */
   private async assertKindAvailable(orgId: string, kind: string): Promise<void> {
-    if (!this.registry.findConnector(kind)) return; // unknown kinds fail in parseEndpoint
-    if (!(await this.kindAvailable(orgId, kind))) {
-      throw new ApiError(
-        "connector.kind_unavailable",
-        `Connector kind "${kind}" is not enabled for this organization; enable its plugin first`,
-      );
-    }
+    if (await this.kindAvailable(orgId, kind)) return;
+    const kinds = (await this.registry.connectorKindsFor(orgId)).map(({ kind }) => kind);
+    throw fail(
+      "connector",
+      `Unknown connector "${kind}"; connectors available in this organization: ${kinds.join(", ") || "none"}`,
+    );
   }
 
   /**
@@ -1897,6 +1887,7 @@ export class ConnectorsService {
       given,
       "",
     );
+    await this.assertKindAvailable(app.org_id, app.connector);
     const endpoint = this.parseEndpoint(app.connector, merged.endpoint);
     const auth = app.auth as unknown as ConnectorAuth;
     if (auth.type === "oauth_code" && auth.discovery === "mcp") {

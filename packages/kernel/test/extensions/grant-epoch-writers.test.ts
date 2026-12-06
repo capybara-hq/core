@@ -194,6 +194,8 @@ describe("trigger coverage", () => {
     const byTable = new Map(triggers.map((row) => [row.name, row]));
     expect(read).toContain("orgs");
     expect(read).toContain("extension_revision_grants");
+    expect(read).toContain("extension_replica_status");
+    expect(read).toContain("extension_revision_grant_orgs");
     expect(read.filter((name) => !byTable.has(name))).toEqual([]);
     const text = isolatedQueries.join("\n");
     /**
@@ -232,6 +234,7 @@ describe("trigger coverage", () => {
       "heartbeat_at",
       "plugin",
       "serving_sha512",
+      "source",
       "state",
     ]);
     // Read but never a bump: a heartbeat ages with time, not with a write (a replica that stops
@@ -275,15 +278,6 @@ describe("trigger coverage", () => {
         schema.sort(),
       );
       // and every column the check reads is watched
-      if (table === "extension_replica_status") {
-        expect([...(trigger?.columns ?? [])].sort()).toEqual([
-          "plugin",
-          "serving_sha256",
-          "serving_sha512",
-          "source",
-          "state",
-        ]);
-      }
       expect(
         [...columns].filter(
           (column) =>
@@ -307,6 +301,7 @@ describe("trigger coverage", () => {
       ),
     ).toEqual({
       extension_packages: [...packageColumns].sort(),
+      extension_replica_status: ["plugin", "serving_sha256", "serving_sha512", "source", "state"],
       orgs: ["deleted_at"],
     });
   });

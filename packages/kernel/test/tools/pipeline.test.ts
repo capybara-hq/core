@@ -62,7 +62,7 @@ import { validateInput } from "../../src/tools/validate.js";
 import { eventLogFor, legacyDbFor } from "../helpers/conversations.js";
 import { truncateTables } from "../helpers/db.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
-import { eventsOf } from "../helpers/runs.js";
+import { enableExtensions, eventsOf } from "../helpers/runs.js";
 import { webCaller } from "../helpers/step-context.js";
 import { seedConnector, seedConversation } from "../helpers/tool-fixtures.js";
 import {
@@ -224,7 +224,8 @@ function pipeline(): ToolPipeline {
     eventLog,
     registry: {
       forAgent: async () => ({ tools: resolved, unavailable, hidden, toolSearch }),
-      findConnector: (kind: string) => (kind === "test" ? testConnector : undefined),
+      findEnabledConnector: async (_orgId: string, kind: string) =>
+        kind === "test" ? testConnector : undefined,
       handler: (source) =>
         source.kind === "plugin"
           ? handlers[`plugin__${source.plugin}__${source.name}`]
@@ -303,6 +304,7 @@ beforeEach(async () => {
   await redis.flushdb();
   await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.audit_events");
   seed = await seedConversation(raw);
+  await enableExtensions(raw, seed.orgId, "probe");
   runId = randomUUID();
   connectorId = await seedConnector(raw, seed.orgId, seed.accountId, {
     slug: "docs",

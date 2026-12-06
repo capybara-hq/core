@@ -1,7 +1,6 @@
 import {
   type AuthInjection,
   connectorToolKey,
-  type Logger,
   TOOL_TITLE_MAX,
   type ToolAnnotations,
   ToolError,
@@ -20,6 +19,7 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import type { KernelLogger } from "../log.js";
 import { firstOrgOwner } from "../orgs/org-owner.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { HIDDEN_FORMAT_RE } from "../text.js";
@@ -268,14 +268,14 @@ export interface DriftConnectorJobData {
 export class ToolDrift {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
-    @Inject(ToolRegistry) private readonly registry: Pick<ToolRegistry, "findConnector">,
+    @Inject(ToolRegistry) private readonly registry: Pick<ToolRegistry, "findEnabledConnector">,
     @Inject(Credentials)
     private readonly credentials: Pick<
       Credentials,
       "injection" | "onUnauthorized" | "personalHolders"
     >,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
-    @Inject(KERNEL_LOGGER) private readonly log: Logger,
+    @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     /** The maintenance queue's producer (`drift-connector` jobs). */
     @Inject(getQueueToken(MAINTENANCE_QUEUE_NAME)) private readonly queue: Pick<Queue, "add">,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
@@ -302,9 +302,12 @@ export class ToolDrift {
     /** 收到 401：OAuth 连接器在刷新锁内刷新（参数为最后一次注入的鉴权）。 */
     onUnauthorized: (last: AuthInjection | undefined) => Promise<void> = async () => {},
   ): Promise<{ specs: unknown; resources: boolean }> {
-    const c = this.registry.findConnector(connector);
+    const c = await this.registry.findEnabledConnector(orgId, connector);
     if (!c) {
-      throw new ApiError("connector.connect_failed", `The connector ${connector} is not installed`);
+      throw new ApiError(
+        "connector.connect_failed",
+        `The connector ${connector} is unavailable in this organization`,
+      );
     }
     const signal = AbortSignal.timeout(this.config.get().tools.timeoutMs);
     const injected: AuthInjection[] = [];
@@ -560,8 +563,8 @@ export class ToolDrift {
       .executeTakeFirst()) as ConnectorRow | undefined;
     if (!app) return { status: "skipped", reason: "not_found" };
     if (app.status !== "active") return { status: "skipped", reason: "inactive" };
-    if (!this.registry.findConnector(app.connector)) {
-      log.warn("tool drift check skipped: connector not installed", {
+    if (!(await this.registry.findEnabledConnector(orgId, app.connector))) {
+      log.debug("tool drift check skipped: connector unavailable in the organization", {
         orgId,
         connectorId,
         connector: app.connector,

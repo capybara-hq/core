@@ -521,6 +521,15 @@ describe("org plugin uninstall", () => {
     const ra = await installConfigured(env.boss, env, a);
     expect(ra.statusCode, ra.body).toBe(201);
     const [conn] = await liveConnectors();
+    const cid = conn?.id as string;
+    const connectorUrl = `/api/v1/orgs/${env.orgId}/connectors/${cid}`;
+    const editedEndpoint = `${env.mcp.url}?reused=1`;
+    const edit = await env.boss({
+      method: "PATCH",
+      url: connectorUrl,
+      payload: { endpoint: { url: editedEndpoint } },
+    });
+    expect(edit.statusCode, edit.body).toBe(200);
     // an agent that leaves the connector on keeps it through the switch-off
     const agent = await env.boss({
       method: "POST",
@@ -555,13 +564,19 @@ describe("org plugin uninstall", () => {
         .where("id", "=", conn?.id as string)
         .executeTakeFirstOrThrow();
     expect(await statusOf()).toEqual({ status: "disabled", disabled_by_plugin_id: a });
-    const cid = conn?.id as string;
-    const edit = await env.boss({
+    const refusedEdit = await env.boss({
       method: "PATCH",
-      url: `/api/v1/orgs/${env.orgId}/connectors/${cid}`,
-      payload: { endpoint: { url: `${env.mcp.url}?reused=1` } },
+      url: connectorUrl,
+      payload: { endpoint: { url: `${env.mcp.url}?reused=2` } },
     });
-    expect(edit.statusCode, edit.body).toBe(200);
+    expect(refusedEdit.statusCode, refusedEdit.body).toBe(400);
+    expect(refusedEdit.json().error.code).toBe("validation_failed");
+    // Model a connector whose edited endpoint was not listed before the plugin switched off.
+    await env.db
+      .updateTable("connectors")
+      .set({ tools_synced_at: null })
+      .where("id", "=", cid)
+      .executeTakeFirstOrThrow();
     const outbox = vi.spyOn(env.k.app.get(OutboxService), "add");
     // switching back on: the disabled connector is taken back (not duplicated; its slug would
     // clash) and switched back on
@@ -573,6 +588,12 @@ describe("org plugin uninstall", () => {
     expect(on.statusCode, on.body).toBe(200);
     expect((await liveConnectors()).map((c) => c.id)).toEqual([conn?.id]);
     expect(await statusOf()).toEqual({ status: "active", disabled_by_plugin_id: null });
+    const retained = await env.db
+      .selectFrom("connectors")
+      .select("endpoint")
+      .where("id", "=", cid)
+      .executeTakeFirstOrThrow();
+    expect(retained.endpoint).toMatchObject({ url: editedEndpoint });
     expect(outbox).toHaveBeenCalledWith(
       expect.objectContaining({ jobId: expect.stringContaining(`${cid}-reactivated`) }),
     );

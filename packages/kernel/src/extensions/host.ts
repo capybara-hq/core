@@ -985,6 +985,8 @@ export class ExtensionHost {
   >();
   /** 本副本写过状态行的安装记录插件（停用 / 卸载后把未加载的那行标为 unloaded）。 */
   private readonly installRows = new Map<string, { version: string; sha256: string }>();
+  /** Latest replica status writes that must be retried on the next convergence. */
+  private readonly failedStatusWrites = new Map<string, ExtensionLoadStatus>();
   /** 启用的安装记录按静态清单声明提供的能力（最近一次 {@link applyInstalls}；待定插件的 blockedBy 用）。 */
   private installProvides = new Map<ExtensionPointRef, string[]>();
   /** 已记过 error 日志的加载失败（插件名 → `<sha>:<原因>`；加载成功后清掉）。 */
@@ -2767,8 +2769,14 @@ export class ExtensionHost {
       if (s.state === "unloaded") this.installRows.delete(s.plugin);
       else this.installRows.set(s.plugin, { version: s.version, sha256: s.sha256 as string });
     }
+    await this.persistStatus(s);
+  }
+
+  private async persistStatus(s: ExtensionLoadStatus): Promise<void> {
+    this.failedStatusWrites.set(s.plugin, s);
     try {
       await this.status.write(s);
+      if (this.failedStatusWrites.get(s.plugin) === s) this.failedStatusWrites.delete(s.plugin);
     } catch (e) {
       this.log.warn("cannot write plugin replica status", { plugin: s.plugin, err: e });
     }
@@ -3148,6 +3156,7 @@ export class ExtensionHost {
    */
   converge(): Promise<void> {
     return this.serial(async () => {
+      const retryStatus = [...this.failedStatusWrites.values()];
       const loader = this.installLoader;
       const desired = (await loader?.desired()) ?? [];
       await this.refreshPolicyExpectations(desired);
@@ -3155,6 +3164,9 @@ export class ExtensionHost {
       if (loader) {
         await this.applyInstalls(loader, desired, false);
         if (this.pendingActivations.size > 0) await this.activatePendingNow();
+      }
+      for (const status of retryStatus) {
+        if (this.failedStatusWrites.get(status.plugin) === status) await this.persistStatus(status);
       }
       await this.refreshPolicyExpectations(desired);
     });
