@@ -96,13 +96,25 @@ describe("ImageViewer", () => {
     expect(percent()).toBe("50%");
   });
 
-  it("clamps the zoom to 10% .. 800%", async () => {
-    const user = userEvent.setup();
+  // Synchronous clicks, each repeated only until the zoom stops changing (14 and 21 steps of
+  // 1.25×): 90 userEvent clicks outlasted the test timeout under load, and a timed-out case kept
+  // clicking the next case's zoom buttons. The toolbar wiring is covered with userEvent above.
+  it("clamps the zoom to 10% .. 800%", () => {
     const { loaded } = show();
     loaded();
-    for (let i = 0; i < 30; i++) await user.click(screen.getByRole("button", { name: "Zoom in" }));
+    /** Clicks until a click leaves the zoom unchanged (the clamp), at most `max` times. */
+    const clickToLimit = (name: string, max: number) => {
+      const button = screen.getByRole("button", { name });
+      for (let i = 0; i < max; i++) {
+        const before = percent();
+        fireEvent.click(button);
+        if (percent() === before) return;
+      }
+      throw new Error(`${name} never reached its limit in ${max} clicks`);
+    };
+    clickToLimit("Zoom in", 30);
     expect(percent()).toBe("800%");
-    for (let i = 0; i < 60; i++) await user.click(screen.getByRole("button", { name: "Zoom out" }));
+    clickToLimit("Zoom out", 60);
     expect(percent()).toBe("10%");
   });
 
