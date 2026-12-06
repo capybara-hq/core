@@ -522,7 +522,8 @@ export class ExtensionPermissions {
       throw stale(name);
     }
     await this.assertAlwaysOnApprovalScope({ ...installed, catalogItemId: now.catalog_item_id });
-    await this.publisherOf(now.catalog_item_id, now.sha256, name);
+    const publisher = await this.publisherOf(now.catalog_item_id, now.sha256, name);
+    if (canonicalJson(publisher) !== canonicalJson(prepared.publisher)) throw stale(name);
     const outcome = await this.reviews.confirm({
       actor,
       actorTokenId: opts.actorTokenId,
