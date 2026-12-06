@@ -303,7 +303,12 @@ export function reviewLines(review: BootstrapReview, gate: BootstrapStartGate): 
     const revoked = e.revocations?.disabledKeys ?? [];
     if (revoked.length > 0) {
       out.push(
-        `  revoked: ${revoked.join(", ")}${e.serving === false ? " (it does not serve: restore with --restore)" : ""}`,
+        `  revoked: ${revoked.join(", ")}${e.serving === false ? " (it does not serve)" : ""}; --restore ${e.name} restores them`,
+      );
+    }
+    if (e.replaces !== undefined) {
+      out.push(
+        `  replaces generation ${e.replaces} (${e.replacesReason === "scope" ? "narrower scope" : "a key or realm it never reviewed"}); its revocations carry over`,
       );
     }
     const d = e.display;
@@ -406,7 +411,7 @@ export async function runBootstrapReview(
  * Exit code 0 (also when nothing was left to grant), 1 when refused or failed.
  */
 export async function runBootstrapApprove(
-  opts: BootstrapReviewOpts & { reviewHash?: string; restore?: boolean },
+  opts: BootstrapReviewOpts & { reviewHash?: string; restore?: string[] },
   log: KernelLogger,
   env: NodeJS.ProcessEnv,
   io: BootstrapIo = { stdout: process.stdout, stderr: process.stderr },
@@ -426,7 +431,7 @@ export async function runBootstrapApprove(
         hash = review.hash;
       }
       const done = await cli.bootstrapReview.approve(inputs, hash, via, {
-        ...(opts.restore === true && { restore: true }),
+        ...(opts.restore !== undefined && { restore: opts.restore }),
       });
       for (const g of done.granted) {
         io.stdout.write(`${g.name} ${g.version}: approved (grant generation ${g.generation})\n`);
@@ -440,7 +445,7 @@ export async function runBootstrapApprove(
         );
       }
       io.stdout.write(
-        `${done.granted.length > 0 ? "Approved" : "Nothing left to approve in"} the bootstrap batch ${done.hash}${via === "config" ? " (operator config)" : ""}.\n`,
+        `${done.granted.length > 0 ? "Approved" : (done.restored?.length ?? 0) > 0 ? "Restored revoked keys in" : "Nothing left to approve in"} the bootstrap batch ${done.hash}${via === "config" ? " (operator config)" : ""}.\n`,
       );
       return 0;
     });

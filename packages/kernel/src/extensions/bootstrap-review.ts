@@ -142,6 +142,8 @@ export interface BootstrapReviewEntry {
    * preseed or automatic approval; its revocations carry over.
    */
   replaces?: number;
+  /** Why it is replaced: a key or realm the grant never reviewed, or a narrower scope. */
+  replacesReason?: "review" | "scope";
   /** What the live grant withdrew (hashed with the batch). */
   revocations?: {
     disabledKeys: string[];
@@ -210,7 +212,7 @@ export class BootstrapStartGateError extends Error {
 
 export class BootstrapReviewError extends Error {
   constructor(
-    readonly code: "stale" | "incomplete",
+    readonly code: "stale" | "incomplete" | "restore",
     message: string,
   ) {
     super(message);
@@ -658,13 +660,17 @@ export class BootstrapReviewService {
     const autoRefused = live?.authority === "auto" && autoGrantRefusal() !== undefined;
     // the grant never reviewed what this review shows: a realm this host forces, or a key (one a
     // newer kernel derives from the same package)
-    const unreviewed =
+    const reviewGap =
       live !== undefined &&
       (Object.keys(unreviewedForcing({ fullAccess: display.execution.realms }, live)).length > 0 ||
-        display.rows.some((row) => !live.keys.includes(row.key)) ||
-        // a grant narrower than the batch's scope (a named grant of a plugin now builtin or
-        // required, which serves every org): reviewed again for the whole scope
-        scopeWider(scopeOf(input), live.approvalScope));
+        display.rows.some((row) => !live.keys.includes(row.key)));
+    // a grant narrower than the scope of an entry that serves every org (a named grant of a plugin
+    // now required, builtin or config-declared): reviewed again for every org. An optional pin's
+    // scope follows its catalog item, which a super admin may narrow: never compared here
+    const servesEveryOrg = input.required || input.builtin || input.origin === "config";
+    const narrower =
+      live !== undefined && servesEveryOrg && scopeWider(scopeOf(input), live.approvalScope);
+    const unreviewed = reviewGap || narrower;
     // what the live grant withdrew: part of what the operator reviews, so a preseed taken before a
     // revocation never matches after it
     const withdrawn = live &&
@@ -699,7 +705,11 @@ export class BootstrapReviewService {
         display,
         reviewHash,
         ...withdrawn,
-        ...(unreviewed && !autoRefused && { replaces: live.generation }),
+        ...(unreviewed &&
+          !autoRefused && {
+            replaces: live.generation,
+            replacesReason: reviewGap ? ("review" as const) : ("scope" as const),
+          }),
       };
     }
     const newest = await this.grants.get(revision);
@@ -710,6 +720,15 @@ export class BootstrapReviewService {
         display,
         reviewHash,
         terminal: { generation: newest.generation, state: newest.state },
+        // every key revoked one by one: what a reopened review keeps revoked (--restore lifts it)
+        ...(newest.state === "revoked" &&
+          newest.disabledKeys.length > 0 && {
+            revocations: {
+              disabledKeys: [...newest.disabledKeys].sort(),
+              retiredKeys: [...newest.retiredKeys].sort(),
+              retiredForcing: newest.retiredForcing,
+            },
+          }),
       };
     }
     const status = ungrantedStatus(display);
@@ -758,10 +777,11 @@ export class BootstrapReviewService {
     hash: string,
     via: "cli" | "config",
     /**
-     * The operator's explicit restore (`--restore`, the CLI only): the revoked keys of the
-     * reviewed entries' live grants serve again. The batch hash binds what is revoked.
+     * The operator's explicit restore (`--restore <plugin>[,…]`, the CLI only): the revoked keys of
+     * the named entries' grants serve again. Each name must be an entry the review shows with
+     * revoked keys; the batch hash binds what is revoked.
      */
-    opts: { restore?: boolean } = {},
+    opts: { restore?: readonly string[] } = {},
   ): Promise<BootstrapApproval> {
     // One batch approval at a time: replicas applying the same preseed do not audit twice
     await this.xactLock.lock("capybara.bootstrap-approve");
@@ -781,14 +801,35 @@ export class BootstrapReviewService {
         `The review hash ${hash} is stale: the bootstrap review is now ${review.hash}. Run \`capybara bootstrap review\` and approve what it shows`,
       );
     }
+    const restore = opts.restore ?? [];
+    if (restore.length > 0 && via !== "cli") {
+      throw new Error("Only the operator's CLI review restores revoked keys");
+    }
+    // each named entry must show revoked keys in the review the operator approved
+    const restorable = new Map(
+      review.entries
+        .filter((e) => (e.revocations?.disabledKeys.length ?? 0) > 0)
+        .map((e) => [e.name, e] as const),
+    );
+    const unknown = restore.filter((name) => !restorable.has(name));
+    if (unknown.length > 0) {
+      throw new BootstrapReviewError(
+        "restore",
+        `--restore names ${unknown.join(", ")}, which the review shows with no revoked key; restorable: ${[...restorable.keys()].join(", ") || "none"}`,
+      );
+    }
     const done = await this.grantAll(review, inputs, via);
-    if (!opts.restore) return done;
-    if (via !== "cli") throw new Error("Only the operator's CLI review restores revoked keys");
+    if (restore.length === 0) return done;
+    // read again: a generation this approval just opened carries the revocations it restores
+    const after = new Map((await this.review(inputs)).entries.map((e) => [e.name, e] as const));
     const restored: NonNullable<BootstrapApproval["restored"]> = [];
-    for (const e of review.entries) {
-      const keys = e.status === "granted" ? (e.revocations?.disabledKeys ?? []) : [];
-      if (keys.length === 0) continue;
+    for (const name of restore) {
+      const e = after.get(name);
+      const reviewed = restorable.get(name)?.revocations?.disabledKeys ?? [];
+      const keys = (e?.revocations?.disabledKeys ?? []).filter((key) => reviewed.includes(key));
+      if (!e || keys.length === 0) continue;
       const revision = { plugin: e.name, version: e.version, sha512: e.sha512 };
+      const generation = e.generation ?? e.terminal?.generation;
       // the install row first, then the grant (the lock order every grant writer keeps)
       await this.kdb.db
         .selectFrom("extension_installs")
@@ -796,9 +837,13 @@ export class BootstrapReviewService {
         .where("name", "=", e.name)
         .forNoKeyUpdate()
         .execute();
-      const grant = await this.grants.restoreKeys(revision, keys, null);
+      // bound to the generation and revocations read: one revoked since is never restored
+      const grant = await this.grants.restoreKeys(revision, keys, null, {
+        generation: generation as number,
+        disabledKeys: e.revocations?.disabledKeys ?? [],
+      });
       await audit(this.kdb.db, {
-        action: "extension.permissions_restored",
+        action: "extension.permission_keys_restored",
         target: e.name,
         detail: {
           version: e.version,
@@ -881,7 +926,9 @@ export class BootstrapReviewService {
               name: e.name,
               version: e.version,
               reason:
-                "its grant does not cover what this host forces now; only `capybara bootstrap approve --review-hash` or the admin console replaces it",
+                e.replacesReason === "scope"
+                  ? "its grant covers a narrower scope than every org, which this plugin serves; only `capybara bootstrap approve --review-hash` replaces it"
+                  : "its grant does not cover what this host forces now; only `capybara bootstrap approve --review-hash` or the admin console replaces it",
             });
             continue;
           }
@@ -899,6 +946,15 @@ export class BootstrapReviewService {
           continue;
         }
         throw err;
+      }
+      if (!isLive(grant.state)) {
+        // reopened with its revocations, which cover every key: it stays revoked until restored
+        skipped.push({
+          name: e.name,
+          version: e.version,
+          reason: `every key of its grant stays revoked; restore with --restore ${e.name}`,
+        });
+        continue;
       }
       await this.dbLogins?.desireOnGrant(e.name, { declared: e.origin === "config" });
       await audit(this.kdb.db, {
@@ -1059,8 +1115,9 @@ export class BootstrapReviewService {
         version: e.version,
         keys: e.revocations?.disabledKeys ?? [],
       }));
+    // the restore names exactly the entries it lists, never another plugin's revocations
     const command = review.complete
-      ? `capybara bootstrap approve --review-hash ${review.hash}${revoked.length > 0 ? " --restore" : ""}`
+      ? `capybara bootstrap approve --review-hash ${review.hash}${revoked.length > 0 ? ` --restore ${revoked.map((r) => r.name).join(",")}` : ""}`
       : "capybara bootstrap review";
     return {
       missingRequired: [...missing].sort(),

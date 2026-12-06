@@ -24,8 +24,8 @@ export type Command =
       extraManifest?: string;
       /** The reviewed batch hash; absent: the `bootstrap.approvedReviews` preseed. */
       reviewHash?: string;
-      /** Also restore the revoked keys of the reviewed entries' grants (needs --review-hash). */
-      restore?: boolean;
+      /** Also restore the revoked keys of these entries' grants (needs --review-hash). */
+      restore?: string[];
     }
   | {
       command: "admin-create";
@@ -81,13 +81,14 @@ export const USAGE = `Usage:
                                                its batch hash; --print-review prints only the
                                                hash and the bootstrap.approvedReviews entry an
                                                operator can preseed
-  capybara bootstrap approve [--review-hash <hash>] [--restore] [--dir <path>]
+  capybara bootstrap approve [--review-hash <hash>] [--restore <plugin>[,…]] [--dir <path>]
                          [--manifest <path>] [--extra-manifest <path>]
                                                Grant the reviewed batch in one transaction (a
                                                stale hash is refused); without --review-hash,
                                                the hash preseeded in bootstrap.approvedReviews;
                                                --restore (with --review-hash) also restores
-                                               the revoked keys the review lists
+                                               the revoked keys the review lists for the
+                                               named plugins
   capybara admin create --login <login> --display-name <name> [--email <email>]
                          [--if-none] [--password-file <path>]
                                                Create a super admin; reads the password
@@ -391,7 +392,16 @@ export function parseCli(argv: string[]): Command {
         "--review-hash needs the hash capybara bootstrap review prints (bootstrap:v1:<64 hex>)",
       );
     }
-    if (v.restore === true && reviewHash === undefined) {
+    const restore = v.restore
+      ?.split(",")
+      .map((name) => name.trim())
+      .filter((name) => name !== "");
+    if (v.restore !== undefined && (restore === undefined || restore.length === 0)) {
+      throw new UsageError(
+        "--restore needs the plugins to restore: --restore <plugin>[,<plugin>…]",
+      );
+    }
+    if (restore !== undefined && reviewHash === undefined) {
       throw new UsageError(
         "--restore needs --review-hash: restoring revoked keys is a review of its own",
       );
@@ -400,7 +410,7 @@ export function parseCli(argv: string[]): Command {
       command: "bootstrap-approve",
       ...paths,
       ...(reviewHash !== undefined && { reviewHash }),
-      ...(v.restore === true && { restore: true }),
+      ...(restore !== undefined && { restore }),
     };
   }
   if (rest.length > 0) throw new UsageError(`unexpected argument "${rest[0]}"`);
@@ -470,7 +480,7 @@ function parse(argv: string[]) {
       "extra-manifest": { type: "string" },
       "print-review": { type: "boolean" },
       "review-hash": { type: "string" },
-      restore: { type: "boolean" },
+      restore: { type: "string" },
       "acknowledge-full-access": { type: "string" },
       help: { type: "boolean", short: "h" },
     },

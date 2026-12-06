@@ -447,8 +447,8 @@ export class RevisionReviews {
       // an automatic grant is replaced by the store (retired before the review is recorded)
       own.authority !== "auto";
     // a new review of a revision whose live grant never reviewed a forced realm or a key replaces
-    // it, whatever scope it asks for; the old generation's revocations carry over (restoring a key
-    // is its own flow), its retired host reasons do not (this review consents to them again)
+    // it, whatever scope it asks for; the old generation's revocations carry over (a key is restored
+    // only explicitly: #1566), its retired host reasons do not (this review consents to them again)
     const reviewsRealms =
       ownReplaceable &&
       (Object.keys(unreviewedForcing(decision, own)).length > 0 ||

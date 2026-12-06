@@ -408,7 +408,8 @@ export class ExtensionRevisionGrants {
 
   /**
    * Replaces the reviewed live generation under the caller's install lock and transaction. The old
-   * generation's revocations always carry over (restoring a key is its own flow); its retirements
+   * generation's revocations always carry over (a key is restored only explicitly: `capybara bootstrap
+   * approve --restore` for the bootstrap batch, #1566 for the rest); its retirements
    * too, unless `fresh` (a new review of what this host forces now, consenting to the host reasons
    * again). Revocations covering every key that is not retired leave the generation revoked.
    */
@@ -442,9 +443,10 @@ export class ExtensionRevisionGrants {
     await this.update(live, input.approvedBy, { state: "retired" });
     let next = (await this.recordReporting(input, { superseding: true })).grant;
     const keys = new Set(next.keys);
-    // Revocations always carry over: a review never restores a key a person revoked (restoring is
-    // its own flow). A fresh review (a realm this host forces again) consents to the host reasons
-    // anew, so retirements do not carry over.
+    // Revocations always carry over: a review never restores a key a person revoked (a key is
+    // restored only explicitly: `capybara bootstrap approve --restore`, #1566 for other plugins).
+    // A fresh review (a realm this host forces again) consents to the host reasons anew, so
+    // retirements do not carry over.
     const disabled = previous.disabledKeys.filter((key) => keys.has(key));
     const retired = opts.fresh ? [] : previous.retiredKeys.filter((key) => keys.has(key));
     const retiredForcing = opts.fresh ? {} : previous.retiredForcing;
@@ -464,7 +466,8 @@ export class ExtensionRevisionGrants {
         retired_forcing: retiredForcing,
       });
     }
-    await this.advanceApprovedGeneration(next, previous.generation);
+    // the install never points at a generation that does not serve
+    if (isLive(next.state)) await this.advanceApprovedGeneration(next, previous.generation);
     return next;
   }
 
@@ -517,6 +520,16 @@ export class ExtensionRevisionGrants {
       return { grant: await this.sameReview(live, input.reviewHash), created: false };
     }
     const newest = await this.get(revision);
+    // A generation revoked key by key keeps its revocations when a review reopens it: only an
+    // explicit restore lifts them (a whole-grant revocation has none, and a review restores it)
+    if (
+      newest &&
+      newest.state === "revoked" &&
+      newest.disabledKeys.length > 0 &&
+      REVIVING_SOURCES.has(input.source)
+    ) {
+      carried = newest.disabledKeys;
+    }
     if (newest && !superseding && !REVIVING_SOURCES.has(input.source)) {
       // A revoked or retired revision comes back only through a fresh human review, never
       // through a preseed, automatic approval or continuity re-running.
@@ -669,16 +682,42 @@ export class ExtensionRevisionGrants {
   }
 
   /**
-   * Restores revoked keys of a live grant (the operator's explicit restore, `capybara bootstrap
-   * approve --restore`): they serve again; with none left revoked the grant is approved.
+   * Restores revoked keys of a revision's newest grant (the operator's explicit restore, `capybara
+   * bootstrap approve --restore <plugin>`): they serve again; with none left revoked the grant is
+   * approved. The grant is live, or revoked key by key (a whole-grant revocation needs a new
+   * review). Bound to what the operator reviewed: another generation, or revocations changed
+   * since, refuse the restore.
    */
   @Transactional()
   async restoreKeys(
     revision: RevisionIdentity,
     keys: readonly string[],
     actor: string | null,
+    expected: { generation: number; disabledKeys: readonly string[] },
   ): Promise<RevisionGrant> {
-    const row = await this.requireLive(revision);
+    const row = await this.db
+      .selectFrom("extension_revision_grants")
+      .selectAll()
+      .where(revisionIs(revision))
+      .orderBy("generation", "desc")
+      .limit(1)
+      .forUpdate()
+      .executeTakeFirst();
+    const restorable =
+      row !== undefined &&
+      (isLive(row.state) || (row.state === "revoked" && row.disabled_keys.length > 0));
+    if (
+      !row ||
+      !restorable ||
+      row.generation !== expected.generation ||
+      canonicalJson([...row.disabled_keys].sort()) !==
+        canonicalJson([...expected.disabledKeys].sort())
+    ) {
+      throw new RevisionGrantError(
+        "conflict",
+        `The grant of ${revision.plugin}@${revision.version} changed since it was reviewed; review it again`,
+      );
+    }
     const disabled = row.disabled_keys.filter((key) => !keys.includes(key));
     return this.update(row, actor, {
       state: disabled.length === 0 ? "approved" : "partially_revoked",

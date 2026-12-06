@@ -17,6 +17,7 @@ import {
   fullAccessKey,
   type NewRevisionGrant,
   purposesDigest,
+  type RevisionGrant,
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
@@ -558,6 +559,38 @@ describe("state transitions", () => {
       }
     },
   );
+
+  it("restores only what was reviewed: another revocation since refuses the restore", async () => {
+    const rev = revision("restore-bound", "1.0.0");
+    const first = await grants.record(grant(rev));
+    const [a, b] = first.keys as [string, string];
+    const revoked = await grants.revokeKeys(rev, [a], "admin");
+    // reviewed with `a` revoked; the super admin revokes `b` before the operator restores
+    await grants.revokeKeys(rev, [b], "admin");
+    await expect(
+      grants.restoreKeys(rev, [a], null, {
+        generation: revoked.generation,
+        disabledKeys: revoked.disabledKeys,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    const now = (await grants.get(rev)) as RevisionGrant;
+    const restored = await grants.restoreKeys(rev, [a], null, {
+      generation: now.generation,
+      disabledKeys: now.disabledKeys,
+    });
+    expect(restored).toMatchObject({ state: "partially_revoked", disabledKeys: [b] });
+  });
+
+  it("reopens a grant revoked key by key with its revocations: it stays revoked", async () => {
+    const rev = revision("reopen-keys", "1.0.0");
+    const first = await grants.record(grant(rev, { reviewHash: "first" }));
+    await grants.revokeKeys(rev, first.keys, "admin");
+    expect((await grants.get(rev))?.state).toBe("revoked");
+    // a plain review reopens it, but restores nothing: every key stays revoked
+    const reopened = await grants.record(grant(rev, { reviewHash: "second" }));
+    expect(reopened).toMatchObject({ generation: 2, state: "revoked" });
+    expect([...reopened.disabledKeys].sort()).toEqual([...first.keys].sort());
+  });
 
   it("replaces a live generation afresh: revocations carry over, retirements do not", async () => {
     const rev = revision("replace-fresh", "1.0.0");
