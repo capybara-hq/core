@@ -407,10 +407,10 @@ export class ExtensionRevisionGrants {
   }
 
   /**
-   * Replaces the reviewed live generation under the caller's install lock and transaction: a wider
-   * approval scope keeps the old generation's revocations and retirements; `fresh` (a new review of
-   * a revision whose grant no longer covers a forced realm) carries none over, the reviewer having
-   * consented to every key again.
+   * Replaces the reviewed live generation under the caller's install lock and transaction. The old
+   * generation's revocations always carry over (restoring a key is its own flow); its retirements
+   * too, unless `fresh` (a new review of what this host forces now, consenting to the host reasons
+   * again). Revocations covering every key that is not retired leave the generation revoked.
    */
   @Transactional({ propagation: "mandatory" })
   async replaceApprovalScope(
@@ -449,8 +449,16 @@ export class ExtensionRevisionGrants {
     const retired = opts.fresh ? [] : previous.retiredKeys.filter((key) => keys.has(key));
     const retiredForcing = opts.fresh ? {} : previous.retiredForcing;
     if (disabled.length || retired.length || Object.keys(retiredForcing).length) {
+      const remaining = next.keys.filter(
+        (key) => !disabled.includes(key) && !retired.includes(key),
+      );
       next = await this.update(await this.requireLive(input.revision), input.approvedBy, {
-        state: disabled.length ? "partially_revoked" : "approved",
+        state:
+          disabled.length === 0
+            ? "approved"
+            : remaining.length === 0
+              ? "revoked"
+              : "partially_revoked",
         disabled_keys: disabled,
         retired_keys: retired,
         retired_forcing: retiredForcing,
@@ -586,17 +594,18 @@ export class ExtensionRevisionGrants {
           .execute(),
       );
     }
-    let stored = await this.liveRow(revision, "update");
+    const stored = await this.liveRow(revision, "update");
     if (!stored) throw new RevisionGrantError("not_found", "The recorded grant is missing");
     const keep = carried.filter((key) => (stored as GrantRow).keys.includes(key));
     if (keep.length > 0) {
       // the replaced automatic generation's revocations stand
       await this.update(stored, input.approvedBy, {
-        state: "partially_revoked",
+        state: keep.length === (stored as GrantRow).keys.length ? "revoked" : "partially_revoked",
         disabled_keys: keep,
       });
-      stored = await this.liveRow(revision, "update");
-      if (!stored) throw new RevisionGrantError("not_found", "The recorded grant is missing");
+      const carriedGrant = await this.get(revision);
+      if (!carriedGrant) throw new RevisionGrantError("not_found", "The recorded grant is missing");
+      return { grant: carriedGrant, created: true };
     }
     return { grant: await this.withOrgs(stored), created: true };
   }
@@ -655,6 +664,24 @@ export class ExtensionRevisionGrants {
     );
     return this.update(row, actor, {
       state: remaining.length === 0 ? "revoked" : "partially_revoked",
+      disabled_keys: disabled,
+    });
+  }
+
+  /**
+   * Restores revoked keys of a live grant (the operator's explicit restore, `capybara bootstrap
+   * approve --restore`): they serve again; with none left revoked the grant is approved.
+   */
+  @Transactional()
+  async restoreKeys(
+    revision: RevisionIdentity,
+    keys: readonly string[],
+    actor: string | null,
+  ): Promise<RevisionGrant> {
+    const row = await this.requireLive(revision);
+    const disabled = row.disabled_keys.filter((key) => !keys.includes(key));
+    return this.update(row, actor, {
+      state: disabled.length === 0 ? "approved" : "partially_revoked",
       disabled_keys: disabled,
     });
   }

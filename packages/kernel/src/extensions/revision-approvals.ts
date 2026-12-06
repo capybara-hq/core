@@ -551,6 +551,13 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       await this.grants.setCandidate(candidate.plugin, candidate);
       return { status: "pending", reason };
     };
+    // the install row first, then the grant: the lock order every grant writer keeps
+    await this.kdb.db
+      .selectFrom("extension_installs")
+      .select("name")
+      .where("name", "=", candidate.plugin)
+      .forNoKeyUpdate()
+      .execute();
     const own = await this.grants.live(candidate);
     if (own) {
       try {
@@ -579,6 +586,12 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     const { approved } = await this.grants.installRevisions(candidate.plugin);
     const source = approved ? await this.grants.live(approved) : undefined;
     if (!approved || !source) return pending("no live grant to continue");
+    // A required or builtin plugin serves every org: a narrower grant never continues to it
+    if (source.approvalScope.mode !== "all" && (await this.servesEveryOrg(candidate.plugin))) {
+      return pending(
+        `the grant covers the ${source.approvalScope.mode} scope only; a required or builtin plugin is reviewed for every org`,
+      );
+    }
     const problem = continuityProblem(source, {
       purposes: purposes.rows,
       realms: {},
@@ -611,6 +624,19 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     }
     await this.grants.promote(candidate);
     return { status: "promoted", grant, continued: true };
+  }
+
+  /** Whether the plugin serves every org: a required install, or a live builtin catalog item. */
+  private async servesEveryOrg(plugin: string): Promise<boolean> {
+    const row = await this.kdb.db
+      .selectFrom("extension_installs as i")
+      .leftJoin("catalog_items as c", (join) =>
+        join.onRef("c.id", "=", "i.catalog_item_id").on("c.deleted_at", "is", null),
+      )
+      .select(["i.required", "c.builtin"])
+      .where("i.name", "=", plugin)
+      .executeTakeFirst();
+    return row !== undefined && (row.required || row.builtin === true);
   }
 
   /** The stored package of a revision, or undefined while its sha512 is not recorded. */

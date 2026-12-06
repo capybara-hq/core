@@ -22,6 +22,7 @@ import { ExtensionDbLogins } from "./db-logins.js";
 import type { HostIsolation } from "./execution-realm.js";
 import { deploymentConfigIsolatable } from "./isolated/admission.js";
 import { readConfiguredExtensionPackage } from "./isolated/configured-package.js";
+import { IsolationStatusReader } from "./isolated/status.js";
 import { uncoveredForcing, unreviewedForcing } from "./isolated/tier.js";
 import {
   type ExtensionPackage,
@@ -30,7 +31,7 @@ import {
   readExtensionPackage,
 } from "./package.js";
 import { type ReviewDisplay, reviewDisplay, revisionReviewHash } from "./review-hash.js";
-import { ExtensionRevisionApprovals } from "./revision-approvals.js";
+import { ExtensionRevisionApprovals, scopeWider } from "./revision-approvals.js";
 import {
   type ApprovalScope,
   type ExecutionRealm,
@@ -170,6 +171,11 @@ export interface BootstrapReview {
 export interface BootstrapStartGate {
   /** Required pins, config-declared extensions and required installs without a serving grant. */
   missingRequired: string[];
+  /**
+   * The granted entries among them that do not serve because keys of their grant were revoked
+   * (a full-access realm): `--restore` on the approve command restores them.
+   */
+  revoked?: { name: string; version: string; keys: string[] }[];
   /** The batch hash to approve, when the review is complete. */
   hash?: string;
   /** The command that clears it. */
@@ -180,6 +186,8 @@ export type ApprovalVia = "cli" | "config" | "auto";
 
 export interface BootstrapApproval {
   hash: string;
+  /** Revoked keys the operator restored (`--restore`), per entry. */
+  restored?: { name: string; version: string; keys: string[] }[];
   /** Revisions granted now. */
   granted: { name: string; version: string; generation: number }[];
   /** Revisions left without a grant, with why. */
@@ -447,10 +455,19 @@ export class BootstrapReviewService {
     @Optional()
     @Inject(ExtensionDbLogins)
     private readonly dbLogins?: Pick<ExtensionDbLogins, "desireOnGrant">,
+    /** The deployment's host profile (any live replica configured), as every permission review. */
+    @Optional()
+    @Inject(IsolationStatusReader)
+    private readonly isolation?: Pick<IsolationStatusReader, "reviewProfile">,
   ) {}
 
-  /** The host profile the review is computed for: whether the isolation supervisor is configured. */
-  host(): HostIsolation {
+  /**
+   * The host profile the review is computed for: the deployment's ({@link
+   * IsolationStatusReader.reviewProfile}: the isolation supervisor configured on any live replica),
+   * as the permission reviews and the start gate read it; without the reader, this process's config.
+   */
+  async host(): Promise<HostIsolation> {
+    if (this.isolation) return this.isolation.reviewProfile();
     return this.config.get().extensionHost.isolation ? "available" : "not_configured";
   }
 
@@ -598,7 +615,7 @@ export class BootstrapReviewService {
 
   /** The review of the collected batch against the grants as they are now (reads only). */
   async review(inputs: readonly BootstrapRevisionInput[]): Promise<BootstrapReview> {
-    const host = this.host();
+    const host = await this.host();
     const entries: BootstrapReviewEntry[] = [];
     for (const input of inputs) entries.push(await this.entry(input, host, "operator"));
     return {
@@ -644,7 +661,10 @@ export class BootstrapReviewService {
     const unreviewed =
       live !== undefined &&
       (Object.keys(unreviewedForcing({ fullAccess: display.execution.realms }, live)).length > 0 ||
-        display.rows.some((row) => !live.keys.includes(row.key)));
+        display.rows.some((row) => !live.keys.includes(row.key)) ||
+        // a grant narrower than the batch's scope (a named grant of a plugin now builtin or
+        // required, which serves every org): reviewed again for the whole scope
+        scopeWider(scopeOf(input), live.approvalScope));
     // what the live grant withdrew: part of what the operator reviews, so a preseed taken before a
     // revocation never matches after it
     const withdrawn = live &&
@@ -737,6 +757,11 @@ export class BootstrapReviewService {
     inputs: readonly BootstrapRevisionInput[],
     hash: string,
     via: "cli" | "config",
+    /**
+     * The operator's explicit restore (`--restore`, the CLI only): the revoked keys of the
+     * reviewed entries' live grants serve again. The batch hash binds what is revoked.
+     */
+    opts: { restore?: boolean } = {},
   ): Promise<BootstrapApproval> {
     // One batch approval at a time: replicas applying the same preseed do not audit twice
     await this.xactLock.lock("capybara.bootstrap-approve");
@@ -756,7 +781,37 @@ export class BootstrapReviewService {
         `The review hash ${hash} is stale: the bootstrap review is now ${review.hash}. Run \`capybara bootstrap review\` and approve what it shows`,
       );
     }
-    return this.grantAll(review, inputs, via);
+    const done = await this.grantAll(review, inputs, via);
+    if (!opts.restore) return done;
+    if (via !== "cli") throw new Error("Only the operator's CLI review restores revoked keys");
+    const restored: NonNullable<BootstrapApproval["restored"]> = [];
+    for (const e of review.entries) {
+      const keys = e.status === "granted" ? (e.revocations?.disabledKeys ?? []) : [];
+      if (keys.length === 0) continue;
+      const revision = { plugin: e.name, version: e.version, sha512: e.sha512 };
+      // the install row first, then the grant (the lock order every grant writer keeps)
+      await this.kdb.db
+        .selectFrom("extension_installs")
+        .select("name")
+        .where("name", "=", e.name)
+        .forNoKeyUpdate()
+        .execute();
+      const grant = await this.grants.restoreKeys(revision, keys, null);
+      await audit(this.kdb.db, {
+        action: "extension.permissions_restored",
+        target: e.name,
+        detail: {
+          version: e.version,
+          sha512: e.sha512,
+          generation: grant.generation,
+          restored: keys,
+          actor: "operator (cli)",
+          batchHash: review.hash,
+        },
+      });
+      restored.push({ name: e.name, version: e.version, keys });
+    }
+    return { ...done, restored };
   }
 
   /**
@@ -767,7 +822,7 @@ export class BootstrapReviewService {
   @Transactional()
   async autoApprove(inputs: readonly BootstrapRevisionInput[]): Promise<BootstrapApproval> {
     await this.xactLock.lock("capybara.bootstrap-approve");
-    const host = this.host();
+    const host = await this.host();
     const entries: BootstrapReviewEntry[] = [];
     for (const input of inputs) entries.push(await this.entry(input, host, "auto"));
     const review = { hash: bootstrapBatchHash(host, entries), host, entries, complete: true };
@@ -907,7 +962,8 @@ export class BootstrapReviewService {
           granted: done.granted.map((g) => `${g.name}@${g.version}`),
           ...(done.skipped.length > 0 && { skipped: done.skipped }),
         });
-        review = withGranted(review, done);
+        // read again: a granted entry's serving follows its recorded grant
+        review = await this.review(inputs);
       } else if (preseeded.length > 0 && !preseeded.includes(review.hash)) {
         // A preseed that matches nothing is never silent (plan task 1.3f): a warning while
         // something is pending or required is missing, else a note (nothing left to approve)
@@ -940,7 +996,8 @@ export class BootstrapReviewService {
             },
           );
         }
-        review = withGranted(review, done);
+        // read again: a granted entry's serving follows its recorded grant
+        review = await this.review(inputs);
       }
       const gate = await this.gate(review);
       if (o.enforce && gate.missingRequired.length > 0) {
@@ -988,27 +1045,30 @@ export class BootstrapReviewService {
     for (const d of installs.missingRequired) {
       missing.add(`${d.revision.plugin}@${d.revision.version}`);
     }
+    // granted but not serving: revoked keys (a realm); only an explicit restore brings them back
+    const revoked = review.entries
+      .filter(
+        (e) =>
+          (e.required || e.origin === "config") &&
+          e.status === "granted" &&
+          e.serving === false &&
+          (e.revocations?.disabledKeys.length ?? 0) > 0,
+      )
+      .map((e) => ({
+        name: e.name,
+        version: e.version,
+        keys: e.revocations?.disabledKeys ?? [],
+      }));
     const command = review.complete
-      ? `capybara bootstrap approve --review-hash ${review.hash}`
+      ? `capybara bootstrap approve --review-hash ${review.hash}${revoked.length > 0 ? " --restore" : ""}`
       : "capybara bootstrap review";
     return {
       missingRequired: [...missing].sort(),
+      ...(revoked.length > 0 && { revoked }),
       ...(review.complete && { hash: review.hash }),
       command,
     };
   }
-}
-
-/** The review after an approval granted some of its revisions (no second review is computed). */
-function withGranted(review: BootstrapReview, done: BootstrapApproval): BootstrapReview {
-  const granted = new Map(done.granted.map((g) => [`${g.name}@${g.version}`, g.generation]));
-  return {
-    ...review,
-    entries: review.entries.map((e) => {
-      const generation = granted.get(`${e.name}@${e.version}`);
-      return generation === undefined ? e : { ...e, status: "granted", generation };
-    }),
-  };
 }
 
 function skipReason(e: BootstrapReviewEntry, via: ApprovalVia): string {

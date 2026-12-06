@@ -181,6 +181,7 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
     own.authority === "auto" &&
     (input.autoRefused !== undefined || (input.authority ?? "super_admin") !== "auto");
   const ownLive = own !== undefined && isLive(own.state) && !ownAutoRefused;
+  const autoCarries = ownAutoRefused && own.disabledKeys.length > 0;
   // The live grant no longer covers a full-access realm this host forces (isolation lost, a realm
   // revoked): a new review of the whole revision replaces it
   const ownUncovered = ownLive ? unreviewedForcing(decision, own) : {};
@@ -246,12 +247,13 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
     authority,
     publisher: input.publisher,
     evidenceDigest: input.evidenceDigest,
-    // replacing the revision's own live generation (or its automatic one) shows it as the
-    // previous approval, its revocations unchanged
-    previous: scopeWidened || realmsUncovered || ownAutoRefused ? own : previous,
+    // replacing the revision's own live generation shows it as the previous approval, its
+    // revocations unchanged; an automatic one only when it carries revocations (one that merely
+    // appeared between a review and its confirm changes nothing the person reviews)
+    previous: scopeWidened || realmsUncovered || autoCarries ? own : previous,
     preserveWithdrawals: scopeWidened
       ? true
-      : realmsUncovered || ownAutoRefused
+      : realmsUncovered || autoCarries
         ? "revocations"
         : false,
   });
@@ -444,9 +446,9 @@ export class RevisionReviews {
       chosen.consent.kind === "review" &&
       // an automatic grant is replaced by the store (retired before the review is recorded)
       own.authority !== "auto";
-    // a new review of a revision whose live grant no longer covers a forced realm replaces it,
-    // whatever scope it asks for; the revocations of the old generation do not carry over: the
-    // person consented to every key of this review
+    // a new review of a revision whose live grant never reviewed a forced realm or a key replaces
+    // it, whatever scope it asks for; the old generation's revocations carry over (restoring a key
+    // is its own flow), its retired host reasons do not (this review consents to them again)
     const reviewsRealms =
       ownReplaceable &&
       (Object.keys(unreviewedForcing(decision, own)).length > 0 ||
@@ -558,6 +560,14 @@ export class RevisionReviews {
     const { rows } = grantPurposeRows(input.set, decision);
     let grant: RevisionGrant;
     let created: boolean;
+    // the install row first, then the grant: the lock order every grant writer keeps (a person's
+    // approval locks the install before it writes the grant)
+    await this.kdb.db
+      .selectFrom("extension_installs")
+      .select("name")
+      .where("name", "=", input.revision.plugin)
+      .forNoKeyUpdate()
+      .execute();
     try {
       ({ grant, created } = await this.grants.recordReporting({
         revision: input.revision,

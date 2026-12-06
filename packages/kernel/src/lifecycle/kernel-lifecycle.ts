@@ -408,9 +408,11 @@ export class KernelLifecycle
     }
     // The bootstrap review's start gate, enforcing, before any role part runs: a replica that
     // will not serve consumes no queue (kernel or extension), runs no schedule and holds no
-    // channel connection. The required pins and config-declared extensions are all known here;
-    // the pass after the bootstrap step's second pass checks again what that pass added (its
-    // optional and builtin plugins), and a refusal there closes the kernel, stopping its roles.
+    // channel connection. An extension's `ctx.bus` subscription made during the load already
+    // receives messages (the bus has no gate). The required pins and config-declared extensions are
+    // all known here; the pass after the bootstrap step's second pass checks again what that pass
+    // added (optional and builtin plugins, whose queue workers start with it), and a refusal there
+    // closes the kernel, stopping its roles.
     await this.bootstrapReview.atStart({ ...(await reviewInput()), enforce: true });
     this.checkpoint();
     // the extension queue workers the load defined start only now

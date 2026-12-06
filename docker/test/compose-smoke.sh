@@ -404,10 +404,11 @@ init_log_has "the bootstrap batch $QUICKSTART_HASH (operator config)" \
 [ "$(psql_q "SELECT count(*) FROM capybara.extension_revision_grants WHERE source <> 'operator_config'")" = "0" ] \
   || fail "a bootstrap grant was made other than from the preseed"
 # The preseed grants the batch for real (the pins declare a purpose for every permission, P1.3):
-# init approved it, every extension revision of the batch has a live grant from the preseed, and
+# init's bootstrap step applied it before its second pass (so `bootstrap approve` after it finds
+# nothing left), every extension revision of the batch has a live grant from the preseed, and
 # the start gate has nothing missing. Reviewed from api, whose environment has the preseed
 # and none of init's one-shot database URLs.
-init_log_has "Approved the bootstrap batch $QUICKSTART_HASH (operator config)." \
+[ "$(psql_q "SELECT count(*) FROM capybara.extension_revision_grants WHERE source = 'operator_config' AND state = 'approved'")" -gt 0 ] \
   || fail "init matched the preseed but granted nothing"
 review_out="$(dc exec -T api node /app/bin/capybara.mjs bootstrap review 2>&1)" \
   || fail "capybara bootstrap review failed: $review_out"

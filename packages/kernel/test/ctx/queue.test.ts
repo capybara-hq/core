@@ -31,6 +31,34 @@ afterAll(async () => {
 });
 
 describe("ctx.queue", () => {
+  it("a held worker consumes nothing until the start gate opens it", async () => {
+    let open: (() => void) | undefined;
+    const q = createQueue(box.url, "q-held", {
+      runWorkers: true,
+      startWorker: (run) => {
+        open = run;
+      },
+    });
+    queues.push(q);
+    const got: unknown[] = [];
+    q.define<{ n: number }>("work", async (d) => {
+      got.push(d);
+    });
+    await q.add("work", { n: 1 });
+    // the job waits in the queue: no worker runs it yet
+    const queue = new Queue("cap.q-held.work", { connection: { url: box.url } });
+    try {
+      expect(await queue.getWaitingCount()).toBe(1);
+    } finally {
+      await queue.close();
+    }
+    expect(open).toBeDefined();
+    expect(got).toEqual([]);
+    open?.();
+    await until(() => got.length === 1);
+    expect(got[0]).toEqual({ n: 1 });
+  });
+
   it("define + add：handler 收到数据", async () => {
     const q = mk("q-basic");
     const got: unknown[] = [];
