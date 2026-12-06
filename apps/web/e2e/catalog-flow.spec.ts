@@ -327,6 +327,8 @@ test("git marketplace: add a repository in the admin console -> refresh -> insta
     timeout: 60_000,
   });
   await expect(page.getByText("v1.0.0", { exact: true })).toBeVisible();
+  // the package's contents are on its components tab
+  await page.goto(`${detail}?tab=components`);
   const orgSkills = page.getByRole("region", { name: D.components.skills });
   await expect(orgSkills.getByText("notes", { exact: true })).toBeVisible();
 
@@ -369,7 +371,9 @@ test("git marketplace: add a repository in the admin console -> refresh -> insta
   await expect(page.getByText("v1.1.0", { exact: true })).toBeVisible();
   const facts = page.getByRole("definition");
   await expect(facts.filter({ hasText: P.status.enabled })).toBeVisible();
+  await page.goto(`${detail}?tab=components`);
   await expect(orgSkills.getByText("notes-extra", { exact: true })).toBeVisible();
+  await page.goto(detail);
 
   // Turn the unused skills-only plugin off with its Overview switch ("Disable plugin").
   await bundleSwitch(page, "笔记").click();
