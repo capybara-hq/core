@@ -1,6 +1,6 @@
 import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { SEARCH_DEBOUNCE_MS } from "../src/components/paged-table";
@@ -14,9 +14,10 @@ import {
   noContent,
   stubApi,
 } from "./support/api";
+import { enter } from "./support/input";
 import { resetNavigation } from "./support/navigation";
 import { personAvatarSrc, personInitial } from "./support/person";
-import { renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { pickOption } from "./support/select";
 
@@ -87,6 +88,10 @@ async function expectOnlyBudget(row: HTMLElement, locale: "en" | "zh") {
 }
 
 const rowOf = (name: string) => screen.getByText(name).closest("tr") as HTMLElement;
+
+// The routes' page modules load outside the 5 s per-test timeout: the first test rendering a
+// route does not pay Vite's cold transform under parallel load (issue #1582).
+beforeAll(() => preloadRoute("/settings/members"));
 
 beforeEach(() => resetNavigation("/settings/members"));
 afterEach(() => {
@@ -544,9 +549,11 @@ describe("members page: server paging (table pagination spec §2.3, §2.5)", () 
     // The search waits for typing to stop: fake timers run that wait, so load cannot outlast it
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      await userEvent
-        .setup({ advanceTimers: vi.advanceTimersByTime })
-        .type(screen.getByRole("searchbox", { name: en.members.search }), "Member 4");
+      await enter(
+        userEvent.setup({ advanceTimers: vi.advanceTimersByTime }),
+        screen.getByRole("searchbox", { name: en.members.search }),
+        "Member 4",
+      );
       await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS);
       // Member 41 is on page 3 unfiltered: it shows only once the search was read
       expect(await screen.findByText("Member 41")).toBeTruthy();
