@@ -356,6 +356,13 @@ services:
         empty_password "$${CAPYBARA_DB__MIGRATION_URL:-}" CAPYBARA_DB_OWNER_PASSWORD
         empty_password "$${CAPYBARA_DB__PROVISIONER_URL:-}" CAPYBARA_DB_PROVISIONER_PASSWORD
         empty_password "$${CAPYBARA_DB__EXTENSION_PROVISIONING_URL:-}" POSTGRES_PASSWORD
+        # An isolation-host overlay copied by an earlier docker/isolation-host/setup.sh still sets
+        # INIT_BOOTSTRAP_APPROVE and gives init no isolation config: init would review and preseed
+        # the profile without isolation. Refuse until setup.sh compose copies the current overlay.
+        if [ -n "$${INIT_BOOTSTRAP_APPROVE:-}" ] && [ -z "$${CAPYBARA_EXTENSION_HOST__ISOLATION__ENGINE_URL:-}" ]; then
+          echo "init: this isolation-host overlay predates init's isolation config; rerun docker/isolation-host/setup.sh compose, then up again" >&2
+          exit 1
+        fi
         if [ -z "$${CAPYBARA_DB__MIGRATION_URL}" ]; then
           unset CAPYBARA_DB__MIGRATION_URL
         fi
