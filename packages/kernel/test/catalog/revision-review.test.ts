@@ -895,6 +895,49 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     expect(updated).toEqual([]);
   });
 
+  it("rejects an update as stale when a third revision becomes approved after automatic promotion", async () => {
+    const plugin = "rr-third-approved";
+    const grants = k.app.get(ExtensionRevisionGrants);
+    await prepareAndGrant(plugin, "0.9.0");
+    const { approved: third } = await grants.installRevisions(plugin);
+    if (third === undefined) throw new Error("Expected a third revision with an approved grant");
+    expect(third.version).toBe("0.9.0");
+    await prepareAndGrant(plugin, "1.1.0");
+    const itemId = await catalogOnly(plugin, "1.0.0");
+    const preview = await previewTo(itemId, "1.0.0");
+
+    const permissions = k.app.get(ExtensionPermissions);
+    const prepareApproval = permissions.prepareApproval.bind(permissions);
+    const spy = vi.spyOn(permissions, "prepareApproval").mockImplementationOnce(async (...args) => {
+      const approval = await prepareApproval(...args);
+      expect(approval.prepared.display.previous?.revision.version).toBe("1.1.0");
+      await autoPromoteInstalledUpdate(plugin, "1.0.0");
+      // Change the approved revision while the installed package stays the update target.
+      await asPlatform("promote the third revision", () => grants.promote(third));
+      expect(await installRow(plugin)).toMatchObject({
+        version: "1.0.0",
+        approved_version: "0.9.0",
+      });
+      return approval;
+    });
+    try {
+      const response = await updateTo(itemId, "1.0.0", preview.diffHash, {
+        reviewHash: preview.extension.review.hash,
+        realms: preview.extension.review.acknowledge,
+      });
+      expect(response.statusCode, response.body).toBe(409);
+      expect(response.json()).toMatchObject({
+        error: { code: "extension.permission_review_stale" },
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await installRow(plugin)).toMatchObject({ version: "1.1.0" });
+    expect((await grantRows(plugin)).filter((grant) => grant.version === "1.0.0")).toMatchObject([
+      { source: "auto" },
+    ]);
+  });
+
   it("refuses a full-access acknowledgement from a personal access token on every route (#1512)", async () => {
     const created = await admin({
       method: "POST",
