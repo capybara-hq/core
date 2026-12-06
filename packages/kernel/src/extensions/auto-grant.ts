@@ -7,5 +7,9 @@ import { autoApproveRefusal, isOfficialImage } from "../config/auto-approve.js";
  * `RevisionReviews.autoGrant` both ask this one function.
  */
 export function autoGrantRefusal(): string | undefined {
-  return autoApproveRefusal({ nodeEnv: process.env.NODE_ENV, officialImage: isOfficialImage() });
+  // the image marker is a file that never changes while the process runs: checked once
+  officialImage ??= isOfficialImage();
+  return autoApproveRefusal({ nodeEnv: process.env.NODE_ENV, officialImage });
 }
+
+let officialImage: boolean | undefined;

@@ -66,8 +66,10 @@ import { REVOCATION_ENFORCED, revocationView } from "./revocation-leases.js";
  * approval of it (a revision grant, full access with one acknowledgement per realm), revocation
  * of keys or a whole grant, and the deployment-wide isolation status.
  *
- * An approval records the revision grant, which admission reads (plan task 1.5a); nothing writes
- * the legacy snapshot any more. A revocation changes the grant (its leases enforce it, 1.3e).
+ * An approval records the revision grant, which admission reads (plan task 1.5a). These routes
+ * write no legacy snapshot; the catalog import and the bootstrap step still write one, which no
+ * admission reads (the table goes with plan task 1.5a's migration). A revocation changes the
+ * grant (its leases enforce it, 1.3e).
  */
 
 /** The web page where a person confirms the installed revision's permission review. */

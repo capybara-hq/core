@@ -149,8 +149,8 @@ const supported = (r: { api_version: number }) => r.api_version === CLIENT_API_V
  * is what a live replica serves for an enabled install (`extension_replica_status.serving_sha256`,
  * heartbeat within `STALE_RECONCILE_PERIODS` reconcile intervals: the row's own package when
  * loaded, the older package still running beside a version pending approval or failed) and the
- * approved permission snapshot covers its client keys (`permissions.client` and every
- * `ui.component:<id>` of its manifest). So during an upgrade awaiting approval, or after the new
+ * live grant of that package's exact revision serves its client keys (`permissions.client` and
+ * every `ui.component:<id>` of its manifest). So during an upgrade awaiting approval, or after the new
  * version's migration / setup / import failed, the old build stays served and listed and the new
  * one is not, until a replica serves it; with no live replica nothing is (fails closed). An org
  * upload awaiting the super admin has no install, so nothing of it is served. The kill switch

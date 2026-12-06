@@ -6,23 +6,16 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { EXTENSION_ORG_COUNT_PAGE_SIZE } from "../admin/extensions.schemas.js";
-import { oweDeployedExtensionSync } from "../catalog/effect-work.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
-import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import {
-  ExtensionApprovals,
-  type PermissionSnapshot,
-  snapshotCovers,
-  writeSnapshot,
-} from "./approvals.js";
+import { ExtensionApprovals, type PermissionSnapshot } from "./approvals.js";
 import { revisionKey, servingKeysOf } from "./approved-permissions.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { readExtensionDbLoginStates } from "./db-login-state.js";
@@ -36,12 +29,7 @@ import { type ExtensionInstallRow, ExtensionInstalls } from "./installs.js";
 import { ExtensionLifecycle, PLUGINS_CHANGED_TOPIC, STALE_RECONCILE_PERIODS } from "./lifecycle.js";
 import { PluginApproveLock } from "./locks.js";
 import { ExtensionPackageError, permissionSetOfPackage, readExtensionPackage } from "./package.js";
-import {
-  buildPermissionSet,
-  diffPermissions,
-  type PermissionSet,
-  permissionKeys,
-} from "./permission-set.js";
+import { buildPermissionSet, type PermissionSet, permissionKeys } from "./permission-set.js";
 import type { ExtensionOrgCounts } from "./permission-view.js";
 import {
   type AdminExtensionView,
@@ -63,13 +51,6 @@ export { PLUGINS_CHANGED_TOPIC };
 
 /** 内容寻址的包 → 权限集合（包不可变，缓存安全；只作缓存，不是跨副本状态）。 */
 const PACKAGE_SET_CACHE_MAX = 256;
-
-/** Legacy snapshot input used while revision grant enforcement is in shadow mode. */
-export interface ApproveBody {
-  /** 安装记录的包；配置声明的插件为 null。 */
-  sha256: string | null;
-  reviewHash: string;
-}
 
 /** The kernel bus as the admin operations use it (publish only). */
 export interface PublishBus {
@@ -141,8 +122,8 @@ export class ExtensionAdmin {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** The super admin lock (identity/super-admin.ts): joins the transaction. */
-    @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
-    @Inject(PluginApproveLock) private readonly approveLock: PluginApproveLock,
+    @Inject(SuperAdminLock) readonly _adminLock: SuperAdminLock,
+    @Inject(PluginApproveLock) readonly _approveLock: PluginApproveLock,
     @Inject(ExtensionBlobs) private readonly blobs: ExtensionBlobs,
     @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
     @Inject(ExtensionApprovals) private readonly approvals: ExtensionApprovals,
@@ -164,7 +145,7 @@ export class ExtensionAdmin {
     /** The plugins' icons (admin catalog routes). */
     @Inject(PluginIcons) private readonly icons: PluginIcons,
     /** The plugin scope sync an approval of an enabled extension owes. */
-    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
+    @Inject(OutboxService) readonly _outbox: Pick<OutboxService, "add" | "addMany">,
     /** An approval wants the extension's login active; the view reads its state (split mode). */
     @Inject(ExtensionDbLogins) private readonly dbLogins: ExtensionDbLogins,
     /** Whether each extension's revision is admitted by its own grant (`pending_approval`). */
@@ -228,62 +209,6 @@ export class ExtensionAdmin {
     }
   }
 
-  /**
-   * Web approval: re-checks the super admin under the lock, compares the reviewed package
-   * (`sha256`) and permission digest (`reviewHash`), writes the snapshot (source web) and the
-   * `extension.permissions_approved` audit; after the commit publishes `kernel.plugins.changed` (a
-   * failure only warns) and waits for one reconcile on this replica (other replicas converge through
-   * the bus, the periodic job catches lost messages). Returns the view after approval.
-   * - Unknown -> `extension.not_found`;
-   * - the install record's `sha256` differs from the current one, or `reviewHash` differs from the one
-   *   recomputed now -> `extension.approval_stale`; a config-declared extension's `sha256` must be
-   *   null (otherwise `validation_failed`);
-   * - the snapshot already covers the current permission set (nothing to approve, F-N) ->
-   *   `extension.not_pending` (a snapshot the bootstrap step wrote included: the pin is consent).
-   */
-  async approve(
-    actor: string,
-    name: string,
-    body: ApproveBody,
-    opts: { actorTokenId?: string } = {},
-  ): Promise<AdminExtensionView> {
-    const s = (await this.subjects(name))[0];
-    if (!s)
-      throw new ApiError(
-        "extension.not_found",
-        `Extension ${name} is not known to this deployment`,
-      );
-    assertReadable(s);
-    if (s.install === null && body.sha256 !== null) {
-      throw new ApiError(
-        "validation_failed",
-        `Extension ${name} is declared in the startup config; approve it with sha256 null`,
-      );
-    }
-    const stale = () =>
-      new ApiError(
-        "extension.approval_stale",
-        `The permissions of extension ${name} changed since they were reviewed; review them again`,
-      );
-    if (s.install !== null && body.sha256 !== s.install.sha256) throw stale();
-    if (body.reviewHash !== reviewHash(s.set, s.warnings)) throw stale();
-
-    await this.writeApproval(actor, name, s, opts.actorTokenId, stale);
-
-    try {
-      await this.bus.publish(PLUGINS_CHANGED_TOPIC, { plugin: name });
-    } catch (err) {
-      // 快照已写入；其他副本由周期 reconcile（T14）兜底
-      this.log.warn("cannot publish plugins.changed after approval", { plugin: name, err });
-    }
-    try {
-      await this.lifecycle.reconcile(`approved:${name}`);
-    } catch (err) {
-      this.log.error("loading approved plugins on this replica failed", { plugin: name, err });
-    }
-    return this.get(name);
-  }
-
   /** After an approval committed: other replicas are told, this one reconciles. */
   async notifyApproved(name: string): Promise<void> {
     try {
@@ -296,60 +221,6 @@ export class ExtensionAdmin {
     } catch (err) {
       this.log.error("loading approved plugins on this replica failed", { plugin: name, err });
     }
-  }
-
-  @Transactional()
-  private async writeApproval(
-    actor: string,
-    name: string,
-    s: Subject,
-    actorTokenId: string | undefined,
-    stale: () => ApiError,
-  ): Promise<void> {
-    const db = this.db;
-    await this.adminLock.lockAndAuthorize(actor);
-    await this.approveLock.lock(name);
-    // The install may have moved to another package since the review (an upgrade): re-checked
-    // under its row lock
-    let enabled = s.install === null;
-    if (s.install !== null) {
-      const row = await db
-        .selectFrom("extension_installs")
-        .select(["sha256", "desired_state"])
-        .where("name", "=", name)
-        .forUpdate()
-        .executeTakeFirst();
-      if (row?.sha256 !== s.install.sha256) throw stale();
-      enabled = row.desired_state === "enabled";
-    }
-    const snapRow = await db
-      .selectFrom("extension_permission_snapshots")
-      .select(["version", "permissions"])
-      .where("plugin", "=", name)
-      .forUpdate()
-      .executeTakeFirst();
-    const snap = snapRow && {
-      version: snapRow.version,
-      permissions: snapRow.permissions as PermissionSet,
-    };
-    if (snapshotCovers(snap, s.set)) {
-      throw new ApiError(
-        "extension.not_pending",
-        `Extension ${name} ${s.version} has no new permissions awaiting approval`,
-      );
-    }
-    const { added, removed } = diffPermissions(snap?.permissions, s.set);
-    await writeSnapshot(db, name, s.version, s.set, {
-      source: "web",
-      approvedBy: actor,
-      ...(actorTokenId !== undefined && { actorTokenId }),
-      audit: { added, removed, sha256: s.install?.sha256 ?? null },
-    });
-    // the approval wants its database login active (split mode)
-    await this.dbLogins.desireOnGrant(name, { declared: s.install === undefined });
-    // Approving an enabled (or config-declared) extension lets replicas load it: a deploy, which
-    // owes its plugin's scope sync
-    if (enabled) await oweDeployedExtensionSync(this.outbox, db, name);
   }
 
   /** 配置声明 → 安装记录（与配置声明重名的安装记录不生效，不单列）。`only` 给出时只取这一个。 */
