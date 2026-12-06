@@ -124,6 +124,7 @@ type Tab = AdminPluginTab;
  * in a confirm dialog, then applies them. From the query cache (the layout
  * prefetched the reads on a first load): the item (a 404 is the not-found state); the marketplaces,
  * the catalog and the orgs are sections.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 export default function PluginDetailGate({
   itemId,

@@ -106,6 +106,15 @@ const PENDING_STATUS: Partial<
   conflict: "conflict",
 };
 
+/**
+ * The platform runs the extension: its desired state, or its status before one is recorded. The
+ * switch, the uninstall in the head's menu and the line that says why it waits all read this.
+ */
+const runsOnPlatform = (p: AdminExtension): boolean => {
+  const desiredState = p.desired?.state;
+  return desiredState === undefined ? p.status !== "disabled" : desiredState === "enabled";
+};
+
 /** The package page of an extension's canonical plugin, at one of its tabs. */
 const packageHref = (itemId: string, tab?: "versions" | "permissions") =>
   `/admin/plugins/${encodeURIComponent(itemId)}${tab === undefined ? "" : `?tab=${tab}`}`;
@@ -201,7 +210,10 @@ export function PlatformExtensionTab({
     entry === undefined
       ? null
       : (realmsOfEntry(entry, []).find((r) => r.realm === "server")?.mode ?? null);
+  // only from the inventory entry: nothing while it is read, or when the extension has none
   const runsUnder = revisionGrants(entry).find((g) => g.running && g.state !== "pending")?.version;
+  const grant: { version: string } | "waiting" | null =
+    entry === undefined ? null : runsUnder !== undefined ? { version: runsUnder } : "waiting";
   // a held-back revision's review says which private endpoint aliases it does not declare
   // (#1536): a section read only for it, nothing shown on a failed read
   const rq = extensionPermissionReviewQuery(p.name);
@@ -337,7 +349,7 @@ export function PlatformExtensionTab({
           <PermissionsFact
             extension={p}
             approval={approval}
-            runsUnder={runsUnder ?? p.snapshot?.version}
+            grant={grant}
             packageId={p.canonicalItemId ?? null}
           />
         }
@@ -394,7 +406,6 @@ export function usePlatformExtensionActions({
   const router = useRouter();
   const qc = useQueryClient();
   const installed = p.source === "install";
-  const desiredState = p.desired?.state;
   // "Uninstall and delete data" (split database mode): not for a required extension or one a
   // built-in plugin ships (bootstrap imports it again), which the kernel refuses
   const canDeleteData =
@@ -434,7 +445,7 @@ export function usePlatformExtensionActions({
     ],
     onSuccess: (next) => qc.setQueryData(fq.queryKey, next),
   });
-  const running = desiredState !== "disabled";
+  const running = runsOnPlatform(p);
   const menu = [
     ...(stored
       ? [
@@ -564,7 +575,7 @@ function DeploymentStatus({
   /** An enable the kernel refused for a single-provider point (before the list caught up). */
   const [refused, setRefused] = useState<SingleProviderBlock>();
   const desiredState = p.desired?.state;
-  const on = desiredState === undefined ? p.status !== "disabled" : desiredState === "enabled";
+  const on = runsOnPlatform(p);
   // A single-provider point another enabled extension provides: the switch stays off and the
   // line says which one to disable first, linking to it
   const blocked = desiredState === "disabled" ? (p.enableBlocked ?? refused) : undefined;
@@ -777,13 +788,16 @@ function useReasonText(): (code: string | null) => string | null {
 function PermissionsFact({
   extension: p,
   approval,
-  runsUnder,
+  grant,
   packageId,
 }: {
   extension: AdminExtension;
   approval: boolean;
-  /** The approved revision the platform runs, when known. */
-  runsUnder: string | undefined;
+  /**
+   * From the permission inventory: the approved revision the platform runs, `waiting` when none is
+   * approved yet, null while it is read or when the extension has no entry (no line then).
+   */
+  grant: { version: string } | "waiting" | null;
   /** Its plugin package; null for a deployment extension. */
   packageId: string | null;
 }) {
@@ -794,13 +808,15 @@ function PermissionsFact({
   if (packageId !== null) {
     return (
       <Stack gap={4}>
-        <Text tone={runsUnder === undefined && approval ? "warn" : "muted"}>
-          {runsUnder !== undefined
-            ? tx("runsUnder", { version: versionLabel(runsUnder) })
-            : approval
-              ? t("pendingShort")
-              : t("notApproved")}
-        </Text>
+        {grant !== null && (
+          <Text tone={grant === "waiting" && approval ? "warn" : "muted"}>
+            {grant !== "waiting"
+              ? tx("runsUnder", { version: versionLabel(grant.version) })
+              : approval
+                ? t("pendingShort")
+                : t("notApproved")}
+          </Text>
+        )}
         <Text>
           <TextLink href={packageHref(packageId, "permissions")}>
             {tx("packagePermissions")}

@@ -5501,7 +5501,7 @@
         "refresh": "Refresh",
         "noReplicas": "No replica has reported yet.",
         "actions": {
-          "uninstall": "Uninstall"
+          "uninstall": "Uninstall extension"
         },
         "uninstallNeedsDisable": "Disable the extension before uninstalling it",
         "conflictLine": "Only one {point} provider can be enabled: {others} is enabled. Disable it and {name} loads.",

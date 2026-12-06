@@ -904,8 +904,8 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       "GET /api/v1/admin/extensions",
     );
     await expectLoading("DetailPage", "v1.0.0");
-    // the head keeps its path and the 扩展 badge; the body is 运行状态 (the switch over five facts:
-    // state, replicas, version, how it runs, the package), then 扩展详情 (english-comments-ok: zh UI labels)
+    // the head keeps its path and the extension badge; the body is the run state (the switch over
+    // five facts: state, replicas, version, how it runs, the package), then the extension details
     expect(screen.getByText(en.extensionPage.badge)).toBeTruthy();
     const facts = [...document.querySelectorAll('[data-part="loading-key-value"]')].map(
       (kv) => kv.querySelectorAll('[data-part="key-value-row"]').length,

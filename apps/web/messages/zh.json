@@ -5489,7 +5489,7 @@
         "refresh": "刷新",
         "noReplicas": "还没有副本上报状态。",
         "actions": {
-          "uninstall": "卸载"
+          "uninstall": "卸载扩展"
         },
         "uninstallNeedsDisable": "卸载前须先停用",
         "conflictLine": "{point}只能启用一个提供方：{others}已启用，先停用它，{name}就会加载。",

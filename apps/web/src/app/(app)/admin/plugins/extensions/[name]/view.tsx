@@ -69,16 +69,19 @@ function DeploymentExtension({ name, orgId }: { name: string; orgId: string | nu
   // The package the extension ships in (its canonical item), for the nameplate: a section read
   const canonicalId = ext?.canonicalItemId ?? null;
   const iq = catalogItemQuery(canonicalId ?? "");
-  const pkg = useQuery({
+  const pkgRead = useQuery({
     ...iq,
     enabled: canonicalId !== null,
     retry: false,
     retryOnMount: retryOnMountOf(iq.queryKey),
-  }).data?.item;
+  });
+  const pkg = pkgRead.data?.item;
   const path = [...scope, pw("plugins", "/admin/plugins")];
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
-  if (read.kind === "loading") {
+  // the head's path and line name the package: held until its read settles, so the head does not
+  // move; a failed read draws the head without a package
+  if (read.kind === "loading" || (canonicalId !== null && pkgRead.isPending)) {
     return (
       <DetailPage
         header={{

@@ -1088,7 +1088,6 @@ describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own
     } = {},
   ) {
     return stubApi({
-      ...extra,
       ...pluginsRoutes([catalogItem()]),
       "GET /api/v1/admin/components?kind=skill": () => json(200, { components: [] }),
       "GET /api/v1/admin/components?kind=connector_template": () => json(200, { components: [] }),
@@ -1151,6 +1150,8 @@ describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own
             issues: [],
           },
         ),
+      // last: a test's own answer wins
+      ...extra,
     });
   }
   const open = async () => {
@@ -1399,6 +1400,131 @@ describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own
     ).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "Extension" })).toBeNull();
     window.history.replaceState(null, "", "/");
+  });
+
+  /** Its extension shipped by several plugins: no canonical package, this plugin one source. */
+  const shared = { ...own, canonicalItemId: null, sourceItemIds: [ITEM_ID, "other-item"] };
+
+  it("a package shipping a shared extension: ?tab=extension lands on that extension's page, its query and hash kept (Review Focus 1)", async () => {
+    itemRoutes(undefined, {}, { manifest: WITH_EXTENSION, extensions: [shared] });
+    const path = `/admin/plugins/${ITEM_ID}?tab=extension&from=inbox`;
+    resetNavigation(`/admin/plugins/${ITEM_ID}`);
+    window.history.replaceState(null, "", `${path}#capability-directory`);
+    await renderRouteWithCache(path, lastStubRoutes(), { locale: "en" });
+    await vi.waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith(
+        "/admin/plugins/extensions/crm-ext?from=inbox#capability-directory",
+      ),
+    );
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("a package with no extension opens its package page; one shipping a shared extension links to it from 组件 (Review Focus 3)", async () => {
+    // no extension: the package page, its tabs, no forward
+    itemRoutes(undefined, {}, { extensions: [] });
+    const path = `/admin/plugins/${ITEM_ID}`;
+    resetNavigation(path);
+    window.history.replaceState(null, "", path);
+    await renderRouteWithCache(path, lastStubRoutes(), { locale: "en" });
+    expect(
+      await screen.findByRole("tab", { name: en.catalog.admin.detail.tabs.permissions }),
+    ).toBeTruthy();
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(screen.queryByRole("link", { name: en.extensionPage.open })).toBeNull();
+    cleanup();
+
+    // a shared extension: the line over the contents and the extension row both open its page
+    itemRoutes(undefined, {}, { manifest: WITH_EXTENSION, extensions: [shared] });
+    resetNavigation(path);
+    await renderRouteWithCache(path, lastStubRoutes(), { locale: "en" });
+    const open = await screen.findByRole("link", {
+      name: en.catalog.admin.detail.openSharedExtension,
+    });
+    expect(open.getAttribute("href")).toBe("/admin/plugins/extensions/crm-ext");
+    expect(screen.getByRole("link", { name: en.extensionPage.open }).getAttribute("href")).toBe(
+      "/admin/plugins/extensions/crm-ext",
+    );
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("the package read still on its way holds the head (the template's loading head), then names the package", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    itemRoutes();
+    const routes = lastStubRoutes();
+    const item = routes[`GET /api/v1/admin/catalog/items/${ITEM_ID}`];
+    if (item === undefined) throw new Error("no item route");
+    const path = "/admin/plugins/extensions/crm-ext";
+    resetNavigation(path);
+    window.history.replaceState(null, "", path);
+    const { calls } = await renderRouteEmptyCache(
+      path,
+      {
+        ...routes,
+        [`GET /api/v1/admin/catalog/items/${ITEM_ID}`]: async (c) => {
+          await gate;
+          return item(c);
+        },
+      },
+      { locale: "en" },
+    );
+    // the extensions are read, the package not yet: still the loading head, no name in the path
+    await vi.waitFor(() =>
+      expect(calls.some((c) => c.url === `/api/v1/admin/catalog/items/${ITEM_ID}`)).toBe(true),
+    );
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(document.querySelector("[aria-busy='true']")).not.toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
+    await act(async () => release());
+    const nav = await screen.findByRole("navigation", { name: "Path" });
+    await vi.waitFor(() =>
+      expect(within(nav).getByRole("link", { name: "crm" }).getAttribute("href")).toBe(
+        `/admin/plugins/${ITEM_ID}`,
+      ),
+    );
+    expect(screen.getByRole("switch")).toBeTruthy();
+  });
+
+  it("扩展详情 without an inventory entry: no grant line (never the legacy snapshot), the link to the package's 权限 tab", async () => {
+    itemRoutes(
+      undefined,
+      {},
+      {
+        extensions: [
+          {
+            ...own,
+            snapshot: { version: "0.9.0", approvedAt: T, approvedBy: "a1", source: "web" },
+          },
+        ],
+      },
+    );
+    await open();
+    const details = document.getElementById("extension-details") as HTMLElement;
+    await within(details).findByRole("link", { name: en.extensionPage.packagePermissions });
+    expect(details.textContent).not.toContain("v0.9.0");
+    expect(within(details).queryByText(en.admin.extensions.approve.notApproved)).toBeNull();
+    expect(within(details).queryByText(/^Runs under the grant of/)).toBeNull();
+  });
+
+  it("a failed package read draws the head without a package", async () => {
+    itemRoutes(
+      undefined,
+      {
+        [`GET /api/v1/admin/catalog/items/${ITEM_ID}`]: () =>
+          json(500, { error: { code: "internal", message: "boom" } }),
+      },
+      {},
+    );
+    await open();
+    const path = await screen.findByRole("navigation", { name: "Path" });
+    await vi.waitFor(() => expect(path.textContent).toContain("crm-ext"));
+    const segs = [...path.querySelectorAll(".cb-pageheader-path-seg")].map((s) =>
+      s.textContent?.trim(),
+    );
+    expect(segs.at(-1)).toBe("crm-ext");
+    expect(screen.queryByText(/An extension in the plugin package/)).toBeNull();
   });
 });
 
@@ -1716,6 +1842,47 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     );
     expect(await screen.findByText(p.detail.converging)).toBeTruthy();
   });
+
+  it("a deployment extension without a package: the path is 平台 / 插件 / <name>, no package line", async () => {
+    detailRoutes(plugin());
+    await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale: "en" });
+    const path = await screen.findByRole("navigation", { name: "Path" });
+    const segs = [...path.querySelectorAll(".cb-pageheader-path-seg")].map((s) =>
+      s.textContent?.trim(),
+    );
+    // … / 插件 / demo: the plugins page links back, the extension's name is the last segment (english-comments-ok: zh UI label)
+    expect(segs.at(-1)).toBe("demo");
+    const links = within(path)
+      .getAllByRole("link")
+      .map((l) => l.getAttribute("href"));
+    expect(links.at(-1)).toBe("/admin/plugins");
+    expect(screen.getAllByText(en.extensionPage.badge).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/An extension in the plugin package/)).toBeNull();
+  });
+
+  it.each([
+    ["off (no desired state, status disabled)", "disabled", false],
+    ["on (no desired state, status enabled)", "enabled", true],
+  ] as const)(
+    "without a desired state the menu's uninstall and the status line agree: %s",
+    async (_, status, on) => {
+      detailRoutes(plugin({ desired: null, status }));
+      await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale: "en" });
+      const p = en.admin.extensions;
+      const toggle = await screen.findByRole("switch");
+      expect(toggle.getAttribute("aria-checked")).toBe(String(on));
+      if (on) {
+        expect(screen.getByText(p.detail.uninstallNeedsDisable)).toBeTruthy();
+        // the only item is the disabled uninstall: no menu
+        expect(screen.queryByRole("button", { name: en.common.moreActions })).toBeNull();
+      } else {
+        expect(screen.queryByText(p.detail.uninstallNeedsDisable)).toBeNull();
+        await userEvent.setup().click(screen.getByRole("button", { name: en.common.moreActions }));
+        const item = await screen.findByRole("menuitem", { name: p.detail.actions.uninstall });
+        expect(item.getAttribute("aria-disabled")).toBeNull();
+      }
+    },
+  );
 
   it("an enabled install: uninstall needs it off first (the status says so, no uninstall button); no upgrade", async () => {
     detailRoutes(plugin());
