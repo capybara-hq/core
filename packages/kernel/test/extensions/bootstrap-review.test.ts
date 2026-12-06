@@ -337,6 +337,41 @@ describe("bootstrap review and approve", () => {
     expect(String((banner?.granted as string[] | undefined)?.[0])).toMatch(/^rv-alpha@1\.0\.0/);
     expect(gateLogs(logs)).toEqual([]);
   });
+
+  it.each(["cli", "config"] as const)(
+    "in production the operator's approval (%s) replaces the batch's automatic grants and clears the gate",
+    async (via) => {
+      const { k } = await boot({ extensionPermissions: { autoApprove: true } });
+      const nodeEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = "production";
+      try {
+        const { service, inputs, review: r } = await review(k);
+        // an automatic grant does not count here: approvable again, and the gate names the batch
+        expect(r.entries.map((e) => [e.name, e.status])).toEqual([
+          ["rv-alpha", "approvable"],
+          ["rv-beta", "approvable"],
+        ]);
+        expect((await service.gate(r)).missingRequired).toEqual(["rv-alpha@1.0.0"]);
+        const done = await asPlatform("test approves", () => service.approve(inputs, r.hash, via));
+        expect(done.granted.map((g) => [g.name, g.generation])).toEqual([
+          ["rv-alpha", 2],
+          ["rv-beta", 2],
+        ]);
+        expect(
+          (await grants()).filter((g) => g.plugin === "rv-alpha").map((g) => [g.source, g.state]),
+        ).toEqual(
+          expect.arrayContaining([
+            ["auto", "retired"],
+            [via === "cli" ? "operator_cli" : "operator_config", "approved"],
+          ]),
+        );
+        const again = await review(k);
+        expect((await service.gate(again.review)).missingRequired).toEqual([]);
+      } finally {
+        process.env.NODE_ENV = nodeEnv;
+      }
+    },
+  );
 });
 
 describe("revocation, offline archives and config-declared extensions", () => {

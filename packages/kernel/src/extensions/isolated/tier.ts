@@ -357,6 +357,28 @@ export function uncoveredForcing(
 }
 
 /**
+ * Per full-access realm of a decision, the forcing keys a grant never reviewed (absent from its
+ * reviewed realms) or whose reason was retired: what this host forces beyond the grant's review
+ * (isolation lost since). A revoked realm is not counted: a revocation narrows a grant, and a
+ * review of a wider scope keeps it; {@link uncoveredForcing} counts both.
+ */
+export function unreviewedForcing(
+  decision: Pick<ExecutionDecision, "fullAccess">,
+  grant: Pick<GrantSurface, "realms" | "retiredForcing">,
+): Partial<Record<ExecutionRealm, string[]>> {
+  const out: Partial<Record<ExecutionRealm, string[]>> = {};
+  for (const realm of EXECUTION_REALMS) {
+    const forcing = decision.fullAccess[realm];
+    if (!forcing) continue;
+    const reviewed = new Set(grant.realms[realm] ?? []);
+    const retired = new Set(grant.retiredForcing[realm] ?? []);
+    const missing = forcing.filter((key) => !reviewed.has(key) || retired.has(key));
+    if (missing.length > 0) out[realm] = missing;
+  }
+  return out;
+}
+
+/**
  * The shadow execution decision of one installed revision (plan task 1.3b; rollout fence "shadow
  * mode until 1.5a"): computed and reported, never refused. `keys` are the revision's canonical
  * permission keys; `grant` is its newest grant generation (any state), if any.

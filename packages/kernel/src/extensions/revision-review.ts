@@ -18,6 +18,7 @@ import {
 } from "./execution-realm.js";
 import { deploymentConfigIsolatable } from "./isolated/admission.js";
 import { IsolationStatusReader } from "./isolated/status.js";
+import { unreviewedForcing } from "./isolated/tier.js";
 import type { ExtensionPackage } from "./package.js";
 import { type PermissionSet, permissionKeys } from "./permission-set.js";
 import {
@@ -174,7 +175,11 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
   const previous = refusedAuto(input.previous) ? undefined : input.previous;
   const ownAutoRefused = own !== undefined && isLive(own.state) && refusedAuto(own);
   const ownLive = own !== undefined && isLive(own.state) && !ownAutoRefused;
-  const scopeWidened = ownLive && scopeWider(approvalScope, own.approvalScope);
+  // The live grant no longer covers a full-access realm this host forces (isolation lost, a realm
+  // revoked): a new review of the whole revision replaces it
+  const ownUncovered = ownLive ? unreviewedForcing(decision, own) : {};
+  const realmsUncovered = Object.keys(ownUncovered).length > 0;
+  const scopeWidened = ownLive && !realmsUncovered && scopeWider(approvalScope, own.approvalScope);
   const lower =
     previous !== undefined &&
     semver.valid(input.revision.version) !== null &&
@@ -186,23 +191,27 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
       ? `its grant was made by automatic approval, which does not count here (${input.autoRefused}); review it`
       : own !== undefined && !ownLive
         ? `its grant is ${own.state}; only a new review restores it`
-        : scopeWidened
-          ? `the live grant of this revision covers the ${own.approvalScope.mode} scope only; review the ${approvalScope.mode} scope`
-          : // a rollback is served only under the selected revision's own grant, never continuity
-            lower
-            ? "a version below the approved one is a rollback: it needs its own grant"
-            : previous
-              ? continuityProblem(previous, {
-                  purposes: rows,
-                  realms: decision.fullAccess,
-                  approvalScope,
-                  publisher: input.publisher,
-                })
-              : refusedAuto(input.previous)
-                ? `the approved revision's grant was made by automatic approval, which does not count here (${input.autoRefused})`
-                : "there is no approved revision to continue";
+        : realmsUncovered
+          ? `its grant does not cover full access for ${Object.entries(ownUncovered)
+              .map(([realm, keys]) => `${realm} (${(keys ?? []).join(", ")})`)
+              .join(", ")}; review it`
+          : scopeWidened
+            ? `the live grant of this revision covers the ${own.approvalScope.mode} scope only; review the ${approvalScope.mode} scope`
+            : // a rollback is served only under the selected revision's own grant, never continuity
+              lower
+              ? "a version below the approved one is a rollback: it needs its own grant"
+              : previous
+                ? continuityProblem(previous, {
+                    purposes: rows,
+                    realms: decision.fullAccess,
+                    approvalScope,
+                    publisher: input.publisher,
+                  })
+                : refusedAuto(input.previous)
+                  ? `the approved revision's grant was made by automatic approval, which does not count here (${input.autoRefused})`
+                  : "there is no approved revision to continue";
   const consent: RevisionReview["consent"] =
-    ownLive && !scopeWider(approvalScope, own.approvalScope)
+    ownLive && !realmsUncovered && !scopeWider(approvalScope, own.approvalScope)
       ? { kind: "granted", generation: own.generation }
       : problem === undefined
         ? { kind: "continuity" }
@@ -225,7 +234,7 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
     authority,
     publisher: input.publisher,
     evidenceDigest: input.evidenceDigest,
-    previous: scopeWidened ? own : previous,
+    previous: scopeWidened || realmsUncovered ? own : previous,
     preserveWithdrawals: scopeWidened,
   });
   const blocked =
@@ -411,19 +420,27 @@ export class RevisionReviews {
       ...(continuing && { continuedFrom: previous.revision }),
       approvedBy: input.actor,
     };
-    const replaced =
-      input.replaceScope &&
-      own &&
+    const ownReplaceable =
+      own !== undefined &&
       isLive(own.state) &&
       chosen.consent.kind === "review" &&
-      !(own.authority === "auto" && autoRefused !== undefined) &&
-      scopeWider(input.approvalScope, own.approvalScope)
+      !(own.authority === "auto" && autoRefused !== undefined);
+    // a new review of a revision whose live grant no longer covers a forced realm replaces it,
+    // whatever scope it asks for; the revocations of the old generation do not carry over: the
+    // person consented to every key of this review
+    const reviewsRealms =
+      ownReplaceable && Object.keys(unreviewedForcing(decision, own)).length > 0;
+    const replaced =
+      ownReplaceable &&
+      (reviewsRealms || (input.replaceScope && scopeWider(input.approvalScope, own.approvalScope)))
         ? own
         : undefined;
     let grant: RevisionGrant;
     try {
       grant = replaced
-        ? await this.grants.replaceApprovalScope(record, replaced, input.actorTokenId)
+        ? await this.grants.replaceApprovalScope(record, replaced, input.actorTokenId, {
+            fresh: reviewsRealms,
+          })
         : await this.grants.record(record);
     } catch (err) {
       if (err instanceof RevisionGrantError) {

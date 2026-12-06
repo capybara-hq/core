@@ -316,6 +316,16 @@ function toGrant(row: GrantRow, orgs: readonly string[]): RevisionGrant {
 const LIVE_STATES = ["approved", "partially_revoked"] as const;
 /** The sources that may open a new generation after a revocation or retirement: human review. */
 const REVIVING_SOURCES: ReadonlySet<GrantSource> = new Set(["review", "operator_cli"]);
+
+/**
+ * The sources that may replace a live automatic grant that does not count here: human review and
+ * the operator (the CLI, or a preseed in the config).
+ */
+const SUPERSEDING_AUTO: ReadonlySet<GrantSource> = new Set([
+  "review",
+  "operator_cli",
+  "operator_config",
+]);
 const SCOPE_BREADTH = { named: 0, optional: 1, all: 2 } as const;
 
 /** What a continuation proposes: compared with the live source grant by {@link continuityProblem}. */
@@ -396,15 +406,23 @@ export class ExtensionRevisionGrants {
     return (await this.recordReporting(input)).grant;
   }
 
-  /** Replaces the reviewed live generation under the caller's install lock and transaction. */
+  /**
+   * Replaces the reviewed live generation under the caller's install lock and transaction: a wider
+   * approval scope keeps the old generation's revocations and retirements; `fresh` (a new review of
+   * a revision whose grant no longer covers a forced realm) carries none over, the reviewer having
+   * consented to every key again.
+   */
   @Transactional({ propagation: "mandatory" })
   async replaceApprovalScope(
     input: NewRevisionGrant,
     expected: RevisionGrant,
     actorTokenId?: string,
+    opts: { fresh?: boolean } = {},
   ): Promise<RevisionGrant> {
     const human = input.source === "review" && input.approvedBy !== null;
-    const operator = input.source === "operator_cli" && input.approvedBy === null;
+    const operator =
+      (input.source === "operator_cli" || input.source === "operator_config") &&
+      input.approvedBy === null;
     if (actorTokenId !== undefined || (!human && !operator)) {
       throw new RevisionGrantError("invalid", "Replacing a live scope grant needs human consent");
     }
@@ -422,7 +440,11 @@ export class ExtensionRevisionGrants {
       throw new RevisionGrantError("conflict", "The live grant changed while reviewing its scope");
     }
     await this.update(live, input.approvedBy, { state: "retired" });
-    let next = await this.record(input);
+    let next = (await this.recordReporting(input, { superseding: true })).grant;
+    if (opts.fresh) {
+      await this.advanceApprovedGeneration(next, previous.generation);
+      return next;
+    }
     const keys = new Set(next.keys);
     const disabled = previous.disabledKeys.filter((key) => keys.has(key));
     const retired = previous.retiredKeys.filter((key) => keys.has(key));
@@ -434,16 +456,20 @@ export class ExtensionRevisionGrants {
         retired_forcing: previous.retiredForcing,
       });
     }
-    // Only advance a pointer that already approved this exact revision and generation.
+    await this.advanceApprovedGeneration(next, previous.generation);
+    return next;
+  }
+
+  /** Only advance a pointer that already approved this exact revision and generation. */
+  private async advanceApprovedGeneration(next: RevisionGrant, from: number): Promise<void> {
     await this.db
       .updateTable("extension_installs")
       .set({ approved_generation: next.generation })
       .where("name", "=", next.revision.plugin)
       .where("approved_version", "=", next.revision.version)
       .where("approved_sha512", "=", next.revision.sha512)
-      .where("approved_generation", "=", previous.generation)
+      .where("approved_generation", "=", from)
       .execute();
-    return next;
   }
 
   /**
@@ -454,6 +480,8 @@ export class ExtensionRevisionGrants {
   @Transactional()
   async recordReporting(
     input: NewRevisionGrant,
+    /** The caller retired the live generation it replaces (internal: replaceApprovalScope). */
+    internal: { superseding?: boolean } = {},
   ): Promise<{ grant: RevisionGrant; created: boolean }> {
     if (input.source === "auto") {
       // Defense in depth behind the config refusal: automatic approval never writes a grant in
@@ -464,18 +492,21 @@ export class ExtensionRevisionGrants {
     const { purposes, realms, keys } = normalize(input);
     const { revision } = input;
     const live = await this.liveRow(revision, "update");
-    if (live && live.authority === "auto" && REVIVING_SOURCES.has(input.source)) {
-      // A person's review supersedes an automatic grant that does not count here (production or
-      // an official image): the automatic one is retired and the review opens the next generation.
+    let superseding = internal.superseding === true;
+    if (live && live.authority === "auto" && SUPERSEDING_AUTO.has(input.source)) {
+      // A person's or the operator's review supersedes an automatic grant that does not count here
+      // (production or an official image): the automatic one is retired and the review opens the
+      // next generation.
       if (autoGrantRefusal() === undefined) {
         return { grant: await this.sameReview(live, input.reviewHash), created: false };
       }
       await this.update(live, input.approvedBy, { state: "retired" });
+      superseding = true;
     } else if (live) {
       return { grant: await this.sameReview(live, input.reviewHash), created: false };
     }
     const newest = await this.get(revision);
-    if (newest && !REVIVING_SOURCES.has(input.source)) {
+    if (newest && !superseding && !REVIVING_SOURCES.has(input.source)) {
       // A revoked or retired revision comes back only through a fresh human review, never
       // through a preseed, automatic approval or continuity re-running.
       throw new RevisionGrantError(

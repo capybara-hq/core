@@ -229,6 +229,29 @@ describe("buildRevisionReview: re-consent matrix", () => {
     expect(review({ previous: previousGrant(auto) }).consent).toEqual({ kind: "continuity" });
   });
 
+  it("reviews again a revision whose grant does not cover what this host forces now", () => {
+    // reviewed on a host with isolation: no full access in the grant
+    const own = previousGrant({
+      revision: { plugin: "p", version: "1.1.0", sha512: sha("2") },
+      keys: previousGrant().keys.filter((key) => !key.startsWith("execution.full-access:")),
+      realms: {},
+    });
+    expect(review({ own, host: "available" }).consent).toEqual({ kind: "granted", generation: 1 });
+    // the host lost isolation: server full access is forced by host.no-isolation
+    const lost = review({ own, host: "not_configured" });
+    expect(lost.consent).toEqual({
+      kind: "review",
+      reason: "its grant does not cover full access for server (host.no-isolation); review it",
+    });
+    expect(lost.acknowledge).toEqual(["server"]);
+    // a retired host reason is not covered either
+    const retired = previousGrant({
+      revision: { plugin: "p", version: "1.1.0", sha512: sha("2") },
+      retiredForcing: { server: ["host.no-isolation"] },
+    });
+    expect(review({ own: retired }).consent).toMatchObject({ kind: "review" });
+  });
+
   it("reviews a downgrade: a rollback never continues", () => {
     const r = review({ revision: { plugin: "p", version: "0.9.0", sha512: sha("0") } });
     expect(r.consent).toEqual({
