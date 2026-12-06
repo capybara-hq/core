@@ -834,10 +834,15 @@ export class BootstrapReviewService {
     declared: boolean;
     resolveFrom?: string | undefined;
     enforce?: boolean;
+    /**
+     * Fetch pins the package store and the offline directory lack (the CLI's bootstrap, as its
+     * `bootstrap approve` does); a kernel start never does (offline).
+     */
+    network?: boolean;
   }): Promise<(BootstrapStartGate & { granted: number }) | undefined> {
     let granted = 0;
     try {
-      const inputs = await this.collect({ ...o, network: false });
+      const inputs = await this.collect({ ...o, network: o.network ?? false });
       let review = await this.review(inputs);
       const cfg = this.config.get();
       const pending = () => review.entries.some((e) => e.status === "approvable");

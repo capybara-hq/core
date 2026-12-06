@@ -177,6 +177,9 @@ export async function runBootstrap(
             manifest,
             dir: bootstrapDirOf(cli.config, opts.dir),
             declared: true,
+            // the batch's optional pins the first pass could not install are fetched, so the
+            // review is complete and matches the preseed (as `bootstrap approve` reads it)
+            network: true,
           });
         },
       );
