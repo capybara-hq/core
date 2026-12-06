@@ -20,7 +20,10 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { writeSnapshot } from "../../src/extensions/approvals.js";
-import { approvedClientBuild } from "../../src/extensions/approved-permissions.js";
+import {
+  approvedClientBuild,
+  deployedPluginsDeclaringHook,
+} from "../../src/extensions/approved-permissions.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { readIsolatedGrant } from "../../src/extensions/isolated/authorization.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
@@ -144,6 +147,8 @@ describe("trigger coverage", () => {
         });
     const isolatedQueries = [...queries];
     await readGrantSurfacesBySha256(compileDb, ["sha"]);
+    // the deployed revision's grant (replica rows bound by the revision they serve)
+    await deployedPluginsDeclaringHook(compileDb, "run.end");
     await compileDb
       .selectFrom("extension_client_builds as build")
       .select("build.plugin")
@@ -190,24 +195,43 @@ describe("trigger coverage", () => {
     expect(read).toContain("extension_revision_grants");
     expect(read.filter((name) => !byTable.has(name))).toEqual([]);
     const text = isolatedQueries.join("\n");
-    const packageColumns = new Set<string>();
-    for (const query of queries) {
-      const aliases = new Set(
-        [
-          ...query.matchAll(
-            /\b(?:from|join)\s+(?:"capybara"\.)?"extension_packages"\s+as\s+"([a-z_][a-z0-9_]*)"/gi,
-          ),
-        ].map((match) => match[1]),
-      );
-      // Kysely quotes identifiers. The client predicates also write qualified columns directly.
-      for (const [, quotedAlias, bareAlias, quotedColumn, bareColumn] of query.matchAll(
-        /(?:"([a-z_][a-z0-9_]*)"|\b([a-z_][a-z0-9_]*))\.(?:"([a-z_][a-z0-9_]*)"|([a-z_][a-z0-9_]*)\b)/g,
-      )) {
-        const column = quotedColumn ?? bareColumn;
-        if (column !== undefined && aliases.has(quotedAlias ?? bareAlias))
-          packageColumns.add(column);
+    /**
+     * The columns the grant check reads of `table`, by the aliases it is read under: a bare column
+     * name may belong to another table (several tables have `version`, `sha256`, `plugin`).
+     */
+    const columnsOf = (table: string): Set<string> => {
+      const columns = new Set<string>();
+      for (const query of queries) {
+        const aliases = new Set(
+          [
+            ...query.matchAll(
+              new RegExp(
+                `\\b(?:from|join)\\s+(?:"capybara"\\.)?"${table}"\\s+as\\s+"([a-z_][a-z0-9_]*)"`,
+                "gi",
+              ),
+            ),
+          ].map((match) => match[1]),
+        );
+        // Kysely quotes identifiers. The client predicates also write qualified columns directly.
+        for (const [, quotedAlias, bareAlias, quotedColumn, bareColumn] of query.matchAll(
+          /(?:"([a-z_][a-z0-9_]*)"|\b([a-z_][a-z0-9_]*))\.(?:"([a-z_][a-z0-9_]*)"|([a-z_][a-z0-9_]*)\b)/g,
+        )) {
+          const column = quotedColumn ?? bareColumn;
+          if (column !== undefined && aliases.has(quotedAlias ?? bareAlias)) columns.add(column);
+        }
       }
-    }
+      return columns;
+    };
+    // the tables whose trigger watches only some columns: matched by alias, not by bare name
+    const aliased = new Map(
+      ["extension_packages", "extension_replica_status"].map((t) => [t, columnsOf(t)] as const),
+    );
+    const packageColumns = aliased.get("extension_packages") as Set<string>;
+    expect([...(aliased.get("extension_replica_status") ?? [])].sort()).toEqual([
+      "plugin",
+      "serving_sha512",
+      "state",
+    ]);
     expect([...packageColumns].sort()).toEqual(["name", "section", "sha256", "sha512", "version"]);
     for (const table of read) {
       const trigger = byTable.get(table);
@@ -226,23 +250,37 @@ describe("trigger coverage", () => {
         expect({ table, insert: (trigger.type & 4) !== 0 }).toEqual({ table, insert: true });
       // A column ignored by the trigger function is never read by the grant check.
       for (const column of trigger.args) {
-        const isRead =
-          table === "extension_packages"
-            ? packageColumns.has(column)
-            : new RegExp(`"?${column}"?\\b`).test(text);
+        const isRead = aliased.get(table)?.has(column) ?? new RegExp(`"?${column}"?\\b`).test(text);
         expect({ table, column, read: isRead }).toEqual({ table, column, read: false });
       }
     }
-    const packageTrigger = byTable.get("extension_packages");
-    expect(packageTrigger).toBeDefined();
-    const packageSchema = (
-      await sql<{ column_name: string }>`
-        SELECT column_name FROM information_schema.columns
-        WHERE table_schema = 'capybara' AND table_name = 'extension_packages'`.execute(raw)
-    ).rows.map((row) => row.column_name);
-    expect([...(packageTrigger?.columns ?? []), ...(packageTrigger?.args ?? [])].sort()).toEqual(
-      packageSchema.sort(),
-    );
+    // every column of these tables is classified: watched by the trigger, or ignored as never read
+    for (const [table, columns] of aliased) {
+      const trigger = byTable.get(table);
+      expect(trigger, table).toBeDefined();
+      const schema = (
+        await sql<{ column_name: string }>`
+          SELECT column_name FROM information_schema.columns
+          WHERE table_schema = 'capybara' AND table_name = ${table}`.execute(raw)
+      ).rows.map((row) => row.column_name);
+      expect([...(trigger?.columns ?? []), ...(trigger?.args ?? [])].sort(), table).toEqual(
+        schema.sort(),
+      );
+      // and every column the check reads is watched
+      if (table === "extension_replica_status") {
+        expect([...(trigger?.columns ?? [])].sort()).toEqual([
+          "plugin",
+          "serving_sha256",
+          "serving_sha512",
+          "source",
+          "state",
+        ]);
+      }
+      expect(
+        [...columns].filter((column) => !(trigger?.columns ?? []).includes(column)),
+        table,
+      ).toEqual([]);
+    }
     const truncating = (
       await sql<{ name: string }>`
         SELECT c.relname AS name FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
