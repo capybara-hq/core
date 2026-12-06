@@ -1,12 +1,13 @@
 import { findNestedBoxes } from "@capybara-hq/design/reference";
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
+import { enter } from "./support/input";
 import { resetNavigation, router } from "./support/navigation";
-import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { fieldOptionLabels, optionValues, pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
@@ -140,6 +141,10 @@ const PLUGINS = [
   },
 ];
 
+// The routes' page modules load outside the 5 s per-test timeout: the first test rendering a
+// route does not pay Vite's cold transform under parallel load (issue #1582).
+beforeAll(() => preloadRoute("/channels", "/channels/ch1", "/channels/new"));
+
 beforeEach(() => resetNavigation("/channels"));
 afterEach(() => {
   cleanup();
@@ -264,7 +269,7 @@ describe("the channels page is a card list (maintainer decision 2026-11-08)", ()
 });
 
 describe("新建渠道连接（FormPage）", () => {
-  it("只列已启用的渠道插件；按 schema 填表 → POST channels，密钥随创建提交", async () => {
+  it("只列已启用的渠道插件：the form page offers the enabled channel plugins only", async () => {
     const calls = stubApi({
       [`GET ${BASE}/extensions`]: () => json(200, { extensions: PLUGINS }),
       [`GET ${BASE}/agents`]: () => json(200, { agents: AGENTS }),
@@ -275,22 +280,41 @@ describe("新建渠道连接（FormPage）", () => {
     });
     const { container } = await renderNew();
     expect(container.querySelector('[data-template="FormPage"]')).not.toBeNull();
+    const pluginSelect = await screen.findByRole("combobox", {
+      name: new RegExp(`^${en.channels.form.pluginLabel}`),
+    });
+    // todo offers no channel and slack is not enabled
+    expect(await optionValues(pluginSelect)).toEqual(["", "fake-im"]);
+  });
+
+  it("按 schema 填表 → POST channels，密钥随创建提交", async () => {
+    const calls = stubApi({
+      [`GET ${BASE}/extensions`]: () => json(200, { extensions: PLUGINS }),
+      [`GET ${BASE}/agents`]: () => json(200, { agents: AGENTS }),
+      [`GET ${BASE}/channels/schema/fake-im`]: () =>
+        json(200, { plugin: "fake-im", schema: SCHEMA }),
+      [`POST ${BASE}/channels`]: (c) =>
+        json(201, { channel: { ...CHANNEL, ...(bodyOf(c) as object) } }),
+    });
+    await renderNew();
     const f = en.channels.form;
     const pluginSelect = await screen.findByRole("combobox", {
       name: new RegExp(`^${f.pluginLabel}`),
     });
-    const options = await optionValues(pluginSelect);
-    // todo 不提供 channel、slack 未启用
-    expect(options).toEqual(["", "fake-im"]);
     const user = userEvent.setup();
     await pickOption(pluginSelect, "fake-im", user);
-    await user.type(
+    await enter(
+      user,
       screen.getByRole("textbox", { name: new RegExp(`^${f.nameLabel}`) }),
       "Acme Bot",
     );
-    await user.type(await screen.findByRole("textbox", { name: /^platformUrl/ }), "http://im.test");
-    await user.type(screen.getByRole("textbox", { name: /^appId/ }), "cli_acme");
-    await user.type(screen.getByLabelText(/^appSecret/), "acme-secret");
+    await enter(
+      user,
+      await screen.findByRole("textbox", { name: /^platformUrl/ }),
+      "http://im.test",
+    );
+    await enter(user, screen.getByRole("textbox", { name: /^appId/ }), "cli_acme");
+    await enter(user, screen.getByLabelText(/^appSecret/), "acme-secret");
     await pickOption(
       screen.getByRole("combobox", { name: new RegExp(`^${f.agentLabel}`) }),
       "ag1",
@@ -345,10 +369,14 @@ describe("新建渠道连接（FormPage）", () => {
       "fake-im",
       user,
     );
-    await user.type(screen.getByRole("textbox", { name: new RegExp(`^${f.nameLabel}`) }), "Bot");
-    await user.type(await screen.findByRole("textbox", { name: /^platformUrl/ }), "http://im.test");
-    await user.type(screen.getByRole("textbox", { name: /^appId/ }), "cli");
-    await user.type(screen.getByLabelText(/^appSecret/), "bad-secret");
+    await enter(user, screen.getByRole("textbox", { name: new RegExp(`^${f.nameLabel}`) }), "Bot");
+    await enter(
+      user,
+      await screen.findByRole("textbox", { name: /^platformUrl/ }),
+      "http://im.test",
+    );
+    await enter(user, screen.getByRole("textbox", { name: /^appId/ }), "cli");
+    await enter(user, screen.getByLabelText(/^appSecret/), "bad-secret");
     await pickOption(
       screen.getByRole("combobox", { name: new RegExp(`^${f.agentLabel}`) }),
       "ag1",
@@ -417,13 +445,18 @@ describe("the channel form opened from an agent page", () => {
       "fake-im",
       user,
     );
-    await user.type(
+    await enter(
+      user,
       screen.getByRole("textbox", { name: new RegExp(`^${en.channels.form.nameLabel}`) }),
       "Bot",
     );
-    await user.type(await screen.findByRole("textbox", { name: /^platformUrl/ }), "http://im.test");
-    await user.type(screen.getByRole("textbox", { name: /^appId/ }), "cli");
-    await user.type(screen.getByLabelText(/^appSecret/), "secret");
+    await enter(
+      user,
+      await screen.findByRole("textbox", { name: /^platformUrl/ }),
+      "http://im.test",
+    );
+    await enter(user, screen.getByRole("textbox", { name: /^appId/ }), "cli");
+    await enter(user, screen.getByLabelText(/^appSecret/), "secret");
     if (!agentPreset) {
       await pickOption(
         screen.getByRole("combobox", { name: new RegExp(`^${en.channels.form.agentLabel}`) }),
@@ -603,7 +636,7 @@ describe("渠道连接详情（DetailPage）", () => {
     const save = screen.getByRole("button", { name: d.saveCredentials });
     expect(save).toHaveProperty("disabled", true);
     await user.click(screen.getByRole("button", { name: "Replace appSecret" }));
-    await user.type(secret, "rotated-secret");
+    await enter(user, secret, "rotated-secret");
     await user.click(save);
     await vi.waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
     expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({
@@ -664,7 +697,7 @@ describe("渠道连接详情（DetailPage）", () => {
     );
     const token = await screen.findByLabelText(/^webhookToken/);
     expect(save).toHaveProperty("disabled", true);
-    await user.type(token, "hook-secret");
+    await enter(user, token, "hook-secret");
     await vi.waitFor(() => expect(save).toHaveProperty("disabled", false));
     await user.click(save);
     await vi.waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
@@ -700,7 +733,7 @@ describe("渠道连接详情（DetailPage）", () => {
     );
     await user.click(screen.getByRole("button", { name: d.delete }));
     const dialog = await screen.findByRole("dialog");
-    await user.type(within(dialog).getByRole("textbox"), "Acme Bot");
+    await enter(user, within(dialog).getByRole("textbox"), "Acme Bot");
     await user.click(within(dialog).getByRole("button", { name: d.delete }));
     await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith("/channels"));
     expect(calls.some((c) => c.method === "DELETE")).toBe(true);
@@ -1051,13 +1084,18 @@ describe("channel mutations update the cache", () => {
       "fake-im",
       user,
     );
-    await user.type(
+    await enter(
+      user,
       screen.getByRole("textbox", { name: new RegExp(`^${en.channels.form.nameLabel}`) }),
       "Bot",
     );
-    await user.type(await screen.findByRole("textbox", { name: /^platformUrl/ }), "http://im.test");
-    await user.type(screen.getByRole("textbox", { name: /^appId/ }), "cli");
-    await user.type(screen.getByLabelText(/^appSecret/), "secret");
+    await enter(
+      user,
+      await screen.findByRole("textbox", { name: /^platformUrl/ }),
+      "http://im.test",
+    );
+    await enter(user, screen.getByRole("textbox", { name: /^appId/ }), "cli");
+    await enter(user, screen.getByLabelText(/^appSecret/), "secret");
     await user.click(screen.getByRole("button", { name: en.channels.form.submit }));
     await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith("/channels/ch1"));
     expect(listState(client)).toBe(true);
@@ -1075,7 +1113,7 @@ describe("channel mutations update the cache", () => {
     await user.click(screen.getByRole("tab", { name: d.tabs.settings }));
     await user.click(screen.getByRole("button", { name: d.delete }));
     const dialog = await screen.findByRole("dialog");
-    await user.type(within(dialog).getByRole("textbox"), "Acme Bot");
+    await enter(user, within(dialog).getByRole("textbox"), "Acme Bot");
     await user.click(within(dialog).getByRole("button", { name: d.delete }));
     await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith("/channels"));
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([`DELETE ${BASE}/channels/ch1`]);
