@@ -5555,6 +5555,16 @@
         "pendingShort": "Waiting for permission approval",
         "descriptionBlocked": "It cannot be approved until its purposes are added; what follows is for reading only.",
         "descriptionFullAccess": "This version needs full access. Read where it runs and the permissions to read, then confirm.",
+        "restore": {
+          "mark": "Revoked",
+          "action": "Restore",
+          "restoreKey": "Restore {key}",
+          "all": "Restore all revoked keys",
+          "title": "Restore permissions",
+          "consequences": "These permissions will become available to the installed revision wherever its grant applies. Restoring full access lets the extension run with the privileges of that realm.",
+          "confirm": "Restore permissions",
+          "done": "Permissions restored"
+        },
         "descriptionIsolated": "Read the permissions below, then approve.",
         "targetScope": "Target organization scope",
         "blockedNote": "This version cannot be approved"

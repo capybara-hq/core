@@ -6,6 +6,7 @@ import {
   type Principal,
   patTokenId,
   requireUser,
+  SessionOnly,
   SuperAdmin,
 } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
@@ -16,6 +17,9 @@ import {
   PermissionApproveBody,
   type PermissionApproveResult,
   type PermissionInventory,
+  PermissionRestoreBody,
+  type PermissionRestoreInput,
+  type PermissionRestoreResult,
   PermissionReviewQuery,
   type PermissionReviewView,
   PermissionRevokeBody,
@@ -34,6 +38,11 @@ class PermissionReviewQueryDto extends createZodDto(
 class PermissionRevokeBodyDto extends createZodDto(
   PermissionRevokeBody,
   "ExtensionPermissionRevokeBody",
+) {}
+
+class PermissionRestoreBodyDto extends createZodDto(
+  PermissionRestoreBody,
+  "ExtensionPermissionRestoreBody",
 ) {}
 
 import { refuseTokenGrantConfirmation } from "./ack-token.js";
@@ -119,6 +128,18 @@ export class ExtensionPermissionsController {
   ): Promise<PermissionRevokeResult> {
     const actor = requireUser(principal);
     return this.permissions.revoke(actor.account.id, name, body, actorOpts(actor));
+  }
+
+  /** Restores selected keys from the installed grant in a super admin's web session. */
+  @Post("extension-permissions/:name/restore")
+  @SessionOnly()
+  @HttpCode(200)
+  restore(
+    @CurrentPrincipal() principal: Principal,
+    @Param("name") name: string,
+    @ZBody(PermissionRestoreBodyDto) body: PermissionRestoreInput,
+  ): Promise<PermissionRestoreResult> {
+    return this.permissions.restore(requireUser(principal).account.id, name, body);
   }
 
   /** The isolation status: `not_configured`, or each live replica's supervisor checks. */

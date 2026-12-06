@@ -87,6 +87,8 @@ export interface RevisionReview {
   acknowledge: ExecutionRealm[];
   /** Why no grant can be minted from this review (missing purposes, unknown keys). */
   blocked?: string;
+  /** A revocation that blocks a new grant but can be lifted by restoring the existing grant. */
+  blockKind?: "carried_revocations";
 }
 
 /** The per-realm acknowledgement a confirm sends (1.3d). */
@@ -165,8 +167,8 @@ export function revisionPlacement(
 /**
  * Why a review cannot reopen a grant revoked key by key down to every key, or down to the full
  * access a realm this host forces needs (it would never serve that realm). Restoring is the
- * only way back: bootstrap plugins through `capybara bootstrap approve --restore`; other plugins
- * have no restore path yet (#1566).
+ * only way back: bootstrap plugins through `capybara bootstrap approve --restore`, or restore on
+ * the installed extension's permission page.
  */
 const REVOKED_KEY_BY_KEY =
   "permissions of its grant were revoked one by one (every key, or the full access this host forces) and stay revoked through a new review; restore the revoked permissions instead (a bootstrap plugin: capybara bootstrap approve --review-hash <hash> --restore <plugin>)";
@@ -286,13 +288,14 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
         ? "revocations"
         : false,
   });
-  const blocked = carriesEverything
-    ? REVOKED_KEY_BY_KEY
-    : display.missingPurposes.length > 0
+  const policyBlock =
+    display.missingPurposes.length > 0
       ? `missing purposes: ${display.missingPurposes.join(", ")}; republish with purposes`
       : !display.execution.confirmable
         ? `unknown permission keys: ${display.unknownKeys.join(", ")}`
         : undefined;
+  const approvalOnlyBlock = policyBlock === undefined && carriesEverything;
+  const blocked = approvalOnlyBlock ? REVOKED_KEY_BY_KEY : policyBlock;
   return {
     revision: { ...input.revision },
     publisher: input.publisher,
@@ -306,6 +309,7 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
         ? (Object.keys(display.execution.realms) as ExecutionRealm[]).sort()
         : [],
     ...(blocked !== undefined && { blocked }),
+    ...(approvalOnlyBlock && { blockKind: "carried_revocations" }),
   };
 }
 
@@ -339,7 +343,7 @@ export function assertReviewConfirmable(review: RevisionReview): void {
 
 /** Requires an acknowledgement bound to the prepared review and naming exactly its realms. */
 export function checkAcknowledgement(
-  review: RevisionReview,
+  review: Pick<RevisionReview, "hash" | "acknowledge">,
   ack: FullAccessAcknowledgement | undefined,
 ): void {
   if (ack !== undefined && ack.reviewHash !== review.hash) {

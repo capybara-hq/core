@@ -3,6 +3,7 @@
 import { AppShell } from "@capybara-hq/design";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
+import ExtensionPermissionConfirmView from "../../app/(app)/admin/plugins/extensions/[name]/permissions/view";
 import AdminOverviewView from "../../app/(app)/admin/view";
 import { ADMIN_PAGES } from "../../components/admin-nav";
 import type {
@@ -15,20 +16,23 @@ import type {
 } from "../../lib/admin";
 import type { PlatformInboxView } from "../../lib/admin-inbox";
 import type { AdminIsolationStatus } from "../../lib/admin-isolation";
+import type { ExtensionPermissionReview } from "../../lib/permission-review";
 import {
   adminAttentionQuery,
+  adminExtensionQuery,
   adminHealthQuery,
   adminInboxQuery,
   adminIsolationQuery,
   adminOverviewQuery,
   adminUsageQuery,
+  extensionPermissionReviewQuery,
   platformAuditFirstPage,
   platformAuditQuery,
 } from "../../lib/query/admin";
 import { meQuery } from "../../lib/query/shell";
 import type { Me } from "../../lib/session";
 import { COMMANDS } from "./fixtures";
-import { PermissionReviewCatalog } from "./permission-review";
+import { PERMISSION_REVIEW_FIXTURE, PermissionReviewCatalog } from "./permission-review";
 import type { PageRoute } from "./routes";
 import { sidebarProps } from "./shell-fixture";
 
@@ -354,6 +358,8 @@ export function PageCatalog({ route }: { route: PageRoute }) {
       return <AdminOverviewCatalog state="failing" />;
     case "pages/admin-overview-isolation-unknown":
       return <AdminOverviewCatalog state="unknown" />;
+    case "pages/plugin-permission-restore":
+      return <PermissionRestoreCatalog />;
     case "pages/plugin-permission-review":
       return <PermissionReviewCatalog />;
     case "pages/plugin-permission-endpoints-configured":
@@ -380,6 +386,62 @@ function AdminOverviewCatalog({ state }: { state: AdminIsolationStatus["state"] 
         {/* no polling: a query's own refetchInterval beats the client's defaults, and with no
             kernel behind the catalog a poll would only fail and turn the health stale */}
         <AdminOverviewView pollHealth={false} />
+      </AppShell>
+    </QueryClientProvider>
+  );
+}
+
+const RESTORE_PLUGIN = "calendar-sync";
+const RESTORE_CHOICES = [
+  { key: "execution.full-access:server", realm: "server" as const },
+  { key: "permissions.secrets" },
+];
+const RESTORE_REVIEW: ExtensionPermissionReview = {
+  plugin: RESTORE_PLUGIN,
+  revision: { version: "1.4.0", sha512: "a".repeat(128) },
+  review: {
+    ...PERMISSION_REVIEW_FIXTURE,
+    acknowledge: [],
+    display: {
+      ...PERMISSION_REVIEW_FIXTURE.display,
+      rows: PERMISSION_REVIEW_FIXTURE.display.rows.map((row) =>
+        RESTORE_CHOICES.some(({ key }) => key === row.key) ? { ...row, change: "withdrawn" } : row,
+      ),
+    },
+  },
+  restoration: {
+    hash: `restore:v1:${"a".repeat(64)}`,
+    generation: 2,
+    choices: RESTORE_CHOICES,
+    disabledKeys: RESTORE_CHOICES.map(({ key }) => key),
+  },
+  confirmUrl: `/admin/plugins/extensions/${RESTORE_PLUGIN}/permissions`,
+  isolation: "not_configured",
+  placement: { server: "unavailable", browser: "none", device: "full-access" },
+  privateEndpoints: { declared: [], undeclared: [] },
+};
+
+function PermissionRestoreCatalog() {
+  const [client] = useState(() => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY, retry: false } },
+    });
+    qc.setQueryData(meQuery().queryKey, ME);
+    qc.setQueryData(extensionPermissionReviewQuery(RESTORE_PLUGIN).queryKey, RESTORE_REVIEW);
+    qc.setQueryData(adminExtensionQuery(RESTORE_PLUGIN).queryKey, {
+      reviewHash: RESTORE_REVIEW.review.hash,
+      warnings: [],
+    });
+    return qc;
+  });
+  const { onOpenCommands: _, ...sidebar } = sidebarProps(
+    { active: "plugins", context: "admin", level: "superAdmin" },
+    (id) => ADMIN_PAGES.find((page) => page.id === id)?.href ?? "#",
+  );
+  return (
+    <QueryClientProvider client={client}>
+      <AppShell sidebar={sidebar} commands={COMMANDS}>
+        <ExtensionPermissionConfirmView name={RESTORE_PLUGIN} />
       </AppShell>
     </QueryClientProvider>
   );

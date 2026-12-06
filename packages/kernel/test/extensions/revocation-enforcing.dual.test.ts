@@ -1,6 +1,8 @@
 import { Redis } from "ioredis";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import type { PermissionReviewView } from "../../src/extensions/permissions.schemas.js";
 import { REVOCATION_FIXTURE, startRevocationReplicas } from "../helpers/revocation-replicas.js";
+import type { Req } from "../helpers/runs.js";
 
 /**
  * The enforcing branches plan task 1.5a turns on, through the kernel's `REVOCATION_ENFORCEMENT`
@@ -84,6 +86,89 @@ it("enforces each revocation on a sibling that dropped the hint within 5 s", asy
     await expect.poll(() => r.dropped.mock.calls.length).toBeGreaterThan(0);
   } finally {
     redis.disconnect();
+    await r.close();
+  }
+});
+
+const permissionPath = `/api/v1/admin/extension-permissions/${REVOCATION_FIXTURE}`;
+
+async function restoreReviewedKeys(request: Req) {
+  const response = await request({ method: "GET", url: `${permissionPath}/review` });
+  expect(response.statusCode, response.body).toBe(200);
+  const { revision, restoration } = response.json() as PermissionReviewView;
+  if (!restoration) throw new Error("The review must include revoked keys");
+  const keys = restoration.choices.map(({ key }) => key);
+  const realms = restoration.choices.flatMap(({ realm }) => (realm === undefined ? [] : [realm]));
+  return request({
+    method: "POST",
+    url: `${permissionPath}/restore`,
+    payload: {
+      revision,
+      generation: restoration.generation,
+      disabledKeys: restoration.disabledKeys,
+      reviewHash: restoration.hash,
+      keys,
+      ...(realms.length > 0 && {
+        fullAccessAcknowledgement: { reviewHash: restoration.hash, realms },
+      }),
+    },
+  });
+}
+
+it("restores a partially revoked key on the sibling within five seconds using only the epoch", async () => {
+  const r = await startRevocationReplicas({ enforce: true });
+  try {
+    const { account, request } = await r.adminSession();
+    const key = "permissions.bus";
+    await r.revocations.revokeKeys(r.revision, [key], { accountId: account.id });
+    const useBus = async () => {
+      try {
+        await r.siblingCtx.bus.publish("restore-check", {});
+        return "available";
+      } catch (err) {
+        return (err as Error).name;
+      }
+    };
+    await expect.poll(useBus, { timeout: 5_000 }).toBe("ExtensionPermissionError");
+    await expect.poll(() => r.dropped.mock.calls.length).toBeGreaterThan(0);
+    r.dropped.mockClear();
+
+    const original = r.siblingLifecycle.reconcile.bind(r.siblingLifecycle);
+    const reason = `changed:${REVOCATION_FIXTURE}`;
+    const reconcile = vi
+      .spyOn(r.siblingLifecycle, "reconcile")
+      .mockImplementation((why) => (why === reason ? Promise.resolve() : original(why)));
+    const start = performance.now();
+    const restored = await restoreReviewedKeys(request);
+    expect(restored.statusCode, restored.body).toBe(200);
+    await expect.poll(useBus, { timeout: 5_000 }).toBe("available");
+    expect(performance.now() - start).toBeLessThan(5_000);
+    await expect.poll(() => reconcile.mock.calls).toContainEqual([reason]);
+    expect(r.dropped).not.toHaveBeenCalled();
+  } finally {
+    await r.close();
+  }
+});
+
+it("brings a fully key-revoked revision back on the sibling after a restore notification", async () => {
+  const r = await startRevocationReplicas({ enforce: true });
+  try {
+    const { account, request } = await r.adminSession();
+    const revoke = await r.revocations.revokeKeys(r.revision, r.grantKeys, {
+      accountId: account.id,
+    });
+    expect(revoke.grant).toMatchObject({ state: "revoked", revokedByKeys: true });
+    await expect
+      .poll(() => r.sibling.current(REVOCATION_FIXTURE), { timeout: 20_000 })
+      .toBeUndefined();
+    const reconcile = vi.spyOn(r.siblingLifecycle, "reconcile");
+    const restored = await restoreReviewedKeys(request);
+    expect(restored.statusCode, restored.body).toBe(200);
+    await expect.poll(() => reconcile.mock.calls).toContainEqual([`changed:${REVOCATION_FIXTURE}`]);
+    // A fully revoked revision has no serving lease. The change hint normally reactivates it.
+    // If the hint is lost, convergence can restore availability on its next cycle.
+    await expect.poll(() => r.echoOnSibling(), { timeout: 20_000 }).toBe(true);
+  } finally {
     await r.close();
   }
 });
