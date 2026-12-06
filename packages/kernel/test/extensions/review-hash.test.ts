@@ -64,6 +64,7 @@ const previousOf = (rows: ReturnType<typeof grantPurposeRows>["rows"]): Revision
   publisherEvidence: "none",
   continuedFrom: null,
   state: "approved",
+  revokedByKeys: false,
   disabledKeys: [],
   retiredKeys: [],
   retiredForcing: {},

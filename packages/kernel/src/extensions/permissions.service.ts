@@ -98,6 +98,14 @@ const stale = (name: string) =>
     `The permission review of extension ${name} is out of date (its revision, the approved grant, the host isolation or the scope changed); review it again`,
   );
 
+function restoreBlocked(name: string, reason: string): ApiError {
+  return new ApiError(
+    "extension.permission_review_blocked",
+    `Permissions of ${name} cannot be restored: ${reason}. Review the extension again.`,
+    [{ reason }],
+  );
+}
+
 /** An approval prepared by `prepareApproval`, written by `approvePrepared`. */
 export interface PreparedApproval {
   installed: InstalledRevision;
@@ -604,7 +612,14 @@ export class ExtensionPermissions {
     name: string,
     body: PermissionRestoreInput,
   ): Promise<PermissionRestoreResult> {
-    const result = await this.restoreIn(actor, { plugin: name, ...body.revision }, body);
+    const installed = await this.installed(name);
+    if (
+      installed.revision.version !== body.revision.version ||
+      installed.revision.sha512 !== body.revision.sha512
+    ) {
+      throw stale(name);
+    }
+    const result = await this.restoreIn(actor, installed, body);
     await this.admin.notifyApproved(name);
     return result;
   }
@@ -612,20 +627,25 @@ export class ExtensionPermissions {
   @Transactional()
   private async restoreIn(
     actor: string,
-    revision: RevisionIdentity,
+    installed: InstalledRevision,
     body: PermissionRestoreInput,
   ): Promise<PermissionRestoreResult> {
+    const { revision } = installed;
     const { plugin: name } = revision;
     await this.adminLock.lockAndAuthorize(actor);
     await this.installLock.lock(name);
     const install = await this.kdb.db
       .selectFrom("extension_installs as i")
       .innerJoin("extension_packages as p", "p.sha256", "i.sha256")
-      .select(["i.version", "i.desired_state", "p.sha512"])
+      .select(["i.version", "i.sha256", "i.catalog_item_id", "i.desired_state", "p.sha512"])
       .where("i.name", "=", name)
       .forNoKeyUpdate("i")
       .executeTakeFirst();
-    if (install?.version !== revision.version || install.sha512 !== revision.sha512) {
+    if (
+      install?.version !== revision.version ||
+      install.sha512 !== revision.sha512 ||
+      install.sha256 !== installed.sha256
+    ) {
       throw stale(name);
     }
     const current = await this.grants.get(revision);
@@ -647,6 +667,24 @@ export class ExtensionPermissions {
         "Restore only keys the review lists as revoked",
       );
     }
+    const publisher = await this.publisherOf(install.catalog_item_id, install.sha256, name);
+    if (
+      (current.publisherEvidence === "verified" &&
+        (publisher.evidence !== "verified" ||
+          canonicalJson(publisher.identity) !== canonicalJson(current.publisher))) ||
+      (current.publisherEvidence === "pin_only" && publisher.evidence === "none")
+    ) {
+      throw restoreBlocked(name, "the recorded publisher evidence can no longer be confirmed");
+    }
+    const policy = await this.prepare(
+      {
+        ...installed,
+        publisher,
+        approvalScope: await this.itemScope(install.catalog_item_id),
+      },
+      false,
+    );
+    if (policy.blocked !== undefined) throw restoreBlocked(name, policy.blocked);
     checkAcknowledgement(
       {
         hash: review.hash,
@@ -669,11 +707,25 @@ export class ExtensionPermissions {
     const enabled = new Set(effectiveKeys(grant));
     const restored = choices.map(({ key }) => key).filter((key) => enabled.has(key));
     if (restored.length === 0) throw stale(name);
+    const effective = effectiveRealms(grant);
+    const realms = Object.fromEntries(
+      choices.flatMap(({ key, realm }) =>
+        realm !== undefined && restored.includes(key) && effective[realm] !== undefined
+          ? [[realm, effective[realm]]]
+          : [],
+      ),
+    );
     await audit(this.kdb.db, {
       actorAccountId: actor,
       action: "extension.permission_keys_restored",
       target: name,
-      detail: { ...body.revision, generation: grant.generation, restored, reviewHash: review.hash },
+      detail: {
+        ...body.revision,
+        generation: grant.generation,
+        restored,
+        realms,
+        reviewHash: review.hash,
+      },
     });
     if (install.desired_state === "enabled" && current.state === "revoked") {
       await this.dbLogins.desireOnGrant(name);
@@ -854,7 +906,11 @@ export class ExtensionPermissions {
    * version row itself, so a disabled install and a revision not installed yet read the same
    * evidence as an enabled install.
    */
-  private async publisherOf(itemId: string | null, sha256: string): Promise<PublisherEvidence> {
+  private async publisherOf(
+    itemId: string | null,
+    sha256: string,
+    requireCurrentProofFor?: string,
+  ): Promise<PublisherEvidence> {
     if (itemId === null) return { evidence: "none" };
     // by the package, not the version: a re-import recorded as `<version>+git.<sha12>` installs
     // under the package's own version
@@ -873,8 +929,12 @@ export class ExtensionPermissions {
     if (proof != null) {
       return { evidence: "verified", identity: officialPublisherIdentity() };
     }
-    return (await officialPublisherProofMode(this.kdb.db)) === "pin-only"
-      ? { evidence: "pin_only" }
-      : { evidence: "none" };
+    if ((await officialPublisherProofMode(this.kdb.db)) === "pin-only") {
+      return { evidence: "pin_only" };
+    }
+    if (requireCurrentProofFor !== undefined) {
+      throw restoreBlocked(requireCurrentProofFor, "the official catalog requires publisher proof");
+    }
+    return { evidence: "none" };
   }
 }

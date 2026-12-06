@@ -25,6 +25,7 @@ import { createDb } from "../../src/db/pool.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { executionDecision } from "../../src/extensions/execution-realm.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { grantPurposeRows } from "../../src/extensions/review-hash.js";
 import {
@@ -234,7 +235,7 @@ export async function startRevocationReplicas(opts: { enforce: boolean; inflight
       host: "not_configured",
     });
     const handles = databaseHandles(raw, log);
-    await new ExtensionRevisionGrants(handles.db, handles.txHost).record({
+    const grant = await new ExtensionRevisionGrants(handles.db, handles.txHost).record({
       revision,
       purposes: grantPurposeRows(set, decision).rows,
       realms: decision.fullAccess,
@@ -310,6 +311,7 @@ export async function startRevocationReplicas(opts: { enforce: boolean; inflight
     return {
       revision,
       keys,
+      grantKeys: grant.keys,
       redisUrl: redis.url,
       /** The sibling's HTTP base URL (it listens on a free port). */
       siblingUrl: `http://127.0.0.1:${address.port}`,
@@ -328,6 +330,7 @@ export async function startRevocationReplicas(opts: { enforce: boolean; inflight
         return { account, request };
       },
       sibling,
+      siblingLifecycle: second.get(ExtensionLifecycle),
       siblingCtx,
       dropped,
       echoOnSibling: () =>
