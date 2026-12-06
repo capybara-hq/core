@@ -89,11 +89,14 @@ export const PAGE_ROUTES = [
   // one agent of any org, read-only: its connectors, pending connectors and sub-agents as rows
   "pages/platform-agent",
   "pages/platform-settings",
-  // the super admin's Plugins surface (org usability spec, layout A)
+  // the super admin's Plugins surface (org usability spec, layout A): a plugin package's page
+  // (组件 and 权限), its extension's page and a deployment extension's page (english-comments-ok: zh UI labels)
   "pages/platform-plugins",
   "pages/platform-permission-inventory",
   "pages/platform-permission-pending",
-  "pages/platform-plugin-extension",
+  "pages/platform-plugin",
+  "pages/platform-plugin-permissions",
+  "pages/platform-extension",
   "pages/platform-deployment-extension",
   // Slack's capability sections (multi-capability extension pages spec §1) and its 登录 Sheet (english-comments-ok: zh UI label)
   "pages/platform-slack-extension",

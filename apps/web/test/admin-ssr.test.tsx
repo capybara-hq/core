@@ -904,6 +904,13 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       "GET /api/v1/admin/extensions",
     );
     await expectLoading("DetailPage", "v1.0.0");
+    // the head keeps its path and the extension badge; the body is the run state (the switch over
+    // five facts: state, replicas, version, how it runs, the package), then the extension details
+    expect(screen.getByText(en.extensionPage.badge)).toBeTruthy();
+    const facts = [...document.querySelectorAll('[data-part="loading-key-value"]')].map(
+      (kv) => kv.querySelectorAll('[data-part="key-value-row"]').length,
+    );
+    expect(facts).toEqual([5, 4]);
     await release();
     await vi.waitFor(() => expect(document.querySelector("[aria-busy='true']")).toBeNull());
     expect(screen.getAllByText(/1\.0\.0/).length).toBeGreaterThan(0);
@@ -1126,7 +1133,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(document.querySelectorAll('[data-part="loading-card"]')).toHaveLength(0);
     expect(document.querySelectorAll('[data-part="loading-inspector-row"]')).toHaveLength(0);
     const facts = document.querySelector('[data-part="content"] [data-part="loading-key-value"]');
-    expect(facts?.querySelectorAll('[data-part="key-value-row"]')).toHaveLength(9);
+    expect(facts?.querySelectorAll('[data-part="key-value-row"]')).toHaveLength(8);
     await release();
   });
 

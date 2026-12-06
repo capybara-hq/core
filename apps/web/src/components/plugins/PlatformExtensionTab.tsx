@@ -8,13 +8,14 @@ import {
   Disclosure,
   formatDateTime,
   formatRelative,
+  type HeaderAction,
   ItemList,
   ItemListItem,
   KeyValue,
-  LinkButton,
   Skeleton,
   Stack,
   Text,
+  TextLink,
   useNow,
   useTimeZone,
   useToast,
@@ -22,7 +23,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "../../i18n/navigation";
 import {
   type AdminExtension,
@@ -40,6 +41,7 @@ import {
 import { isPendingRevision } from "../../lib/admin-permission-inventory";
 import { ApiClientError } from "../../lib/api";
 import { capabilitySections, pointName } from "../../lib/capability-sections";
+import { type CatalogItemDetail, compareSemver, displayNameOf } from "../../lib/catalog";
 import { capabilitiesIn, capabilityOfPoint } from "../../lib/extension-capabilities";
 import { extensionLabel, labelLocale } from "../../lib/extension-label";
 import { adminExtensionHref } from "../../lib/plugin-surface";
@@ -81,6 +83,7 @@ import {
   ExtensionStatusSection,
   type StatusLine,
 } from "./ExtensionTab";
+import { type RealmMode, realmsOfEntry, revisionGrants } from "./PackagePermissions";
 import { PendingRevisionCallout } from "./review/PendingRevision";
 
 /** A replica's state → the status word (one set of state words). */
@@ -104,33 +107,67 @@ const PENDING_STATUS: Partial<
 };
 
 /**
- * The super admin's Extension tab (org usability spec "Super admin", layout A; multi-capability
+ * The platform runs the extension: its desired state, or its status before one is recorded. The
+ * switch, the uninstall in the head's menu and the line that says why it waits all read this.
+ */
+const runsOnPlatform = (p: AdminExtension): boolean => {
+  const desiredState = p.desired?.state;
+  return desiredState === undefined ? p.status !== "disabled" : desiredState === "enabled";
+};
+
+/** The package page of an extension's canonical plugin, at one of its tabs. */
+const packageHref = (itemId: string, tab?: "versions" | "permissions") =>
+  `/admin/plugins/${encodeURIComponent(itemId)}${tab === undefined ? "" : `?tab=${tab}`}`;
+
+/**
+ * The newest version the package can move to: the marketplace's when it is newer than every
+ * imported one, else the newest imported one past the platform's (what the package page's 更新到
+ * offers); null when there is none.
+ * english-comments-ok: quotes the zh UI label.
+ */
+function newerPackageVersion(item: CatalogItemDetail["item"]): string | null {
+  const platform = item.platformVersion ?? item.latestVersion;
+  const imported =
+    item.versions
+      .filter((v) => (compareSemver(v, platform) ?? 0) > 0)
+      .sort((a, b) => compareSemver(b, a) ?? 0)[0] ?? null;
+  const market =
+    item.newerInMarketplace &&
+    item.latestMarketplaceVersion !== null &&
+    (imported === null || (compareSemver(item.latestMarketplaceVersion, imported) ?? 0) > 0)
+      ? item.latestMarketplaceVersion
+      : null;
+  return market ?? imported;
+}
+
+/**
+ * The super admin's extension page body (plugin package and extension spec §3; multi-capability
  * extension pages spec §1): one column of `FormSection`s, the controls first, then the facts.
  *
  * - **运行状态**: the design switch says whether the platform runs the extension (the desired
  *   state; enabling and disabling stay the `/api/v1/admin/extensions/:name` actions, and turning it
  *   off asks first with the drain time limit). Required and config-declared extensions keep a
- *   disabled switch and say why. Then the state, the replicas (`2 / 3 正常`) and their list (open
- *   only when a replica failed, waits or runs another version, decision 5), the lines that explain
- *   a single-provider block, a conflict or a package that cannot be read, Upgrade, Uninstall (only
- *   while disabled), and 清空配置 (every stored field, so it lives here and not in a section).
- *   In split database mode a login that keeps the extension off says "Database login not ready"
- *   with its cause and Retry, and "Uninstall and delete data" (typed by the name, also from the
- *   Platform handoff link `?deleteData=1`) turns it off, deletes the plugins shipping it,
- *   uninstalls it and confirms the data purge.
+ *   disabled switch and say why. Then the state, the replicas (`2 / 3 正常`), the version, how it
+ *   runs (isolated or full access) and its plugin package (with a line when the package has a
+ *   newer version, linking to the package's 版本 tab), the replicas' list (open only when a replica
+ *   failed, waits or runs another version, decision 5), the lines that explain a single-provider
+ *   block, a conflict or a package that cannot be read, and a caption: the version follows the
+ *   package (spec §2: no upgrade here). In split database mode a login that keeps the extension
+ *   off says "Database login not ready" with its cause and Retry. 清空配置, 卸载扩展 and "Uninstall
+ *   and delete data" are the head's ⋯ menu ({@link usePlatformExtensionActions}, decision 3).
  * - **权限确认**, while an approval waits: the review and its approval.
  * - **One section per provided capability** in the manifest's order (`ExtensionCapabilitySection`):
  *   its kernel-owned state, its own deployment fields with their own save (decision 1), where it
- *   is used, with the setup guides that name the capability after its fields (#1509); then
- *   **配置** (every other field: hinted to several capabilities, to none, or to one the extension
- *   does not provide). Unsaved edits of any section report through `onDirty`.
+ *   is used, with the setup guides that name the capability after its fields (#1509); a directory
+ *   is followed by every org's sync (各组织的同步); then **配置** (every other field: hinted to
+ *   several capabilities, to none, or to one the extension does not provide). Unsaved edits of any
+ *   section report through `onDirty`.
  * - **接入指南**: the platform setup guides that name no provided capability.
- * - **扩展详情**: capabilities, permissions (approved when, folded review), source, the extension
- *   id, the package digest, the database login (split database mode) and the desired state when
- *   it differs; then the interfaces the platform
- *   left out and the client code.
+ * - **扩展详情**: capabilities, permissions (the grant it runs under and a link to the package's
+ *   权限 tab; without a package, approved when and the folded review), source, the extension id,
+ *   the package digest, the database login (split database mode) and the desired state when it
+ *   differs; then the interfaces the platform left out and the client code.
  *
- * Platform scope and org diagnostics stay on the plugin's Overview and Organizations tabs.
  * english-comments-ok: quotes the zh UI labels the spec names.
  */
 export function PlatformExtensionTab({
@@ -139,7 +176,7 @@ export function PlatformExtensionTab({
   orgId,
   label,
   onDirty,
-  orgsHref = null,
+  pkg,
 }: {
   extension: AdminExtension;
   drainSeconds: number;
@@ -148,8 +185,8 @@ export function PlatformExtensionTab({
   label: string;
   /** Some section has unsaved edits (the page guards leaving it); a stable function. */
   onDirty?: (dirty: boolean) => void;
-  /** The plugin's 组织 tab (every org's directory row); null on a deployment extension's page. (english-comments-ok: zh UI label) */
-  orgsHref?: string | null;
+  /** The plugin package the extension ships in (its canonical item); none for a deployment extension. */
+  pkg?: CatalogItemDetail["item"] | undefined;
 }) {
   const t = useTranslations("admin.extensions");
   const tt = useTranslations("admin.extensions.tab");
@@ -168,6 +205,15 @@ export function PlatformExtensionTab({
   const inventory = useQuery({ ...iq, retry: false, retryOnMount: retryOnMountOf(iq.queryKey) });
   const entry = inventory.data?.entries.find((e) => e.plugin === p.name);
   const pending = entry !== undefined && isPendingRevision(entry) ? entry : undefined;
+  // How the server runs it (spec §4), and the revision whose grant it runs under
+  const runMode =
+    entry === undefined
+      ? null
+      : (realmsOfEntry(entry, []).find((r) => r.realm === "server")?.mode ?? null);
+  // only from the inventory entry: nothing while it is read, or when the extension has none
+  const runsUnder = revisionGrants(entry).find((g) => g.running && g.state !== "pending")?.version;
+  const grant: { version: string } | "waiting" | null =
+    entry === undefined ? null : runsUnder !== undefined ? { version: runsUnder } : "waiting";
   // a held-back revision's review says which private endpoint aliases it does not declare
   // (#1536): a section read only for it, nothing shown on a failed read
   const rq = extensionPermissionReviewQuery(p.name);
@@ -237,7 +283,8 @@ export function PlatformExtensionTab({
         moving={moving}
         orgsNeedingConfig={orgsNeedingConfig}
         capabilities={capabilities}
-        stored={config?.fields.some((f) => f.source === "db") === true}
+        runMode={runMode}
+        pkg={pkg}
         {...changed}
       />
       {approval && (
@@ -280,12 +327,12 @@ export function PlatformExtensionTab({
           label={label}
           drainSeconds={drainSeconds}
           orgId={orgId}
-          orgsHref={orgsHref}
+          orgsHref={null}
           guides={(guides ?? []).filter((x) => x.capability === g.id)}
           onDirty={dirtyOf}
         />,
-        // no 组织 tab (a deployment extension's page): every org's sync right after 通讯录 (english-comments-ok: zh UI label)
-        ...(orgsHref === null && pointName(g.id) === "directory"
+        // every org's sync is extension run state: right after 通讯录 (english-comments-ok: zh UI label)
+        ...(pointName(g.id) === "directory"
           ? [<DirectoryOrgsSection key={`${g.id}-orgs`} plugin={p.name} label={label} />]
           : []),
       ])}
@@ -298,7 +345,14 @@ export function PlatformExtensionTab({
       <ExtensionDetailsFacts
         capabilities={capabilities}
         name={p.name}
-        permissionsView={<PermissionsFact extension={p} approval={approval} />}
+        permissionsView={
+          <PermissionsFact
+            extension={p}
+            approval={approval}
+            grant={grant}
+            packageId={p.canonicalItemId ?? null}
+          />
+        }
         facts={[
           { k: tt("details.source"), v: source },
           ...(desiredDiffers
@@ -327,8 +381,160 @@ export function PlatformExtensionTab({
 }
 
 /**
+ * The head's ⋯ menu of an extension page (decision 3) and the confirmations it opens: 清空配置
+ * (only with stored deployment config: every field, not one section's), 卸载扩展 (an install the
+ * platform may remove; disabled with its reason while the extension runs) and, in split database
+ * mode, "Uninstall and delete data" (typed by the name; the Platform handoff link `?deleteData=1`
+ * opens it, opening it never deletes anything).
+ * english-comments-ok: quotes the zh UI labels the spec names.
+ */
+export function usePlatformExtensionActions({
+  extension: p,
+  drainSeconds,
+  orgId,
+}: {
+  extension: AdminExtension;
+  drainSeconds: number;
+  orgId: string | null;
+}): { actions: HeaderAction[]; dialogs: ReactNode } {
+  const t = useTranslations("admin.extensions");
+  const tt = useTranslations("admin.extensions.tab");
+  const tl = useTranslations("admin.extensions.dbLogin");
+  const tc = useTranslations("admin.extensions.config");
+  const tcm = useTranslations("common");
+  const toast = useToast();
+  const router = useRouter();
+  const qc = useQueryClient();
+  const installed = p.source === "install";
+  // "Uninstall and delete data" (split database mode): not for a required extension or one a
+  // built-in plugin ships (bootstrap imports it again), which the kernel refuses
+  const canDeleteData =
+    installed && p.dbLogin !== undefined && p.removable && !p.required && p.builtin !== true;
+  const askDelete = useSearchParams().get(DELETE_DATA_PARAM) === "1";
+  const [confirm, setConfirm] = useState<"uninstall" | "deleteData" | "clear" | null>(
+    canDeleteData && askDelete ? "deleteData" : null,
+  );
+  // Deployment config saved here (values or secrets): 清空配置 is offered (english-comments-ok: zh UI label)
+  const fq = extensionConfigQuery(p.name);
+  const stored =
+    useQuery({
+      ...fq,
+      enabled: p.configurable,
+      retryOnMount: retryOnMountOf(fq.queryKey),
+    }).data?.fields.some((f) => f.source === "db") === true;
+  // Gone from the deployment: the lists and what the extension brought are read again
+  const uninstall = useAppMutation({
+    fn: uninstallExtension,
+    invalidates: () => [
+      keys.deployment().extensions(),
+      keys.deployment().catalog(),
+      ...extensionChangeKeys(orgId),
+    ],
+  });
+  // Clearing the stored deployment config; the answer is the config as it is now
+  const clear = useAppMutation({
+    fn: () => clearExtensionConfig(p.name),
+    invalidates: () => [
+      keys.deployment().extensionOrgOverrides(p.name),
+      keys.deployment().extensions(),
+      keys.deployment().catalog(),
+      keys.deployment().adminModels(),
+      keys.deployment().deploymentChecksOf(p.name),
+      keys.deployment().loginSources(),
+      ...extensionChangeKeys(orgId),
+    ],
+    onSuccess: (next) => qc.setQueryData(fq.queryKey, next),
+  });
+  const running = runsOnPlatform(p);
+  const menu = [
+    ...(stored
+      ? [
+          {
+            label: tc("clear"),
+            description: tt("clearHint"),
+            disabled: clear.isPending,
+            onSelect: () => setConfirm("clear"),
+          },
+        ]
+      : []),
+    ...(installed && p.removable && !p.required
+      ? [
+          {
+            label: t("detail.actions.uninstall"),
+            danger: true,
+            disabled: running,
+            ...(running && { description: t("detail.uninstallNeedsDisable") }),
+            onSelect: () => setConfirm("uninstall"),
+          },
+        ]
+      : []),
+    ...(canDeleteData
+      ? [{ label: tl("deleteData.action"), danger: true, onSelect: () => setConfirm("deleteData") }]
+      : []),
+  ];
+  const actions: HeaderAction[] = menu.length > 0 ? [{ label: tcm("moreActions"), menu }] : [];
+  const dialogs = (
+    <>
+      <DangerConfirm
+        open={confirm === "clear"}
+        onOpenChange={(open) => {
+          if (!open) setConfirm(null);
+        }}
+        title={tc("clearConfirm.title", { name: p.name })}
+        description={tc("clearConfirm.hint")}
+        confirmName={p.name}
+        confirmLabel={tc("clearConfirm.confirm")}
+        onConfirm={async () => {
+          await clear.mutateAsync(undefined);
+          setConfirm(null);
+          toast.success(tc("cleared"));
+        }}
+      />
+      <DangerConfirm
+        open={confirm === "uninstall"}
+        onOpenChange={(open) => {
+          if (!open) setConfirm(null);
+        }}
+        title={t("detail.uninstallConfirm.title", { name: p.name })}
+        description={t("detail.uninstallConfirm.hint")}
+        confirmName={p.name}
+        confirmLabel={t("detail.uninstallConfirm.confirm")}
+        onConfirm={async () => {
+          await uninstall.mutateAsync(p.name);
+          toast.success(t("detail.done.uninstall", { name: p.name }));
+          router.push("/admin/plugins");
+        }}
+      />
+      {canDeleteData && (
+        <DeleteDataConfirm
+          name={p.name}
+          open={confirm === "deleteData"}
+          onOpenChange={(open) => {
+            if (!open) setConfirm(null);
+          }}
+          installed
+          drainSeconds={drainSeconds}
+          orgId={orgId}
+        />
+      )}
+    </>
+  );
+  return { actions, dialogs };
+}
+
+/** How the server runs the extension, in words (spec §3: 运行方式). (english-comments-ok: zh UI label) */
+function useRunModeText(): (mode: RealmMode) => string {
+  const t = useTranslations("extensionPage.runModeValue");
+  const tm = useTranslations("packagePermissions.realms.mode");
+  return (mode) =>
+    mode === "isolated" ? t("isolated") : mode === "full-access" ? t("fullAccess") : tm(mode);
+}
+
+/**
  * The deployment state: the switch (the desired state) with its confirmation, the lines that
- * explain a locked, waiting, blocked or failed state, then Upgrade and Uninstall.
+ * explain a locked, waiting, blocked or failed state, the run facts (state, replicas, version,
+ * how it runs, its package and a newer package version) and the caption that the version follows
+ * the package. The page-level actions are the head's ({@link usePlatformExtensionActions}).
  */
 function DeploymentStatus({
   extension: p,
@@ -337,7 +543,8 @@ function DeploymentStatus({
   moving,
   orgsNeedingConfig,
   capabilities,
-  stored,
+  runMode,
+  pkg,
   orgId,
   onChanged,
   onRefresh,
@@ -348,35 +555,27 @@ function DeploymentStatus({
   moving: boolean;
   orgsNeedingConfig: number | undefined;
   capabilities: string[];
-  /** Deployment config is saved here (values or secrets): 清空配置 is offered. (english-comments-ok: zh UI label) */
-  stored: boolean;
+  /** How the server runs it (from the permission inventory); null while unknown. */
+  runMode: RealmMode | null;
+  pkg: CatalogItemDetail["item"] | undefined;
 } & ReturnType<typeof useAdminExtensionLive>["changed"]) {
   const t = useTranslations("admin.extensions");
   const tt = useTranslations("admin.extensions.tab");
-  const tl = useTranslations("admin.extensions.dbLogin");
-  const lang = labelLocale(useLocale());
+  const te = useTranslations("extensionPage");
+  const locale = useLocale();
+  const lang = labelLocale(locale);
   const capabilityLabel = useCapabilityLabel();
+  const runModeText = useRunModeText();
   const toast = useToast();
-  const router = useRouter();
   const errorMessage = useErrorMessage();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const installed = p.source === "install";
-  // "Uninstall and delete data" (split database mode): not for a required extension or one a
-  // built-in plugin ships (bootstrap imports it again), which the kernel refuses
-  const canDeleteData =
-    installed && p.dbLogin !== undefined && p.removable && !p.required && p.builtin !== true;
-  // the Platform handoff link opens the confirmation (opening it never deletes anything)
-  const askDelete = useSearchParams().get(DELETE_DATA_PARAM) === "1";
-  const [confirm, setConfirm] = useState<"disable" | "uninstall" | "deleteData" | "clear" | null>(
-    canDeleteData && askDelete ? "deleteData" : null,
-  );
-  const qc = useQueryClient();
-  const tc = useTranslations("admin.extensions.config");
+  const [confirm, setConfirm] = useState<"disable" | null>(null);
   /** An enable the kernel refused for a single-provider point (before the list caught up). */
   const [refused, setRefused] = useState<SingleProviderBlock>();
   const desiredState = p.desired?.state;
-  const on = desiredState === undefined ? p.status !== "disabled" : desiredState === "enabled";
+  const on = runsOnPlatform(p);
   // A single-provider point another enabled extension provides: the switch stays off and the
   // line says which one to disable first, linking to it
   const blocked = desiredState === "disabled" ? (p.enableBlocked ?? refused) : undefined;
@@ -392,15 +591,6 @@ function DeploymentStatus({
       ...extensionChangeKeys(orgId),
     ],
     onSuccess: onChanged,
-  });
-  // Gone from the deployment: the lists and what the extension brought are read again
-  const uninstall = useAppMutation({
-    fn: uninstallExtension,
-    invalidates: () => [
-      keys.deployment().extensions(),
-      keys.deployment().catalog(),
-      ...extensionChangeKeys(orgId),
-    ],
   });
   const run = async (op: "enable" | "disable") => {
     setBusy(true);
@@ -422,22 +612,8 @@ function DeploymentStatus({
       setBusy(false);
     }
   };
-  // Clearing the stored deployment config (every field, not one section's); the answer is the
-  // config as it is now
-  const clear = useAppMutation({
-    fn: () => clearExtensionConfig(p.name),
-    invalidates: () => [
-      keys.deployment().extensionOrgOverrides(p.name),
-      keys.deployment().extensions(),
-      keys.deployment().catalog(),
-      keys.deployment().adminModels(),
-      keys.deployment().deploymentChecksOf(p.name),
-      keys.deployment().loginSources(),
-      ...extensionChangeKeys(orgId),
-    ],
-    onSuccess: (next) => qc.setQueryData(extensionConfigQuery(p.name).queryKey, next),
-  });
   const replicas = replicaSummary(p);
+  const newer = pkg === undefined ? null : newerPackageVersion(pkg);
   const lines: StatusLine[] = [];
   if (p.error !== undefined)
     lines.push({ text: t("detail.packageError", { error: p.error }), tone: "fail" });
@@ -456,6 +632,10 @@ function DeploymentStatus({
       }),
       tone: "warn",
     });
+  // the head's uninstall item waits for the switch: said here too, since the ⋯ menu does not draw
+  // a menu of disabled items only
+  if (installed && on && p.removable && !p.required)
+    lines.push({ text: t("detail.uninstallNeedsDisable") });
   return (
     <>
       <ExtensionStatusSection
@@ -515,6 +695,31 @@ function DeploymentStatus({
                   : tt("replicasHealthy", { ok: replicas.inSync, n: replicas.total }),
             },
             { k: tt("version"), v: versionLabel(p.version), mono: true },
+            ...(runMode !== null ? [{ k: te("runMode"), v: runModeText(runMode) }] : []),
+            ...(pkg !== undefined
+              ? [
+                  {
+                    k: te("package"),
+                    v: (
+                      <Stack gap={4}>
+                        <Text>
+                          <TextLink href={packageHref(pkg.id)}>
+                            {displayNameOf(pkg, locale)}
+                          </TextLink>
+                        </Text>
+                        {newer !== null && (
+                          <Text variant="small" tone="muted">
+                            {te("newerVersion", { version: versionLabel(newer) })}
+                            <TextLink href={packageHref(pkg.id, "versions")}>
+                              {te("newerVersionLink")}
+                            </TextLink>
+                          </Text>
+                        )}
+                      </Stack>
+                    ),
+                  },
+                ]
+              : []),
           ]}
         />
         <Replicas extension={p} />
@@ -528,38 +733,11 @@ function DeploymentStatus({
             </Button>
           </Stack>
         )}
-        {installed && (
-          <Stack gap={8}>
-            <Stack direction="row" gap={8} wrap>
-              {/* an upgrade is importing the newer plugin version */}
-              <LinkButton href="/admin/plugins/import">{t("detail.actions.upgrade")}</LinkButton>
-              {desiredState === "disabled" && p.removable && (
-                <Button variant="danger" disabled={busy} onClick={() => setConfirm("uninstall")}>
-                  {t("detail.actions.uninstall")}
-                </Button>
-              )}
-              {canDeleteData && (
-                <Button variant="danger" disabled={busy} onClick={() => setConfirm("deleteData")}>
-                  {tl("deleteData.action")}
-                </Button>
-              )}
-            </Stack>
-            {desiredState !== "disabled" && !p.required && (
-              <Text variant="small" tone="muted">
-                {t("detail.uninstallNeedsDisable")}
-              </Text>
-            )}
-          </Stack>
-        )}
-        {stored && (
-          <Stack gap={4} align="start">
-            <Button disabled={busy || clear.isPending} onClick={() => setConfirm("clear")}>
-              {tc("clear")}
-            </Button>
-            <Text variant="small" tone="muted">
-              {tt("clearHint")}
-            </Text>
-          </Stack>
+        {/* the version is the package's: upgrade and rollback live there (spec §2) */}
+        {pkg !== undefined && (
+          <Text variant="small" tone="muted">
+            {te("followsPackage")}
+          </Text>
         )}
       </ExtensionStatusSection>
       <Dialog
@@ -586,48 +764,6 @@ function DeploymentStatus({
           </Text>
         </Stack>
       </Dialog>
-      <DangerConfirm
-        open={confirm === "clear"}
-        onOpenChange={(open) => {
-          if (!open) setConfirm(null);
-        }}
-        title={tc("clearConfirm.title", { name: p.name })}
-        description={tc("clearConfirm.hint")}
-        confirmName={p.name}
-        confirmLabel={tc("clearConfirm.confirm")}
-        onConfirm={async () => {
-          await clear.mutateAsync(undefined);
-          setConfirm(null);
-          toast.success(tc("cleared"));
-        }}
-      />
-      <DangerConfirm
-        open={confirm === "uninstall"}
-        onOpenChange={(open) => {
-          if (!open) setConfirm(null);
-        }}
-        title={t("detail.uninstallConfirm.title", { name: p.name })}
-        description={t("detail.uninstallConfirm.hint")}
-        confirmName={p.name}
-        confirmLabel={t("detail.uninstallConfirm.confirm")}
-        onConfirm={async () => {
-          await uninstall.mutateAsync(p.name);
-          toast.success(t("detail.done.uninstall", { name: p.name }));
-          router.push("/admin/plugins");
-        }}
-      />
-      {canDeleteData && (
-        <DeleteDataConfirm
-          name={p.name}
-          open={confirm === "deleteData"}
-          onOpenChange={(open) => {
-            if (!open) setConfirm(null);
-          }}
-          installed
-          drainSeconds={drainSeconds}
-          orgId={orgId}
-        />
-      )}
     </>
   );
 }
@@ -643,17 +779,52 @@ function useReasonText(): (code: string | null) => string | null {
         : code;
 }
 
-/** The permissions fact: when they were approved, then the folded review. */
+/**
+ * The permissions fact. An extension with a plugin package says the grant it runs under and links
+ * to the package's 权限 tab (spec §4: the declared permissions belong to the package revision); a
+ * deployment extension without one says when they were approved, then the folded review.
+ * english-comments-ok: quotes the zh UI label.
+ */
 function PermissionsFact({
   extension: p,
   approval,
+  grant,
+  packageId,
 }: {
   extension: AdminExtension;
   approval: boolean;
+  /**
+   * From the permission inventory: the approved revision the platform runs, `waiting` when none is
+   * approved yet, null while it is read or when the extension has no entry (no line then).
+   */
+  grant: { version: string } | "waiting" | null;
+  /** Its plugin package; null for a deployment extension. */
+  packageId: string | null;
 }) {
+  const tx = useTranslations("extensionPage");
   const t = useTranslations("admin.extensions.approve");
   const te = useTranslations("plugins.extensionTab.details");
   const timeZone = useTimeZone();
+  if (packageId !== null) {
+    return (
+      <Stack gap={4}>
+        {grant !== null && (
+          <Text tone={grant === "waiting" && approval ? "warn" : "muted"}>
+            {grant !== "waiting"
+              ? tx("runsUnder", { version: versionLabel(grant.version) })
+              : approval
+                ? t("pendingShort")
+                : t("notApproved")}
+          </Text>
+        )}
+        <Text>
+          <TextLink href={packageHref(packageId, "permissions")}>
+            {tx("packagePermissions")}
+          </TextLink>
+        </Text>
+      </Stack>
+    );
+  }
   return (
     <Stack gap={4}>
       <Text tone={approval ? "warn" : "muted"}>

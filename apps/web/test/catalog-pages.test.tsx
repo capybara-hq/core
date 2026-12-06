@@ -4394,8 +4394,8 @@ describe("/admin/plugins and marketplace entries", () => {
     expect(within(skills).getByText("crm-notes")).toBeTruthy();
     const templates = screen.getByRole("list", { name: c.templates });
     expect(within(templates).getByText("docs")).toBeTruthy();
-    // the inspector counts the declared permissions (tools and storage), confirmed
-    expect(screen.getByText(fill(d.permissions.confirmed, { n: 2 }))).toBeTruthy();
+    // the declared permissions are the 权限 tab's, not a fact (english-comments-ok: zh UI label)
+    expect(screen.getByRole("tab", { name: d.tabs.permissions })).toBeTruthy();
     const deps = screen.getByRole("region", { name: c.dependencies });
     const found = await within(deps).findByRole("link", { name: "crm-core" });
     expect(found.getAttribute("href")).toBe("/admin/plugins/core-id");
@@ -4588,7 +4588,10 @@ describe("/admin/plugins and marketplace entries", () => {
     await renderRouteWithCache(adminItemPath(), lastStubRoutes());
     expect(await screen.findByText("@acme/crm")).toBeTruthy();
     expect(screen.queryByRole("img")).toBeNull();
-    expect(screen.getByText(en.catalog.admin.detail.permissions.none)).toBeTruthy();
+    // no permission fact on the package page: its 权限 tab says the package has no extension (english-comments-ok: zh UI label)
+    expect(
+      screen.getByRole("tab", { name: en.catalog.admin.detail.tabs.permissions }),
+    ).toBeTruthy();
   });
 
   it("the market head has no 添加市场源; the filter row links 市场源", async () => {
