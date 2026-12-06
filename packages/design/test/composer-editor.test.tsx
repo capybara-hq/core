@@ -522,6 +522,27 @@ describe("ComposerEditor (composer inline tokens spec §2)", () => {
     expect(container.querySelector(".cb-composer-editor-hint")).toBeNull();
   });
 
+  it("a token picked into an empty draft updates no other component while it renders", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { container, h } = mount();
+      expect(container.textContent).toContain("Message");
+      // the + menu's pick (ComposerBar): a connector token into the empty draft, then the focus
+      // back to the text, while the placeholder still shows
+      await act(async () => {
+        h().insertToken(slack);
+        h().focus();
+      });
+      expect(h().value()).toEqual([slack, " "]);
+      const updates = error.mock.calls.filter((c) =>
+        c.some((a) => String(a).includes("Cannot update a component")),
+      );
+      expect(updates).toEqual([]);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it("a page's new segments replace the draft", async () => {
     function Page() {
       const [segments, setSegments] = useState<ComposerSegment[]>(["old"]);

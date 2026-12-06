@@ -127,7 +127,11 @@ function $isSelected(key: NodeKey): boolean {
 /** The token in the editor, with its selected state from the editor (a click: commands.ts). */
 function TokenView({ nodeKey, token }: { nodeKey: NodeKey; token: ComposerTokenData }) {
   const [editor] = useLexicalComposerContext();
-  const [selected, setSelected] = useState(() => editor.read(() => $isSelected(nodeKey)));
+  // the committed state: `editor.read` would flush pending updates, running other components'
+  // update listeners (the placeholder's) while this one renders
+  const [selected, setSelected] = useState(() =>
+    editor.getEditorState().read(() => $isSelected(nodeKey)),
+  );
   useEffect(
     () =>
       editor.registerUpdateListener(({ editorState }) => {
