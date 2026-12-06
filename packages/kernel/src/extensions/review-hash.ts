@@ -117,8 +117,12 @@ export interface ReviewInput {
   evidenceDigest?: string | undefined;
   /** The live grant of the install's approved revision, if any. */
   previous?: RevisionGrant | undefined;
-  /** A wider scope of the same live revision does not restore withdrawn permissions. */
-  preserveWithdrawals?: boolean;
+  /**
+   * Replacing the live generation of the same revision restores nothing it withdrew: `true` keeps
+   * its revocations and retirements (a wider scope), `"revocations"` its revocations only (a new
+   * review of the realms this host forces consents to the host reasons again).
+   */
+  preserveWithdrawals?: boolean | "revocations";
 }
 
 export interface ReviewDisplay {
@@ -189,7 +193,12 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
   const fullAccessRealm = new Map(
     EXECUTION_REALMS.map((realm) => [fullAccessKey(realm), realm] as const),
   );
-  const withdrawals = input.preserveWithdrawals ? previous : undefined;
+  const withdrawals =
+    input.preserveWithdrawals === "revocations" && previous
+      ? { ...previous, retiredKeys: [], retiredForcing: {} }
+      : input.preserveWithdrawals
+        ? previous
+        : undefined;
   const withdrawn = new Set([
     ...(withdrawals?.disabledKeys ?? []),
     ...(withdrawals?.retiredKeys ?? []),

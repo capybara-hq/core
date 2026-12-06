@@ -348,6 +348,8 @@ export class KernelLifecycle
     });
     await this.bootstrapReview.atStart(await reviewInput());
     this.checkpoint();
+    // no extension job runs on this replica before its enforcing start gate below
+    this.host.holdWorkers();
     // 配置声明 → 安装记录（C15 / C13）。安装记录的包在本副本同步到 extensionHost.dir 后导入，
     // 与运行中的 reconcile 走同一条路径；迁移由一个副本持锁执行（ensureMigrated，C16）
     await this.host.load({
@@ -405,10 +407,14 @@ export class KernelLifecycle
       }
     }
     // The bootstrap review's start gate, enforcing, before any role part runs: a replica that
-    // will not serve consumes no queue, runs no schedule and holds no channel connection. The
-    // pass after the second bootstrap pass checks again what that pass added.
+    // will not serve consumes no queue (kernel or extension), runs no schedule and holds no
+    // channel connection. The required pins and config-declared extensions are all known here;
+    // the pass after the bootstrap step's second pass checks again what that pass added (its
+    // optional and builtin plugins), and a refusal there closes the kernel, stopping its roles.
     await this.bootstrapReview.atStart({ ...(await reviewInput()), enforce: true });
     this.checkpoint();
+    // the extension queue workers the load defined start only now
+    this.host.openWorkers();
     // The role parts (nest kernel spec §4): the worker role's queue consumers and schedules (the
     // start gate: their timers are armed at application bootstrap, but no tick runs before the
     // worker role opens the start gate here; the runOnStart jobs run then), the gateway role's

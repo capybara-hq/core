@@ -1317,6 +1317,11 @@ export class ExtensionHost {
       leases: this.revisionLeases,
       registrationsChanged: (plugin) => this.registry.registrationsChanged(plugin),
       runWorkers: c.roles.includes("worker"),
+      // extension queue workers wait for the start gate ({@link openWorkers})
+      startWorker: (run) => {
+        if (this.workersOpen) run();
+        else this.pendingWorkers.push(run);
+      },
       log,
     };
     this.registry.onChange(() => {
@@ -2657,7 +2662,8 @@ export class ExtensionHost {
         entryUrl: urls.get(manifest.name) as string,
         migrationsDir: this.declaredMigrationDirectory(manifest, dirs),
         set: sets.get(manifest.name) as PermissionSet,
-        // 同一批里的提供方可能刚记为待配置：依赖方改为待定，不让启动失败
+        // a provider in the same batch may have just been recorded as waiting for config: its
+        // dependents wait too instead of failing the start
         decision: this.blockedByUnloaded(
           manifest,
           decisions.get(manifest.name) as ApprovalDecision,
@@ -2715,8 +2721,10 @@ export class ExtensionHost {
   }
 
   /**
-   * 写本副本的加载状态；失败只记 warn（状态是给后台看的，不影响加载）。这一行的版本没加载成（failed / pending）
-   * 而本副本仍有别的版本在跑时，记下那个版本（`servingVersion`，后台同时显示「新版失败、旧版仍在服务」）。
+   * Writes this replica's load status; a failure only warns (the status is for the admin console
+   * and never affects the load). When this row's version did not load (failed / pending) while
+   * another version still runs here, that version is recorded (`servingVersion`: the console shows
+   * the new version failing while the old one still serves).
    * `servingSha256` is the package this replica actually serves for the plugin (client code follows
    * it, client extensions spec §9.3): the row's own package when loaded; for a failed / pending row
    * the package of the instance still running here (an older one, or the row's own package when it
@@ -3048,7 +3056,7 @@ export class ExtensionHost {
     this.retiring.set(old, p);
   }
 
-  /** 记下配置声明插件的清单与权限集合（安装记录不在这里）。 */
+  /** Records the config-declared plugins' manifests and permission sets (not the installs). */
   private noteDeclared(manifests: ExtensionManifest[], sets: Map<string, PermissionSet>): void {
     for (const m of manifests) {
       const source = this.sourceOf(m.name);
@@ -3308,7 +3316,10 @@ export class ExtensionHost {
     };
   }
 
-  /** 仍不能加载的待批准插件：原因变了（如已批准、只剩依赖阻塞）时更新待批准清单与副本状态。 */
+  /**
+   * A pending plugin that still cannot load: when its reason changed (approved, now only blocked
+   * by a dependency) its pending entry and replica status are updated.
+   */
   private async stillPending(a: Activation, p: PendingExtension): Promise<void> {
     const at = this.pendingPlugins.findIndex((x) => x.plugin === p.plugin);
     const before = at >= 0 ? this.pendingPlugins[at] : undefined;
@@ -4212,6 +4223,27 @@ export class ExtensionHost {
         `The config-declared extension is no longer admitted by its grant: ${grant.detail ?? grant.status}`,
       );
     }
+  }
+
+  /**
+   * Extension queue workers run at once, unless the kernel start held them ({@link holdWorkers})
+   * until its start gate opened ({@link openWorkers}).
+   */
+  private workersOpen = true;
+  private pendingWorkers: (() => void)[] = [];
+
+  /** The kernel start, before the load: extension queue workers wait for {@link openWorkers}. */
+  holdWorkers(): void {
+    this.workersOpen = false;
+  }
+
+  /**
+   * The start gate opened (the kernel start, after the bootstrap review's enforcing gate, before
+   * the role parts): the extension queue workers defined so far start, and later ones at once.
+   */
+  openWorkers(): void {
+    this.workersOpen = true;
+    for (const run of this.pendingWorkers.splice(0)) run();
   }
 
   /** 新建实例并原子替换、撤销旧实例（不做连锁）。 */

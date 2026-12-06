@@ -22,7 +22,7 @@ import { ExtensionDbLogins } from "./db-logins.js";
 import type { HostIsolation } from "./execution-realm.js";
 import { deploymentConfigIsolatable } from "./isolated/admission.js";
 import { readConfiguredExtensionPackage } from "./isolated/configured-package.js";
-import { unreviewedForcing } from "./isolated/tier.js";
+import { uncoveredForcing, unreviewedForcing } from "./isolated/tier.js";
 import {
   type ExtensionPackage,
   ExtensionPackageError,
@@ -33,6 +33,7 @@ import { type ReviewDisplay, reviewDisplay, revisionReviewHash } from "./review-
 import { ExtensionRevisionApprovals } from "./revision-approvals.js";
 import {
   type ApprovalScope,
+  type ExecutionRealm,
   ExtensionRevisionGrants,
   type GrantAuthority,
   isLive,
@@ -134,10 +135,20 @@ export interface BootstrapReviewEntry {
   /** The live grant's authority, when granted (an `auto` one is refused in production). */
   authority?: GrantAuthority;
   /**
-   * The generation of a live grant this revision's approval replaces: its grant no longer covers a
-   * full-access realm this host forces (isolation lost, a realm revoked), so it is approvable again.
+   * The generation of a live grant this revision's approval replaces: its grant never reviewed a
+   * full-access realm this host forces now (isolation lost, a host reason retired) or a key this
+   * review shows, so it is approvable again. Only the operator's CLI review replaces it, never a
+   * preseed or automatic approval; its revocations carry over.
    */
   replaces?: number;
+  /** What the live grant withdrew (hashed with the batch). */
+  revocations?: {
+    disabledKeys: string[];
+    retiredKeys: string[];
+    retiredForcing: Partial<Record<ExecutionRealm, string[]>>;
+  };
+  /** A granted revision admission serves: its grant covers every realm it forces (none revoked). */
+  serving?: boolean;
   /**
    * The newest grant when it is no longer live (revoked or retired): bound by the batch hash, so a
    * hash taken before a revocation cannot reopen the revision without a new review.
@@ -359,6 +370,8 @@ export function bootstrapBatchHash(
     | "status"
     | "reviewHash"
     | "terminal"
+    | "replaces"
+    | "revocations"
   >[],
 ): string {
   const body = canonicalJson({
@@ -382,6 +395,9 @@ export function bootstrapBatchHash(
       reviewHash: e.reviewHash ?? null,
       // a revoked or retired grant is part of what the operator reviews again
       terminal: e.terminal ?? null,
+      // the live generation this approval replaces, and what the live grant withdrew
+      replaces: e.replaces ?? null,
+      revocations: e.revocations ?? null,
     })),
   });
   return `bootstrap:v${BOOTSTRAP_REVIEW_CONTRACT}:${createHash("sha256").update(body).digest("hex")}`;
@@ -623,10 +639,25 @@ export class BootstrapReviewService {
     // operator's approval retires it. A live grant that no longer covers a forced realm is
     // replaced by a new approval.
     const autoRefused = live?.authority === "auto" && autoGrantRefusal() !== undefined;
-    const uncovered =
+    // the grant never reviewed what this review shows: a realm this host forces, or a key (one a
+    // newer kernel derives from the same package)
+    const unreviewed =
       live !== undefined &&
-      Object.keys(unreviewedForcing({ fullAccess: display.execution.realms }, live)).length > 0;
-    if (live && !autoRefused && !uncovered) {
+      (Object.keys(unreviewedForcing({ fullAccess: display.execution.realms }, live)).length > 0 ||
+        display.rows.some((row) => !live.keys.includes(row.key)));
+    // what the live grant withdrew: part of what the operator reviews, so a preseed taken before a
+    // revocation never matches after it
+    const withdrawn = live &&
+      (live.disabledKeys.length > 0 ||
+        live.retiredKeys.length > 0 ||
+        Object.keys(live.retiredForcing).length > 0) && {
+        revocations: {
+          disabledKeys: [...live.disabledKeys].sort(),
+          retiredKeys: [...live.retiredKeys].sort(),
+          retiredForcing: live.retiredForcing,
+        },
+      };
+    if (live && !autoRefused && !unreviewed) {
       return {
         ...base,
         status: "granted",
@@ -634,6 +665,11 @@ export class BootstrapReviewService {
         reviewHash,
         generation: live.generation,
         authority: live.authority,
+        ...withdrawn,
+        // admission serves it only while it covers every forced realm (none revoked)
+        serving:
+          Object.keys(uncoveredForcing({ fullAccess: display.execution.realms }, live)).length ===
+          0,
       };
     }
     if (live) {
@@ -642,7 +678,8 @@ export class BootstrapReviewService {
         status: ungrantedStatus(display),
         display,
         reviewHash,
-        ...(uncovered && !autoRefused && { replaces: live.generation }),
+        ...withdrawn,
+        ...(unreviewed && !autoRefused && { replaces: live.generation }),
       };
     }
     const newest = await this.grants.get(revision);
@@ -782,14 +819,14 @@ export class BootstrapReviewService {
           approvedBy: null,
         } satisfies NewRevisionGrant;
         if (e.replaces !== undefined) {
-          // the live grant reviewed for a host that no longer forces the same realms: replaced by
-          // the operator's approval only, never automatically
-          if (via === "auto") {
+          // the live grant never reviewed what this host forces now: replaced only by the
+          // operator's own review (the CLI), never a preseed or automatic approval
+          if (via !== "cli") {
             skipped.push({
               name: e.name,
               version: e.version,
               reason:
-                "its grant does not cover the full access this host forces; an operator approves it again",
+                "its grant does not cover what this host forces now; only `capybara bootstrap approve --review-hash` or the admin console replaces it",
             });
             continue;
           }
@@ -939,7 +976,7 @@ export class BootstrapReviewService {
   async gate(review: BootstrapReview): Promise<BootstrapStartGate> {
     const autoRefused = autoGrantRefusal() !== undefined;
     const serving = (e: BootstrapReviewEntry) =>
-      e.status === "granted" && !(autoRefused && e.authority === "auto");
+      e.status === "granted" && e.serving !== false && !(autoRefused && e.authority === "auto");
     const missing = new Set(
       review.entries
         .filter(

@@ -497,6 +497,37 @@ describe("grant replacement concurrent with replica promotion", () => {
   );
 });
 
+describe("a grant that never reviewed what this host forces now", () => {
+  it("is approvable again; only the operator's CLI review replaces it, never a preseed", async () => {
+    const { k } = await boot();
+    const first = await review(k);
+    await asPlatform("test approves", () =>
+      first.service.approve(first.inputs, first.review.hash, "cli"),
+    );
+    // the grant was reviewed on a host with isolation: no server full access in it
+    const full = "execution.full-access:server";
+    await sql`UPDATE capybara.extension_revision_grants
+      SET keys = keys - ${full}::text, realms = '{}'::jsonb,
+        purposes = (SELECT coalesce(jsonb_agg(p), '[]'::jsonb) FROM jsonb_array_elements(purposes) p
+          WHERE p ->> 'key' <> ${full})
+      WHERE plugin = 'rv-alpha'`.execute(k.app.get(KernelDb).db);
+    const { service, inputs, review: r } = await review(k);
+    const alpha = r.entries.find((e) => e.name === "rv-alpha");
+    expect(alpha).toMatchObject({ status: "approvable", replaces: 1 });
+    expect((await service.gate(r)).missingRequired).toEqual(["rv-alpha@1.0.0"]);
+    // a preseed (operator config) never replaces a live grant
+    const preseed = await asPlatform("test approves", () =>
+      service.approve(inputs, r.hash, "config"),
+    );
+    expect(preseed.granted).toEqual([]);
+    expect(preseed.skipped.map((x) => x.name)).toContain("rv-alpha");
+    // the operator's CLI review does: the next generation
+    const cli = await asPlatform("test approves", () => service.approve(inputs, r.hash, "cli"));
+    expect(cli.granted).toEqual([{ name: "rv-alpha", version: "1.0.0", generation: 2 }]);
+    expect((await service.gate((await review(k)).review)).missingRequired).toEqual([]);
+  });
+});
+
 describe("revocation, offline archives and config-declared extensions", () => {
   it("makes a hash taken before a revocation stale; only a new CLI review reopens it", async () => {
     const { k } = await boot();

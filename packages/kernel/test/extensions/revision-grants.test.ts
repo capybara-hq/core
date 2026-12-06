@@ -536,6 +536,9 @@ describe("state transitions", () => {
         grant(rev, { source: "auto", approvedBy: null, reviewHash: "auto" }),
       );
       expect(auto).toMatchObject({ generation: 1, authority: "auto" });
+      // a key revoked from the automatic generation stays revoked in the review's
+      const key = auto.keys[0] as string;
+      await grants.revokeKeys(rev, [key], "admin");
       const nodeEnv = process.env.NODE_ENV;
       process.env.NODE_ENV = env;
       try {
@@ -543,11 +546,12 @@ describe("state transitions", () => {
         expect(person).toMatchObject({
           generation: 2,
           authority: "super_admin",
-          state: "approved",
+          state: "partially_revoked",
+          disabledKeys: [key],
         });
         expect((await grants.history(rev)).map((g) => [g.generation, g.state])).toEqual([
           [1, "retired"],
-          [2, "approved"],
+          [2, "partially_revoked"],
         ]);
       } finally {
         process.env.NODE_ENV = nodeEnv;
@@ -555,21 +559,28 @@ describe("state transitions", () => {
     },
   );
 
-  it("replaces a live generation afresh: no revocation or retirement carries over", async () => {
+  it("replaces a live generation afresh: revocations carry over, retirements do not", async () => {
     const rev = revision("replace-fresh", "1.0.0");
     const first = await grants.record(
       grant(rev, { reviewHash: "first", approvedBy: null, source: "operator_cli" }),
     );
-    const revoked = await grants.revokeKeys(rev, [first.keys[0] as string], null);
+    const key = first.keys[0] as string;
+    const revoked = await grants.revokeKeys(rev, [key], null);
     const next = await txHost.run(() =>
       grants.replaceApprovalScope(
-        grant(rev, { reviewHash: "second", approvedBy: null, source: "operator_config" }),
+        grant(rev, { reviewHash: "second", approvedBy: null, source: "operator_cli" }),
         revoked,
         undefined,
         { fresh: true },
       ),
     );
-    expect(next).toMatchObject({ generation: 2, state: "approved", disabledKeys: [] });
+    // a review never restores a revoked key: restoring is its own flow
+    expect(next).toMatchObject({
+      generation: 2,
+      state: "partially_revoked",
+      disabledKeys: [key],
+      retiredKeys: [],
+    });
   });
 
   it("opens the next generation for a new review after revocation, keeping the history", async () => {

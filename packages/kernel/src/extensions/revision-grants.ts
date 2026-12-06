@@ -441,19 +441,19 @@ export class ExtensionRevisionGrants {
     }
     await this.update(live, input.approvedBy, { state: "retired" });
     let next = (await this.recordReporting(input, { superseding: true })).grant;
-    if (opts.fresh) {
-      await this.advanceApprovedGeneration(next, previous.generation);
-      return next;
-    }
     const keys = new Set(next.keys);
+    // Revocations always carry over: a review never restores a key a person revoked (restoring is
+    // its own flow). A fresh review (a realm this host forces again) consents to the host reasons
+    // anew, so retirements do not carry over.
     const disabled = previous.disabledKeys.filter((key) => keys.has(key));
-    const retired = previous.retiredKeys.filter((key) => keys.has(key));
-    if (disabled.length || retired.length || Object.keys(previous.retiredForcing).length) {
+    const retired = opts.fresh ? [] : previous.retiredKeys.filter((key) => keys.has(key));
+    const retiredForcing = opts.fresh ? {} : previous.retiredForcing;
+    if (disabled.length || retired.length || Object.keys(retiredForcing).length) {
       next = await this.update(await this.requireLive(input.revision), input.approvedBy, {
         state: disabled.length ? "partially_revoked" : "approved",
         disabled_keys: disabled,
         retired_keys: retired,
-        retired_forcing: previous.retiredForcing,
+        retired_forcing: retiredForcing,
       });
     }
     await this.advanceApprovedGeneration(next, previous.generation);
@@ -493,6 +493,8 @@ export class ExtensionRevisionGrants {
     const { revision } = input;
     const live = await this.liveRow(revision, "update");
     let superseding = internal.superseding === true;
+    /** The revocations of a replaced automatic generation: they carry over to the review's. */
+    let carried: string[] = [];
     if (live && live.authority === "auto" && SUPERSEDING_AUTO.has(input.source)) {
       // A person's or the operator's review supersedes an automatic grant (which never counts in
       // production or an official image, and elsewhere only stands in until someone reviews): the
@@ -502,6 +504,7 @@ export class ExtensionRevisionGrants {
       }
       await this.update(live, input.approvedBy, { state: "retired" });
       superseding = true;
+      carried = live.disabled_keys;
     } else if (live) {
       return { grant: await this.sameReview(live, input.reviewHash), created: false };
     }
@@ -583,8 +586,18 @@ export class ExtensionRevisionGrants {
           .execute(),
       );
     }
-    const stored = await this.liveRow(revision, "update");
+    let stored = await this.liveRow(revision, "update");
     if (!stored) throw new RevisionGrantError("not_found", "The recorded grant is missing");
+    const keep = carried.filter((key) => (stored as GrantRow).keys.includes(key));
+    if (keep.length > 0) {
+      // the replaced automatic generation's revocations stand
+      await this.update(stored, input.approvedBy, {
+        state: "partially_revoked",
+        disabled_keys: keep,
+      });
+      stored = await this.liveRow(revision, "update");
+      if (!stored) throw new RevisionGrantError("not_found", "The recorded grant is missing");
+    }
     return { grant: await this.withOrgs(stored), created: true };
   }
 

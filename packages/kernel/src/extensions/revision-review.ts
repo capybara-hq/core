@@ -246,8 +246,14 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
     authority,
     publisher: input.publisher,
     evidenceDigest: input.evidenceDigest,
-    previous: scopeWidened || realmsUncovered ? own : previous,
-    preserveWithdrawals: scopeWidened,
+    // replacing the revision's own live generation (or its automatic one) shows it as the
+    // previous approval, its revocations unchanged
+    previous: scopeWidened || realmsUncovered || ownAutoRefused ? own : previous,
+    preserveWithdrawals: scopeWidened
+      ? true
+      : realmsUncovered || ownAutoRefused
+        ? "revocations"
+        : false,
   });
   const blocked =
     display.missingPurposes.length > 0
@@ -498,6 +504,8 @@ export class RevisionReviews {
       detail: {
         ...detail,
         acknowledged: input.ack?.realms ?? [],
+        // revocations of the generation it replaced, which stand in this one
+        ...(grant.disabledKeys.length > 0 && { carriedRevocations: grant.disabledKeys }),
         acknowledgedReviewHash: input.ack?.reviewHash ?? null,
         preparedReviewHash: prepared.hash,
         ...(replaced && {

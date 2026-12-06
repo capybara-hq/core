@@ -455,9 +455,16 @@ describe("review and approve", () => {
   it("rolls the grant back when promoting the install fails: one transaction", async () => {
     await installed("pr-atomic");
     const view = await getReview("pr-atomic");
+    // only this plugin's promotion fails (a background auto grant may promote another meanwhile)
+    const store = k.app.get(ExtensionRevisionGrants);
+    const promote = store.promote.bind(store);
     const legacy = vi
-      .spyOn(k.app.get(ExtensionRevisionGrants), "promote")
-      .mockRejectedValueOnce(new Error("promote failed"));
+      .spyOn(store, "promote")
+      .mockImplementation((revision) =>
+        revision.plugin === "pr-atomic"
+          ? Promise.reject(new Error("promote failed"))
+          : promote(revision),
+      );
     try {
       const res = await admin({
         method: "POST",

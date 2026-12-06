@@ -264,6 +264,8 @@ describe("capybara bootstrap with a declarative entry (second pass)", () => {
         const admin = createDb(pg2.url, 1);
         try {
           await sql.raw(`CREATE DATABASE ${dbName}`).execute(admin);
+          // the test server is shared: a database open to PUBLIC fails the split roles check
+          await sql.raw(`REVOKE CONNECT ON DATABASE ${dbName} FROM PUBLIC`).execute(admin);
         } finally {
           await admin.destroy();
         }
@@ -351,6 +353,14 @@ describe("capybara bootstrap with a declarative entry (second pass)", () => {
         ).toEqual([{ builtin: true, scope: "all", disabled: false }]);
       } finally {
         await raw.destroy();
+        if (dbName !== undefined) {
+          const admin = createDb(pg2.url, 1);
+          try {
+            await sql.raw(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`).execute(admin);
+          } finally {
+            await admin.destroy();
+          }
+        }
       }
     },
     180_000,
