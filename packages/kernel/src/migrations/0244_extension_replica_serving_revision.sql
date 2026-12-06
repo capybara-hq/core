@@ -20,7 +20,8 @@ CREATE CONSTRAINT TRIGGER grant_epoch
   AFTER INSERT OR UPDATE OF plugin, source, state, serving_sha256, serving_sha512 OR DELETE
   ON extension_replica_status
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION bump_extension_grant_epoch(
-    'version', 'sha256', 'reason', 'detail', 'serving_version', 'http_replica_id', 'heartbeat_at'
+    'replica_id', 'version', 'sha256', 'reason', 'detail', 'serving_version', 'http_replica_id',
+    'heartbeat_at'
   );
 
 DROP TRIGGER IF EXISTS grant_epoch_truncate ON extension_replica_status;
