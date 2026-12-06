@@ -27,6 +27,8 @@ export interface FakeOAuthServerOptions {
   clients?: FakeOAuthClient[];
   /** 令牌端点每次响应前等待的毫秒数（放大并发刷新的竞态窗口）。 */
   tokenDelayMs?: number;
+  /** Wait here before processing a refresh grant, after recording the request. */
+  beforeRefresh?: () => void | Promise<void>;
   scopesSupported?: string[];
   /** 元数据里的 `code_challenge_methods_supported`；null = 不声明。默认 `["S256"]`。 */
   pkceMethods?: string[] | null;
@@ -345,6 +347,7 @@ export async function startFakeOAuthServer(
       return json(res, 200, body);
     }
     if (grantType === "refresh_token") {
+      if (opts.beforeRefresh) await opts.beforeRefresh();
       const rt = form.get("refresh_token") ?? "";
       const r = refresh.get(rt);
       if (!r || r.clientId !== client.clientId) return fail(400, "invalid_grant");
