@@ -283,22 +283,36 @@ export async function runPluginsImport(
   try {
     return await withCatalog(log, env, async (cli) => {
       const t = parsePluginsImportTarget(opts.target);
+      const operator = { operator: true } as const;
       const prepared =
         t.kind === "file"
-          ? await cli.imports.prepare(null, new Uint8Array(await readFile(t.path)), {
-              kind: "file",
-              ref: "upload",
-            })
+          ? await cli.imports.prepare(
+              null,
+              new Uint8Array(await readFile(t.path)),
+              {
+                kind: "file",
+                ref: "upload",
+              },
+              operator,
+            )
           : t.kind === "git"
-            ? await cli.catalog.importFromGit(null, {
-                url: t.url,
-                ...(t.ref !== undefined && { ref: t.ref }),
-                ...(t.path !== undefined && { path: t.path }),
-              })
-            : await cli.imports.prepareNpm(null, {
-                package: t.package,
-                ...(t.version !== undefined && { version: t.version }),
-              });
+            ? await cli.catalog.importFromGit(
+                null,
+                {
+                  url: t.url,
+                  ...(t.ref !== undefined && { ref: t.ref }),
+                  ...(t.path !== undefined && { path: t.path }),
+                },
+                operator,
+              )
+            : await cli.imports.prepareNpm(
+                null,
+                {
+                  package: t.package,
+                  ...(t.version !== undefined && { version: t.version }),
+                },
+                operator,
+              );
       io.stdout.write(`${describeReview(prepared.review).join("\n")}\n`);
       const revision = prepared.review.extension?.revision;
       const fullAccessAcknowledgement =
@@ -322,10 +336,15 @@ export async function runPluginsImport(
         );
         return 1;
       }
-      const { item, deploy } = await cli.imports.confirm(null, prepared.stagingId, {
-        reviewHash: prepared.review.reviewHash,
-        ...(fullAccessAcknowledgement === undefined ? {} : { fullAccessAcknowledgement }),
-      });
+      const { item, deploy } = await cli.imports.confirm(
+        null,
+        prepared.stagingId,
+        {
+          reviewHash: prepared.review.reviewHash,
+          ...(fullAccessAcknowledgement === undefined ? {} : { fullAccessAcknowledgement }),
+        },
+        operator,
+      );
       io.stdout.write(`Imported ${item.name} ${item.latestVersion} into the catalog.\n`);
       // The orgs its scope turns it on in converge: the confirm's commit (or the extension's deploy)
       // owed the item's scope sync in the outbox, as the admin console's confirm does

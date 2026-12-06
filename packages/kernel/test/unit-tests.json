@@ -60,6 +60,8 @@
   "evals/sets.unit.test.ts",
   "evals/snapshot.unit.test.ts",
   "evals/trajectory.test.ts",
+  "extensions/auto-grant.test.ts",
+  "extensions/fixture-purposes.test.ts",
   "extensions/isolated-admission.test.ts",
   "extensions/grant-epoch.test.ts",
   "extensions/isolated-authorization.test.ts",

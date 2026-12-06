@@ -5,16 +5,12 @@
  * card across the full width. The template decides, never the page: the stylesheet switches the
  * sections of a template to columns when it holds {@link SECTION_COLUMNS_MIN} or more sibling
  * `FormSection`s (`.cb-form-section ~ .cb-form-section ~ .cb-form-section` under `:has()`, so the
- * server render is right without JS); a SettingsPage never does (its sub-nav is the title
- * column), nor a DetailPage (an object's page stacks its sections at every count, so two objects
- * of one kind never look different by their section count; plugin package split spec §3). This module is the same rule in script, for tests and the development guard.
+ * server render is right without JS), and a SettingsPage never does (its sub-nav is the title
+ * column). This module is the same rule in script, for tests and the development guard.
  */
 export const SECTION_COLUMNS_MIN = 3;
 
 const SECTION = ".cb-form-section";
-
-/** The templates whose sections always stack: they never count them. */
-const STACKED_TEMPLATES = new Set(["SettingsPage", "DetailPage"]);
 
 /** The template's sections grouped by their parent element, in document order. */
 function sectionGroups(root: Element): Element[][] {
@@ -31,13 +27,13 @@ function sectionGroups(root: Element): Element[][] {
 
 /**
  * How a template's sections stand (the stylesheet's rule, before the width rules): `columns` when
- * the template (`.cb-template`, or the element given) is not a SettingsPage or DetailPage and holds
+ * the template (`.cb-template`, or the element given) is not a SettingsPage and holds
  * {@link SECTION_COLUMNS_MIN} or more sibling sections, else `stacked`. A section passed
  * `layout="stacked"` is stacked either way; below the label column's room every section is.
  */
 export function formSectionLayout(root: Element): "columns" | "stacked" {
   const template = root.closest(".cb-template") ?? root;
-  if (STACKED_TEMPLATES.has(template.getAttribute("data-template") ?? "")) return "stacked";
+  if (template.getAttribute("data-template") === "SettingsPage") return "stacked";
   return sectionGroups(template).some((g) => g.length >= SECTION_COLUMNS_MIN)
     ? "columns"
     : "stacked";
@@ -49,7 +45,7 @@ export function formSectionLayout(root: Element): "columns" | "stacked" {
  * template frame runs it after each render in development and tests, never in production.
  */
 export function assertSectionGroups(root: Element): void {
-  if (STACKED_TEMPLATES.has(root.getAttribute("data-template") ?? "")) return;
+  if (root.getAttribute("data-template") === "SettingsPage") return;
   const groups = sectionGroups(root);
   const total = groups.reduce((n, g) => n + g.length, 0);
   if (total < SECTION_COLUMNS_MIN || groups.some((g) => g.length >= SECTION_COLUMNS_MIN)) return;

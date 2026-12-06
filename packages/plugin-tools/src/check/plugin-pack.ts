@@ -71,7 +71,11 @@ export async function checkPluginPack(pluginDirs: string[]): Promise<Finding[]> 
         const plugin = await readPluginPackage(bytes, opts);
         findings.push(...uiSlotFindings(file, plugin.manifest.extension?.manifest.ui));
         if (plugin.manifest.extension !== undefined) {
-          findings.push(...permissionReviewFindings(file, await readExtensionPackage(bytes, opts)));
+          findings.push(
+            ...permissionReviewFindings(file, await readExtensionPackage(bytes, opts), {
+              published: !(await isPrivatePackage(file)),
+            }),
+          );
         }
         findings.push(
           ...clientApiVersionFindings(file, plugin.manifest.extension?.client),
@@ -98,4 +102,14 @@ export async function checkPluginPack(pluginDirs: string[]): Promise<Finding[]> 
     await rm(out, { recursive: true, force: true });
   }
   return findings;
+}
+
+/** Whether the package.json at `file` says `"private": true` (never published). */
+async function isPrivatePackage(file: string): Promise<boolean> {
+  try {
+    const pkg = JSON.parse(await readFile(file, "utf8")) as { private?: unknown };
+    return pkg.private === true;
+  } catch {
+    return false;
+  }
 }

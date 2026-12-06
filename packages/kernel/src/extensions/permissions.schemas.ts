@@ -45,6 +45,27 @@ import type { RevisionReview } from "./revision-review.js";
 /** An extension name as the routes take it (`@Param`). */
 export const PermissionNamePathParams = z.object({ name: z.string().min(1).max(64) });
 
+const ScopeMode = z.enum(["all", "optional", "named"]);
+const ScopeOrgIds = z.array(z.uuid()).min(1).max(2000);
+export const PermissionApprovalScope = z.discriminatedUnion("mode", [
+  z.object({ mode: z.enum(["all", "optional"]) }).strict(),
+  z.object({ mode: z.literal("named"), orgs: ScopeOrgIds }).strict(),
+]);
+
+export const PermissionReviewQuery = z
+  .object({
+    scope: ScopeMode.optional(),
+    orgs: z.preprocess(
+      (value) => (typeof value === "string" ? [value] : value),
+      ScopeOrgIds.optional(),
+    ),
+  })
+  .strict()
+  .refine(({ scope, orgs }) => (scope === "named") === (orgs !== undefined), {
+    message: "orgs are required for named scope and only allowed with that scope",
+    path: ["orgs"],
+  });
+
 const Realm = z.enum(["server", "browser", "device"]);
 /** `review:v1:<sha256 hex>`, the hash of a revision's permission review (1.2e). */
 const ReviewHash = z.string().regex(/^review:v1:[0-9a-f]{64}$/);
@@ -72,17 +93,21 @@ export const FullAccessAcknowledgementBody = z
  * `POST …/:name/approve`: confirms the review `GET …/:name/review` returned for `revision`. The
  * install must still run that revision and the review must still hash to `reviewHash` (else 409
  * `extension.permission_review_stale`). A review that confers full access records its revision
- * grant only with `fullAccessAcknowledgement` naming exactly its realms: a wrong one is refused
- * (409 `plugin.full_access_ack_invalid`), a missing one returns 200 with the grant `skipped`
- * (shadow mode; refused from plan task 1.5a). The legacy approval is written either way until 1.5a.
+ * grant only with `fullAccessAcknowledgement` naming exactly its realms. A missing or invalid
+ * acknowledgement is refused (409 `plugin.full_access_ack_invalid`).
  */
-export const PermissionApproveBody = z
+export const PermissionConfirmBody = z
   .object({
     revision: PermissionRevisionBody,
     reviewHash: ReviewHash,
     fullAccessAcknowledgement: FullAccessAcknowledgementBody.optional(),
   })
   .strict();
+
+/** An installed revision can also be reviewed for an explicit target organization scope. */
+export const PermissionApproveBody = PermissionConfirmBody.extend({
+  approvalScope: PermissionApprovalScope.optional(),
+});
 
 /**
  * `POST …/:name/revoke`: revokes `keys` of the revision's live grant (a realm's full access is its
@@ -104,6 +129,7 @@ export const PERMISSION_ROUTES: readonly RouteSchemas[] = [
   {
     route: "GET /api/v1/admin/extension-permissions/:name/review",
     params: PermissionNamePathParams,
+    query: PermissionReviewQuery,
   },
   {
     route: "POST /api/v1/admin/extension-permissions/:name/approve",
@@ -223,6 +249,8 @@ export interface PermissionReviewView {
    * admitted in shadow mode only (the enforcing cutover, plan task 1.5a, no longer admits them).
    */
   privateEndpoints: PrivateEndpointReview;
+  /** Display names of the organizations in a named target approval scope. */
+  scopeOrgNames?: string[];
 }
 
 /** `POST …/:name/approve`. */

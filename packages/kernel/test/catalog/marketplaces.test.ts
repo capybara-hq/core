@@ -48,6 +48,7 @@ import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interva
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { KERNEL_VERSION } from "../../src/version.js";
+import { importReviewConfirmation } from "../helpers/catalog-review.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
 import { legacyTgz, pluginTgz } from "../helpers/plugin-packages.js";
@@ -134,7 +135,9 @@ beforeAll(async () => {
   const raw = createDb(pgc.url, 3);
   db = kernelDb(raw);
   destroyDb = () => raw.destroy();
-  for (const n of ["cat-a", "cat-b", "cat-c", "cat-e", "cat-f"]) {
+  // cat-p is never installed before the pin-only review test: an earlier test's enabled install
+  // would hold an autoApprove grant (plan task 1.5a), and that test reviews it as a person would
+  for (const n of ["cat-a", "cat-b", "cat-c", "cat-e", "cat-f", "cat-p"]) {
     pkgs[n] = await pluginTgz({
       manifest: { name: n, version: "1.0.0" },
       packageName: `@acme/plugin-${n}`,
@@ -165,6 +168,7 @@ beforeAll(async () => {
       { name: "@acme/plugin-cat-d", version: "1.0.0", tgz: pkgs["cat-a"] as Uint8Array },
       { name: "@acme/plugin-cat-e", version: "1.0.0", tgz: pkgs["cat-e"] as Uint8Array },
       { name: "@acme/plugin-cat-f", version: "1.0.0", tgz: pkgs["cat-f"] as Uint8Array },
+      { name: "@acme/plugin-cat-p", version: "1.0.0", tgz: pkgs["cat-p"] as Uint8Array },
       { name: "@acme/plugin-cat-l", version: "1.0.0", tgz: pkgs["cat-l"] as Uint8Array },
       { name: "@acme/plugin-cat-b2", version: "1.0.0", tgz: pkgs["cat-b2"] as Uint8Array },
       {
@@ -263,7 +267,7 @@ async function importAndConfirm(id: string, name: string, version?: string) {
   const c = await admin({
     method: "POST",
     url: `/api/v1/admin/catalog/imports/${res.json().stagingId}/confirm`,
-    payload: { reviewHash: res.json().review.reviewHash },
+    payload: importReviewConfirmation(res.json().review),
   });
   expect(c.statusCode, c.body).toBe(201);
   return { prepared: res.json(), confirmed: c.json() };
@@ -711,7 +715,7 @@ describe("从清单引入", () => {
         admin({
           method: "POST",
           url: `/api/v1/admin/catalog/imports/${prepared.json().stagingId}/confirm`,
-          payload: { reviewHash: prepared.json().review.reviewHash },
+          payload: importReviewConfirmation(prepared.json().review),
         });
       expect((await setMode("require")).statusCode).toBe(200);
       const refused = await confirm();
@@ -734,7 +738,7 @@ describe("从清单引入", () => {
   });
 
   it("reviews and grants a pin-only official revision, which the tier then admits (#1368)", async () => {
-    const name = "cat-a";
+    const name = "cat-p";
     await db
       .insertInto("marketplace_entries")
       .values({
@@ -804,7 +808,7 @@ describe("从清单引入", () => {
     await asPlatform("stage an older catalog version without publisher evidence", async () => {
       const staging = await pluginImport.prepareNpm(actor.id, { package: pkg, version: "2.0.0" });
       await pluginImport.confirm(actor.id, staging.stagingId, {
-        reviewHash: staging.review.reviewHash,
+        ...importReviewConfirmation(staging.review),
         deploy: false,
       });
     });

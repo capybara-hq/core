@@ -198,7 +198,8 @@ export const CHECKS: readonly CheckEntry[] = [
     cli: "test-plugins",
     ciMode: "full",
     reason: CHEAP,
-    description: "Tests load no official plugin except the listed ones.",
+    description:
+      "Tests load no official plugin except the listed ones; package sources never import the test kit.",
     inAll: true,
   },
   {

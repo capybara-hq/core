@@ -2,8 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { defineExtension, SDK_VERSION, staticManifestOf } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CatalogScopeService } from "../../src/catalog/catalog-scope.service.js";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -17,7 +18,15 @@ import {
   IsolationStatusReader,
   ReplicaIsolationStore,
 } from "../../src/extensions/isolated/status.js";
+import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
+import type { PermissionReviewView } from "../../src/extensions/permissions.schemas.js";
 import { ExtensionPermissions } from "../../src/extensions/permissions.service.js";
+import {
+  ExtensionRevisionGrants,
+  RevisionGrantError,
+} from "../../src/extensions/revision-grants.js";
+import { RevisionReviews } from "../../src/extensions/revision-review.js";
+import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
@@ -68,6 +77,8 @@ const tgz = (name: string, version = "1.0.0", blocked = false) =>
     manifest: { name, version },
     packageName: `@acme/plugin-${name}`,
     extension: {
+      // a blocked revision keeps its permission without a purpose
+      purposes: !blocked,
       entry: "export default {}",
       manifest: {
         permissions: {
@@ -264,7 +275,7 @@ describe("private endpoints in the catalog import review (#1536)", () => {
       stagingId: string;
       review: {
         reviewHash: string;
-        extension: { revision: { hash: string }; privateEndpoints: unknown };
+        extension: { revision: { hash: string; acknowledge: string[] }; privateEndpoints: unknown };
       };
     };
     // the alias is not configured for this plugin: declared, no origin
@@ -308,7 +319,13 @@ describe("private endpoints in the catalog import review (#1536)", () => {
       const confirmed = await admin({
         method: "POST",
         url: `/api/v1/admin/catalog/imports/${stagingId}/confirm`,
-        payload: { reviewHash: review.reviewHash },
+        payload: {
+          reviewHash: review.reviewHash,
+          fullAccessAcknowledgement: {
+            reviewHash: review.extension.revision.hash,
+            realms: review.extension.revision.acknowledge,
+          },
+        },
       });
       expect(confirmed.statusCode, confirmed.body).toBe(201);
     } finally {
@@ -341,7 +358,7 @@ describe("review and approve", () => {
     });
   });
 
-  it("refuses an acknowledgement of a blocked review, writing nothing; a plain approval keeps the legacy snapshot (#1512)", async () => {
+  it("refuses an acknowledgement of a blocked review, writing nothing (#1512)", async () => {
     const { sha512: digest } = await installed("pr-blocked", "1.0.0", true);
     const view = await getReview("pr-blocked");
     expect(view.review.blocked).toContain("missing purposes");
@@ -367,10 +384,6 @@ describe("review and approve", () => {
         .where("plugin", "=", "pr-blocked")
         .execute(),
     ).toEqual([]);
-    // without an acknowledgement: the legacy snapshot (shadow mode), the grant skipped
-    const plain = await approve({});
-    expect(plain.statusCode, plain.body).toBe(200);
-    expect(plain.json()).toMatchObject({ grant: { status: "skipped" } });
   });
 
   it("refuses another revision, another review and a wrong acknowledgement, writing nothing", async () => {
@@ -403,7 +416,7 @@ describe("review and approve", () => {
     ).toEqual([]);
   });
 
-  it("records the grant and the legacy snapshot; without the acknowledgement only the snapshot", async () => {
+  it("refuses a missing acknowledgement without writing a grant or legacy snapshot", async () => {
     await installed("pr-approve");
     const view = await getReview("pr-approve");
     const { fullAccessAcknowledgement: _, ...withoutAck } = approveBody(view);
@@ -412,17 +425,15 @@ describe("review and approve", () => {
       url: approveUrl("pr-approve"),
       payload: withoutAck,
     });
-    expect(first.statusCode, first.body).toBe(200);
-    expect(first.json()).toMatchObject({
-      grant: { status: "skipped", reason: expect.stringContaining("acknowledged review") },
-    });
+    expect(first.statusCode, first.body).toBe(409);
+    expect(first.json()).toMatchObject({ error: { code: "plugin.full_access_ack_invalid" } });
     expect(
       await db
         .selectFrom("extension_permission_snapshots")
         .select("plugin")
         .where("plugin", "=", "pr-approve")
         .execute(),
-    ).toHaveLength(1);
+    ).toEqual([]);
     const second = await admin({
       method: "POST",
       url: approveUrl("pr-approve"),
@@ -729,22 +740,29 @@ describe("the isolation rows each replica writes", () => {
 describe("catalog: the org disclosure and the scope edit", () => {
   let itemId: string;
 
-  beforeAll(async () => {
+  async function importScoped(name: string, scope: "named" | "optional"): Promise<string> {
     const prepared = await admin({
       method: "POST",
       url: "/api/v1/admin/catalog/import/file",
       headers: { "content-type": "application/octet-stream" },
-      payload: Buffer.from(await tgz("pr-catalog")),
+      payload: Buffer.from(await tgz(name)),
     });
     expect(prepared.statusCode, prepared.body).toBe(200);
-    const { stagingId, review } = prepared.json();
+    const { stagingId } = prepared.json();
+    const orgQuery = scope === "named" ? `&orgs=${orgA}` : "";
+    const scoped = await admin({
+      method: "GET",
+      url: `/api/v1/admin/catalog/imports/${stagingId}?scope=${scope}${orgQuery}`,
+    });
+    expect(scoped.statusCode, scoped.body).toBe(200);
+    const { review } = scoped.json();
     const confirmed = await admin({
       method: "POST",
       url: `/api/v1/admin/catalog/imports/${stagingId}/confirm`,
       payload: {
         reviewHash: review.reviewHash,
-        scope: "named",
-        orgs: [orgA],
+        scope,
+        ...(scope === "named" && { orgs: [orgA] }),
         fullAccessAcknowledgement: {
           reviewHash: review.extension.revision.hash,
           realms: review.extension.revision.acknowledge,
@@ -753,7 +771,11 @@ describe("catalog: the org disclosure and the scope edit", () => {
     });
     expect(confirmed.statusCode, confirmed.body).toBe(201);
     expect(confirmed.json()).toMatchObject({ grant: { status: "granted" } });
-    itemId = confirmed.json().item.id;
+    return confirmed.json().item.id;
+  }
+
+  beforeAll(async () => {
+    itemId = await importScoped("pr-catalog", "named");
   });
 
   it("discloses full access to the org's admins only, and nothing to members or other orgs", async () => {
@@ -858,5 +880,506 @@ describe("catalog: the org disclosure and the scope edit", () => {
     });
     expect(viaToken.statusCode, viaToken.body).toBe(403);
     expect(viaToken.json()).toMatchObject({ error: { code: "plugin.scope_widening_not_allowed" } });
+  });
+  it.each(["access", "import"] as const)(
+    "requires a scope review for a pending %s request and refuses PAT approval",
+    async (kind) => {
+      const plugin = `pr-scope-request-${kind}`;
+      const scopedItemId = await importScoped(plugin, "named");
+      const scope = { mode: "named", orgs: [orgA, orgB].sort() } as const;
+      const seedRequest = async () => {
+        const id = crypto.randomUUID();
+        await asPlatform("seed a deployment request for the existing catalog revision", () =>
+          db
+            .insertInto("catalog_requests")
+            .values({
+              id,
+              org_id: orgB,
+              stage: "deployment",
+              kind,
+              ...(kind === "access"
+                ? { item_id: scopedItemId }
+                : { marketplace_id: "official", entry_name: plugin, entry_version: "1.0.0" }),
+              requested_by: rootId,
+            })
+            .execute(),
+        );
+        return `/api/v1/admin/catalog/requests/${id}/decide`;
+      };
+      const url = await seedRequest();
+      const { token } = await k.app
+        .get(ApiTokenService)
+        .createPersonal(rootId, { name: `scope-${kind}` });
+      const viaToken = (url: string, approve: boolean) =>
+        k.http.inject({
+          method: "POST",
+          url,
+          payload: { approve },
+          headers: { authorization: `Bearer ${token}` },
+        });
+      const refused = await viaToken(url, true);
+      expect(refused.statusCode, refused.body).toBe(403);
+      expect(refused.json().error.code).toBe("plugin.scope_widening_not_allowed");
+      const decide = () => admin({ method: "POST", url, payload: { approve: true } });
+      const decision = await decide();
+      expect(decision.statusCode, decision.body).toBe(409);
+      expect(decision.json().error).toMatchObject({
+        code: "plugin.scope_review_required",
+        details: [{ plugin, approvalScope: scope }],
+      });
+      const item = () =>
+        admin({ method: "GET", url: `/api/v1/admin/catalog/items/${scopedItemId}` });
+      expect((await item()).json().item.scopeOrgs).toEqual([orgA]);
+
+      const query = new URLSearchParams([
+        ["scope", "named"],
+        ...scope.orgs.map((org) => ["orgs", org]),
+      ]);
+      const reviewed = await admin({ method: "GET", url: `${reviewUrl(plugin)}?${query}` });
+      expect(reviewed.statusCode, reviewed.body).toBe(200);
+      const grant = await admin({
+        method: "POST",
+        url: approveUrl(plugin),
+        payload: { ...approveBody(reviewed.json() as PermissionReviewView), approvalScope: scope },
+      });
+      expect(grant.statusCode, grant.body).toBe(200);
+      const stillRefused = await viaToken(url, true);
+      expect(stillRefused.statusCode, stillRefused.body).toBe(403);
+      expect((await item()).json().item.scopeOrgs).toEqual([orgA]);
+
+      const retried = await decide();
+      expect(retried.statusCode, retried.body).toBe(200);
+      expect(retried.json().request.status).toBe("approved");
+      expect((await item()).json().item.scopeOrgs).toEqual(scope.orgs);
+
+      const request = await viaToken(await seedRequest(), false);
+      expect(request.statusCode, request.body).toBe(200);
+      expect(request.json().request.status).toBe("rejected");
+    },
+  );
+
+  it.each([
+    ["named", "optional"],
+    ["optional", "all"],
+  ] as const)("requires review to widen the scope from %s to %s", async (from, to) => {
+    const plugin = `pr-scope-${from}`;
+    const id = await importScoped(plugin, from);
+    const url = `/api/v1/admin/catalog/items/${id}`;
+    const preview = await admin({
+      method: "POST",
+      url: `${url}/scope/preview`,
+      payload: { scope: to },
+    });
+    expect(preview.json().scopeReview).toEqual({ plugin, approvalScope: { mode: to, orgs: [] } });
+    const change = await admin({
+      method: "PUT",
+      url: `${url}/scope`,
+      payload: { scope: to, scopeHash: preview.json().scopeHash },
+    });
+    expect(change.statusCode, change.body).toBe(409);
+    expect(change.json().error.code).toBe("plugin.scope_review_required");
+    expect((await admin({ method: "GET", url })).json().item.scope).toBe(from);
+  });
+
+  it("fails closed when the approved revision has no live grant", async () => {
+    const plugin = "pr-scope-no-grant";
+    const id = await importScoped(plugin, "named");
+    const installed = await db
+      .selectFrom("extension_installs")
+      .select(["approved_version", "approved_sha512"])
+      .where("name", "=", plugin)
+      .executeTakeFirstOrThrow();
+    expect(installed.approved_version).toBe("1.0.0");
+    await db
+      .updateTable("extension_revision_grants")
+      .set({ state: "revoked" })
+      .where("plugin", "=", plugin)
+      .execute();
+    const url = `/api/v1/admin/catalog/items/${id}/scope`;
+    const preview = await admin({
+      method: "POST",
+      url: `${url}/preview`,
+      payload: { scope: "all" },
+    });
+    expect(preview.json().scopeReview).toEqual({
+      plugin,
+      approvalScope: { mode: "all", orgs: [] },
+    });
+    const change = await admin({
+      method: "PUT",
+      url,
+      payload: { scope: "all", scopeHash: preview.json().scopeHash },
+    });
+    expect(change.statusCode, change.body).toBe(409);
+    expect(change.json().error.code).toBe("plugin.scope_review_required");
+  });
+
+  it("requires review for an uncovered org even when reducing an already overbroad catalog scope", async () => {
+    const plugin = "pr-scope-legacy";
+    const id = await importScoped(plugin, "named");
+    await db.updateTable("catalog_items").set({ scope: "optional" }).where("id", "=", id).execute();
+    const url = `/api/v1/admin/catalog/items/${id}/scope`;
+    const target = { scope: "named", orgs: [orgB] };
+    const preview = await admin({ method: "POST", url: `${url}/preview`, payload: target });
+    expect(preview.json().scopeReview).toEqual({
+      plugin,
+      approvalScope: { mode: "named", orgs: [orgA, orgB].sort() },
+    });
+    const change = await admin({
+      method: "PUT",
+      url,
+      payload: { ...target, scopeHash: preview.json().scopeHash },
+    });
+    expect(change.statusCode, change.body).toBe(409);
+    expect(change.json().error.code).toBe("plugin.scope_review_required");
+  });
+
+  it("requires a new scoped review before widening a catalog item's live grant", async () => {
+    const scopeUrl = `/api/v1/admin/catalog/items/${itemId}/scope`;
+    const target = { scope: "named", orgs: [orgA, orgB] };
+    const preview = await admin({ method: "POST", url: `${scopeUrl}/preview`, payload: target });
+    expect(preview.statusCode, preview.body).toBe(200);
+    const orgs = [orgA, orgB].sort();
+    expect(preview.json().scopeReview).toEqual({
+      plugin: "pr-catalog",
+      approvalScope: { mode: "named", orgs },
+    });
+    const payload = { ...target, scopeHash: preview.json().scopeHash };
+    const save = () => admin({ method: "PUT", url: scopeUrl, payload });
+    const refused = await save();
+    expect(refused.statusCode, refused.body).toBe(409);
+    expect(refused.json()).toMatchObject({ error: { code: "plugin.scope_review_required" } });
+    const item = () => admin({ method: "GET", url: `/api/v1/admin/catalog/items/${itemId}` });
+    expect((await item()).json().item.scopeOrgs).toEqual([orgA]);
+
+    const query = new URLSearchParams([
+      ["scope", "named"],
+      ["orgs", orgA],
+      ["orgs", orgB],
+    ]);
+    const reviewed = await admin({ method: "GET", url: `${reviewUrl("pr-catalog")}?${query}` });
+    expect(reviewed.statusCode, reviewed.body).toBe(200);
+    const view = reviewed.json() as PermissionReviewView;
+    expect(view.review.display.approvalScope).toEqual({ mode: "named", orgs });
+    expect(view.review.acknowledge).toEqual(["server"]);
+    const body = approveBody(view);
+    const approve = (scopeOrgs: string[]) =>
+      admin({
+        method: "POST",
+        url: approveUrl("pr-catalog"),
+        payload: { ...body, approvalScope: { mode: "named", orgs: scopeOrgs } },
+      });
+    const tokenResponse = await admin({
+      method: "POST",
+      url: "/api/v1/me/tokens",
+      payload: { name: "scoped grant PAT" },
+    });
+    expect([200, 201]).toContain(tokenResponse.statusCode);
+    const headers = { authorization: `Bearer ${tokenResponse.json().token}` };
+    const tokenReview = await k.http.inject({
+      method: "GET",
+      url: `${reviewUrl("pr-catalog")}?${query}`,
+      headers,
+    });
+    expect(tokenReview.statusCode, tokenReview.body).toBe(403);
+    const noAck = {
+      revision: body.revision,
+      reviewHash: body.reviewHash,
+      approvalScope: { mode: "named", orgs },
+    };
+    const tokenApproval = await k.http.inject({
+      method: "POST",
+      url: approveUrl("pr-catalog"),
+      payload: noAck,
+      headers,
+    });
+    expect(tokenApproval.statusCode, tokenApproval.body).toBe(403);
+    expect(tokenApproval.json().error.code).toBe("forbidden");
+    const missingConsent = await admin({
+      method: "POST",
+      url: approveUrl("pr-catalog"),
+      payload: noAck,
+    });
+    expect(missingConsent.statusCode, missingConsent.body).toBe(409);
+    expect(missingConsent.json().error.code).toBe("plugin.full_access_ack_invalid");
+    expect((await item()).json().item.scopeOrgs).toEqual([orgA]);
+
+    const mismatch = await approve([orgA]);
+    expect(mismatch.statusCode, mismatch.body).toBe(409);
+    expect(mismatch.json()).toMatchObject({ error: { code: "extension.permission_review_stale" } });
+    const ok = await approve(orgs);
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(ok.json()).toMatchObject({ grant: { status: "granted", generation: 2 } });
+    expect((await item()).json().item.scopeOrgs).toEqual([orgA]);
+    const history = await k.app.get(ExtensionRevisionGrants).history({
+      plugin: "pr-catalog",
+      ...view.revision,
+    });
+    expect(
+      history.map(({ generation, state, approvalScope }) => ({ generation, state, approvalScope })),
+    ).toEqual([
+      { generation: 1, state: "retired", approvalScope: { mode: "named", orgs: [orgA] } },
+      { generation: 2, state: "approved", approvalScope: { mode: "named", orgs } },
+    ]);
+
+    const saved = await save();
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(saved.json().scopeOrgs).toEqual(orgs);
+  });
+});
+
+/**
+ * `extensionPermissions.autoApprove` mints `auto` revision grants for installs (plan task 1.5a,
+ * PR5a): outside production only, marked as automatic (source and authority `auto`) in the store
+ * and the audit, never written in production, and skipped for a revision whose review is blocked.
+ * Shadow mode: the legacy snapshot still governs admission.
+ */
+const cache = { zh: "缓存查询结果", en: "Caches query results" };
+const egress = { zh: "通过长连接接收事件", en: "Receives events over a long-lived connection" };
+const nodeEnv = process.env.NODE_ENV;
+
+/**
+ * A package whose entry declares exactly `permissions` (the static manifest is derived from it; no
+ * generated fixture purposes, so a declaration without a purpose blocks the review).
+ */
+const autoPkg = (name: string, permissions: Record<string, unknown>) => {
+  const real = defineExtension({
+    name,
+    version: "1.0.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [],
+    permissions: permissions as never,
+    setup() {},
+  });
+  return pluginTgz({
+    manifest: { name, version: "1.0.0" },
+    packageName: `@acme/plugin-${name}`,
+    extension: {
+      purposes: false,
+      manifest: staticManifestOf(real) as unknown as Record<string, unknown>,
+      entry: [
+        'import { defineExtension } from "@capybara-hq/plugin-sdk";',
+        `export default defineExtension({ name: ${JSON.stringify(name)}, version: "1.0.0", sdk: "^0.1.0-rc.0", provides: [], permissions: ${JSON.stringify(permissions)}, setup() {} });`,
+      ].join("\n"),
+    },
+  });
+};
+
+/** Stores, installs and enables a package, then converges the host. */
+async function autoInstallEnabled(name: string, permissions: Record<string, unknown>) {
+  const bytes = await autoPkg(name, permissions);
+  const ingested = await asPlatform("store the package", () =>
+    k.app.get(ExtensionInstalls).ingest(null, bytes, { source: "file", ref: `${name}-1.0.0` }),
+  );
+  await asPlatform("install and enable it", async () => {
+    const ops = k.app.get(ExtensionAdminOps);
+    await ops.install(name, ingested.sha256, null);
+    await ops.enable(name, null);
+  });
+  await k.app.get(ExtensionHost).converge();
+  return { bytes, sha256: ingested.sha256, sha512: sha512(bytes) };
+}
+
+const autoGrantsOf = (plugin: string) =>
+  db.selectFrom("extension_revision_grants").selectAll().where("plugin", "=", plugin).execute();
+
+describe("autoApprove (PR5a): grants an install's revision", () => {
+  it("records an auto grant with the review's realms, promotes it and audits it as automatic", async () => {
+    const { sha512: digest } = await autoInstallEnabled("aa-granted", {
+      kv: { purpose: cache },
+      fullAccess: { rawEgress: { purpose: egress } },
+    });
+    const [grant] = await autoGrantsOf("aa-granted");
+    expect(grant).toMatchObject({
+      version: "1.0.0",
+      sha512: digest,
+      source: "auto",
+      authority: "auto",
+      state: "approved",
+      approved_by: null,
+      publisher_evidence: "none",
+      approval_scope: "all",
+    });
+    // full access too, as a reviewed grant would hold it: tests only
+    expect(grant?.realms).toHaveProperty("server");
+    const install = await db
+      .selectFrom("extension_installs")
+      .select(["approved_version", "approved_sha512", "approved_generation"])
+      .where("name", "=", "aa-granted")
+      .executeTakeFirstOrThrow();
+    expect(install).toEqual({
+      approved_version: "1.0.0",
+      approved_sha512: digest,
+      approved_generation: grant?.generation,
+    });
+    const audits = await db
+      .selectFrom("audit_events")
+      .select(["action", "actor_account_id", "detail"])
+      .where("target", "=", "aa-granted")
+      .where("action", "=", "extension.revision_granted")
+      .execute();
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({
+      actor_account_id: null,
+      detail: { source: "auto", authority: "auto", actor: "auto" },
+    });
+    // converging again keeps the one grant
+    await k.app.get(ExtensionHost).converge();
+    expect(await autoGrantsOf("aa-granted")).toHaveLength(1);
+  });
+
+  it("skips a revision whose review is blocked by missing purposes; the legacy path still loads it", async () => {
+    await autoInstallEnabled("aa-blocked", { kv: true });
+    expect(await autoGrantsOf("aa-blocked")).toEqual([]);
+    const status = await db
+      .selectFrom("extension_replica_status")
+      .select("state")
+      .where("plugin", "=", "aa-blocked")
+      .execute();
+    expect(status.map((s) => s.state)).toContain("loaded");
+  });
+});
+
+describe("autoApprove (PR5a): when the host does not grant, or grants once", () => {
+  /** Stores and installs a package (disabled), marked as a required install from `source`. */
+  async function requiredInstall(name: string, source: "bootstrap" | "npm") {
+    const bytes = await autoPkg(name, { kv: { purpose: cache } });
+    const ingested = await asPlatform("store the package", () =>
+      k.app.get(ExtensionInstalls).ingest(null, bytes, { source: "file", ref: `${name}-1.0.0` }),
+    );
+    await asPlatform("install it", () =>
+      k.app.get(ExtensionAdminOps).install(name, ingested.sha256, null),
+    );
+    // a required bootstrap plugin: the bootstrap step's pin, or a version a super admin moved it to
+    await db
+      .updateTable("extension_installs")
+      .set({ required: true, source })
+      .where("name", "=", name)
+      .execute();
+    await asPlatform("enable it", () => k.app.get(ExtensionAdminOps).enable(name, null));
+    await k.app.get(ExtensionHost).converge();
+  }
+
+  it("leaves a required install of the bootstrap pin to the bootstrap review's batch", async () => {
+    await requiredInstall("aa-req-pin", "bootstrap");
+    expect(await autoGrantsOf("aa-req-pin")).toEqual([]);
+  });
+
+  it("grants a required install a super admin moved off the pin (not in the batch)", async () => {
+    await requiredInstall("aa-req-moved", "npm");
+    expect((await autoGrantsOf("aa-req-moved")).map((g) => [g.source, g.state])).toEqual([
+      ["auto", "approved"],
+    ]);
+  });
+
+  it("never restores a revoked grant automatically", async () => {
+    const { sha512: digest } = await autoInstallEnabled("aa-revoked", { kv: { purpose: cache } });
+    const revision = { plugin: "aa-revoked", version: "1.0.0", sha512: digest };
+    await asPlatform("revoke the automatic grant", () =>
+      k.app.get(ExtensionRevocations).revoke(revision, { accountId: rootId }),
+    );
+    const bytes = await autoPkg("aa-revoked", { kv: { purpose: cache } });
+    const parsed = await readExtensionPackage(bytes, {
+      maxBytes: MAX_BYTES,
+      hostSdkVersion: SDK_VERSION,
+    });
+    const outcome = await asPlatform("auto grant a revoked revision", () =>
+      k.app.get(RevisionReviews).autoGrant({
+        revision,
+        pkg: parsed,
+        set: permissionSetOfPackage(parsed),
+        approvalScope: { mode: "all" },
+      }),
+    );
+    expect(outcome).toMatchObject({ status: "skipped", reason: expect.stringMatching(/revoked/) });
+    expect((await autoGrantsOf("aa-revoked")).map((g) => g.state)).toEqual(["revoked"]);
+  });
+
+  it("two replicas granting the same revision at once record and audit it once", async () => {
+    const bytes = await autoPkg("aa-race", { kv: { purpose: cache } });
+    const parsed = await readExtensionPackage(bytes, {
+      maxBytes: MAX_BYTES,
+      hostSdkVersion: SDK_VERSION,
+    });
+    const input = {
+      revision: { plugin: "aa-race", version: "1.0.0", sha512: sha512(bytes) },
+      pkg: parsed,
+      set: permissionSetOfPackage(parsed),
+      approvalScope: { mode: "all" as const },
+    };
+    const reviews = k.app.get(RevisionReviews);
+    const outcomes = await Promise.all([
+      asPlatform("auto grant on one replica", () => reviews.autoGrant(input)),
+      asPlatform("auto grant on another replica", () => reviews.autoGrant(input)),
+    ]);
+    expect(outcomes.map((o) => o.status).sort()).toEqual(["granted", "kept"]);
+    expect(await autoGrantsOf("aa-race")).toHaveLength(1);
+    const audits = await db
+      .selectFrom("audit_events")
+      .select("id")
+      .where("target", "=", "aa-race")
+      .where("action", "=", "extension.revision_granted")
+      .execute();
+    expect(audits).toHaveLength(1);
+  });
+});
+
+describe("autoApprove (PR5a): production never writes an auto grant", () => {
+  const revision = (plugin: string) => ({ plugin, version: "1.0.0", sha512: "a".repeat(128) });
+  afterEach(() => {
+    process.env.NODE_ENV = nodeEnv;
+  });
+
+  it("the grant store refuses source auto with NODE_ENV=production", async () => {
+    process.env.NODE_ENV = "production";
+    const grants = k.app.get(ExtensionRevisionGrants);
+    await expect(
+      asPlatform("record an automatic grant in production", () =>
+        grants.record({
+          revision: revision("aa-prod"),
+          purposes: [{ key: "permissions.kv", ...cache }],
+          reviewHash: `review:v1:${"0".repeat(64)}`,
+          approvalScope: { mode: "all" },
+          source: "auto",
+          publisher: { evidence: "none" },
+          approvedBy: null,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(RevisionGrantError);
+    expect(await autoGrantsOf("aa-prod")).toEqual([]);
+  });
+
+  it("autoGrant is skipped with NODE_ENV=production or with autoApprove off", async () => {
+    const bytes = await autoPkg("aa-direct", { kv: { purpose: cache } });
+    const parsed = await readExtensionPackage(bytes, {
+      maxBytes: MAX_BYTES,
+      hostSdkVersion: SDK_VERSION,
+    });
+    const input = {
+      revision: { plugin: "aa-direct", version: "1.0.0", sha512: sha512(bytes) },
+      pkg: parsed,
+      set: permissionSetOfPackage(parsed),
+      approvalScope: { mode: "all" as const },
+    };
+    const reviews = k.app.get(RevisionReviews);
+    process.env.NODE_ENV = "production";
+    expect(await asPlatform("auto grant in production", () => reviews.autoGrant(input))).toEqual({
+      status: "skipped",
+      reason: expect.stringMatching(/NODE_ENV=production/),
+    });
+    process.env.NODE_ENV = nodeEnv;
+    const config = k.app.get(KernelConfigService);
+    const before = config.get();
+    const off = vi
+      .spyOn(config, "get")
+      .mockReturnValue({ ...before, extensionPermissions: { autoApprove: false } });
+    try {
+      expect(
+        await asPlatform("auto grant with autoApprove off", () => reviews.autoGrant(input)),
+      ).toEqual({ status: "skipped", reason: "extensionPermissions.autoApprove is off" });
+    } finally {
+      off.mockRestore();
+    }
+    expect(await autoGrantsOf("aa-direct")).toEqual([]);
   });
 });

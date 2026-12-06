@@ -33,6 +33,7 @@ import {
   shareGated,
   type ThemePreview,
 } from "../lib/catalog";
+import { extensionPermissionConfirmHref, scopeReviewRequired } from "../lib/permission-review";
 import { adminOrgsQuery } from "../lib/query/admin";
 import { pluginScopeChangeKeys } from "../lib/query/catalog";
 import { retryOnMountOf } from "../lib/query/client";
@@ -322,7 +323,7 @@ export function PluginScopeDialog({
     }
   };
   const confirm = async () => {
-    if (preview === null) return;
+    if (preview === null || preview.scopeReview !== undefined) return;
     setError(undefined);
     setNotice(undefined);
     try {
@@ -334,8 +335,10 @@ export function PluginScopeDialog({
       toast.success(t("saved", { name: displayNameOf(item, locale) }));
       onClose();
     } catch (e) {
-      if (e instanceof ApiClientError && e.code === "plugin.scope_stale") {
-        // The impact moved on: show the new one and let the person confirm again
+      const review = scopeReviewRequired(e);
+      if (review !== undefined) {
+        setPreview({ ...preview, scopeReview: review });
+      } else if (e instanceof ApiClientError && e.code === "plugin.scope_stale") {
         await next();
         setNotice(t("stale"));
       } else setError(errorMessage(e));
@@ -381,7 +384,7 @@ export function PluginScopeDialog({
             <Button
               variant="primary"
               loading={saveScope.isPending || saveShown.isPending}
-              disabled={saving || hasConflicts(preview)}
+              disabled={saving || hasConflicts(preview) || preview.scopeReview !== undefined}
               onClick={() => void confirm()}
             >
               {t("confirm")}
@@ -418,6 +421,21 @@ export function PluginScopeDialog({
         ) : (
           <>
             {notice !== undefined && <Callout tone="warn">{notice}</Callout>}
+            {preview.scopeReview && (
+              <Callout
+                tone="warn"
+                action={{
+                  label: t("scopeReviewLink"),
+                  href: extensionPermissionConfirmHref(
+                    preview.scopeReview.plugin,
+                    preview.scopeReview.approvalScope,
+                    `/admin/plugins/${encodeURIComponent(item.id)}`,
+                  ),
+                }}
+              >
+                {t("scopeReviewRequired")}
+              </Callout>
+            )}
             <ScopeImpact preview={preview} />
           </>
         )}

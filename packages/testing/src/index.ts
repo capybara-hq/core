@@ -195,6 +195,7 @@ export {
   telegramPrivateMessage,
   telegramWebhookHeaders,
 } from "./fake-telegram.js";
+export { FIXTURE_PURPOSES_SOURCE, withFixturePurposes } from "./fixture-purposes.js";
 export {
   FAKE_EXTENSIONS,
   type FakeExtensionName,

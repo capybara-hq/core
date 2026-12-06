@@ -38,6 +38,7 @@ import { createDb } from "../../src/db/pool.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { packPackageTgz, unpackPackageTgz } from "../../src/packages/tgz.js";
+import { importReviewConfirmation } from "../helpers/catalog-review.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
@@ -279,7 +280,7 @@ const confirm = async (prepared: { stagingId: string; review: { reviewHash: stri
   const c = await admin({
     method: "POST",
     url: `/api/v1/admin/catalog/imports/${prepared.stagingId}/confirm`,
-    payload: { reviewHash: prepared.review.reviewHash },
+    payload: importReviewConfirmation(prepared.review),
   });
   expect(c.statusCode, c.body).toBe(201);
   return c.json();

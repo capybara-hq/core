@@ -62,6 +62,8 @@ export class ExtensionPermissionOperations implements OnModuleInit {
         example: EXAMPLE,
         authz: { superAdmin: true },
         mirrors: ["GET /api/v1/admin/extension-permissions/:name/review"],
+        // Widening is reviewed through the super admin's web session.
+        omits: ["scope", "orgs"],
         confirm: "read",
         errors: [
           {

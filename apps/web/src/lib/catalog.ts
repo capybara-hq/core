@@ -9,6 +9,7 @@ import type {
   PrivateEndpointReview,
   ReviewRealm,
   RevisionPermissionReview,
+  TargetApprovalScope,
 } from "./permission-review";
 
 /**
@@ -1096,6 +1097,8 @@ export interface ScopePreview {
   conflicts?: ScopeConflict[];
   /** The plugin's themes the change takes away from some orgs. */
   themes?: ThemePreview[];
+  grantScope?: { mode: PluginScope; orgs: string[] };
+  scopeReview?: { plugin: string; approvalScope: TargetApprovalScope };
   scopeHash: string;
 }
 
@@ -1345,9 +1348,22 @@ export const updatePlatformPlugin = (
   },
 ) => apiFetch<PlatformUpdateResult>(`${admin}/items/${enc(id)}/update`, put(body));
 
-/** Confirms the item's extension permissions (`permissionsHash` from the item view). */
-export const confirmPending = (id: string, body: { permissionsHash: string }) =>
-  apiFetch<CatalogItem>(`${admin}/items/${enc(id)}/confirm`, post(body));
+export interface CatalogPermissionReview {
+  revision: { version: string; sha512: string };
+  review: RevisionPermissionReview;
+}
+
+export const getCatalogPermissionReview = (id: string) =>
+  apiFetch<CatalogPermissionReview>(`${admin}/items/${enc(id)}/permission-review`);
+
+export const confirmPending = (
+  id: string,
+  body: {
+    revision: CatalogPermissionReview["revision"];
+    reviewHash: string;
+    fullAccessAcknowledgement?: FullAccessAcknowledgement;
+  },
+) => apiFetch<CatalogItem>(`${admin}/items/${enc(id)}/confirm`, post(body));
 
 /**
  * Rejects an org upload's pending version (ruling P3-10; 204): a first version is removed, a new
@@ -1414,8 +1430,17 @@ export const confirmPluginImport = (
  * A staged import's review, with a marketplace import's permission mismatch when there is one
  * (`plugin.staging_not_found` once expired or confirmed).
  */
-export const getStagedImport = (stagingId: string) =>
-  apiFetch<PluginPrepared>(`${admin}/imports/${enc(stagingId)}`);
+export type ImportScopeTarget = { scope: PluginScope; orgs: readonly string[] };
+
+function importScopeQuery(target: ImportScopeTarget | undefined): string {
+  if (!target) return "";
+  const query = new URLSearchParams({ scope: target.scope });
+  for (const org of target.orgs) query.append("orgs", org);
+  return `?${query}`;
+}
+
+export const getStagedImport = (stagingId: string, target?: ImportScopeTarget) =>
+  apiFetch<PluginPrepared>(`${admin}/imports/${enc(stagingId)}${importScopeQuery(target)}`);
 
 /**
  * The platform update a staged new version of an installed platform plugin applies (the 更新到

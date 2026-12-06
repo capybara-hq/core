@@ -447,6 +447,10 @@ export class PluginsOperations implements OnModuleInit {
         confirm: "platform",
         errors: [
           {
+            code: "plugin.full_access_ack_invalid",
+            next: "Open the plugin's Versions tab and confirm the update in the admin console.",
+          },
+          {
             code: "plugin.upgrade_stale",
             next: "Call plugins.update-preview again and use its new diffHash.",
           },

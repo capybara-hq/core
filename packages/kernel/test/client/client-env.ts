@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { request } from "node:http";
-import { permissionKeys } from "@capybara-hq/plugin-sdk";
 import { expect } from "vitest";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import {
@@ -267,8 +266,8 @@ export async function setKillSwitch(
 
 /**
  * Imports a client plugin with the `org.page` component `board` (and its `ctx.ui.query`), turns it
- * on in the env's org and records the review that granted its revision browser full access (client
- * code needs it: no isolated client realm exists). For the browser kill switch tests (plan task
+ * on in the env's org and waits for the grant the env's autoApprove records for its revision, with
+ * browser full access (client code needs it: no isolated client realm exists). For the browser kill switch tests (plan task
  * 1.5b). Returns the build (package sha256) and the revision.
  */
 export async function importGrantedClientPlugin(
@@ -293,20 +292,15 @@ export async function importGrantedClientPlugin(
     .executeTakeFirstOrThrow();
   if (pkg.sha512 === null) throw new Error("The package digest is recorded at ingest");
   const revision: RevisionIdentity = { plugin: name, version: pkg.version, sha512: pkg.sha512 };
-  const keys = permissionKeys({ permissions: { client: true, ui: { components: ["board"] } } });
-  await env.k.app.get(ExtensionRevisionGrants).record({
-    revision,
-    purposes: [...keys, fullAccessKey("browser")].map((key) => ({
-      key,
-      zh: `用途 ${key}`,
-      en: `Purpose of ${key}`,
-    })),
-    realms: { browser: ["permissions.client"] },
-    reviewHash: `review-${name}-${version ?? "1.0.0"}`,
-    approvalScope: { mode: "all" },
-    source: "review",
-    publisher: { evidence: "none" },
-    approvedBy: env.rootId,
-  });
+  // the env's autoApprove grants the revision (generated fixture purposes, browser full access:
+  // no isolated client realm exists), as a reviewed grant would; wait until it is recorded
+  const grants = env.k.app.get(ExtensionRevisionGrants);
+  const grant = await waitFor(
+    async () => (await grants.live(revision)) ?? false,
+    30_000,
+    `the autoApprove grant of ${name}@${revision.version}`,
+  );
+  expect(grant.keys).toContain(fullAccessKey("browser"));
+  expect(grant.realms).toHaveProperty("browser");
   return { build, revision };
 }

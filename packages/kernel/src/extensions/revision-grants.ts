@@ -7,6 +7,7 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { canonicalJson } from "../tools/canonical-json.js";
+import { autoGrantRefusal } from "./auto-grant.js";
 
 /**
  * Revision grants (extension permission model spec 2026-12-04, "Revision grants and enforcement
@@ -127,7 +128,9 @@ export function effectiveKeys(
  * The full-access realms a live grant still covers, each with its remaining forcing keys: a realm
  * whose key was revoked or retired, or whose forcing keys were all retired, is gone.
  */
-export function effectiveRealms(grant: RevisionGrant): Partial<Record<ExecutionRealm, string[]>> {
+export function effectiveRealms(
+  grant: Pick<RevisionGrant, "keys" | "disabledKeys" | "retiredKeys" | "realms" | "retiredForcing">,
+): Partial<Record<ExecutionRealm, string[]>> {
   const keys = new Set(effectiveKeys(grant));
   const realms: Partial<Record<ExecutionRealm, string[]>> = {};
   for (const realm of EXECUTION_REALMS) {
@@ -390,10 +393,78 @@ export class ExtensionRevisionGrants {
    */
   @Transactional()
   async record(input: NewRevisionGrant): Promise<RevisionGrant> {
+    return (await this.recordReporting(input)).grant;
+  }
+
+  /** Replaces the reviewed live generation under the caller's install lock and transaction. */
+  @Transactional({ propagation: "mandatory" })
+  async replaceApprovalScope(
+    input: NewRevisionGrant,
+    expected: RevisionGrant,
+    actorTokenId?: string,
+  ): Promise<RevisionGrant> {
+    const human = input.source === "review" && input.approvedBy !== null;
+    const operator = input.source === "operator_cli" && input.approvedBy === null;
+    if (actorTokenId !== undefined || (!human && !operator)) {
+      throw new RevisionGrantError("invalid", "Replacing a live scope grant needs human consent");
+    }
+    const live = await this.requireLive(input.revision);
+    const previous = await this.withOrgs(live);
+    if (
+      canonicalJson(previous.revision) !== canonicalJson(expected.revision) ||
+      previous.generation !== expected.generation ||
+      previous.reviewHash !== expected.reviewHash ||
+      previous.state !== expected.state ||
+      canonicalJson(previous.disabledKeys) !== canonicalJson(expected.disabledKeys) ||
+      canonicalJson(previous.retiredKeys) !== canonicalJson(expected.retiredKeys) ||
+      canonicalJson(previous.retiredForcing) !== canonicalJson(expected.retiredForcing)
+    ) {
+      throw new RevisionGrantError("conflict", "The live grant changed while reviewing its scope");
+    }
+    await this.update(live, input.approvedBy, { state: "retired" });
+    let next = await this.record(input);
+    const keys = new Set(next.keys);
+    const disabled = previous.disabledKeys.filter((key) => keys.has(key));
+    const retired = previous.retiredKeys.filter((key) => keys.has(key));
+    if (disabled.length || retired.length || Object.keys(previous.retiredForcing).length) {
+      next = await this.update(await this.requireLive(input.revision), input.approvedBy, {
+        state: disabled.length ? "partially_revoked" : "approved",
+        disabled_keys: disabled,
+        retired_keys: retired,
+        retired_forcing: previous.retiredForcing,
+      });
+    }
+    // Only advance a pointer that already approved this exact revision and generation.
+    await this.db
+      .updateTable("extension_installs")
+      .set({ approved_generation: next.generation })
+      .where("name", "=", next.revision.plugin)
+      .where("approved_version", "=", next.revision.version)
+      .where("approved_sha512", "=", next.revision.sha512)
+      .where("approved_generation", "=", previous.generation)
+      .execute();
+    return next;
+  }
+
+  /**
+   * {@link record}, also saying whether this call created the grant (`created`) or found the
+   * same review already recorded (by an earlier call or a concurrent one): a caller audits only a
+   * grant it created.
+   */
+  @Transactional()
+  async recordReporting(
+    input: NewRevisionGrant,
+  ): Promise<{ grant: RevisionGrant; created: boolean }> {
+    if (input.source === "auto") {
+      // Defense in depth behind the config refusal: automatic approval never writes a grant in
+      // an official image or with NODE_ENV=production, whatever the configuration says.
+      const refused = autoGrantRefusal();
+      if (refused !== undefined) throw new RevisionGrantError("invalid", refused);
+    }
     const { purposes, realms, keys } = normalize(input);
     const { revision } = input;
     const live = await this.liveRow(revision, "update");
-    if (live) return this.sameReview(live, input.reviewHash);
+    if (live) return { grant: await this.sameReview(live, input.reviewHash), created: false };
     const newest = await this.get(revision);
     if (newest && !REVIVING_SOURCES.has(input.source)) {
       // A revoked or retired revision comes back only through a fresh human review, never
@@ -460,7 +531,7 @@ export class ExtensionRevisionGrants {
       if (!winner) {
         throw new RevisionGrantError("conflict", "The revision changed while recording its grant");
       }
-      return this.sameReview(winner, input.reviewHash);
+      return { grant: await this.sameReview(winner, input.reviewHash), created: false };
     }
     if (input.approvalScope.mode === "named") {
       const orgs = [...new Set(input.approvalScope.orgs)];
@@ -474,7 +545,7 @@ export class ExtensionRevisionGrants {
     }
     const stored = await this.liveRow(revision, "update");
     if (!stored) throw new RevisionGrantError("not_found", "The recorded grant is missing");
-    return this.withOrgs(stored);
+    return { grant: await this.withOrgs(stored), created: true };
   }
 
   /** The newest generation of a revision's grant in any state, or undefined. */
@@ -739,6 +810,12 @@ export class ExtensionRevisionGrants {
     const row = await this.liveRow(revision, "update");
     if (row) return row;
     const newest = await this.get(revision);
+    // A row lock can wait out a scope replacement and reject the retired generation.
+    // Read again with a fresh statement snapshot to lock the live successor.
+    if (newest) {
+      const successor = await this.liveRow(revision, "update");
+      if (successor) return successor;
+    }
     throw newest
       ? new RevisionGrantError(
           "terminal",

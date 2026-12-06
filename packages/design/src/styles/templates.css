@@ -119,8 +119,7 @@
  * FormSection (spec §5.3): the head (the h2 title over a prose-small muted description) above the
  * field card (panel, radius md, space.4 padding, space.3 between fields); sections are separated
  * by spacing (the frame's space.6). Columns by count (spec §5.3): a template holding three or
- * more sibling sections (never a SettingsPage, whose sub-nav is the title column, nor a
- * DetailPage, an object's page whose sections always stack) puts each head
+ * more sibling sections (never a SettingsPage, whose sub-nav is the title column) puts each head
  * in a 240 column beside its card, while the label column fits (the body leaves content-min for
  * the fields, §4.3 "side columns fit", and always below 841); one or two sections stay stacked.
  */
@@ -130,7 +129,7 @@
   gap: var(--cb-space-3);
 }
 @container cb-body (min-width: 792px) {
-  .cb-template:not([data-template="SettingsPage"], [data-template="DetailPage"]):has(
+  .cb-template:not([data-template="SettingsPage"]):has(
       .cb-form-section ~ .cb-form-section ~ .cb-form-section
     )
     .cb-form-section:not([data-layout="stacked"]) {
@@ -138,7 +137,7 @@
     gap: var(--cb-space-7);
   }
   /* After columned sections the danger zone sits in their field column, not under their titles. */
-  .cb-template:not([data-template="SettingsPage"], [data-template="DetailPage"]):has(
+  .cb-template:not([data-template="SettingsPage"]):has(
       .cb-form-section ~ .cb-form-section ~ .cb-form-section
     )
     .cb-form-section:not([data-layout="stacked"])
@@ -147,14 +146,14 @@
   }
 }
 @media (max-width: 840px) {
-  .cb-template:not([data-template="SettingsPage"], [data-template="DetailPage"]):has(
+  .cb-template:not([data-template="SettingsPage"]):has(
       .cb-form-section ~ .cb-form-section ~ .cb-form-section
     )
     .cb-form-section:not([data-layout="stacked"]) {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--cb-space-3);
   }
-  .cb-template:not([data-template="SettingsPage"], [data-template="DetailPage"]):has(
+  .cb-template:not([data-template="SettingsPage"]):has(
       .cb-form-section ~ .cb-form-section ~ .cb-form-section
     )
     .cb-form-section:not([data-layout="stacked"])
@@ -1393,8 +1392,11 @@ a.cb-object-name:hover {
   font-family: var(--cb-font-prose);
   min-width: 0;
 }
+.cb-callout-actions {
+  display: contents;
+}
 /* Inside a box (spec §6.19, §1 "One box is enough"): the warn / fail line with its icon, no tint
-   and no padding of its own; the action stays at the right. */
+   and no padding of its own. */
 .cb-callout[data-framed="false"] {
   align-items: flex-start;
   gap: var(--cb-space-1);
@@ -1412,13 +1414,13 @@ a.cb-object-name:hover {
 }
 /* With an action the first line is centred on the action's height (control.dense): the sentence
    and its icon start lower by half the difference, the action stands at the top. */
-.cb-callout[data-framed="false"] > .cb-btn {
+.cb-callout[data-framed="false"] > .cb-callout-actions > .cb-btn {
   align-self: flex-start;
 }
-.cb-callout[data-framed="false"]:has(> .cb-btn) > .cb-callout-text {
+.cb-callout[data-framed="false"]:has(> .cb-callout-actions) > .cb-callout-text {
   padding-block: calc((var(--cb-control-dense) - var(--cb-type-prose-small-line)) / 2);
 }
-.cb-callout[data-framed="false"]:has(> .cb-btn) > svg {
+.cb-callout[data-framed="false"]:has(> .cb-callout-actions) > svg {
   margin-top: calc((var(--cb-control-dense) - 12px) / 2);
 }
 .cb-callout[data-framed="false"][data-tone="warn"] {
@@ -1427,9 +1429,44 @@ a.cb-object-name:hover {
 .cb-callout[data-framed="false"][data-tone="fail"] {
   color: var(--cb-fail);
 }
-.cb-callout[data-framed="false"] > .cb-btn,
-.cb-callout[data-framed="false"] > a {
-  margin-left: var(--cb-space-2);
+.cb-callout[data-framed="false"] > .cb-callout-actions > .cb-btn {
+  margin-inline-start: var(--cb-space-2);
+}
+
+@media not all and (min-width: 600px) {
+  .cb-callout:has(> .cb-callout-actions) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: flex-start;
+    row-gap: var(--cb-space-2);
+  }
+  .cb-callout:has(> .cb-callout-actions) > svg {
+    margin-top: calc((var(--cb-type-body-line) - 16px) / 2);
+  }
+  .cb-callout[data-framed="false"]:has(> .cb-callout-actions) > svg {
+    margin-top: calc((var(--cb-type-prose-small-line) - 12px) / 2);
+  }
+  .cb-callout[data-framed="false"]:has(> .cb-callout-actions) > .cb-callout-text {
+    padding-block: 0;
+  }
+  .cb-callout-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--cb-space-2);
+    grid-column: 2;
+    min-width: 0;
+  }
+  .cb-callout > .cb-callout-actions > .cb-btn {
+    height: auto;
+    min-height: var(--cb-control-dense);
+    max-width: 100%;
+    padding-inline: var(--cb-space-4);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .cb-callout[data-framed="false"] > .cb-callout-actions > .cb-btn {
+    margin-inline-start: 0;
+  }
 }
 
 /* PendingState (spec §6.20): only the background, then quiet bars in a centered column. */

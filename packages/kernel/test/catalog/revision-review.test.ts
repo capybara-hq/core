@@ -13,7 +13,10 @@ import {
   type TestContainer,
   type TestS3,
 } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { PlatformComponents } from "../../src/catalog/platform-components.js";
+import { type PluginConfirmResult, PluginImport } from "../../src/catalog/plugin-import.js";
 import { PlatformPluginUpdater } from "../../src/catalog/plugin-upgrade.js";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -23,12 +26,15 @@ import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { executionDecision } from "../../src/extensions/execution-realm.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
+import { IsolationStatusReader } from "../../src/extensions/isolated/status.js";
+import { PluginInstallLock } from "../../src/extensions/locks.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { permissionKeys } from "../../src/extensions/permission-set.js";
 import { ExtensionPermissions } from "../../src/extensions/permissions.service.js";
 import { grantPurposeRows } from "../../src/extensions/review-hash.js";
 import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import {
+  type ExecutionRealm,
   ExtensionRevisionGrants,
   type PublisherIdentity,
   type RevisionIdentity,
@@ -54,8 +60,8 @@ import { skillPlugin } from "./packages.js";
 /**
  * Review, upgrade and provenance (extension permission model plan tasks 1.3a and 1.3d): the
  * catalog prepare binds the revision's permission review, a person's confirm records its grant
- * (shadow mode: the legacy import completes either way), a full-access review grant needs the
- * per-realm acknowledgement bound to the review hash, continuity carries the approved grant's
+ * when full-access confirmation names every required realm and binds it to the review hash.
+ * Continuity carries the approved grant's
  * authority, and the install's approved / candidate revision follows the deployment.
  */
 
@@ -91,6 +97,7 @@ const tgzBlocked = (name: string, version: string) =>
     manifest: { name, version },
     packageName: `@acme/plugin-${name}`,
     extension: {
+      purposes: false,
       entry: "export default {}",
       manifest: {
         permissions: {
@@ -107,7 +114,7 @@ interface PermissionReview {
   revision: RevisionIdentity;
   hash: string;
   consent: { kind: string; reason?: string; generation?: number };
-  acknowledge: string[];
+  acknowledge: ExecutionRealm[];
   blocked?: string;
   display: { execution: { realms: Record<string, string[]> } };
 }
@@ -129,6 +136,18 @@ async function prepare(bytes: Uint8Array) {
     review: body.review,
     permission: body.review.extension.revision,
   };
+}
+
+async function reopen(stagingId: string, orgId?: string) {
+  const res = await admin({
+    method: "GET",
+    url: `/api/v1/admin/catalog/imports/${stagingId}${orgId ? `?scope=named&orgs=${orgId}` : ""}`,
+  });
+  expect(res.statusCode, res.body).toBe(200);
+  const { review } = res.json() as {
+    review: { reviewHash: string; extension: { revision: PermissionReview } };
+  };
+  return { stagingId, review, permission: review.extension.revision };
 }
 
 const confirm = (stagingId: string, body: Record<string, unknown>) =>
@@ -257,32 +276,61 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     expect(ok.statusCode, ok.body).toBe(201);
   });
 
-  it("without the acknowledgement completes the legacy import and records no grant (shadow)", async () => {
-    const { stagingId, review } = await prepare(await tgz("rr-noack", "1.0.0"));
+  it("refuses a missing acknowledgement without consuming staging or writing the catalog", async () => {
+    const { stagingId, review, permission } = await prepare(await tgz("rr-noack", "1.0.0"));
     const res = await confirm(stagingId, { reviewHash: review.reviewHash });
-    expect(res.statusCode, res.body).toBe(201);
-    expect(res.json()).toMatchObject({
-      deploy: { result: "enabled" },
-      grant: {
-        status: "skipped",
-        reason: expect.stringContaining("waits for an acknowledged review"),
-      },
-    });
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json()).toMatchObject({ error: { code: "plugin.full_access_ack_invalid" } });
     expect(await grantRows("rr-noack")).toEqual([]);
-    // deployed under the legacy snapshot; the revision waits as the install's candidate
-    expect(await installRow("rr-noack")).toMatchObject({
-      approved_version: null,
-      candidate_version: "1.0.0",
+    expect(
+      await db.selectFrom("catalog_items").select("id").where("name", "=", "rr-noack").execute(),
+    ).toEqual([]);
+    expect(
+      await db
+        .selectFrom("extension_installs")
+        .select("name")
+        .where("name", "=", "rr-noack")
+        .execute(),
+    ).toEqual([]);
+    expect(
+      await db
+        .selectFrom("extension_permission_snapshots")
+        .select("plugin")
+        .where("plugin", "=", "rr-noack")
+        .execute(),
+    ).toEqual([]);
+
+    const retried = await confirm(stagingId, {
+      reviewHash: review.reviewHash,
+      fullAccessAcknowledgement: { reviewHash: permission.hash, realms: permission.acknowledge },
     });
-    const decision = (await k.app.get(ExtensionRevisionApprovals).decisions()).find(
-      (d) => d.revision.plugin === "rr-noack",
+    expect(retried.statusCode, retried.body).toBe(201);
+  });
+
+  it("does not expose bootstrap candidate confirmation through the import endpoint", async () => {
+    const candidate = await asPlatform("stage a bootstrap candidate", async () =>
+      k.app.get(PluginImport).prepare(null, await tgz("rr-bootstrap", "1.0.0"), {
+        kind: "bootstrap",
+        ref: "bootstrap:rr-bootstrap@1.0.0",
+      }),
     );
-    expect(decision).toMatchObject({ status: "awaiting_acknowledgement", legacy: "approved" });
+    const res = await confirm(candidate.stagingId, { reviewHash: candidate.review.reviewHash });
+    expect(res.statusCode, res.body).toBe(404);
+    expect(res.json()).toMatchObject({ error: { code: "plugin.staging_not_found" } });
+    expect(await grantRows("rr-bootstrap")).toEqual([]);
   });
 
   it("with it records a review grant bound to the chosen scope, then approves the deployed revision", async () => {
     const bytes = await tgz("rr-grant", "1.0.0");
-    const { stagingId, review, permission } = await prepare(bytes);
+    const initial = await prepare(bytes);
+    const scoped = await admin({
+      method: "GET",
+      url: `/api/v1/admin/catalog/imports/${initial.stagingId}?scope=all`,
+    });
+    expect(scoped.statusCode, scoped.body).toBe(200);
+    const { stagingId } = initial;
+    const { review } = scoped.json();
+    const permission = review.extension.revision;
     // the confirm's grant asks for the extension's login itself (split mode), not only the
     // legacy approval beside it
     const logins = k.app.get(ExtensionDbLogins);
@@ -330,9 +378,8 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
       "execution.full-access:server",
       "permissions.network:api.example.com",
     ]);
-    // the grant binds the display with the scope chosen at confirm, not the prepared default
-    expect(grant?.review_hash).toMatch(/^review:v1:/);
-    expect(grant?.review_hash).not.toBe(permission.hash);
+    expect(grant?.review_hash).toBe(permission.hash);
+    expect(grant?.review_hash).not.toBe(initial.permission.hash);
     const audits = await db
       .selectFrom("audit_events")
       .select(["action", "detail"])
@@ -358,6 +405,35 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     expect(decision).toMatchObject({ status: "granted", wouldServe: true });
   });
 
+  it("records an operator grant when the CLI confirms its import review", async () => {
+    const name = "rr-cli-import";
+    const bytes = await tgz(name, "1.0.0");
+    const importer = k.app.get(PluginImport);
+    const prepared = await asPlatform("prepare the operator's import", () =>
+      importer.prepare(null, bytes, { kind: "file", ref: "cli" }, { operator: true }),
+    );
+    const revision = prepared.review.extension?.revision;
+    expect(revision?.display.authority).toBe("operator");
+    if (!revision) throw new Error("The fixture has an extension");
+    const body = {
+      reviewHash: prepared.review.reviewHash,
+      fullAccessAcknowledgement: { reviewHash: revision.hash, realms: revision.acknowledge },
+    };
+    await expect(
+      asPlatform("refuse an implicit operator import", () =>
+        importer.confirm(null, prepared.stagingId, body),
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    expect(await grantRows(name)).toEqual([]);
+    const confirmed = await asPlatform("confirm the operator's import", () =>
+      importer.confirm(null, prepared.stagingId, body, { operator: true }),
+    );
+    expect(confirmed.grant).toMatchObject({ status: "granted" });
+    expect(await grantRows(name)).toEqual([
+      expect.objectContaining({ source: "operator_cli", authority: "operator", approved_by: null }),
+    ]);
+  });
+
   it("re-consents an upgrade whose publisher is not verified", async () => {
     await prepareAndGrant("rr-up", "1.0.0");
     const { stagingId, review, permission } = await prepare(await tgz("rr-up", "1.1.0"));
@@ -381,7 +457,7 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
       url: `/api/v1/admin/catalog/imports/${stagingId}/update-preview`,
     });
     expect(preview.statusCode, preview.body).toBe(200);
-    const update = (ack: Record<string, unknown>) =>
+    const update = (ack?: Record<string, unknown>) =>
       admin({
         method: "POST",
         url: `/api/v1/admin/catalog/imports/${stagingId}/update`,
@@ -391,9 +467,17 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
           fullAccessAcknowledgement: ack,
         },
       });
-    const refused = await update({ reviewHash: permission.hash, realms: [] });
-    expect(refused.statusCode, refused.body).toBe(409);
-    expect(refused.json()).toMatchObject({ error: { code: "plugin.full_access_ack_invalid" } });
+    for (const ack of [
+      undefined,
+      { reviewHash: permission.hash, realms: [] },
+      { reviewHash: `review:v1:${"0".repeat(64)}`, realms: ["server"] },
+    ]) {
+      const refused = await update(ack);
+      expect(refused.statusCode, refused.body).toBe(409);
+      expect(refused.json()).toMatchObject({ error: { code: "plugin.full_access_ack_invalid" } });
+    }
+    expect(await installRow("rr-upd")).toMatchObject({ version: "1.0.0" });
+    expect((await grantRows("rr-upd")).map((g) => g.version)).toEqual(["1.0.0"]);
     const done = await update({ reviewHash: permission.hash, realms: ["server"] });
     expect(done.statusCode, done.body).toBe(201);
     expect((await grantRows("rr-upd")).map((g) => [g.version, g.source])).toEqual([
@@ -403,13 +487,61 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     expect(await installRow("rr-upd")).toMatchObject({ approved_version: "1.1.0" });
   });
 
+  it("rechecks the reviewed import's grant under the upgrade install lock", async () => {
+    const name = "rr-import-upgrade-race";
+    await prepareAndGrant(name, "1.0.0");
+    const { stagingId, review, permission } = await prepare(await tgz(name, "1.1.0"));
+    const preview = await admin({
+      method: "GET",
+      url: `/api/v1/admin/catalog/imports/${stagingId}/update-preview`,
+    });
+    expect(preview.statusCode, preview.body).toBe(200);
+
+    const components = k.app.get(PlatformComponents);
+    const prepareSync = components.prepareSync.bind(components);
+    const spy = vi.spyOn(components, "prepareSync").mockImplementationOnce(async (...args) => {
+      const prepared = await prepareSync(...args);
+      await k.app.get(ExtensionRevisionGrants).revoke(permission.revision, null);
+      return prepared;
+    });
+    try {
+      const result = await admin({
+        method: "POST",
+        url: `/api/v1/admin/catalog/imports/${stagingId}/update`,
+        payload: {
+          reviewHash: review.reviewHash,
+          diffHash: preview.json().diffHash,
+          fullAccessAcknowledgement: {
+            reviewHash: permission.hash,
+            realms: permission.acknowledge,
+          },
+        },
+      });
+      expect(result.statusCode, result.body).toBe(409);
+      expect(result.json().error).toMatchObject({
+        code: "plugin.imported_not_updated",
+        details: [expect.objectContaining({ code: "plugin.full_access_ack_invalid" })],
+      });
+      expect(await installRow(name)).toMatchObject({ version: "1.0.0" });
+      const failure = await asPlatform("read the refused import upgrade audit", () =>
+        db
+          .selectFrom("audit_events")
+          .select("detail")
+          .where("detail", "is not", null)
+          .where(sql<string>`detail->>'name'`, "=", name)
+          .where("action", "=", "plugin.platform_update_failed")
+          .executeTakeFirstOrThrow(),
+      );
+      expect(failure.detail).toMatchObject({ step: "extension", rolledBack: true });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("takes the acknowledgement on the catalog item update: refused when wrong, granted in the update (#1512)", async () => {
     // 1.1.0 deployed and granted; 1.0.0 imported afterwards stays catalog-only with no grant
     await prepareAndGrant("rr-item", "1.1.0");
-    const older = await prepare(await tgz("rr-item", "1.0.0"));
-    const kept = await confirm(older.stagingId, { reviewHash: older.review.reviewHash });
-    expect(kept.statusCode, kept.body).toBe(201);
-    const itemId = (kept.json() as { item: { id: string } }).item.id;
+    const itemId = await catalogOnly("rr-item", "1.0.0");
     const preview = await admin({
       method: "POST",
       url: `/api/v1/admin/catalog/items/${itemId}/update/preview`,
@@ -430,13 +562,14 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
         privateEndpoints: { declared: [], undeclared: [] },
       },
     });
-    const update = (fullAccessAcknowledgement: Record<string, unknown>) =>
+    const update = (fullAccessAcknowledgement?: Record<string, unknown>) =>
       admin({
         method: "PUT",
         url: `/api/v1/admin/catalog/items/${itemId}/update`,
         payload: { version: "1.0.0", diffHash: p.diffHash, fullAccessAcknowledgement },
       });
     for (const ack of [
+      undefined,
       { reviewHash: p.extension.review.hash, realms: [] },
       { reviewHash: p.extension.review.hash, realms: ["server", "device"] },
       { reviewHash: `review:v1:${"0".repeat(64)}`, realms: ["server"] },
@@ -477,14 +610,83 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     expect(actions.filter((a) => a === "extension.revision_granted")).toHaveLength(2);
   });
 
+  it.each(["extension", "components"] as const)(
+    "refuses an unacknowledged update when its covering grant is revoked at the %s step",
+    async (step) => {
+      const name = `rr-noack-${step}`;
+      await prepareAndGrant(name, "1.1.0");
+      const older = await prepare(await tgz(name, "1.0.0"));
+      const kept = await confirm(older.stagingId, {
+        reviewHash: older.review.reviewHash,
+        fullAccessAcknowledgement: {
+          reviewHash: older.permission.hash,
+          realms: older.permission.acknowledge,
+        },
+      });
+      expect(kept.statusCode, kept.body).toBe(201);
+      const itemId = kept.json().item.id as string;
+      const p = await previewTo(itemId, "1.0.0");
+      expect(p.extension.review.acknowledge).toEqual([]);
+
+      const revoke = () =>
+        k.app.get(ExtensionRevisionGrants).revoke(older.permission.revision, null);
+      const components = k.app.get(PlatformComponents);
+      const prepareSync = components.prepareSync.bind(components);
+      const ops = k.app.get(ExtensionAdminOps);
+      const install = ops.install.bind(ops);
+      const spy =
+        step === "extension"
+          ? vi.spyOn(components, "prepareSync").mockImplementationOnce(async (...args) => {
+              const prepared = await prepareSync(...args);
+              await revoke();
+              return prepared;
+            })
+          : vi.spyOn(ops, "install").mockImplementationOnce(async (...args) => {
+              const installed = await install(...args);
+              await revoke();
+              return installed;
+            });
+      try {
+        const res = await admin({
+          method: "PUT",
+          url: `/api/v1/admin/catalog/items/${itemId}/update`,
+          payload: { version: "1.0.0", diffHash: p.diffHash },
+        });
+        expect(res.statusCode, res.body).toBe(409);
+        expect(res.json()).toMatchObject({ error: { code: "plugin.full_access_ack_invalid" } });
+        expect(await installRow(name)).toMatchObject({ version: "1.1.0" });
+        const item = await db
+          .selectFrom("catalog_items")
+          .select("platform_synced_version")
+          .where("id", "=", itemId)
+          .executeTakeFirstOrThrow();
+        expect(item.platform_synced_version).toBe("1.1.0");
+        const failure = await asPlatform("read the refused update audit", () =>
+          db
+            .selectFrom("audit_events")
+            .select("detail")
+            .where("target", "=", itemId)
+            .where("action", "=", "plugin.platform_update_failed")
+            .executeTakeFirstOrThrow(),
+        );
+        expect(failure.detail).toMatchObject({
+          step,
+          code: "plugin.full_access_ack_invalid",
+          rolledBack: true,
+        });
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
   it("reviews the package a `+sha256` re-import installs, not the original of its version (#1512)", async () => {
     await prepareAndGrant("rr-plus", "1.1.0");
     const itemId = await catalogOnly("rr-plus", "1.0.0", ["a.example.com"]);
     // the same version with other content: recorded as 1.0.0+sha256.<12>
     const plusBytes = await tgz("rr-plus", "1.0.0", ["b.example.com"]);
     const plus = await prepare(plusBytes);
-    const kept = await confirm(plus.stagingId, { reviewHash: plus.review.reviewHash });
-    expect(kept.statusCode, kept.body).toBe(201);
+    await confirmWithoutPerson(plus);
     const target = (
       await db
         .selectFrom("catalog_item_versions")
@@ -565,9 +767,44 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     await prepareAndGrant("rr-blk", "1.1.0");
     const older = await prepare(await tgzBlocked("rr-blk", "1.0.0"));
     expect(older.permission.blocked).toContain("missing purposes");
-    const kept = await confirm(older.stagingId, { reviewHash: older.review.reviewHash });
-    expect(kept.statusCode, kept.body).toBe(201);
-    const itemId = (kept.json() as { item: { id: string } }).item.id;
+    const refusedImport = await confirm(older.stagingId, { reviewHash: older.review.reviewHash });
+    expect(refusedImport.statusCode, refusedImport.body).toBe(409);
+    expect(refusedImport.json().error.code).toBe("extension.permission_review_blocked");
+    const { id: itemId } = await db
+      .selectFrom("catalog_items")
+      .select("id")
+      .where("name", "=", "rr-blk")
+      .executeTakeFirstOrThrow();
+    const current = await db
+      .selectFrom("catalog_item_versions")
+      .selectAll()
+      .where("item_id", "=", itemId)
+      .where("version", "=", "1.1.0")
+      .executeTakeFirstOrThrow();
+    const staged = await db
+      .selectFrom("plugin_import_staging")
+      .select("manifest")
+      .where("id", "=", older.stagingId)
+      .executeTakeFirstOrThrow();
+    const pkg = await db
+      .selectFrom("extension_packages")
+      .select("sha256")
+      .where("name", "=", "rr-blk")
+      .where("version", "=", "1.0.0")
+      .executeTakeFirstOrThrow();
+    // Seed a stored version imported before blocked extension reviews were refused.
+    await db
+      .insertInto("catalog_item_versions")
+      .values({
+        ...current,
+        version: "1.0.0",
+        manifest: JSON.stringify((staged.manifest as { manifest: unknown }).manifest),
+        source_detail: JSON.stringify(current.source_detail),
+        files: JSON.stringify(current.files),
+        translation: JSON.stringify(current.translation),
+        extension_sha256: pkg.sha256,
+      })
+      .execute();
     const p = await previewTo(itemId, "1.0.0");
     const refused = await updateTo(itemId, "1.0.0", p.diffHash, {
       reviewHash: p.extension.review.hash,
@@ -654,12 +891,16 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
         fullAccessAcknowledgement: ack,
       }),
     );
-    // without the acknowledgement the token's confirm still works
-    const ok = await viaToken("POST", `/api/v1/admin/catalog/imports/${staged.stagingId}/confirm`, {
-      reviewHash: staged.review.reviewHash,
-    });
-    expect(ok.statusCode, ok.body).toBe(201);
-    const itemId = (ok.json() as { item: { id: string } }).item.id;
+    const missing = await viaToken(
+      "POST",
+      `/api/v1/admin/catalog/imports/${staged.stagingId}/confirm`,
+      {
+        reviewHash: staged.review.reviewHash,
+      },
+    );
+    expect(missing.statusCode, missing.body).toBe(403);
+    await prepareAndGrant("rr-tok-item", "1.1.0");
+    const itemId = await catalogOnly("rr-tok-item", "1.0.0");
     // the catalog item update and the confirm page's approve
     refused(
       await viaToken("PUT", `/api/v1/admin/catalog/items/${itemId}/update`, {
@@ -678,29 +919,80 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     expect((await grantRows("rr-tok")).length).toBe(0);
   });
 
-  it("without an acknowledgement the update completes, says a review waits, and the Platform tool hands off (#1512)", async () => {
+  it("refuses a token that would issue a grant without full access, including after revocation", async () => {
+    const name = "rr-pat-isolated";
+    await prepareAndGrant(name, "1.0.0");
+    const [initial] = await grantRows(name);
+    if (!initial) throw new Error("Expected the fixture's original revision grant");
+    const rev = { plugin: name, version: initial.version, sha512: initial.sha512 };
+    await k.app.get(ExtensionRevisionGrants).revoke(rev, adminId);
+    const tokenResponse = await admin({
+      method: "POST",
+      url: "/api/v1/me/tokens",
+      payload: { name: "isolated review" },
+    });
+    expect([200, 201]).toContain(tokenResponse.statusCode);
+    const headers = { authorization: `Bearer ${tokenResponse.json().token}` };
+    const profile = vi
+      .spyOn(k.app.get(IsolationStatusReader), "reviewProfile")
+      .mockResolvedValue("available");
+    try {
+      const installed = await k.http.inject({
+        method: "GET",
+        url: `/api/v1/admin/extension-permissions/${name}/review`,
+        headers,
+      });
+      expect(installed.statusCode, installed.body).toBe(200);
+      expect(installed.json().review.acknowledge).toEqual([]);
+      const approve = await k.http.inject({
+        method: "POST",
+        url: `/api/v1/admin/extension-permissions/${name}/approve`,
+        payload: { revision: installed.json().revision, reviewHash: installed.json().review.hash },
+        headers,
+      });
+      expect(approve.statusCode, approve.body).toBe(403);
+      expect(await grantRows(name)).toEqual([
+        expect.objectContaining({ generation: 1, state: "revoked" }),
+      ]);
+
+      const staged = await prepare(await tgz(name, "1.1.0"));
+      expect(staged.permission.acknowledge).toEqual([]);
+      const url = `/api/v1/admin/catalog/imports/${staged.stagingId}`;
+      const preview = await k.http.inject({ method: "GET", url: `${url}/update-preview`, headers });
+      expect(preview.statusCode, preview.body).toBe(200);
+      for (const action of ["confirm", "update"]) {
+        const refused = await k.http.inject({
+          method: "POST",
+          url: `${url}/${action}`,
+          payload: {
+            reviewHash: staged.review.reviewHash,
+            ...(action === "update" && { diffHash: preview.json().diffHash }),
+          },
+          headers,
+        });
+        expect(refused.statusCode, refused.body).toBe(403);
+      }
+      expect((await grantRows(name)).map((row) => row.version)).toEqual(["1.0.0"]);
+      expect(await installRow(name)).toMatchObject({ version: "1.0.0" });
+    } finally {
+      profile.mockRestore();
+    }
+  });
+
+  it("hands off an update that needs full-access consent without applying it", async () => {
     await prepareAndGrant("rr-wait", "1.1.0");
     const itemId = await catalogOnly("rr-wait", "1.0.0");
     const p = await previewTo(itemId, "1.0.0");
-    const res = await admin({
-      method: "PUT",
-      url: `/api/v1/admin/catalog/items/${itemId}/update`,
-      payload: { version: "1.0.0", diffHash: p.diffHash },
-    });
-    expect(res.statusCode, res.body).toBe(200);
-    const result = res.json() as {
-      name?: string;
-      grant?: unknown;
-      permissionReviewPending?: boolean;
-    };
-    expect(result.name).toBe("rr-wait");
-    expect(result.grant).toBeUndefined();
-    expect(result.permissionReviewPending).toBe(true);
     const op = k.app.get(PlatformOperations).get("plugins.update");
-    expect(op?.handoff?.({ itemId } as never, result, {} as never)).toMatchObject({
-      kind: "handoff",
-      target: { type: "link", url: "/admin/plugins/extensions/rr-wait" },
-    });
+    const params = { itemId, version: "1.0.0", diffHash: p.diffHash };
+    const ctx = { actorAccountId: adminId, orgId: await createOrg(admin, "Update handoff") };
+    await expect(
+      asPlatform("run the platform update", () => op?.run(params as never, ctx as never)),
+    ).rejects.toMatchObject({ code: "plugin.full_access_ack_invalid" });
+    expect(op?.errors).toContainEqual(
+      expect.objectContaining({ code: "plugin.full_access_ack_invalid" }),
+    );
+    expect(await installRow("rr-wait")).toMatchObject({ version: "1.1.0" });
   });
 
   it("refuses an acknowledgement for a plugin with no extension review", async () => {
@@ -756,7 +1048,7 @@ describe("grants as recorded through the catalog", () => {
         manifest: { permissions: { network: [{ value: "api.example.com", purpose }] } } as never,
       },
     });
-    const { stagingId, review, permission } = await prepare(bytes);
+    const { stagingId, review, permission } = await reopen((await prepare(bytes)).stagingId, orgId);
     const res = await confirm(stagingId, {
       reviewHash: review.reviewHash,
       scope: "named",
@@ -787,7 +1079,7 @@ describe("grants as recorded through the catalog", () => {
       await createOrg(admin, "Requests A"),
       await createOrg(admin, "Requests B"),
     ];
-    const v1 = await prepare(await tgz("rr-req", "1.0.0"));
+    const v1 = await reopen((await prepare(await tgz("rr-req", "1.0.0"))).stagingId, orgA);
     const first = await confirm(v1.stagingId, {
       reviewHash: v1.review.reviewHash,
       scope: "named",
@@ -815,11 +1107,12 @@ describe("grants as recorded through the catalog", () => {
         })
         .execute(),
     );
+    const scoped = await reopen(v2.stagingId);
     const second = await confirm(v2.stagingId, {
-      reviewHash: v2.review.reviewHash,
+      reviewHash: scoped.review.reviewHash,
       fullAccessAcknowledgement: {
-        reviewHash: v2.permission.hash,
-        realms: v2.permission.acknowledge,
+        reviewHash: scoped.permission.hash,
+        realms: scoped.permission.acknowledge,
       },
     });
     expect(second.statusCode, second.body).toBe(201);
@@ -849,7 +1142,7 @@ describe("grants as recorded through the catalog", () => {
     expect(await decisionOf()).toMatchObject({ status: "scope_exceeds_grant", wouldServe: true });
   });
 
-  it("continues a verified upgrade through the npm import and confirm routes", async () => {
+  it("reopens a verified upgrade review for the orgs whose import requests it answers", async () => {
     const identity: PublisherIdentity = {
       issuer: "https://token.actions.githubusercontent.com",
       identity: "https://github.com/acme/plugins/.github/workflows/release.yml",
@@ -877,34 +1170,93 @@ describe("grants as recorded through the catalog", () => {
           review: { reviewHash: string; extension: { revision: PermissionReview } };
         };
       };
-      const v1 = await importNpm("1.0.0");
+      const orgA = await createOrg(admin, "Continuity A");
+      const orgB = await createOrg(admin, "Continuity B");
+      const v1 = await reopen((await importNpm("1.0.0")).stagingId, orgA);
       const first = await confirm(v1.stagingId, {
         reviewHash: v1.review.reviewHash,
+        scope: "named",
+        orgs: [orgA],
         fullAccessAcknowledgement: {
           reviewHash: v1.review.extension.revision.hash,
           realms: v1.review.extension.revision.acknowledge,
         },
       });
       expect(first.json()).toMatchObject({ grant: { status: "granted" } });
+      const itemId = first.json().item.id as string;
       const v2 = await importNpm("1.1.0");
       expect(v2.review.extension.revision.consent).toEqual({ kind: "continuity" });
-      const second = await confirm(v2.stagingId, { reviewHash: v2.review.reviewHash });
-      expect(second.statusCode, second.body).toBe(201);
-      expect(second.json()).toMatchObject({
-        grant: { status: "continued", fullAccess: ["server"] },
+      const requestId = crypto.randomUUID();
+      await asPlatform("file an import request for an extra organization", () =>
+        db
+          .insertInto("catalog_requests")
+          .values({
+            id: requestId,
+            org_id: orgB,
+            kind: "import",
+            entry_name: "rr-http",
+            entry_version: "1.1.0",
+            stage: "deployment",
+            staging_id: v2.stagingId,
+            requested_by: adminId,
+          })
+          .execute(),
+      );
+      const refused = await confirm(v2.stagingId, { reviewHash: v2.review.reviewHash });
+      expect(refused.statusCode, refused.body).toBe(409);
+      expect(refused.json()).toMatchObject({ error: { code: "plugin.review_stale" } });
+      expect(await installRow("rr-http")).toMatchObject({ approved_version: "1.0.0" });
+      expect(
+        await db
+          .selectFrom("extension_permission_snapshots")
+          .select("version")
+          .where("plugin", "=", "rr-http")
+          .executeTakeFirst(),
+      ).toEqual({ version: "1.0.0" });
+      expect((await grantRows("rr-http")).map((grant) => grant.version)).toEqual(["1.0.0"]);
+      expect(
+        await db
+          .selectFrom("catalog_item_versions")
+          .select("version")
+          .where("item_id", "=", itemId)
+          .execute(),
+      ).toEqual([{ version: "1.0.0" }]);
+      await asPlatform("check the request and scope rolled back", async () => {
+        expect(
+          await db
+            .selectFrom("catalog_item_scope_orgs")
+            .select("org_id")
+            .where("item_id", "=", itemId)
+            .execute(),
+        ).toEqual([{ org_id: orgA }]);
+        expect(
+          await db
+            .selectFrom("catalog_requests")
+            .select(["stage", "staging_id"])
+            .where("id", "=", requestId)
+            .executeTakeFirst(),
+        ).toEqual({ stage: "deployment", staging_id: v2.stagingId });
       });
+
+      const refreshed = await reopen(v2.stagingId);
+      expect(refreshed.permission.display).toMatchObject({
+        approvalScope: { mode: "named", orgs: [orgA, orgB].sort() },
+      });
+      expect(refreshed.permission.acknowledge).toEqual(["server"]);
+      const second = await confirm(v2.stagingId, {
+        reviewHash: refreshed.review.reviewHash,
+        fullAccessAcknowledgement: {
+          reviewHash: refreshed.permission.hash,
+          realms: refreshed.permission.acknowledge,
+        },
+      });
+      expect(second.statusCode, second.body).toBe(201);
+      expect(second.json()).toMatchObject({ grant: { status: "granted" } });
       expect((await grantRows("rr-http")).map((g) => [g.version, g.source, g.authority])).toEqual([
         ["1.0.0", "review", "super_admin"],
-        ["1.1.0", "continuity", "super_admin"],
+        ["1.1.0", "review", "super_admin"],
       ]);
       expect(await installRow("rr-http")).toMatchObject({ approved_version: "1.1.0" });
-      const audits = await db
-        .selectFrom("audit_events")
-        .select("action")
-        .where("target", "=", "rr-http")
-        .where("action", "=", "extension.full_access_continued")
-        .execute();
-      expect(audits).toHaveLength(1);
     } finally {
       evidence.mockRestore();
     }
@@ -1003,7 +1355,7 @@ describe("continuity and pin-only evidence", () => {
     expect(audits).toHaveLength(1);
 
     // a continuation prepared at optional, confirmed for a wider scope, becomes a review whose
-    // full access no acknowledgement covered: no grant
+    // full access the acknowledgement did not cover: the transaction is refused
     const v5 = await storedRevision("rr-cont", "1.5.0");
     const v5Review = await reviews.prepare({
       revision: v5.revision,
@@ -1013,8 +1365,8 @@ describe("continuity and pin-only evidence", () => {
       publisher: { evidence: "verified", identity },
     });
     expect(v5Review.consent).toEqual({ kind: "continuity" });
-    expect(
-      await asPlatform("confirm v5 for a wider scope", () =>
+    await expect(
+      asPlatform("confirm v5 for a wider scope", () =>
         k.app.get(TransactionHost).run(() =>
           reviews.confirm({
             actor: adminId,
@@ -1026,10 +1378,7 @@ describe("continuity and pin-only evidence", () => {
           }),
         ),
       ),
-    ).toEqual({
-      status: "skipped",
-      reason: "waits for an acknowledged review: full access for server",
-    });
+    ).rejects.toMatchObject({ code: "plugin.full_access_ack_invalid" });
     expect(await grants.live(v5.revision)).toBeUndefined();
 
     // a wider scope is not a continuation: re-consent
@@ -1090,6 +1439,93 @@ describe("continuity and pin-only evidence", () => {
     expect(after.consent).toEqual({
       kind: "review",
       reason: "continuity needs the same verified publisher",
+    });
+  });
+
+  it("preserves withdrawals when one concurrent confirmation replaces a live generation", async () => {
+    const name = "rr-scope-race";
+    const bytes = await tgz(name, "1.0.0");
+    const initial = await prepare(bytes);
+    const first = await confirm(initial.stagingId, {
+      reviewHash: initial.review.reviewHash,
+      fullAccessAcknowledgement: {
+        reviewHash: initial.permission.hash,
+        realms: initial.permission.acknowledge,
+      },
+    });
+    expect(first.statusCode, first.body).toBe(201);
+    const pkg = await readExtensionPackage(bytes, {
+      maxBytes: MAX_BYTES,
+      hostSdkVersion: SDK_VERSION,
+    });
+    const r = { revision: initial.permission.revision, pkg, set: permissionSetOfPackage(pkg) };
+    const reviews = k.app.get(RevisionReviews);
+    await k.app
+      .get(ExtensionRevisionGrants)
+      .revokeKeys(r.revision, ["execution.full-access:server"], adminId);
+    const approvalScope = { mode: "all" } as const;
+    const prepared = await reviews.prepare({
+      revision: r.revision,
+      pkg: r.pkg,
+      set: r.set,
+      approvalScope,
+      publisher: { evidence: "none" },
+    });
+    expect(prepared.acknowledge).toEqual([]);
+    expect(prepared.display.execution.realms).toEqual({});
+    expect(prepared.display.execution.server).toBe("unavailable");
+    expect(prepared.display.rows).toContainEqual(
+      expect.objectContaining({
+        key: "execution.full-access:server",
+        change: "withdrawn",
+      }),
+    );
+    const replace = () =>
+      asPlatform("confirm the wider revision scope", () =>
+        k.app.get(TransactionHost).run(async () => {
+          await k.app.get(PluginInstallLock).lock(name);
+          return reviews.confirm({
+            actor: adminId,
+            prepared,
+            pkg: r.pkg,
+            set: r.set,
+            approvalScope,
+            ack: undefined,
+            requireConfirmable: true,
+            replaceScope: true,
+          });
+        }),
+      );
+    const results = await Promise.all([replace(), replace()]);
+    expect(results).toEqual(
+      expect.arrayContaining(["stale", { status: "granted", generation: 2 }]),
+    );
+    expect(await grantRows(name)).toEqual([
+      expect.objectContaining({ generation: 1, state: "retired", approval_scope: "optional" }),
+      expect.objectContaining({
+        generation: 2,
+        state: "partially_revoked",
+        approval_scope: "all",
+        disabled_keys: ["execution.full-access:server"],
+      }),
+    ]);
+    expect(await installRow(name)).toMatchObject({ approved_generation: 2 });
+    const audits = await asPlatform("read the review-grant audit", () =>
+      db
+        .selectFrom("audit_events")
+        .select("detail")
+        .where("target", "=", name)
+        .where("action", "=", "extension.revision_granted")
+        .execute(),
+    );
+    expect(audits).toHaveLength(2);
+    expect(audits).toContainEqual({
+      detail: expect.objectContaining({
+        supersedesGeneration: 1,
+        generation: 2,
+        realms: {},
+        acknowledged: [],
+      }),
     });
   });
 
@@ -1160,10 +1596,9 @@ describe("continuity and pin-only evidence", () => {
       ),
     ).toEqual({ status: "kept", generation: 1 });
 
-    // confirmed for a wider scope than the kept grant: a review no acknowledgement covered,
-    // skipped (not stale), and the live grant stays
-    expect(
-      await asPlatform("confirm the kept grant for a wider scope", () =>
+    // A wider scope needs newly acknowledged full access. The refusal leaves the live grant in place.
+    await expect(
+      asPlatform("confirm the kept grant for a wider scope", () =>
         k.app.get(TransactionHost).run(() =>
           reviews.confirm({
             actor: adminId,
@@ -1175,7 +1610,7 @@ describe("continuity and pin-only evidence", () => {
           }),
         ),
       ),
-    ).toMatchObject({ status: "skipped" });
+    ).rejects.toMatchObject({ code: "plugin.full_access_ack_invalid" });
     expect(await k.app.get(ExtensionRevisionGrants).live(r.revision)).toMatchObject({
       generation: 1,
     });
@@ -1240,12 +1675,40 @@ describe("the install's approved and candidate revision", () => {
   });
 });
 
-/** Imports a version below the deployed one: catalog-only, no grant. Returns the item id. */
+/** Stages an older catalog version, then removes its grant to seed an unreviewed update target. */
+async function confirmWithoutPerson(
+  staged: Awaited<ReturnType<typeof prepare>>,
+): Promise<PluginConfirmResult> {
+  const res = await confirm(staged.stagingId, {
+    reviewHash: staged.review.reviewHash,
+    ...(staged.permission.acknowledge.length && {
+      fullAccessAcknowledgement: {
+        reviewHash: staged.permission.hash,
+        realms: staged.permission.acknowledge,
+      },
+    }),
+  });
+  expect(res.statusCode, res.body).toBe(201);
+  const { plugin, sha512 } = staged.permission.revision;
+  await db
+    .deleteFrom("extension_revision_grants")
+    .where("plugin", "=", plugin)
+    .where("sha512", "=", sha512)
+    .execute();
+  await asPlatform("remove the fixture grant audit", () =>
+    db
+      .deleteFrom("audit_events")
+      .where("target", "=", plugin)
+      .where("action", "=", "extension.revision_granted")
+      .where(sql<string>`detail->>'sha512'`, "=", sha512)
+      .execute(),
+  );
+  return res.json() as PluginConfirmResult;
+}
+
 async function catalogOnly(name: string, version: string, hosts?: string[]): Promise<string> {
   const older = await prepare(await tgz(name, version, hosts));
-  const kept = await confirm(older.stagingId, { reviewHash: older.review.reviewHash });
-  expect(kept.statusCode, kept.body).toBe(201);
-  return (kept.json() as { item: { id: string } }).item.id;
+  return (await confirmWithoutPerson(older)).item.id;
 }
 
 interface UpdatePreview {

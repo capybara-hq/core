@@ -653,6 +653,7 @@
       "switch_stale": "影响在你确认前变了，请重新查看后再确认。",
       "builtin": "内置插件的范围不能更改，也不能停用。",
       "scope_stale": "影响在你确认前变了，请重新预览后再确认。",
+      "scope_review_required": "请先批准扩大组织范围所需的权限，再应用此更改。",
       "scope_widening_not_allowed": "扩大插件的使用范围要在管理后台操作，不能通过助手或令牌。",
       "imported_not_updated": "新版本已加入插件的版本列表，但平台更新失败，平台仍在原版本。可在插件页再次更新。"
     },
@@ -5543,6 +5544,7 @@
         "descriptionBlocked": "补充用途前不能批准；下面的内容只供查看。",
         "descriptionFullAccess": "这个版本需要完全访问权限。阅读运行位置和需要注意的权限后确认。",
         "descriptionIsolated": "阅读下面列出的权限后批准。",
+        "targetScope": "目标组织范围",
         "blockedNote": "此版本不能批准"
       },
       "config": {
@@ -6390,6 +6392,8 @@
       },
       "rowConfirm": "确认权限",
       "scopeDialog": {
+        "scopeReviewRequired": "请先批准扩大范围所需的权限，再应用此更改。",
+        "scopeReviewLink": "审阅权限",
         "title": "设置 {name} 的范围",
         "scopeLabel": "范围",
         "hints": {
@@ -6431,6 +6435,7 @@
         "confirm": "停用"
       },
       "pending": {
+        "reviewRequired": "需要审阅范围",
         "listLabel": "待确认",
         "empty": "没有待确认的事项。",
         "emptyHint": "待确认权限的插件，以及组织的申请，会出现在这里。",
@@ -6473,6 +6478,7 @@
         "broadened": "新增或扩大的权限",
         "publisherChanged": "发布者或其验证状态已变更。",
         "scopeWidened": "可以使用插件的组织范围已扩大（{scope}）。",
+        "withdrawn": "已撤销（不变）",
         "purposeChanged": "用途已变更",
         "removed": "已移除的权限",
         "unchanged": "权限、发布者和适用组织都与上次批准时相同。",

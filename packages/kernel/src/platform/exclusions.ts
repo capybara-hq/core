@@ -194,6 +194,12 @@ export const PLATFORM_EXCLUSIONS: readonly {
       "The super admin's preview of a plugin's setup guide for the admin console, with no org and no target; no operation gives it, agents assist with the org guides an org member sees (channels.schema, connectors.kinds)",
   },
   {
+    route: "GET /api/v1/admin/catalog/items/:id/permission-review",
+    category: "human-only",
+    reason:
+      "Prepares a pending catalog revision for a person's installation and permission confirmation",
+  },
+  {
     route: "POST /api/v1/admin/catalog/items/:id/confirm",
     category: "human-only",
     reason: "Confirms a catalog item's reviewed changes, an approval decision",

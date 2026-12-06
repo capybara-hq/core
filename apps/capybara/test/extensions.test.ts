@@ -310,7 +310,8 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
     rd = await startTestRedis();
     work = await mkdtemp(join(tmpdir(), "cli-plugins-"));
     tgzPath = join(work, "life-1.0.0.tgz");
-    await writeFile(tgzPath, await lifePkg({ version: "1.0.0" }));
+    // no generated purposes: this test shows how the CLI reviews a revision without them
+    await writeFile(tgzPath, await lifePkg({ version: "1.0.0", purposes: false }));
     const config = KernelConfigSchema.parse({
       db: { url: pg.url, poolMax: 3 },
       redis: { url: rd.url },

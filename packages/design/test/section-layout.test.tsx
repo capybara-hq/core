@@ -13,8 +13,7 @@ import {
 import { css, parseCss } from "./css-rules";
 
 // Spec §5.3 "Columns by count": one or two sections stack, three or more stand in columns; the
-// template decides from its section count, a page cannot. A SettingsPage and a DetailPage always
-// stack.
+// template decides from its section count, a page cannot.
 
 afterEach(cleanup);
 
@@ -53,15 +52,23 @@ describe("FormSection columns by count", () => {
     ).toBe(want);
   });
 
-  it("a DetailPage is stacked whatever its count (an object's page, plugin package split spec §3)", () => {
+  it("a DetailPage tab counts its own sections, a callout between them included", () => {
     expect(
       layoutOf(
         <DetailPage header={header}>
           <Stack gap={12}>
             {sections(1)}
             <p>说明</p>
-            {sections(4, "b")}
+            {sections(2, "b")}
           </Stack>
+        </DetailPage>,
+      ),
+    ).toBe("columns");
+    cleanup();
+    expect(
+      layoutOf(
+        <DetailPage header={header}>
+          <Stack gap={12}>{sections(1)}</Stack>
         </DetailPage>,
       ),
     ).toBe("stacked");
@@ -83,17 +90,6 @@ describe("FormSection columns by count", () => {
     expect(forced).toBeTruthy();
   });
 
-  it("a DetailPage may split its sections across wrappers (it never counts them)", () => {
-    expect(
-      layoutOf(
-        <DetailPage header={header}>
-          <Stack gap={12}>{sections(2)}</Stack>
-          <Stack gap={12}>{sections(1, "c")}</Stack>
-        </DetailPage>,
-      ),
-    ).toBe("stacked");
-  });
-
   it("three or more sections split across wrappers fail in development and tests", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(() =>
@@ -109,7 +105,7 @@ describe("FormSection columns by count", () => {
     error.mockRestore();
   });
 
-  it("the stylesheet: columns only under the three-sibling :has() rule, never in settings or a detail page", () => {
+  it("the stylesheet: columns only under the three-sibling :has() rule, never in settings", () => {
     const rules = parseCss(css("templates.css"));
     const columned = rules.filter(
       (r) => r.decls["grid-template-columns"] === "240px minmax(0, 1fr)",
@@ -118,7 +114,7 @@ describe("FormSection columns by count", () => {
     expect(columned[0]?.at).toBe("cb-body (min-width: 792px)");
     const selector = (columned[0]?.selector ?? "").replace(/\(\s+/g, "(").replace(/\s+\)/g, ")");
     expect(selector).toContain(
-      ':not([data-template="SettingsPage"], [data-template="DetailPage"]):has(.cb-form-section ~ .cb-form-section ~ .cb-form-section)',
+      ':not([data-template="SettingsPage"]):has(.cb-form-section ~ .cb-form-section ~ .cb-form-section)',
     );
   });
 });

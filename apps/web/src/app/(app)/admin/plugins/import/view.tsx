@@ -376,36 +376,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
     }
   };
 
-  const review = prepared?.review ?? null;
-  const revision = review?.extension?.revision;
-  const acknowledgement = fullAccessAcknowledgement(revision, realmChecks);
-  const fullAccessPending = !!revision?.acknowledge.length && acknowledgement === undefined;
-  const permissionReview =
-    revision === undefined ? null : (
-      <PermissionReview
-        review={revision}
-        version={review?.version}
-        privateEndpoints={review?.extension?.privateEndpoints}
-        plugin={review?.extension?.name}
-      />
-    );
-  // The full-access acknowledgement sits in the ActionRow beside the confirm it unlocks. A blocked
-  // review still asks for it: the import completes, only its grant waits (shadow mode)
-  const acknowledgeLabel = useAcknowledgeLabel();
-  const consent =
-    revision !== undefined && revision.acknowledge.length > 0
-      ? [
-          {
-            label: acknowledgeLabel(revision.acknowledge),
-            checked: acknowledgement !== undefined,
-            disabled: submitting,
-            onChange: (value: boolean) =>
-              setRealmChecks(
-                value ? { reviewHash: revision.hash, realms: revision.acknowledge } : undefined,
-              ),
-          },
-        ]
-      : undefined;
+  const baseReview = prepared?.review ?? null;
   // The catalog decides install or update: a live platform item of the review's name is updated
   // (a section: until it is read the next step waits; a failed read installs, as before)
   const cq = catalogItemsQuery();
@@ -415,11 +386,12 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
     retryOnMount: retryOnMountOf(cq.queryKey),
   });
   const installedItem =
-    review === null
+    baseReview === null
       ? null
-      : (catalogRead.data?.items.find((i) => i.name === review.name && ownerOrgOf(i) === null) ??
-        null);
-  const modePending = review !== null && catalogRead.data === undefined && !catalogRead.isError;
+      : (catalogRead.data?.items.find(
+          (i) => i.name === baseReview.name && ownerOrgOf(i) === null,
+        ) ?? null);
+  const modePending = baseReview !== null && catalogRead.data === undefined && !catalogRead.isError;
   const updating = installedItem !== null;
   /** What the review step shows: install or update, fixed when its confirm was pressed. */
   const shownUpdating = mode.current ?? updating;
@@ -459,6 +431,55 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
       ? { scope: "named" as const, orgs: [linked.orgId] }
       : { scope: "optional" as const, orgs: [] });
   const scopeInvalid = target.scope === "named" && target.orgs.length === 0;
+  const scopeReviewNeeded =
+    baseReview?.extension?.revision !== undefined &&
+    (linked !== undefined || (!shownUpdating && scopeChoice !== undefined));
+  const scopeReviewQuery = stagedImportQuery(
+    prepared?.stagingId ?? "",
+    linked !== undefined || (!shownUpdating && scopeChoice !== undefined)
+      ? { ...target, orgs: [...target.orgs].sort() }
+      : undefined,
+  );
+  const scopedRead = useQuery({
+    ...scopeReviewQuery,
+    enabled: scopeReviewNeeded && !scopeInvalid && step === 1 && !stagedConsumed,
+    retry: false,
+  });
+  const scopeReviewPending =
+    scopeReviewNeeded &&
+    (scopedRead.data === undefined || scopedRead.isFetching || scopedRead.isError);
+  const review = (scopeReviewNeeded ? scopedRead.data?.review : undefined) ?? baseReview;
+  const revision = review?.extension?.revision;
+  const acknowledgement = fullAccessAcknowledgement(revision, realmChecks);
+  const fullAccessPending =
+    scopeReviewPending ||
+    revision?.blocked !== undefined ||
+    (!!revision?.acknowledge.length && acknowledgement === undefined);
+  const permissionReview =
+    revision === undefined ? null : (
+      <PermissionReview
+        review={revision}
+        version={review?.version}
+        privateEndpoints={review?.extension?.privateEndpoints}
+        plugin={review?.extension?.name}
+      />
+    );
+  // The acknowledgement names the review currently displayed for the selected scope.
+  const acknowledgeLabel = useAcknowledgeLabel();
+  const consent =
+    revision !== undefined && !revision.blocked && revision.acknowledge.length > 0
+      ? [
+          {
+            label: acknowledgeLabel(revision.acknowledge),
+            checked: acknowledgement !== undefined,
+            disabled: submitting,
+            onChange: (value: boolean) =>
+              setRealmChecks(
+                value ? { reviewHash: revision.hash, realms: revision.acknowledge } : undefined,
+              ),
+          },
+        ]
+      : undefined;
   const sensitive = review !== null && pluginReviewSensitive(review);
   const updateSensitive = review !== null && updateAddsSensitive(review);
   const deployable = review?.extension !== undefined && review.extension.action !== "keep";
@@ -468,14 +489,14 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
     typeof staged === "object" && staged !== null && "problem" in staged ? staged.problem : null;
 
   const submit = async () => {
-    if (prepared === null || fullAccessPending) return;
+    if (prepared === null || review === null || fullAccessPending) return;
     setSubmitting(true);
     setSubmitError(undefined);
     try {
       const r = await confirm.mutateAsync({
         stagingId: prepared.stagingId,
         body: {
-          reviewHash: prepared.review.reviewHash,
+          reviewHash: review.reviewHash,
           ...(acknowledgement && { fullAccessAcknowledgement: acknowledgement }),
           ...(sendScope && { scope: target.scope }),
           ...(sendScope && target.scope === "named" && { orgs: target.orgs }),
@@ -495,7 +516,14 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
 
   /** Confirms an installed plugin's import and update (see the component comment). */
   const submitUpdate = async () => {
-    if (prepared === null || updatePreview === null || installedItem === null || fullAccessPending)
+    if (
+      prepared === null ||
+      review === null ||
+      updatePreview === null ||
+      installedItem === null ||
+      requestsPending ||
+      fullAccessPending
+    )
       return;
     setSubmitting(true);
     setSubmitError(undefined);
@@ -504,7 +532,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
       const r = await confirmUpdate.mutateAsync({
         stagingId: prepared.stagingId,
         body: {
-          reviewHash: prepared.review.reviewHash,
+          reviewHash: review.reviewHash,
           diffHash: updatePreview.diffHash,
           ...(acknowledgement && { fullAccessAcknowledgement: acknowledgement }),
         },
@@ -616,6 +644,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
               disabled:
                 submitting ||
                 updatePreview === null ||
+                requestsPending ||
                 importedNotUpdated !== null ||
                 fullAccessPending ||
                 (updateSensitive && !ack),
@@ -836,6 +865,9 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
                   </Text>
                   <Checkbox checked={ack} onChange={setAck} label={t("ack")} />
                 </Stack>
+              )}
+              {scopedRead.isError && scopeReviewNeeded && (
+                <ProminentError problem={problem(scopedRead.error)} />
               )}
               {submitError !== undefined && <ProminentError problem={submitError} />}
               {result?.deploy?.singleProvider && (

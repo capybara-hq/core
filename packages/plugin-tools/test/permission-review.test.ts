@@ -115,6 +115,37 @@ describe("permissionReviewFindings", () => {
   });
 });
 
+describe("perm-purpose-fixture: generated fixture purposes never ship", () => {
+  const fixture = { en: "Test fixture: uses kv", zh: "测试夹具：使用 kv" };
+  const zhOnly = { en: "Caches results", zh: "测试夹具：缓存结果" };
+
+  it("reports a fixture purpose (en or zh) in a published package", () => {
+    const findings = permissionReviewFindings(
+      "plugin.json",
+      packageOf({
+        kv: { purpose: fixture },
+        network: [{ value: "api.example.com", purpose: zhOnly }],
+      }),
+    );
+    expect(
+      findings.filter((f) => f.rule === "perm-purpose-fixture").map((f) => f.severity),
+    ).toEqual([undefined, undefined]);
+  });
+
+  it("accepts it in a private package and real purposes anywhere", () => {
+    expect(
+      permissionReviewFindings("plugin.json", packageOf({ kv: { purpose: fixture } }), {
+        published: false,
+      }).filter((f) => f.rule === "perm-purpose-fixture"),
+    ).toEqual([]);
+    expect(
+      permissionReviewFindings("plugin.json", packageOf({ kv: { purpose } })).filter(
+        (f) => f.rule === "perm-purpose-fixture",
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe("reviewSetFindings: sets no valid manifest produces", () => {
   const opts = { client: false, configSchemaIsolatable: true };
   const setWith = (purposes: [string, { zh: string; en: string }][]) =>

@@ -6246,6 +6246,67 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     expect(bodyOf(put)).toEqual({ scope: "named", orgs: ["o2"], scopeHash: "sh1" });
   });
 
+  it("detail: a scope beyond the grant links to the target permission review", async () => {
+    params.current = { itemId: ID };
+    const calls = stubApi({
+      ...listRoutes,
+      [`GET /api/v1/admin/catalog/items/${ID}`]: () => json(200, detail(item())),
+      [`POST /api/v1/admin/catalog/items/${ID}/scope/preview`]: () =>
+        json(200, {
+          affected: [],
+          needsConfig: [],
+          scopeHash: "sh1",
+          scopeReview: { plugin: "jina-web", approvalScope: { mode: "all" } },
+        }),
+    });
+    await renderRouteWithCache(adminItemPath(), lastStubRoutes());
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: P.detail.actions.scope }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("radio", { name: new RegExp(en.catalog.scope.all) }));
+    await user.click(within(dialog).getByRole("button", { name: P.scopeDialog.next }));
+    const review = await within(dialog).findByRole("link", { name: P.scopeDialog.scopeReviewLink });
+    expect(review.getAttribute("href")).toBe(
+      `/admin/plugins/extensions/jina-web/permissions?scope=all&back=%2Fadmin%2Fplugins%2F${ID}`,
+    );
+    expect(
+      (within(dialog).getByRole("button", { name: P.scopeDialog.confirm }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(calls.some((c) => c.method === "PUT" && c.url.endsWith("/scope"))).toBe(false);
+  });
+
+  it("detail: a scope review required at save time replaces confirmation with a review link", async () => {
+    params.current = { itemId: ID };
+    stubApi({
+      ...listRoutes,
+      [`GET /api/v1/admin/catalog/items/${ID}`]: () => json(200, detail(item())),
+      [`POST /api/v1/admin/catalog/items/${ID}/scope/preview`]: () =>
+        json(200, { affected: [], needsConfig: [], scopeHash: "sh1" }),
+      [`PUT /api/v1/admin/catalog/items/${ID}/scope`]: () =>
+        json(409, {
+          error: {
+            code: "plugin.scope_review_required",
+            message: "Review the wider scope",
+            details: [{ plugin: "jina-web", approvalScope: { mode: "all", orgs: [] } }],
+          },
+        }),
+    });
+    await renderRouteWithCache(adminItemPath(), lastStubRoutes());
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: P.detail.actions.scope }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await user.click(dialog.getByRole("radio", { name: new RegExp(en.catalog.scope.all) }));
+    await user.click(dialog.getByRole("button", { name: P.scopeDialog.next }));
+    await user.click(await dialog.findByRole("button", { name: P.scopeDialog.confirm }));
+    const review = await dialog.findByRole("link", { name: P.scopeDialog.scopeReviewLink });
+    expect(review.getAttribute("href")).toBe(
+      `/admin/plugins/extensions/jina-web/permissions?scope=all&back=%2Fadmin%2Fplugins%2F${ID}`,
+    );
+    expect(dialog.getByText(P.scopeDialog.scopeReviewRequired)).toBeTruthy();
+    expect(dialog.queryByText(P.scopeDialog.stale)).toBeNull();
+  });
+
   it("detail: a builtin plugin has the 内置 chip and no 设置范围 or 停用", async () => {
     params.current = { itemId: BUILTIN.id };
     stubApi({
@@ -6412,10 +6473,30 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     },
   );
 
-  it("pending: confirming permissions sends the permissionsHash; rejecting a request sends the reason", async () => {
+  const pendingReview = (display: Record<string, unknown> = {}) => ({
+    revision: { version: "1.0.0", sha512: "s".repeat(128) },
+    review: {
+      hash: "permission-review",
+      acknowledge: ["server"],
+      display: {
+        rows: [],
+        missingPurposes: [],
+        unknownKeys: [],
+        removed: [],
+        execution: { realms: { server: ["host.no-isolation"] }, server: "full-access" },
+        approvalScope: { mode: "optional", orgs: [] },
+        publisher: { evidence: "none" },
+        previous: null,
+        ...display,
+      },
+    },
+  });
+
+  it("pending: confirming permissions sends the reviewed revision and realms; rejecting a request sends the reason", async () => {
     const calls = stubApi({
       ...listRoutes,
-      [`GET /api/v1/admin/catalog/items/${PENDING.id}`]: () => json(200, detail(PENDING)),
+      [`GET /api/v1/admin/catalog/items/${PENDING.id}/permission-review`]: () =>
+        json(200, pendingReview()),
       [`POST /api/v1/admin/catalog/items/${PENDING.id}/confirm`]: () =>
         json(200, { ...PENDING, pending: false }),
       "POST /api/v1/admin/catalog/requests/r1/decide": () =>
@@ -6427,14 +6508,18 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     const s3 = within(list).getByText("object-store-s3").closest("li") as HTMLElement;
     await user.click(within(s3).getByRole("button", { name: P.pending.review }));
     const dialog = await screen.findByRole("dialog");
-    expect(await within(dialog).findByText(/search/)).toBeTruthy();
-    // the permissions to grant are a titled region (the extension and version as its help line)
-    const grants = within(dialog).getByRole("region", { name: P.pending.grantsTitle });
-    expect(within(grants).getByText(/search/)).toBeTruthy();
-    await user.click(within(dialog).getByRole("button", { name: P.pending.confirm }));
+    const consent = await within(dialog).findByRole("checkbox");
+    const confirm = within(dialog).getByRole("button", {
+      name: P.pending.confirm,
+    }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    await user.click(consent);
+    await user.click(confirm);
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/confirm"))).toBe(true));
     expect(bodyOf(calls.find((c) => c.url.endsWith("/confirm")))).toEqual({
-      permissionsHash: "ph1",
+      revision: { version: "1.0.0", sha512: "s".repeat(128) },
+      reviewHash: "permission-review",
+      fullAccessAcknowledgement: { reviewHash: "permission-review", realms: ["server"] },
     });
     const req = within(list).getByText(/Beta/).closest("li") as HTMLElement;
     await user.click(within(req).getByRole("button", { name: P.pending.reject }));
@@ -6449,31 +6534,22 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
   });
 
   it("pending: raw egress shows its own sensitive reason and the declared purpose", async () => {
-    const base = detail(PENDING);
-    const [version] = base.versions;
-    if (!version) throw new Error("detail has a version");
-    const purpose = { zh: "WebSocket 长连接", en: "WebSocket long connection" };
-    const withRawEgress = {
-      ...base,
-      versions: [
+    const rawEgress = pendingReview({
+      rows: [
         {
-          ...version,
-          manifest: {
-            ...version.manifest,
-            extension: {
-              ...version.manifest.extension,
-              manifest: {
-                ...version.manifest.extension.manifest,
-                permissions: { fullAccess: { rawEgress: { purpose } } },
-              },
-            },
-          },
+          key: "permissions.fullaccess.rawegress",
+          zh: "WebSocket 长连接",
+          en: "WebSocket long connection",
+          risk: "fullAccess",
+          reason: "raw_egress",
+          change: "added",
         },
       ],
-    };
+    });
     stubApi({
       ...listRoutes,
-      [`GET /api/v1/admin/catalog/items/${PENDING.id}`]: () => json(200, withRawEgress),
+      [`GET /api/v1/admin/catalog/items/${PENDING.id}/permission-review`]: () =>
+        json(200, rawEgress),
     });
     await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
     const user = userEvent.setup();
@@ -6481,13 +6557,7 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     const s3 = within(list).getByText("object-store-s3").closest("li") as HTMLElement;
     await user.click(within(s3).getByRole("button", { name: P.pending.review }));
     const dialog = await screen.findByRole("dialog");
-    const grants = await within(dialog).findByRole("region", { name: P.pending.grantsTitle });
-    const copy = en.extensions.review;
-    expect(within(grants).getByText(copy.reason.raw_egress)).toBeTruthy();
-    expect(
-      within(grants).getByText(copy.rawEgressPurpose.replace("{purpose}", purpose.en)),
-    ).toBeTruthy();
-    expect(within(grants).queryByText(copy.reason.ui_component)).toBeNull();
+    expect(await within(dialog).findByText("WebSocket long connection")).toBeTruthy();
   });
 
   it("import review: a staging prepared for an org's request defaults to 指定组织 = that org; a lower version says it only joins the catalog", async () => {
@@ -6550,6 +6620,41 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
       // not shown here: marked stale
       expect(client.getQueryState(["deployment", "catalogPending"])?.isInvalidated).toBe(true);
     });
+  });
+
+  it("pending: a blocked request links to its scope review and back to the request list", async () => {
+    let reviewed = false;
+    const calls = stubApi({
+      ...listRoutes,
+      "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [REQUEST] }),
+      "POST /api/v1/admin/catalog/requests/r1/decide": () =>
+        reviewed
+          ? json(200, { request: { ...REQUEST, status: "approved" } })
+          : json(409, {
+              error: {
+                code: "plugin.scope_review_required",
+                message: "Review the wider scope",
+                details: [{ plugin: "jina", approvalScope: { mode: "named", orgs: ["o2", "o1"] } }],
+              },
+            }),
+    });
+    await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: P.pending.approve }));
+    const review = await screen.findByRole("link", { name: P.scopeDialog.scopeReviewLink });
+    expect(review.getAttribute("href")).toBe(
+      "/admin/plugins/extensions/jina/permissions?scope=named&orgs=o1&orgs=o2&back=%2Fadmin%2Fplugins%2Fpending",
+    );
+    expect(screen.getByText(P.pending.reviewRequired)).toBeTruthy();
+    reviewed = true;
+    const row = review.closest("li");
+    if (!row) throw new Error("Missing the request row");
+    await user.click(within(row).getByRole("button", { name: en.common.moreActions }));
+    await user.click(await screen.findByRole("menuitem", { name: P.pending.approve }));
+    expect(calls.filter((call) => call.url.endsWith("/decide")).map(bodyOf)).toEqual([
+      { approve: true },
+      { approve: true },
+    ]);
   });
 
   it("pending: approving an import request opens the import review of its staging", async () => {

@@ -57,6 +57,7 @@ async function stored(
   const bytes = await pluginTgz({
     manifest: { name, version },
     extension: {
+      purposes: withPurposes,
       entry: "export default {}",
       manifest: {
         permissions: {

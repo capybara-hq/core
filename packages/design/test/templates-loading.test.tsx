@@ -792,12 +792,10 @@ describe("SettingsPage loading", () => {
 
   it("every FormSection inside a SettingsPage is stacked (the sub-nav holds the title column)", () => {
     const css = readFileSync(resolve(import.meta.dirname, "../src/styles/templates.css"), "utf8");
-    // the one columns rule excludes the SettingsPage (and the DetailPage); the base rule is one column
+    // the one columns rule excludes the SettingsPage; the base rule is one column
     const columns = css.match(/([^{}]*)\{[^{}]*grid-template-columns: 240px minmax\(0, 1fr\);/g);
     expect(columns?.length).toBe(1);
-    expect(columns?.[0]).toContain(
-      ':not([data-template="SettingsPage"], [data-template="DetailPage"])',
-    );
+    expect(columns?.[0]).toContain(':not([data-template="SettingsPage"])');
   });
 
   it("FormSection layout: stacked by default, `stacked` keeps one section stacked among many, loading too", () => {

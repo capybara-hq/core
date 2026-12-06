@@ -1,17 +1,13 @@
 "use client";
 
 import {
-  Badge,
   Button,
-  Callout,
+  Checkbox,
   Dialog,
   Field,
-  formatBytes,
-  KeyValue,
   ListPage,
   ObjectRow,
   Stack,
-  Subsection,
   Text,
   Textarea,
   useToast,
@@ -25,6 +21,10 @@ import { FormError } from "../../../../../components/form-error";
 import { NoAccess } from "../../../../../components/NoAccess";
 import { useComponentsLabel, usePluginsHead } from "../../../../../components/PluginsHead";
 import { usePendingRevisionText } from "../../../../../components/plugins/review/PendingRevision";
+import {
+  PermissionReviewSections,
+  useAcknowledgeLabel,
+} from "../../../../../components/plugins/review/PermissionReview";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { useRouter } from "../../../../../i18n/navigation";
 import type { AdminExtension } from "../../../../../lib/admin-extensions";
@@ -38,21 +38,23 @@ import {
 import {
   type CatalogItem,
   type CatalogRequest,
-  type ClientBuildSummary,
   confirmPending,
   decideDeploymentRequest,
-  declaredPermissions,
   displayNameOf,
   importPageHref,
   requesterOf,
   requestSubject,
   requestVersion,
 } from "../../../../../lib/catalog";
-import { labelLocale } from "../../../../../lib/extension-label";
-import { extensionPermissionConfirmHref } from "../../../../../lib/permission-review";
+import {
+  extensionPermissionConfirmHref,
+  type FullAccessAcknowledgement,
+  fullAccessAcknowledgement,
+  scopeReviewRequired,
+} from "../../../../../lib/permission-review";
 import {
   adminExtensionsQuery,
-  catalogItemQuery,
+  catalogPermissionReviewQuery,
   deploymentRequestsQuery,
   pendingPluginsQuery,
   permissionInventoryQuery,
@@ -156,6 +158,8 @@ function Pending({
   const [reviewing, setReviewing] = useState<CatalogItem | null>(null);
   const [rejecting, setRejecting] = useState<CatalogRequest | null>(null);
   const [busy, setBusy] = useState<string>();
+  const [reviewLinks, setReviewLinks] = useState<Record<string, string>>({});
+  const scopeText = useTranslations("catalog.admin.scopeDialog");
   // A decision ends the request (an approval may grant the plugin to the org): the requests, the
   // catalog and the overview's count are read again.
   const decide = useAppMutation({
@@ -177,7 +181,17 @@ function Pending({
       if (res.import) router.push(importPageHref(res.import.stagingId));
       else toast.success(t("approved"));
     } catch (e) {
-      toast.error(errorMessage(e));
+      const review = scopeReviewRequired(e);
+      if (review === undefined) {
+        toast.error(errorMessage(e));
+      } else {
+        const href = extensionPermissionConfirmHref(
+          review.plugin,
+          review.approvalScope,
+          "/admin/plugins/pending",
+        );
+        setReviewLinks((links) => ({ ...links, [r.id]: href }));
+      }
     } finally {
       setBusy(undefined);
     }
@@ -250,6 +264,13 @@ function Pending({
         {requests.map((r) => {
           const subject = displayNameOf(requestSubject(r), locale);
           const version = requestVersion(r);
+          const reviewHref = reviewLinks[r.id];
+          const approveAction = {
+            label: t("approve"),
+            onSelect: () => {
+              if (busy === undefined) void approve(r);
+            },
+          };
           return (
             <ObjectRow
               key={r.id}
@@ -265,14 +286,19 @@ function Pending({
                 { person: requesterOf(r) ?? { name: tp("departed"), avatarUrl: null } },
                 ...(version !== null ? [versionLabel(version)] : []),
               ]}
-              state={{ label: t("waiting"), tone: "warn" }}
-              action={{
-                label: t("approve"),
-                onSelect: () => {
-                  if (busy === undefined) void approve(r);
-                },
+              state={{
+                label: reviewHref === undefined ? t("waiting") : t("reviewRequired"),
+                tone: "warn",
               }}
-              menu={[{ label: t("reject"), onSelect: () => setRejecting(r) }]}
+              action={
+                reviewHref === undefined
+                  ? approveAction
+                  : { label: scopeText("scopeReviewLink"), href: reviewHref }
+              }
+              menu={[
+                ...(reviewHref === undefined ? [] : [approveAction]),
+                { label: t("reject"), onSelect: () => setRejecting(r) },
+              ]}
             />
           );
         })}
@@ -300,10 +326,7 @@ function Pending({
   );
 }
 
-/**
- * 审阅权限: the permission set the latest version's extension declares, and the confirmation
- * (with the item's `permissionsHash`; a set changed meanwhile is 409 `extension.approval_stale`).
- */
+/** Reviews the exact pending revision and its full-access realms before installing it. */
 function ConfirmPermissionsDialog({
   item,
   orgId,
@@ -314,35 +337,43 @@ function ConfirmPermissionsDialog({
   onClose(): void;
 }) {
   const t = useTranslations("catalog.admin.pending");
-  const tc = useTranslations("catalog.components");
-  const tp = useTranslations("extensions");
-  const tc2 = useTranslations("catalog.admin.scopeDialog");
-  const locale = useLocale();
+  const tc = useTranslations("catalog.admin.scopeDialog");
+  const name = displayNameOf(item, useLocale());
   const toast = useToast();
   const errorMessage = useErrorMessage();
-  const name = displayNameOf(item, locale);
-  const dq = catalogItemQuery(item.id);
-  const detail = useQuery({ ...dq, retryOnMount: retryOnMountOf(dq.queryKey) }).data;
-  const latest = detail?.versions.find((v) => v.version === item.latestVersion);
-  const ext = latest?.manifest.extension?.manifest;
-  const rawEgressPurpose = ext?.permissions.fullAccess?.rawEgress?.purpose;
+  const acknowledgeLabel = useAcknowledgeLabel();
+  const query = catalogPermissionReviewQuery(item.id);
+  const read = useQuery({ ...query, retryOnMount: retryOnMountOf(query.queryKey) });
+  const pending = read.data;
+  const review = pending?.review;
+  const [consent, setConsent] = useState<FullAccessAcknowledgement>();
   const [error, setError] = useState<string>();
+  const acknowledgement = fullAccessAcknowledgement(review, consent);
+  const needsAck = !!review?.acknowledge.length;
   const confirm = useAppMutation({
-    fn: (hash: string) => confirmPending(item.id, { permissionsHash: hash }),
+    fn: (body: Parameters<typeof confirmPending>[1]) => confirmPending(item.id, body),
     invalidates: () => pluginScopeChangeKeys(orgId),
   });
-  const label = (category: string) =>
-    tp.has(`category.${category}`) ? tp(`category.${category}`) : category;
-  const hash = item.permissionsHash;
+  const ready =
+    pending !== undefined &&
+    !review?.blocked &&
+    !read.isFetching &&
+    !read.isError &&
+    (!needsAck || acknowledgement !== undefined);
   const submit = async () => {
-    if (hash === null) return;
+    if (!ready) return;
     setError(undefined);
     try {
-      await confirm.mutateAsync(hash);
+      await confirm.mutateAsync({
+        revision: pending.revision,
+        reviewHash: pending.review.hash,
+        ...(acknowledgement !== undefined && { fullAccessAcknowledgement: acknowledgement }),
+      });
       toast.success(t("confirmed", { name }));
       onClose();
     } catch (e) {
       setError(errorMessage(e));
+      void read.refetch();
     }
   };
   return (
@@ -356,12 +387,12 @@ function ConfirmPermissionsDialog({
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
-            {tc2("cancel")}
+            {tc("cancel")}
           </Button>
           <Button
             variant="primary"
             loading={confirm.isPending}
-            disabled={hash === null || confirm.isPending}
+            disabled={!ready || confirm.isPending}
             onClick={() => void submit()}
           >
             {t("confirm")}
@@ -370,60 +401,26 @@ function ConfirmPermissionsDialog({
       }
     >
       <Stack gap={16}>
-        {hash === null && <Callout tone="warn">{t("noHash")}</Callout>}
         <Text variant="prose">{t("confirmHint")}</Text>
-        {ext !== undefined && (
-          <Subsection
-            title={t("grantsTitle")}
-            description={tc("extensionVersion", {
-              name: ext.name,
-              version: versionLabel(ext.version),
-            })}
-            variant="divided"
-          >
-            <KeyValue
-              keyWidth="16ch"
-              rows={declaredPermissions(ext, latest?.manifest.extension?.client).map((g) => ({
-                k: label(g.category),
-                // components and client code run the plugin's own code in members' browsers,
-                // device services run it in conversations' devices
-                v: g.sensitive ? (
-                  <Stack gap={4}>
-                    <Badge tone="warn">{tp("sensitive")}</Badge>
-                    <Text variant="small" tone="muted">
-                      {tp(
-                        `review.reason.${
-                          g.category === "client"
-                            ? "client_code"
-                            : g.category === "deviceAccess"
-                              ? "device_access"
-                              : g.category === "fullAccess"
-                                ? "raw_egress"
-                                : g.category === "privateEndpoints"
-                                  ? "private_endpoint"
-                                  : "ui_component"
-                        }`,
-                      )}
-                    </Text>
-                    {g.category === "client" && latest?.client != null ? (
-                      <ClientBuildFiles build={latest.client} />
-                    ) : g.category === "fullAccess" && rawEgressPurpose !== undefined ? (
-                      <Text>
-                        {tp("review.rawEgressPurpose", {
-                          purpose: rawEgressPurpose[labelLocale(locale)],
-                        })}
-                      </Text>
-                    ) : (
-                      <Text>{g.items.join(", ")}</Text>
-                    )}
-                  </Stack>
-                ) : (
-                  g.items.join(", ")
-                ),
-              }))}
-            />
-          </Subsection>
+        {pending !== undefined && (
+          <PermissionReviewSections
+            review={pending.review}
+            version={pending.revision.version}
+            plugin={item.name}
+          />
         )}
+        {review !== undefined && needsAck && !review.blocked && (
+          <Checkbox
+            label={acknowledgeLabel(review.acknowledge)}
+            checked={acknowledgement !== undefined}
+            onChange={(checked) =>
+              setConsent(
+                checked ? { reviewHash: review.hash, realms: review.acknowledge } : undefined,
+              )
+            }
+          />
+        )}
+        {read.isError && <FormError message={errorMessage(read.error)} />}
         {error !== undefined && <FormError message={error} />}
       </Stack>
     </Dialog>
@@ -488,18 +485,3 @@ function RejectDialog({
 }
 
 /** The pending package's client build: each file with its size, then the total (spec §5.4). */
-function ClientBuildFiles({ build }: { build: ClientBuildSummary }) {
-  const t = useTranslations("extensions.review");
-  return (
-    <Stack gap={4}>
-      {build.files.map((f) => (
-        <Text key={f.path} variant="small">
-          {`${f.path} · ${formatBytes(f.bytes)}`}
-        </Text>
-      ))}
-      <Text variant="small" tone="muted">
-        {t("clientTotal", { files: build.files.length, size: formatBytes(build.totalBytes) })}
-      </Text>
-    </Stack>
-  );
-}

@@ -183,17 +183,20 @@ describe("record and read", () => {
     const barrier = new Promise<void>((resolve) => {
       release = resolve;
     });
-    // The first transaction inserts and stays open, so the second really waits on its row.
+    let inserted!: () => void;
+    const firstInserted = new Promise<void>((resolve) => {
+      inserted = resolve;
+    });
+    // The first transaction inserts and stays open, so the second really waits on its row. The
+    // second starts only once the first's record has returned (its row is written): an idle
+    // session alone is no such signal, since a transaction is idle between its own statements.
     const first = txHost.run(async () => {
       const recorded = await grants.record(grant(rev));
+      inserted();
       await barrier;
       return recorded;
     });
-    // a loaded CI runner can take longer than waitFor's 1 s default to show either session
-    await vi.waitFor(
-      async () => expect(await sessions("state = 'idle in transaction'")).toBeGreaterThan(0),
-      { timeout: 10_000 },
-    );
+    await firstInserted;
     const second = grants.record(grant(rev, { reviewHash: secondReview }));
     second.catch(() => {});
     await vi.waitFor(
@@ -208,6 +211,70 @@ describe("record and read", () => {
     else expect(result?.reason).toMatchObject({ code: "conflict" });
     expect(await grants.history(rev)).toHaveLength(1);
   });
+
+  it.each(["revoke", "retireKeys", "retireForcing"] as const)(
+    "uses the successor when %s races a scope replacement",
+    async (operation) => {
+      const rev = revision(`scope-race-${operation}`, "1.0.0");
+      const prior = grant(rev, {
+        approvalScope: { mode: "optional" },
+        purposes: [...purposes, serverFullAccess],
+        realms: { server: ["host.no-isolation"] },
+      });
+      const previous = await grants.record(prior);
+      const next = { ...prior, approvalScope: { mode: "all" } as const, reviewHash: "wider" };
+      await expect(
+        txHost.run(() => grants.replaceApprovalScope(next, previous, "token")),
+      ).rejects.toMatchObject({ code: "invalid" });
+      let locked!: () => void;
+      const lockHeld = new Promise<void>((resolve) => {
+        locked = resolve;
+      });
+      let replace!: () => void;
+      const mayReplace = new Promise<void>((resolve) => {
+        replace = resolve;
+      });
+      const replacing = txHost.run(async () => {
+        const tx = txHost.current();
+        if (!tx) throw new Error("Expected the replacement transaction");
+        await sql`SELECT generation FROM capybara.extension_revision_grants
+          WHERE plugin = ${rev.plugin} FOR NO KEY UPDATE`.execute(tx);
+        locked();
+        await mayReplace;
+        return grants.replaceApprovalScope(next, previous);
+      });
+      await lockHeld;
+      const withdrawal =
+        operation === "revoke"
+          ? grants.revoke(rev, "admin")
+          : operation === "retireKeys"
+            ? grants.retireKeys(rev, [purposes[0]?.key as string], "admin")
+            : grants.retireForcing(rev, "server", "host.no-isolation", "admin");
+      withdrawal.catch(() => {});
+      try {
+        await vi.waitFor(
+          async () => expect(await sessions("wait_event_type = 'Lock'")).toBeGreaterThan(0),
+          { timeout: 10_000 },
+        );
+      } finally {
+        replace();
+      }
+      expect((await replacing).generation).toBe(2);
+      const withdrawn = await withdrawal;
+      expect(withdrawn.generation).toBe(2);
+      switch (operation) {
+        case "revoke":
+          expect(withdrawn.state).toBe("revoked");
+          break;
+        case "retireKeys":
+          expect(withdrawn.retiredKeys).toEqual([purposes[0]?.key]);
+          break;
+        case "retireForcing":
+          expect(withdrawn.retiredForcing).toEqual({ server: ["host.no-isolation"] });
+          break;
+      }
+    },
+  );
 
   it("digests purposes independently of row order, and a changed string changes the digest", () => {
     expect(purposesDigest([...purposes].reverse())).toBe(purposesDigest(purposes));

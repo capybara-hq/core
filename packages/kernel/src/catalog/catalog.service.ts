@@ -626,7 +626,7 @@ export class CatalogService {
   async importFromGit(
     actor: string | null,
     input: { url: string; ref?: string; path?: string },
-    opts: ActorOpts & { signal?: AbortSignal } = {},
+    opts: ActorOpts & { signal?: AbortSignal; operator?: true } = {},
   ): Promise<{ stagingId: string; review: PluginReview }> {
     const url = expandGitUrl(input.url);
     const problem = marketplaceUrlProblem(
@@ -665,6 +665,7 @@ export class CatalogService {
       {
         ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
         ...(opts.auditDetail !== undefined && { auditDetail: opts.auditDetail }),
+        ...(opts.operator && { operator: true }),
         fallback: {
           name: pluginNameFrom(segment),
           version: gitFallbackVersion(read.commit),

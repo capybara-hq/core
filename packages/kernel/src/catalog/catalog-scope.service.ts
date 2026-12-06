@@ -1,13 +1,17 @@
 import { createHash } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import type { z } from "zod";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { ExtensionAdminOps } from "../extensions/admin-ops.js";
-import { ExtensionAdmin } from "../extensions/admin-view.js";
 import { approvedGrant } from "../extensions/full-access-disclosure.js";
+import { PluginInstallLock } from "../extensions/locks.js";
+import type { PermissionConfirmBody } from "../extensions/permissions.schemas.js";
+import { ExtensionPermissions } from "../extensions/permissions.service.js";
 import { scopeWider } from "../extensions/revision-approvals.js";
 import { type ApprovalScope, ExtensionRevisionGrants } from "../extensions/revision-grants.js";
+import { assertReviewConfirmable, checkAcknowledgement } from "../extensions/revision-review.js";
 import { audit } from "../identity/audit.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
 import { notifyItemShared } from "../inbox/org-notices.js";
@@ -102,10 +106,12 @@ export interface ScopePreview {
   scopeHash: string;
   /**
    * The target scope reaches orgs the live grant of the plugin's approved extension revision was
-   * not approved for (plan task 1.4a): its approval scope; absent otherwise. A review of the
-   * revision for the wider scope is needed (shown in shadow mode, refused from 1.5a).
+   * not approved for: its approval scope, which a scope review must extend before applying the
+   * change. Absent when the target scope is covered.
    */
   grantScope?: { mode: ApprovalScope["mode"]; orgs: string[] };
+  /** The maximum scope the person needs to review before applying this target. */
+  scopeReview?: { plugin: string; approvalScope: ApprovalScope };
 }
 
 /** A scope change (`orgs` only with `named`) or a disable. */
@@ -196,10 +202,11 @@ export class CatalogScopeService {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
     @Inject(ScopeWriter) private readonly scopeWriter: ScopeWriter,
+    @Inject(PluginInstallLock) private readonly installLock: PluginInstallLock,
     @Inject(CatalogService) private readonly catalog: CatalogService,
     @Inject(PluginImport) private readonly pluginImport: PluginImport,
     @Inject(PluginInstaller) private readonly installer: PluginInstaller,
-    @Inject(ExtensionAdmin) private readonly extensions: ExtensionAdmin,
+    @Inject(ExtensionPermissions) private readonly permissions: ExtensionPermissions,
     @Inject(ExtensionAdminOps) private readonly ops: ExtensionAdminOps,
     @Inject(PluginScopeSync) private readonly sync: PluginScopeSync,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
@@ -227,84 +234,102 @@ export class CatalogScopeService {
     return this.pluginImport.confirm(actor, stagingId, input, opts);
   }
 
-  /**
-   * Confirms the permissions of an item's extension (the admin's 待确认): approves the current
-   * permission set with snapshot source `web` (`permissionsHash` is the item view's, the extension
-   * review digest; a changed set -> 409 `extension.approval_stale`); an extension that was never
-   * deployed (no install record) is installed and enabled first (the package is in the package
-   * store from the import). Nothing waiting (a covered snapshot, whether a person approved it or
-   * the bootstrap step wrote it for the pinned version; an item without an extension) -> 409
-   * `extension.not_pending`. The item's scope sync is owed by the
-   * approval of an enabled extension, or by the enable.
-   */
+  /** The pending catalog revision's permission review, including a package not installed yet. */
+  async permissionReview(itemId: string) {
+    const { name, version, sha256 } = await this.permissionTarget(itemId);
+    const review = await this.permissions.reviewTarget(name, {
+      version,
+      sha256,
+      catalogItemId: itemId,
+    });
+    return {
+      revision: { version: review.revision.version, sha512: review.revision.sha512 },
+      review: {
+        hash: review.hash,
+        consent: review.consent,
+        acknowledge: review.acknowledge,
+        ...(review.blocked !== undefined && { blocked: review.blocked }),
+        display: review.display,
+      },
+    };
+  }
+
+  /** Installs the reviewed catalog package when necessary, approves its revision, then enables it. */
   async confirmPermissions(
     actor: string,
     itemId: string,
-    permissionsHash: string,
-    opts: ActorOpts = {},
+    body: z.infer<typeof PermissionConfirmBody>,
   ): Promise<CatalogItemView> {
+    const { name, version, sha256 } = await this.permissionTarget(itemId);
+    const current = await this.db
+      .selectFrom("extension_installs")
+      .select(["sha256", "desired_state", "catalog_item_id"])
+      .where("name", "=", name)
+      .executeTakeFirst();
+    if (
+      current?.sha256 === sha256 &&
+      current?.desired_state === "enabled" &&
+      !(await this.catalog.get(itemId)).item.pending
+    ) {
+      throw new ApiError(
+        "extension.not_pending",
+        `Plugin ${name} has no extension waiting for confirmation`,
+      );
+    }
+    const rebuild = await this.permissions.prepareTargetReview(name, {
+      version,
+      sha256,
+      catalogItemId: itemId,
+    });
+    const checkTargetConsent = async () => {
+      const review = await rebuild();
+      if (
+        (await this.permissionTarget(itemId)).sha256 !== sha256 ||
+        review.hash !== body.reviewHash ||
+        review.revision.version !== body.revision.version ||
+        review.revision.sha512 !== body.revision.sha512
+      ) {
+        throw new ApiError(
+          "extension.permission_review_stale",
+          `Review the current revision of extension ${name} again`,
+        );
+      }
+      assertReviewConfirmable(review);
+      checkAcknowledgement(review, body.fullAccessAcknowledgement);
+    };
+    await checkTargetConsent();
+    if (current?.sha256 !== sha256 || current.catalog_item_id !== itemId) {
+      await this.ops.install(name, sha256, actor, undefined, {
+        catalogItemId: itemId,
+        liveItem: true,
+        checkTargetConsent,
+      });
+    }
+    await this.permissions.approve(actor, name, body);
+    if (current?.desired_state !== "enabled") await this.ops.enableUnlessOccupied(name, actor);
+    return (await this.catalog.get(itemId)).item;
+  }
+
+  private async permissionTarget(itemId: string) {
     if (!UUID_RE.test(itemId)) throw notFound();
     const item = await this.db
-      .selectFrom("catalog_items")
-      .select(["id", "name", "latest_version", "owner_org_id", "scope"])
-      .where("id", "=", itemId)
-      .where("deleted_at", "is", null)
+      .selectFrom("catalog_items as c")
+      .leftJoin("catalog_item_versions as v", (join) =>
+        join.onRef("v.item_id", "=", "c.id").onRef("v.version", "=", "c.latest_version"),
+      )
+      .leftJoin("extension_installs as i", "i.name", "c.name")
+      .leftJoin("extension_packages as p", (join) =>
+        join.on("p.sha256", "=", sql<string>`coalesce(i.sha256, v.extension_sha256)`),
+      )
+      .select(["c.name", "c.owner_org_id", "p.version", "p.sha256"])
+      .where("c.id", "=", itemId)
+      .where("c.deleted_at", "is", null)
       .executeTakeFirst();
     if (!item) throw notFound();
-    if (item.owner_org_id !== null) {
-      throw new ApiError(
-        "extension.not_pending",
-        `Plugin ${item.name} has no extension to confirm`,
-      );
+    if (item.owner_org_id !== null || !item.version || !item.sha256) {
+      throw new ApiError("extension.not_pending", `Plugin ${item.name} has no extension to review`);
     }
-    const version = await this.db
-      .selectFrom("catalog_item_versions")
-      .select("extension_sha256")
-      .where("item_id", "=", itemId)
-      .where("version", "=", item.latest_version)
-      .executeTakeFirst();
-    const sha256 = version?.extension_sha256 ?? null;
-    if (sha256 === null) {
-      throw new ApiError(
-        "extension.not_pending",
-        `Plugin ${item.name} has no extension to confirm`,
-      );
-    }
-    const stale = () =>
-      new ApiError(
-        "extension.approval_stale",
-        `The permissions of ${item.name} changed since they were reviewed; review them again`,
-      );
-    const installed = await this.extensions
-      .get(item.name, { allowUnreadable: true })
-      .then(() => true)
-      .catch((e: unknown) => {
-        if (e instanceof ApiError && e.code === "extension.not_found") return false;
-        throw e;
-      });
-    if (!installed) {
-      if ((await this.extensions.packageReviewHash(sha256)) !== permissionsHash) throw stale();
-      await this.ops.install(item.name, sha256, actor, opts.actorTokenId, {
-        catalogItemId: itemId,
-      });
-    }
-    const current = await this.extensions.get(item.name);
-    // A disabled install is what an earlier confirm that stopped before the enable left behind
-    const disabled = current.desired?.state === "disabled";
-    try {
-      await this.extensions.approve(
-        actor,
-        item.name,
-        { sha256: current.sha256, reviewHash: permissionsHash },
-        opts,
-      );
-    } catch (e) {
-      // Already approved but not enabled yet: carry on to the enable; else nothing to confirm
-      if (!disabled || !(e instanceof ApiError && e.code === "extension.not_pending")) throw e;
-    }
-    // An occupied single-provider point leaves it installed disabled (the admin view says why)
-    if (disabled) await this.ops.enableUnlessOccupied(item.name, actor, opts.actorTokenId);
-    return (await this.catalog.get(itemId)).item;
+    return { name: item.name, version: item.version, sha256: item.sha256 };
   }
 
   /** The preview of a scope change or a disable (nothing written). */
@@ -312,17 +337,67 @@ export class CatalogScopeService {
     const item = await this.item(itemId, false);
     const t = await this.targetOf(item, target);
     const p = await this.compute(item, t);
+    if (!t.scopeChange) return p;
+    return { ...p, ...(await this.scopeReview(item, await this.listed(itemId), t)) };
+  }
+
+  private async scopeReview(
+    item: Pick<ItemRow, "name" | "scope">,
+    from: string[],
+    target: Pick<Target, "scope" | "orgs">,
+  ): Promise<Pick<ScopePreview, "grantScope" | "scopeReview"> | undefined> {
+    const current: ApprovalScope = { mode: item.scope, orgs: from } as ApprovalScope;
+    const proposed: ApprovalScope = { mode: target.scope, orgs: target.orgs } as ApprovalScope;
+    const widensCatalog = scopeWider(proposed, current);
+    if (!widensCatalog && !scopeWider(current, proposed)) return;
+    // A narrower catalog scope can still name organizations outside an older grant.
     const grant = await approvedGrant(this.db, this.grants, item.name);
-    return grant &&
-      scopeWider({ mode: t.scope, orgs: t.orgs } as ApprovalScope, grant.approvalScope)
-      ? {
-          ...p,
-          grantScope: {
-            mode: grant.approvalScope.mode,
-            orgs: grant.approvalScope.mode === "named" ? [...grant.approvalScope.orgs] : [],
-          },
-        }
-      : p;
+    if (grant && !scopeWider(proposed, grant.approvalScope)) return;
+    if (!grant) {
+      if (!widensCatalog) return;
+      const reviewed = await this.db
+        .selectFrom("extension_installs")
+        .select("name")
+        .where("name", "=", item.name)
+        .where("approved_version", "is not", null)
+        .executeTakeFirst();
+      if (!reviewed) return;
+    }
+    const covered = grant?.approvalScope ?? current;
+    // A named replacement may also remove organizations. The grant review preserves the
+    // organizations already covered until the separate catalog scope change applies.
+    const approvalScope: ApprovalScope =
+      proposed.mode === "named" && covered.mode === "named"
+        ? { mode: "named", orgs: [...new Set([...covered.orgs, ...proposed.orgs])].sort() }
+        : proposed;
+    return {
+      scopeReview: { plugin: item.name, approvalScope },
+      ...(grant && {
+        grantScope: {
+          mode: grant.approvalScope.mode,
+          orgs: grant.approvalScope.mode === "named" ? [...grant.approvalScope.orgs] : [],
+        },
+      }),
+    };
+  }
+
+  private async assertScopeGranted(
+    item: ItemRow,
+    from: string[],
+    target: Pick<Target, "scope" | "orgs">,
+  ): Promise<void> {
+    const current = { mode: item.scope, orgs: from } as ApprovalScope;
+    const proposed = { mode: target.scope, orgs: target.orgs } as ApprovalScope;
+    if (!scopeWider(proposed, current) && !scopeWider(current, proposed)) return;
+    await this.installLock.lock(item.name);
+    const review = (await this.scopeReview(item, from, target))?.scopeReview;
+    if (review) {
+      throw new ApiError(
+        "plugin.scope_review_required",
+        `Review and approve a wider organization scope for plugin ${item.name} before applying this change`,
+        [review],
+      );
+    }
   }
 
   /** Changes the scope after its preview (`scopeHash`); returns the item. */
@@ -438,6 +513,7 @@ export class CatalogScopeService {
       // The owner stays listed (P3-17); widening goes through the share gate (P3-16)
       assertOwnerListed(item, t);
       assertShareableTarget(item, { scope: item.scope, orgs: from }, t);
+      await this.assertScopeGranted(item, from, t);
       // A scope change sends every theme back to following the plugin (rule 2): each is `all` after
       // only when the plugin is (themes spec §7)
       await this.assertKeepsPlatformDefault(item.id, (c) =>
@@ -592,6 +668,17 @@ export class CatalogScopeService {
     opts: ActorOpts & { requestId?: string } = {},
   ): Promise<boolean> {
     const item = await this.item(itemId, true);
+    if (!item.builtin && item.scope === "named") {
+      const from = await this.listed(itemId);
+      if (from.includes(orgId)) return false;
+      if (opts.actorTokenId !== undefined) {
+        throw new ApiError(
+          "plugin.scope_widening_not_allowed",
+          `Approving this request widens who can use plugin ${item.name}; approve it in the admin console`,
+        );
+      }
+      await this.assertScopeGranted(item, from, { scope: "named", orgs: [...from, orgId] });
+    }
     const changed = await addScopeOrg(this.db, this.hints, actor, item, orgId, opts);
     if (changed) await this.enqueue(itemId);
     return changed;

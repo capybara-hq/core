@@ -19,7 +19,7 @@ versions and upgrade, scope); every extension is configured on its own page at
 the extension pages for every extension (no forward to a tab); the plugin pages drop their 扩展 tab
 and redirect `?tab=extension` there. The link helpers in `lib/plugin-surface.ts` move every entry
 at once, so no capability page (模型, 登录方式, 渠道, overview, inbox) changes. The design package
-makes a `DetailPage` stack its `FormSection`s at every count.
+made a `DetailPage` stack its `FormSection`s at every count (reverted 2026-12-06).
 
 **Tech Stack:** NestJS (kernel), Next + TanStack Query + `@capybara-hq/design` (web), vitest.
 
@@ -64,8 +64,8 @@ view (decision 7); deleted in Task F2.
 4. **The skeleton for a made-up extension** (`acme-thing`, `provides: ["thing@1"]`, two unhinted
    fields, one guide naming `thing@1`) draws 运行状态 · Thing (fields + guide) · 扩展详情 on both levels;
    no section title or branch keys on the name. Test in W1.
-5. **Decision 7** covers the models pages' content and entries only: a models detail page that
-   restacks after Wave D is expected (maintainer, 2026-12-06); its baselines are re-rendered.
+5. **Decision 7** covers the models pages' content and entries only: a models detail page
+   keeps the template layout rule (Wave D reverted 2026-12-06).
 
 ---
 
@@ -90,7 +90,10 @@ view (decision 7); deleted in Task F2.
 
 ---
 
-## Wave D — Design: a DetailPage stacks its sections (one PR, parallel with K)
+## Wave D — Design: a DetailPage stacks its sections (one PR, parallel with K) — REVERTED 2026-12-06
+
+Shipped in core#1540, then reverted at the maintainer's word: the template keeps "fewer than three
+sections stack, three or more two columns". Later waves must not rely on one-column detail pages.
 
 ### Task D1: the template rule
 

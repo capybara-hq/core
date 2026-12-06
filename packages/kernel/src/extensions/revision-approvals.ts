@@ -569,6 +569,67 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     return (await this.packageOf(sha256)).set;
   }
 
+  /**
+   * The install record's current revision as a grant needs it: identity, permission set, package
+   * section, the approval scope (its catalog item's current scope, else `all`) and whether it is a
+   * required (bootstrap) install. Undefined when the plugin has no install record or its package
+   * digest is not recorded yet.
+   */
+  async installedRevision(plugin: string): Promise<
+    | {
+        revision: RevisionIdentity;
+        set: PermissionSet;
+        section: ExtensionPackage["section"];
+        approvalScope: ApprovalScope;
+        required: boolean;
+        /** Where the install's package came from (`bootstrap`: the bootstrap step's pin). */
+        source: "npm" | "file" | "catalog" | "bootstrap";
+      }
+    | undefined
+  > {
+    const row = await this.kdb.db
+      .selectFrom("extension_installs as i")
+      .innerJoin("extension_packages as p", "p.sha256", "i.sha256")
+      .select(["i.version", "i.sha256", "i.catalog_item_id", "i.required", "i.source", "p.sha512"])
+      .where("i.name", "=", plugin)
+      .executeTakeFirst();
+    if (row === undefined || row.sha512 === null) return undefined;
+    const { set, section } = await this.packageOf(row.sha256);
+    return {
+      revision: { plugin, version: row.version, sha512: row.sha512 },
+      set,
+      section,
+      approvalScope: (await this.itemScope(row.catalog_item_id)) ?? { mode: "all" },
+      required: row.required,
+      source: row.source,
+    };
+  }
+
+  /**
+   * Promotes `revision` under its own live grant, but only while the install still runs exactly
+   * that revision (checked under the install's row lock), so an automatic promotion never moves an
+   * install that a person changed meanwhile. Returns whether it promoted.
+   */
+  @Transactional()
+  async promoteIfCurrent(revision: RevisionIdentity): Promise<boolean> {
+    const row = await this.kdb.db
+      .selectFrom("extension_installs")
+      .select(["version", "sha256"])
+      .where("name", "=", revision.plugin)
+      .forUpdate()
+      .executeTakeFirst();
+    if (row === undefined || row.version !== revision.version) return false;
+    const pkg = await this.kdb.db
+      .selectFrom("extension_packages")
+      .select("sha512")
+      .where("sha256", "=", row.sha256)
+      .executeTakeFirst();
+    if (pkg?.sha512 !== revision.sha512) return false;
+    if ((await this.grants.live(revision)) === undefined) return false;
+    await this.grants.promote(revision);
+    return true;
+  }
+
   /** A package's permission set and section, cached by sha256 (content-addressed, never stale). */
   private async packageOf(
     sha256: string,
