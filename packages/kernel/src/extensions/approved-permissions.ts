@@ -25,9 +25,10 @@ import type { PermissionSet } from "./permission-set.js";
  * extension permission model plan task 1.5a): a live grant (approved or partially revoked) of an
  * exact revision, serving its keys net of the revoked and retired ones. "Deployed" is the
  * revision the deployment runs: an enabled install's current revision (by its package sha512), or
- * a revision a replica status row (not `unloaded`) loaded or still serves (an upgrade waiting for
- * review keeps serving the approved one; a config-declared extension has only replica rows, matched
- * by version). A grant made by `extensionPermissions.autoApprove` (authority `auto`) never counts in
+ * the revision a replica status row (not `unloaded`) serves, by its digest (`serving_sha512`: an
+ * upgrade waiting for review keeps serving the approved one; a config-declared extension has only
+ * replica rows; a replica running an older package of the same version never borrows the newer
+ * one's grant). A grant made by `extensionPermissions.autoApprove` (authority `auto`) never counts in
  * an official image or with NODE_ENV=production, as admission refuses it there. Functions answer
  * semantic questions and never hand grant rows to callers; single declarations are tested by their
  * canonical permission key (`permissionKeys`). The module stays free of runtime imports of the
@@ -69,18 +70,15 @@ function deployedGrant(eb: ExpressionBuilder<GrantsDb, "g">): Expression<SqlBool
           .whereRef("p.sha512", "=", "g.sha512")
           .where("i.desired_state", "=", "enabled"),
       ),
+      // a replica serving exactly this revision (by its digest: a replica still running an older
+      // package of the same version never borrows the newer one's grant)
       eb.exists(
         eb
           .selectFrom("extension_replica_status as r")
           .select(sql`1`.as("one"))
           .whereRef("r.plugin", "=", "g.plugin")
           .where("r.state", "<>", "unloaded")
-          .where((r) =>
-            r.or([
-              r("r.version", "=", r.ref("g.version")),
-              r("r.serving_version", "=", r.ref("g.version")),
-            ]),
-          ),
+          .whereRef("r.serving_sha512", "=", "g.sha512"),
       ),
     ]),
   ]);

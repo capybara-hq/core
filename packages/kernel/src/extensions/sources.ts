@@ -53,6 +53,11 @@ export interface ExtensionLoadStatus {
    * Omitted counts as null.
    */
   servingSha256?: string | null;
+  /**
+   * The sha512 of the revision this replica serves (its grant's identity), for a config-declared
+   * extension; an install's is read from its package (`servingSha256`). Omitted counts as null.
+   */
+  servingSha512?: string | null;
 }
 
 /** detail 的长度上限（报错信息可能很长）。 */
@@ -97,6 +102,14 @@ export class ReplicaStatusStore {
       detail: s.detail === null ? null : this.cleanDetail(s.detail),
       serving_version: s.servingVersion ?? null,
       serving_sha256: s.servingSha256 ?? null,
+      // an install's served revision is its package's digest
+      serving_sha512:
+        s.servingSha512 != null || s.servingSha256 == null
+          ? (s.servingSha512 ?? null)
+          : (this.db
+              .selectFrom("extension_packages")
+              .select("sha512")
+              .where("sha256", "=", s.servingSha256) as unknown as string | null),
       http_replica_id: this.httpReplicaId ?? null,
       heartbeat_at: sql<Date>`now()` as unknown as Date,
     };
@@ -113,6 +126,7 @@ export class ReplicaStatusStore {
           detail: values.detail,
           serving_version: values.serving_version,
           serving_sha256: values.serving_sha256,
+          serving_sha512: values.serving_sha512,
           http_replica_id: values.http_replica_id,
           heartbeat_at: values.heartbeat_at,
         }),
