@@ -494,10 +494,10 @@ export class ExtensionRevisionGrants {
     const live = await this.liveRow(revision, "update");
     let superseding = internal.superseding === true;
     if (live && live.authority === "auto" && SUPERSEDING_AUTO.has(input.source)) {
-      // A person's or the operator's review supersedes an automatic grant that does not count here
-      // (production or an official image): the automatic one is retired and the review opens the
-      // next generation.
-      if (autoGrantRefusal() === undefined) {
+      // A person's or the operator's review supersedes an automatic grant (which never counts in
+      // production or an official image, and elsewhere only stands in until someone reviews): the
+      // automatic one is retired and the review opens the next generation.
+      if (live.review_hash === input.reviewHash) {
         return { grant: await this.sameReview(live, input.reviewHash), created: false };
       }
       await this.update(live, input.approvedBy, { state: "retired" });
