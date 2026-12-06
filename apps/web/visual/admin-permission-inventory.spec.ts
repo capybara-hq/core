@@ -44,7 +44,10 @@ for (const [locale, messages] of [
           await expect(
             page.getByText(copy.status.partially_revoked, { exact: true }),
           ).toBeVisible();
-          await expect(page.getByText(copy.shadowRevocation, { exact: true })).toBeVisible();
+          await expect(page.getByText(copy.admitted, { exact: true }).first()).toBeVisible();
+          await expect(
+            page.getByText(copy.admissionBlocked, { exact: true }).first(),
+          ).toBeVisible();
           await expect(page.getByRole("link", { name: copy.disableExtension })).toHaveAttribute(
             "href",
             "/admin/plugins/extensions/ticket-triage",
