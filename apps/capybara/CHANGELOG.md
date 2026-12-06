@@ -1,5 +1,106 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.181
+
+### Minor Changes
+
+- 9ef99b2: Extension admission is enforced by revision grants (extension permission model plan task 1.5a,
+  part 1). An extension loads only when its exact revision (version and package digest) has a live
+  grant that covers it; the legacy permission snapshot no longer admits anything. A required
+  bootstrap or config-declared revision without a serving grant stops the kernel from starting
+  (`BootstrapStartGateError`, naming the revisions, the batch hash and the command to run), and so
+  does a required plugin whose package cannot be read. An `auto` grant does not count in the official images or with `NODE_ENV=production`: it is shown as
+  needing review, is no continuity source, and a person's review (or the operator CLI) retires it and
+  records the next generation. `extensionPermissions.autoApprove` also grants a required install a
+  super admin moved off its pin. A replica is bound to the grant of exactly the revision it serves
+  (`extension_replica_status.serving_sha512`, migration 0244), so a replica still running an older
+  package of the same version never borrows a newer one's grant. Isolated deployment config schemas
+  accept the `purpose` annotation. `capybara extensions approve` requires `--review-hash`.
+  
+  Upgrading is a one-time stop-the-world step at this milestone: review and approve the bootstrap
+  batch (`capybara bootstrap review`, then `capybara bootstrap approve --review-hash <hash>`) and
+  re-approve any other installed extension in the admin console before serving.
+  
+  A grant revoked key by key keeps those revocations through a new review; a review that would
+  reopen it with every key revoked is refused with the restore command, and a bootstrap entry in
+  that state is named in the start gate's `--restore` list instead of reopening unaudited. The
+  operator's `--restore` of a full-access key is copied into every affected org's audit log
+  (`extension.permission_keys_restored`). On an isolation host (`docker/isolation-host`) init now
+  has the isolation config, so it applies the isolation profile's bootstrap preseed and readies the
+  granted extensions' database logins before the serving roles start.
+
+### Patch Changes
+
+- e1db28e: The bootstrap pins move to the official plugins that declare their `net.privateEndpoints` alias
+  (plugins commit fffbf03): object-store-s3 0.1.0-rc.16 (`object-store`), anthropic 0.1.0-rc.16,
+  openai 0.1.0-rc.19, openai-compatible 0.1.0-rc.20, ark 0.1.0-rc.19, bailian 0.1.0-rc.19 and
+  deepseek 0.1.0-rc.18 (`llm-gateway`), jina 0.1.0-rc.14 (`web-gateway`), and device-docker
+  0.1.0-rc.39 (no change); the Compose sandbox build contexts follow the commit. The Compose
+  quickstart's bootstrap review preseed is regenerated. On a deployment that already approved the
+  earlier pins, the batch review changes: approve it with `capybara bootstrap review` and
+  `capybara bootstrap approve --review-hash <hash>`.
+- f25d118: Adding a token to the composer (a connector from the + menu) no longer logs React's "Cannot update a
+  component (`Placeholder`) while rendering a different component (`TokenView`)" error.
+- d104423: A detail page with three or more form sections shows them in two columns again (each section's
+  title beside its card); fewer than three stack. The "stack at every count" change is reverted.
+- ef39363: The web permission reviews show each private endpoint alias (#1536): the permission confirm page,
+  the catalog import review and the update dialog show the origin the deployment configures for each
+  declared alias, or say it is not configured for the plugin and name the config key. An alias that
+  lists the plugin without its declaring it gets a warning: it is admitted in shadow mode only and
+  the enforcing release refuses it. The plugin's Extension tab counts such aliases in its pending
+  notice. The catalog import and update reviews carry `privateEndpoints` (deployment config, never
+  in the review hash).
+- 273ad10: A plugin's setup guide that names its capability (`setupGuides[].capability`) is no longer
+  dropped by the kernel, and the rendered guide carries `capability` (the admin guides route and
+  `extensions.platform-guides`). Kernel and Platform tool texts point at the extension's page. A
+  detail page stacks its form sections at every count (each section's title above its card), so
+  extension pages look the same whatever their number of sections.
+- ace5c43: Members can open a plugin's page (`/plugins/<id>`) and its extension's page
+  (`/plugins/extensions/<name>`) read-only: the states, the components, the capabilities and, for a
+  channel, their own connections and the way to connect their own agent while the organization
+  allows it; no switch, configuration or permissions, and no read of an org admin's route. Members
+  read both pages on a phone too; they stay desktop-only for org admins. The org
+  plugin page has the tabs 概览 · 组件 · 权限 (org admins: the declared permissions and the
+  platform's approval) · 版本 (the organization's own upload); 概览 is 插件状态 with a link to the
+  extension page, 详情, this organization's installs and connectors. The org extension page's path
+  goes through its package, and its 扩展详情 links to the package (an org admin: the grant it runs
+  under and the package's 权限 tab).
+- ef44483: The super admin's extension page names its plugin package in the path (平台 / 插件 / package /
+  扩展) with an 扩展 badge, and moves 清空配置, 卸载扩展 and "uninstall and delete data" into the
+  head's ⋯ menu (卸载扩展 stays disabled with its reason while the extension runs). Its 运行状态 drops
+  升级 and shows how the extension runs (isolated or full access), its plugin package, a line when the
+  package has a newer version (linking to the package's 版本 tab) and that the version follows the
+  package; 扩展详情 says which version's grant it runs under and links to the package's 权限 tab.
+  Every org's directory sync (各组织的同步) now sits on the extension page after 通讯录 for every
+  directory extension; the plugin package page's 范围 tab no longer shows directory columns, and its
+  facts no longer carry a 权限 row (the 权限 tab holds the permissions).
+- 10d5989: Every extension is configured on its own page (`/admin/plugins/extensions/<name>`,
+  `/plugins/extensions/<name>`), whatever plugin ships it: the plugin pages lose their 扩展 tab, and
+  an old `?tab=extension` link goes on to the extension page with its query and hash. The platform
+  plugin page's tabs are 组件 · 权限 · 版本 · 范围 (the new 权限 tab shows where the version runs, its
+  declared permissions and each version's approval; `?tab=orgs` reads as 范围). On an extension page
+  a setup guide that names a capability sits in that capability's section, after its fields, and
+  every other field is in one section named 配置 on both levels (共用设置 is gone). The platform
+  plugin update's result names the plugin, and the Platform tool's handoff for a revision waiting
+  for consent opens the extension page.
+- 34a2385: A review that would reopen a revoked grant without the full access the host forces is refused
+  with the restore command, like one that carries every key, and the bootstrap approval skips such
+  an entry unless `--restore` names it. A generation the restore brings back to serving is granted
+  and audited as an approval (`extension.permissions_approved`) with its database login wanted
+  active. A confirm whose revision a replica granted and promoted automatically meanwhile binds
+  the approval it was prepared against. On an isolation host, init refuses to start with an
+  isolation-host overlay from an earlier release: rerun `docker/isolation-host/setup.sh compose`.
+- d34f954: Polish inline reference tokens in the composer and sent messages with smaller labels, softer outlines, and more spacing.
+- Updated dependencies [e1db28e]
+- Updated dependencies [9ade029]
+- Updated dependencies [0dc0391]
+- Updated dependencies [9ef99b2]
+- Updated dependencies [10d5989]
+- Updated dependencies [c2b89ae]
+- Updated dependencies [06a3507]
+- Updated dependencies [34a2385]
+  - @capybara-hq/kernel@0.1.0-rc.153
+
 ## 0.1.0-rc.180
 
 ### Minor Changes

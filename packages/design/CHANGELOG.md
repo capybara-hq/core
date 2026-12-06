@@ -1,5 +1,11 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.68
+
+### Patch Changes
+
+- 06a3507: Give a Callout's message the full text line at compact widths and move its actions below.
+
 ## 0.2.0-rc.67
 
 ### Patch Changes

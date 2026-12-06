@@ -1,5 +1,32 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.64
+
+### Patch Changes
+
+- a2143a1: Let tests pause the fake OAuth server before processing a refresh grant to coordinate concurrent calls.
+- 94b12c3: Report undeclared use of extension key-value storage, locks, pub/sub, queues, and the outbox during
+  plugin checks. Declare the capabilities used by the scripted model and shared test fixtures.
+- 9ef99b2: `truncateTables` keeps the revision grants (and so the extension installs) when the truncation
+  reaches `accounts`, directly or through the cascade: their approver is nulled as a DELETE would.
+  `withFixturePurposes` reaches fields behind `.prefault()` and keeps a config object's metadata.
+- 9ade029: `withFixturePurposes` and `FIXTURE_PURPOSES_SOURCE` are also exported from
+  `@capybara-hq/testing/fixture-purposes`, a subpath without imports, so a plugin package builder
+  can use them without loading the kernel through the package index.
+- Updated dependencies [e1db28e]
+- Updated dependencies [9ade029]
+- Updated dependencies [0dc0391]
+- Updated dependencies [a2e558c]
+- Updated dependencies [9ef99b2]
+- Updated dependencies [10d5989]
+- Updated dependencies [9ade029]
+- Updated dependencies [94b12c3]
+- Updated dependencies [c2b89ae]
+- Updated dependencies [06a3507]
+- Updated dependencies [34a2385]
+  - @capybara-hq/kernel@0.1.0-rc.153
+  - @capybara-hq/plugin-tools@0.1.0-rc.37
+
 ## 0.1.0-rc.63
 
 ### Patch Changes
