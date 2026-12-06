@@ -38,7 +38,7 @@ import { type BuiltinHandler, type ResolvedTool, specHash } from "../../src/tool
 import { eventLogFor, legacyDbFor } from "../helpers/conversations.js";
 import { truncateTables } from "../helpers/db.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
-import { eventsOf } from "../helpers/runs.js";
+import { enableExtensions, eventsOf } from "../helpers/runs.js";
 import { webCaller } from "../helpers/step-context.js";
 import { seedConnector, seedConversation } from "../helpers/tool-fixtures.js";
 import {
@@ -410,6 +410,7 @@ beforeEach(async () => {
   await redis.flushdb();
   await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.audit_events");
   seed = await seedConversation(raw);
+  await enableExtensions(raw, seed.orgId, "probe");
   await setMember(seed.accountId, "member");
   runId = randomUUID();
   // a trial approval is checked against the task agent's tools: the ones this test resolves

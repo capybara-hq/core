@@ -3,7 +3,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineExtension, SDK_VERSION, staticManifestOf } from "@capybara-hq/plugin-sdk";
-import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import {
+  grantPackageRevision,
+  startTestPostgres,
+  startTestRedis,
+  type TestContainer,
+} from "@capybara-hq/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CatalogScopeService } from "../../src/catalog/catalog-scope.service.js";
 import type { KernelConfig } from "../../src/config/schema.js";
@@ -11,6 +16,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
+import { enabledExtensionsByOrg, isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import {
@@ -28,23 +34,31 @@ import { RevisionReviews } from "../../src/extensions/revision-review.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
-import { asPlatform } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { PLATFORM_EXCLUSIONS } from "../../src/platform/exclusions.js";
 import { ExtensionPermissionOperations } from "../../src/platform/ops/extension-permissions.ops.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
+import { ProviderRegistry } from "../../src/runtime/providers.js";
+import { ToolRegistry } from "../../src/tools/registry.js";
 import { accountsFor } from "../helpers/identity.js";
 import { approveBody, approveUrl, reviewUrl } from "../helpers/permissions.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import {
+  createAgent,
+  createConv,
   createOrg,
+  enableModelProviders,
+  eventsOf,
   PW,
+  postMessage,
   type Req,
   runConfig,
   session,
   startKernel,
   type TestKernel,
   waitFor,
+  waitForTerminal,
 } from "../helpers/runs.js";
 
 /**
@@ -745,12 +759,16 @@ describe("the isolation rows each replica writes", () => {
 describe("catalog: the org disclosure and the scope edit", () => {
   let itemId: string;
 
-  async function importScoped(name: string, scope: "named" | "optional"): Promise<string> {
+  async function importScoped(
+    name: string,
+    scope: "named" | "optional",
+    bytes?: Uint8Array,
+  ): Promise<string> {
     const prepared = await admin({
       method: "POST",
       url: "/api/v1/admin/catalog/import/file",
       headers: { "content-type": "application/octet-stream" },
-      payload: Buffer.from(await tgz(name)),
+      payload: Buffer.from(bytes ?? (await tgz(name))),
     });
     expect(prepared.statusCode, prepared.body).toBe(200);
     const { stagingId } = prepared.json();
@@ -781,6 +799,262 @@ describe("catalog: the org disclosure and the scope edit", () => {
 
   beforeAll(async () => {
     itemId = await importScoped("pr-catalog", "named");
+  });
+
+  const servingPlugin = "pr-scope-serving";
+  const servingPackage = (name: string, version: string) => {
+    const permissions = {
+      http: [{ method: "GET", path: "/ping", access: "member" }],
+      tools: ["ping"],
+      ui: { views: ["scope"] },
+    };
+    const ui = [
+      { id: "scope", title: { zh: "范围", en: "Scope" }, slot: "org.page", kind: "view" },
+    ];
+    return pluginTgz({
+      manifest: { name, version },
+      extension: {
+        manifest: { permissions, ui },
+        entry: `
+          import { defineExtension } from "@capybara-hq/plugin-sdk";
+          export default defineExtension({
+            name: ${JSON.stringify(name)}, version: ${JSON.stringify(version)},
+            sdk: "^0.1.0-rc.0", provides: [],
+            permissions: ${JSON.stringify(permissions)}, ui: ${JSON.stringify(ui)},
+            setup(ctx) {
+              ctx.http.route("GET", "/ping", async () => new Response("pong"));
+              ctx.ui.view("scope", async () => ({ blocks: [{ type: "heading", text: "Scope" }] }));
+              ctx.tools.register({
+                name: "ping", description: "Replies with pong.", inputSchema: { type: "object" },
+                annotations: { readOnlyHint: true },
+              }, async () => ({ content: [{ type: "text", text: "pong" }] }));
+            },
+          });
+        `,
+      },
+    });
+  };
+
+  it("serves the covered org through UI, tools and HTTP when catalog scope drifts wider", async () => {
+    const id = await importScoped(
+      servingPlugin,
+      "named",
+      await servingPackage(servingPlugin, "1.0.0"),
+    );
+    await waitFor(async () => k.app.get(ExtensionHost).current(servingPlugin) !== undefined);
+    await db.updateTable("catalog_items").set({ scope: "all" }).where("id", "=", id).execute();
+    const token = async (req: Req) => {
+      const response = await req({
+        method: "POST",
+        url: "/api/v1/me/tokens",
+        payload: { name: "scope serve" },
+      });
+      expect([200, 201]).toContain(response.statusCode);
+      return response.json().token as string;
+    };
+    const [tokenA, tokenB] = await Promise.all([token(member), token(otherBoss)]);
+    const route = (bearer: string, orgId: string) =>
+      k.http.inject({
+        method: "GET",
+        url: `/plugins/${servingPlugin}/orgs/${orgId}/ping`,
+        headers: { authorization: `Bearer ${bearer}` },
+      });
+    const view = (req: Req, orgId: string) =>
+      req({ method: "GET", url: `/api/v1/orgs/${orgId}/ui/views/${servingPlugin}/scope` });
+    const hasTool = (orgId: string) =>
+      withOrgScope(orgId, async () => {
+        const { tools } = await k.app.get(ToolRegistry).forAgent(orgId, { source: "web" });
+        return tools.some((tool) => tool.key === `plugin__${servingPlugin}__ping`);
+      });
+
+    const allowedRoute = await route(tokenA, orgA);
+    expect(allowedRoute.statusCode, allowedRoute.body).toBe(200);
+    expect((await view(member, orgA)).statusCode).toBe(200);
+    expect(await hasTool(orgA)).toBe(true);
+    expect((await route(tokenB, orgB)).statusCode).toBe(404);
+    expect((await view(otherBoss, orgB)).statusCode).toBe(404);
+    expect(await hasTool(orgB)).toBe(false);
+    expect(
+      await asPlatform("compare the two organizations' serving access", () =>
+        enabledExtensionsByOrg(db, [servingPlugin]).execute(),
+      ),
+    ).toEqual([{ org_id: orgA, plugin: servingPlugin }]);
+
+    const enabledInB = () => withOrgScope(orgB, () => isExtensionEnabled(db, orgB, servingPlugin));
+    await db.updateTable("catalog_items").set({ builtin: true }).where("id", "=", id).execute();
+    try {
+      expect(await enabledInB()).toBe(true);
+    } finally {
+      await db.updateTable("catalog_items").set({ builtin: false }).where("id", "=", id).execute();
+    }
+    await db
+      .updateTable("extension_installs")
+      .set({ required: true })
+      .where("name", "=", servingPlugin)
+      .execute();
+    try {
+      expect(await enabledInB()).toBe(true);
+    } finally {
+      await db
+        .updateTable("extension_installs")
+        .set({ required: false })
+        .where("name", "=", servingPlugin)
+        .execute();
+    }
+  });
+
+  it.each(["the model response", "the execution step's tool resolution"])(
+    "rejects a tool call when its org loses grant membership during %s",
+    async (phase) => {
+      const duringResponse = phase === "the model response";
+      const plugin = duringResponse ? "pr-scope-model" : "pr-scope-call";
+      const tool = `plugin__${plugin}__ping`;
+      const bytes = await servingPackage(plugin, "1.0.0");
+      await importScoped(plugin, "named", bytes);
+      await waitFor(async () => k.app.get(ExtensionHost).current(plugin) !== undefined);
+      await enableModelProviders(k, orgA);
+      const agent = await createAgent(admin, orgA);
+      const conv = await createConv(admin, orgA, agent);
+      let modelSawTool = false;
+      let withdrew = false;
+      const withdraw = async () => {
+        const result = await asPlatform("withdraw the tool plugin's grant membership", () =>
+          db
+            .deleteFrom("extension_revision_grant_orgs")
+            .where("plugin", "=", plugin)
+            .where("sha512", "=", sha512(bytes))
+            .where("org_id", "=", orgA)
+            .executeTakeFirst(),
+        );
+        expect(result.numDeletedRows).toBe(1n);
+        withdrew = true;
+      };
+
+      const providers = k.app.get(ProviderRegistry);
+      const resolve = providers.resolve.bind(providers);
+      const providerSpy = vi.spyOn(providers, "resolve").mockImplementation(async (...args) => {
+        const resolved = await resolve(...args);
+        const provider = resolved.provider;
+        return {
+          ...resolved,
+          provider: {
+            ...provider,
+            async *stream(request, options) {
+              if (!modelSawTool && request.tools.some(({ name }) => name === tool)) {
+                modelSawTool = true;
+                if (duringResponse) await withdraw();
+              }
+              yield* provider.stream(request, options);
+            },
+          },
+        };
+      });
+      const registry = k.app.get(ToolRegistry);
+      const forAgent = registry.forAgent.bind(registry);
+      const registrySpy = vi.spyOn(registry, "forAgent").mockImplementation(async (...args) => {
+        const resolved = await forAgent(...args);
+        if (
+          !duringResponse &&
+          modelSawTool &&
+          !withdrew &&
+          resolved.tools.some(({ key }) => key === tool)
+        ) {
+          await withdraw();
+        }
+        return resolved;
+      });
+
+      try {
+        await postMessage(admin, orgA, conv, `tool:${tool}:{}`);
+        await waitForTerminal(db, conv, 1, 20_000);
+        expect(modelSawTool).toBe(true);
+        expect(withdrew).toBe(true);
+        const events = await eventsOf(db, conv);
+        const results = events.filter((event) => event.type === "tool_result");
+        expect(results.map(({ payload }) => payload)).toEqual([
+          expect.objectContaining({
+            toolKey: tool,
+            isError: true,
+            ...(!duringResponse && {
+              content: `Tool "${tool}" is unavailable: its plugin is not enabled in this organization.`,
+            }),
+          }),
+        ]);
+      } finally {
+        providerSpy.mockRestore();
+        registrySpy.mockRestore();
+      }
+    },
+  );
+
+  it("intersects the grants of exact revisions still serving during a rollout", async () => {
+    const plugin = "pr-scope-rollout";
+    const id = await importScoped(plugin, "named", await servingPackage(plugin, "1.0.0"));
+    await db.updateTable("catalog_items").set({ scope: "all" }).where("id", "=", id).execute();
+    const oldRow = await waitFor(() =>
+      db
+        .selectFrom("extension_replica_status")
+        .selectAll()
+        .where("plugin", "=", plugin)
+        .where("state", "=", "loaded")
+        .executeTakeFirst(),
+    );
+    const laggingReplica = randomUUID();
+    await db
+      .insertInto("extension_replica_status")
+      .values({ ...oldRow, replica_id: laggingReplica })
+      .execute();
+
+    const allowed = (orgId: string) =>
+      withOrgScope(orgId, () => isExtensionEnabled(db, orgId, plugin));
+    try {
+      const bytes = await servingPackage(plugin, "1.1.0");
+      await asPlatform("install the reviewed rollout revision", async () => {
+        const pkg = await k.app
+          .get(ExtensionInstalls)
+          .ingest(null, bytes, { source: "file", ref: "rollout" });
+        await grantPackageRevision(k.app as never, bytes, {
+          approvalScope: { mode: "named", orgs: [orgA, orgB] },
+        });
+        await k.app.get(ExtensionAdminOps).install(plugin, pkg.sha256, null);
+      });
+      await waitFor(
+        async () =>
+          (
+            await db
+              .selectFrom("extension_replica_status")
+              .select("state")
+              .where("plugin", "=", plugin)
+              .where("replica_id", "=", oldRow.replica_id)
+              .where("version", "=", "1.1.0")
+              .executeTakeFirst()
+          )?.state === "loaded",
+      );
+      expect(await allowed(orgA)).toBe(true);
+      expect(await allowed(orgB)).toBe(false);
+      await db.transaction().execute(async (trx) => {
+        await trx
+          .updateTable("extension_installs")
+          .set({ desired_state: "disabled" })
+          .where("name", "=", plugin)
+          .execute();
+        const uncoveredOrgEnabled = await withOrgScope(orgB, () =>
+          isExtensionEnabled(trx, orgB, plugin),
+        );
+        expect(uncoveredOrgEnabled).toBe(false);
+        await trx
+          .updateTable("extension_installs")
+          .set({ desired_state: "enabled" })
+          .where("name", "=", plugin)
+          .execute();
+      });
+    } finally {
+      await db
+        .deleteFrom("extension_replica_status")
+        .where("replica_id", "=", laggingReplica)
+        .execute();
+    }
+    expect(await allowed(orgB)).toBe(true);
   });
 
   it("discloses full access to the org's admins only, and nothing to members or other orgs", async () => {

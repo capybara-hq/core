@@ -1,6 +1,7 @@
 import { type Expression, sql } from "kysely";
 import { orgUsable } from "../catalog/org-intent.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { installedGrantsReachOrg } from "./approved-permissions.js";
 import { extensionSourcesQuery } from "./plugin-items.js";
 
 type Key = string | Expression<string>;
@@ -116,6 +117,7 @@ export function extensionIntent(
       OR (
         SELECT CASE
           WHEN summary.builtin THEN true
+          WHEN NOT (${installedGrantsReachOrg(db, plugin, orgId)}) THEN false
           WHEN summary.all_sources = 0 THEN choice.enabled IS TRUE
           WHEN summary.live_sources = 1 THEN summary.follows AND choice.enabled IS NOT FALSE
           WHEN summary.live_sources > 1 THEN summary.authorized AND choice.enabled IS TRUE
@@ -177,7 +179,7 @@ export function extensionOrgCountsQuery(db: KernelSchemaDb, names: readonly stri
     .groupBy("en.plugin");
 }
 
-/** Whether the extension has committed intent in the org. Execution checks remain at the caller. */
+/** Whether the extension has organization intent and the installed grants cover this org. */
 export async function isExtensionEnabled(
   db: KernelSchemaDb,
   orgId: string,
