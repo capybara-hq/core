@@ -164,7 +164,7 @@ export default defineExtension({
     ctx.hooks.on("tool.preExecute", async () => undefined, { mode: "policy" });${
       provider
         ? `
-    ctx.provide(${JSON.stringify(REVOCATION_PROVIDED)}, { async search() { return { results: [] }; } });`
+    ctx.provide(${JSON.stringify(REVOCATION_PROVIDED)}, { async search() { return { results: [] }; }, extra: { async ping() { return "pong"; } } });`
         : ""
     }${inflight ? INFLIGHT_SETUP : ""}
   },

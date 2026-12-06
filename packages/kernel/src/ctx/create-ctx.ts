@@ -257,6 +257,14 @@ export type DeviceAccessBackend = Pick<
   | "personalDevices"
 >;
 
+/**
+ * Members a provider contract defines as objects of methods: wrapped by the dispatch gate even
+ * when they are class instances (plain nested objects are wrapped anyway).
+ */
+const PROVIDER_OBJECT_MEMBERS: Readonly<Record<string, readonly PropertyKey[]>> = {
+  [DEVICE_PROVIDER_EXTENSION_POINT]: ["dialIn", "background"],
+};
+
 /** How the manifest declares a permission key, for an error the author can act on. */
 function declarationOf(key: string): string {
   if (key.startsWith(DEVICE_HOST_KEY_PREFIX)) {
@@ -614,10 +622,13 @@ export function createExtensionContext(
   const provided = new Map<ExtensionPointRef, unknown>();
   const registeredTools: RegisteredTool[] = [];
   let toolsSealed = false;
+  /** Admits queue jobs once the lease exists (it is opened below). */
+  let admitJob: (() => boolean | Promise<boolean>) | undefined;
   const queue = createQueue(deps.redisUrl, name, {
     runWorkers: deps.runWorkers,
     log: deps.log,
     ...(deps.startWorker !== undefined && { startWorker: deps.startWorker }),
+    admit: () => admitJob?.() ?? true,
   });
   const bus = createBus(deps.redis, deps.busSubscriber, name, deps.log);
   // UI refreshes go to the kernel namespace (conversation topic conv.<id>, org topic
@@ -690,6 +701,9 @@ export function createExtensionContext(
     for (const key of keys) if (!(await lease.check(key))) return false;
     return true;
   };
+  // a queue job runs only while the lease serves permissions.queue (refused: retried later
+  // without spending an attempt, ctx/queue.ts)
+  admitJob = () => dispatchable(["permissions.queue"]);
   /**
    * A dispatch refused by the lease: the kernel's call into the extension, not an extension's
    * misuse, so nothing is audited.
@@ -744,53 +758,89 @@ export function createExtensionContext(
           return yield* fn.apply(self, args);
         })() as ReturnType<F>;
       }
-      const blocked = keys.find((key) => !l.wouldAllow(key));
+      // a call that cannot wait (a plain function, also one returning a promise or an iterator):
+      // only a recent confirmation decides; a read that hangs or never succeeded refuses
+      const blocked = l.recentlyConfirmed() ? keys.find((key) => !l.wouldAllow(key)) : keys[0];
       return blocked !== undefined ? refused(blocked) : fn.apply(this, args);
     } as F;
   };
   /**
-   * A provided implementation whose methods pass the gate of `provides:<ref>`: a new object over
-   * the original (its own and inherited methods wrapped, called on the original; its own data
-   * members read live from it; inherited ones through the prototype), so a frozen or class
-   * implementation keeps working.
+   * A provided implementation whose every way in passes the gate of `provides:<ref>`: a new object
+   * over the original with
+   * - its methods (own and inherited) wrapped and called on the original;
+   * - its accessors (own and inherited) bound to the original, so `#private` fields and setters
+   *   work, a function a getter returns wrapped too;
+   * - its data members read live from the original (a plain nested object, such as a device
+   *   provider's `dialIn` or `background`, wrapped the same way) and written to it.
+   * A frozen or class implementation keeps working; a member that is neither a function nor a
+   * plain object is returned as is (it is data, not a way into the extension).
    */
-  const gateProvider = <T>(impl: T, ref: string): T => {
+  const gateProvider = <T>(
+    impl: T,
+    ref: string,
+    made = new WeakMap<object, unknown>(),
+    top = true,
+  ): T => {
     if (!lease || typeof impl !== "object" || impl === null) return impl;
-    const shell = Object.create(impl as object) as Record<PropertyKey, unknown>;
+    const target = impl as Record<PropertyKey, unknown>;
+    const done = made.get(target);
+    if (done !== undefined) return done as T;
+    const key = `provides:${ref}`;
+    const shell = Object.create(target) as Record<PropertyKey, unknown>;
+    made.set(target, shell);
+    const isPlain = (v: unknown): v is object => {
+      if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+      const proto = Object.getPrototypeOf(v);
+      return proto === Object.prototype || proto === null;
+    };
+    // the members a contract defines as objects of methods, wrapped whatever their class
+    const members = top ? (PROVIDER_OBJECT_MEMBERS[ref] ?? []) : [];
+    const wrap = (v: unknown, self: object, prop?: PropertyKey): unknown => {
+      if (typeof v === "function") {
+        const gated = gate(v as (...args: unknown[]) => unknown, [key]);
+        return (...args: unknown[]) => gated.apply(self, args);
+      }
+      const object = typeof v === "object" && v !== null;
+      return isPlain(v) || (object && prop !== undefined && members.includes(prop))
+        ? gateProvider(v, ref, made, false)
+        : v;
+    };
     const seen = new Set<PropertyKey>();
-    for (
-      let o: object | null = impl as object;
-      o !== null && o !== Object.prototype;
-      o = Object.getPrototypeOf(o)
-    ) {
+    for (let o: object | null = target; o !== null && o !== Object.prototype; ) {
       for (const prop of Reflect.ownKeys(o)) {
         if (prop === "constructor" || seen.has(prop)) continue;
         seen.add(prop);
         const d = Object.getOwnPropertyDescriptor(o, prop);
         if (!d) continue;
-        if (typeof d.value !== "function") {
-          // the implementation's own data members stay readable as its own (a spread, a
-          // comparison), live from the original
-          if (o === impl) {
-            Object.defineProperty(shell, prop, {
-              get: () => (impl as Record<PropertyKey, unknown>)[prop],
-              enumerable: d.enumerable === true,
-              configurable: true,
-            });
-          }
-          continue;
-        }
-        const method = d.value as (...args: unknown[]) => unknown;
-        const gated = gate(method, [`provides:${ref}`]);
-        Object.defineProperty(shell, prop, {
-          value: (...args: unknown[]) => gated.apply(impl, args),
-          enumerable: d.enumerable === true,
+        const enumerable = d.enumerable === true;
+        if (typeof d.value === "function") {
           // like an ordinary method: a proxy over the provider (the kernel wraps some) may
           // return its own value for it
-          writable: true,
+          Object.defineProperty(shell, prop, {
+            value: wrap(d.value, target),
+            enumerable,
+            writable: true,
+            configurable: true,
+          });
+          continue;
+        }
+        const { get, set } = d;
+        Object.defineProperty(shell, prop, {
+          get:
+            get !== undefined || set !== undefined
+              ? () => wrap(get?.call(target), target, prop)
+              : () => wrap(target[prop], target, prop),
+          set:
+            get !== undefined || set !== undefined
+              ? (v: unknown) => set?.call(target, v)
+              : (v: unknown) => {
+                  target[prop] = v;
+                },
+          enumerable,
           configurable: true,
         });
       }
+      o = Object.getPrototypeOf(o);
     }
     return shell as T;
   };
@@ -1632,8 +1682,7 @@ export function createExtensionContext(
       define(qname, handler, o) {
         // a worker is a handle under permissions.queue: the manifest must declare it
         if (!perms.queue) refuse("permissions.queue", "permissions.queue", "undeclared");
-        // a job fails (and is retried) while the lease does not serve permissions.queue
-        queue.define(qname, gate(handler, ["permissions.queue"]), o);
+        queue.define(qname, handler, o);
         ledger.add({
           kind: "queue",
           key: qname,
@@ -1985,6 +2034,8 @@ export function createExtensionContext(
     close() {
       closing ??= (async () => {
         if (!lifecycle.signal.aborted) lifecycle.abort();
+        // no revocation callback reaches an instance that is closing; its checks stay right
+        lease?.detach();
         await ledger.disposeAll((r, err) =>
           deps.log.warn("plugin registration dispose failed", {
             plugin: name,

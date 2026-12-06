@@ -607,6 +607,132 @@ describe("ctx 按权限清单构造", () => {
     await ctx.close();
   });
 
+  describe("a provided implementation passes the dispatch gate", () => {
+    const granted: LeaseState = {
+      status: "approved",
+      generation: 1,
+      refused: new Set(),
+      serving: new Set(["provides:web-search@1"]),
+      realmsRevoked: [],
+    };
+    /** Leases over a controllable clock, epoch and read (`hang`: the read never settles). */
+    const setup = () => {
+      const world = { now: 0, epoch: "1", fail: false, hang: false };
+      const leases = new RevisionLeases({
+        epochs: { start: () => {}, fresh: () => world.epoch, ensureFresh: async () => world.epoch },
+        read: (sha256s) => {
+          if (world.hang) return new Promise(() => {});
+          if (world.fail) return Promise.reject(new Error("the grant read failed"));
+          return Promise.resolve(new Map(sha256s.map((sha256) => [sha256, granted])));
+        },
+        onUnload: () => {},
+        onRestored: () => {},
+        now: () => world.now,
+      });
+      return { world, leases };
+    };
+    class Provider {
+      #secret = "hidden";
+      calls = 0;
+      get secret(): string {
+        return this.#secret;
+      }
+      set secret(value: string) {
+        this.#secret = value;
+      }
+      get lookup(): () => string {
+        return () => this.#secret;
+      }
+      sync(): string {
+        this.calls += 1;
+        return this.#secret;
+      }
+      later(): Promise<string> {
+        return Promise.resolve(this.#secret);
+      }
+      async search(): Promise<{ results: unknown[] }> {
+        return { results: [] };
+      }
+      nested = {
+        ping: async (): Promise<string> => "pong",
+        deeper: { sync: (): string => "deep" },
+      };
+    }
+    const provide = async (leases: RevisionLeases) => {
+      const impl = new Provider();
+      const ctx = createExtensionContext(
+        { ...deps, leases },
+        mf({ provides: ["web-search@1"] }),
+        {},
+        undefined,
+        { sha256: "b".repeat(64) },
+      );
+      ctx.provide("web-search@1", impl);
+      const served = (ctx as unknown as { provided: Map<string, unknown> }).provided.get(
+        "web-search@1",
+      ) as Provider;
+      return { ctx, impl, served };
+    };
+
+    it("keeps a class provider working: #private through accessors, setters, every kind of method", async () => {
+      const { leases } = setup();
+      const { ctx, impl, served } = await provide(leases);
+      await expect(served.search()).resolves.toEqual({ results: [] });
+      // confirmed now: the synchronous paths answer at once
+      expect(served.secret).toBe("hidden");
+      served.secret = "changed";
+      expect(impl.secret).toBe("changed");
+      expect(served.lookup()).toBe("changed");
+      expect(served.sync()).toBe("changed");
+      expect(impl.calls).toBe(1);
+      await expect(served.later()).resolves.toBe("changed");
+      await expect(served.nested.ping()).resolves.toBe("pong");
+      expect(served.nested.deeper.sync()).toBe("deep");
+      await ctx.close();
+    });
+
+    it("refuses every way in while the grant cannot be read, nested members included", async () => {
+      const { world, leases } = setup();
+      const { ctx, served } = await provide(leases);
+      await expect(served.search()).resolves.toEqual({ results: [] });
+      world.fail = true;
+      await leases.fence();
+      const unconfirmed = { name: "ExtensionPermissionError" };
+      await expect(served.search()).rejects.toMatchObject(unconfirmed);
+      expect(() => served.sync()).toThrow(/cannot be confirmed right now/);
+      expect(() => served.later()).toThrow(/cannot be confirmed right now/);
+      expect(() => served.lookup()).toThrow(/cannot be confirmed right now/);
+      await expect(served.nested.ping()).rejects.toMatchObject(unconfirmed);
+      expect(() => served.nested.deeper.sync()).toThrow(/cannot be confirmed right now/);
+      world.fail = false;
+      await leases.fence();
+      expect(served.sync()).toBe("hidden");
+      await ctx.close();
+    });
+
+    it("refuses a synchronous dispatch once a hanging read leaves the confirmation older than 5 s", async () => {
+      const { world, leases } = setup();
+      const { ctx, served } = await provide(leases);
+      await expect(served.search()).resolves.toEqual({ results: [] });
+      // the epoch moves (a revocation may have committed) and the grant read hangs
+      world.hang = true;
+      world.epoch = "2";
+      world.now = 1_000;
+      expect(served.sync()).toBe("hidden");
+      world.now = 6_000;
+      expect(() => served.sync()).toThrow(/cannot be confirmed right now/);
+      await ctx.close();
+    });
+
+    it("refuses a synchronous dispatch of a lease never confirmed", async () => {
+      const { world, leases } = setup();
+      world.hang = true;
+      const { ctx, served } = await provide(leases);
+      expect(() => served.sync()).toThrow(/cannot be confirmed right now/);
+      await ctx.close();
+    });
+  });
+
   it("自动授予的基础能力无需声明", async () => {
     const ctx = createExtensionContext(deps, mf({ provides: ["counter@1"] }), { a: 1 });
     expect(ctx.kv).toBeDefined();

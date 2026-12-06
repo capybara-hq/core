@@ -1,5 +1,5 @@
 import type { ExtensionContext, Logger } from "@capybara-hq/plugin-sdk";
-import { type JobsOptions, Queue, Worker } from "bullmq";
+import { DelayedError, type JobsOptions, Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
 import { currentScope, type OrgScope } from "../infra/database/org-scope.js";
 import { runJob } from "../infra/queue/run-job.js";
@@ -18,6 +18,9 @@ function assertNoColon(what: string, value: string): void {
     throw new TypeError(`${what} must not contain ":" (BullMQ restriction); use "-" instead`);
   }
 }
+
+/** How long a job its permission refused waits before it is tried again (not an attempt). */
+export const ADMISSION_RETRY_MS = 5_000;
 
 /**
  * 创建 ctx.queue：BullMQ 队列名为 `cap.<namespace>.<name>`。namespace 经 assertNamespace 校验不含 `.`，
@@ -39,6 +42,14 @@ export function createQueue(
      * Absent: the worker runs at once.
      */
     startWorker?: (run: () => void) => void;
+    /**
+     * Whether a job may run now (the extension's permission lease serves `permissions.queue`).
+     * Refused, the job goes back to the delayed set for {@link ADMISSION_RETRY_MS} without
+     * spending one of its attempts: a long grant outage never exhausts its retries.
+     */
+    admit?: () => boolean | Promise<boolean>;
+    /** The wait after a refused admission (default {@link ADMISSION_RETRY_MS}; tests shorten it). */
+    admissionRetryMs?: number;
   },
 ): ExtensionContext["queue"] & {
   hasDefined(name: string): boolean;
@@ -115,8 +126,16 @@ export function createQueue(
       const worker = new Worker(
         queueName(name),
         // A job from an older producer has no recorded scope and runs unscoped.
-        (job) =>
-          runJob(
+        async (job, token) => {
+          if (opts.admit && !(await opts.admit())) {
+            // not an attempt: the job waits until the permission is confirmed again
+            await job.moveToDelayed(
+              Date.now() + (opts.admissionRetryMs ?? ADMISSION_RETRY_MS),
+              token,
+            );
+            throw new DelayedError();
+          }
+          return runJob(
             queueName(name),
             job,
             async () => {
@@ -129,7 +148,8 @@ export function createQueue(
               }
             },
             { scope: (job.opts as ExtensionJobOptions).capybaraScope ?? null },
-          ),
+          );
+        },
         // 撤销插件实例时到点仍未完成的任务被强制留在队列里（锁过期后按 stalled 交回），新实例再执行一次：
         // 任务是至少一次。stalled 次数放宽到 3，连续几次撤销 / 升级不至于把任务判为失败
         {

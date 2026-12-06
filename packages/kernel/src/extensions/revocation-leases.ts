@@ -383,6 +383,12 @@ export async function readGrantSurfaceBySha256(
 /** Newly refused keys of a lease, after a revalidation that saw them. */
 export type LeaseRefusalListener = (keys: string[], state: LeaseState) => void;
 
+/**
+ * How old a lease's last confirmation may be for a dispatch that cannot wait for a read (the
+ * grant epoch bound: a revocation takes effect within 5 s).
+ */
+export const SYNC_CONFIRMATION_MS = 5_000;
+
 /** Why a lease refuses a key ({@link PermissionLease.refusalOf}). */
 export type LeaseRefusal = "revoked" | "undeclared" | "unconfirmed";
 
@@ -435,6 +441,8 @@ export class PermissionLease {
   /** Aborted when the whole lease is fenced: closes every handle that relied on it. */
   private fenced = new AbortController();
   private readonly listeners = new Set<LeaseRefusalListener>();
+  /** Set by {@link detach}: callbacks off, checks on. */
+  private detached = false;
   closed = false;
 
   constructor(
@@ -480,6 +488,10 @@ export class PermissionLease {
    */
   refusalOf(key: string): LeaseRefusal {
     if (this.closed || this.readFailed || this.state === undefined) return "unconfirmed";
+    // a confirmation neither at the current epoch nor recent (a read that hangs)
+    const epoch = this.owner.epochs.fresh();
+    const current = epoch !== undefined && this.valid(epoch);
+    if (!current && !this.recentlyConfirmed()) return "unconfirmed";
     const state = this.state;
     if (
       state.refused.has(key) ||
@@ -489,6 +501,30 @@ export class PermissionLease {
       return "revoked";
     }
     return "undeclared";
+  }
+
+  /**
+   * Whether the last confirmation is recent enough to decide a dispatch that cannot wait for a
+   * read (a synchronous call): confirmed at an epoch within {@link SYNC_CONFIRMATION_MS}, with no
+   * failed read since, and the lease open. A read that hangs, or a lease never confirmed, is not.
+   */
+  recentlyConfirmed(): boolean {
+    return (
+      !this.closed &&
+      !this.readFailed &&
+      this.state !== undefined &&
+      this.epoch !== undefined &&
+      this.owner.now() - this.checkedAt < SYNC_CONFIRMATION_MS
+    );
+  }
+
+  /**
+   * The instance is closing: no refusal listener or unload / restore callback runs any more (its
+   * revalidation goes on, so its checks stay right until {@link close}).
+   */
+  detach(): void {
+    this.detached = true;
+    this.listeners.clear();
   }
 
   /** The keys refused by the last confirmed state. */
@@ -516,6 +552,7 @@ export class PermissionLease {
   }
 
   onRefused(listener: LeaseRefusalListener): () => void {
+    if (this.detached) return () => {};
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
@@ -609,6 +646,7 @@ export class PermissionLease {
         }
       }
     }
+    if (this.detached) return;
     if (lostServer || revokedWhole) this.owner.mustUnload(this);
     else if (restored.length > 0 || regainedServer) this.owner.restored(this);
   }

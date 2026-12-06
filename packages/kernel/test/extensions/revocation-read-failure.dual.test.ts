@@ -34,21 +34,25 @@ it("closes the registrations of a sibling whose grant read fails, and reopens th
       return handler({}, { signal: new AbortController().signal } as never);
     };
     // the provider as the kernel calls it (its provided implementation on the sibling)
-    const search = () => {
+    const provider = () => {
       const impl = sibling
         .current(REVOCATION_FIXTURE)
         ?.provided.get(REVOCATION_PROVIDED as never) as
-        | { search: (q: string) => Promise<unknown> }
+        | { search: (q: string) => Promise<unknown>; extra: { ping: () => Promise<string> } }
         | undefined;
       if (!impl) throw new Error("The sibling provides the extension point");
-      return impl.search("q");
+      return impl;
     };
+    const search = () => provider().search("q");
+    // a nested member of the provider (as a device provider's dialIn)
+    const ping = () => provider().extra.ping();
     const route = async () =>
       (await fetch(`${r.siblingUrl}/plugins/${REVOCATION_FIXTURE}/stream-kept`)).status;
     // serving before: the tool answers, the policy hook allows
     await expect(echo()).resolves.toMatchObject({ content: [{ text: "echo" }] });
     expect(await r.policyOnSibling()).toEqual({ allowed: true });
     await expect(search()).resolves.toEqual({ results: [] });
+    await expect(ping()).resolves.toBe("pong");
 
     // the sibling's grant reads fail from now on; a fence revalidates (as a hint or an epoch
     // change would)
@@ -68,6 +72,7 @@ it("closes the registrations of a sibling whose grant read fails, and reopens th
       name: "ExtensionPermissionError",
       message: expect.stringMatching(/cannot be confirmed right now/),
     });
+    await expect(ping()).rejects.toMatchObject({ name: "ExtensionPermissionError" });
     await expect(siblingCtx.kv.get("k")).rejects.toMatchObject({
       message: expect.stringMatching(/cannot be confirmed right now/),
     });
@@ -81,6 +86,7 @@ it("closes the registrations of a sibling whose grant read fails, and reopens th
     await expect(echo()).resolves.toMatchObject({ content: [{ text: "echo" }] });
     expect(await r.policyOnSibling()).toEqual({ allowed: true });
     await expect(search()).resolves.toEqual({ results: [] });
+    await expect(ping()).resolves.toBe("pong");
   } finally {
     await r.close();
   }
