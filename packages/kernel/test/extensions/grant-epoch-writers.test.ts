@@ -234,6 +234,7 @@ describe("trigger coverage", () => {
       "heartbeat_at",
       "plugin",
       "serving_sha512",
+      "source",
       "state",
     ]);
     // Read but never a bump: a heartbeat ages with time, not with a write (a replica that stops

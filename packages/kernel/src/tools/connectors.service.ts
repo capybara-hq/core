@@ -1211,12 +1211,6 @@ export class ConnectorsService {
   /** Refuses a kind whose extension cannot serve this org (the same notion as {@link kinds}). */
   private async assertKindAvailable(orgId: string, kind: string): Promise<void> {
     if (await this.kindAvailable(orgId, kind)) return;
-    if (this.registry.findConnector(kind)) {
-      throw new ApiError(
-        "connector.kind_unavailable",
-        `Connector kind "${kind}" is not enabled for this organization; enable its plugin first`,
-      );
-    }
     const kinds = (await this.registry.connectorKindsFor(orgId)).map(({ kind }) => kind);
     throw fail(
       "connector",

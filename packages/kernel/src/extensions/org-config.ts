@@ -447,6 +447,7 @@ export class OrgExtensionConfigs {
     if (opts.viaItem === undefined) await this.installLock.shared(plugin);
     const row = await extensionSwitch(t, orgId, plugin).executeTakeFirst();
     const required = (await requiredExtensions(t)).has(plugin);
+    // Required and builtin extensions have no org switch. Grant coverage still governs access.
     const locked = required || (await alwaysOnExtensions(t)).has(plugin);
     const item = (await pluginItemsOf(t, [plugin])).get(plugin);
     // The answer's source fields follow the org's view, as the list's do

@@ -169,6 +169,8 @@ function grantReachesOrg(eb: ExpressionBuilder<GrantsDb, "g">, orgId: string | E
  * including while a replica drains after the install is disabled. An enabled install with a
  * live grant can already be serving before the replica status write, so include it as well.
  * When no replica reports serving, fall back to the install and fail closed if it lacks a grant.
+ * A fresh config declaration takes precedence over the install, so only actually serving
+ * revisions count when a replica reports the config declaration.
  */
 export function installedGrantsReachOrg(
   db: KernelSchemaDb,
@@ -181,32 +183,38 @@ export function installedGrantsReachOrg(
     .select("scope_package.sha512 as digest")
     .where("scope_install.name", "=", plugin)
     .where("scope_install.desired_state", "=", "enabled");
-  const serving = db
+  const replicas = db
     .selectFrom("extension_replica_status as scope_replica")
+    .where("scope_replica.plugin", "=", plugin)
+    .where("scope_replica.state", "<>", "unloaded")
+    .where((eb) => freshReplica(eb, "scope_replica"));
+  const configured = replicas
+    .select("scope_replica.plugin")
+    .where("scope_replica.source", "=", "config");
+  const serving = replicas
     .innerJoin(
       "extension_installs as served_install",
       "served_install.name",
       "scope_replica.plugin",
     )
     .select("scope_replica.serving_sha512 as digest")
-    .where("scope_replica.plugin", "=", plugin)
-    .where("scope_replica.state", "<>", "unloaded")
-    .where("scope_replica.serving_sha512", "is not", null)
-    .where((eb) => freshReplica(eb, "scope_replica"));
+    .where("scope_replica.serving_sha512", "is not", null);
   const revisions = serving.union(
-    installed.where(({ not, exists, or, ref }) =>
-      or([
-        not(exists(serving)),
-        exists(
-          grants(db)
-            .select("g.plugin")
-            .where("g.plugin", "=", plugin)
-            .where("g.sha512", "=", ref("scope_package.sha512"))
-            .where("g.version", "=", ref("scope_install.version"))
-            .where(liveGrant),
-        ),
-      ]),
-    ),
+    installed
+      .where(({ not, exists }) => not(exists(configured)))
+      .where(({ not, exists, or, ref }) =>
+        or([
+          not(exists(serving)),
+          exists(
+            grants(db)
+              .select("g.plugin")
+              .where("g.plugin", "=", plugin)
+              .where("g.sha512", "=", ref("scope_package.sha512"))
+              .where("g.version", "=", ref("scope_install.version"))
+              .where(liveGrant),
+          ),
+        ]),
+      ),
   );
   const uncovered = db
     .selectFrom(revisions.as("scope_revision"))
