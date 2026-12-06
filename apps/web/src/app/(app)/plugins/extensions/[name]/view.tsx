@@ -50,6 +50,12 @@ export default function DeploymentExtensionView({ name }: { name: string }) {
   );
 }
 
+/** The loading shape: the status section, then the facts. */
+const LOADING_CONTENT = [
+  { kind: "card" as const, card: { field: { control: "switch" as const } } },
+  { kind: "key-value" as const, rows: 5 },
+];
+
 function DeploymentExtension({
   orgId,
   name,
@@ -75,12 +81,7 @@ function DeploymentExtension({
     return (
       <DetailPage
         header={{ path, title: "", loading: { title: true, avatar: true } }}
-        loading={{
-          content: [
-            { kind: "card", card: { field: { control: "switch" } } },
-            { kind: "key-value", rows: 5 },
-          ],
-        }}
+        loading={{ content: LOADING_CONTENT }}
       />
     );
   }
@@ -124,15 +125,17 @@ function ExtensionPage({
   const locale = useLocale();
   const canonicalId = ext.canonicalItemId ?? null;
   // The package the extension ships in (its canonical item): its name for the nameplate and
-  // whether its install failed; until it answers, or without one, the extension alone
+  // whether its install failed. The page waits for it (the nameplate never shows the extension's
+  // name in the package's place); when it cannot be read (gone, or not visible to the viewer) the
+  // page is drawn as a deployment extension's, without a package
   const iq = orgCatalogItemQuery(orgId, canonicalId ?? "");
-  const item = useQuery({
+  const read = useQuery({
     ...iq,
     enabled: canonicalId !== null,
     retry: false,
     retryOnMount: retryOnMountOf(iq.queryKey),
-  }).data?.item;
-  const pkg = canonicalId === null ? undefined : item;
+  });
+  const pkg = canonicalId === null ? undefined : read.data?.item;
   // The switch, its confirmation and the head speak of the extension by a human name: its own
   // display name, else its plugin's (the raw id stays in the facts)
   const named =
@@ -143,8 +146,18 @@ function ExtensionPage({
     { name: named.plugin, displayName: named.displayName },
     labelLocale(locale),
   );
+  if (canonicalId !== null && read.isPending) {
+    return (
+      <DetailPage
+        header={{ path, title: "", loading: { title: true, avatar: true } }}
+        loading={{ content: LOADING_CONTENT }}
+      />
+    );
+  }
   const packageHref =
-    canonicalId === null ? undefined : `/plugins/${encodeURIComponent(canonicalId)}`;
+    canonicalId === null || pkg === undefined
+      ? undefined
+      : `/plugins/${encodeURIComponent(canonicalId)}`;
   const packageName = pkg === undefined ? undefined : displayNameOf(pkg, locale);
   return (
     <DetailPage

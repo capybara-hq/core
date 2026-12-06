@@ -229,9 +229,10 @@ export interface RouteEntry {
   /**
    * A management page that is desktop-only on touch (mobile touch plan Task 29): the shell shows
    * "Manage this on a computer" in its place. Set from {@link DESKTOP_ONLY_PREFIXES}; presentation only, the
-   * kernel still decides access.
+   * kernel still decides access. `"orgAdmins"`: only for an org admin, who manages there; a member
+   * reads the page on touch ({@link MEMBER_READABLE_ON_TOUCH}, decided by {@link desktopOnlyFor}).
    */
-  desktopOnly?: boolean;
+  desktopOnly?: boolean | "orgAdmins";
 }
 
 /**
@@ -1766,7 +1767,8 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
  * The route prefixes that are desktop-only on touch: a plugin's detail, enabling and extension
  * pages (management), organization settings, evals and runs, and the admin console (mobile layout
  * spec §15, decision 4). The plugins list and the channel pages are readable on touch (workspace
- * nav spec §5, decision 5).
+ * nav spec §5, decision 5); so are a plugin's package and extension pages for members, who read
+ * them without configuration ({@link MEMBER_READABLE_ON_TOUCH}).
  */
 export const DESKTOP_ONLY_PREFIXES = [
   "/plugins/[itemId]",
@@ -1780,12 +1782,31 @@ export const DESKTOP_ONLY_PREFIXES = [
 const underPrefix = (pattern: string, prefix: string) =>
   pattern === prefix || pattern.startsWith(`${prefix}/`);
 
+/**
+ * The pages under {@link DESKTOP_ONLY_PREFIXES} a member reads (plugin package and extension spec §1
+ * "Members": read-only, no configuration): desktop-only on touch for org admins alone. Enabling a
+ * plugin (`/plugins/[itemId]/enable`) stays desktop-only for everyone.
+ */
+export const MEMBER_READABLE_ON_TOUCH = [
+  "/plugins/[itemId]",
+  "/plugins/extensions/[name]",
+] as const;
+
 /** The route table: every entry, the ones under {@link DESKTOP_ONLY_PREFIXES} flagged. */
 export const ROUTES: readonly RouteEntry[] = ROUTE_TABLE.map((entry) =>
   DESKTOP_ONLY_PREFIXES.some((p) => underPrefix(entry.pattern, p))
-    ? { ...entry, desktopOnly: true }
+    ? {
+        ...entry,
+        desktopOnly: (MEMBER_READABLE_ON_TOUCH as readonly string[]).includes(entry.pattern)
+          ? ("orgAdmins" as const)
+          : true,
+      }
     : entry,
 );
+
+/** Whether the route is desktop-only on touch for this session (the shell's notice). */
+export const desktopOnlyFor = (entry: RouteEntry, me: Me | null): boolean =>
+  entry.desktopOnly === true || (entry.desktopOnly === "orgAdmins" && atLeast(me, "admin"));
 
 /** The catch-all entry: a path no page serves. */
 export const UNKNOWN_ROUTE = "/[...rest]";

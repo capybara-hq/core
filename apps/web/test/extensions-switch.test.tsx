@@ -245,7 +245,12 @@ describe("/plugins/extensions/[name]: the deployment extension's page", () => {
     expect(
       screen.getByRole("region", { name: en.plugins.extensionTab.status.title }).textContent,
     ).toContain(en.extensionPage.member.readOnly);
-    await act(() => new Promise((r) => setTimeout(r, 20)));
+    // the last section is drawn: every section's read has been asked for
+    await vi.waitFor(() =>
+      expect(
+        screen.getByRole("region", { name: en.plugins.extensionTab.details.title }),
+      ).toBeTruthy(),
+    );
     const urls = [...server, ...calls].map((c) => c.url);
     // no org copy, no directory state, no installs: org admins' routes
     expect(urls.filter((u) => /overrides|directory|plugin-installs/.test(u))).toEqual([]);

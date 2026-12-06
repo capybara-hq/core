@@ -27,6 +27,7 @@ import { json, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { ME, testQueryClient } from "./support/render";
 import { NOT_READY, READY, renderFrame as renderShell, shellOf } from "./support/shell";
+import { stubPointer } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -534,6 +535,44 @@ describe("statusPrompt", () => {
 
   it("the login is lowercase, its spaces joined by hyphens", () => {
     expect(statusPrompt(" Grant  Wu ", "acme", "/")).toBe("grant-wu@acme:~");
+  });
+});
+
+describe("AppFrame: the desktop-only notice on touch for a plugin's package and extension pages", () => {
+  const as = (role: "member" | "admin") => ({
+    ...ME,
+    account: { ...ME.account, isSuperAdmin: false },
+    memberships: ME.memberships.map((m) => ({ ...m, role })),
+  });
+  const notice = () => screen.queryAllByText(zh.desktopOnly.title).length > 0;
+
+  it.each(["/plugins/i1", "/plugins/extensions/web-search"])(
+    "a member on touch reads %s (no configuration there)",
+    (path) => {
+      stubPointer(true, 390);
+      resetNavigation(path);
+      renderShell(shellOf(as("member")));
+      expect(notice()).toBe(false);
+      expect(screen.getByText("page body")).toBeTruthy();
+    },
+  );
+
+  it.each(["/plugins/i1", "/plugins/extensions/web-search", "/plugins/i1/enable"])(
+    "an org admin on touch gets the notice on %s",
+    (path) => {
+      stubPointer(true, 390);
+      resetNavigation(path);
+      renderShell(shellOf(as("admin")));
+      expect(notice()).toBe(true);
+      expect(screen.queryByText("page body")).toBeNull();
+    },
+  );
+
+  it("enabling a plugin stays desktop-only for a member on touch", () => {
+    stubPointer(true, 390);
+    resetNavigation("/plugins/i1/enable");
+    renderShell(shellOf(as("member")));
+    expect(notice()).toBe(true);
   });
 });
 

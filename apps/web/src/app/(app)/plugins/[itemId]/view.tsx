@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   ContentSection,
+  DateTime,
   DetailPage,
   FormSection,
   ItemList,
@@ -48,6 +49,7 @@ import { useRouter } from "../../../../i18n/navigation";
 import {
   descriptionOf,
   displayNameOf,
+  type FullAccessDisclosure,
   type OrgCatalogDetail,
   type OrgCatalogItem,
   orgIconUrl,
@@ -394,7 +396,8 @@ function MemberStatusSection({
 }) {
   const t = useTranslations("plugins");
   return (
-    <FormSection id="plugin-status" title={t("bundle.title")} description={t("bundle.description")}>
+    // no description: the plugin's switch is the org admins' (what switching does is theirs)
+    <FormSection id="plugin-status" title={t("bundle.title")}>
       <Stack gap={12}>
         <Text tone={status.tone}>{status.label}</Text>
         {item.builtin && (
@@ -458,13 +461,45 @@ function OrgPackagePermissions({
   const declared = declaredOfView(extension.permissions);
   const disclosure = detail.fullAccessDisclosure ?? null;
   return (
-    <PackagePermissions
-      audience="org"
-      version={extension.version}
-      declared={declared}
-      realms={realmsOfDisclosure(disclosure, declared)}
-      {...(disclosure !== null && { approvedVersion: disclosure.approvedRevision.version })}
-    />
+    <>
+      <PackagePermissions
+        audience="org"
+        version={extension.version}
+        declared={declared}
+        realms={realmsOfDisclosure(disclosure, declared)}
+      />
+      {disclosure !== null && <PlatformApproval disclosure={disclosure} />}
+    </>
+  );
+}
+
+/**
+ * The approval the platform gave (its full-access disclosure): the version, who approved it and
+ * when, and why it runs with full access; a form section like the tab's others.
+ */
+function PlatformApproval({ disclosure }: { disclosure: FullAccessDisclosure }) {
+  const t = useTranslations("packagePermissions.grants");
+  const td = useTranslations("pluginFullAccessDisclosure");
+  const version = versionLabel(disclosure.approvedRevision.version);
+  return (
+    <FormSection id="package-grants" title={t("title")}>
+      <Stack gap={12}>
+        <Text>{t("orgApproved", { version })}</Text>
+        <KeyValue
+          keyWidth="12ch"
+          rows={[
+            { k: td("revision"), v: version },
+            { k: td("approvedBy"), v: td(`authority.${disclosure.approverAuthority}`) },
+            { k: td("approvedAt"), v: <DateTime value={disclosure.approvedAt} /> },
+          ]}
+        />
+        {disclosure.reasons.map((reason) => (
+          <Text key={reason} variant="prose" tone="muted">
+            {td(`reason.${reason}`)}
+          </Text>
+        ))}
+      </Stack>
+    </FormSection>
   );
 }
 

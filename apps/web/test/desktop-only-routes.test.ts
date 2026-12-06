@@ -3,7 +3,14 @@
 // the route table flags them and a web test pins the prefixes. Presentation only. The plugins list
 // and the channel pages are readable on touch (workspace nav spec, decision 5).
 import { describe, expect, it } from "vitest";
-import { DESKTOP_ONLY_PREFIXES, matchRoute, ROUTES } from "../src/lib/query/routes";
+import {
+  DESKTOP_ONLY_PREFIXES,
+  desktopOnlyFor,
+  MEMBER_READABLE_ON_TOUCH,
+  matchRoute,
+  ROUTES,
+} from "../src/lib/query/routes";
+import { ME } from "./support/render";
 
 const under = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);
 const concrete = (pattern: string) =>
@@ -24,7 +31,10 @@ describe("desktopOnly routes", () => {
   it("every route under a prefix is flagged, and no other route is", () => {
     for (const entry of ROUTES) {
       const flagged = DESKTOP_ONLY_PREFIXES.some((p) => under(entry.pattern, p));
-      expect(entry.desktopOnly === true, entry.pattern).toBe(flagged);
+      const membersRead = (MEMBER_READABLE_ON_TOUCH as readonly string[]).includes(entry.pattern);
+      expect(entry.desktopOnly, entry.pattern).toBe(
+        !flagged ? undefined : membersRead ? "orgAdmins" : true,
+      );
     }
     // the table has routes under every prefix
     for (const p of DESKTOP_ONLY_PREFIXES)
@@ -55,10 +65,24 @@ describe("desktopOnly routes", () => {
     expect(matchRoute(path)?.entry.desktopOnly).not.toBe(true);
   });
 
+  it.each(["/plugins/x", "/plugins/extensions/web-search"])(
+    "%s is desktop-only for org admins alone: members read it on touch",
+    (path) => {
+      const entry = matchRoute(path)?.entry;
+      if (entry === undefined) throw new Error(path);
+      const as = (role: "member" | "admin" | "owner") => ({
+        ...ME,
+        memberships: ME.memberships.map((m) => ({ ...m, role })),
+      });
+      expect(entry.desktopOnly).toBe("orgAdmins");
+      expect(desktopOnlyFor(entry, as("member"))).toBe(false);
+      expect(desktopOnlyFor(entry, as("admin"))).toBe(true);
+      expect(desktopOnlyFor(entry, as("owner"))).toBe(true);
+    },
+  );
+
   it.each([
-    "/plugins/x",
     "/plugins/x/enable",
-    "/plugins/extensions/web-search",
     "/settings/members",
     "/settings/organization",
     "/evals/s/cases/c",

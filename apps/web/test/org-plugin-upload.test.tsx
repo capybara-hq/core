@@ -436,6 +436,26 @@ describe("/plugins/<id>: the org's own plugin", () => {
     ]);
   });
 
+  it("a member asking for ?tab=versions of the org's own upload reads the overview", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => json(200, detailOf(orgItem({ owner: ACME }))),
+    });
+    params.current = { itemId: ID };
+    window.history.replaceState(null, "", `/plugins/${ID}?tab=versions`);
+    await renderRouteWithCache(`/plugins/${ID}?tab=versions`, lastStubRoutes(), {
+      locale: "zh",
+      me: MEMBER,
+    });
+    expect(await screen.findByRole("region", { name: zh.plugins.bundle.title })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: zh.plugins.versions.title })).toBeNull();
+    expect(
+      screen
+        .getByRole("tab", { name: zh.plugins.detail.tabs.overview })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    window.history.replaceState(null, "", "/");
+  });
+
   it("an org admin's own upload has 版本: the uploaded versions, the one in use marked", async () => {
     stubApi({
       [`GET ${ORG}/catalog/${ID}`]: () =>

@@ -1552,7 +1552,13 @@ describe("/plugins/[itemId]: the package page's tabs (plugin package and extensi
     expect(within(declared).getByText("api.crm.example")).toBeTruthy();
     const realms = screen.getByRole("region", { name: en.packagePermissions.realms.title });
     expect(within(realms).getByText(en.packagePermissions.realms.mode["full-access"])).toBeTruthy();
-    expect(screen.getByRole("region", { name: en.packagePermissions.grants.title })).toBeTruthy();
+    // the platform's approval: the version, who approved it and when
+    const grants = screen.getByRole("region", { name: en.packagePermissions.grants.title });
+    expect(within(grants).getByText(en.pluginFullAccessDisclosure.approvedBy)).toBeTruthy();
+    expect(
+      within(grants).getByText(en.pluginFullAccessDisclosure.authority.super_admin),
+    ).toBeTruthy();
+    expect(within(grants).getByText(en.pluginFullAccessDisclosure.approvedAt)).toBeTruthy();
     // consent is the platform's: no confirm action here
     expect(screen.queryByRole("link", { name: en.packagePermissions.grants.confirm })).toBeNull();
     expect(screen.queryAllByRole("switch")).toEqual([]);
@@ -1627,6 +1633,29 @@ describe("/plugins/[itemId]: the package page's tabs (plugin package and extensi
     const urls = [...calls, ...more.calls, ...asked.calls, ...browser].map((c) => c.url);
     expect(adminReads(urls)).toEqual([]);
     expect(browser.filter((c) => c.method !== "GET")).toEqual([]);
+  });
+
+  it("a member's ?tab=extension link goes on to the extension page, query and hash kept (Review Focus 1)", async () => {
+    const { permissions: _, ...projected } = EXT;
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => json(200, DETAIL()),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [projected] }),
+    });
+    params.current = { itemId: ID };
+    window.history.replaceState(
+      null,
+      "",
+      `/plugins/${ID}?tab=extension&from=inbox#capability-tool`,
+    );
+    await renderRouteWithCache(`/plugins/${ID}?tab=extension&from=inbox`, lastStubRoutes(), {
+      me: MEMBER,
+    });
+    await waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith(
+        "/plugins/extensions/crm?from=inbox#capability-tool",
+      ),
+    );
+    window.history.replaceState(null, "", "/");
   });
 
   it("an org admin's ?tab=extension link still goes on to the extension page, query and hash kept (Review Focus 1)", async () => {

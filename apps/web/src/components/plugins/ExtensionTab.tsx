@@ -570,15 +570,8 @@ function OrgMemberExtensionTab({
   const active = !row.unavailable && ext.enabled;
   return (
     <Stack gap={24}>
-      <FormSection
-        id="extension-status"
-        title={t("status.title")}
-        description={
-          capabilities.length > 0
-            ? t("status.description", { capabilities: capabilities.join(" · ") })
-            : t("status.descriptionNone")
-        }
-      >
+      {/* no description: what the switch controls is the org admins' (the state is the content) */}
+      <FormSection id="extension-status" title={t("status.title")}>
         <Stack gap={12}>
           <Text tone={row.state.tone}>{row.state.label}</Text>
           {row.unavailable && (

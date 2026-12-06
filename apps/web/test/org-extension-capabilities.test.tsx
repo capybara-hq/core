@@ -4,13 +4,13 @@ import {
   findMixedSections,
   findNestedBoxes,
 } from "@capybara-hq/design/reference";
-import { cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
-import { renderRouteWithCache } from "./support/query";
+import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { SLACK_API_URL, SLACK_DIRECTORY, SLACK_PROVIDES } from "./support/slack-extension";
 
@@ -102,7 +102,7 @@ const FAILED_SYNC = {
   people: 7,
 };
 
-function routes(extra: Record<string, (c: Call) => Response> = {}) {
+function routes(extra: Record<string, (c: Call) => Response | Promise<Response>> = {}) {
   return stubApi({
     [`GET ${BASE}/file-previewers`]: () => json(200, { items: [] }),
     [`GET ${BASE}/ui/arrangement`]: () => json(200, { slots: [] }),
@@ -448,6 +448,37 @@ describe("the org extension page's head and facts (plugin package and extension 
       skills: [],
       agents: [],
     });
+
+  it("the head waits for the package; a package the viewer cannot read gives the page without one", async () => {
+    let answer: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      answer = r;
+    });
+    routes({
+      [`GET ${BASE}/extensions`]: () => json(200, { extensions: [packaged] }),
+      [`GET ${BASE}/catalog/i1`]: async () => {
+        await held;
+        return json(404, { error: { code: "catalog.item_not_found", message: "x" } });
+      },
+      [`GET ${BASE}/settings`]: () => json(200, { settings: {} }),
+    });
+    resetNavigation(PAGE);
+    await renderRouteEmptyCache(PAGE, lastStubRoutes(), { locale: "en", me: asMember });
+    await vi.waitFor(() => expect(document.querySelector('[aria-busy="true"]')).not.toBeNull());
+    // never the extension's name in the package's place
+    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+    await act(async () => answer());
+    expect(await screen.findByRole("heading", { name: "Slack", level: 1 })).toBeTruthy();
+    const path = screen.getByRole("navigation", { name: "Path" });
+    expect(within(path).queryByText(en.extensionPage.badge)).toBeNull();
+    expect(
+      screen.queryByText(en.extensionPage.inPackage.split("{package}")[0] as string, {
+        exact: false,
+      }),
+    ).toBeNull();
+    const details = screen.getByRole("region", { name: en.plugins.extensionTab.details.title });
+    expect(within(details).queryByText(en.extensionPage.package)).toBeNull();
+  });
 
   it.each([
     ["an org admin", undefined],
