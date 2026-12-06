@@ -10,6 +10,7 @@ import {
   aliasNetPolicy,
   matchPrivateEndpoint,
   type PrivateEndpointMatch,
+  UndeclaredPrivateEndpointError,
 } from "../net/private-endpoints.js";
 import {
   type LookupFn,
@@ -86,8 +87,11 @@ export function createExtensionNet(
   deps: ExtensionNetServices & {
     log: Pick<Logger, "warn">;
     plugin: string;
-    /** Whether this instance declares the alias and its revision grant still serves it. */
-    privateEndpointGranted(alias: string): boolean | Promise<boolean>;
+    privateEndpointDeclared(alias: string): boolean;
+    /** A serving grant, with an optional signal that aborts requests on revocation. */
+    privateEndpointGranted(
+      alias: string,
+    ): false | { signal?: AbortSignal } | Promise<false | { signal?: AbortSignal }>;
     /** `ctx.signal`: aborts every request of the instance. */
     signal: AbortSignal;
   },
@@ -102,6 +106,7 @@ export function createExtensionNet(
         : { allowPrivateHosts: [], trustedOrigins: [] };
       let match: PrivateEndpointMatch | undefined;
       let privateEndpoint: NetPolicy["privateEndpoint"];
+      let signal = init?.signal ? AbortSignal.any([deps.signal, init.signal]) : deps.signal;
       try {
         match =
           orgId === undefined
@@ -111,10 +116,12 @@ export function createExtensionNet(
                 url,
                 init?.method ?? "GET",
                 init?.headers,
+                deps.privateEndpointDeclared,
               )
             : undefined;
         if (match !== undefined) {
-          if (!(await deps.privateEndpointGranted(match.alias))) {
+          const grant = await deps.privateEndpointGranted(match.alias);
+          if (!grant) {
             const host = normalizeHost(new URL(match.origin).hostname);
             throw new NetDeniedError(
               "net.private_address",
@@ -122,10 +129,16 @@ export function createExtensionNet(
               `Access to ${host} is refused: the extension has no serving grant for the private endpoint alias ${match.alias}.`,
             );
           }
+          if (grant.signal) signal = AbortSignal.any([signal, grant.signal]);
           privateEndpoint = aliasNetPolicy(match, cfg.extensionHost?.isolation?.engineUrl);
         }
       } catch (e) {
-        throw refusal(e, orgId, match?.alias);
+        throw refusal(
+          e,
+          orgId,
+          match?.alias ??
+            (e instanceof UndeclaredPrivateEndpointError ? e.aliases.join(", ") : undefined),
+        );
       }
       const policy: NetPolicy = {
         allowInsecureLoopback: net.allowInsecureLoopback,
@@ -142,7 +155,6 @@ export function createExtensionNet(
             },
         ...(privateEndpoint !== undefined && { privateEndpoint }),
       };
-      const signal = init?.signal ? AbortSignal.any([deps.signal, init.signal]) : deps.signal;
       try {
         return await safeFetch(url, { ...init, signal }, policy, {
           redirects: init?.redirect === "manual" ? "return" : "refuse",

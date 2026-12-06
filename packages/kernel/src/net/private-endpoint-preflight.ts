@@ -7,6 +7,7 @@ import {
   aliasNetPolicy,
   matchPrivateEndpoint,
   type PrivateEndpointMatch,
+  UndeclaredPrivateEndpointError,
 } from "./private-endpoints.js";
 import {
   isLoopbackHost,
@@ -104,7 +105,7 @@ export type PrivateEndpointGap = {
   kind: PrivateEndpointGapKind;
   /** The origin the plugin's requests go to (for S3 without path style: the bucket's host). */
   origin: string;
-  /** The alias to add (`missing`, `unresolved`) or to change (`narrow`, `address`). */
+  /** The alias to add (`missing`, `unresolved`) or the configured alias reporting a gap. */
   alias: string;
   /**
    * The version reaches the endpoint through `ctx.net` (the gap applies now, not after an upgrade);
@@ -168,6 +169,7 @@ type Verdict =
   | { kind: "ok" }
   | { kind: "missing"; http: boolean }
   | { kind: "narrow"; alias: string; reason: string }
+  | { kind: "undeclared"; aliases: string[] }
   | { kind: "address"; alias: string; reason: string }
   | { kind: "unresolved" };
 
@@ -181,6 +183,7 @@ async function verdictFor(
   target: URL,
   config: PreflightConfig,
   lookup: LookupFn,
+  declaredAlias?: string,
 ): Promise<Verdict> {
   const host = normalizeHost(target.hostname);
   const matches = new Map<string, PrivateEndpointMatch>();
@@ -188,10 +191,24 @@ async function verdictFor(
   for (const method of pin.methods) {
     let match: PrivateEndpointMatch | undefined;
     try {
-      match = matchPrivateEndpoint(config.net.privateEndpoints, pin.plugin, target.href, method);
+      match = matchPrivateEndpoint(
+        config.net.privateEndpoints,
+        pin.plugin,
+        target.href,
+        method,
+        undefined,
+        declaredAlias === undefined ? undefined : (alias) => alias === declaredAlias,
+      );
     } catch (e) {
+      if (e instanceof UndeclaredPrivateEndpointError) {
+        return { kind: "undeclared", aliases: e.aliases };
+      }
       if (!(e instanceof NetDeniedError)) throw e;
-      return { kind: "narrow", alias: aliasesOf(config, pin, target.origin), reason: e.message };
+      return {
+        kind: "narrow",
+        alias: declaredAlias ?? aliasesOf(config, pin, target.origin),
+        reason: e.message,
+      };
     }
     // no alias of the plugin has the origin: the same for every method
     if (match === undefined) {
@@ -225,7 +242,11 @@ async function verdictFor(
     }
   } catch (e) {
     if (!(e instanceof NetDeniedError)) throw e;
-    return { kind: "address", alias: aliasesOf(config, pin, target.origin), reason: e.message };
+    return {
+      kind: "address",
+      alias: declaredAlias ?? aliasesOf(config, pin, target.origin),
+      reason: e.message,
+    };
   }
   for (const { alias, policy } of policies) {
     try {
@@ -302,6 +323,11 @@ function gapFrom(o: {
       problem = `${verdict.http ? "uses plain http" : "is a private address"} and no net.privateEndpoints alias grants it to ${plugin}: ${effect}. ${aliasConfigHint(alias, origin, plugin)}`;
       env = aliasEnvLines(alias, origin, plugin);
       break;
+    case "undeclared":
+      problem = `matches the configured net.privateEndpoints alias ${verdict.aliases.join(", ")}, which ${plugin} does not declare: ${effect}. Configure its declared alias ${alias}. ${aliasConfigHint(alias, origin, plugin)}`;
+      env = aliasEnvLines(alias, origin, plugin);
+      alias = verdict.aliases[0] ?? alias;
+      break;
     case "narrow":
       alias = verdict.alias.split(", ")[0] ?? alias;
       env = widenEnv(o.config, alias, caller, target);
@@ -358,9 +384,15 @@ export async function privateEndpointGaps(o: {
     const effective = { ...((await o.storedConfig(pin.plugin)) ?? {}), ...fromFile };
     const target = pin.target(effective);
     if (target === undefined) continue;
-    const verdict = await verdictFor(pin, target, o.config, o.lookup ?? defaultLookup);
-    if (verdict.kind === "ok") continue;
     const ctxNet = routesThroughCtxNet(pin, entry.version);
+    const verdict = await verdictFor(
+      pin,
+      target,
+      o.config,
+      o.lookup ?? defaultLookup,
+      ctxNet ? pin.alias : undefined,
+    );
+    if (verdict.kind === "ok") continue;
     gaps.push(
       gapFrom({
         caller: pin,
@@ -637,5 +669,18 @@ export async function readDeploymentPrivateEndpointGaps(
       ...undeclaredAliasGaps({ config, extensions }),
     ]),
   ]);
-  return [...pinned, ...generic];
+  return [
+    ...pinned,
+    ...generic.filter(
+      (gap) =>
+        gap.kind !== "undeclared" ||
+        !pinned.some(
+          (pin) =>
+            pin.kind === gap.kind &&
+            pin.plugin === gap.plugin &&
+            pin.origin === gap.origin &&
+            pin.alias === gap.alias,
+        ),
+    ),
+  ];
 }

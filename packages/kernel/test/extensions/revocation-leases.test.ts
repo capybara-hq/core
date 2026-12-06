@@ -1,3 +1,4 @@
+import { PRIVATE_ENDPOINT_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
 import { expect, it, vi } from "vitest";
 import type { GrantEpochView } from "../../src/extensions/isolated/authorization.js";
 import {
@@ -75,7 +76,9 @@ it("classifies keys by what revoking them does", () => {
   ]) {
     expect(classifyKey(key)).toEqual({ kind: "unenforced" });
   }
-  expect(unrevocableKeys(["permissions.kv", "table:todos"])).toEqual(["table:todos"]);
+  const alias = `${PRIVATE_ENDPOINT_KEY_PREFIX}object-store`;
+  expect(classifyKey(alias)).toEqual({ kind: "capability" });
+  expect(unrevocableKeys(["permissions.kv", alias, "table:todos"])).toEqual(["table:todos"]);
 });
 
 it("shows a partially revoked grant with its withdrawn keys and serving surface", () => {

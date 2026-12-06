@@ -6,15 +6,22 @@ import {
 } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { type AddressInfo, connect as netConnect, type Socket } from "node:net";
-import { configUrlFetch, NetDeniedError as SdkNetDeniedError } from "@capybara-hq/plugin-sdk";
+import {
+  configUrlFetch,
+  defineExtension,
+  PRIVATE_ENDPOINT_KEY_PREFIX,
+  NetDeniedError as SdkNetDeniedError,
+} from "@capybara-hq/plugin-sdk";
 import { Agent, buildConnector } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { envOverrides } from "../../src/config/env.js";
 import { resolveConfig } from "../../src/config/load.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
-import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createExtensionNet } from "../../src/ctx/net.js";
+import { createDb } from "../../src/db/pool.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import { leaseStateOf, RevisionLeases } from "../../src/extensions/revocation-leases.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import {
   aliasEnvLines,
@@ -103,25 +110,84 @@ function toLocalServers(): Agent {
   return new Agent({ connect: (opts, cb) => connect({ ...opts, hostname: "127.0.0.1" }, cb) });
 }
 
+const netServices = {
+  config,
+  allowances,
+  seams: {
+    lookup,
+    dispatcherFor: (ips: string[]) => {
+      pinned.push(ips);
+      return toLocalServers();
+    },
+    proxyDispatcherFor: (u: string) => proxyAgent(u, { ca: cert }),
+  },
+} satisfies NonNullable<KernelDeps["net"]>;
+
+const aliasKey = `${PRIVATE_ENDPOINT_KEY_PREFIX}llm-gateway`;
+const hostManifest = defineExtension({
+  name: "anthropic",
+  version: "1.0.0",
+  sdk: "^0.1.0-rc.0",
+  provides: [],
+  permissions: {
+    net: { privateEndpoints: [{ alias: "llm-gateway", purpose: { en: "Gateway", zh: "网关" } }] },
+  },
+  setup() {},
+});
+
+function hostContext(o: { packaged: boolean; inProcess?: boolean; admittedKeys?: Set<string> }) {
+  let state = leaseStateOf({
+    generation: 1,
+    keys: [aliasKey],
+    disabledKeys: [],
+    retiredKeys: [],
+    realms: {},
+    retiredForcing: {},
+    state: "approved",
+  });
+  const epoch = () => "1";
+  const leases = new RevisionLeases({
+    epochs: { start() {}, fresh: epoch, ensureFresh: async () => epoch() },
+    read: async (shas) => new Map(shas.map((sha) => [sha, state])),
+    onUnload() {},
+    onRestored() {},
+    enforce: true,
+  });
+  // Network-only ctx. The queue and bus do not open connections until used.
+  const db = createDb("postgres://unused@127.0.0.1:1/unused", 1);
+  const deps = {
+    db,
+    net: netServices,
+    leases,
+    runWorkers: false,
+    log: { warn: (_msg: string, fields: Record<string, unknown>) => warnings.push(fields ?? {}) },
+  } as unknown as KernelDeps;
+  const ctx = createExtensionContext(deps, hostManifest, {}, undefined, {
+    sha256: o.packaged ? "a".repeat(64) : null,
+    inProcess: o.inProcess ?? true,
+    admittedKeys: o.admittedKeys ?? new Set(),
+    db,
+  });
+  return {
+    ctx,
+    async revoke() {
+      state = { ...state, status: "partially_revoked", refused: new Set([aliasKey]) };
+      await leases.fence(hostManifest.name);
+    },
+  };
+}
+
 function makeNet(
   plugin = "anthropic",
   privateEndpointGranted: (alias: string) => boolean | Promise<boolean> = () => true,
 ) {
   return createExtensionNet({
-    config,
-    allowances,
+    ...netServices,
     log: { warn: (_msg, fields) => warnings.push(fields ?? {}) },
     plugin,
-    privateEndpointGranted,
+    privateEndpointDeclared: () => true,
+    privateEndpointGranted: async (alias) => (await privateEndpointGranted(alias)) && {},
     signal: new AbortController().signal,
-    seams: {
-      lookup,
-      dispatcherFor: (ips) => {
-        pinned.push(ips);
-        return toLocalServers();
-      },
-      proxyDispatcherFor: (u) => proxyAgent(u, { ca: cert }),
-    },
   });
 }
 
@@ -208,14 +274,63 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
     expect(seen).toEqual([]);
   });
 
-  it("admits an isolated platform setup probe only through the host's alias grant", async () => {
-    let granted = true;
+  it("selects a declared alias when an undeclared alias is listed first", async () => {
+    cfg.net.privateEndpoints = { minio: alias(), "llm-gateway": alias() };
+    const { ctx } = hostContext({ packaged: true });
+    try {
+      expect(await (await ctx.net.fetch(`http://gw.internal:${httpPort}/v1`)).text()).toBe("ok");
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  it("uses the admitted keys of a config-declared revision without a lease", async () => {
+    const granted = hostContext({ packaged: false, admittedKeys: new Set([aliasKey]) }).ctx;
+    const refusedCtx = hostContext({ packaged: false }).ctx;
+    try {
+      const target = `http://gw.internal:${httpPort}/v1`;
+      expect(await (await granted.net.fetch(target)).text()).toBe("ok");
+      await expect(refusedCtx.net.fetch(target)).rejects.toMatchObject({
+        code: "net.private_address",
+      });
+      expect(seen).toHaveLength(1);
+    } finally {
+      await Promise.all([granted.close(), refusedCtx.close()]);
+    }
+  });
+
+  it("aborts an in-flight request when the alias key is revoked", async () => {
+    const { ctx, revoke } = hostContext({ packaged: true });
+    const entered = new Promise<void>((resolve) => {
+      handler = () => resolve();
+    });
+    const result = ctx.net.fetch(`http://gw.internal:${httpPort}/v1`).then(
+      () => "resolved",
+      () => "aborted",
+    );
+    try {
+      await entered;
+      await revoke();
+      let settled: string | undefined;
+      void result.then((value) => {
+        settled = value;
+      });
+      await expect.poll(() => settled).toBe("aborted");
+    } finally {
+      await ctx.close();
+      await result;
+    }
+  });
+
+  it("admits isolated setup probes through the host context's real revision lease", async () => {
+    cfg.net.privateEndpoints = { minio: alias(), "llm-gateway": alias() };
+    const { ctx, revoke } = hostContext({ packaged: true, inProcess: false });
     const unavailable = (): never => {
       throw new Error("This fixture uses only ctx.net");
     };
     const controller = new AbortController();
     const broker = createIsolatedBroker({
-      ctx: { net: makeNet("anthropic", () => granted) } as KernelExtensionContext,
+      ctx,
       plugin: "anthropic",
       current: () => true,
       network: async () => false,
@@ -226,17 +341,21 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
     const target = `http://gw.internal:${httpPort}/v1`;
     const probe = (orgId?: string) =>
       broker("broker.net.probe", [target], { mode: "setupCheck", orgId }, controller.signal);
-    await expect(probe()).resolves.toEqual({ status: 200 });
-    granted = false;
-    await expect(probe()).rejects.toMatchObject({ code: "net.private_address" });
-    granted = true;
-    await expect(probe("test-org")).rejects.toMatchObject({ code: "refused" });
-    cfg.net.privateEndpoints["llm-gateway"] = alias({ methods: ["GET"] });
-    await expect(probe()).rejects.toMatchObject({ code: "net.private_address" });
-    await expect(
-      broker("broker.net.fetch", [target], { mode: "deployment" }, controller.signal),
-    ).rejects.toMatchObject({ code: "refused" });
-    expect(seen).toEqual([`HEAD gw.internal:${httpPort}/v1`]);
+    try {
+      await expect(probe()).resolves.toEqual({ status: 200 });
+      await expect(probe("test-org")).rejects.toMatchObject({ code: "refused" });
+      cfg.net.privateEndpoints["llm-gateway"] = alias({ methods: ["GET"] });
+      await expect(probe()).rejects.toMatchObject({ code: "net.private_address" });
+      cfg.net.privateEndpoints["llm-gateway"] = alias();
+      await revoke();
+      await expect(probe()).rejects.toMatchObject({ code: "net.private_address" });
+      await expect(
+        broker("broker.net.fetch", [target], { mode: "deployment" }, controller.signal),
+      ).rejects.toMatchObject({ code: "refused" });
+      expect(seen).toEqual([`HEAD gw.internal:${httpPort}/v1`]);
+    } finally {
+      await ctx.close();
+    }
   });
 
   it("refuses another plugin, naming the alias config that would admit it", async () => {
@@ -581,6 +700,19 @@ describe("the private endpoint preflight", () => {
     );
   });
 
+  it("blocks an undeclared alias and admits the declared alias when both names exist", async () => {
+    const endpoint = "http://gw.internal:8333";
+    const store = ep({ origin: endpoint });
+    const input = { endpoint, version: "1.2.0" };
+    const [gap] = await gaps({ ...input, privateEndpoints: { minio: store } });
+    expect(gap).toMatchObject({ kind: "undeclared", blocking: true, alias: "minio" });
+    expect(gap?.message).toContain("minio");
+    expect(gap?.env).toBe(aliasEnvLines("object-store", endpoint, "object-store-s3"));
+    expect(
+      await gaps({ ...input, privateEndpoints: { minio: store, "object-store": store } }),
+    ).toEqual([]);
+  });
+
   it("reads the config stored in PG under the file and env values", async () => {
     expect(await gaps({ stored: { endpoint: "http://10.1.2.3:9000", bucket: "b" } })).toMatchObject(
       [{ origin: "http://10.1.2.3:9000" }],
@@ -680,29 +812,21 @@ describe("the private endpoint preflight", () => {
     ).toEqual([]);
   });
 
-  it("checks each method under the alias that admits it", async () => {
-    // GET through an alias allowing loopback, PUT through one that does not: PUT is refused
-    const [g] = await gaps({
-      endpoint: "http://loop.internal:8333",
-      version: "1.2.0",
-      privateEndpoints: {
-        reads: ep({ origin: "http://loop.internal:8333", methods: ["GET"], allowLoopback: true }),
-        writes: ep({ origin: "http://loop.internal:8333", methods: ["PUT"] }),
-      },
-    });
-    expect(g).toMatchObject({ kind: "address", alias: "writes" });
+  it("requires the pinned alias to admit every method of the brokered version", async () => {
+    const origin = "http://loop.internal:8333";
+    const writes = ep({ origin, methods: ["PUT"], allowLoopback: true });
+    const reads = ep({ origin, methods: ["GET"], allowLoopback: true });
+    const input = { endpoint: origin, version: "1.2.0" };
     expect(
       await gaps({
-        endpoint: "http://loop.internal:8333",
-        version: "1.2.0",
-        privateEndpoints: {
-          reads: ep({ origin: "http://loop.internal:8333", methods: ["GET"], allowLoopback: true }),
-          writes: ep({
-            origin: "http://loop.internal:8333",
-            methods: ["PUT"],
-            allowLoopback: true,
-          }),
-        },
+        ...input,
+        privateEndpoints: { writes, "object-store": reads },
+      }),
+    ).toMatchObject([{ kind: "narrow", alias: "object-store", blocking: true }]);
+    expect(
+      await gaps({
+        ...input,
+        privateEndpoints: { writes, "object-store": ep({ origin, allowLoopback: true }) },
       }),
     ).toEqual([]);
   });

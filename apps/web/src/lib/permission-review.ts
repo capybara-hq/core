@@ -86,8 +86,8 @@ export interface ExtensionPermissionReview {
 /**
  * The private endpoint aliases beside a review (#1536): per alias the revision declares, the
  * origin the deployment configures for the plugin (null: not configured for it); the aliases that
- * list the plugin without its declaring them (admitted in shadow mode only, refused by the
- * enforcing release). Deployment config, never part of what the approval binds.
+ * list the plugin without a matching declaration. The kernel refuses requests through those
+ * aliases. The review shows deployment config alongside the revision approval.
  */
 export interface PrivateEndpointReview {
   declared: { alias: string; origin: string | null }[];
