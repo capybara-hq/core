@@ -1066,8 +1066,7 @@ export type ExtensionCallGate =
  * The pre-call gate of an extension tool's call, one function for the pipeline's handler call and
  * a watched wait's watcher call (browser long waits spec §5.3, R17): the org's single-tool switch
  * not off, the extension loaded on this replica and its effective config for the org valid
- * (`needsConfig` otherwise), and with `checkEnabled` the extension enabled in the org (the
- * pipeline's step already resolved its tools with the org's enablement).
+ * (`needsConfig` otherwise), and the extension still enabled in the org after tool resolution.
  */
 export async function extensionCallGate(
   deps: {
@@ -1077,10 +1076,15 @@ export async function extensionCallGate(
   orgId: string,
   toolKey: string,
   source: { plugin: string; name: string },
-  opts: { checkEnabled?: (orgId: string, plugin: string) => Promise<boolean> } = {},
+  opts: { checkEnabled: (orgId: string, plugin: string) => Promise<boolean> },
 ): Promise<ExtensionCallGate> {
-  if (opts.checkEnabled !== undefined && !(await opts.checkEnabled(orgId, source.plugin)))
-    return { ok: false, message: PLUGIN_UNLOADED_TOOL_ERROR, transient: false };
+  if (!(await opts.checkEnabled(orgId, source.plugin))) {
+    return {
+      ok: false,
+      message: unavailableText(toolKey, "its plugin is not enabled in this organization"),
+      transient: false,
+    };
+  }
   // turned off in the org since the step resolved its tools (spec A §7)
   if (await deps.switches.isToolOff(orgId, source.plugin, source.name))
     return { ok: false, message: `${toolTurnedOffReason(toolKey)}.`, transient: false };
@@ -4993,11 +4997,9 @@ export class ToolPipeline {
       // (layering spec A §6): one read per call, cached by EffectiveConfigs
       let config: { config?: unknown } = {};
       if (tool.source.kind === "plugin") {
-        // the step resolved its tools with the org's enablement; the rest is checked per call
+        // Organization enablement may have changed since the step resolved its tools.
         const gate = await extensionCallGate(this.deps, ctx.orgId, tool.key, tool.source, {
-          ...(siteAccess !== undefined && {
-            checkEnabled: (orgId, plugin) => isExtensionEnabled(this.deps.db, orgId, plugin),
-          }),
+          checkEnabled: (orgId, plugin) => isExtensionEnabled(this.deps.db, orgId, plugin),
         });
         if (!gate.ok) return { kind: "error", message: gate.message };
         config = { config: gate.config };

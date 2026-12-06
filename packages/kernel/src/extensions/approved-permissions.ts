@@ -146,6 +146,70 @@ function deployedGrant(eb: ExpressionBuilder<GrantsDb, "g">): Expression<SqlBool
 const grants = (db: Pick<KernelSchemaDb, "selectFrom">) =>
   db.selectFrom("extension_revision_grants as g");
 
+/** Whether a live grant's scope reaches this org, including the exact named generation. */
+function grantReachesOrg(eb: ExpressionBuilder<GrantsDb, "g">, orgId: string | Expression<string>) {
+  return eb.or([
+    eb("g.approval_scope", "<>", "named"),
+    eb.exists(
+      eb
+        .selectFrom("extension_revision_grant_orgs as grant_org")
+        .select("grant_org.org_id")
+        .whereRef("grant_org.plugin", "=", "g.plugin")
+        .whereRef("grant_org.version", "=", "g.version")
+        .whereRef("grant_org.sha512", "=", "g.sha512")
+        .whereRef("grant_org.generation", "=", "g.generation")
+        .where("grant_org.org_id", "=", orgId),
+    ),
+  ]);
+}
+
+/**
+ * An installed extension reaches an org only if every revision still serving it has a live
+ * grant that covers that org. An individual request can land on any replica during a rollout,
+ * including while a replica drains after the install is disabled. Until a replica reports
+ * serving, use the enabled install's exact package digest.
+ */
+export function installedGrantsReachOrg(
+  db: KernelSchemaDb,
+  plugin: string | Expression<string>,
+  orgId: string | Expression<string>,
+): RawBuilder<boolean> {
+  const installed = db
+    .selectFrom("extension_installs as scope_install")
+    .leftJoin("extension_packages as scope_package", "scope_package.sha256", "scope_install.sha256")
+    .select("scope_package.sha512 as digest")
+    .where("scope_install.name", "=", plugin)
+    .where("scope_install.desired_state", "=", "enabled");
+  const serving = db
+    .selectFrom("extension_replica_status as scope_replica")
+    .innerJoin(
+      "extension_installs as served_install",
+      "served_install.name",
+      "scope_replica.plugin",
+    )
+    .select("scope_replica.serving_sha512 as digest")
+    .where("scope_replica.plugin", "=", plugin)
+    .where("scope_replica.state", "<>", "unloaded")
+    .where("scope_replica.serving_sha512", "is not", null);
+  const revisions = serving.union(installed.where(({ not, exists }) => not(exists(serving))));
+  const uncovered = db
+    .selectFrom(revisions.as("scope_revision"))
+    .select("scope_revision.digest")
+    .where(({ not, exists, ref }) =>
+      not(
+        exists(
+          grants(db)
+            .select("g.plugin")
+            .where("g.plugin", "=", plugin)
+            .where("g.sha512", "=", ref("scope_revision.digest"))
+            .where(liveGrant)
+            .where((eb) => grantReachesOrg(eb, orgId)),
+        ),
+      ),
+    );
+  return sql<boolean>`not exists (${uncovered})`;
+}
+
 /**
  * Plugins whose deployed revision's grant serves `hook` in `permissions.hooks` (key
  * `permissions.hooks:<hook>`), whatever any org enabled. Sorted by name.

@@ -62,7 +62,7 @@ import { validateInput } from "../../src/tools/validate.js";
 import { eventLogFor, legacyDbFor } from "../helpers/conversations.js";
 import { truncateTables } from "../helpers/db.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
-import { eventsOf } from "../helpers/runs.js";
+import { enableExtensions, eventsOf } from "../helpers/runs.js";
 import { webCaller } from "../helpers/step-context.js";
 import { seedConnector, seedConversation } from "../helpers/tool-fixtures.js";
 import {
@@ -303,6 +303,7 @@ beforeEach(async () => {
   await redis.flushdb();
   await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.audit_events");
   seed = await seedConversation(raw);
+  await enableExtensions(raw, seed.orgId, "probe");
   runId = randomUUID();
   connectorId = await seedConnector(raw, seed.orgId, seed.accountId, {
     slug: "docs",
