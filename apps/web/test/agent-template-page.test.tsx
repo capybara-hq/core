@@ -1,11 +1,12 @@
 import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, stubApi } from "./support/api";
+import { enter } from "./support/input";
 import { resetNavigation, router } from "./support/navigation";
-import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { pickOption } from "./support/select";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
@@ -137,6 +138,10 @@ const routes = (over: Routes = {}): Routes => ({
 
 const settle = () => act(() => new Promise((r) => setTimeout(r, 20)));
 
+// The routes' page modules load outside the 5 s per-test timeout: the first test rendering a
+// route does not pay Vite's cold transform under parallel load (issue #1582).
+beforeAll(() => preloadRoute("/agents/templates/t2", "/agents/templates/t9"));
+
 beforeEach(() => resetNavigation("/agents/templates/t9"));
 afterEach(() => {
   cleanup();
@@ -209,7 +214,7 @@ describe("/agents/templates/[id]: read view and editor (rulings P4-12, P4-14)", 
     const user = userEvent.setup();
     const box = await screen.findByRole("textbox", { name: P.basics.description });
     await user.clear(box);
-    await user.type(box, "Drafts better replies.");
+    await enter(user, box, "Drafts better replies.");
     await user.click(screen.getByRole("button", { name: en.agents.form.submit }));
     await vi.waitFor(() =>
       expect(calls.some((c) => c.method === "PUT" && c.url.endsWith("/agent-templates/t9"))).toBe(
@@ -281,7 +286,7 @@ describe("/agents/templates/[id]: read view and editor (rulings P4-12, P4-14)", 
     const user = userEvent.setup();
     const endpoint = await screen.findByRole("textbox", { name: P.connectors.endpoint });
     await user.clear(endpoint);
-    await user.type(endpoint, "https://u:p@crm.example.com/mcp?token=1");
+    await enter(user, endpoint, "https://u:p@crm.example.com/mcp?token=1");
     await user.click(screen.getByRole("button", { name: en.agents.form.submit }));
     expect(
       await screen.findByText(
@@ -308,7 +313,7 @@ describe("/agents/templates/[id]: read view and editor (rulings P4-12, P4-14)", 
     await renderRouteWithCache("/agents/templates/t9?s=connectors", r);
     const user = userEvent.setup();
     const label = await screen.findByRole("textbox", { name: P.connectors.label });
-    await user.type(label, " 2");
+    await enter(user, label, " 2");
     await user.click(screen.getByRole("button", { name: en.agents.form.submit }));
     expect(await screen.findByText(P.connectors.endpointRefused)).toBeTruthy();
   });
@@ -350,7 +355,7 @@ describe("/agents/templates/[id]: read view and editor (rulings P4-12, P4-14)", 
     expect(await within(dialog).findByText(/Beta/)).toBeTruthy();
     const confirm = within(dialog).getByRole("button", { name: A.delete });
     expect(confirm).toHaveProperty("disabled", true);
-    await user.type(within(dialog).getByRole("textbox"), "sales");
+    await enter(user, within(dialog).getByRole("textbox"), "sales");
     await user.click(confirm);
     await vi.waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
     await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith("/agents?tab=templates"));
@@ -624,7 +629,7 @@ describe("/agents/templates/[id]: the editor's sections save their part (ruling 
     await user.click(within(list).getByRole("option", { name: "Jira" }));
     await user.click(screen.getByRole("button", { name: P.connectors.addTemplate }));
     const jira = rowOf("Jira");
-    await user.type(within(jira).getByRole("textbox"), "create\nsearch");
+    await enter(user, within(jira).getByRole("textbox"), "create\nsearch");
     await pickOption(within(jira).getByRole("combobox", { name: "search" }), TF.policy.ask, user);
     // the needs entry's listed tools get their selects too
     await pickOption(
@@ -695,7 +700,7 @@ describe("/agents/templates/[id]: the editor's sections save their part (ruling 
     const user = userEvent.setup();
     const endpoint = await screen.findByRole("textbox", { name: P.connectors.endpoint });
     await user.clear(endpoint);
-    await user.type(endpoint, "https://CRM.example.com");
+    await enter(user, endpoint, "https://CRM.example.com");
     await save(user);
     await vi.waitFor(() =>
       expect(screen.getByRole("textbox", { name: P.connectors.endpoint })).toHaveProperty(
@@ -727,7 +732,7 @@ describe("/agents/templates/[id]: the editor's sections save their part (ruling 
     await renderRouteWithCache("/agents/templates/t9", r);
     const user = userEvent.setup();
     const box = await screen.findByRole("textbox", { name: P.basics.description });
-    await user.type(box, " mine");
+    await enter(user, box, " mine");
     await save(user);
     await user.click(await screen.findByRole("button", { name: en.agents.page.reload }));
     await vi.waitFor(() =>
@@ -930,16 +935,18 @@ describe("/agents/templates/[id]: the editor's sections save their part (ruling 
     const calls = stubApi(r);
     await renderRouteWithCache("/agents/templates/t9?s=subagents", r);
     const user = userEvent.setup();
-    // each value is pasted (one input event), not typed key by key: every keystroke re-renders
-    // the whole editor, and 27 of them per row made this case slow under load
-    const enter = async (field: HTMLElement, text: string) => {
-      await user.click(field);
-      await user.paste(text);
-    };
     const fill = async (row: HTMLElement, name: string, mode?: string) => {
-      await enter(within(row).getByRole("textbox", { name: SA.inlineName }), name);
-      await enter(within(row).getByRole("textbox", { name: SA.inlineDescription }), `${name} it`);
-      await enter(within(row).getByRole("textbox", { name: SA.inlineInstructions }), "Do it.");
+      await enter(user, within(row).getByRole("textbox", { name: SA.inlineName }), name);
+      await enter(
+        user,
+        within(row).getByRole("textbox", { name: SA.inlineDescription }),
+        `${name} it`,
+      );
+      await enter(
+        user,
+        within(row).getByRole("textbox", { name: SA.inlineInstructions }),
+        "Do it.",
+      );
       if (mode !== undefined) {
         await pickOption(
           within(row).getByRole("combobox", { name: P.subagents.tools }),
@@ -958,7 +965,8 @@ describe("/agents/templates/[id]: the editor's sections save their part (ruling 
     await save(user);
     expect(await screen.findByText(P.subagents.toolsListEmpty)).toBeTruthy();
     expect(calls.some((c) => c.method === "PUT")).toBe(false);
-    await user.type(
+    await enter(
+      user,
       within(rows()[2] as HTMLElement).getByRole("textbox", {
         name: new RegExp(`^${P.subagents.toolKeys}`),
       }),
@@ -987,7 +995,7 @@ describe("/agents/templates/[id]: the editor's sections save their part (ruling 
       name: new RegExp(`^${en.agents.page.prompt.contentLabel}`),
     });
     await user.clear(content);
-    await user.type(content, "New prompt.");
+    await enter(user, content, "New prompt.");
     await save(user);
     await vi.waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
     expect(lastPut(calls).definition).toMatchObject({
@@ -998,7 +1006,7 @@ describe("/agents/templates/[id]: the editor's sections save their part (ruling 
     const title = await screen.findByRole("textbox", {
       name: new RegExp(`^${en.agents.page.quickActions.titleLabel}`),
     });
-    await user.type(title, " v2");
+    await enter(user, title, " v2");
     await save(user);
     await vi.waitFor(() => expect(calls.filter((c) => c.method === "PUT")).toHaveLength(2));
     expect(lastPut(calls).definition.quickActions).toEqual([
