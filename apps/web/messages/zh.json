@@ -5543,6 +5543,16 @@
         "pendingShort": "等待确认权限",
         "descriptionBlocked": "补充用途前不能批准；下面的内容只供查看。",
         "descriptionFullAccess": "这个版本需要完全访问权限。阅读运行位置和需要注意的权限后确认。",
+        "restore": {
+          "mark": "已撤销",
+          "action": "恢复",
+          "restoreKey": "恢复 {key}",
+          "all": "恢复全部已撤销权限",
+          "title": "恢复权限",
+          "consequences": "恢复后，已安装修订版可在授权范围内再次使用这些权限。恢复某个环境的完全访问权限后，扩展可使用该环境的全部权限运行。",
+          "confirm": "恢复权限",
+          "done": "权限已恢复"
+        },
         "descriptionIsolated": "阅读下面列出的权限后批准。",
         "targetScope": "目标组织范围",
         "blockedNote": "此版本不能批准"

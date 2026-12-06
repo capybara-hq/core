@@ -1856,6 +1856,7 @@ export interface ExtensionRevisionGrantsTable {
     "approved" | undefined,
     "approved" | "partially_revoked" | "revoked" | "retired"
   >;
+  revoked_by_keys: ColumnType<boolean, boolean | undefined, boolean>;
   disabled_keys: ColumnType<string[], string | undefined, string>;
   retired_keys: ColumnType<string[], string | undefined, string>;
   retired_forcing: ColumnType<Record<string, string[]>, string | undefined, string>;

@@ -4,7 +4,7 @@ import {
   findMixedSections,
   findNestedBoxes,
 } from "@capybara-hq/design/reference";
-import { act, cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -1652,6 +1652,7 @@ describe("plugin icons on the admin extension pages (maintainer decision 2026-11
 });
 
 describe("/admin/plugins/extensions/[name]: deployment state, permissions and configuration", () => {
+  beforeAll(() => preloadRoute(APPROVE_PAGE));
   it.each(LOCALES)(
     "a required bootstrap plugin: a locked switch that says why, no uninstall, no upgrade here; approved via bootstrap (%s)",
     async (locale) => {
@@ -1898,6 +1899,53 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     // a deployment extension has no package: no package row, no caption (english-comments-ok: zh UI label)
     expect(screen.queryByText(en.extensionPage.package)).toBeNull();
     expect(screen.queryByText(en.extensionPage.followsPackage)).toBeNull();
+  });
+
+  it("offers individual restoration and confirms full access before restoring a batch", async () => {
+    const server = "execution.full-access:server";
+    const cache = "permissions.kv";
+    const reviewHash = `restore:v1:${"b".repeat(64)}`;
+    let restoration:
+      | undefined
+      | {
+          hash: string;
+          generation: number;
+          disabledKeys: string[];
+          choices: { key: string; realm?: "server" }[];
+        } = {
+      hash: reviewHash,
+      generation: 1,
+      disabledKeys: [server, cache],
+      choices: [{ key: server, realm: "server" }, { key: cache }],
+    };
+    const calls = detailRoutes(plugin(), {
+      "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+      [`GET ${PERMISSION_API}/review`]: () => json(200, { ...permissionReview([]), restoration }),
+      [`POST ${PERMISSION_API}/restore`]: () => {
+        restoration = undefined;
+        return json(200, { restored: [server, cache] });
+      },
+    });
+    await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
+    expect(screen.getByRole("button", { name: `Restore ${cache}` })).toBeTruthy();
+    const restoreAll = screen.getByRole("button", { name: "Restore all revoked keys" });
+    fireEvent.click(restoreAll);
+    const dialog = within(screen.getByRole("dialog"));
+    const confirm = dialog.getByRole("button", { name: "Restore permissions" });
+    expect(confirm).toHaveProperty("disabled", true);
+    expect(calls.some((call) => call.url.endsWith("/restore"))).toBe(false);
+    fireEvent.click(dialog.getByRole("checkbox"));
+    expect(confirm).toHaveProperty("disabled", false);
+    fireEvent.click(confirm);
+    await vi.waitFor(() => expect(restoreAll.isConnected).toBe(false));
+    expect(bodyOf(calls.find((call) => call.url.endsWith("/restore")))).toEqual({
+      revision,
+      reviewHash,
+      generation: 1,
+      disabledKeys: [server, cache],
+      keys: [server, cache],
+      fullAccessAcknowledgement: { reviewHash, realms: ["server"] },
+    });
   });
 
   it("approves the exact revision with one acknowledgement naming every realm, in the action row (#1512)", async () => {

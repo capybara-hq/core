@@ -107,6 +107,8 @@ export interface RevisionGrant {
   publisherEvidence: PublisherEvidence;
   continuedFrom: (RevisionIdentity & { generation: number }) | null;
   state: RevisionGrantState;
+  /** True when the newest generation stopped serving through key revocations. */
+  revokedByKeys: boolean;
   disabledKeys: string[];
   retiredKeys: string[];
   retiredForcing: Partial<Record<ExecutionRealm, string[]>>;
@@ -145,6 +147,13 @@ export function effectiveRealms(
 
 export function isLive(state: RevisionGrantState): boolean {
   return state === "approved" || state === "partially_revoked";
+}
+
+/** A whole-grant revocation stops every remaining key and requires a new review. */
+export function canRestoreRevisionKeys(
+  grant: Pick<RevisionGrant, "state" | "revokedByKeys">,
+): boolean {
+  return isLive(grant.state) || (grant.state === "revoked" && grant.revokedByKeys);
 }
 
 export type RevisionGrantErrorCode =
@@ -265,6 +274,7 @@ type GrantRow = {
   continued_sha512: string | null;
   continued_generation: number | null;
   state: RevisionGrantState;
+  revoked_by_keys: boolean;
   disabled_keys: string[];
   retired_keys: string[];
   retired_forcing: Record<string, string[]>;
@@ -303,6 +313,7 @@ function toGrant(row: GrantRow, orgs: readonly string[]): RevisionGrant {
           }
         : null,
     state: row.state,
+    revokedByKeys: row.revoked_by_keys,
     disabledKeys: row.disabled_keys,
     retiredKeys: row.retired_keys,
     retiredForcing: row.retired_forcing as Partial<Record<ExecutionRealm, string[]>>,
@@ -461,6 +472,7 @@ export class ExtensionRevisionGrants {
             : remaining.length === 0
               ? "revoked"
               : "partially_revoked",
+        revoked_by_keys: disabled.length > 0 && remaining.length === 0,
         disabled_keys: disabled,
         retired_keys: retired,
         retired_forcing: retiredForcing,
@@ -616,6 +628,7 @@ export class ExtensionRevisionGrants {
       // the replaced automatic generation's revocations stand
       await this.update(stored, input.approvedBy, {
         state: keep.length === (stored as GrantRow).keys.length ? "revoked" : "partially_revoked",
+        revoked_by_keys: keep.length === (stored as GrantRow).keys.length,
         disabled_keys: keep,
       });
       const carriedGrant = await this.get(revision);
@@ -679,6 +692,7 @@ export class ExtensionRevisionGrants {
     );
     return this.update(row, actor, {
       state: remaining.length === 0 ? "revoked" : "partially_revoked",
+      revoked_by_keys: remaining.length === 0,
       disabled_keys: disabled,
     });
   }
@@ -707,7 +721,10 @@ export class ExtensionRevisionGrants {
       .executeTakeFirst();
     const restorable =
       row !== undefined &&
-      (isLive(row.state) || (row.state === "revoked" && row.disabled_keys.length > 0));
+      canRestoreRevisionKeys({
+        state: row.state,
+        revokedByKeys: row.revoked_by_keys,
+      });
     if (
       !row ||
       !restorable ||
@@ -723,6 +740,7 @@ export class ExtensionRevisionGrants {
     const disabled = row.disabled_keys.filter((key) => !keys.includes(key));
     const restored = await this.update(row, actor, {
       state: disabled.length === 0 ? "approved" : "partially_revoked",
+      revoked_by_keys: false,
       disabled_keys: disabled,
     });
     // A replacement born revoked (its revocations carried over) left the install pointing at the
@@ -751,7 +769,7 @@ export class ExtensionRevisionGrants {
   @Transactional()
   async revoke(revision: RevisionIdentity, actor: string | null): Promise<RevisionGrant> {
     const row = await this.requireLive(revision);
-    return this.update(row, actor, { state: "revoked" });
+    return this.update(row, actor, { state: "revoked", revoked_by_keys: false });
   }
 
   /**
@@ -916,6 +934,7 @@ export class ExtensionRevisionGrants {
     actor: string | null,
     set: {
       state?: RevisionGrantState;
+      revoked_by_keys?: boolean;
       disabled_keys?: readonly string[];
       retired_keys?: readonly string[];
       retired_forcing?: Record<string, string[]>;
@@ -925,6 +944,7 @@ export class ExtensionRevisionGrants {
       .updateTable("extension_revision_grants")
       .set({
         ...(set.state !== undefined && { state: set.state }),
+        ...(set.revoked_by_keys !== undefined && { revoked_by_keys: set.revoked_by_keys }),
         ...(set.disabled_keys !== undefined && {
           disabled_keys: JSON.stringify(set.disabled_keys),
         }),

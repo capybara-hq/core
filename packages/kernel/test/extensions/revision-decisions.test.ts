@@ -52,6 +52,7 @@ const grantOf = (version: string, over: Partial<RevisionGrant> = {}): RevisionGr
   publisherEvidence: "none",
   continuedFrom: null,
   state: "approved",
+  revokedByKeys: false,
   disabledKeys: [],
   retiredKeys: [],
   retiredForcing: {},

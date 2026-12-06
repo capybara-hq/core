@@ -48,6 +48,7 @@ type ReviewProps = {
   privateEndpoints?: PrivateEndpointReview | undefined;
   /** The plugin the aliases must list (the config key to set names it). */
   plugin?: string | undefined;
+  restoreActions?: { keys: string[]; content: ReactNode } | undefined;
 };
 
 /** One part of the review: a titled block the frame draws as a card or as a section. */
@@ -112,6 +113,7 @@ function usePermissionReviewParts({
   clientFiles,
   privateEndpoints,
   plugin,
+  restoreActions,
 }: ReviewProps): { blocked: ReactNode; parts: ReviewPart[] } {
   const t = useTranslations("catalog.admin.permissionReview");
   const zh = useLocale().startsWith("zh");
@@ -157,52 +159,60 @@ function usePermissionReviewParts({
       ),
     },
   ];
-  if (diff) {
+  if (diff || restoreActions) {
+    const withdrawn =
+      diff?.withdrawn.filter(({ key }) => !restoreActions?.keys.includes(key)) ?? [];
     parts.push({
       id: "changes",
       title: t("changes"),
       body: (
         <Stack gap={8}>
-          {diff.broadened.length > 0 && <Text variant="h3">{t("broadened")}</Text>}
-          {diff.broadened.map((row) => (
-            <Text key={row.key} variant="prose">
-              {purpose(row)}
-            </Text>
-          ))}
-          {diff.publisherChanged && <Callout tone="warn">{t("publisherChanged")}</Callout>}
-          {diff.scopeWidened && (
-            <Callout tone="warn">
-              {t("scopeWidened", { scope: t(`scope.${display.approvalScope.mode}`) })}
-            </Callout>
+          {restoreActions?.content}
+          {diff && (
+            <>
+              {diff.broadened.length > 0 && <Text variant="h3">{t("broadened")}</Text>}
+              {diff.broadened.map((row) => (
+                <Text key={row.key} variant="prose">
+                  {purpose(row)}
+                </Text>
+              ))}
+              {diff.publisherChanged && <Callout tone="warn">{t("publisherChanged")}</Callout>}
+              {diff.scopeWidened && (
+                <Callout tone="warn">
+                  {t("scopeWidened", { scope: t(`scope.${display.approvalScope.mode}`) })}
+                </Callout>
+              )}
+              {diff.changed.length > 0 && <Text variant="h3">{t("purposeChanged")}</Text>}
+              {diff.changed.map((row) => (
+                <Text key={row.key} variant="prose">
+                  {purpose(row)}
+                </Text>
+              ))}
+              {withdrawn.length > 0 && <Text variant="h3">{t("withdrawn")}</Text>}
+              {withdrawn.map((row) => (
+                <Text key={row.key} variant="prose">
+                  {purpose(row)}
+                </Text>
+              ))}
+              {diff.removed.length > 0 && <Text variant="h3">{t("removed")}</Text>}
+              {diff.removed.map((key) => (
+                <Text key={key} variant="small" pre>
+                  {key}
+                </Text>
+              ))}
+              {restoreActions === undefined &&
+                diff.broadened.length === 0 &&
+                !diff.publisherChanged &&
+                !diff.scopeWidened &&
+                diff.changed.length === 0 &&
+                diff.withdrawn.length === 0 &&
+                diff.removed.length === 0 && (
+                  <Text variant="prose" tone="muted">
+                    {t("unchanged")}
+                  </Text>
+                )}
+            </>
           )}
-          {diff.changed.length > 0 && <Text variant="h3">{t("purposeChanged")}</Text>}
-          {diff.changed.map((row) => (
-            <Text key={row.key} variant="prose">
-              {purpose(row)}
-            </Text>
-          ))}
-          {diff.withdrawn.length > 0 && <Text variant="h3">{t("withdrawn")}</Text>}
-          {diff.withdrawn.map((row) => (
-            <Text key={row.key} variant="prose">
-              {purpose(row)}
-            </Text>
-          ))}
-          {diff.removed.length > 0 && <Text variant="h3">{t("removed")}</Text>}
-          {diff.removed.map((key) => (
-            <Text key={key} variant="small" pre>
-              {key}
-            </Text>
-          ))}
-          {diff.broadened.length === 0 &&
-            !diff.publisherChanged &&
-            !diff.scopeWidened &&
-            diff.changed.length === 0 &&
-            diff.withdrawn.length === 0 &&
-            diff.removed.length === 0 && (
-              <Text variant="prose" tone="muted">
-                {t("unchanged")}
-              </Text>
-            )}
         </Stack>
       ),
     });

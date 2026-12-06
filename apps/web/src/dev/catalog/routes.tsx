@@ -41,6 +41,7 @@ export const PAGE_ROUTES = [
   "pages/admin-overview-isolation-failing",
   "pages/admin-overview-isolation-unknown",
   "pages/plugin-permission-review",
+  "pages/plugin-permission-restore",
   // one private endpoint state each (#1536; `visual/permission-private-endpoints.spec.ts`)
   "pages/plugin-permission-endpoints-configured",
   "pages/plugin-permission-endpoints-missing",
