@@ -2722,6 +2722,19 @@ export class ExtensionHost {
    * the package of the instance still running here (an older one, or the row's own package when it
    * stays loaded, e.g. beside a provider conflict), else null.
    */
+  /**
+   * The sha512 of the config-declared revision this replica serves for `plugin` (its grant's
+   * identity, {@link declaredRevisionFacts}): the activation that loaded the current instance.
+   * Null when nothing runs here or the plugin is an install.
+   */
+  private servedDeclaredSha512(plugin: string, serving: boolean): string | null {
+    const a = this.declaredActivations.get(plugin);
+    if (!serving || a === undefined || this.registry.current(plugin)?.source !== "config") {
+      return null;
+    }
+    return declaredRevisionFacts(a.manifest, a.set, a.isolated).revision.sha512;
+  }
+
   private async writeStatus(s: ExtensionLoadStatus): Promise<void> {
     const waiting = s.state === "failed" || s.state === "pending";
     const cur = waiting ? this.registry.current(s.plugin) : undefined;
@@ -2735,6 +2748,12 @@ export class ExtensionHost {
           : s.state === "loaded"
             ? s.sha256
             : (cur?.sha256 ?? null),
+      // a config-declared extension's served revision (an install's is its package's digest): the
+      // activation that loaded the instance serving here, if any
+      servingSha512:
+        s.servingSha512 !== undefined
+          ? s.servingSha512
+          : this.servedDeclaredSha512(s.plugin, s.state === "loaded" || cur !== undefined),
     };
     if (s.source === "install") {
       if (s.state === "unloaded") this.installRows.delete(s.plugin);
@@ -2833,7 +2852,8 @@ export class ExtensionHost {
     const parsed = readConfig && schema ? parseLoadGate(schema, raw) : undefined;
     if (a.source !== "install") this.configValidity.set(name, parsed?.success ?? true);
     if (decision.action === "pending") {
-      // 待批准：不校验配置、不迁移、不 setup；配置合法时仍登记其中的密钥，避免日志泄露
+      // awaiting approval: no config check, migration or setup; a valid config's secrets are still
+      // registered so the log never leaks them
       if (parsed?.success) this.reportSecrets(schema, parsed.data);
       const before = this.pendingPlugins.find((p) => p.plugin === name);
       this.notePending(decision.pending);
@@ -3013,8 +3033,9 @@ export class ExtensionHost {
   }
 
   /**
-   * 后台撤销被替换的旧实例（排空在途调用，最多 `extensionHost.drainSeconds`）：不挡住本副本后续的生命周期操作。
-   * close() 等它们（最多 lifecycleWaitMs）。
+   * Retires a replaced instance in the background (draining in-flight calls, at most
+   * `extensionHost.drainSeconds`) without blocking this replica's later lifecycle operations.
+   * close() waits for them (at most lifecycleWaitMs).
    */
   private retire(old: ExtensionInstance): void {
     const p = this.disposeQuietly(old, this.drainMs()).finally(() => {
@@ -3216,7 +3237,8 @@ export class ExtensionHost {
           progress = true;
           this.log.info("approved plugin loaded", { plugin: name });
         } else {
-          // 加载失败（迁移、setup）或待配置：留着，下一次 converge 重试（同一次不再试）
+          // a failed load (migration, setup) or one waiting for config: kept, retried by the next
+          // converge (not again in this one)
           if (!this.pendingActivations.has(name)) this.pendingActivations.set(name, a);
           failedNow.add(name);
         }
