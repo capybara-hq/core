@@ -467,6 +467,7 @@ export class ExtensionPermissions {
     ) {
       throw stale(name);
     }
+    await this.assertAlwaysOnApprovalScope({ ...installed, catalogItemId: now.catalog_item_id });
     const outcome = await this.reviews.confirm({
       actor,
       actorTokenId: opts.actorTokenId,
@@ -572,6 +573,7 @@ export class ExtensionPermissions {
   ): Promise<InstalledRevision> {
     if (approvalScope === undefined) return installed;
     const name = installed.revision.plugin;
+    await this.assertAlwaysOnApprovalScope({ ...installed, approvalScope });
     if (installed.catalogItemId === null) throw unavailable(name, "it has no catalog item");
     if (approvalScope.mode === "named") {
       await assertOrgsExist(this.kdb.db, [...approvalScope.orgs]);
@@ -586,7 +588,32 @@ export class ExtensionPermissions {
     return { ...installed, approvalScope };
   }
 
-  private prepare(installed: InstalledRevision, operator: boolean): Promise<RevisionReview> {
+  private async assertAlwaysOnApprovalScope(installed: InstalledRevision): Promise<void> {
+    if (installed.approvalScope.mode === "all") return;
+    const db = this.kdb.db;
+    const required = db
+      .selectFrom("extension_installs")
+      .select("name")
+      .where("name", "=", installed.revision.plugin)
+      .where("required", "=", true);
+    const builtin = db
+      .selectFrom("catalog_items")
+      .select("id")
+      .where("id", "=", installed.catalogItemId)
+      .where("builtin", "=", true);
+    const { alwaysOn } = await db
+      .selectNoFrom(({ exists, or }) => or([exists(required), exists(builtin)]).as("alwaysOn"))
+      .executeTakeFirstOrThrow();
+    if (alwaysOn) {
+      throw new ApiError(
+        "validation_failed",
+        "Builtin and required extensions must be approved for all organizations",
+      );
+    }
+  }
+
+  private async prepare(installed: InstalledRevision, operator: boolean): Promise<RevisionReview> {
+    await this.assertAlwaysOnApprovalScope(installed);
     return this.reviews.prepare({
       revision: installed.revision,
       pkg: installed.pkg,
@@ -606,7 +633,7 @@ export class ExtensionPermissions {
     const row = await db
       .selectFrom("extension_installs as i")
       .innerJoin("extension_packages as p", "p.sha256", "i.sha256")
-      .select(["i.version", "i.sha256", "i.catalog_item_id", "p.sha512"])
+      .select(["i.version", "i.sha256", "i.catalog_item_id", "i.required", "p.sha512"])
       .where("i.name", "=", name)
       .executeTakeFirst();
     if (!row) throw notFound(name);
@@ -628,7 +655,7 @@ export class ExtensionPermissions {
       pkg,
       set: permissionSetOfPackage(pkg),
       catalogItemId: row.catalog_item_id,
-      approvalScope: await this.itemScope(row.catalog_item_id),
+      approvalScope: row.required ? { mode: "all" } : await this.itemScope(row.catalog_item_id),
       publisher: publisher ?? (await this.publisherOf(row.catalog_item_id, row.sha256)),
     };
   }
@@ -677,10 +704,10 @@ export class ExtensionPermissions {
     if (itemId === null) return { mode: "all" };
     const item = await this.kdb.db
       .selectFrom("catalog_items")
-      .select("scope")
+      .select(["scope", "builtin"])
       .where("id", "=", itemId)
       .executeTakeFirst();
-    if (item === undefined) return { mode: "all" };
+    if (item === undefined || item.builtin) return { mode: "all" };
     if (item.scope !== "named") return { mode: item.scope };
     // org-filter: deployment-wide: the item's whole named list (spans orgs), keyed by its id
     const orgs = await asPlatform("read the named scope of an install's catalog item", () =>

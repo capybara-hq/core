@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { defineExtension, secret, staticManifestOf } from "@capybara-hq/plugin-sdk";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { enabledExtensionsQuery, isExtensionEnabled } from "../../src/extensions/enabled.js";
@@ -11,6 +11,7 @@ import { SkillsService } from "../../src/skills/skills.service.js";
 import { usableSkills } from "../../src/skills/usable.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { Credentials } from "../../src/tools/credentials.js";
+import { ToolRegistry } from "../../src/tools/registry.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { createOrg, waitFor } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
@@ -1386,6 +1387,36 @@ describe("条目详情与图标（安装向导、网页只以 <img> 显示）", 
       .where("id", "=", itemId)
       .execute();
     expect(await detailOf()).toEqual({ own: "Our team mailbox", template: none });
+  });
+
+  it("refuses endpoint edits before calling a connector extension outside the org scope", async () => {
+    const itemId = await importTemplate(env);
+    const made = await install(env.boss, env, itemId);
+    expect(made.statusCode, made.body).toBe(201);
+    const [row] = await templateConnectors(env, { itemId });
+    if (!row) throw new Error("The installed connector is missing");
+    const off = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/extensions/fake-connector`,
+      payload: { enabled: false },
+    });
+    expect(off.statusCode, off.body).toBe(200);
+    const extension = env.k.app.get(ToolRegistry).findConnector("fake");
+    if (!extension) throw new Error("The connector extension is not loaded");
+    const parse = vi.spyOn(extension.endpointSchema, "safeParse");
+    try {
+      const res = await env.boss({
+        method: "PATCH",
+        url: `/api/v1/orgs/${env.orgId}/connectors/${row.id}`,
+        payload: { endpoint: { url: `${env.mcp.url}/other` } },
+      });
+      expect(res.statusCode, res.body).toBe(400);
+      expect(res.json().error.code).toBe("validation_failed");
+      expect(res.json().error.details[0].message).toContain('Unknown connector "fake"');
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it("mentionable connectors carry their template's icon and descriptions", async () => {

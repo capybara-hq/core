@@ -1,13 +1,15 @@
 import { type Expression, sql } from "kysely";
 import { orgUsable } from "../catalog/org-intent.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { installedGrantsReachOrg } from "./approved-permissions.js";
 import { extensionSourcesQuery } from "./plugin-items.js";
 
 type Key = string | Expression<string>;
 
 /**
  * The names of the always-on extensions (a subquery with one column, `plugin`): required bootstrap
- * plugins and the extensions of live builtin platform plugins (see the file header).
+ * plugins and the extensions of live builtin platform plugins. They need no org switch in
+ * organizations covered by their grants.
  */
 export function alwaysOnExtensionsQuery(db: KernelSchemaDb, plugin?: string | Expression<string>) {
   const required = db
@@ -111,7 +113,7 @@ export function extensionIntent(
       ? extensionSwitch(db, orgId, plugin)
       : db.selectNoFrom(sql<boolean>`${proposedChoice}::boolean`.as("enabled"));
   return sql<boolean>`
-    exists (${org}) AND (
+    exists (${org}) AND (${installedGrantsReachOrg(db, plugin, orgId)}) AND (
       exists (${required})
       OR (
         SELECT CASE
@@ -177,7 +179,7 @@ export function extensionOrgCountsQuery(db: KernelSchemaDb, names: readonly stri
     .groupBy("en.plugin");
 }
 
-/** Whether the extension has committed intent in the org. Execution checks remain at the caller. */
+/** Whether the extension has organization intent and the installed grants cover this org. */
 export async function isExtensionEnabled(
   db: KernelSchemaDb,
   orgId: string,
@@ -191,7 +193,7 @@ export async function isExtensionEnabled(
 
 /**
  * The names of the required bootstrap plugins (installed with `required`): the ones that refuse
- * `extension.required`. Whether an extension is on in every org is {@link alwaysOnExtensions}.
+ * `extension.required` when switched off. Organization coverage still follows the grant.
  */
 export async function requiredExtensions(db: KernelSchemaDb): Promise<Set<string>> {
   const rows = await db
@@ -202,7 +204,7 @@ export async function requiredExtensions(db: KernelSchemaDb): Promise<Set<string
   return new Set(rows.map((r) => r.name));
 }
 
-/** The names of the always-on extensions ({@link alwaysOnExtensionsQuery}). */
+/** The names of extensions enabled by default in every organization their grants cover. */
 export async function alwaysOnExtensions(db: KernelSchemaDb): Promise<Set<string>> {
   const rows = await alwaysOnExtensionsQuery(db).execute();
   return new Set(rows.map((r) => r.plugin));

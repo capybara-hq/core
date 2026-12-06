@@ -148,7 +148,7 @@ function pipeline(): ToolPipeline {
     eventLog,
     registry: {
       forAgent: async () => ({ tools: [fakeTool], unavailable: [] }),
-      findConnector: () => undefined,
+      findEnabledConnector: async () => undefined,
       handler: (source) =>
         source.kind === "builtin" && source.name === "Platform" ? handler : undefined,
     },

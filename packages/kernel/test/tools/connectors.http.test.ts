@@ -435,20 +435,28 @@ describe("连接器 HTTP", () => {
     expect(denied.statusCode).toBe(403);
   });
 
-  it("create and preview refuse a kind whose extension is off in the org", async () => {
+  it("create and preview return the same error for hidden and unknown kinds", async () => {
     const req = await session("owner");
     const orgId = await createOrg(req, "Acme", false);
     const url = `/api/v1/orgs/${orgId}/connectors`;
     const created = await req({ method: "POST", url, payload: docsConnector });
-    expect(created.statusCode, created.body).toBe(409);
-    expect(errCode(created)).toBe("connector.kind_unavailable");
+    expect(created.statusCode, created.body).toBe(400);
+    expect(errCode(created)).toBe("validation_failed");
     const previewed = await req({
       method: "POST",
       url: `${url}/preview`,
       payload: { connector: "mem", endpoint: { server: "docs" } },
     });
-    expect(previewed.statusCode, previewed.body).toBe(409);
-    expect(errCode(previewed)).toBe("connector.kind_unavailable");
+    expect(previewed.statusCode, previewed.body).toBe(400);
+    expect(previewed.json()).toEqual(created.json());
+    const unknown = await req({
+      method: "POST",
+      url,
+      payload: { ...docsConnector, connector: "no-such-kind" },
+    });
+    expect(unknown.statusCode, unknown.body).toBe(400);
+    expect(unknown.json()).toEqual(JSON.parse(created.body.replaceAll("mem", "no-such-kind")));
+    expect(created.body).toContain("connectors available in this organization: none");
 
     await enableOrgExtension(req, orgId, "mem-connector");
     const ok = await req({ method: "POST", url, payload: docsConnector });
