@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { type ModelRequest, ToolError, type UsageReportPayload } from "@capybara-hq/plugin-sdk";
 import {
@@ -39,14 +40,12 @@ import {
   createOrgWithProviders,
   eventsOf,
   PW,
-  postMessage,
   type Req,
   runConfig,
   session,
   startKernel,
   type TestKernel,
   waitFor,
-  waitForTerminal,
 } from "../helpers/runs.js";
 
 /**
@@ -197,9 +196,31 @@ const subagentTokens = async (runId: string): Promise<number> =>
 /** A conversation with one finished run: the tool call's context in that run. */
 async function callContext(callId = "vision-call"): Promise<BuiltinCallContext> {
   const conversationId = await createConv(owner, orgId, agentId);
-  await postMessage(owner, orgId, conversationId, "echo:hello");
-  await waitForTerminal(db, conversationId, 1, 60_000);
-  const runId = ofType(await eventsOf(db, conversationId), "run_started")[0]?.runId as string;
+  const runId = randomUUID();
+  // Vision is called directly. Seed its completed run so the worker does not start title and
+  // prompt-suggestion jobs that can overlap the next case's database cleanup.
+  await db
+    .insertInto("runs")
+    .values({
+      id: runId,
+      conversation_id: conversationId,
+      trigger_account_id: ownerId,
+      status: "completed",
+      agent_version: 1,
+      trigger_seq: 0,
+      finished_at: new Date(),
+    })
+    .execute();
+  await withOrgScope(orgId, () =>
+    k.app.get(EventLog).append(conversationId, [
+      {
+        type: "run_started",
+        runId,
+        payload: { agentVersion: 1, model: BLIND, triggerAccountId: ownerId },
+      },
+      { type: "run_finished", runId, payload: { reason: "completed", consumedUpToSeq: 0 } },
+    ]),
+  );
   return {
     orgId,
     accountId: ownerId,
