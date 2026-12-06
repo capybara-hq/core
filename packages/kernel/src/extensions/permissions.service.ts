@@ -145,6 +145,10 @@ export function grantSummary(grant: RevisionGrant): PermissionGrantSummary {
   };
 }
 
+function restorationBlock(review: RevisionReview): string | undefined {
+  return review.blockKind === "carried_revocations" ? undefined : review.blocked;
+}
+
 function restorationReview(
   grant: RevisionGrant | undefined,
 ): PermissionRestorationReview | undefined {
@@ -283,7 +287,7 @@ export class ExtensionPermissions {
         : undefined;
     const review = await this.prepare(installed, opts.operator === true);
     const restoration =
-      review.blocked !== undefined || opts.operator || opts.approvalScope !== undefined
+      restorationBlock(review) !== undefined || opts.operator || opts.approvalScope !== undefined
         ? undefined
         : restorationReview(await this.grants.get(installed.revision));
     const client = reviewPackageClient(installed.pkg);
@@ -679,7 +683,8 @@ export class ExtensionPermissions {
       },
       false,
     );
-    if (policy.blocked !== undefined) throw restoreBlocked(name, policy.blocked);
+    const blocked = restorationBlock(policy);
+    if (blocked !== undefined) throw restoreBlocked(name, blocked);
     checkAcknowledgement(
       {
         hash: review.hash,
