@@ -11,7 +11,6 @@ import { ClientBuilds } from "../client/client-builds.service.js";
 import type { KernelConfig } from "../config/schema.js";
 import { createExtensionNet } from "../ctx/net.js";
 import { ApiError } from "../errors.js";
-
 import { loadBootstrapManifest } from "../extensions/bootstrap-extra.js";
 import { type ExtensionCli, openExtensionCli } from "../extensions/cli.js";
 import { assertSecretsReachable } from "../extensions/host.js";

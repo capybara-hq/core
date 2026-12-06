@@ -11,7 +11,11 @@ vi.mock("../../src/config/auto-approve.js", async (load) => {
   return { ...actual, isOfficialImage: () => official.image };
 });
 
-const { autoGrantRefusal } = await import("../../src/extensions/auto-grant.js");
+// the image marker is read once per process: a fresh module per case
+const autoGrantRefusal = async () => {
+  vi.resetModules();
+  return (await import("../../src/extensions/auto-grant.js")).autoGrantRefusal();
+};
 const nodeEnv = process.env.NODE_ENV;
 
 afterEach(() => {
@@ -20,19 +24,19 @@ afterEach(() => {
 });
 
 describe("autoGrantRefusal", () => {
-  it("allows automatic grants outside production and the official images", () => {
+  it("allows automatic grants outside production and the official images", async () => {
     process.env.NODE_ENV = "test";
-    expect(autoGrantRefusal()).toBeUndefined();
+    expect(await autoGrantRefusal()).toBeUndefined();
   });
 
-  it("refuses them in an official image, even without NODE_ENV=production", () => {
+  it("refuses them in an official image, even without NODE_ENV=production", async () => {
     process.env.NODE_ENV = "development";
     official.image = true;
-    expect(autoGrantRefusal()).toMatch(/refused in the official images/);
+    expect(await autoGrantRefusal()).toMatch(/refused in the official images/);
   });
 
-  it("refuses them with NODE_ENV=production", () => {
+  it("refuses them with NODE_ENV=production", async () => {
     process.env.NODE_ENV = "production";
-    expect(autoGrantRefusal()).toMatch(/NODE_ENV=production/);
+    expect(await autoGrantRefusal()).toMatch(/NODE_ENV=production/);
   });
 });

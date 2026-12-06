@@ -89,7 +89,7 @@ export class ExtensionPermissionsController {
 
   /**
    * A person approves that review (a human security consent: no Platform operation): the revision
-   * grant and the legacy approval in one transaction. Another revision or review -> 409
+   * grant, in one transaction with promoting the install. Another revision or review -> 409
    * `extension.permission_review_stale`; an invalid or missing required acknowledgement ->
    * 409 `plugin.full_access_ack_invalid`.
    */
