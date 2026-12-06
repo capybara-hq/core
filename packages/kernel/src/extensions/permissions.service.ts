@@ -390,18 +390,24 @@ export class ExtensionPermissions {
   /**
    * A person's approval of the install's current revision, prepared outside a transaction for a
    * caller that writes it inside its own ({@link approvePrepared}): the catalog item update after
-   * its extension step (#1512). The installed package must be `sha256`, the review must hash to
-   * the acknowledged one (else 409 `plugin.full_access_ack_invalid`) and name its realms.
+   * its extension step (#1512). Bind the review from before installation to the installed package.
+   * The approval transaction checks the review again under the install lock.
    */
   async prepareApproval(
     name: string,
     sha256: string,
     ack: FullAccessAcknowledgement,
-    opts: { publisher?: PublisherEvidence | undefined } = {},
+    prepared: RevisionReview,
   ): Promise<PreparedApproval> {
-    const installed = await this.installed(name, opts.publisher);
-    if (installed.sha256 !== sha256) throw stale(name);
-    const prepared = await this.prepare(installed, false);
+    const installed = await this.installed(name, prepared.publisher);
+    if (
+      installed.sha256 !== sha256 ||
+      installed.revision.plugin !== prepared.revision.plugin ||
+      installed.revision.version !== prepared.revision.version ||
+      installed.revision.sha512 !== prepared.revision.sha512
+    ) {
+      throw stale(name);
+    }
     assertReviewConfirmable(prepared);
     checkAcknowledgement(prepared, ack);
     return { installed, prepared, ack };
