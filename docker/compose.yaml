@@ -103,7 +103,7 @@ x-kernel-env: &kernel-env
   # needs no approval step. A deployment whose plugins were approved at an earlier revision has
   # another hash: the start logs it with the command to approve it (docs/deploy/upgrade.md). Set
   # CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS='[]' in .env to approve the batch yourself instead.
-  CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS: '${CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS:-["bootstrap:v1:6cfa5c985e2757e191b51a114e72d5ad29184d89555bd3bfb1663b0e5ec645f4","bootstrap:v1:e1d8f3bbeee78378c4d61af72de3f23477980b55d877a72d8e1e20e91ee5c72f"]}'
+  CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS: '${CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS:-["bootstrap:v1:9862dbed09f85f1c5c1771932554de9ffa06941cc24bffac247c2124d44c2c7c","bootstrap:v1:7c8602f5e87adb9f50a90f6a00e1e606bea5804f60f1dabf57995e8ac64e3d8a"]}'
 
 x-kernel: &kernel
   # An init process forwards signals to node and reaps zombies; the grace period outlasts the
@@ -374,12 +374,9 @@ services:
         # Grant the bootstrap plugins' reviewed permissions from the preseed (bootstrap.approvedReviews
         # above). A preseed that does not match this deployment's review grants nothing: the reason
         # and the command to approve are printed, and the kernel start logs them again. Skipped when
-        # the preseed is off ('[]'), and on an isolation host (INIT_BOOTSTRAP_APPROVE=false: a compose
-        # switch outside the CAPYBARA_ prefix, which the kernel reads as config;
-        # the review depends on the host profile, so the kernel start applies it there instead)
-        if [ "$${INIT_BOOTSTRAP_APPROVE:-true}" != "true" ]; then
-          echo "init: the bootstrap preseed is applied by the kernel start on this host"
-        elif [ "$${CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS}" = "[]" ]; then
+        # the preseed is off ('[]'). On an isolation host init has the isolation config
+        # (docker/isolation-host/compose.isolation-host.yaml), so it reviews that host profile.
+        if [ "$${CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS}" = "[]" ]; then
           echo "init: the bootstrap preseed is off; approve the batch with capybara bootstrap review and capybara bootstrap approve --review-hash <hash>"
         else
           node /app/bin/capybara.mjs bootstrap approve || echo "init: the bootstrap approval preseed was not applied; approve the batch with capybara bootstrap review and capybara bootstrap approve --review-hash <hash>"

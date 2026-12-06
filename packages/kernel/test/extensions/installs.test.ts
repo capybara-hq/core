@@ -24,7 +24,7 @@ import { createDb } from "../../src/db/pool.js";
 import { blobKey, ExtensionBlobIntegrityError } from "../../src/extensions/blobs.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
-import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
+import { readExtensionPackage } from "../../src/extensions/package.js";
 import { ReplicaStatusStore } from "../../src/extensions/sources.js";
 import { EXTENSION_EFFECT_HANDOFF } from "../../src/infra/database/extension-handoff.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -32,12 +32,19 @@ import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
+import { grantInstalledRevision } from "../helpers/approve-configured-fixture.js";
 import { truncateTables } from "../helpers/db.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
-import { approvalsFor, blobsFor } from "../helpers/extensions.js";
+import { blobsFor } from "../helpers/extensions.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
-import { bootstrapFixture, legacyTgz, packFake, pluginTgz } from "../helpers/plugin-packages.js";
+import {
+  bootstrapFixture,
+  bootstrapPreseed,
+  legacyTgz,
+  packFake,
+  pluginTgz,
+} from "../helpers/plugin-packages.js";
 import {
   buildKernel,
   createOrgWithProviders,
@@ -469,12 +476,8 @@ describe("启动时加载安装记录", () => {
         desired_state: "enabled",
       })
       .execute();
-    return void (await approvalsFor(db).approve(
-      "fake-tools-ui",
-      "0.1.0",
-      permissionSetOfPackage(pkg),
-      { source: "cli" },
-    ));
+    // the revision's own grant, as a reviewed approval records it
+    await grantInstalledRevision(db, toolsUi);
   }
 
   it("写一条启用的安装记录后启动：fake-tools-ui 从 extensionHost.dir 加载，迁移已执行，组织启用后工具可用", async () => {
@@ -567,8 +570,28 @@ describe("启动时加载安装记录", () => {
     await stopAll();
   });
 
-  it("没有批准快照：不加载，副本状态 pending / approval；包取不到：failed / sync_failed", async () => {
-    await db.deleteFrom("extension_permission_snapshots").execute();
+  it("没有 grant：不加载，副本状态 pending / approval；包取不到：failed / sync_failed", async () => {
+    const unapproved = await pluginTgz({ manifest: { name: "unapproved-pkg" }, extension: {} });
+    const unapprovedPackage = await readExtensionPackage(unapproved, {
+      maxBytes: MAX_BYTES,
+      hostSdkVersion: SDK_VERSION,
+    });
+    await blobsFor(db, { maxBytes: MAX_BYTES }).put(unapprovedPackage, unapproved, {
+      source: "file",
+      ref: "upload",
+      actor: null,
+      store: "pg",
+    });
+    await db
+      .insertInto("extension_installs")
+      .values({
+        name: "unapproved-pkg",
+        sha256: sha(unapproved),
+        version: "1.0.0",
+        source: "file",
+        desired_state: "enabled",
+      })
+      .execute();
     const ghost = await pluginTgz({ manifest: { name: "ghost-pkg" }, extension: {} });
     const pkg = await readExtensionPackage(ghost, {
       maxBytes: MAX_BYTES,
@@ -600,17 +623,17 @@ describe("启动时加载安装记录", () => {
         .get(ExtensionHost)
         .manifests()
         .map((m) => m.name),
-    ).not.toContain("fake-tools-ui");
+    ).not.toContain("unapproved-pkg");
     const rows = await db
       .selectFrom("extension_replica_status")
       .select(["plugin", "state", "reason"])
       .where("replica_id", "=", k.app.get(ReplicaStatusStore).replicaId)
-      .where("plugin", "in", ["fake-tools-ui", "ghost-pkg"])
+      .where("plugin", "in", ["unapproved-pkg", "ghost-pkg"])
       .orderBy("plugin")
       .execute();
     expect(rows).toEqual([
-      { plugin: "fake-tools-ui", state: "pending", reason: "approval" },
       { plugin: "ghost-pkg", state: "failed", reason: "sync_failed" },
+      { plugin: "unapproved-pkg", state: "pending", reason: "approval" },
     ]);
     await stopAll();
   });
@@ -691,8 +714,12 @@ describe("安装记录：迁移目录只认审阅过的 capybara.migrations，�
         manifest: { name: "mig-mismatch" },
         files: MIGRATIONS,
         extension: {
+          manifest: { tables: ["reviewed"] },
           section: { migrations: "./migrations" },
-          entry: entry("mig-mismatch", "permissions: { secrets: true }"),
+          entry: entry(
+            "mig-mismatch",
+            'permissions: { secrets: true }, migrations: { path: "./migrations", tables: ["reviewed"] }',
+          ),
         },
       }),
     );
@@ -849,8 +876,11 @@ describe("安装记录：迁移目录只认审阅过的 capybara.migrations，�
 
 describe("引导插件（取代内置插件）", () => {
   let fx: Awaited<ReturnType<typeof bootstrapFixture>>;
+  const pins = ["fake-bootstrap-b", "fake-tools-ui", "optional-config"];
   beforeAll(async () => {
     await resetData();
+    // Start this bootstrap batch without grants from earlier install tests in this database.
+    await db.deleteFrom("extension_revision_grants").where("plugin", "in", pins).execute();
     fx = await bootstrapFixture([
       { bytes: toolsUi },
       { bytes: await packFake("fake-bootstrap-b") },
@@ -859,7 +889,11 @@ describe("引导插件（取代内置插件）", () => {
         bytes: await pluginTgz({
           manifest: { name: "optional-config" },
           extension: {
-            manifest: { config: { deployment: [{ path: "endpoint", secret: false, hot: false }] } },
+            manifest: {
+              config: {
+                deployment: [{ path: "endpoint", secret: false, hot: false }],
+              },
+            },
             entry: [
               'import { defineExtension, platformOnly } from "@capybara-hq/plugin-sdk";',
               'import { z } from "zod";',
@@ -881,6 +915,7 @@ describe("引导插件（取代内置插件）", () => {
       {
         extensions: [MODEL_FAKE],
         extensionPermissions: { autoApprove: false },
+        bootstrap: { approvedReviews: [await bootstrapPreseed(fx)] },
         extensionConfig: { "optional-config": { endpoint: "" } },
       },
       // fake-bootstrap-b 没有部署配置：待配置，内核照常启动
@@ -901,14 +936,15 @@ describe("引导插件（取代内置插件）", () => {
     expect(toolsUiRow).toEqual({ source: "install", state: "loaded" });
     expect(
       await db
-        .selectFrom("extension_permission_snapshots")
-        .select(["plugin", "source"])
+        .selectFrom("extension_revision_grants")
+        .select(["plugin", "source", "state"])
+        .where("plugin", "in", pins)
         .orderBy("plugin")
         .execute(),
     ).toEqual([
-      { plugin: "fake-bootstrap-b", source: "bootstrap" },
-      { plugin: "fake-tools-ui", source: "bootstrap" },
-      { plugin: "optional-config", source: "bootstrap" },
+      { plugin: "fake-bootstrap-b", source: "operator_config", state: "approved" },
+      { plugin: "fake-tools-ui", source: "operator_config", state: "approved" },
+      { plugin: "optional-config", source: "operator_config", state: "approved" },
     ]);
     const s3Row = await db
       .selectFrom("extension_replica_status")

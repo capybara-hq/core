@@ -148,6 +148,57 @@ describe("withFixturePurposes", () => {
     expect(FIXTURE_PURPOSES_SOURCE).not.toMatch(/__name|__vite|cov_|\$\{/);
   });
 
+  it("keeps a refined config object's refinements", () => {
+    const refined = {
+      ...definition(),
+      config: {
+        deployment: z
+          .object({ a: z.string().default(""), b: z.string().default("") })
+          .refine((v) => v.a === v.b, "a and b must match")
+          .default({ a: "", b: "" }),
+      },
+    };
+    const manifest = defineExtension(withFixturePurposes(refined) as never);
+    expect(lint(manifest).warnings).toEqual([]);
+    expect(manifest.config?.deployment?.safeParse({ a: "x", b: "y" }).success).toBe(false);
+  });
+
+  it("keeps an object's metadata and each field's own metadata", () => {
+    const deployment = z.object({
+      oauth: z
+        .object({ clientSecret: z.string().meta({ secret: true }) })
+        .meta({ platformOnly: true }),
+    });
+    const out = withFixturePurposes({ ...definition(), config: { deployment } }) as {
+      config: { deployment: typeof deployment };
+    };
+    const oauth = out.config.deployment.shape.oauth;
+    expect(oauth.meta()).toEqual({ platformOnly: true });
+    expect(oauth.shape.clientSecret.meta()).toMatchObject({
+      secret: true,
+      purpose: expect.anything(),
+    });
+  });
+
+  it("reaches the fields of an object behind prefault, keeping the prefault and its value", () => {
+    const deployment = z.object({
+      webhook: z
+        .object({
+          path: z.string().default("/hook"),
+          token: z.string().meta({ secret: true }).default("t"),
+        })
+        .prefault({}),
+    });
+    const out = withFixturePurposes({ ...definition(), config: { deployment } }) as {
+      config: { deployment: z.ZodType };
+    };
+    const manifest = defineExtension(out as never);
+    expect(lint(manifest).warnings).toEqual([]);
+    expect(out.config.deployment.parse({})).toEqual({
+      webhook: { path: "/hook", token: "t" },
+    });
+  });
+
   it("leaves the input unchanged", () => {
     const def = definition();
     const before = JSON.stringify({ ...def, config: undefined });

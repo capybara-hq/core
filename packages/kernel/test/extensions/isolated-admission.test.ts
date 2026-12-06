@@ -1,4 +1,6 @@
+import { configJsonSchema } from "@capybara-hq/plugin-sdk";
 import { expect, it } from "vitest";
+import { z } from "zod";
 import { OFFICIAL_MARKETPLACE_ID } from "../../src/catalog/publisher-policy.js";
 import type { DesiredExtension } from "../../src/extensions/installs.js";
 import {
@@ -47,6 +49,16 @@ it("validates declarative config and refuses arbitrary patterns, references and 
       "Unsupported isolated extension config schema",
     );
   }
+});
+
+it("validates a packaged deployment field with a permission purpose", () => {
+  const purpose = { en: "Selects the listener port", zh: "设置监听端口" };
+  const config = configJsonSchema(z.object({ port: z.number().meta({ purpose }) }));
+  expect(config).toMatchObject({ properties: { port: { purpose } } });
+  const schema = isolatedDeploymentSchema(config);
+  expect(schema.safeParse({}).success).toBe(false);
+  expect(schema.safeParse({ port: "8080" }).success).toBe(false);
+  expect(schema.parse({ port: 8080 })).toEqual({ port: 8080 });
 });
 
 it("refuses executable or recursive tool schema features before kernel registration", () => {

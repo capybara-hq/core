@@ -1,24 +1,22 @@
-import { extensionPointRefs, SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import {
+  extensionPointRefs,
+  type PluginExtensionSection,
+  SDK_VERSION,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { EXTENSION_ORG_COUNT_PAGE_SIZE } from "../admin/extensions.schemas.js";
-import { oweDeployedExtensionSync } from "../catalog/effect-work.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
-import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import {
-  ExtensionApprovals,
-  type PermissionSnapshot,
-  snapshotCovers,
-  writeSnapshot,
-} from "./approvals.js";
+import { ExtensionApprovals, type PermissionSnapshot } from "./approvals.js";
+import { revisionKey, servingKeysOf } from "./approved-permissions.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { readExtensionDbLoginStates } from "./db-login-state.js";
 import { ExtensionDbLogins } from "./db-logins.js";
@@ -31,7 +29,7 @@ import { type ExtensionInstallRow, ExtensionInstalls } from "./installs.js";
 import { ExtensionLifecycle, PLUGINS_CHANGED_TOPIC, STALE_RECONCILE_PERIODS } from "./lifecycle.js";
 import { PluginApproveLock } from "./locks.js";
 import { ExtensionPackageError, permissionSetOfPackage, readExtensionPackage } from "./package.js";
-import { buildPermissionSet, diffPermissions, type PermissionSet } from "./permission-set.js";
+import { buildPermissionSet, type PermissionSet, permissionKeys } from "./permission-set.js";
 import type { ExtensionOrgCounts } from "./permission-view.js";
 import {
   type AdminExtensionView,
@@ -45,6 +43,7 @@ import {
 import { PluginIcons } from "./plugin-icons.js";
 import { pluginItemsOf, sourceFields } from "./plugin-items.js";
 import { parseProviderConflict } from "./resolve.js";
+import { ExtensionRevisionApprovals, type RevisionFacts } from "./revision-approvals.js";
 import { type SingleProviderBlock, SingleProviderGuard } from "./single-provider.js";
 import type { ExtensionSource } from "./sources.js";
 
@@ -53,13 +52,6 @@ export { PLUGINS_CHANGED_TOPIC };
 /** 内容寻址的包 → 权限集合（包不可变，缓存安全；只作缓存，不是跨副本状态）。 */
 const PACKAGE_SET_CACHE_MAX = 256;
 
-/** Legacy snapshot input used while revision grant enforcement is in shadow mode. */
-export interface ApproveBody {
-  /** 安装记录的包；配置声明的插件为 null。 */
-  sha256: string | null;
-  reviewHash: string;
-}
-
 /** The kernel bus as the admin operations use it (publish only). */
 export interface PublishBus {
   publish(topic: string, payload: unknown): Promise<void>;
@@ -67,9 +59,6 @@ export interface PublishBus {
 
 /** The most client reports an extension view lists (the newest). */
 const CLIENT_REPORTS_SHOWN = 50;
-
-/** An install's legacy approval subject (opaque outside this file). */
-export type LegacyApprovalSubject = { readonly name: string; readonly version: string };
 
 /** The raw material for one extension in the admin console (before building the {@link AdminExtensionView}). */
 interface Subject {
@@ -85,6 +74,10 @@ interface Subject {
   configValid: boolean | null;
   /** Why the install record's package cannot be read (`set` is then empty). */
   broken?: string;
+  /** The reviewed section of the install record's package (its admission reads it). */
+  section?: PluginExtensionSection;
+  /** A config-declared extension's revision as its grant is keyed ({@link ExtensionHost}). */
+  facts?: RevisionFacts;
   /** 安装记录包里迁移 SQL 的审阅警告（配置声明为空）。 */
   warnings: PackageWarning[];
 }
@@ -117,15 +110,20 @@ function assertReadable(s: Subject): void {
 export class ExtensionAdmin {
   private readonly packageSets = new Map<
     string,
-    { set: PermissionSet; warnings: PackageWarning[]; provides: string[] }
+    {
+      set: PermissionSet;
+      warnings: PackageWarning[];
+      provides: string[];
+      section: PluginExtensionSection;
+    }
   >();
 
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** The super admin lock (identity/super-admin.ts): joins the transaction. */
-    @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
-    @Inject(PluginApproveLock) private readonly approveLock: PluginApproveLock,
+    @Inject(SuperAdminLock) readonly _adminLock: SuperAdminLock,
+    @Inject(PluginApproveLock) readonly _approveLock: PluginApproveLock,
     @Inject(ExtensionBlobs) private readonly blobs: ExtensionBlobs,
     @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
     @Inject(ExtensionApprovals) private readonly approvals: ExtensionApprovals,
@@ -147,9 +145,12 @@ export class ExtensionAdmin {
     /** The plugins' icons (admin catalog routes). */
     @Inject(PluginIcons) private readonly icons: PluginIcons,
     /** The plugin scope sync an approval of an enabled extension owes. */
-    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
+    @Inject(OutboxService) readonly _outbox: Pick<OutboxService, "add" | "addMany">,
     /** An approval wants the extension's login active; the view reads its state (split mode). */
     @Inject(ExtensionDbLogins) private readonly dbLogins: ExtensionDbLogins,
+    /** Whether each extension's revision is admitted by its own grant (`pending_approval`). */
+    @Inject(ExtensionRevisionApprovals)
+    private readonly revisionApprovals: Pick<ExtensionRevisionApprovals, "decideRevision">,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -208,94 +209,6 @@ export class ExtensionAdmin {
     }
   }
 
-  /**
-   * Web approval: re-checks the super admin under the lock, compares the reviewed package
-   * (`sha256`) and permission digest (`reviewHash`), writes the snapshot (source web) and the
-   * `extension.permissions_approved` audit; after the commit publishes `kernel.plugins.changed` (a
-   * failure only warns) and waits for one reconcile on this replica (other replicas converge through
-   * the bus, the periodic job catches lost messages). Returns the view after approval.
-   * - Unknown -> `extension.not_found`;
-   * - the install record's `sha256` differs from the current one, or `reviewHash` differs from the one
-   *   recomputed now -> `extension.approval_stale`; a config-declared extension's `sha256` must be
-   *   null (otherwise `validation_failed`);
-   * - the snapshot already covers the current permission set (nothing to approve, F-N) ->
-   *   `extension.not_pending` (a snapshot the bootstrap step wrote included: the pin is consent).
-   */
-  async approve(
-    actor: string,
-    name: string,
-    body: ApproveBody,
-    opts: { actorTokenId?: string } = {},
-  ): Promise<AdminExtensionView> {
-    const s = (await this.subjects(name))[0];
-    if (!s)
-      throw new ApiError(
-        "extension.not_found",
-        `Extension ${name} is not known to this deployment`,
-      );
-    assertReadable(s);
-    if (s.install === null && body.sha256 !== null) {
-      throw new ApiError(
-        "validation_failed",
-        `Extension ${name} is declared in the startup config; approve it with sha256 null`,
-      );
-    }
-    const stale = () =>
-      new ApiError(
-        "extension.approval_stale",
-        `The permissions of extension ${name} changed since they were reviewed; review them again`,
-      );
-    if (s.install !== null && body.sha256 !== s.install.sha256) throw stale();
-    if (body.reviewHash !== reviewHash(s.set, s.warnings)) throw stale();
-
-    await this.writeApproval(actor, name, s, opts.actorTokenId, stale);
-
-    try {
-      await this.bus.publish(PLUGINS_CHANGED_TOPIC, { plugin: name });
-    } catch (err) {
-      // 快照已写入；其他副本由周期 reconcile（T14）兜底
-      this.log.warn("cannot publish plugins.changed after approval", { plugin: name, err });
-    }
-    try {
-      await this.lifecycle.reconcile(`approved:${name}`);
-    } catch (err) {
-      this.log.error("loading approved plugins on this replica failed", { plugin: name, err });
-    }
-    return this.get(name);
-  }
-
-  /**
-   * The legacy approval of an install, for the permission approve route (plan task 1.4a): read
-   * outside any transaction (the package), then {@link writeLegacyApproval} inside the caller's,
-   * then {@link notifyApproved} after its commit. Undefined for an unknown or unreadable install.
-   */
-  async legacySubject(name: string): Promise<LegacyApprovalSubject | undefined> {
-    const s = (await this.subjects(name))[0];
-    return s && s.broken === undefined && s.install !== null ? s : undefined;
-  }
-
-  /**
-   * Writes the legacy snapshot in the caller's transaction (the permission approve route, which
-   * records the revision grant in the same one), under the same locks and checks as
-   * {@link approve}. Returns false when the snapshot already covers the permissions.
-   */
-  @Transactional({ propagation: "mandatory" })
-  async writeLegacyApproval(
-    actor: string,
-    name: string,
-    subject: LegacyApprovalSubject,
-    actorTokenId: string | undefined,
-    stale: () => ApiError,
-  ): Promise<boolean> {
-    try {
-      await this.writeApproval(actor, name, subject as Subject, actorTokenId, stale);
-      return true;
-    } catch (err) {
-      if (err instanceof ApiError && err.code === "extension.not_pending") return false;
-      throw err;
-    }
-  }
-
   /** After an approval committed: other replicas are told, this one reconciles. */
   async notifyApproved(name: string): Promise<void> {
     try {
@@ -308,60 +221,6 @@ export class ExtensionAdmin {
     } catch (err) {
       this.log.error("loading approved plugins on this replica failed", { plugin: name, err });
     }
-  }
-
-  @Transactional()
-  private async writeApproval(
-    actor: string,
-    name: string,
-    s: Subject,
-    actorTokenId: string | undefined,
-    stale: () => ApiError,
-  ): Promise<void> {
-    const db = this.db;
-    await this.adminLock.lockAndAuthorize(actor);
-    await this.approveLock.lock(name);
-    // The install may have moved to another package since the review (an upgrade): re-checked
-    // under its row lock
-    let enabled = s.install === null;
-    if (s.install !== null) {
-      const row = await db
-        .selectFrom("extension_installs")
-        .select(["sha256", "desired_state"])
-        .where("name", "=", name)
-        .forUpdate()
-        .executeTakeFirst();
-      if (row?.sha256 !== s.install.sha256) throw stale();
-      enabled = row.desired_state === "enabled";
-    }
-    const snapRow = await db
-      .selectFrom("extension_permission_snapshots")
-      .select(["version", "permissions"])
-      .where("plugin", "=", name)
-      .forUpdate()
-      .executeTakeFirst();
-    const snap = snapRow && {
-      version: snapRow.version,
-      permissions: snapRow.permissions as PermissionSet,
-    };
-    if (snapshotCovers(snap, s.set)) {
-      throw new ApiError(
-        "extension.not_pending",
-        `Extension ${name} ${s.version} has no new permissions awaiting approval`,
-      );
-    }
-    const { added, removed } = diffPermissions(snap?.permissions, s.set);
-    await writeSnapshot(db, name, s.version, s.set, {
-      source: "web",
-      approvedBy: actor,
-      ...(actorTokenId !== undefined && { actorTokenId }),
-      audit: { added, removed, sha256: s.install?.sha256 ?? null },
-    });
-    // the approval wants its database login active (split mode)
-    await this.dbLogins.desireOnGrant(name);
-    // Approving an enabled (or config-declared) extension lets replicas load it: a deploy, which
-    // owes its plugin's scope sync
-    if (enabled) await oweDeployedExtensionSync(this.outbox, db, name);
   }
 
   /** 配置声明 → 安装记录（与配置声明重名的安装记录不生效，不单列）。`only` 给出时只取这一个。 */
@@ -382,6 +241,7 @@ export class ExtensionAdmin {
         configurable: p.configurable,
         configValid: p.configValid,
         warnings: [],
+        facts: p.facts,
       }));
     if (only !== undefined && out.length > 0) return out;
     const rows = (await this.installs.list()).filter((r) => !taken.has(r.name) && wanted(r.name));
@@ -391,6 +251,7 @@ export class ExtensionAdmin {
         configurable: boolean;
         warnings: PackageWarning[];
         provides: string[];
+        section: PluginExtensionSection;
       };
       try {
         info = await this.packageInfo(r.sha256);
@@ -418,7 +279,7 @@ export class ExtensionAdmin {
         });
         continue;
       }
-      const { set, configurable, warnings, provides } = info;
+      const { set, configurable, warnings, provides, section } = info;
       out.push({
         name: r.name,
         source: "install",
@@ -429,6 +290,7 @@ export class ExtensionAdmin {
         configurable,
         configValid: null,
         warnings,
+        section,
       });
     }
     return out;
@@ -442,6 +304,7 @@ export class ExtensionAdmin {
     configurable: boolean;
     warnings: PackageWarning[];
     provides: string[];
+    section: PluginExtensionSection;
   }> {
     let cached = this.packageSets.get(sha256);
     if (!cached) {
@@ -453,6 +316,7 @@ export class ExtensionAdmin {
         set: permissionSetOfPackage(pkg),
         warnings: migrationWarnings(pkg.migrationSql, pkg.section.manifest.name),
         provides: extensionPointRefs(pkg.section.manifest.provides),
+        section: pkg.section,
       };
       if (this.packageSets.size >= PACKAGE_SET_CACHE_MAX) this.packageSets.clear();
       this.packageSets.set(sha256, cached);
@@ -554,6 +418,7 @@ export class ExtensionAdmin {
     }
     const { clients, reports } = await this.clientsOf(subjects, rows);
     const logins = this.dbLogins.split ? await readExtensionDbLoginStates(this.db, names) : null;
+    const { admitted, approvedKeys } = await this.admitted(subjects);
     return subjects.map((s) => {
       const of = items.get(s.name);
       const login = logins?.get(s.name);
@@ -584,7 +449,13 @@ export class ExtensionAdmin {
       };
       const replicas = rows.filter((r) => r.plugin === s.name);
       const snap = snapshots.get(s.name);
-      const { added, removed } = diffPermissions(snap?.permissions, s.set);
+      // against what the grants approved (the revision's own, else the install's approved one)
+      const approvedSet = new Set(approvedKeys.get(s.name) ?? []);
+      const keys = permissionKeys(s.set);
+      const added = keys.filter((k) => !approvedSet.has(k));
+      const removed = [...approvedSet].filter(
+        (k) => !keys.includes(k) && !k.startsWith("execution.full-access:"),
+      );
       const target = s.install?.sha256 ?? null;
       const configValid =
         s.configValid ??
@@ -633,7 +504,7 @@ export class ExtensionAdmin {
       const status = deriveExtensionStatus({
         source: s.source,
         desired: install && { sha256: install.sha256, state: install.desiredState },
-        pendingApproval: !snapshotCovers(snap, s.set),
+        pendingApproval: admitted.get(s.name) !== true,
         configValid,
         migratedSha: install?.migratedSha ?? null,
         replicas: replicas.map((r) => ({ state: r.state, reason: r.reason, sha256: r.sha256 })),
@@ -683,6 +554,89 @@ export class ExtensionAdmin {
         ...clientFields,
       };
     });
+  }
+
+  /**
+   * Whether each readable subject's revision is admitted by its own grant (the host's admission
+   * rule, {@link ExtensionRevisionApprovals.decideRevision}): an install's current revision, a
+   * config-declared extension's revision as the host keys it. Not admitted → `pending_approval`.
+   * Also the keys each subject's permissions are compared with (`added` / `removed`): its own live
+   * grant's serving keys, else the live grant of the install's approved revision; none: all added.
+   */
+  private async admitted(
+    subjects: Subject[],
+  ): Promise<{ admitted: Map<string, boolean>; approvedKeys: Map<string, string[]> }> {
+    const admitted = new Map<string, boolean>();
+    const approvedKeys = new Map<string, string[]>();
+    const installs = subjects.filter((s) => s.install !== null && s.broken === undefined);
+    const rows =
+      installs.length === 0
+        ? []
+        : await this.db
+            .selectFrom("extension_installs as i")
+            .innerJoin("extension_packages as p", "p.sha256", "i.sha256")
+            .select([
+              "i.name",
+              "i.catalog_item_id",
+              "i.approved_version",
+              "i.approved_sha512",
+              "p.sha512",
+            ])
+            .where(
+              "i.name",
+              "in",
+              installs.map((s) => s.name),
+            )
+            .execute();
+    const byName = new Map(rows.map((r) => [r.name, r]));
+    const own: { plugin: string; version: string; sha512: string }[] = [];
+    const approved: { plugin: string; version: string; sha512: string }[] = [];
+    for (const s of subjects) {
+      if (s.broken !== undefined) continue;
+      if (s.install === null) {
+        if (!s.facts) continue;
+        admitted.set(s.name, (await this.revisionApprovals.decideRevision(s.facts)).wouldServe);
+        const { revision } = s.facts;
+        if (revision.sha512 !== null) own.push({ ...revision, sha512: revision.sha512 });
+        continue;
+      }
+      const row = byName.get(s.name);
+      if (!row || !s.section) continue;
+      const decision = await this.revisionApprovals.decideRevision(
+        {
+          revision: { plugin: s.name, version: s.install.version, sha512: row.sha512 },
+          set: s.set,
+          section: s.section,
+          required: s.install.required,
+        },
+        { catalogItemId: row.catalog_item_id },
+      );
+      admitted.set(s.name, decision.wouldServe);
+      if (row.sha512 !== null) {
+        own.push({ plugin: s.name, version: s.install.version, sha512: row.sha512 });
+      }
+      if (row.approved_version !== null && row.approved_sha512 !== null) {
+        approved.push({
+          plugin: s.name,
+          version: row.approved_version,
+          sha512: row.approved_sha512,
+        });
+      }
+    }
+    const [ownKeys, approvedOnes] = await Promise.all([
+      servingKeysOf(this.db, own),
+      servingKeysOf(this.db, approved),
+    ]);
+    // the install's own revision's keys, else its approved revision's
+    for (const r of approved) {
+      const keys = approvedOnes.get(revisionKey(r));
+      if (keys) approvedKeys.set(r.plugin, keys);
+    }
+    for (const r of own) {
+      const keys = ownKeys.get(revisionKey(r));
+      if (keys) approvedKeys.set(r.plugin, keys);
+    }
+    return { admitted, approvedKeys };
   }
 
   /**

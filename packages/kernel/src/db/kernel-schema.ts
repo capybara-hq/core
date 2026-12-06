@@ -2007,6 +2007,12 @@ export interface ExtensionReplicaStatusTable {
    * none runs). Client code is delivered for the package a live replica serves.
    */
   serving_sha256: Generated<string | null>;
+  /**
+   * 0244: the sha512 of the revision this replica serves for the plugin (its grant's identity: an
+   * install's package digest, a config-declared archive's), null when none runs. The approval seam
+   * binds a replica to the grant of exactly this revision.
+   */
+  serving_sha512: Generated<string | null>;
   http_replica_id: string | null;
   heartbeat_at: Ts;
 }

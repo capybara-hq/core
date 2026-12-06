@@ -336,6 +336,20 @@ export class KernelLifecycle
     const bootstrapAgain =
       opts.bootstrap !== undefined && !mismatch && (await this.runBootstrap(opts.bootstrap.dir));
     this.checkpoint();
+    // The bootstrap review's grants before the host loads (plan task 1.5a): a matching
+    // `bootstrap.approvedReviews` preseed or `autoApprove` grants the batch now, so the
+    // config-declared extensions and required pins it covers are admitted in this start. The gate
+    // itself is enforced at the end of the start, after the second bootstrap pass
+    const reviewInput = async () => ({
+      manifest: opts.bootstrap !== undefined && !mismatch ? await this.manifest() : undefined,
+      dir: opts.bootstrap?.dir,
+      declared: !opts[KERNEL_FIXTURE_TRUST],
+      resolveFrom: opts.resolveFrom,
+    });
+    await this.bootstrapReview.atStart(await reviewInput());
+    this.checkpoint();
+    // no extension job runs on this replica before its enforcing start gate below
+    this.host.holdWorkers();
     // 配置声明 → 安装记录（C15 / C13）。安装记录的包在本副本同步到 extensionHost.dir 后导入，
     // 与运行中的 reconcile 走同一条路径；迁移由一个副本持锁执行（ensureMigrated，C16）
     await this.host.load({
@@ -392,6 +406,17 @@ export class KernelLifecycle
         this.log[w.level](w.message);
       }
     }
+    // The bootstrap review's start gate, enforcing, before any role part runs: a replica that
+    // will not serve consumes no queue (kernel or extension), runs no schedule and holds no
+    // channel connection. An extension's `ctx.bus` subscription made during the load already
+    // receives messages (the bus has no gate). The required pins and config-declared extensions are
+    // all known here; the pass after the bootstrap step's second pass checks again what that pass
+    // added (optional and builtin plugins, whose queue workers start with it), and a refusal there
+    // closes the kernel, stopping its roles.
+    await this.bootstrapReview.atStart({ ...(await reviewInput()), enforce: true });
+    this.checkpoint();
+    // the extension queue workers the load defined start only now
+    this.host.openWorkers();
     // The role parts (nest kernel spec §4): the worker role's queue consumers and schedules (the
     // start gate: their timers are armed at application bootstrap, but no tick runs before the
     // worker role opens the start gate here; the runOnStart jobs run then), the gateway role's
@@ -416,14 +441,12 @@ export class KernelLifecycle
       await this.extensionLifecycle.reconcile("bootstrap");
       this.checkpoint();
     }
-    // The bootstrap review's start gate (shadow mode until plan task 1.5a): a matching
-    // `bootstrap.approvedReviews` preseed and `autoApprove` grant the batch; a missing required
-    // approval is logged with the batch hash and the command, and never refuses the start
+    // The bootstrap review's start gate (plan task 1.5a): a matching `bootstrap.approvedReviews`
+    // preseed and `autoApprove` grant what the second pass added; a required revision without a
+    // serving grant refuses the start with the batch hash and the command, before it serves
     const reviewed = await this.bootstrapReview.atStart({
-      manifest: opts.bootstrap !== undefined && !mismatch ? await this.manifest() : undefined,
-      dir: opts.bootstrap?.dir,
-      declared: !opts[KERNEL_FIXTURE_TRUST],
-      resolveFrom: opts.resolveFrom,
+      ...(await reviewInput()),
+      enforce: true,
     });
     this.checkpoint();
     if (reviewed !== undefined && reviewed.granted > 0) {

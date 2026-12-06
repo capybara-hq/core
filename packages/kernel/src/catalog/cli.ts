@@ -11,7 +11,6 @@ import { ClientBuilds } from "../client/client-builds.service.js";
 import type { KernelConfig } from "../config/schema.js";
 import { createExtensionNet } from "../ctx/net.js";
 import { ApiError } from "../errors.js";
-import { planApprovals, snapshotCovers } from "../extensions/approvals.js";
 import { loadBootstrapManifest } from "../extensions/bootstrap-extra.js";
 import { type ExtensionCli, openExtensionCli } from "../extensions/cli.js";
 import { assertSecretsReachable } from "../extensions/host.js";
@@ -47,11 +46,11 @@ export type CliObjectStore = { store: ObjectStore } | { store: undefined; reason
  * extensions, so this runs only the provider's `setup` with a context that offers `config`,
  * `provide` and `net` (the kernel's guarded client, for the platform only; any other ctx access
  * fails). It uses a provider only when replicas would load it:
- * - a config-declared one: its permissions are approved and its deployment config is valid;
+ * - a config-declared one: its revision's own grant admits it and its deployment config is valid;
  * - else an install record desired enabled (e.g. the bootstrap plugin object-store-s3) whose
  *   reviewed manifest provides `object-store@1` and whose name no config-declared extension takes:
  *   a package with migrations has had them run for its sha256 (`migrated_sha`; the CLI never
- *   migrates), its package's permissions are covered by the approved snapshot (or `autoApprove`),
+ *   migrates), its revision's own grant admits it (the replicas' admission rule),
  *   the package syncs into `syncDir` (checked against its sha256), its module matches the reviewed
  *   manifest, and its deployment config is valid.
  * Config-declared providers are tried first, then install records by name.
@@ -62,7 +61,8 @@ export async function loadCliObjectStore(
     | "inspected"
     | "deploymentConfigs"
     | "deploymentConfigOf"
-    | "approvals"
+    | "declaredAdmission"
+    | "revisionApprovals"
     | "config"
     | "configIssues"
     | "installs"
@@ -84,15 +84,8 @@ export async function loadCliObjectStore(
   if (providers.length === 0 && installed.length === 0) {
     return { store: undefined, reason: "no object-store extension is declared or installed" };
   }
-  const autoApprove = cli.config.extensionPermissions.autoApprove;
-  const sets = new Map(cli.inspected.map((p) => [p.manifest.name, p.permissions]));
-  const snapshots = await cli.approvals.all();
-  const decisions = planApprovals(
-    cli.inspected.map((p) => p.manifest),
-    sets,
-    snapshots,
-    { autoApprove },
-  );
+  // the replicas' admission: each revision by its own grant
+  const decisions = await cli.declaredAdmission();
   const reasons: string[] = [];
   /** Runs `setup` with the restricted context; the store it provided, or undefined (reason noted). */
   const setUp = async (manifest: ExtensionManifest, config: unknown) => {
@@ -186,8 +179,17 @@ export async function loadCliObjectStore(
       reasons.push(`${d.name}: its package cannot be read`);
       continue;
     }
-    if (!autoApprove && !snapshotCovers(snapshots.get(d.name), set)) {
-      reasons.push(`${d.name} awaits permission approval`);
+    const grant = await cli.revisionApprovals.decideRevision(
+      {
+        revision: { plugin: d.name, version: d.version, sha512: d.sha512 },
+        set,
+        section: d.section,
+        required: d.required,
+      },
+      { catalogItemId: d.catalogItemId },
+    );
+    if (!grant.wouldServe) {
+      reasons.push(`${d.name} awaits permission approval (${grant.status})`);
       continue;
     }
     let manifest: ExtensionManifest;

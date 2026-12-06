@@ -48,14 +48,22 @@ beforeAll(async () => {
     packFakeBootstrapDir(),
   ]);
   work = await mkdtemp(join(tmpdir(), "capybara-plugins-"));
-  // The deployment's object store is a bootstrap plugin (the fake fake-object-store standing in for
-  // object-store-s3), as after compose init
-  const r = await runCliInProcess(
-    ["bootstrap", "--dir", boot.dir, "--manifest", boot.manifest],
-    testEnv(true, []),
-  );
-  if (r.code !== 0) throw new Error(`capybara bootstrap failed: ${r.stderr}`);
+  // Catalog imports use the object-store revision installed and approved during deployment init.
+  const paths = ["--dir", boot.dir, "--manifest", boot.manifest];
+  const env = testEnv(true, []);
+  const r = await runCliInProcess(["bootstrap", ...paths], env);
+  expect(r.code, r.stderr).toBe(0);
   await markFixtureObjectStoreVerified();
+  const review = await runCliInProcess(["bootstrap", "review", "--print-review", ...paths], env);
+  expect(review.code, review.stderr).toBe(0);
+  const hash = /^bootstrap:v1:[0-9a-f]{64}$/m.exec(review.stdout)?.[0];
+  if (!hash) throw new Error(`Missing bootstrap review hash: ${review.stdout}`);
+  const approval = await runCliInProcess(
+    ["bootstrap", "approve", "--review-hash", hash, ...paths],
+    env,
+  );
+  expect(approval.code, approval.stderr).toBe(0);
+  expect(approval.stdout).toMatch(/^fake-object-store .*: approved \(grant generation 1\)$/m);
 }, 180_000);
 afterAll(async () => {
   await Promise.all([

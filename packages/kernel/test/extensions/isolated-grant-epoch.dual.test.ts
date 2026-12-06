@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
@@ -11,7 +11,6 @@ import { ScopeWriter } from "../../src/catalog/scope-writer.js";
 import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { writeSnapshot } from "../../src/extensions/approvals.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import type { IsolatedInvocationGrant } from "../../src/extensions/isolated/authorization.js";
@@ -107,9 +106,8 @@ it("bounds a missed revocation and an epoch outage to 5 s on the sibling, and ke
       });
       const review = await cli.installs.ingest(null, bytes, { source: "file", ref: "revocation" });
       await cli.ops.install(name, review.sha256, null, undefined, { catalogItemId: itemId });
-      await writeSnapshot(db, name, review.version, await cli.packageSet(review.sha256), {
-        source: "auto",
-      });
+      // admission reads the revision's own grant
+      await grantPackageRevision(cli.app as never, bytes, { host: "available" });
       await cli.ops.enable(name, null);
     });
 

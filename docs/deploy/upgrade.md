@@ -461,7 +461,7 @@ docker compose exec api node /app/bin/capybara.mjs bootstrap approve --review-ha
 (or record that hash in `CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS` in `.env` as a JSON list). Until the
 enforcing release this changes nothing about what loads; after it, a required plugin without a grant
 keeps the deployment from serving. `CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS='[]'` turns the preseed off.
-On an isolation host (`docker/isolation-host`), init leaves the preseed to the kernel start, whose review includes the isolation supervisor (api has it, so the two commands above review the right host profile). `extensionPermissions.autoApprove` is refused in the official images.
+On an isolation host (`docker/isolation-host`), init has the isolation config like the serving roles, so it reviews and preseeds that host profile (the profile depends on isolation being configured, not on the supervisor's readiness; init never reaches the Engine). `extensionPermissions.autoApprove` is refused in the official images.
 
 The bootstrap step retries each package download a few times (about 8 seconds per package) when the
 registry fails transiently (a dropped connection, a timeout, HTTP 5xx); a 404, a refused connection

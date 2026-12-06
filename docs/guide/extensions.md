@@ -7,7 +7,8 @@ Every deployment gets a fixed set of plugins on in every organization: the requi
 
 ```bash
 pnpm capybara extensions install npm:@capybara-hq/plugin-todo   # or a local tgz: ../plugins/artifacts/plugins/capybara-hq-plugin-todo-<version>.tgz
-pnpm capybara extensions approve todo
+pnpm capybara extensions review todo     # prints the review and the exact approve command
+pnpm capybara extensions approve todo --review-hash <hash>
 pnpm capybara extensions enable todo
 pnpm capybara extensions list            # each extension's desired state and whether the replicas agree
 pnpm capybara extensions disable todo    # disable before uninstalling: pnpm capybara extensions uninstall todo

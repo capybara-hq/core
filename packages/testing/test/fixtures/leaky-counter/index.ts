@@ -10,8 +10,24 @@ export default defineExtension({
   provides: [],
   permissions: {
     http: [
-      { method: "POST", path: "/inc", access: "public" },
-      { method: "GET", path: "/count", access: "public" },
+      {
+        method: "POST",
+        path: "/inc",
+        access: "public",
+        purpose: {
+          en: "Test fixture: serves the route `POST /inc`",
+          zh: "测试夹具：提供路由 `POST /inc`",
+        },
+      },
+      {
+        method: "GET",
+        path: "/count",
+        access: "public",
+        purpose: {
+          en: "Test fixture: serves the route `GET /count`",
+          zh: "测试夹具：提供路由 `GET /count`",
+        },
+      },
     ],
   },
   setup(ctx) {

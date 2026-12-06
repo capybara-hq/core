@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
@@ -12,6 +13,7 @@ import {
   OBJECT_STORE_EXTENSION_POINT,
   type ObjectStore,
   type PluginExtensionSection,
+  POLICY_HOOK_KEY_PREFIX,
   parseExtensionPoint,
   SDK_VERSION,
   type StaticExtensionManifest,
@@ -103,18 +105,19 @@ import { packagePath } from "../packages/tgz.js";
 import { PLUGIN_READS_BACKEND } from "../plugin-reads/token.js";
 import { DeviceReports } from "../sandbox/device-reports.js";
 import { ShareLiveness } from "../shares/liveness.js";
+import { canonicalJson } from "../tools/canonical-json.js";
 import { EmbedTokens } from "../ui/embed-token.js";
 import type { UiActionHandler, UiQueryHandler, UiRender } from "../ui/registry.js";
 import {
+  type AdmissionGrant,
   type ApprovalDecision,
-  ExtensionApprovals,
+  admissionGrantOf,
   type PendingExtension,
-  type PermissionSnapshot,
-  planApprovals,
-  readSnapshots,
-  snapshotCovers,
-  withPreApproved,
+  planAdmission,
+  SERVING,
 } from "./approvals.js";
+import { revisionKey, revisionsLiveReplicasServe, servingKeysOf } from "./approved-permissions.js";
+import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionBlobIntegrityError } from "./blobs.js";
 import { deploymentConfigHash } from "./config-hash.js";
 import { type ConfigIssue, toIssues } from "./config-issues.js";
@@ -178,13 +181,7 @@ import {
 import { ExtensionUsageCounters, ExtensionUsageFlusher } from "./isolated/usage.js";
 import { parseLoadGate } from "./org-levels.js";
 import { declaredDisplayName, permissionSetOfSection, readMigrationSql } from "./package.js";
-import {
-  blockingKeys,
-  computePermissionSet,
-  type PermissionSet,
-  SETUP_CHECK_KEY_PREFIX,
-  UI_VIEW_KEY_PREFIX,
-} from "./permission-set.js";
+import { computePermissionSet, type PermissionSet } from "./permission-set.js";
 import { type ExtensionPointEntry, ExtensionRegistry } from "./registry.js";
 import {
   ExtensionResolveError,
@@ -193,7 +190,12 @@ import {
   providerConflictMessage,
   resolveExtensions,
 } from "./resolve.js";
-import { ExtensionRevisionApprovals } from "./revision-approvals.js";
+import {
+  ExtensionRevisionApprovals,
+  type RevisionFacts,
+  revisionDecision,
+} from "./revision-approvals.js";
+import { readLiveGrant } from "./revision-grants.js";
 import { RevisionReviews } from "./revision-review.js";
 import {
   type GrantSurface,
@@ -305,6 +307,8 @@ type IsolatedSource = {
   /** What the install's grant admits beside the isolated server (plan task 1.3b). */
   grant?: IsolatedSectionGrant;
   digest?: string;
+  /** A config-declared archive's lowercase hex sha512: the identity its revision grant has. */
+  sha512?: string;
   migrationSql?: Awaited<ReturnType<typeof readMigrationSql>>;
   displayName?: LocalizedName;
   npmName?: string;
@@ -351,6 +355,7 @@ async function importEntries(
         section,
         root,
         digest: sha256,
+        sha512: snapshot.sha512,
         migrationSql,
         ...(displayName && { displayName }),
         ...(typeof packageJson.name === "string" && { npmName: packageJson.name }),
@@ -391,6 +396,12 @@ export interface InspectedExtension {
   permissions: PermissionSet;
   /** The plugin.json `displayName` of the module's plugin directory, if any. */
   displayName: LocalizedName | null;
+  /**
+   * The revision its grant is keyed by and what its decision reads: the archive's sha512 and
+   * section (the same identity the bootstrap review grants), or a fixture's
+   * ({@link declaredRevisionFacts}).
+   */
+  facts: RevisionFacts;
 }
 
 /** 计算各插件的权限集合（按插件名索引）。 */
@@ -416,6 +427,42 @@ async function permissionSets(
 }
 
 /**
+ * The revision of a config-declared extension as admission and its grant see it. A configured
+ * archive is identified by its lowercase hex sha512 and reviewed by its section: the same identity
+ * and inputs the bootstrap review grants (`BootstrapReviewService.collect` reads the archive with
+ * the same `readConfiguredExtensionPackage`). A repository test fixture (`KERNEL_FIXTURE_TRUST`,
+ * never reachable from config or the CLI) has no archive: its identity is the sha512 of its name,
+ * version and canonical permission set, so a fixture whose permissions change needs a new grant
+ * like an archive would, and its section is derived from its module manifest.
+ */
+export function declaredRevisionFacts(
+  manifest: ExtensionManifest,
+  set: PermissionSet,
+  isolated: Pick<IsolatedSource, "section" | "sha512"> | undefined,
+): RevisionFacts {
+  if (isolated?.sha512 !== undefined) {
+    return {
+      revision: { plugin: manifest.name, version: manifest.version, sha512: isolated.sha512 },
+      set,
+      section: isolated.section,
+      required: true,
+    };
+  }
+  const sha512 = createHash("sha512")
+    .update(canonicalJson({ fixture: manifest.name, version: manifest.version, set }))
+    .digest("hex");
+  return {
+    revision: { plugin: manifest.name, version: manifest.version, sha512 },
+    set,
+    section: {
+      ...((manifest as { client?: unknown }).client !== undefined && { client: {} }),
+      manifest: { config: { deployment: set.config.deployment } },
+    } as unknown as RevisionFacts["section"],
+    required: true,
+  };
+}
+
+/**
  * The single-provider extension points `manifest` provides that `others` already provide, with
  * those providers (a `conflict` pending's {@link PendingExtension.conflicts}).
  */
@@ -434,7 +481,7 @@ function conflictsOf(
     .filter((c) => c.providers.length > 0);
 }
 
-/** The replica status reason of a pending extension (`new` / `added` are both `approval`). */
+/** The replica status reason of a pending extension (a grant that does not serve: `approval`). */
 function pendingReasonOf(p: PendingExtension): PendingReason {
   return p.reason === "dependency" || p.reason === "conflict" ? p.reason : "approval";
 }
@@ -459,8 +506,8 @@ function warnPending(log: KernelDeps["log"], p: PendingExtension): void {
     return;
   }
   log.warn(
-    "extension not loaded: permissions awaiting approval (a super admin approves it in the admin console, or run `capybara extensions review`, then `capybara extensions approve <name>`; running replicas load it without a restart)",
-    { plugin: p.plugin, version: p.version, reason: p.reason, added: p.added, removed: p.removed },
+    "extension not loaded: its revision has no serving grant (a super admin approves its permission review in the admin console, or run `capybara extensions review`, then the `capybara extensions approve <name> --review-hash <hash>` it prints; a config-declared extension or required bootstrap plugin is approved with `capybara bootstrap review` and `capybara bootstrap approve --review-hash <hash>`; running replicas load it without a restart)",
+    { plugin: p.plugin, version: p.version, status: p.status, detail: p.detail },
   );
 }
 
@@ -589,6 +636,8 @@ export interface DeclaredExtensionInfo {
   displayName: LocalizedName | null;
   /** The extension points the manifest provides, in declared order. */
   provides: string[];
+  /** Its revision as its grant is keyed and decided ({@link declaredRevisionFacts}). */
+  facts: RevisionFacts;
 }
 
 /** The extension sources of {@link ExtensionHost.load}, loaded in this order (see {@link ExtensionSource}). */
@@ -611,6 +660,11 @@ interface Activation {
   migrationsDir: string | undefined;
   set: PermissionSet;
   decision: ApprovalDecision;
+  /**
+   * Its admission by its own grant, as last decided (a retry of a pending config-declared
+   * extension decides it again, {@link activatePendingNow}).
+   */
+  grant: AdmissionGrant;
   /** 配置声明的插件出错直接抛（内核启动失败）；安装记录只记 failed，其余照常。 */
   fatal: boolean;
   /** Install records: migrate under the lock (see {@link InstalledExtensionLoader.migrate}) instead of migrating under the schema lock directly. */
@@ -677,10 +731,11 @@ export class ExtensionHost {
    * setup, no Redis (for `capybara migrate`). Like `load()` it checks secret markers first
    * (`assertSecretsReachable`); if any extension has a problem, none is migrated.
    * Returns every extension that declares migrations, with the files applied this time.
-   * The same permission snapshot gate as `load()`: extensions pending approval (and those whose
-   * `requires` only they satisfy) are not migrated and are reported through `onPending`; needs the
-   * kernel migrations to have run (reads `extension_permission_snapshots`). With `autoApprove` all are
-   * migrated and no snapshot is written (`load()` writes snapshots).
+   * The same admission as `load()`: an extension whose revision has no serving grant of its own (and
+   * those whose `requires` only such extensions satisfy) is not migrated and is reported through
+   * `onPending`; needs the kernel migrations to have run (reads `extension_revision_grants`). The
+   * realms are decided for the configured host profile (`isolationConfigured`), as the bootstrap
+   * review grants them.
    */
   static async migrateOnly(
     specifiers: string[],
@@ -693,7 +748,8 @@ export class ExtensionHost {
       migrationTimeoutMs?: number;
       packageCacheDir?: string;
       maxPackageBytes?: number;
-      autoApprove?: boolean;
+      /** `extensionHost.isolation` is configured (the host profile the realms are decided for). */
+      isolationConfigured?: boolean;
       onPending?: (pending: PendingExtension[]) => void;
       /** The one-shot conversion to split roles ran (`extensionProvisioning` with its URL). */
       onConversion?: (report: SplitConversionReport) => void;
@@ -728,15 +784,31 @@ export class ExtensionHost {
       opts.onConversion?.(report);
     }
     let toMigrate = ordered;
-    if (!opts.autoApprove && ordered.length > 0) {
+    if (ordered.length > 0) {
       const sets = await permissionSets(ordered, dirs, isolation);
       const raw = createDb(opts.dbUrl, 1, () => {}, { connectTimeoutMs: opts.connectTimeoutMs });
-      let decisions: ApprovalDecision[];
+      const host = opts.isolationConfigured ? "available" : "not_configured";
+      const grants = new Map<string, AdmissionGrant>();
       try {
-        decisions = planApprovals(ordered, sets, await readSnapshots(kernelDb(raw)));
+        for (const manifest of ordered) {
+          const facts = declaredRevisionFacts(
+            manifest,
+            sets.get(manifest.name) as PermissionSet,
+            isolation.get(manifest.name),
+          );
+          const own = await readLiveGrant(kernelDb(raw), {
+            ...facts.revision,
+            sha512: facts.revision.sha512 as string,
+          });
+          grants.set(
+            manifest.name,
+            admissionGrantOf(revisionDecision(facts, { own }, host, autoGrantRefusal())),
+          );
+        }
       } finally {
         await raw.destroy();
       }
+      const decisions = planAdmission(ordered, grants);
       const pending = decisions.flatMap((d) => (d.action === "pending" ? [d.pending] : []));
       if (pending.length > 0) opts.onPending?.(pending);
       const skip = new Set(pending.map((p) => p.plugin));
@@ -834,6 +906,7 @@ export class ExtensionHost {
         manifest: inspected,
         dir,
         permissions: sets.get(manifest.name) as PermissionSet,
+        facts: declaredRevisionFacts(manifest, sets.get(manifest.name) as PermissionSet, source),
         displayName: source
           ? (source.displayName ?? null)
           : ((await declaredDisplayName(dir, manifest.name)).displayName ?? null),
@@ -923,7 +996,7 @@ export class ExtensionHost {
   /** 配置声明插件的清单与权限集合（含未加载的；后台列表与网页批准用）。 */
   private readonly declaredInfo = new Map<
     string,
-    { source: "config"; manifest: ExtensionManifest; set: PermissionSet }
+    { source: "config"; manifest: ExtensionManifest; set: PermissionSet; facts: RevisionFacts }
   >();
   /**
    * Config-declared extensions' display names, read from their plugin directory's plugin.json at
@@ -974,7 +1047,6 @@ export class ExtensionHost {
      * extension's effective deployment config (the startup config plus the fields stored in PG, C10).
      */
     @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
-    @Inject(ExtensionApprovals) private readonly approvals: ExtensionApprovals,
     /** This replica's load status table (`extension_replica_status`): every load result writes a row. */
     @Inject(ReplicaStatusStore) private readonly status: ReplicaStatusStore,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
@@ -1036,14 +1108,14 @@ export class ExtensionHost {
     @Inject(ConfiguredExtensionDbIdentity)
     private readonly dbIdentity: ExtensionDbIdentity = singleModeIdentity(config.get().db),
     /**
-     * Shadow revision approvals (plan task 1.2b): reported at start, never refusing. Absent in a
-     * hand-built host, which then reports nothing.
+     * Revision approvals (plan task 1.5a): every admission decides by the revision's own grant.
+     * A host without them (a hand-built one that passes none) admits nothing: it fails closed.
      */
     @Optional()
     @Inject(ExtensionRevisionApprovals)
     private readonly revisionApprovals?: Pick<
       ExtensionRevisionApprovals,
-      "startGate" | "installedRevision" | "promoteIfCurrent"
+      "startGate" | "installedRevision" | "promoteIfCurrent" | "decideRevision"
     >,
     /** Kernel tests only: enforce revocation before plan task 1.5a (`REVOCATION_ENFORCEMENT`). */
     @Optional() @Inject(REVOCATION_ENFORCEMENT) revocationEnforcement?: boolean,
@@ -1245,6 +1317,11 @@ export class ExtensionHost {
       leases: this.revisionLeases,
       registrationsChanged: (plugin) => this.registry.registrationsChanged(plugin),
       runWorkers: c.roles.includes("worker"),
+      // extension queue workers wait for the start gate ({@link openWorkers})
+      startWorker: (run) => {
+        if (this.workersOpen) run();
+        else this.pendingWorkers.push(run);
+      },
       log,
     };
     this.registry.onChange(() => {
@@ -1263,10 +1340,9 @@ export class ExtensionHost {
 
   /**
    * `extensionPermissions.autoApprove` (development and tests only): an `auto` revision grant for
-   * the install's current revision when it has none, then its promotion, so a test deployment
-   * holds the grants the enforcing cutover (plan task 1.5a) admits by. Shadow mode: the legacy
-   * snapshot still governs, and a grant that cannot be recorded (missing purposes, a revoked
-   * grant) is logged once per revision and never holds the load.
+   * the install's current revision when it has none, then its promotion, before admission decides
+   * by it. A grant that cannot be recorded (missing purposes, a revoked grant, a production
+   * process) is logged once per revision; the revision then waits for review like any other.
    */
   private async autoGrantInstall(name: string): Promise<void> {
     if (!this.revisionApprovals || !this.revisionReviews) return;
@@ -1310,7 +1386,102 @@ export class ExtensionHost {
     }
   }
 
-  /** `extensionPermissions.autoApprove` (development and trials only; see `planApprovals`). */
+  /**
+   * `extensionPermissions.autoApprove` for a repository test fixture declared in the startup config
+   * (`KERNEL_FIXTURE_TRUST` only): an `auto` grant for its fixture revision
+   * ({@link declaredRevisionFacts}) through the one automatic path (`RevisionReviews.autoGrant`,
+   * refused in production). A configured archive is granted with the bootstrap batch instead
+   * (`BootstrapReviewService.atStart`, before the host loads).
+   */
+  private async autoGrantFixture(facts: RevisionFacts): Promise<void> {
+    if (
+      !this.autoApprove ||
+      !this.revisionReviews ||
+      this.options[KERNEL_FIXTURE_TRUST] === undefined
+    )
+      return;
+    const { revision } = facts;
+    try {
+      const outcome = await this.revisionReviews.autoGrant({
+        revision: { ...revision, sha512: revision.sha512 as string },
+        // a fixture's section carries only what the execution decision reads
+        pkg: { section: facts.section as never },
+        set: facts.set,
+        approvalScope: { mode: "all" },
+      });
+      if (outcome.status === "skipped") {
+        const key = `${revision.plugin}@${revision.version}:${revision.sha512}`;
+        if (!this.autoGrantSkipsLogged.has(key)) {
+          this.autoGrantSkipsLogged.add(key);
+          this.log.warn("automatic revision grant skipped (extensionPermissions.autoApprove)", {
+            plugin: revision.plugin,
+            version: revision.version,
+            reason: outcome.reason,
+          });
+        }
+      }
+    } catch (err) {
+      if (!this.closed) {
+        this.log.warn("automatic revision grant failed", { plugin: revision.plugin, err });
+      }
+    }
+  }
+
+  /**
+   * Whether a revision is admitted by its own grant ({@link ExtensionRevisionApprovals.decideRevision},
+   * the one rule). A host without revision approvals admits nothing; a grant that cannot be read
+   * is not admitted either (fail closed), with the read error as its detail.
+   */
+  private async admissionOf(
+    facts: RevisionFacts,
+    install?: Parameters<ExtensionRevisionApprovals["decideRevision"]>[1],
+  ): Promise<AdmissionGrant & { unavailable?: true }> {
+    if (!this.revisionApprovals) {
+      return {
+        status: "missing_grant",
+        wouldServe: false,
+        detail: "this extension host has no revision approvals, so it admits no revision",
+      };
+    }
+    try {
+      return admissionGrantOf(await this.revisionApprovals.decideRevision(facts, install));
+    } catch (err) {
+      if (this.closed) throw err;
+      this.log.warn("reading the revision grant for admission failed", {
+        plugin: facts.revision.plugin,
+        err,
+      });
+      return {
+        status: "missing_grant",
+        wouldServe: false,
+        unavailable: true,
+        detail: "The revision's grant could not be read; retried at the next convergence",
+      };
+    }
+  }
+
+  /**
+   * The admission of the config-declared extensions `manifests` (their grants; fixtures granted
+   * first under `autoApprove`), by name.
+   */
+  private async declaredAdmission(
+    manifests: readonly ExtensionManifest[],
+    sets: ReadonlyMap<string, PermissionSet>,
+  ): Promise<Map<string, AdmissionGrant>> {
+    const out = new Map<string, AdmissionGrant>();
+    for (const manifest of manifests) {
+      const facts = declaredRevisionFacts(
+        manifest,
+        sets.get(manifest.name) as PermissionSet,
+        this.declaredIsolation.get(manifest.name),
+      );
+      await this.autoGrantFixture(facts);
+      out.set(manifest.name, await this.admissionOf(facts));
+    }
+    return out;
+  }
+
+  /** `extensionPermissions.autoApprove` (development and tests only; it records `auto` grants). */
   private get autoApprove(): boolean {
     return this.config.get().extensionPermissions.autoApprove;
   }
@@ -1342,6 +1513,7 @@ export class ExtensionHost {
         source: "config",
         manifest: p.manifest,
         set: p.permissions,
+        facts: p.facts,
       });
       if (p.displayName) this.declaredDisplayNames.set(p.manifest.name, p.displayName);
       const valid = configValid.get(p.manifest.name);
@@ -1447,22 +1619,16 @@ export class ExtensionHost {
 
     const sets = await permissionSets(ordered, dirs, this.declaredIsolation);
     this.noteDeclared(ordered, sets);
-    const approvals = this.approvals;
     if (this.autoApprove) {
       this.log.warn(
-        "extensionPermissions.autoApprove is ON: plugin permissions are approved automatically without review; never enable this in production",
+        "extensionPermissions.autoApprove is ON: plugin revisions are granted automatically without review; never enable this in production",
       );
     }
-    const snapshots: Map<string, PermissionSnapshot> =
-      ordered.length > 0 || p.installs ? await approvals.all() : new Map();
-    const decisions = new Map(
-      planApprovals(ordered, sets, snapshots, {
-        autoApprove: this.autoApprove,
-      }).map((d) => [d.plugin, d]),
-    );
+    const grants = await this.declaredAdmission(ordered, sets);
+    const decisions = new Map(planAdmission(ordered, grants).map((d) => [d.plugin, d]));
 
     for (const manifest of ordered) {
-      await this.activate(approvals, {
+      await this.activate({
         manifest,
         source: this.sourceOf(manifest.name) as ExtensionSource,
         isolated: this.declaredIsolation.get(manifest.name),
@@ -1474,6 +1640,7 @@ export class ExtensionHost {
           manifest,
           decisions.get(manifest.name) as ApprovalDecision,
         ),
+        grant: grants.get(manifest.name) as AdmissionGrant,
         fatal: true,
       });
     }
@@ -1500,10 +1667,9 @@ export class ExtensionHost {
       }
     }
     if (deferred.length > 0) {
-      await this.loadDeferred(deferred, dirs, urls, snapshots, approvals, installProviders);
+      await this.loadDeferred(deferred, dirs, urls, installProviders);
     }
     await this.refreshPolicyExpectations(desired ?? []);
-    if (p.installs) void this.reportShadowStartGate();
 
     const orphans = Object.keys(this.extensionConfig).filter((k) => !this.sources.has(k));
     if (orphans.length > 0) {
@@ -1636,44 +1802,6 @@ export class ExtensionHost {
     }
   }
 
-  /** The last shadow report logged by this replica (a log de-duplication, not state). */
-  private lastShadowReport: string | undefined;
-
-  /**
-   * Shadow mode (plan task 1.2b, rollout fence until 1.5a): what the enforcing start gate would
-   * decide from revision grants, reported in the log after the start and after each install
-   * convergence, when it changes. The legacy snapshots govern; this never refuses, never blocks
-   * the start (it runs after it, reading packages in the background) and its failures only warn.
-   * An info line, not a warning: until the first reviews (plan tasks 1.3a and 1.3c) every install
-   * is listed. Config-declared extensions have no stored package digest and are left to the
-   * bootstrap review (1.3c) and the cutover preflight (1.5a).
-   */
-  private async reportShadowStartGate(): Promise<void> {
-    try {
-      if (!this.revisionApprovals) return;
-      const gate = await this.revisionApprovals.startGate();
-      if (this.closed) return;
-      const name = (d: (typeof gate.pending)[number]) =>
-        `${d.revision.plugin}@${d.revision.version} (${d.status}, legacy ${d.legacy})`;
-      const report = {
-        missingRequired: gate.missingRequired.map(name),
-        pending: gate.pending.map(name),
-        diverging: gate.diverging.length,
-      };
-      const digest = JSON.stringify(report);
-      if (digest === this.lastShadowReport) return;
-      this.lastShadowReport = digest;
-      if (report.missingRequired.length > 0 || report.pending.length > 0) {
-        this.log.info(
-          "shadow revision grants: the enforcing start gate would hold these back",
-          report,
-        );
-      }
-    } catch (err) {
-      if (!this.closed) this.log.warn("shadow revision grant decisions failed", { err });
-    }
-  }
-
   /**
    * Records each config-declared extension's display name from its plugin directory's plugin.json
    * (spec §2.2); an invalid plugin.json only warns (no display name).
@@ -1758,8 +1886,6 @@ export class ExtensionHost {
       pending: {
         plugin: manifest.name,
         version: manifest.version,
-        added: decision.added,
-        removed: decision.removed,
         reason: "dependency",
         blockedBy: missing.map((extensionPoint) => ({
           extensionPoint,
@@ -2167,8 +2293,6 @@ export class ExtensionHost {
       this.notePending({
         plugin: c.d.name,
         version: c.d.version,
-        added: [],
-        removed: [],
         reason,
         blockedBy: (c.manifest.requires ?? []).map((extensionPoint) => ({
           extensionPoint,
@@ -2198,13 +2322,36 @@ export class ExtensionHost {
     // 4. 按拓扑序逐个：权限闸门 → 配置 → 迁移 → setup → 登记（替换旧实例）
     const order = resolveExtensions([...base(), ...accepted.map((a) => a.manifest)], SDK_VERSION);
     const byName = new Map(accepted.map((c) => [c.d.name, c]));
-    const approvals = this.approvals;
-    const snapshots = await approvals.all();
     const activated = new Set<string>();
     for (const m of order) {
       const c = byName.get(m.name);
       if (!c) continue;
       if (this.closed) throw new Error(CLOSED_DURING_LOAD);
+      // admission by the revision's own grant; `autoApprove` records an `auto` grant first (a
+      // required install of the bootstrap pin is granted with the bootstrap batch instead, which
+      // autoGrantInstall skips; one a super admin moved off its pin is granted here)
+      if (this.autoApprove) await this.autoGrantInstall(m.name);
+      const grant = await this.admissionOf(
+        {
+          revision: { plugin: c.d.name, version: c.d.version, sha512: c.d.sha512 },
+          set: c.set,
+          section: c.d.section,
+          required: c.d.required,
+        },
+        { catalogItemId: c.d.catalogItemId },
+      );
+      if (grant.unavailable) {
+        await this.writeStatus({
+          plugin: c.d.name,
+          version: c.d.version,
+          sha256: c.d.sha256,
+          source: "install",
+          state: "pending",
+          reason: GRANT_UNAVAILABLE,
+          detail: grant.detail ?? null,
+        });
+        continue;
+      }
       const isolated = tiers.get(m.name) === "isolated";
       const a: Activation = {
         manifest: c.manifest,
@@ -2221,15 +2368,16 @@ export class ExtensionHost {
         entryUrl: c.entryUrl,
         migrationsDir: c.migrationsDir,
         set: c.set,
-        decision: { plugin: m.name, action: "pending" } as unknown as ApprovalDecision,
+        decision: { plugin: m.name, action: "load" },
+        grant,
         fatal: false,
         migrate: () => loader.migrate(c.d, c.migrationsDir, this.abort.signal),
         ...(!isolated && { importModule: () => this.importInstalled(c) }),
       };
-      a.decision = this.decidePending(m.name, a, snapshots, installProviders);
+      a.decision = this.decidePending(m.name, a, installProviders);
       const old = this.registry.current(m.name);
       // 安装记录不受信任：启动时 setup 同样限时（I3），挂住的 setup 不卡住内核启动；配置声明的启动时不限
-      const inst = await this.activate(approvals, a, this.reloadSetupTimeoutMs());
+      const inst = await this.activate(a, this.reloadSetupTimeoutMs());
       if (inst) {
         this.executionTier.set(m.name, isolated ? "isolated" : "trusted");
         activated.add(m.name);
@@ -2258,8 +2406,6 @@ export class ExtensionHost {
       this.notePending({
         plugin: d.name,
         version: d.version,
-        added: [],
-        removed: [],
         reason: "conflict",
         conflicts: [{ extensionPoint: lost.extensionPoint, providers: [lost.winner] }],
       });
@@ -2448,8 +2594,6 @@ export class ExtensionHost {
     deferred: ExtensionManifest[],
     dirs: Map<string, string>,
     urls: Map<string, string>,
-    snapshots: Map<string, PermissionSnapshot>,
-    approvals: ExtensionApprovals,
     installProviders: Map<ExtensionPointRef, string[]>,
   ): Promise<void> {
     if (this.closed) throw new Error(CLOSED_DURING_LOAD);
@@ -2461,6 +2605,7 @@ export class ExtensionHost {
     const deferredSets = await permissionSets(deferred, dirs, this.declaredIsolation);
     this.noteDeclared(deferred, deferredSets);
     const sets = new Map([...loaded.map((i) => [i.name, i.permissions] as const), ...deferredSets]);
+    const grants = await this.declaredAdmission(deferred, deferredSets);
     const blockedProvides = new Set(blocked.flatMap((m) => m.provides));
     const readyProvides = new Set(ready.flatMap((m) => m.provides));
     for (const m of blocked) {
@@ -2480,7 +2625,7 @@ export class ExtensionHost {
             ...blocked.filter((b) => b.provides.includes(extensionPoint)).map((b) => b.name),
           ],
         }));
-      await this.activate(approvals, {
+      await this.activate({
         manifest: m,
         source: "config",
         isolated: this.declaredIsolation.get(m.name),
@@ -2491,37 +2636,25 @@ export class ExtensionHost {
         decision: {
           plugin: m.name,
           action: "pending",
-          pending: {
-            plugin: m.name,
-            version: m.version,
-            added: [],
-            removed: [],
-            reason: "dependency",
-            blockedBy,
-          },
+          pending: { plugin: m.name, version: m.version, reason: "dependency", blockedBy },
         },
+        grant: grants.get(m.name) as AdmissionGrant,
         fatal: true,
       });
     }
     const loadable = deferred.filter((m) => !blocked.includes(m));
     if (loadable.length === 0) return;
     const all = resolveExtensions([...loaded.map((i) => i.manifest), ...loadable], SDK_VERSION);
-    const decisions = new Map(
-      planApprovals(
-        all,
-        sets,
-        withPreApproved(
-          snapshots,
-          loaded.map((i) => i.manifest),
-          sets,
-        ),
-        { autoApprove: this.autoApprove },
-      ).map((d) => [d.plugin, d]),
-    );
+    // the running extensions keep their admission
+    const allGrants = new Map<string, AdmissionGrant>([
+      ...loaded.map((i) => [i.name, SERVING] as const),
+      ...grants,
+    ]);
+    const decisions = new Map(planAdmission(all, allGrants).map((d) => [d.plugin, d]));
     const names = new Set(loadable.map((m) => m.name));
     for (const manifest of all) {
       if (!names.has(manifest.name)) continue;
-      await this.activate(approvals, {
+      await this.activate({
         manifest,
         source: "config",
         isolated: this.declaredIsolation.get(manifest.name),
@@ -2529,11 +2662,13 @@ export class ExtensionHost {
         entryUrl: urls.get(manifest.name) as string,
         migrationsDir: this.declaredMigrationDirectory(manifest, dirs),
         set: sets.get(manifest.name) as PermissionSet,
-        // 同一批里的提供方可能刚记为待配置：依赖方改为待定，不让启动失败
+        // a provider in the same batch may have just been recorded as waiting for config: its
+        // dependents wait too instead of failing the start
         decision: this.blockedByUnloaded(
           manifest,
           decisions.get(manifest.name) as ApprovalDecision,
         ),
+        grant: grants.get(manifest.name) as AdmissionGrant,
         fatal: true,
       });
     }
@@ -2586,13 +2721,28 @@ export class ExtensionHost {
   }
 
   /**
-   * 写本副本的加载状态；失败只记 warn（状态是给后台看的，不影响加载）。这一行的版本没加载成（failed / pending）
-   * 而本副本仍有别的版本在跑时，记下那个版本（`servingVersion`，后台同时显示「新版失败、旧版仍在服务」）。
+   * Writes this replica's load status; a failure only warns (the status is for the admin console
+   * and never affects the load). When this row's version did not load (failed / pending) while
+   * another version still runs here, that version is recorded (`servingVersion`: the console shows
+   * the new version failing while the old one still serves).
    * `servingSha256` is the package this replica actually serves for the plugin (client code follows
    * it, client extensions spec §9.3): the row's own package when loaded; for a failed / pending row
    * the package of the instance still running here (an older one, or the row's own package when it
    * stays loaded, e.g. beside a provider conflict), else null.
    */
+  /**
+   * The sha512 of the config-declared revision this replica serves for `plugin` (its grant's
+   * identity, {@link declaredRevisionFacts}): the activation that loaded the current instance.
+   * Null when nothing runs here or the plugin is an install.
+   */
+  private servedDeclaredSha512(plugin: string, serving: boolean): string | null {
+    const a = this.declaredActivations.get(plugin);
+    if (!serving || a === undefined || this.registry.current(plugin)?.source !== "config") {
+      return null;
+    }
+    return declaredRevisionFacts(a.manifest, a.set, a.isolated).revision.sha512;
+  }
+
   private async writeStatus(s: ExtensionLoadStatus): Promise<void> {
     const waiting = s.state === "failed" || s.state === "pending";
     const cur = waiting ? this.registry.current(s.plugin) : undefined;
@@ -2606,6 +2756,12 @@ export class ExtensionHost {
           : s.state === "loaded"
             ? s.sha256
             : (cur?.sha256 ?? null),
+      // a config-declared extension's served revision (an install's is its package's digest): the
+      // activation that loaded the instance serving here, if any
+      servingSha512:
+        s.servingSha512 !== undefined
+          ? s.servingSha512
+          : this.servedDeclaredSha512(s.plugin, s.state === "loaded" || cur !== undefined),
     };
     if (s.source === "install") {
       if (s.state === "unloaded") this.installRows.delete(s.plugin);
@@ -2624,7 +2780,6 @@ export class ExtensionHost {
    * available until the new instance registers. Tier transitions drain before replacement.
    */
   private async activate(
-    approvals: ExtensionApprovals,
     a: Activation,
     setupTimeoutMs?: number,
   ): Promise<ExtensionInstance | undefined> {
@@ -2705,7 +2860,8 @@ export class ExtensionHost {
     const parsed = readConfig && schema ? parseLoadGate(schema, raw) : undefined;
     if (a.source !== "install") this.configValidity.set(name, parsed?.success ?? true);
     if (decision.action === "pending") {
-      // 待批准：不校验配置、不迁移、不 setup；配置合法时仍登记其中的密钥，避免日志泄露
+      // awaiting approval: no config check, migration or setup; a valid config's secrets are still
+      // registered so the log never leaks them
       if (parsed?.success) this.reportSecrets(schema, parsed.data);
       const before = this.pendingPlugins.find((p) => p.plugin === name);
       this.notePending(decision.pending);
@@ -2713,41 +2869,21 @@ export class ExtensionHost {
       // 每个周期都会重新判定：同一版本、同一原因只告警一次
       if (
         before?.version !== decision.pending.version ||
-        before.reason !== decision.pending.reason
+        before.reason !== decision.pending.reason ||
+        before.status !== decision.pending.status
       ) {
         warnPending(this.log, decision.pending);
       }
       const reason = pendingReasonOf(decision.pending);
-      await this.writeStatus({ ...base, state: "pending", reason, detail: null });
+      await this.writeStatus({
+        ...base,
+        state: "pending",
+        reason,
+        detail: decision.pending.detail ?? null,
+      });
       return undefined;
     }
     this.dropPending(name);
-    if (a.source === "install" && this.autoApprove) await this.autoGrantInstall(name);
-    // 权限放行在部署配置之前记下（autoApprove 的快照不因待配置而缺失，后台不会把待配置显示成待批准）
-    if (decision.changed) {
-      if (decision.autoApprove) {
-        await approvals.approve(name, manifest.version, a.set, { source: "auto" });
-        this.log.warn("plugin permissions auto-approved (extensionPermissions.autoApprove)", {
-          plugin: name,
-          version: manifest.version,
-          added: decision.added,
-        });
-      } else {
-        // 权限变少、不变（版本变了）或只多出视图（ui.view:*，不卡加载）：直接加载，快照跟上当前清单。
-        // 补进视图不写审计（与 autoApprove 一样，Ruling A4），只记日志
-        const updated = await approvals.refresh(name, manifest.version, a.set);
-        const merged = decision.added.filter(
-          (k) => k.startsWith(UI_VIEW_KEY_PREFIX) || k.startsWith(SETUP_CHECK_KEY_PREFIX),
-        );
-        if (updated && merged.length > 0 && blockingKeys(decision.added).length === 0) {
-          this.log.info("plugin ui views and setup checks merged into the permission snapshot", {
-            plugin: name,
-            version: manifest.version,
-            merged,
-          });
-        }
-      }
-    }
     if (schema && parsed) {
       if (!parsed.success) {
         // Report schema paths and issue kinds only, since custom messages can expose input values.
@@ -2905,8 +3041,9 @@ export class ExtensionHost {
   }
 
   /**
-   * 后台撤销被替换的旧实例（排空在途调用，最多 `extensionHost.drainSeconds`）：不挡住本副本后续的生命周期操作。
-   * close() 等它们（最多 lifecycleWaitMs）。
+   * Retires a replaced instance in the background (draining in-flight calls, at most
+   * `extensionHost.drainSeconds`) without blocking this replica's later lifecycle operations.
+   * close() waits for them (at most lifecycleWaitMs).
    */
   private retire(old: ExtensionInstance): void {
     const p = this.disposeQuietly(old, this.drainMs()).finally(() => {
@@ -2919,15 +3056,17 @@ export class ExtensionHost {
     this.retiring.set(old, p);
   }
 
-  /** 记下配置声明插件的清单与权限集合（安装记录不在这里）。 */
+  /** Records the config-declared plugins' manifests and permission sets (not the installs). */
   private noteDeclared(manifests: ExtensionManifest[], sets: Map<string, PermissionSet>): void {
     for (const m of manifests) {
       const source = this.sourceOf(m.name);
       if (source !== "config") continue;
+      const set = sets.get(m.name) as PermissionSet;
       this.declaredInfo.set(m.name, {
         source,
         manifest: m,
-        set: sets.get(m.name) as PermissionSet,
+        set,
+        facts: declaredRevisionFacts(m, set, this.declaredIsolation.get(m.name)),
       });
     }
   }
@@ -2950,6 +3089,7 @@ export class ExtensionHost {
           (schema ? parseLoadGate(schema, this.extensionConfig[name] ?? {}).success : true),
         displayName: this.declaredDisplayNames.get(name) ?? null,
         provides: extensionPointRefs(d.manifest.provides),
+        facts: d.facts,
       };
     });
   }
@@ -3015,22 +3155,38 @@ export class ExtensionHost {
       if (loader) {
         await this.applyInstalls(loader, desired, false);
         if (this.pendingActivations.size > 0) await this.activatePendingNow();
-        void this.reportShadowStartGate();
       }
       await this.refreshPolicyExpectations(desired);
     });
   }
 
-  /** Policy expectations follow approval and deployment state for every execution tier. */
+  /**
+   * Policy expectations follow the grants and deployment state for every execution tier: the
+   * mounts the live grant of each desired install's and config-declared extension's revision serves
+   * (`permissions.hooks.policy:<mount>`).
+   */
   private async refreshPolicyExpectations(desired: readonly DesiredExtension[]) {
-    const snapshots = await this.approvals.all();
-    const names = new Set([...this.declaredInfo.keys(), ...desired.map(({ name }) => name)]);
-    const next = new Map<string, readonly string[]>();
-    for (const name of names) {
-      const mounts = snapshots.get(name)?.permissions.permissions.policyHooks ?? [];
-      if (mounts.length > 0) next.set(name, [...mounts]);
+    const db = kernelDb(this.deps.db);
+    // the desired revisions, and the ones live replicas still serve (an upgrade waiting for
+    // review keeps serving the old one, whose policy hooks stay expected)
+    // (only for a plugin the deployment still wants: a disabled one stops being expected at once)
+    const wanted = new Set([...this.declaredInfo.keys(), ...desired.map((d) => d.name)]);
+    const revisions = [
+      ...[...this.declaredInfo.values()].map((d) => d.facts.revision),
+      ...desired.map((d) => ({ plugin: d.name, version: d.version, sha512: d.sha512 })),
+      ...(await revisionsLiveReplicasServe(db)).filter((r) => wanted.has(r.plugin)),
+    ].flatMap((r) => (r.sha512 === null ? [] : [{ ...r, sha512: r.sha512 }]));
+    const keys = await servingKeysOf(db, revisions);
+    const next = new Map<string, Set<string>>();
+    for (const r of revisions) {
+      for (const key of keys.get(revisionKey(r)) ?? []) {
+        if (!key.startsWith(POLICY_HOOK_KEY_PREFIX)) continue;
+        const mounts = next.get(r.plugin) ?? new Set<string>();
+        mounts.add(key.slice(POLICY_HOOK_KEY_PREFIX.length));
+        next.set(r.plugin, mounts);
+      }
     }
-    this.policyExpected = next;
+    this.policyExpected = new Map([...next].map(([name, mounts]) => [name, [...mounts].sort()]));
   }
 
   /**
@@ -3045,16 +3201,22 @@ export class ExtensionHost {
   }
 
   /**
-   * 待定的配置声明插件（{@link pendingActivations}）：重读快照，按启动时同一套判定（{@link planApprovals}，
-   * 另加「必需能力此刻要有生效的提供方」）逐个处理；能加载的走与启动相同的加载流程（部署配置、迁移、setup，
-   * setup 时限 `extensionHost.reloadSetupTimeoutSeconds`），失败只记 failed、留着下次重试（T13 → T14 交接）；
-   * 仍被依赖阻塞的改记 pending / dependency。反复直到不动点（加载一个可能放行依赖它的），
-   * 最后对新提供的能力做依赖方连锁（与 {@link reload} 相同）。
+   * The pending config-declared plugins ({@link pendingActivations}): reads their grants again and
+   * decides each by the start's rules ({@link planAdmission}, plus "a required capability has a
+   * live provider now"). One that can load goes through the start's load (deployment config,
+   * migrations, setup within `extensionHost.reloadSetupTimeoutSeconds`); a failure is only
+   * recorded as failed and retried later (T13 → T14 handoff); one still blocked by a dependency is
+   * recorded as pending / dependency. Repeats until nothing changes (loading one may admit its
+   * dependents), then cascades to the dependents of the newly provided capabilities (as
+   * {@link reload} does).
    */
   private async activatePendingNow(): Promise<string[]> {
     if (this.pendingActivations.size === 0) return [];
-    const approvals = this.approvals;
-    const snapshots = await approvals.all();
+    // each pending declaration's grant, read again (a bootstrap approval may have granted it)
+    for (const [name, a] of this.pendingActivations) {
+      const facts = this.declaredInfo.get(name)?.facts;
+      if (facts) a.grant = await this.admissionOf(facts);
+    }
     const activated: string[] = [];
     /** 本次已经试过且失败的：同一次不再重试（下一次 converge 再试）。 */
     const failedNow = new Set<string>();
@@ -3063,7 +3225,7 @@ export class ExtensionHost {
       for (const [name, a] of [...this.pendingActivations]) {
         if (this.closed) throw new Error("plugin host is closed");
         if (failedNow.has(name)) continue;
-        const decision = this.decidePending(name, a, snapshots);
+        const decision = this.decidePending(name, a);
         if (decision.action === "pending") {
           await this.stillPending(a, decision.pending);
           continue;
@@ -3071,11 +3233,7 @@ export class ExtensionHost {
         this.pendingActivations.delete(name);
         this.dropPending(name);
         try {
-          await this.activate(
-            approvals,
-            { ...a, decision, fatal: false },
-            this.reloadSetupTimeoutMs(),
-          );
+          await this.activate({ ...a, decision, fatal: false }, this.reloadSetupTimeoutMs());
         } catch (e) {
           if (this.closed) throw e;
           // 配置声明的插件迁移 / setup 出错时 activate 抛错（启动时内核失败）；运行中只记 failed
@@ -3095,7 +3253,8 @@ export class ExtensionHost {
           progress = true;
           this.log.info("approved plugin loaded", { plugin: name });
         } else {
-          // 加载失败（迁移、setup）或待配置：留着，下一次 converge 重试（同一次不再试）
+          // a failed load (migration, setup) or one waiting for config: kept, retried by the next
+          // converge (not again in this one)
           if (!this.pendingActivations.has(name)) this.pendingActivations.set(name, a);
           failedNow.add(name);
         }
@@ -3112,27 +3271,25 @@ export class ExtensionHost {
   }
 
   /**
-   * 待批准插件此刻的判定：已生效的（同名实例除外：升级时按新权限集合比对快照）视为已批准；必需能力没有生效的
-   * 提供方时仍待定（dependency）。`providers` 给出能力 → 声明提供它但没生效的安装记录（填 blockedBy）。
+   * The admission of a pending extension now: its own grant ({@link Activation.grant}), the running
+   * extensions (other instances of the same name aside: an upgrade is decided by its own grant)
+   * keeping theirs; a required extension point without a running provider leaves it pending
+   * (dependency). `providers` maps an extension point to the install records that declare it but
+   * did not take effect (for `blockedBy`).
    */
   private decidePending(
     name: string,
     a: Activation,
-    snapshots: Map<string, PermissionSnapshot>,
     providers: Map<ExtensionPointRef, string[]> = this.installProvides,
   ): ApprovalDecision {
     const loaded = this.registry.all().filter((i) => i.name !== name);
-    const manifests = loaded.map((i) => i.manifest);
-    const sets = new Map([
-      ...loaded.map((i) => [i.name, i.permissions] as const),
-      [name, a.set] as const,
+    const grants = new Map<string, AdmissionGrant>([
+      ...loaded.map((i) => [i.name, SERVING] as const),
+      [name, a.grant] as const,
     ]);
-    const decision = planApprovals(
-      [...manifests, a.manifest],
-      sets,
-      withPreApproved(snapshots, manifests, sets),
-      { autoApprove: this.autoApprove },
-    ).find((d) => d.plugin === name) as ApprovalDecision;
+    const decision = planAdmission([...loaded.map((i) => i.manifest), a.manifest], grants).find(
+      (d) => d.plugin === name,
+    ) as ApprovalDecision;
     if (decision.action === "pending") return decision;
     const provided = new Set(loaded.flatMap((i) => [...i.provided.keys()]));
     const missing = (a.manifest.requires ?? []).filter((c) => !provided.has(c));
@@ -3143,8 +3300,6 @@ export class ExtensionHost {
       pending: {
         plugin: name,
         version: a.manifest.version,
-        added: decision.added,
-        removed: decision.removed,
         reason: "dependency",
         blockedBy: missing.map((extensionPoint) => ({
           extensionPoint,
@@ -3161,13 +3316,16 @@ export class ExtensionHost {
     };
   }
 
-  /** 仍不能加载的待批准插件：原因变了（如已批准、只剩依赖阻塞）时更新待批准清单与副本状态。 */
+  /**
+   * A pending plugin that still cannot load: when its reason changed (approved, now only blocked
+   * by a dependency) its pending entry and replica status are updated.
+   */
   private async stillPending(a: Activation, p: PendingExtension): Promise<void> {
     const at = this.pendingPlugins.findIndex((x) => x.plugin === p.plugin);
     const before = at >= 0 ? this.pendingPlugins[at] : undefined;
     if (at >= 0) this.pendingPlugins[at] = p;
     else this.pendingPlugins.push(p);
-    if (before?.reason === p.reason) return;
+    if (before?.reason === p.reason && before.status === p.status) return;
     const reason = pendingReasonOf(p);
     await this.writeStatus({
       plugin: p.plugin,
@@ -3176,7 +3334,7 @@ export class ExtensionHost {
       source: a.source,
       state: "pending",
       reason,
-      detail: null,
+      detail: p.detail ?? null,
     });
   }
 
@@ -3344,6 +3502,17 @@ export class ExtensionHost {
           !authority.signal.aborted &&
           !this.closed &&
           this.registry.current(name) === active;
+        // a config-declared extension's exact revision, its grant's identity
+        const { version: declaredVersion, sha512: declaredSha512 } = declaredRevisionFacts(
+          spec.manifest,
+          spec.permissions,
+          spec.isolated,
+        ).revision;
+        // no digest: nothing is admitted (fail closed)
+        const declaredRevision =
+          declaredSha512 === null
+            ? undefined
+            : { version: declaredVersion, sha512: declaredSha512 };
         const authorize = (orgId?: string) => {
           if (!current()) return Promise.resolve(undefined);
           const scope = orgId === undefined ? { plugin: name } : { plugin: name, orgId };
@@ -3352,6 +3521,7 @@ export class ExtensionHost {
             (await readIsolatedGrant(db, {
               plugin: name,
               installedSha: spec.source === "install" ? spec.sha256 : undefined,
+              ...(spec.source !== "install" && { revision: declaredRevision }),
               permissions: spec.permissions,
               orgId,
             })) &&
@@ -4022,10 +4192,58 @@ export class ExtensionHost {
     if (tier !== (spec.isolated ? "isolated" : "trusted")) {
       throw new Error("The cached extension revision no longer passes trust admission");
     }
-    const snapshots = await this.approvals.all();
-    if (!snapshotCovers(snapshots.get(name), spec.permissions)) {
-      throw new Error("The cached extension revision no longer has its approved permissions");
+    const grant = await this.admissionOf(
+      {
+        revision: { plugin: name, version: revision.version, sha512: revision.sha512 },
+        set: spec.permissions,
+        section: revision.section,
+        required: revision.required,
+      },
+      { catalogItemId: revision.catalogItemId },
+    );
+    if (!grant.wouldServe) {
+      throw new Error(
+        `The cached extension revision is no longer admitted by its grant: ${grant.detail ?? grant.status}`,
+      );
     }
+  }
+
+  /**
+   * A config-declared extension's reload is admitted by its grant like its first load: a
+   * cascade or a config change never reloads a revision whose grant no longer serves it.
+   */
+  private async assertDeclaredAdmitted(spec: InstanceSpec): Promise<void> {
+    const name = spec.manifest.name;
+    const facts =
+      this.declaredInfo.get(name)?.facts ??
+      declaredRevisionFacts(spec.manifest, spec.permissions, spec.isolated);
+    const grant = await this.admissionOf(facts);
+    if (!grant.wouldServe) {
+      throw new Error(
+        `The config-declared extension is no longer admitted by its grant: ${grant.detail ?? grant.status}`,
+      );
+    }
+  }
+
+  /**
+   * Extension queue workers run at once, unless the kernel start held them ({@link holdWorkers})
+   * until its start gate opened ({@link openWorkers}).
+   */
+  private workersOpen = true;
+  private pendingWorkers: (() => void)[] = [];
+
+  /** The kernel start, before the load: extension queue workers wait for {@link openWorkers}. */
+  holdWorkers(): void {
+    this.workersOpen = false;
+  }
+
+  /**
+   * The start gate opened (the kernel start, after the bootstrap review's enforcing gate, before
+   * the role parts): the extension queue workers defined so far start, and later ones at once.
+   */
+  openWorkers(): void {
+    this.workersOpen = true;
+    for (const run of this.pendingWorkers.splice(0)) run();
   }
 
   /** 新建实例并原子替换、撤销旧实例（不做连锁）。 */
@@ -4034,6 +4252,7 @@ export class ExtensionHost {
     const spec = this.specs.get(plugin);
     if (!spec) throw new Error(`plugin ${plugin} has never been loaded in this process`);
     if (spec.source === "install") await this.assertCurrentInstall(spec);
+    else await this.assertDeclaredAdmitted(spec);
     const available = new Set(
       this.registry
         .all()

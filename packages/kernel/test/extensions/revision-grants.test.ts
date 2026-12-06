@@ -17,6 +17,7 @@ import {
   fullAccessKey,
   type NewRevisionGrant,
   purposesDigest,
+  type RevisionGrant,
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
@@ -528,6 +529,93 @@ describe("state transitions", () => {
     ).resolves.toMatchObject({ generation: 2, authority: "operator" });
   });
 
+  it.each(["test", "production"])(
+    "a person's review supersedes an automatic grant (NODE_ENV=%s)",
+    async (env) => {
+      const rev = revision(`supersede-auto-${env}`, "1.0.0");
+      const auto = await grants.record(
+        grant(rev, { source: "auto", approvedBy: null, reviewHash: "auto" }),
+      );
+      expect(auto).toMatchObject({ generation: 1, authority: "auto" });
+      // a key revoked from the automatic generation stays revoked in the review's
+      const key = auto.keys[0] as string;
+      await grants.revokeKeys(rev, [key], "admin");
+      const nodeEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = env;
+      try {
+        const person = await grants.record(grant(rev, { reviewHash: "person" }));
+        expect(person).toMatchObject({
+          generation: 2,
+          authority: "super_admin",
+          state: "partially_revoked",
+          disabledKeys: [key],
+        });
+        expect((await grants.history(rev)).map((g) => [g.generation, g.state])).toEqual([
+          [1, "retired"],
+          [2, "partially_revoked"],
+        ]);
+      } finally {
+        process.env.NODE_ENV = nodeEnv;
+      }
+    },
+  );
+
+  it("restores only what was reviewed: another revocation since refuses the restore", async () => {
+    const rev = revision("restore-bound", "1.0.0");
+    const first = await grants.record(grant(rev));
+    const [a, b] = first.keys as [string, string];
+    const revoked = await grants.revokeKeys(rev, [a], "admin");
+    // reviewed with `a` revoked; the super admin revokes `b` before the operator restores
+    await grants.revokeKeys(rev, [b], "admin");
+    await expect(
+      grants.restoreKeys(rev, [a], null, {
+        generation: revoked.generation,
+        disabledKeys: revoked.disabledKeys,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    const now = (await grants.get(rev)) as RevisionGrant;
+    const restored = await grants.restoreKeys(rev, [a], null, {
+      generation: now.generation,
+      disabledKeys: now.disabledKeys,
+    });
+    expect(restored).toMatchObject({ state: "partially_revoked", disabledKeys: [b] });
+  });
+
+  it("reopens a grant revoked key by key with its revocations: it stays revoked", async () => {
+    const rev = revision("reopen-keys", "1.0.0");
+    const first = await grants.record(grant(rev, { reviewHash: "first" }));
+    await grants.revokeKeys(rev, first.keys, "admin");
+    expect((await grants.get(rev))?.state).toBe("revoked");
+    // a plain review reopens it, but restores nothing: every key stays revoked
+    const reopened = await grants.record(grant(rev, { reviewHash: "second" }));
+    expect(reopened).toMatchObject({ generation: 2, state: "revoked" });
+    expect([...reopened.disabledKeys].sort()).toEqual([...first.keys].sort());
+  });
+
+  it("replaces a live generation afresh: revocations carry over, retirements do not", async () => {
+    const rev = revision("replace-fresh", "1.0.0");
+    const first = await grants.record(
+      grant(rev, { reviewHash: "first", approvedBy: null, source: "operator_cli" }),
+    );
+    const key = first.keys[0] as string;
+    const revoked = await grants.revokeKeys(rev, [key], null);
+    const next = await txHost.run(() =>
+      grants.replaceApprovalScope(
+        grant(rev, { reviewHash: "second", approvedBy: null, source: "operator_cli" }),
+        revoked,
+        undefined,
+        { fresh: true },
+      ),
+    );
+    // a review never restores a revoked key: restoring is its own flow
+    expect(next).toMatchObject({
+      generation: 2,
+      state: "partially_revoked",
+      disabledKeys: [key],
+      retiredKeys: [],
+    });
+  });
+
   it("opens the next generation for a new review after revocation, keeping the history", async () => {
     const rev = revision("rereview", "1.0.0");
     await grants.record(grant(rev, { reviewHash: "first" }));
@@ -600,6 +688,33 @@ describe("install revisions", () => {
     });
     await grants.setCandidate("installed", null);
     expect((await grants.installRevisions("installed")).candidate).toBeUndefined();
+  });
+
+  it("moves the install to a replacement born revoked once its keys are restored", async () => {
+    await seedInstall(raw, "replace-restore", "1.0.0");
+    const rev = revision("replace-restore", "1.0.0");
+    const operator = { approvedBy: null, source: "operator_cli" as const };
+    const first = await grants.record(grant(rev, { reviewHash: "first", ...operator }));
+    await grants.promote(rev);
+    const kept = first.keys[0] as string;
+    const revoked = await grants.revokeKeys(rev, [kept], null);
+    // the replacing review has only `kept`: the carried revocation covers every key
+    const born = await txHost.run(() =>
+      grants.replaceApprovalScope(
+        grant(rev, {
+          reviewHash: "second",
+          ...operator,
+          purposes: purposes.filter((p) => p.key === kept),
+        }),
+        revoked,
+        undefined,
+        { fresh: true },
+      ),
+    );
+    expect(born).toMatchObject({ generation: 2, state: "revoked", disabledKeys: [kept] });
+    expect((await grants.installRevisions("replace-restore")).approved?.generation).toBe(1);
+    await grants.restoreKeys(rev, [kept], null, { generation: 2, disabledKeys: [kept] });
+    expect((await grants.installRevisions("replace-restore")).approved?.generation).toBe(2);
   });
 
   it("keeps a candidate another request set when promoting a different revision", async () => {

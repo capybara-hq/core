@@ -5,7 +5,7 @@ import { type CatalogItemView, CatalogService } from "../catalog/catalog.service
 import { CatalogRequestsService, type CatalogRequestView } from "../catalog/requests.service.js";
 import type { ScopeSyncOp } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
-import { approvedPluginsQuery } from "../extensions/approved-permissions.js";
+import { installHasLiveGrant } from "../extensions/approved-permissions.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import type { HintPublisher } from "../invalidation/audiences.js";
 import { PLATFORM_ADMINS_TOPIC } from "../invalidation/hints.js";
@@ -400,7 +400,7 @@ function disabledExtensionRows(kdb: KernelDb) {
     .where("i.disabled", "=", false)
     .where("i.scope", "<>", "optional")
     .where("e.desired_state", "=", "disabled")
-    .where("e.name", "in", approvedPluginsQuery(kdb.db));
+    .where((eb) => installHasLiveGrant(eb, "e"));
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

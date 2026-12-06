@@ -1190,9 +1190,7 @@ describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own
             status: "awaiting_acknowledgement",
             decision: {
               status: "awaiting_acknowledgement",
-              legacy: "approved",
               wouldServe: false,
-              diverges: true,
               missingPurposes: [],
               uncoveredForcing: { server: ["host.no-isolation"] },
             },

@@ -143,8 +143,19 @@ const DEFINE_CALL = /(?<![\w$.])defineExtension\(/g;
  * `withFixturePurposes` (embedded from {@link FIXTURE_PURPOSES_SOURCE}); `undefined` when the code
  * calls no `defineExtension` (an entry that is never loaded as an extension).
  */
+/** An import of `withFixturePurposes` from the testing package, as a checked-in fixture writes it. */
+const FIXTURE_PURPOSES_IMPORT =
+  /^import\s*\{\s*withFixturePurposes\s*\}\s*from\s*["']@capybara-hq\/testing(?:\/fixture-purposes)?["'];?[^\n]*\n/m;
+
 function entryWithFixturePurposes(code: string): string | undefined {
   if (!new RegExp(DEFINE_CALL.source).test(code)) return undefined;
+  if (/\bwithFixturePurposes\b/.test(code)) {
+    // the source already applies it (a checked-in fixture's code): its import of the testing
+    // package does not resolve inside the packed plugin, so the same function is embedded instead,
+    // once (a second declaration of it would not parse)
+    const stripped = code.replace(FIXTURE_PURPOSES_IMPORT, "");
+    return [FIXTURE_PURPOSES_SOURCE, stripped].join("\n");
+  }
   return [
     FIXTURE_PURPOSES_SOURCE,
     "const defineFixtureExtension = (def) => defineExtension(withFixturePurposes(def));",
@@ -774,4 +785,25 @@ export async function bootstrapFixture(
     packages,
     cleanup: () => rm(dir, { recursive: true, force: true }),
   };
+}
+
+/**
+ * The `bootstrap.approvedReviews` preseed of a fresh deployment for a bootstrap fixture (no grant
+ * on another revision of a pinned plugin yet): the batch hash `capybara bootstrap review` prints,
+ * so a test kernel without `extensionPermissions.autoApprove` passes the start gate with its pins
+ * granted as operator (config), as the quickstart does (plan task 1.3f).
+ */
+export async function bootstrapPreseed(
+  fixture: { manifest: BootstrapManifest; packages: { name: string; tgz: Uint8Array }[] },
+  host: "available" | "not_configured" = "not_configured",
+): Promise<string> {
+  const { bootstrapPinInputs, freshBootstrapReview } = await import(
+    "../../src/extensions/bootstrap-review.js"
+  );
+  // the packages are in the manifest's order (their names are the npm names)
+  const archives = new Map(
+    fixture.manifest.plugins.map((e, i) => [e.name, fixture.packages[i]?.tgz as Uint8Array]),
+  );
+  const inputs = await bootstrapPinInputs(fixture.manifest, archives, 64 * 1024 * 1024);
+  return freshBootstrapReview(inputs, host).hash;
 }

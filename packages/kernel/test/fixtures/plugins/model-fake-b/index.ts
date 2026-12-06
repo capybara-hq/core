@@ -4,6 +4,7 @@ import {
   type ModelInfo,
   type ModelProvider,
 } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 
 /**
  * b-1 / b-2 声明的参数：五档 effort（默认 high，与 model-fake 的档位集合不同）和一个厂商专有参数。
@@ -42,22 +43,24 @@ export interface FakeBProvider extends ModelProvider {
   listModelsCalls: number;
 }
 
-export default defineExtension({
-  name: "model-fake-b",
-  version: "0.1.0",
-  sdk: "^0.1.0-rc.0",
-  provides: [MODEL_PROVIDER_EXTENSION_POINT_V2],
-  setup(ctx) {
-    const provider: FakeBProvider = {
-      listModelsCalls: 0,
-      async listModels() {
-        provider.listModelsCalls++;
-        return [info("b-1"), info("b-2")];
-      },
-      stream() {
-        throw new Error("model-fake-b does not stream");
-      },
-    };
-    ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, provider);
-  },
-});
+export default defineExtension(
+  withFixturePurposes({
+    name: "model-fake-b",
+    version: "0.1.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [MODEL_PROVIDER_EXTENSION_POINT_V2],
+    setup(ctx) {
+      const provider: FakeBProvider = {
+        listModelsCalls: 0,
+        async listModels() {
+          provider.listModelsCalls++;
+          return [info("b-1"), info("b-2")];
+        },
+        stream() {
+          throw new Error("model-fake-b does not stream");
+        },
+      };
+      ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, provider);
+    },
+  }),
+);

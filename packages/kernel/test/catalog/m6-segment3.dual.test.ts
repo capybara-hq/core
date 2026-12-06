@@ -30,7 +30,7 @@ import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
-import { bootstrapFixture, packFake } from "../helpers/plugin-packages.js";
+import { bootstrapFixture, bootstrapPreseed, packFake } from "../helpers/plugin-packages.js";
 import { enableExtensions, eventsOf, PW, waitFor, waitForTerminal } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
 import { bundlePlugin, mcpTemplate, SVG_ICON, skillPlugin, templatePlugin } from "./packages.js";
@@ -327,6 +327,7 @@ describe("M6 第三段双副本验收（平台目录）", () => {
       config: {
         auth: { cookieSecure: false },
         extensionPermissions: { autoApprove: false },
+        bootstrap: { approvedReviews: [await bootstrapPreseed(bootstrap)] },
         extensionHost: { dir: pluginsDir, reconcileIntervalSeconds: 2 },
         packages: { npmRegistry: reg.url },
         marketplaces: {

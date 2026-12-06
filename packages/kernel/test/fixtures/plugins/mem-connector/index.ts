@@ -7,6 +7,7 @@ import {
   type InputForm,
   type ToolSpec,
 } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 import { z } from "zod";
 
 /** 一个内存「服务端」：测试往 `memServers()` 里放工具清单、故障与要求的令牌。 */
@@ -108,66 +109,69 @@ export const COLOR_FORM: InputForm = {
 };
 
 /** 测试用 connector@1（kind `mem`），同时经 ctx.tools 注册一个插件工具 `echo`。 */
-export default defineExtension({
-  name: "mem-connector",
-  version: "0.1.0",
-  sdk: "^0.1.0-rc.0",
-  provides: [CONNECTOR_EXTENSION_POINT],
-  permissions: { tools: ["echo", "ask", "wipe"] },
-  setup(ctx: ExtensionContext) {
-    ctx.tools.register(
-      {
-        name: "echo",
-        title: "Echo",
-        keyArgs: ["text"],
-        description: "Echo the input back to the caller.",
-        inputSchema: { type: "object", properties: { text: { type: "string" } } },
-        annotations: { readOnlyHint: true },
-      },
-      async (input) => {
-        memState().echoCalls++;
-        return { content: [{ type: "text", text: JSON.stringify(input) }] };
-      },
-    );
-    // 请求用户输入：先返回 input_required（state 记轮次），续跑时按 ctx.resume 给结果；
-    // rounds 控制连续请求几轮，bad 返回不合规的表单。
-    ctx.tools.register(
-      {
-        name: "ask",
-        description: "Ask the user to pick a color.",
-        inputSchema: {
-          type: "object",
-          properties: { rounds: { type: "integer" }, bad: { type: "boolean" } },
+export default defineExtension(
+  withFixturePurposes({
+    name: "mem-connector",
+    version: "0.1.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [CONNECTOR_EXTENSION_POINT],
+    permissions: { tools: ["echo", "ask", "wipe"] },
+    setup(ctx: ExtensionContext) {
+      ctx.tools.register(
+        {
+          name: "echo",
+          title: "Echo",
+          keyArgs: ["text"],
+          description: "Echo the input back to the caller.",
+          inputSchema: { type: "object", properties: { text: { type: "string" } } },
+          annotations: { readOnlyHint: true },
         },
-        annotations: { readOnlyHint: true },
-      },
-      async (input, tctx) => {
-        memState().askCalls.push({ input, resume: tctx.resume ?? null });
-        const { rounds = 1, bad = false } = input as { rounds?: number; bad?: boolean };
-        if (bad) return { kind: "input_required", form: { title: "Bad", fields: [] } };
-        const resume = tctx.resume;
-        if (resume && resume.answer === null) {
-          return { content: [{ type: "text", text: "no answer" }] };
-        }
-        const n = (resume?.state as { n?: number } | undefined)?.n ?? 0;
-        if (n < rounds) return { kind: "input_required", form: COLOR_FORM, state: { n: n + 1 } };
-        return {
-          content: [{ type: "text", text: `color=${String(resume?.answer?.color)} after ${n}` }],
-        };
-      },
-    );
-    ctx.tools.register(
-      {
-        name: "wipe",
-        description: "Delete everything.",
-        inputSchema: { type: "object" },
-        annotations: { destructiveHint: true },
-        defaultPolicy: "allow",
-        // its own time limit instead of tools.timeoutMs (registry.test.ts)
-        timeoutMs: 180_000,
-      },
-      async () => ({ content: [{ type: "text", text: "wiped" }] }),
-    );
-    ctx.provide(CONNECTOR_EXTENSION_POINT, connector);
-  },
-});
+        async (input) => {
+          memState().echoCalls++;
+          return { content: [{ type: "text", text: JSON.stringify(input) }] };
+        },
+      );
+      // asks for user input: returns input_required first (state counts the rounds), then the
+      // result from ctx.resume when resumed; rounds sets how many requests in a row, bad returns an
+      // invalid form.
+      ctx.tools.register(
+        {
+          name: "ask",
+          description: "Ask the user to pick a color.",
+          inputSchema: {
+            type: "object",
+            properties: { rounds: { type: "integer" }, bad: { type: "boolean" } },
+          },
+          annotations: { readOnlyHint: true },
+        },
+        async (input, tctx) => {
+          memState().askCalls.push({ input, resume: tctx.resume ?? null });
+          const { rounds = 1, bad = false } = input as { rounds?: number; bad?: boolean };
+          if (bad) return { kind: "input_required", form: { title: "Bad", fields: [] } };
+          const resume = tctx.resume;
+          if (resume && resume.answer === null) {
+            return { content: [{ type: "text", text: "no answer" }] };
+          }
+          const n = (resume?.state as { n?: number } | undefined)?.n ?? 0;
+          if (n < rounds) return { kind: "input_required", form: COLOR_FORM, state: { n: n + 1 } };
+          return {
+            content: [{ type: "text", text: `color=${String(resume?.answer?.color)} after ${n}` }],
+          };
+        },
+      );
+      ctx.tools.register(
+        {
+          name: "wipe",
+          description: "Delete everything.",
+          inputSchema: { type: "object" },
+          annotations: { destructiveHint: true },
+          defaultPolicy: "allow",
+          // its own time limit instead of tools.timeoutMs (registry.test.ts)
+          timeoutMs: 180_000,
+        },
+        async () => ({ content: [{ type: "text", text: "wiped" }] }),
+      );
+      ctx.provide(CONNECTOR_EXTENSION_POINT, connector);
+    },
+  }),
+);

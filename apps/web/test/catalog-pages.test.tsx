@@ -4801,7 +4801,7 @@ describe("安装向导的默认 slug", () => {
 });
 
 describe("permission inventory views", () => {
-  it("shows shadow placement and the keys that still serve after partial revocation", async () => {
+  it("shows admission decisions and the keys that still serve after partial revocation", async () => {
     stubApi({});
     renderPage(<SuperAdminPageCatalog page="permission-inventory" />, { locale: "en" });
     expect(await screen.findByText("Republish with purposes")).toBeTruthy();
@@ -4812,9 +4812,9 @@ describe("permission inventory views", () => {
     expect(screen.getByText("host.no-isolation")).toBeTruthy();
     expect(screen.getByText("Partially revoked")).toBeTruthy();
     expect(screen.getByText("permissions.tools:publish_ticket")).toBeTruthy();
-    expect(
-      screen.getByText(/The platform still uses the previous approval to decide what runs\./),
-    ).toBeTruthy();
+    expect(screen.getByText("Admission decision")).toBeTruthy();
+    expect(screen.getByText("Admission blocked")).toBeTruthy();
+    expect(screen.getAllByText("Admitted to serve")).toHaveLength(3);
     expect(
       screen
         .getByRole("link", { name: "Open extension settings to disable it" })
@@ -4848,9 +4848,7 @@ describe("/admin/plugins/pending: held-back revisions lead straight to the confi
     status,
     decision: {
       status,
-      legacy: "approved",
       wouldServe: false,
-      diverges: true,
       missingPurposes: [],
       ...decision,
     },

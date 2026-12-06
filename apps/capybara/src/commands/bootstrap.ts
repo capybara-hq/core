@@ -157,6 +157,32 @@ export async function runBootstrap(
           },
         );
       }
+      // The second pass uses the object store the first installed, opened with the CLI context:
+      // the batch's grants (preseed, autoApprove) are applied in a context of their own first, so
+      // the store's revision may serve it. Without either the store waits for `capybara bootstrap
+      // approve`, and the entries needing it stay optional failures the next bootstrap or start
+      // retries.
+      await withOpened(
+        log,
+        env,
+        (config) => openCatalogCli(config, log),
+        async (cli) => {
+          const extraManifest = bootstrapExtraManifestOf(cli.config, opts.extraManifest);
+          const manifest = await loadBootstrapManifest({
+            ...(opts.manifest !== undefined && { manifestFile: opts.manifest }),
+            ...(extraManifest !== undefined && { extraManifest }),
+          });
+          // as at a kernel start: the preseed, or autoApprove outside production
+          await cli.bootstrapReview.atStart({
+            manifest,
+            dir: bootstrapDirOf(cli.config, opts.dir),
+            declared: true,
+            // the batch's optional pins the first pass could not install are fetched, so the
+            // review is complete and matches the preseed (as `bootstrap approve` reads it)
+            network: true,
+          });
+        },
+      );
       try {
         results = await pass(e.results, e.packages);
       } catch (e2) {
@@ -274,6 +300,17 @@ export function reviewLines(review: BootstrapReview, gate: BootstrapStartGate): 
     out.push(
       `${e.name} ${e.version} (${role}${from}; sha512 ${e.sha512.slice(0, 16)}): ${STATUS_TEXT[e.status]}${e.problem !== undefined ? `: ${e.problem}` : ""}`,
     );
+    const revoked = e.revocations?.disabledKeys ?? [];
+    if (revoked.length > 0) {
+      out.push(
+        `  revoked: ${revoked.join(", ")}${e.serving === false ? " (it does not serve)" : ""}; --restore ${e.name} restores them`,
+      );
+    }
+    if (e.replaces !== undefined) {
+      out.push(
+        `  replaces generation ${e.replaces} (${e.replacesReason === "scope" ? "narrower scope" : "a key or realm it never reviewed"}); its revocations carry over`,
+      );
+    }
     const d = e.display;
     if (!d) continue;
     for (const [realm, forcing] of Object.entries(d.execution.realms)) {
@@ -292,8 +329,14 @@ export function reviewLines(review: BootstrapReview, gate: BootstrapStartGate): 
   out.push("");
   if (gate.missingRequired.length > 0) {
     out.push(
-      `Start gate (shadow mode, not enforced yet): missing required approval for ${gate.missingRequired.join(", ")}`,
+      `Start gate: missing required approval for ${gate.missingRequired.join(", ")}; the kernel does not serve until it is approved`,
     );
+    for (const r of gate.revoked ?? []) {
+      out.push(
+        `  ${r.name} ${r.version} is granted but does not serve: revoked ${r.keys.join(", ")}`,
+      );
+    }
+    out.push(`  Run: ${gate.command}`);
   } else {
     out.push("Start gate: every required revision has a grant.");
   }
@@ -368,7 +411,7 @@ export async function runBootstrapReview(
  * Exit code 0 (also when nothing was left to grant), 1 when refused or failed.
  */
 export async function runBootstrapApprove(
-  opts: BootstrapReviewOpts & { reviewHash?: string },
+  opts: BootstrapReviewOpts & { reviewHash?: string; restore?: string[] },
   log: KernelLogger,
   env: NodeJS.ProcessEnv,
   io: BootstrapIo = { stdout: process.stdout, stderr: process.stderr },
@@ -387,9 +430,14 @@ export async function runBootstrapApprove(
         }
         hash = review.hash;
       }
-      const done = await cli.bootstrapReview.approve(inputs, hash, via);
+      const done = await cli.bootstrapReview.approve(inputs, hash, via, {
+        ...(opts.restore !== undefined && { restore: opts.restore }),
+      });
       for (const g of done.granted) {
         io.stdout.write(`${g.name} ${g.version}: approved (grant generation ${g.generation})\n`);
+      }
+      for (const r of done.restored ?? []) {
+        io.stdout.write(`${r.name} ${r.version}: restored ${r.keys.join(", ")}\n`);
       }
       for (const s of done.skipped) {
         io.stderr.write(
@@ -397,7 +445,7 @@ export async function runBootstrapApprove(
         );
       }
       io.stdout.write(
-        `${done.granted.length > 0 ? "Approved" : "Nothing left to approve in"} the bootstrap batch ${done.hash}${via === "config" ? " (operator config)" : ""}.\n`,
+        `${done.granted.length > 0 ? "Approved" : (done.restored?.length ?? 0) > 0 ? "Restored revoked keys in" : "Nothing left to approve in"} the bootstrap batch ${done.hash}${via === "config" ? " (operator config)" : ""}.\n`,
       );
       return 0;
     });

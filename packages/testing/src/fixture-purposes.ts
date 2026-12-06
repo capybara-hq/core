@@ -53,12 +53,13 @@ export const FIXTURE_PURPOSES_SOURCE = String.raw`function withFixturePurposes(d
     out.migrations = { ...src.migrations, tables: list(src.migrations.tables, table) };
   }
   const field = (label) => both("reads the config field " + code(label), "读取配置字段 " + code(label));
-  // a Zod schema: a purpose in each leaf field's metadata (default, optional and nullable wrappers
-  // are kept; any other schema is left as it is)
+  // a Zod schema: a purpose in each leaf field's metadata (default, prefault, optional and nullable
+  // wrappers are kept; any other schema is left as it is)
+  const WRAPPERS = ["default", "prefault", "optional", "nullable"];
   const withConfigPurposes = (schema, path) => {
     const zdef = schema._zod && schema._zod.def;
     if (zdef === undefined) return schema;
-    if (zdef.type === "default" || zdef.type === "optional" || zdef.type === "nullable") {
+    if (WRAPPERS.includes(zdef.type)) {
       const inner = zdef.innerType;
       const next = withConfigPurposes(inner, path);
       if (next === inner) return schema;
@@ -66,7 +67,9 @@ export const FIXTURE_PURPOSES_SOURCE = String.raw`function withFixturePurposes(d
       const wrapped =
         zdef.type === "default"
           ? next.default(zdef.defaultValue)
-          : zdef.type === "optional"
+          : zdef.type === "prefault"
+            ? next.prefault(zdef.defaultValue)
+            : zdef.type === "optional"
             ? next.optional()
             : next.nullable();
       return Object.keys(meta).length > 0 ? wrapped.meta(meta) : wrapped;
@@ -79,7 +82,12 @@ export const FIXTURE_PURPOSES_SOURCE = String.raw`function withFixturePurposes(d
         shape[key] = next;
         if (next !== f) changed = true;
       }
-      return changed ? schema.extend(shape) : schema;
+      if (!changed) return schema;
+      // safeExtend keeps an object's refinements (extend refuses an object that has them) but not
+      // its metadata (platformOnly, hot, ...): it is put back as it was
+      const extended = (schema.safeExtend || schema.extend).call(schema, shape);
+      const objectMeta = schema.meta() || {};
+      return Object.keys(objectMeta).length > 0 ? extended.meta(objectMeta) : extended;
     }
     // a leaf: its purpose may sit on any wrapper of the chain, read merged like the SDK does
     const meta = schema.meta() || {};
@@ -91,7 +99,7 @@ export const FIXTURE_PURPOSES_SOURCE = String.raw`function withFixturePurposes(d
       const meta = s.meta();
       if (meta && Object.hasOwn(meta, "purpose")) return true;
       const t = s._zod && s._zod.def && s._zod.def.type;
-      if (t !== "default" && t !== "optional" && t !== "nullable") break;
+      if (!WRAPPERS.includes(t)) break;
     }
     return false;
   };

@@ -1,4 +1,5 @@
 import { defineExtension, secret, ui } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 import { z } from "zod";
 
 const T = (zh: string, en: string) => ({ zh, en });
@@ -33,11 +34,13 @@ export const SecretkeysSchema = z
   });
 
 /** Deployment config with secret records drawn per item (extension config forms spec §4.3). */
-export default defineExtension({
-  name: "secretkeys",
-  version: "0.1.0",
-  sdk: "^0.1.0-rc.0",
-  provides: [],
-  config: { deployment: SecretkeysSchema },
-  setup() {},
-});
+export default defineExtension(
+  withFixturePurposes({
+    name: "secretkeys",
+    version: "0.1.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [],
+    config: { deployment: SecretkeysSchema },
+    setup() {},
+  }),
+);

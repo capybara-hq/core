@@ -27,7 +27,12 @@ import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { approveBody, approveUrl, reviewUrl } from "../helpers/permissions.js";
-import { bootstrapFixture, deviceFakePkg, packFake } from "../helpers/plugin-packages.js";
+import {
+  bootstrapFixture,
+  bootstrapPreseed,
+  deviceFakePkg,
+  packFake,
+} from "../helpers/plugin-packages.js";
 import { enableExtensions, eventsOf, PW, waitFor, waitForTerminal } from "../helpers/runs.js";
 
 /**
@@ -227,6 +232,7 @@ describe("M6 第二段双副本验收（管理后台与免重启插件生命周�
       config: {
         auth: { cookieSecure: false },
         extensionPermissions: { autoApprove: false },
+        bootstrap: { approvedReviews: [await bootstrapPreseed(bootstrap)] },
         extensionHost: {
           dir: pluginsDir,
           reconcileIntervalSeconds: 2,

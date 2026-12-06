@@ -49,3 +49,8 @@ export function snapshotCovers(
     snap !== undefined && blockingKeys(diffPermissions(snap.permissions, set).added).length === 0
   );
 }
+
+/** The canonical permission keys of a set (`permissionKeys`, free of kernel imports). */
+export function permissionKeysOf(set: PermissionSet): string[] {
+  return catalogPermissionKeys(set);
+}

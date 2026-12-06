@@ -24,6 +24,8 @@ export type Command =
       extraManifest?: string;
       /** The reviewed batch hash; absent: the `bootstrap.approvedReviews` preseed. */
       reviewHash?: string;
+      /** Also restore the revoked keys of these entries' grants (needs --review-hash). */
+      restore?: string[];
     }
   | {
       command: "admin-create";
@@ -79,11 +81,14 @@ export const USAGE = `Usage:
                                                its batch hash; --print-review prints only the
                                                hash and the bootstrap.approvedReviews entry an
                                                operator can preseed
-  capybara bootstrap approve [--review-hash <hash>] [--dir <path>] [--manifest <path>]
-                         [--extra-manifest <path>]
+  capybara bootstrap approve [--review-hash <hash>] [--restore <plugin>[,…]] [--dir <path>]
+                         [--manifest <path>] [--extra-manifest <path>]
                                                Grant the reviewed batch in one transaction (a
                                                stale hash is refused); without --review-hash,
-                                               the hash preseeded in bootstrap.approvedReviews
+                                               the hash preseeded in bootstrap.approvedReviews;
+                                               --restore (with --review-hash) also restores
+                                               the revoked keys the review lists for the
+                                               named plugins
   capybara admin create --login <login> --display-name <name> [--email <email>]
                          [--if-none] [--password-file <path>]
                                                Create a super admin; reads the password
@@ -109,12 +114,15 @@ export const USAGE = `Usage:
   capybara extensions review                   List extensions awaiting permission approval and
                                                the permissions they add (runs kernel
                                                migrations first)
-  capybara extensions approve <name> [--yes]   Approve an extension's current permissions (asks for
-            [--review-hash <hash>]             confirmation unless --yes). An installed revision
-            [--acknowledge-full-access <realms>]  records an operator grant for the review hash
-                                               extensions review printed; a review that needs
-                                               full access needs each realm acknowledged
-                                               (server, browser, device, comma separated)
+  capybara extensions approve <name>           Approve an installed revision's permission review
+            --review-hash <hash> [--yes]       (asks for confirmation unless --yes): records an
+            [--acknowledge-full-access <realms>]  operator grant for exactly the review hash it and
+                                               extensions review print (required; without it the
+                                               review and the command are printed); a review that
+                                               needs full access needs each realm acknowledged
+                                               (server, browser, device, comma separated). A
+                                               config-declared extension is approved with
+                                               bootstrap approve
   capybara extensions db-login rotate <name>   Split database mode: seal a new password for the
                                                extension's login; the worker's reconcile applies
                                                and promotes it (refused while one is pending)
@@ -384,10 +392,25 @@ export function parseCli(argv: string[]): Command {
         "--review-hash needs the hash capybara bootstrap review prints (bootstrap:v1:<64 hex>)",
       );
     }
+    const restore = v.restore
+      ?.split(",")
+      .map((name) => name.trim())
+      .filter((name) => name !== "");
+    if (v.restore !== undefined && (restore === undefined || restore.length === 0)) {
+      throw new UsageError(
+        "--restore needs the plugins to restore: --restore <plugin>[,<plugin>…]",
+      );
+    }
+    if (restore !== undefined && reviewHash === undefined) {
+      throw new UsageError(
+        "--restore needs --review-hash: restoring revoked keys is a review of its own",
+      );
+    }
     return {
       command: "bootstrap-approve",
       ...paths,
       ...(reviewHash !== undefined && { reviewHash }),
+      ...(restore !== undefined && { restore }),
     };
   }
   if (rest.length > 0) throw new UsageError(`unexpected argument "${rest[0]}"`);
@@ -457,6 +480,7 @@ function parse(argv: string[]) {
       "extra-manifest": { type: "string" },
       "print-review": { type: "boolean" },
       "review-hash": { type: "string" },
+      restore: { type: "string" },
       "acknowledge-full-access": { type: "string" },
       help: { type: "boolean", short: "h" },
     },

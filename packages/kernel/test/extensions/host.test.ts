@@ -17,15 +17,21 @@ import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { createBusSubscriber } from "../../src/ctx/bus.js";
 import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
+import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { deploymentConfigHash, ExtensionHost } from "../../src/extensions/host.js";
 import type { DesiredExtension } from "../../src/extensions/installs.js";
+import { permissionSetOfSection } from "../../src/extensions/package.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { EmbedTokens } from "../../src/ui/embed-token.js";
 import dependentFixture from "../fixtures/plugins/dep-requirer/index.js";
+import {
+  declaredFixtureFacts,
+  grantDeclaredRevision,
+} from "../helpers/approve-configured-fixture.js";
 import { testHost } from "../helpers/extensions.js";
 
 // closefail 插件的 ctx.close() 失败（先真正关闭，避免泄漏连接），验证宿主记 warn
@@ -129,20 +135,28 @@ describe("ExtensionHost", () => {
 
   it("does not restore an installed dependency after its desired revision is revoked", async () => {
     const h = host();
+    const digest = "b".repeat(128);
     const revision: DesiredExtension = {
       name: dependentFixture.name,
       version: dependentFixture.version,
       sha256: "a".repeat(64),
+      sha512: digest,
+      catalogItemId: null,
       source: "file",
       required: false,
       migratedSha: null,
       section: { entry: "./index.ts", manifest: staticManifestOf(dependentFixture) },
     };
-    let desired = [revision];
+    await grantDeclaredRevision(deps.db, {
+      revision: { plugin: revision.name, version: revision.version, sha512: digest },
+      section: revision.section,
+      set: permissionSetOfSection(revision.section, []),
+      required: false,
+    });
     await h.load({
       config: [fx("dep-provider")],
       installs: {
-        desired: async () => desired,
+        desired: async () => [revision],
         sync: async () => pathToFileURL(fx("dep-requirer")).href,
         migrate: async () => "migrated",
       },
@@ -150,7 +164,12 @@ describe("ExtensionHost", () => {
     expect(h.current(revision.name)).toBeDefined();
     await h.unload("dep-provider");
     expect(h.current(revision.name)).toBeUndefined();
-    desired = [];
+    await kernelDb(deps.db)
+      .updateTable("extension_revision_grants")
+      .set({ state: "revoked" })
+      .where("plugin", "=", revision.name)
+      .where("sha512", "=", digest)
+      .execute();
     await h.reload("dep-provider");
     expect(h.current(revision.name)).toBeUndefined();
   });
@@ -351,7 +370,17 @@ describe("ExtensionHost load rules", () => {
       );
       await writeFile(
         join(pkg, "index.js"),
-        `export default { name: "plugin-tmp", version: "0.1.0", sdk: "^0.1.0-rc.0", provides: [], migrations: "./migrations", setup() {} };`,
+        `export default {
+          name: "plugin-tmp",
+          version: "0.1.0",
+          sdk: "^0.1.0-rc.0",
+          provides: [],
+          migrations: {
+            path: "./migrations",
+            tables: [{ value: "tmp_t", purpose: { en: "Stores fixture rows", zh: "保存测试行" } }],
+          },
+          setup() {},
+        };`,
       );
       const h = host({}, { resolveFrom: root });
       await h.load(["@capybara-hq/plugin-tmp"]);
@@ -470,13 +499,26 @@ describe("createExtensionContext rules", () => {
 
 describe("ExtensionHost.migrateOnly", () => {
   it("只跑迁移、不调用 setup；返回每个有迁移的插件", async () => {
-    const r = await ExtensionHost.migrateOnly([fx("fixture"), fx("throws")], {
-      [KERNEL_FIXTURE_TRUST]: true,
-      dbUrl: deps.dbUrl,
-      autoApprove: true,
-    });
-    expect(r.map((x) => x.plugin)).toEqual(["fixture"]);
-    expect(r[0]?.schema).toBe("plugin_fixture");
+    const migrationDb = await startTestPostgres();
+    const migrationPool = createDb(migrationDb.url, 1);
+    try {
+      await migrate(migrationDb.url, {
+        schema: "capybara",
+        dir: fileURLToPath(new URL("../../src/migrations", import.meta.url)),
+      });
+      for (const name of ["fixture", "throws"]) {
+        await grantDeclaredRevision(migrationPool, await declaredFixtureFacts(fx(name)));
+      }
+      const r = await ExtensionHost.migrateOnly([fx("fixture"), fx("throws")], {
+        [KERNEL_FIXTURE_TRUST]: true,
+        dbUrl: migrationDb.url,
+      });
+      expect(r.map((x) => x.plugin)).toEqual(["fixture"]);
+      expect(r[0]?.schema).toBe("plugin_fixture");
+    } finally {
+      await migrationPool.destroy();
+      await migrationDb.stop();
+    }
   });
 
   it("插件的 secret 不在对象路径叶子上：同样拒绝（不迁移）", async () => {
@@ -484,7 +526,6 @@ describe("ExtensionHost.migrateOnly", () => {
       ExtensionHost.migrateOnly([fx("fixture2"), fx("secretunion")], {
         [KERNEL_FIXTURE_TRUST]: true,
         dbUrl: deps.dbUrl,
-        autoApprove: true,
       }),
     ).rejects.toThrow(
       /plugin secretunion: config\.deployment: secret\(\) at "auth<union#1>\.token"/,
@@ -496,7 +537,6 @@ describe("ExtensionHost.migrateOnly", () => {
       ExtensionHost.migrateOnly([fx("fixture"), fx("fixture")], {
         [KERNEL_FIXTURE_TRUST]: true,
         dbUrl: deps.dbUrl,
-        autoApprove: true,
       }),
     ).rejects.toThrow(/more than once/);
   });

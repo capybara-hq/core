@@ -304,6 +304,14 @@ describe("插件生命周期双副本验收", () => {
     v3 = await lifePkg({ version: "3.0.0", migrations: [HITS] });
     const { sha256 } = await upload(v3);
     await ok(0, "POST", "/api/v1/admin/extensions/life/install", { sha256 });
+    await waitFor(
+      async () => (await view()).status === "pending_approval",
+      20_000,
+      "v3 awaiting its own grant",
+      100,
+    );
+    expect(await both("2.0.0")).toBe(true);
+    await approve();
     await waitFor(async () => (await versionAt(0)) === "3.0.0", 30_000, "A on 3.0.0", 100);
     // A 的路由报 3.0.0 只说明新实例已登记；状态行在登记之后才写 loaded（此前可能还是迁移 busy 时记的
     // pending / migration），所以要等 A 的行也收敛，不在某一刻断言
@@ -368,11 +376,12 @@ describe("插件生命周期双副本验收", () => {
     expect(hits.rows[0]?.n).toBe(1);
     expect(
       await db
-        .selectFrom("extension_permission_snapshots")
-        .select("plugin")
+        .selectFrom("extension_revision_grants")
+        .select("version")
         .where("plugin", "=", "life")
+        .orderBy("version")
         .execute(),
-    ).toHaveLength(1);
+    ).toEqual([{ version: "1.0.0" }, { version: "2.0.0" }, { version: "3.0.0" }]);
     expect((await at(0, "GET", "/api/v1/admin/extensions/life")).status).toBe(404);
     expect(existsSync(join(gateDir, "release"))).toBe(false);
   });

@@ -7,6 +7,7 @@ import {
   type ModelRequest,
   type ModelStreamEvent,
 } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 
 /**
  * 测试用模型供应商（模型 `loop-1`）：按最近一条带文本的 user 消息决定行为。
@@ -61,68 +62,70 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
 
 const usage = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 };
 
-export default defineExtension({
-  name: "model-looper",
-  version: "0.1.0",
-  sdk: "^0.1.0-rc.0",
-  provides: [MODEL_PROVIDER_EXTENSION_POINT_V2],
-  setup(ctx) {
-    const provider: ModelProvider = {
-      async listModels() {
-        return [
-          {
-            id: "loop-1",
-            displayName: "loop-1",
-            contextWindow: 32_000,
-            maxOutputTokens: 4096,
-            capabilities: {
-              tools: true,
-              vision: false,
-              reasoning: false,
-              midConversationSystem: true,
+export default defineExtension(
+  withFixturePurposes({
+    name: "model-looper",
+    version: "0.1.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [MODEL_PROVIDER_EXTENSION_POINT_V2],
+    setup(ctx) {
+      const provider: ModelProvider = {
+        async listModels() {
+          return [
+            {
+              id: "loop-1",
+              displayName: "loop-1",
+              contextWindow: 32_000,
+              maxOutputTokens: 4096,
+              capabilities: {
+                tools: true,
+                vision: false,
+                reasoning: false,
+                midConversationSystem: true,
+              },
+              parameters: [],
             },
-            parameters: [],
-          },
-        ];
-      },
-      async *stream(req, { signal }): AsyncGenerator<ModelStreamEvent> {
-        const last = req.messages.at(-1);
-        if (last?.role === "system" && last.content.startsWith("Step limit reached")) {
-          yield { type: "text_delta", text: "wrapped up" };
+          ];
+        },
+        async *stream(req, { signal }): AsyncGenerator<ModelStreamEvent> {
+          const last = req.messages.at(-1);
+          if (last?.role === "system" && last.content.startsWith("Step limit reached")) {
+            yield { type: "text_delta", text: "wrapped up" };
+            yield {
+              type: "message_complete",
+              content: [{ type: "text", text: "wrapped up" }],
+              stopReason: "end_turn",
+              usage,
+            };
+            return;
+          }
+          const text = lastUserText(req);
+          const loop = /^loop:(\d+)$/.exec(text);
+          if (loop) {
+            await wait(Number(loop[1]), signal);
+            await looperState().beforeComplete?.();
+            yield {
+              type: "message_complete",
+              content: [{ type: "tool_call", id: randomUUID(), name: "noop", input: {} }],
+              stopReason: "tool_use",
+              usage,
+            };
+            return;
+          }
+          const out = `You said: ${text}`;
+          for (let i = 0; i < out.length; i += 4) {
+            await wait(1, signal);
+            yield { type: "text_delta", text: out.slice(i, i + 4) };
+          }
           yield {
             type: "message_complete",
-            content: [{ type: "text", text: "wrapped up" }],
+            content: [{ type: "text", text: out }],
             stopReason: "end_turn",
             usage,
           };
-          return;
-        }
-        const text = lastUserText(req);
-        const loop = /^loop:(\d+)$/.exec(text);
-        if (loop) {
-          await wait(Number(loop[1]), signal);
-          await looperState().beforeComplete?.();
-          yield {
-            type: "message_complete",
-            content: [{ type: "tool_call", id: randomUUID(), name: "noop", input: {} }],
-            stopReason: "tool_use",
-            usage,
-          };
-          return;
-        }
-        const out = `You said: ${text}`;
-        for (let i = 0; i < out.length; i += 4) {
-          await wait(1, signal);
-          yield { type: "text_delta", text: out.slice(i, i + 4) };
-        }
-        yield {
-          type: "message_complete",
-          content: [{ type: "text", text: out }],
-          stopReason: "end_turn",
-          usage,
-        };
-      },
-    };
-    ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, provider);
-  },
-});
+        },
+      };
+      ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, provider);
+    },
+  }),
+);

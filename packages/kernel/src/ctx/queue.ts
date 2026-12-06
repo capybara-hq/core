@@ -30,7 +30,16 @@ function assertNoColon(what: string, value: string): void {
 export function createQueue(
   redisUrl: string,
   namespace: string,
-  opts: { runWorkers: boolean; log?: Pick<Logger, "error"> },
+  opts: {
+    runWorkers: boolean;
+    log?: Pick<Logger, "error">;
+    /**
+     * Starts a worker once this replica's start gate opened (the kernel's role parts start after
+     * the bootstrap review gate): a replica that refuses to serve consumes no extension job.
+     * Absent: the worker runs at once.
+     */
+    startWorker?: (run: () => void) => void;
+  },
 ): ExtensionContext["queue"] & {
   hasDefined(name: string): boolean;
   dispatchEffect(name: string, data: unknown, jobId: string, delayMs?: number): Promise<void>;
@@ -123,8 +132,17 @@ export function createQueue(
           ),
         // 撤销插件实例时到点仍未完成的任务被强制留在队列里（锁过期后按 stalled 交回），新实例再执行一次：
         // 任务是至少一次。stalled 次数放宽到 3，连续几次撤销 / 升级不至于把任务判为失败
-        { connection: newConn(), concurrency: o?.concurrency ?? 1, maxStalledCount: 3 },
+        {
+          connection: newConn(),
+          concurrency: o?.concurrency ?? 1,
+          maxStalledCount: 3,
+          autorun: opts.startWorker === undefined,
+        },
       );
+      opts.startWorker?.(() => {
+        if (!closed)
+          void worker.run().catch((err) => log.error("queue worker error", { queue: name, err }));
+      });
       worker.on("error", (err) => log.error("queue worker error", { queue: name, err }));
       worker.on("failed", (job, err) =>
         log.error("queue job failed", { queue: name, jobId: job?.id, err }),

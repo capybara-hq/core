@@ -15,14 +15,21 @@ import {
 } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ScopeWriter } from "../../src/catalog/scope-writer.js";
+import { killedBuildCondition } from "../../src/client/browser-kill.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
-import { ExtensionApprovals, writeSnapshot } from "../../src/extensions/approvals.js";
+import { writeSnapshot } from "../../src/extensions/approvals.js";
+import {
+  approvedClientBuild,
+  deployedPluginsDeclaringHook,
+} from "../../src/extensions/approved-permissions.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { readIsolatedGrant } from "../../src/extensions/isolated/authorization.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import type { PermissionSet } from "../../src/extensions/permission-set.js";
+import { readGrantSurfacesBySha256 } from "../../src/extensions/revocation-leases.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
@@ -130,16 +137,31 @@ describe("trigger coverage", () => {
         queries.push(event.query.sql);
       },
     });
+    const compileDb = compiler as unknown as KernelSchemaDb;
     for (const scope of [undefined, "org"])
       for (const installedSha of [undefined, "sha"])
-        await readIsolatedGrant(compiler as unknown as KernelSchemaDb, {
+        await readIsolatedGrant(compileDb, {
           plugin: "p",
           installedSha,
           permissions: [] as unknown as PermissionSet,
           orgId: scope,
         });
+    const isolatedQueries = [...queries];
+    await readGrantSurfacesBySha256(compileDb, ["sha"]);
+    // the deployed revision's grant (replica rows bound by the revision they serve)
+    await deployedPluginsDeclaringHook(compileDb, "run.end");
+    await compileDb
+      .selectFrom("extension_client_builds as build")
+      .select("build.plugin")
+      .where((eb) => approvedClientBuild(eb, "build.plugin", "build.package_sha256"))
+      .execute();
+    await compileDb
+      .selectFrom("extension_packages as killed_pkg")
+      .select(killedBuildCondition("killed_pkg").as("killed"))
+      .execute();
+
     const named = new Set<string>();
-    for (const query of queries)
+    for (const query of isolatedQueries)
       for (const match of query.matchAll(
         /\b(?:from|join)\s+(?:"?capybara"?\.)?"?([a-z_]+)"?|,\s*(?:"?capybara"?\.)?"([a-z_]+)"/gi,
       )) {
@@ -171,9 +193,52 @@ describe("trigger coverage", () => {
     }));
     const byTable = new Map(triggers.map((row) => [row.name, row]));
     expect(read).toContain("orgs");
-    expect(read).toContain("extension_permission_snapshots");
+    expect(read).toContain("extension_revision_grants");
     expect(read.filter((name) => !byTable.has(name))).toEqual([]);
-    const text = queries.join("\n");
+    const text = isolatedQueries.join("\n");
+    /**
+     * The columns the grant check reads of `table`, by the aliases it is read under: a bare column
+     * name may belong to another table (several tables have `version`, `sha256`, `plugin`).
+     */
+    const columnsOf = (table: string): Set<string> => {
+      const columns = new Set<string>();
+      for (const query of queries) {
+        const aliases = new Set(
+          [
+            ...query.matchAll(
+              new RegExp(
+                `\\b(?:from|join)\\s+(?:"capybara"\\.)?"${table}"\\s+as\\s+"([a-z_][a-z0-9_]*)"`,
+                "gi",
+              ),
+            ),
+          ].map((match) => match[1]),
+        );
+        // Kysely quotes identifiers. The client predicates also write qualified columns directly.
+        for (const [, quotedAlias, bareAlias, quotedColumn, bareColumn] of query.matchAll(
+          /(?:"([a-z_][a-z0-9_]*)"|\b([a-z_][a-z0-9_]*))\.(?:"([a-z_][a-z0-9_]*)"|([a-z_][a-z0-9_]*)\b)/g,
+        )) {
+          const column = quotedColumn ?? bareColumn;
+          if (column !== undefined && aliases.has(quotedAlias ?? bareAlias)) columns.add(column);
+        }
+      }
+      return columns;
+    };
+    // the tables whose trigger watches only some columns: matched by alias, not by bare name
+    const aliased = new Map(
+      ["extension_packages", "extension_replica_status"].map((t) => [t, columnsOf(t)] as const),
+    );
+    const packageColumns = aliased.get("extension_packages") as Set<string>;
+    expect([...(aliased.get("extension_replica_status") ?? [])].sort()).toEqual([
+      "heartbeat_at",
+      "plugin",
+      "serving_sha512",
+      "state",
+    ]);
+    // Read but never a bump: a heartbeat ages with time, not with a write (a replica that stops
+    // writing goes stale on its own), and bumping on every heartbeat would revalidate every lease
+    // each reconcile period. Caches re-read within the full revalidation bound anyway.
+    const timeColumns = new Set(["extension_replica_status.heartbeat_at"]);
+    expect([...packageColumns].sort()).toEqual(["name", "section", "sha256", "sha512", "version"]);
     for (const table of read) {
       const trigger = byTable.get(table);
       if (!trigger) continue;
@@ -189,13 +254,43 @@ describe("trigger coverage", () => {
       });
       if (table !== "orgs")
         expect({ table, insert: (trigger.type & 4) !== 0 }).toEqual({ table, insert: true });
-      // A column the trigger ignores, or a column list restricting UPDATE, is never read.
-      for (const column of [...trigger.args, ...(table === "orgs" ? [] : trigger.columns)])
-        expect({ table, column, read: new RegExp(`"?${column}"?\\b`).test(text) }).toEqual({
-          table,
-          column,
-          read: false,
-        });
+      // A column ignored by the trigger function is never read by the grant check.
+      for (const column of trigger.args) {
+        const isRead =
+          !timeColumns.has(`${table}.${column}`) &&
+          (aliased.get(table)?.has(column) ?? new RegExp(`"?${column}"?\\b`).test(text));
+        expect({ table, column, read: isRead }).toEqual({ table, column, read: false });
+      }
+    }
+    // every column of these tables is classified: watched by the trigger, or ignored as never read
+    for (const [table, columns] of aliased) {
+      const trigger = byTable.get(table);
+      expect(trigger, table).toBeDefined();
+      const schema = (
+        await sql<{ column_name: string }>`
+          SELECT column_name FROM information_schema.columns
+          WHERE table_schema = 'capybara' AND table_name = ${table}`.execute(raw)
+      ).rows.map((row) => row.column_name);
+      expect([...(trigger?.columns ?? []), ...(trigger?.args ?? [])].sort(), table).toEqual(
+        schema.sort(),
+      );
+      // and every column the check reads is watched
+      if (table === "extension_replica_status") {
+        expect([...(trigger?.columns ?? [])].sort()).toEqual([
+          "plugin",
+          "serving_sha256",
+          "serving_sha512",
+          "source",
+          "state",
+        ]);
+      }
+      expect(
+        [...columns].filter(
+          (column) =>
+            !(trigger?.columns ?? []).includes(column) && !timeColumns.has(`${table}.${column}`),
+        ),
+        table,
+      ).toEqual([]);
     }
     const truncating = (
       await sql<{ name: string }>`
@@ -203,8 +298,28 @@ describe("trigger coverage", () => {
         WHERE t.tgname = 'grant_epoch_truncate'`.execute(raw)
     ).rows.map((row) => row.name);
     expect(read.filter((name) => !truncating.includes(name))).toEqual([]);
-    // orgs fires on UPDATE OF exactly the columns the check reads.
-    expect(byTable.get("orgs")?.columns).toEqual(["deleted_at"]);
+    expect(
+      Object.fromEntries(
+        read.flatMap((name) => {
+          const columns = byTable.get(name)?.columns ?? [];
+          return columns.length > 0 ? [[name, [...columns].sort()]] : [];
+        }),
+      ),
+    ).toEqual({
+      extension_packages: [...packageColumns].sort(),
+      orgs: ["deleted_at"],
+    });
+  });
+});
+
+describe("the replica freshness setting", () => {
+  it("is set on the kernel's own pool from the reconcile interval; a bare pool falls back", async () => {
+    const setting = sql<{ v: string | null }>`SELECT current_setting(
+      'capybara.replica_stale_seconds', true) AS v`;
+    const interval = k.app.get(KernelConfigService).get().extensionHost.reconcileIntervalSeconds;
+    expect((await setting.execute(k.app.get(KernelDb).db)).rows[0]?.v).toBe(String(3 * interval));
+    // a pool the kernel did not configure: unset, and the seam falls back to 180 s
+    expect([null, ""]).toContain((await setting.execute(raw)).rows[0]?.v ?? null);
   });
 });
 
@@ -216,6 +331,31 @@ describe("table semantics", () => {
           await catalogItem(`bulk-${randomUUID().slice(0, 8)}`);
           await catalogItem(`bulk-${randomUUID().slice(0, 8)}`);
         }),
+      ),
+    ).toBe(1n);
+  });
+
+  it("bumps when a package digest is backfilled, but leaves unrelated updates alone", async () => {
+    const name = `epoch-package-${randomUUID().slice(0, 8)}`;
+    const bytes = await pluginTgz({ manifest: { name }, extension: {} });
+    const { sha256 } = await asPlatform("ingest the package epoch fixture", () =>
+      k.app.get(ExtensionInstalls).ingest(null, bytes, { source: "file", ref: "epoch" }),
+    );
+    const packageRow = db.selectFrom("extension_packages").where("sha256", "=", sha256);
+    const { sha512 } = await packageRow.select("sha512").executeTakeFirstOrThrow();
+    expect(sha512).toMatch(/^[a-f0-9]{128}$/);
+    const writePackage = () => db.updateTable("extension_packages").where("sha256", "=", sha256);
+    await writePackage().set({ sha512: null }).execute();
+    expect(await moved(() => writePackage().set({ source_ref: "updated" }).execute())).toBe(0n);
+    expect(await moved(() => writePackage().set({ sha512 }).execute())).toBe(1n);
+    expect(
+      await moved(() => writePackage().set({ sha512, source_ref: "updated again" }).execute()),
+    ).toBe(0n);
+    expect(
+      await moved(() =>
+        writePackage()
+          .set({ name: `${name}-renamed` })
+          .execute(),
       ),
     ).toBe(1n);
   });
@@ -343,8 +483,13 @@ describe("existing revoking writers", () => {
       });
     });
     expect(
+      // the legacy relation's trigger, until it is dropped (plan task 1.5a, PR6)
       await moved(() =>
-        k.app.get(ExtensionApprovals).refresh(name, "1.0.0", [] as unknown as PermissionSet),
+        db
+          .updateTable("extension_permission_snapshots")
+          .set({ permissions: JSON.stringify([]) })
+          .where("plugin", "=", name)
+          .execute(),
       ),
     ).toBe(1n);
     expect(

@@ -587,7 +587,9 @@ export async function truncateTables<DB>(db: Kysely<DB>, tables: string): Promis
     try {
       await db.transaction().execute(async (t) => {
         await sql`SET LOCAL lock_timeout = '5s'`.execute(t);
+        const kept = await detachKeptReferences(t, tables);
         await sql.raw(`TRUNCATE ${tables} CASCADE`).execute(t);
+        for (const restore of kept) await sql.raw(restore).execute(t);
       });
       return;
     } catch (e) {
@@ -597,6 +599,61 @@ export async function truncateTables<DB>(db: Kysely<DB>, tables: string): Promis
       await sleep(50 * attempt + Math.floor(Math.random() * 50));
     }
   }
+}
+
+/**
+ * Deployment-wide tables a test's TRUNCATE must not empty through an `ON DELETE SET NULL`
+ * reference: the revision grants the kernel recorded at start (`extensionPermissions.autoApprove`)
+ * keep its extensions loadable, and `extension_installs` references them, so a cascade from
+ * `accounts` (their approver) would empty both and the next call into an extension fails.
+ */
+const KEPT_ON_TRUNCATE = ["capybara.extension_revision_grants"];
+
+/**
+ * Before a `TRUNCATE ... CASCADE` (in its transaction): drops the `ON DELETE SET NULL` foreign keys
+ * of {@link KEPT_ON_TRUNCATE} that point at a table the TRUNCATE empties and nulls their columns,
+ * as a DELETE would. The emptied tables are the cascade's transitive closure (every table with a
+ * foreign key to an emptied one), not just the listed ones: `accounts.last_org_id` references
+ * `orgs`, so truncating `orgs` empties `accounts` too. Returns the statements that add the
+ * constraints back, unchanged (`pg_get_constraintdef`), to run after the TRUNCATE.
+ */
+async function detachKeptReferences<DB>(t: Kysely<DB>, tables: string): Promise<string[]> {
+  const regclasses = (names: readonly string[]) =>
+    sql.raw(`ARRAY[${names.map((n) => `'${n}'::regclass`).join(",")}]::oid[]`);
+  const listed = tables.split(",").map((name) => name.trim());
+  const { rows } = await sql<{ tbl: string; name: string; column: string; def: string }>`
+    WITH RECURSIVE kept_fk AS (
+      SELECT c.oid FROM pg_constraint c
+      WHERE c.contype = 'f' AND c.confdeltype = 'n' AND cardinality(c.conkey) = 1
+        AND c.conrelid = ANY(${regclasses(KEPT_ON_TRUNCATE)})
+    ), emptied(rel) AS (
+      SELECT unnest(${regclasses(listed)})
+      UNION
+      SELECT c.conrelid FROM pg_constraint c JOIN emptied e ON c.confrelid = e.rel
+      WHERE c.contype = 'f' AND c.oid NOT IN (SELECT oid FROM kept_fk)
+    )
+    SELECT format('%I.%I', n.nspname, r.relname) AS tbl, c.conname AS name, a.attname AS column,
+      pg_get_constraintdef(c.oid) AS def
+    FROM pg_constraint c
+    JOIN pg_class r ON r.oid = c.conrelid
+    JOIN pg_namespace n ON n.oid = r.relnamespace
+    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+    WHERE c.oid IN (SELECT oid FROM kept_fk)
+      AND c.confrelid IN (SELECT rel FROM emptied)
+      -- a kept table the TRUNCATE reaches anyway (listed, or by another foreign key) is emptied
+      AND c.conrelid NOT IN (SELECT rel FROM emptied)
+  `.execute(t);
+  if (rows.length === 0) return [];
+  // the UPDATE fires deferred triggers (`grant_epoch`); ALTER TABLE refuses a table with pending
+  // trigger events, so they run at once for the rest of this transaction
+  await sql`SET CONSTRAINTS ALL IMMEDIATE`.execute(t);
+  const restore: string[] = [];
+  for (const row of rows) {
+    await sql.raw(`ALTER TABLE ${row.tbl} DROP CONSTRAINT "${row.name}"`).execute(t);
+    await sql.raw(`UPDATE ${row.tbl} SET "${row.column}" = NULL`).execute(t);
+    restore.push(`ALTER TABLE ${row.tbl} ADD CONSTRAINT "${row.name}" ${row.def}`);
+  }
+  return restore;
 }
 
 const run = promisify(execFile);

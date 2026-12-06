@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { buildPermissionSet } from "../../src/extensions/permission-set.js";
 import {
   continuityReviewHash,
-  legacyDecision,
   purposeRowsOf,
   resolveRevisionGrant,
   scopeWider,
@@ -12,9 +11,9 @@ import {
 import type { RevisionGrant } from "../../src/extensions/revision-grants.js";
 
 /**
- * The shadow decision of plan task 1.2b, as a pure function: each installed revision resolves
- * against its own live grant (never an older or newer version's), and the decision says what the
- * enforcing path would do. Nothing here can refuse; `wouldServe` is the enforcing outcome.
+ * The admission decision of plan tasks 1.2b and 1.5a, as a pure function: each revision resolves
+ * against its own live grant (never an older or newer version's); `wouldServe` is what admission
+ * does with it.
  */
 
 const network = { zh: "调用接口", en: "Calls the API" };
@@ -63,11 +62,7 @@ const grantOf = (version: string, over: Partial<RevisionGrant> = {}): RevisionGr
   ...over,
 });
 
-const resolve = (
-  input: Omit<Parameters<typeof resolveRevisionGrant>[0], "legacy"> & {
-    legacy?: "approved" | "pending";
-  },
-) => resolveRevisionGrant({ legacy: "pending", ...input });
+const resolve = resolveRevisionGrant;
 
 const withWarnings = (digest: string) =>
   buildPermissionSet({
@@ -264,7 +259,7 @@ describe("full access, scope and realms (plan task 1.3a)", () => {
   });
 });
 
-describe("migration warnings, keys and the legacy decision", () => {
+describe("migration warnings, keys and automatic grants", () => {
   it("binds the warnings digest with a kernel-written purpose and serves a grant that has it", () => {
     const set = withWarnings("abc");
     const { rows, missing } = purposeRowsOf(set);
@@ -295,7 +290,7 @@ describe("migration warnings, keys and the legacy decision", () => {
     ).toBe("migration.warnings:def is not served by the grant it continues");
   });
 
-  it("tells revoked keys from keys the grant never had, for a required install too", () => {
+  it("waits for a review when the grant never had a key, telling it from revoked keys (required too)", () => {
     const decision = resolve({
       revision: revision("1.0.0"),
       set: complete,
@@ -309,38 +304,50 @@ describe("migration warnings, keys and the legacy decision", () => {
       approved: undefined,
     });
     expect(decision).toMatchObject({
-      status: "partially_revoked",
+      status: "missing_grant",
       required: true,
       refusedKeys: [KEYS[0]],
       ungrantedKeys: [KEYS[1]],
-      wouldServe: true,
+      wouldServe: false,
     });
+    // only revoked keys: the rest of the revision keeps serving
+    expect(
+      resolve({
+        revision: revision("1.0.0"),
+        set: complete,
+        required: true,
+        own: grantOf("1.0.0", { state: "partially_revoked", disabledKeys: [KEYS[0] as string] }),
+        approved: undefined,
+      }),
+    ).toMatchObject({ status: "partially_revoked", refusedKeys: [KEYS[0]], wouldServe: true });
   });
 
-  it("reports the legacy decision next to the enforcing one and whether they differ", () => {
-    expect(legacyDecision(complete, undefined)).toBe("pending");
-    expect(legacyDecision(complete, { permissions: complete })).toBe("approved");
-    expect(legacyDecision(complete, undefined, true)).toBe("approved");
+  it("refuses a live auto grant where automatic approval is not valid, and serves it elsewhere", () => {
+    const own = grantOf("1.0.0", { source: "auto", authority: "auto" });
+    const input = {
+      revision: revision("1.0.0"),
+      set: complete,
+      required: true,
+      own,
+      approved: undefined,
+    };
+    expect(resolve(input)).toMatchObject({ status: "granted", wouldServe: true });
+    expect(
+      resolve({ ...input, autoRefused: "extensionPermissions.autoApprove is refused" }),
+    ).toMatchObject({ status: "auto_refused", generation: 1, wouldServe: false });
+    // a continuation of an auto grant carries its authority: refused the same way
     expect(
       resolve({
-        revision: revision("1.0.0"),
-        set: complete,
-        required: false,
-        own: undefined,
-        approved: undefined,
-        legacy: "approved",
+        ...input,
+        own: grantOf("1.0.0", { source: "continuity", authority: "auto" }),
+        autoRefused: "refused",
       }),
-    ).toMatchObject({ legacy: "approved", wouldServe: false, diverges: true });
-    expect(
-      resolve({
-        revision: revision("1.0.0"),
-        set: complete,
-        required: false,
-        own: grantOf("1.0.0"),
-        approved: undefined,
-        legacy: "approved",
-      }),
-    ).toMatchObject({ diverges: false });
+    ).toMatchObject({ status: "auto_refused", wouldServe: false });
+    // a person's grant is unaffected
+    expect(resolve({ ...input, own: grantOf("1.0.0"), autoRefused: "refused" })).toMatchObject({
+      status: "granted",
+      wouldServe: true,
+    });
   });
 });
 

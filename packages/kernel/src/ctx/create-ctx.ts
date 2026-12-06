@@ -226,6 +226,8 @@ export interface KernelDeps {
    */
   registrationsChanged?: (plugin: string) => void;
   runWorkers: boolean;
+  /** Starts an extension queue worker once the replica's start gate opened (see `createQueue`). */
+  startWorker?: (run: () => void) => void;
   /** 内核 logger（`debug` 可选：插件 Logger 没有它，测试可不给）。 */
   log: Logger & { debug?(msg: string, fields?: Record<string, unknown>): void };
 }
@@ -573,7 +575,11 @@ export function createExtensionContext(
   const provided = new Map<ExtensionPointRef, unknown>();
   const registeredTools: RegisteredTool[] = [];
   let toolsSealed = false;
-  const queue = createQueue(deps.redisUrl, name, { runWorkers: deps.runWorkers, log: deps.log });
+  const queue = createQueue(deps.redisUrl, name, {
+    runWorkers: deps.runWorkers,
+    log: deps.log,
+    ...(deps.startWorker !== undefined && { startWorker: deps.startWorker }),
+  });
   const bus = createBus(deps.redis, deps.busSubscriber, name, deps.log);
   // 界面刷新发在内核命名空间（会话主题 conv.<id> / 组织主题 org-ui.<orgId>），不在插件自己的命名空间
   const kernelBus = createBus(deps.redis, deps.busSubscriber, "kernel", deps.log);

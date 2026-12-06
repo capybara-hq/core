@@ -23,7 +23,13 @@ import { blobsFor, replicaStatusFor } from "../helpers/extensions.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { approveBody, approveUrl, reviewUrl } from "../helpers/permissions.js";
-import { bootstrapFixture, lifePkg, packFake, pluginTgz } from "../helpers/plugin-packages.js";
+import {
+  bootstrapFixture,
+  bootstrapPreseed,
+  lifePkg,
+  packFake,
+  pluginTgz,
+} from "../helpers/plugin-packages.js";
 import {
   type BuiltKernel,
   buildKernel,
@@ -169,6 +175,8 @@ beforeAll(async () => {
         roles: ["api", "worker"],
         extensions: [MODEL_FAKE],
         extensionPermissions: { autoApprove: false },
+        // the required pin is approved as the quickstart's preseed approves it
+        bootstrap: { approvedReviews: [await bootstrapPreseed(bootstrap)] },
         extensionHost: { dir: pluginsDir, drainSeconds: 30, reconcileIntervalSeconds: 3600 },
         packages: { maxBytes: MAX_BYTES },
       },
@@ -369,6 +377,8 @@ describe("插件生命周期（单副本，不重启）", () => {
       "prov",
       await lifePkg({ name: "prov", version: "1.1.0", provides: ["counter@1"] }),
     );
+    // the upgrade is a new revision: it serves under its own grant
+    await approve("prov");
     await waitFor(async () => loadedVersion("prov") === "1.1.0", 15_000, "prov 1.1.0");
     await waitFor(async () => depSetups() === before + 1, 10_000, "dep reloaded once");
     expect(loadedVersion("dep")).toBe("1.0.0");
@@ -574,13 +584,16 @@ describe("插件生命周期（单副本，不重启）", () => {
       n: number;
     }>`SELECT count(*)::int AS n FROM plugin_life.notes`.execute(db);
     expect(notes.rows[0]?.n).toBe(1);
+    // the revision grants outlive the uninstall (history; a reinstall of a granted revision serves)
     expect(
-      await db
-        .selectFrom("extension_permission_snapshots")
-        .select("plugin")
-        .where("plugin", "=", "life")
-        .execute(),
-    ).toHaveLength(1);
+      (
+        await db
+          .selectFrom("extension_revision_grants")
+          .select("version")
+          .where("plugin", "=", "life")
+          .execute()
+      ).length,
+    ).toBeGreaterThan(0);
     expect(
       await db
         .selectFrom("component_org_switches")
@@ -622,13 +635,13 @@ describe("插件生命周期（单副本，不重启）", () => {
     await approve("warned");
     await setState("warned", "enable");
     await waitFor(async () => loadedVersion("warned") === "1.0.0", 15_000, "warned 1.0.0");
-    const grant = {
+    const grantSql = {
       file: "0002_grant.sql",
       sql: "GRANT SELECT ON plugin_warned.t TO PUBLIC;\n",
     };
     const r = await install(
       "warned",
-      await lifePkg({ name: "warned", version: "1.1.0", migrations: [TBL, grant] }),
+      await lifePkg({ name: "warned", version: "1.1.0", migrations: [TBL, grantSql] }),
     );
     expect(r.view.added).toEqual([expect.stringMatching(/^migration\.warnings:[0-9a-f]{16}$/)]);
     expect(r.view.status).toBe("pending_approval");
@@ -643,15 +656,14 @@ describe("插件生命周期（单副本，不重启）", () => {
     expect(loadedVersion("warned")).toBe("1.0.0");
     await approve("warned");
     await waitFor(async () => loadedVersion("warned") === "1.1.0", 15_000, "warned 1.1.0");
-    const snap = await db
-      .selectFrom("extension_permission_snapshots")
-      .select(["version", "permissions"])
+    // the grant of 1.1.0 binds the warnings digest key
+    const grant = await db
+      .selectFrom("extension_revision_grants")
+      .select("keys")
       .where("plugin", "=", "warned")
+      .where("version", "=", "1.1.0")
       .executeTakeFirstOrThrow();
-    expect(snap.version).toBe("1.1.0");
-    expect((snap.permissions as { warningsDigest?: string }).warningsDigest).toMatch(
-      /^[0-9a-f]{16}$/,
-    );
+    expect(grant.keys).toContainEqual(expect.stringMatching(/^migration\.warnings:[0-9a-f]{16}$/));
   });
 });
 
@@ -705,6 +717,8 @@ describe("policy hooks across upgrade and disable (M-1, N-2)", () => {
     const held = run({ hold: true, deny: true });
     await waitFor(async () => v1.inflight.size === 1, 5_000, "v1 policy call in flight");
     await install("guard", await lifePkg({ name: "guard", version: "2.0.0", policy: true }));
+    // v1 keeps serving until the new revision has its own grant
+    await approve("guard");
     const seen: unknown[] = [];
     // keep deciding policy calls until the upgrade lands: every call in the window is decided by
     // a loaded generation (never "not loaded")
@@ -752,6 +766,8 @@ describe("停机：后台排空中的旧实例在 lifecycleWaitMs 后强制撤�
     pending.catch(() => {});
     await waitFor(async () => old.inflight.size === 1, 5_000, "call in flight");
     await install("life", await lifePkg({ version: "1.0.0" }));
+    // a rollback serves only under its own grant
+    await approve("life");
     await waitFor(async () => loadedVersion("life") === "1.0.0", 15_000, "1.0.0 loaded");
     // activate 先换上新实例，写完状态才 retire 旧实例
     await waitFor(async () => old.disposed, 5_000, "old retiring");

@@ -8,6 +8,7 @@ import {
   type ExtensionContext,
   type ExtensionPermissionDeclarations,
   permissionKeys,
+  SDK_VERSION,
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
@@ -16,14 +17,16 @@ import { vi } from "vitest";
 import { closeKernelApp, KERNEL_FIXTURE_TRUST, startKernelApp } from "../../src/app.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { writeSnapshot } from "../../src/extensions/approvals.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
+import { executionDecision } from "../../src/extensions/execution-realm.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
+import { grantPurposeRows } from "../../src/extensions/review-hash.js";
 import {
   ExtensionRevisionGrants,
-  fullAccessKey,
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
+import { revisionExecutionInput } from "../../src/extensions/revision-review.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { REVOCATION_ENFORCEMENT } from "../../src/extensions/revocation-leases.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -191,10 +194,6 @@ export async function startRevocationReplicas(opts: { enforce: boolean; inflight
     await asPlatform("stage the revocation fixture", async () => {
       const review = await cli.installs.ingest(null, artifact, { source: "file", ref: "dual" });
       await cli.ops.install(REVOCATION_FIXTURE, review.sha256, null);
-      // the legacy snapshot governs admission until the enforcing cutover
-      await writeSnapshot(db, REVOCATION_FIXTURE, review.version, await cli.packageSet(sha256), {
-        source: "auto",
-      });
       await cli.ops.enable(REVOCATION_FIXTURE, null);
     });
     const pkg = await db
@@ -208,7 +207,6 @@ export async function startRevocationReplicas(opts: { enforce: boolean; inflight
       version: pkg.version,
       sha512: pkg.sha512,
     };
-    const keys = permissionKeys(await cli.packageSet(sha256));
     await db.insertInto("orgs").values({ id: ORG, name: "Revocation org", slug: "rev" }).execute();
     await withOrgScope(ORG, () =>
       db
@@ -216,16 +214,24 @@ export async function startRevocationReplicas(opts: { enforce: boolean; inflight
         .values({ org_id: ORG, kind: "extension", component_id: REVOCATION_FIXTURE, enabled: true })
         .execute(),
     );
-    // The review also granted server full access, forced by the host lacking isolation.
+    // The grant a review of this revision records on this host (no isolation configured): its
+    // purpose rows and the full-access realms with every forcing key the decision computes
+    // (host.no-isolation, a policy hook, a public route, ...), as the confirm writes them.
+    const reviewed = await readExtensionPackage(artifact, {
+      maxBytes: config.packages.maxBytes,
+      hostSdkVersion: SDK_VERSION,
+    });
+    const set = permissionSetOfPackage(reviewed);
+    const keys = permissionKeys(set);
+    const decision = executionDecision({
+      ...revisionExecutionInput(reviewed, set),
+      host: "not_configured",
+    });
     const handles = databaseHandles(raw, log);
     await new ExtensionRevisionGrants(handles.db, handles.txHost).record({
       revision,
-      purposes: [...keys, fullAccessKey("server")].map((key) => ({
-        key,
-        zh: `用途 ${key}`,
-        en: `Purpose of ${key}`,
-      })),
-      realms: { server: ["host.no-isolation"] },
+      purposes: grantPurposeRows(set, decision).rows,
+      realms: decision.fullAccess,
       reviewHash: "review-dual",
       approvalScope: { mode: "all" },
       source: "review",

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { sql } from "kysely";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -13,10 +14,12 @@ import { ExtensionBlobs } from "../../src/extensions/blobs.js";
 import {
   BootstrapReviewError,
   BootstrapReviewService,
+  BootstrapStartGateError,
   bootstrapPinInputs,
   freshBootstrapReview,
 } from "../../src/extensions/bootstrap-review.js";
 import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
+import { ExtensionPermissions } from "../../src/extensions/permissions.service.js";
 import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
@@ -26,15 +29,18 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { XactLock } from "../../src/infra/database/xact-lock.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
+import { WorkerRole } from "../../src/roles/worker-role.js";
 import { truncateTables } from "../helpers/db.js";
+import { accountsFor } from "../helpers/identity.js";
 import { bootstrapFixture, pluginTgz } from "../helpers/plugin-packages.js";
-import { buildKernel, runConfig, type TestKernel } from "../helpers/runs.js";
+import { buildKernel, gate, PW, runConfig, type TestKernel, waitFor } from "../helpers/runs.js";
 
 /**
- * `capybara bootstrap review | approve` and the shadow start gate (plan task 1.3c): offline
- * approval from the bootstrap directory, a stale hash refused, the `bootstrap.approvedReviews`
- * preseed audited as operator (config), `autoApprove` granting with source auto, and a start gate
- * that reports a missing required approval without ever refusing the start.
+ * `capybara bootstrap review | approve` and the start gate (plan tasks 1.3c, 1.5a): offline approval
+ * from the bootstrap directory, a stale hash refused, the `bootstrap.approvedReviews` preseed
+ * audited as operator (config), `autoApprove` granting with source auto, and a start gate that
+ * refuses to serve while a required revision has no grant. The kernels declare no config
+ * extensions, so the batch is the manifest's pins.
  */
 
 let pgc: TestContainer;
@@ -45,29 +51,49 @@ let extensionsDir: string;
 let fx: { dir: string; manifest: BootstrapManifest; cleanup(): Promise<void> };
 const kernels: TestKernel[] = [];
 
+/**
+ * Starts a kernel. A start the gate refuses (a required pin without a grant) is returned as
+ * `refused`, with an unstarted kernel on the same database to drive the review services: the
+ * bootstrap step ran before the gate, so the installs and packages are there.
+ */
 async function boot(
   overrides: Record<string, unknown> = {},
-): Promise<{ k: TestKernel; logs: Record<string, unknown>[] }> {
+  beforeStart?: (k: TestKernel) => void,
+): Promise<{
+  k: TestKernel;
+  logs: Record<string, unknown>[];
+  refused?: BootstrapStartGateError;
+}> {
   const logs: Record<string, unknown>[] = [];
   const config: KernelConfig = runConfig(
     { pg: pgc.url, redis: rd.url },
     {
       roles: ["api", "worker"],
+      extensions: [],
       extensionHost: { dir: extensionsDir },
       extensionPermissions: { autoApprove: false },
       log: { level: "info" },
       ...overrides,
     },
   );
-  const k = await buildKernel(config, {
-    env: {},
-    logger: createLogger("info", { write: (line) => logs.push(JSON.parse(line)) }),
-    bootstrap: { dir: fx.dir },
-    bootstrapManifest: fx.manifest,
-  });
-  kernels.push(k);
-  // The shadow gate never refuses: a required pin without a grant still starts
-  await k.start();
+  const build = async () => {
+    const k = await buildKernel(config, {
+      env: {},
+      logger: createLogger("info", { write: (line) => logs.push(JSON.parse(line)) }),
+      bootstrap: { dir: fx.dir },
+      bootstrapManifest: fx.manifest,
+    });
+    kernels.push(k);
+    return k;
+  };
+  const k = await build();
+  beforeStart?.(k);
+  try {
+    await k.start();
+  } catch (err) {
+    if (!(err instanceof BootstrapStartGateError)) throw err;
+    return { k: await build(), logs, refused: err };
+  }
   return { k, logs };
 }
 
@@ -99,6 +125,16 @@ const approvals = () =>
     .where(({ eb, ref }) => eb(ref("detail", "->>").key("batchHash" as never), "is not", null))
     .orderBy("id")
     .execute();
+const restoreAudits = (plugin: string) =>
+  asPlatform("test reads the audit", () =>
+    db
+      .selectFrom("audit_events")
+      .select(["org_id", "detail"])
+      .where("action", "=", "extension.permission_keys_restored")
+      .where("target", "=", plugin)
+      .orderBy("id")
+      .execute(),
+  );
 const gateLogs = (logs: Record<string, unknown>[]) =>
   logs.filter((l) => String(l.msg).startsWith("missing required approval"));
 
@@ -111,7 +147,17 @@ beforeAll(async () => {
   extensionsDir = await mkdtemp(join(tmpdir(), "kernel-bootstrap-review-ext-"));
   fx = await bootstrapFixture([
     {
-      bytes: await pluginTgz({ manifest: { name: "rv-alpha", version: "1.0.0" }, extension: {} }),
+      // a capability beside its server realm: revoking the realm leaves the grant partially revoked
+      bytes: await pluginTgz({
+        manifest: { name: "rv-alpha", version: "1.0.0" },
+        extension: {
+          manifest: { permissions: { kv: true } },
+          entry: [
+            'import { defineExtension } from "@capybara-hq/plugin-sdk";',
+            'export default defineExtension({ name: "rv-alpha", version: "1.0.0", sdk: "^0.1.0-rc.0", provides: [], permissions: { kv: true }, setup() {} });',
+          ].join("\n"),
+        },
+      }),
       required: true,
     },
     {
@@ -136,8 +182,16 @@ beforeEach(async () => {
 });
 
 describe("bootstrap review and approve", () => {
-  it("starts with a missing required approval, logged with the hash and the command (shadow)", async () => {
-    const { k, logs } = await boot();
+  it("refuses to start with a missing required approval, logged with the hash and the command", async () => {
+    // the worker role never starts on a replica that refuses to serve
+    let workerStarted = false;
+    const { k, logs, refused } = await boot({}, (built) => {
+      vi.spyOn(built.app.get(WorkerRole), "start").mockImplementation(() => {
+        workerStarted = true;
+      });
+    });
+    expect(refused).toBeInstanceOf(BootstrapStartGateError);
+    expect(workerStarted).toBe(false);
     const { review: r } = await review(k);
     expect(r.complete).toBe(true);
     expect(r.entries.map((e) => [e.name, e.status, e.required])).toEqual([
@@ -157,12 +211,12 @@ describe("bootstrap review and approve", () => {
     expect(pure.hash).toBe(r.hash);
     const [gate] = gateLogs(logs);
     expect(gate).toMatchObject({
-      level: "warn",
+      level: "error",
       missingRequired: ["rv-alpha@1.0.0"],
       hash: r.hash,
       command: `capybara bootstrap approve --review-hash ${r.hash}`,
     });
-    expect(k.port).toBeDefined();
+    expect(refused?.message).toContain(`capybara bootstrap approve --review-hash ${r.hash}`);
     expect(await grants()).toEqual([]);
   });
 
@@ -317,6 +371,517 @@ describe("bootstrap review and approve", () => {
     expect(banner).toMatchObject({ level: "warn" });
     expect(String((banner?.granted as string[] | undefined)?.[0])).toMatch(/^rv-alpha@1\.0\.0/);
     expect(gateLogs(logs)).toEqual([]);
+  });
+
+  it.each(["cli", "config"] as const)(
+    "in production the operator's approval (%s) replaces the batch's automatic grants and clears the gate",
+    async (via) => {
+      const { k } = await boot({ extensionPermissions: { autoApprove: true } });
+      const nodeEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = "production";
+      try {
+        const { service, inputs, review: r } = await review(k);
+        // an automatic grant does not count here: approvable again, and the gate names the batch
+        expect(r.entries.map((e) => [e.name, e.status])).toEqual([
+          ["rv-alpha", "approvable"],
+          ["rv-beta", "approvable"],
+        ]);
+        expect((await service.gate(r)).missingRequired).toEqual(["rv-alpha@1.0.0"]);
+        const done = await asPlatform("test approves", () => service.approve(inputs, r.hash, via));
+        expect(done.granted.map((g) => [g.name, g.generation])).toEqual([
+          ["rv-alpha", 2],
+          ["rv-beta", 2],
+        ]);
+        expect(
+          (await grants()).filter((g) => g.plugin === "rv-alpha").map((g) => [g.source, g.state]),
+        ).toEqual(
+          expect.arrayContaining([
+            ["auto", "retired"],
+            [via === "cli" ? "operator_cli" : "operator_config", "approved"],
+          ]),
+        );
+        const again = await review(k);
+        expect((await service.gate(again.review)).missingRequired).toEqual([]);
+      } finally {
+        process.env.NODE_ENV = nodeEnv;
+      }
+    },
+  );
+});
+
+describe("grant replacement concurrent with replica promotion", () => {
+  it.each(["extension review", "bootstrap batch"] as const)(
+    "lets the %s finish while a replica is promoting the previous grant",
+    async (via) => {
+      const { k } = await boot();
+      const plugin = "rv-alpha";
+      const { service, inputs } = await review(k);
+      const input = inputs.find(({ name }) => name === plugin);
+      if (!input) throw new Error("The required pin is missing");
+      const revision = { plugin, version: input.version, sha512: input.sha512 };
+      const store = k.app.get(ExtensionRevisionGrants);
+      const revisions = k.app.get(ExtensionRevisionApprovals);
+      const permissions = k.app.get(ExtensionPermissions);
+
+      // The pin's existing grant was reviewed on an isolating host. This deployment now requires
+      // a full-access grant, so both review paths replace the old live generation.
+      await asPlatform("record the prior approval", () =>
+        store.record({
+          revision,
+          purposes: [],
+          realms: {},
+          reviewHash: "previous review",
+          approvalScope: { mode: "all" },
+          source: "operator_cli",
+          publisher: { evidence: "pin_only" },
+          approvedBy: null,
+        }),
+      );
+      await asPlatform("promote the prior approval", () => revisions.promoteIfCurrent(revision));
+      const onlyPin = [input];
+      const batch = await asPlatform("review the bootstrap pin", () => service.review(onlyPin));
+      expect(batch.entries[0]).toMatchObject({ status: "approvable", replaces: 1 });
+      const view = await asPlatform("review the installed extension", () =>
+        permissions.review(plugin),
+      );
+      expect(view.review.acknowledge).toContain("server");
+      const actor = await accountsFor(db).createLocal({
+        login: `lock-order-${via.replace(" ", "-")}`,
+        password: PW,
+        displayName: "Lock order",
+        superAdmin: true,
+      });
+      const approve = () =>
+        via === "bootstrap batch"
+          ? asPlatform("approve the bootstrap batch", () =>
+              service.approve(onlyPin, batch.hash, "cli"),
+            )
+          : asPlatform("approve the extension review", () =>
+              permissions.approve(actor.id, plugin, {
+                revision: view.revision,
+                reviewHash: view.review.hash,
+                fullAccessAcknowledgement: {
+                  reviewHash: view.review.hash,
+                  realms: view.review.acknowledge,
+                },
+              }),
+            );
+
+      // Pause the replica just after it locks the install row and before it touches the grant.
+      const resume = gate();
+      let replicaPid: number | undefined;
+      const promote = store.promote.bind(store);
+      const pause = vi.spyOn(store, "promote").mockImplementationOnce(async (target) => {
+        const { rows } = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(
+          k.app.get(KernelDb).db,
+        );
+        replicaPid = rows[0]?.pid;
+        await resume.promise;
+        return promote(target);
+      });
+      const promotion = Promise.allSettled([
+        asPlatform("promote as the replica reconciles", () => revisions.promoteIfCurrent(revision)),
+      ]);
+      let approval: Promise<PromiseSettledResult<unknown>[]> | undefined;
+      try {
+        const pid = await waitFor(async () => replicaPid, 10_000, "the replica's install lock");
+        approval = Promise.allSettled([approve()]);
+        await waitFor(
+          async () => {
+            const { rows } = await sql<{ waiting: boolean }>`
+              select exists (
+                select from pg_stat_activity
+                where ${pid} = any(pg_blocking_pids(pid))
+                  and query like '%extension_installs%'
+              ) as waiting
+            `.execute(db);
+            return rows[0]?.waiting;
+          },
+          10_000,
+          "approval waiting on the replica's install lock",
+        );
+      } finally {
+        resume.open();
+        await promotion;
+        await approval;
+        pause.mockRestore();
+      }
+      const [promoted] = await promotion;
+      const [approved] = (await approval) ?? [];
+      if (promoted.status === "rejected") throw promoted.reason;
+      if (approved?.status === "rejected") throw approved.reason;
+      expect(promoted.value).toBe(true);
+      expect(approved?.status).toBe("fulfilled");
+      expect(await store.installRevisions(plugin)).toMatchObject({ approved: { generation: 2 } });
+    },
+  );
+});
+
+describe("a required pin whose grant had a realm revoked", () => {
+  it("refuses the start naming the revoked keys, and the printed --restore command fixes it", async () => {
+    const { k } = await boot();
+    const first = await review(k);
+    await asPlatform("test approves", () =>
+      first.service.approve(first.inputs, first.review.hash, "cli"),
+    );
+    const before = (await review(k)).review.hash;
+    const alpha = first.review.entries.find((e) => e.name === "rv-alpha");
+    const full = "execution.full-access:server";
+    await asPlatform("test revokes", () =>
+      k.app
+        .get(ExtensionRevisionGrants)
+        .revokeKeys(
+          { plugin: "rv-alpha", version: "1.0.0", sha512: alpha?.sha512 as string },
+          [full],
+          null,
+        ),
+    );
+    const { service, inputs, review: r } = await review(k);
+    // a revocation is part of the batch: a preseed taken before it no longer matches
+    expect(r.hash).not.toBe(before);
+    expect(r.entries.find((e) => e.name === "rv-alpha")).toMatchObject({
+      status: "granted",
+      serving: false,
+      revocations: { disabledKeys: [full] },
+    });
+    const gate = await service.gate(r);
+    expect(gate.missingRequired).toEqual(["rv-alpha@1.0.0"]);
+    expect(gate.revoked).toEqual([{ name: "rv-alpha", version: "1.0.0", keys: [full] }]);
+    expect(gate.command).toBe(
+      `capybara bootstrap approve --review-hash ${r.hash} --restore rv-alpha`,
+    );
+    // approving without --restore changes nothing; with it the key serves again
+    const plain = await asPlatform("test approves", () => service.approve(inputs, r.hash, "cli"));
+    expect(plain.granted).toEqual([]);
+    expect((await service.gate((await review(k)).review)).missingRequired).toEqual([
+      "rv-alpha@1.0.0",
+    ]);
+    // a preseed never restores
+    await expect(
+      asPlatform("test approves", () =>
+        service.approve(inputs, r.hash, "config", { restore: ["rv-alpha"] }),
+      ),
+    ).rejects.toThrow(/Only the operator's CLI review restores/);
+    // an org the required plugin runs in sees the restored full access in its own log
+    await sql`INSERT INTO capybara.orgs (id, slug, name) VALUES ('org-rv', 'org-rv', 'RV') ON CONFLICT DO NOTHING`.execute(
+      k.app.get(KernelDb).db,
+    );
+    const done = await asPlatform("test approves", () =>
+      service.approve(inputs, r.hash, "cli", { restore: ["rv-alpha"] }),
+    );
+    expect(done.restored).toEqual([{ name: "rv-alpha", version: "1.0.0", keys: [full] }]);
+    expect((await service.gate((await review(k)).review)).missingRequired).toEqual([]);
+    expect(await restoreAudits("rv-alpha")).toEqual([
+      { org_id: null, detail: expect.objectContaining({ restored: [full], batchHash: r.hash }) },
+      {
+        org_id: "org-rv",
+        detail: expect.objectContaining({
+          via: "platform",
+          plugin: "rv-alpha",
+          restored: [full],
+          realms: { server: expect.any(Array) },
+        }),
+      },
+    ]);
+    // the copy carries no batch hash or actor
+    const copy = (await restoreAudits("rv-alpha"))[1]?.detail as Record<string, unknown>;
+    expect(copy.batchHash).toBeUndefined();
+    expect(copy.actor).toBeUndefined();
+  });
+
+  it("copies no restore of an ordinary key into the orgs", async () => {
+    const { k } = await boot();
+    const first = await review(k);
+    await asPlatform("test approves", () =>
+      first.service.approve(first.inputs, first.review.hash, "cli"),
+    );
+    await sql`INSERT INTO capybara.orgs (id, slug, name) VALUES ('org-rv', 'org-rv', 'RV') ON CONFLICT DO NOTHING`.execute(
+      k.app.get(KernelDb).db,
+    );
+    const sha512 = first.review.entries.find((e) => e.name === "rv-alpha")?.sha512 as string;
+    await asPlatform("test revokes", () =>
+      k.app
+        .get(ExtensionRevisionGrants)
+        .revokeKeys({ plugin: "rv-alpha", version: "1.0.0", sha512 }, ["permissions.kv"], null),
+    );
+    const { service, inputs, review: r } = await review(k);
+    const done = await asPlatform("test approves", () =>
+      service.approve(inputs, r.hash, "cli", { restore: ["rv-alpha"] }),
+    );
+    expect(done.restored).toEqual([
+      { name: "rv-alpha", version: "1.0.0", keys: ["permissions.kv"] },
+    ]);
+    expect(await restoreAudits("rv-alpha")).toEqual([
+      {
+        org_id: null,
+        detail: expect.objectContaining({ restored: ["permissions.kv"], realms: {} }),
+      },
+    ]);
+  });
+
+  it("restores only the plugins it names, never another entry's revocations", async () => {
+    const { k } = await boot();
+    const first = await review(k);
+    await asPlatform("test approves", () =>
+      first.service.approve(first.inputs, first.review.hash, "cli"),
+    );
+    const store = k.app.get(ExtensionRevisionGrants);
+    const sha = (name: string) =>
+      first.review.entries.find((e) => e.name === name)?.sha512 as string;
+    const full = "execution.full-access:server";
+    // the super admin revoked the optional rv-beta's realm on purpose; rv-alpha's realm later
+    for (const name of ["rv-beta", "rv-alpha"]) {
+      await asPlatform("test revokes", () =>
+        store.revokeKeys({ plugin: name, version: "1.0.0", sha512: sha(name) }, [full], null),
+      );
+    }
+    const { service, inputs, review: r } = await review(k);
+    // the gate lists and names only the required entry
+    const gate = await service.gate(r);
+    expect(gate.revoked?.map((x) => x.name)).toEqual(["rv-alpha"]);
+    expect(gate.command).toMatch(/--restore rv-alpha$/);
+    // a name the review shows with no revoked key is refused
+    await expect(
+      asPlatform("test approves", () =>
+        service.approve(inputs, r.hash, "cli", { restore: ["rv-gamma"] }),
+      ),
+    ).rejects.toMatchObject({ code: "restore" });
+    await asPlatform("test approves", () =>
+      service.approve(inputs, r.hash, "cli", { restore: ["rv-alpha"] }),
+    );
+    const after = (await review(k)).review.entries;
+    expect(after.find((e) => e.name === "rv-alpha")?.revocations).toBeUndefined();
+    expect(after.find((e) => e.name === "rv-beta")?.revocations?.disabledKeys).toEqual([full]);
+  });
+});
+
+describe("a required pin whose grant was revoked key by key down to every key", () => {
+  it("is named in the gate's --restore; a plain approve opens no generation; a restore does", async () => {
+    const { k } = await boot();
+    const first = await review(k);
+    await asPlatform("test approves", () =>
+      first.service.approve(first.inputs, first.review.hash, "cli"),
+    );
+    const store = k.app.get(ExtensionRevisionGrants);
+    const sha512 = first.review.entries.find((e) => e.name === "rv-alpha")?.sha512 as string;
+    const rev = { plugin: "rv-alpha", version: "1.0.0", sha512 };
+    const keys = (await store.live(rev))?.keys ?? [];
+    expect(keys.length).toBeGreaterThan(0);
+    await asPlatform("test revokes", () => store.revokeKeys(rev, keys, null));
+    const { service, inputs, review: r } = await review(k);
+    expect(r.entries.find((e) => e.name === "rv-alpha")).toMatchObject({
+      status: "revoked",
+      revocations: { disabledKeys: [...keys].sort() },
+    });
+    const gate = await service.gate(r);
+    expect(gate.missingRequired).toEqual(["rv-alpha@1.0.0"]);
+    expect(gate.revoked?.map((x) => x.name)).toEqual(["rv-alpha"]);
+    expect(gate.command).toBe(
+      `capybara bootstrap approve --review-hash ${r.hash} --restore rv-alpha`,
+    );
+    // without --restore: skipped with the command, no generation opened, the hash unchanged
+    const generations = async () => (await grants()).filter((g) => g.plugin === "rv-alpha").length;
+    const before = await generations();
+    const plain = await asPlatform("test approves", () => service.approve(inputs, r.hash, "cli"));
+    expect(plain.granted).toEqual([]);
+    expect(plain.skipped).toEqual([
+      expect.objectContaining({
+        name: "rv-alpha",
+        reason: expect.stringMatching(/--restore rv-alpha/),
+      }),
+    ]);
+    expect(await generations()).toBe(before);
+    expect((await review(k)).review.hash).toBe(r.hash);
+    // a name given twice restores once; the entry it restores is not reported as skipped
+    const done = await asPlatform("test approves", () =>
+      service.approve(inputs, r.hash, "cli", { restore: ["rv-alpha", "rv-alpha"] }),
+    );
+    expect(done.restored).toEqual([{ name: "rv-alpha", version: "1.0.0", keys: [...keys].sort() }]);
+    expect(done.skipped.map((x) => x.name)).not.toContain("rv-alpha");
+    expect((await service.gate((await review(k)).review)).missingRequired).toEqual([]);
+  });
+
+  it("refuses a restore whose grant moved to another generation since the review", async () => {
+    const { k } = await boot();
+    const first = await review(k);
+    await asPlatform("test approves", () =>
+      first.service.approve(first.inputs, first.review.hash, "cli"),
+    );
+    const store = k.app.get(ExtensionRevisionGrants);
+    const sha512 = first.review.entries.find((e) => e.name === "rv-alpha")?.sha512 as string;
+    const rev = { plugin: "rv-alpha", version: "1.0.0", sha512 };
+    const full = "execution.full-access:server";
+    await asPlatform("test revokes", () => store.revokeKeys(rev, [full], null));
+    const { service, inputs, review: r } = await review(k);
+    // after the review the operator's view no longer holds: the live generation is replaced
+    // with the same revocations (a test stand-in for a concurrent writer the hash cannot see)
+    const reviewSpy = vi.spyOn(service, "review");
+    reviewSpy.mockImplementationOnce(async () => r);
+    const live = await store.live(rev);
+    await asPlatform("test replaces", () =>
+      k.app.get(TransactionHost).run(() =>
+        store.replaceApprovalScope(
+          {
+            revision: rev,
+            purposes: (live?.purposes ?? []).map(({ key, zh, en }) => ({ key, zh, en })),
+            realms: live?.realms ?? {},
+            reviewHash: live?.reviewHash as string,
+            approvalScope: { mode: "all" },
+            source: "operator_cli",
+            publisher: { evidence: "pin_only" },
+            approvedBy: null,
+          },
+          live as NonNullable<typeof live>,
+          undefined,
+          { fresh: false },
+        ),
+      ),
+    );
+    try {
+      await expect(
+        asPlatform("test approves", () =>
+          service.approve(inputs, r.hash, "cli", { restore: ["rv-alpha"] }),
+        ),
+      ).rejects.toMatchObject({ code: "stale" });
+    } finally {
+      reviewSpy.mockRestore();
+    }
+    expect((await store.live(rev))?.disabledKeys).toEqual([full]);
+  });
+});
+
+describe("a preseed replacing an automatic grant with a revoked realm", () => {
+  it("carries the revocation, so the gate still refuses until the operator restores it", async () => {
+    const { k } = await boot({ extensionPermissions: { autoApprove: true } });
+    const full = "execution.full-access:server";
+    const first = await review(k);
+    const alpha = first.review.entries.find((e) => e.name === "rv-alpha");
+    await asPlatform("test revokes", () =>
+      k.app
+        .get(ExtensionRevisionGrants)
+        .revokeKeys(
+          { plugin: "rv-alpha", version: "1.0.0", sha512: alpha?.sha512 as string },
+          [full],
+          null,
+        ),
+    );
+    const nodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const { service, inputs, review: r } = await review(k);
+      await asPlatform("test approves", () => service.approve(inputs, r.hash, "config"));
+      const after = await review(k);
+      // the operator's generation carries the revoked realm: granted, not serving
+      expect(after.review.entries.find((e) => e.name === "rv-alpha")).toMatchObject({
+        status: "granted",
+        serving: false,
+      });
+      const gate = await service.gate(after.review);
+      expect(gate.missingRequired).toEqual(["rv-alpha@1.0.0"]);
+      expect(gate.command).toMatch(/--restore rv-alpha$/);
+      await asPlatform("test approves", () =>
+        service.approve(after.inputs, after.review.hash, "cli", { restore: ["rv-alpha"] }),
+      );
+      expect((await service.gate((await review(k)).review)).missingRequired).toEqual([]);
+    } finally {
+      process.env.NODE_ENV = nodeEnv;
+    }
+  });
+});
+
+describe("an optional pin whose grant a super admin narrowed", () => {
+  it("stays granted: its scope follows its catalog item, not the batch", async () => {
+    const { k } = await boot();
+    const first = await review(k);
+    await asPlatform("test approves", () =>
+      first.service.approve(first.inputs, first.review.hash, "cli"),
+    );
+    const before = (await review(k)).review.hash;
+    await sql`UPDATE capybara.extension_revision_grants SET approval_scope = 'named'
+      WHERE plugin = 'rv-beta'`.execute(k.app.get(KernelDb).db);
+    const { review: r } = await review(k);
+    expect(r.entries.find((e) => e.name === "rv-beta")).toMatchObject({ status: "granted" });
+    expect(r.entries.find((e) => e.name === "rv-beta")?.replaces).toBeUndefined();
+    expect(r.hash).toBe(before);
+  });
+});
+
+describe("a required pin whose grant covers a narrower scope", () => {
+  it("counts an optional grant as every org: a required pin serves every org anyway", async () => {
+    const { k } = await boot();
+    const first = await review(k);
+    await asPlatform("test approves", () =>
+      first.service.approve(first.inputs, first.review.hash, "cli"),
+    );
+    await sql`UPDATE capybara.extension_revision_grants SET approval_scope = 'optional'
+      WHERE plugin = 'rv-alpha'`.execute(k.app.get(KernelDb).db);
+    const { service, review: r } = await review(k);
+    expect(r.entries.find((e) => e.name === "rv-alpha")).toMatchObject({ status: "granted" });
+    expect(r.entries.find((e) => e.name === "rv-alpha")?.replaces).toBeUndefined();
+    expect((await service.gate(r)).missingRequired).toEqual([]);
+  });
+
+  it("is reviewed again for every org when named; only the CLI review replaces it", async () => {
+    const { k, logs } = await boot();
+    const first = await review(k);
+    await asPlatform("test approves", () =>
+      first.service.approve(first.inputs, first.review.hash, "cli"),
+    );
+    // a grant made for named orgs while the plugin was optional, before it became required
+    await sql`UPDATE capybara.extension_revision_grants SET approval_scope = 'named'
+      WHERE plugin = 'rv-alpha'`.execute(k.app.get(KernelDb).db);
+    const { service, inputs, review: r } = await review(k);
+    // the start says so with the command (a preseed never replaces it)
+    await asPlatform("test starts", () =>
+      service.atStart({ manifest: fx.manifest, dir: fx.dir, declared: false }),
+    );
+    expect(
+      logs.find((l) => String(l.msg).startsWith("bootstrap review: live grants no longer cover")),
+    ).toMatchObject({
+      revisions: ["rv-alpha@1.0.0 (scope)"],
+      command: `capybara bootstrap approve --review-hash ${r.hash}`,
+    });
+    expect(r.entries.find((e) => e.name === "rv-alpha")).toMatchObject({
+      status: "approvable",
+      replaces: 1,
+    });
+    expect((await service.gate(r)).missingRequired).toEqual(["rv-alpha@1.0.0"]);
+    const done = await asPlatform("test approves", () => service.approve(inputs, r.hash, "cli"));
+    expect(done.granted).toEqual([{ name: "rv-alpha", version: "1.0.0", generation: 2 }]);
+    expect(
+      (await grants()).filter((g) => g.plugin === "rv-alpha" && g.state === "approved"),
+    ).toMatchObject([{ approval_scope: "all" }]);
+  });
+});
+
+describe("a grant that never reviewed what this host forces now", () => {
+  it("is approvable again; only the operator's CLI review replaces it, never a preseed", async () => {
+    const { k } = await boot();
+    const first = await review(k);
+    await asPlatform("test approves", () =>
+      first.service.approve(first.inputs, first.review.hash, "cli"),
+    );
+    // the grant was reviewed on a host with isolation: no server full access in it
+    const full = "execution.full-access:server";
+    await sql`UPDATE capybara.extension_revision_grants
+      SET keys = keys - ${full}::text, realms = '{}'::jsonb,
+        purposes = (SELECT coalesce(jsonb_agg(p), '[]'::jsonb) FROM jsonb_array_elements(purposes) p
+          WHERE p ->> 'key' <> ${full})
+      WHERE plugin = 'rv-alpha'`.execute(k.app.get(KernelDb).db);
+    const { service, inputs, review: r } = await review(k);
+    const alpha = r.entries.find((e) => e.name === "rv-alpha");
+    expect(alpha).toMatchObject({ status: "approvable", replaces: 1 });
+    expect((await service.gate(r)).missingRequired).toEqual(["rv-alpha@1.0.0"]);
+    // a preseed (operator config) never replaces a live grant
+    const preseed = await asPlatform("test approves", () =>
+      service.approve(inputs, r.hash, "config"),
+    );
+    expect(preseed.granted).toEqual([]);
+    expect(preseed.skipped.map((x) => x.name)).toContain("rv-alpha");
+    // the operator's CLI review does: the next generation
+    const cli = await asPlatform("test approves", () => service.approve(inputs, r.hash, "cli"));
+    expect(cli.granted).toEqual([{ name: "rv-alpha", version: "1.0.0", generation: 2 }]);
+    expect((await service.gate((await review(k)).review)).missingRequired).toEqual([]);
   });
 });
 

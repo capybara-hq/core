@@ -316,6 +316,16 @@ function toGrant(row: GrantRow, orgs: readonly string[]): RevisionGrant {
 const LIVE_STATES = ["approved", "partially_revoked"] as const;
 /** The sources that may open a new generation after a revocation or retirement: human review. */
 const REVIVING_SOURCES: ReadonlySet<GrantSource> = new Set(["review", "operator_cli"]);
+
+/**
+ * The sources that may replace a live automatic grant that does not count here: human review and
+ * the operator (the CLI, or a preseed in the config).
+ */
+const SUPERSEDING_AUTO: ReadonlySet<GrantSource> = new Set([
+  "review",
+  "operator_cli",
+  "operator_config",
+]);
 const SCOPE_BREADTH = { named: 0, optional: 1, all: 2 } as const;
 
 /** What a continuation proposes: compared with the live source grant by {@link continuityProblem}. */
@@ -396,15 +406,24 @@ export class ExtensionRevisionGrants {
     return (await this.recordReporting(input)).grant;
   }
 
-  /** Replaces the reviewed live generation under the caller's install lock and transaction. */
+  /**
+   * Replaces the reviewed live generation under the caller's install lock and transaction. The old
+   * generation's revocations always carry over (a key is restored only explicitly: `capybara bootstrap
+   * approve --restore` for the bootstrap batch, #1566 for the rest); its retirements
+   * too, unless `fresh` (a new review of what this host forces now, consenting to the host reasons
+   * again). Revocations covering every key that is not retired leave the generation revoked.
+   */
   @Transactional({ propagation: "mandatory" })
   async replaceApprovalScope(
     input: NewRevisionGrant,
     expected: RevisionGrant,
     actorTokenId?: string,
+    opts: { fresh?: boolean } = {},
   ): Promise<RevisionGrant> {
     const human = input.source === "review" && input.approvedBy !== null;
-    const operator = input.source === "operator_cli" && input.approvedBy === null;
+    const operator =
+      (input.source === "operator_cli" || input.source === "operator_config") &&
+      input.approvedBy === null;
     if (actorTokenId !== undefined || (!human && !operator)) {
       throw new RevisionGrantError("invalid", "Replacing a live scope grant needs human consent");
     }
@@ -422,28 +441,46 @@ export class ExtensionRevisionGrants {
       throw new RevisionGrantError("conflict", "The live grant changed while reviewing its scope");
     }
     await this.update(live, input.approvedBy, { state: "retired" });
-    let next = await this.record(input);
+    let next = (await this.recordReporting(input, { superseding: true })).grant;
     const keys = new Set(next.keys);
+    // Revocations always carry over: a review never restores a key a person revoked (a key is
+    // restored only explicitly: `capybara bootstrap approve --restore`, #1566 for other plugins).
+    // A fresh review (a realm this host forces again) consents to the host reasons anew, so
+    // retirements do not carry over.
     const disabled = previous.disabledKeys.filter((key) => keys.has(key));
-    const retired = previous.retiredKeys.filter((key) => keys.has(key));
-    if (disabled.length || retired.length || Object.keys(previous.retiredForcing).length) {
+    const retired = opts.fresh ? [] : previous.retiredKeys.filter((key) => keys.has(key));
+    const retiredForcing = opts.fresh ? {} : previous.retiredForcing;
+    if (disabled.length || retired.length || Object.keys(retiredForcing).length) {
+      const remaining = next.keys.filter(
+        (key) => !disabled.includes(key) && !retired.includes(key),
+      );
       next = await this.update(await this.requireLive(input.revision), input.approvedBy, {
-        state: disabled.length ? "partially_revoked" : "approved",
+        state:
+          disabled.length === 0
+            ? "approved"
+            : remaining.length === 0
+              ? "revoked"
+              : "partially_revoked",
         disabled_keys: disabled,
         retired_keys: retired,
-        retired_forcing: previous.retiredForcing,
+        retired_forcing: retiredForcing,
       });
     }
-    // Only advance a pointer that already approved this exact revision and generation.
+    // the install never points at a generation that does not serve
+    if (isLive(next.state)) await this.advanceApprovedGeneration(next, previous.generation);
+    return next;
+  }
+
+  /** Only advance a pointer that already approved this exact revision and generation. */
+  private async advanceApprovedGeneration(next: RevisionGrant, from: number): Promise<void> {
     await this.db
       .updateTable("extension_installs")
       .set({ approved_generation: next.generation })
       .where("name", "=", next.revision.plugin)
       .where("approved_version", "=", next.revision.version)
       .where("approved_sha512", "=", next.revision.sha512)
-      .where("approved_generation", "=", previous.generation)
+      .where("approved_generation", "=", from)
       .execute();
-    return next;
   }
 
   /**
@@ -454,6 +491,8 @@ export class ExtensionRevisionGrants {
   @Transactional()
   async recordReporting(
     input: NewRevisionGrant,
+    /** The caller retired the live generation it replaces (internal: replaceApprovalScope). */
+    internal: { superseding?: boolean } = {},
   ): Promise<{ grant: RevisionGrant; created: boolean }> {
     if (input.source === "auto") {
       // Defense in depth behind the config refusal: automatic approval never writes a grant in
@@ -464,9 +503,36 @@ export class ExtensionRevisionGrants {
     const { purposes, realms, keys } = normalize(input);
     const { revision } = input;
     const live = await this.liveRow(revision, "update");
-    if (live) return { grant: await this.sameReview(live, input.reviewHash), created: false };
+    let superseding = internal.superseding === true;
+    /** The revocations of a replaced automatic generation: they carry over to the review's. */
+    let carried: string[] = [];
+    if (live && live.authority === "auto" && SUPERSEDING_AUTO.has(input.source)) {
+      // A person's or the operator's review supersedes an automatic grant (which never counts in
+      // production or an official image, and elsewhere only stands in until someone reviews): the
+      // automatic one is retired and the review opens the next generation.
+      if (live.review_hash === input.reviewHash) {
+        return { grant: await this.sameReview(live, input.reviewHash), created: false };
+      }
+      await this.update(live, input.approvedBy, { state: "retired" });
+      superseding = true;
+      carried = live.disabled_keys;
+    } else if (live) {
+      return { grant: await this.sameReview(live, input.reviewHash), created: false };
+    }
     const newest = await this.get(revision);
-    if (newest && !REVIVING_SOURCES.has(input.source)) {
+    // A generation revoked key by key keeps its revocations when a review reopens it: only an
+    // explicit restore lifts them. A whole-grant revocation adds none, so a review restores what
+    // it revoked but not keys revoked one by one before it; the review display lists those, and
+    // a review that would carry every key is blocked (buildRevisionReview)
+    if (
+      newest &&
+      newest.state === "revoked" &&
+      newest.disabledKeys.length > 0 &&
+      REVIVING_SOURCES.has(input.source)
+    ) {
+      carried = newest.disabledKeys;
+    }
+    if (newest && !superseding && !REVIVING_SOURCES.has(input.source)) {
       // A revoked or retired revision comes back only through a fresh human review, never
       // through a preseed, automatic approval or continuity re-running.
       throw new RevisionGrantError(
@@ -545,6 +611,17 @@ export class ExtensionRevisionGrants {
     }
     const stored = await this.liveRow(revision, "update");
     if (!stored) throw new RevisionGrantError("not_found", "The recorded grant is missing");
+    const keep = carried.filter((key) => (stored as GrantRow).keys.includes(key));
+    if (keep.length > 0) {
+      // the replaced automatic generation's revocations stand
+      await this.update(stored, input.approvedBy, {
+        state: keep.length === (stored as GrantRow).keys.length ? "revoked" : "partially_revoked",
+        disabled_keys: keep,
+      });
+      const carriedGrant = await this.get(revision);
+      if (!carriedGrant) throw new RevisionGrantError("not_found", "The recorded grant is missing");
+      return { grant: carriedGrant, created: true };
+    }
     return { grant: await this.withOrgs(stored), created: true };
   }
 
@@ -604,6 +681,70 @@ export class ExtensionRevisionGrants {
       state: remaining.length === 0 ? "revoked" : "partially_revoked",
       disabled_keys: disabled,
     });
+  }
+
+  /**
+   * Restores revoked keys of a revision's newest grant (the operator's explicit restore, `capybara
+   * bootstrap approve --restore <plugin>`): they serve again; with none left revoked the grant is
+   * approved. The grant is live, or revoked key by key (a whole-grant revocation needs a new
+   * review). Bound to what the operator reviewed: another generation, or revocations changed
+   * since, refuse the restore.
+   */
+  @Transactional()
+  async restoreKeys(
+    revision: RevisionIdentity,
+    keys: readonly string[],
+    actor: string | null,
+    expected: { generation: number; disabledKeys: readonly string[] },
+  ): Promise<RevisionGrant> {
+    const row = await this.db
+      .selectFrom("extension_revision_grants")
+      .selectAll()
+      .where(revisionIs(revision))
+      .orderBy("generation", "desc")
+      .limit(1)
+      .forUpdate()
+      .executeTakeFirst();
+    const restorable =
+      row !== undefined &&
+      (isLive(row.state) || (row.state === "revoked" && row.disabled_keys.length > 0));
+    if (
+      !row ||
+      !restorable ||
+      row.generation !== expected.generation ||
+      canonicalJson([...row.disabled_keys].sort()) !==
+        canonicalJson([...expected.disabledKeys].sort())
+    ) {
+      throw new RevisionGrantError(
+        "conflict",
+        `The grant of ${revision.plugin}@${revision.version} changed since it was reviewed; review it again`,
+      );
+    }
+    const disabled = row.disabled_keys.filter((key) => !keys.includes(key));
+    const restored = await this.update(row, actor, {
+      state: disabled.length === 0 ? "approved" : "partially_revoked",
+      disabled_keys: disabled,
+    });
+    // A replacement born revoked (its revocations carried over) left the install pointing at the
+    // generation it retired: the restored one now serves, so the pointer follows it
+    const pointer = await this.db
+      .selectFrom("extension_installs")
+      .select("approved_generation")
+      .where("name", "=", revision.plugin)
+      .where("approved_version", "=", revision.version)
+      .where("approved_sha512", "=", revision.sha512)
+      .executeTakeFirst();
+    const from = pointer?.approved_generation;
+    if (from !== null && from !== undefined && from < restored.generation) {
+      const at = await this.db
+        .selectFrom("extension_revision_grants")
+        .select("state")
+        .where(revisionIs(revision))
+        .where("generation", "=", from)
+        .executeTakeFirst();
+      if (at && !isLive(at.state)) await this.advanceApprovedGeneration(restored, from);
+    }
+    return restored;
   }
 
   /** Revokes a live grant entirely. */
@@ -859,6 +1000,39 @@ export class ExtensionRevisionGrants {
       orgs.map((org) => org.org_id),
     );
   }
+}
+
+/**
+ * The live grant of one revision on `db`, outside the Nest application (`capybara migrate`'s
+ * admission of config-declared extensions); {@link ExtensionRevisionGrants.live} otherwise.
+ */
+export async function readLiveGrant(
+  db: KernelSchemaDb,
+  revision: RevisionIdentity,
+): Promise<RevisionGrant | undefined> {
+  const row = (await db
+    .selectFrom("extension_revision_grants")
+    .selectAll()
+    .where(revisionIs(revision))
+    .where("state", "in", LIVE_STATES)
+    .executeTakeFirst()) as GrantRow | undefined;
+  if (!row) return undefined;
+  if (row.approval_scope !== "named") return toGrant(row, []);
+  // org-filter: deployment-wide: a platform approval's named scope spans orgs.
+  const orgs = await asPlatform("read the named approval scope of a revision grant", () =>
+    db
+      .selectFrom("extension_revision_grant_orgs")
+      .select("org_id")
+      .where("plugin", "=", row.plugin)
+      .where("version", "=", row.version)
+      .where("sha512", "=", row.sha512)
+      .where("generation", "=", row.generation)
+      .execute(),
+  );
+  return toGrant(
+    row,
+    orgs.map((org) => org.org_id),
+  );
 }
 
 function revisionIs({ plugin, version, sha512 }: RevisionIdentity) {
