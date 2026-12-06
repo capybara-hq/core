@@ -23,7 +23,7 @@ import {
   snapshotCovers,
   writeSnapshot,
 } from "./approvals.js";
-import { servingKeysOf } from "./approved-permissions.js";
+import { revisionKey, servingKeysOf } from "./approved-permissions.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { readExtensionDbLoginStates } from "./db-login-state.js";
 import { ExtensionDbLogins } from "./db-logins.js";
@@ -756,8 +756,15 @@ export class ExtensionAdmin {
       servingKeysOf(this.db, own),
       servingKeysOf(this.db, approved),
     ]);
-    for (const [plugin, keys] of approvedOnes) approvedKeys.set(plugin, keys);
-    for (const [plugin, keys] of ownKeys) approvedKeys.set(plugin, keys);
+    // the install's own revision's keys, else its approved revision's
+    for (const r of approved) {
+      const keys = approvedOnes.get(revisionKey(r));
+      if (keys) approvedKeys.set(r.plugin, keys);
+    }
+    for (const r of own) {
+      const keys = ownKeys.get(revisionKey(r));
+      if (keys) approvedKeys.set(r.plugin, keys);
+    }
     return { admitted, approvedKeys };
   }
 

@@ -9,6 +9,12 @@ import { createDb } from "../../src/db/pool.js";
 import {
   admittedApprovalCovers,
   deployedPluginsDeclaringHook,
+  everApprovedDataCapability,
+  everGrantedPluginNames,
+  knownPluginsApprovedForHook,
+  revisionKey,
+  revisionsLiveReplicasServe,
+  servingKeysOf,
 } from "../../src/extensions/approved-permissions.js";
 import { buildPermissionSet } from "../../src/extensions/permission-set.js";
 import { truncateTables } from "../helpers/db.js";
@@ -195,5 +201,73 @@ describe("an invocation's admission (the isolated broker)", () => {
         required,
       ),
     ).toBe(true);
+  });
+});
+
+describe("deployed revisions and history", () => {
+  const serve = (replica: string, sha512: string) =>
+    replicaStatusFor(pool, replica).write({
+      plugin: PLUGIN,
+      version: "1.0.0",
+      sha256: null,
+      source: "config",
+      state: "loaded",
+      reason: null,
+      detail: null,
+      servingSha512: sha512,
+    });
+
+  it("a crashed replica's rows stop counting once its heartbeat is stale", async () => {
+    await grant(NEW.sha512);
+    await serve("crashed", NEW.sha512);
+    expect(await deployedPluginsDeclaringHook(db, HOOK)).toEqual([PLUGIN]);
+    expect(await knownPluginsApprovedForHook(db, HOOK)).toEqual(new Set([PLUGIN]));
+    await sql`UPDATE capybara.extension_replica_status SET heartbeat_at = now() - interval '1 hour'`.execute(
+      pool,
+    );
+    expect(await deployedPluginsDeclaringHook(db, HOOK)).toEqual([]);
+    expect(await knownPluginsApprovedForHook(db, HOOK)).toEqual(new Set());
+  });
+
+  it("an older revision's grant does not make the deployed revision serve a hook", async () => {
+    // the old revision's grant has the hook; the deployed one has none
+    await grant(OLD.sha512);
+    await sql`INSERT INTO capybara.extension_revision_grants
+      (plugin, version, sha512, generation, keys, purposes, purposes_digest, review_hash,
+       approval_scope, source, authority, publisher_evidence)
+      VALUES (${PLUGIN}, '1.0.0', ${NEW.sha512}, 1, '[]', '[]', ${"0".repeat(64)}, 'h2', 'all',
+        'review', 'super_admin', 'none')`.execute(pool);
+    await serve("current", NEW.sha512);
+    expect(await knownPluginsApprovedForHook(db, HOOK)).toEqual(new Set());
+  });
+
+  it("keys each revision on its own and lists what live replicas serve", async () => {
+    await grant(OLD.sha512);
+    await grant(NEW.sha512);
+    await serve("old-replica", OLD.sha512);
+    const revisions = [
+      { plugin: PLUGIN, version: "1.0.0", sha512: OLD.sha512 },
+      { plugin: PLUGIN, version: "1.0.0", sha512: NEW.sha512 },
+    ];
+    const keys = await servingKeysOf(db, revisions);
+    expect(revisions.map((r) => keys.has(revisionKey(r)))).toEqual([true, true]);
+    expect(await revisionsLiveReplicasServe(db)).toEqual([revisions[0]]);
+  });
+
+  it("counts every grant as history, whatever its state", async () => {
+    await grant(OLD.sha512);
+    await sql`UPDATE capybara.extension_revision_grants SET state = 'revoked',
+      disabled_keys = keys WHERE sha512 = ${OLD.sha512}`.execute(pool);
+    expect(await everGrantedPluginNames(db)).toEqual([PLUGIN]);
+    const key = "permissions.net.privateendpoints:object-store";
+    await sql`INSERT INTO capybara.extension_revision_grants
+      (plugin, version, sha512, generation, keys, purposes, purposes_digest, review_hash,
+       approval_scope, source, authority, publisher_evidence, state, disabled_keys)
+      VALUES ('pe', '1.0.0', ${NEW.sha512}, 1, ${JSON.stringify([key])}::jsonb,
+        ${JSON.stringify([{ key, zh: "存储", en: "Storage" }])}::jsonb, ${"0".repeat(64)}, 'h',
+        'all', 'review', 'super_admin', 'none', 'revoked', ${JSON.stringify([key])}::jsonb)`.execute(
+      pool,
+    );
+    expect(await everApprovedDataCapability(db)).toBe(true);
   });
 });

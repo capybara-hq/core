@@ -977,6 +977,8 @@ describe("UsageReporter (standalone, own Valkey)", () => {
       state: "loaded" as const,
       reason: null,
       detail: null,
+      // the revision it serves: its grant is matched by this digest
+      serving_sha512: sha512,
       http_replica_id: null,
     });
     await db

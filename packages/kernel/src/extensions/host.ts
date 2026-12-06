@@ -116,7 +116,7 @@ import {
   planAdmission,
   SERVING,
 } from "./approvals.js";
-import { servingKeysOf } from "./approved-permissions.js";
+import { revisionKey, revisionsLiveReplicasServe, servingKeysOf } from "./approved-permissions.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionBlobIntegrityError } from "./blobs.js";
 import { deploymentConfigHash } from "./config-hash.js";
@@ -3158,19 +3158,25 @@ export class ExtensionHost {
    * (`permissions.hooks.policy:<mount>`).
    */
   private async refreshPolicyExpectations(desired: readonly DesiredExtension[]) {
+    const db = kernelDb(this.deps.db);
+    // the desired revisions, and the ones live replicas still serve (an upgrade waiting for
+    // review keeps serving the old one, whose policy hooks stay expected)
     const revisions = [
       ...[...this.declaredInfo.values()].map((d) => d.facts.revision),
       ...desired.map((d) => ({ plugin: d.name, version: d.version, sha512: d.sha512 })),
+      ...(await revisionsLiveReplicasServe(db)),
     ].flatMap((r) => (r.sha512 === null ? [] : [{ ...r, sha512: r.sha512 }]));
-    const keys = await servingKeysOf(kernelDb(this.deps.db), revisions);
-    const next = new Map<string, readonly string[]>();
-    for (const [name, served] of keys) {
-      const mounts = served
-        .filter((key) => key.startsWith(POLICY_HOOK_KEY_PREFIX))
-        .map((key) => key.slice(POLICY_HOOK_KEY_PREFIX.length));
-      if (mounts.length > 0) next.set(name, mounts);
+    const keys = await servingKeysOf(db, revisions);
+    const next = new Map<string, Set<string>>();
+    for (const r of revisions) {
+      for (const key of keys.get(revisionKey(r)) ?? []) {
+        if (!key.startsWith(POLICY_HOOK_KEY_PREFIX)) continue;
+        const mounts = next.get(r.plugin) ?? new Set<string>();
+        mounts.add(key.slice(POLICY_HOOK_KEY_PREFIX.length));
+        next.set(r.plugin, mounts);
+      }
     }
-    this.policyExpected = next;
+    this.policyExpected = new Map([...next].map(([name, mounts]) => [name, [...mounts].sort()]));
   }
 
   /**

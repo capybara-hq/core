@@ -217,6 +217,8 @@ async function grantGhostSubscriber(kernel: TestKernel): Promise<void> {
       state: "loaded",
       reason: null,
       detail: null,
+      // the revision it serves: its grant is matched by this digest
+      serving_sha512: "a".repeat(128),
       http_replica_id: null,
     })
     .execute();

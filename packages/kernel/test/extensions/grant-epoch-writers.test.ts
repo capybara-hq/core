@@ -29,6 +29,7 @@ import { readIsolatedGrant } from "../../src/extensions/isolated/authorization.j
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import type { PermissionSet } from "../../src/extensions/permission-set.js";
 import { readGrantSurfacesBySha256 } from "../../src/extensions/revocation-leases.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
@@ -228,10 +229,15 @@ describe("trigger coverage", () => {
     );
     const packageColumns = aliased.get("extension_packages") as Set<string>;
     expect([...(aliased.get("extension_replica_status") ?? [])].sort()).toEqual([
+      "heartbeat_at",
       "plugin",
       "serving_sha512",
       "state",
     ]);
+    // Read but never a bump: a heartbeat ages with time, not with a write (a replica that stops
+    // writing goes stale on its own), and bumping on every heartbeat would revalidate every lease
+    // each reconcile period. Caches re-read within the full revalidation bound anyway.
+    const timeColumns = new Set(["extension_replica_status.heartbeat_at"]);
     expect([...packageColumns].sort()).toEqual(["name", "section", "sha256", "sha512", "version"]);
     for (const table of read) {
       const trigger = byTable.get(table);
@@ -250,7 +256,9 @@ describe("trigger coverage", () => {
         expect({ table, insert: (trigger.type & 4) !== 0 }).toEqual({ table, insert: true });
       // A column ignored by the trigger function is never read by the grant check.
       for (const column of trigger.args) {
-        const isRead = aliased.get(table)?.has(column) ?? new RegExp(`"?${column}"?\\b`).test(text);
+        const isRead =
+          !timeColumns.has(`${table}.${column}`) &&
+          (aliased.get(table)?.has(column) ?? new RegExp(`"?${column}"?\\b`).test(text));
         expect({ table, column, read: isRead }).toEqual({ table, column, read: false });
       }
     }
@@ -277,7 +285,10 @@ describe("trigger coverage", () => {
         ]);
       }
       expect(
-        [...columns].filter((column) => !(trigger?.columns ?? []).includes(column)),
+        [...columns].filter(
+          (column) =>
+            !(trigger?.columns ?? []).includes(column) && !timeColumns.has(`${table}.${column}`),
+        ),
         table,
       ).toEqual([]);
     }
@@ -298,6 +309,17 @@ describe("trigger coverage", () => {
       extension_packages: [...packageColumns].sort(),
       orgs: ["deleted_at"],
     });
+  });
+});
+
+describe("the replica freshness setting", () => {
+  it("is set on the kernel's own pool from the reconcile interval; a bare pool falls back", async () => {
+    const setting = sql<{ v: string | null }>`SELECT current_setting(
+      'capybara.replica_stale_seconds', true) AS v`;
+    const interval = k.app.get(KernelConfigService).get().extensionHost.reconcileIntervalSeconds;
+    expect((await setting.execute(k.app.get(KernelDb).db)).rows[0]?.v).toBe(String(3 * interval));
+    // a pool the kernel did not configure: unset, and the seam falls back to 180 s
+    expect([null, ""]).toContain((await setting.execute(raw)).rows[0]?.v ?? null);
   });
 });
 

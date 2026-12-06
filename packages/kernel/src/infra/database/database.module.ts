@@ -8,6 +8,10 @@ import {
 } from "@nestjs/common";
 import type { Kysely } from "kysely";
 import { createDb } from "../../db/pool.js";
+import {
+  REPLICA_STALE_SECONDS_SETTING,
+  replicaStaleSeconds,
+} from "../../extensions/approved-permissions.js";
 import type { KernelLogger } from "../../log.js";
 import { closeWithin } from "../close-within.js";
 import { KernelConfigService } from "../config/kernel-config.service.js";
@@ -71,7 +75,13 @@ export class DatabaseModule {
             // short queries with correlated permission checks.
             const url = new URL(db.url);
             const options = url.searchParams.get("options") ?? process.env.PGOPTIONS;
-            url.searchParams.set("options", options ? `${options} -c jit=off` : "-c jit=off");
+            // The replica heartbeat age past which a replica status row no longer counts, for the
+            // approval seam's SQL ({@link freshReplica}); the kernel's own pool only
+            const kernelOptions = `-c jit=off -c ${REPLICA_STALE_SECONDS_SETTING}=${replicaStaleSeconds(config.get())}`;
+            url.searchParams.set(
+              "options",
+              options ? `${options} ${kernelOptions}` : kernelOptions,
+            );
             return createDb(
               url.toString(),
               db.poolMax,
