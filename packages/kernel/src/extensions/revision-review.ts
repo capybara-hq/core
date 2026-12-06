@@ -161,6 +161,14 @@ export function revisionPlacement(
   };
 }
 
+/**
+ * Why a review cannot reopen a grant revoked key by key down to every key. Restoring is the
+ * only way back: bootstrap plugins through `capybara bootstrap approve --restore`; other plugins
+ * have no restore path yet (#1566).
+ */
+const REVOKED_KEY_BY_KEY =
+  "every permission of its grant was revoked one by one and stays revoked through a new review; restore the revoked permissions instead (a bootstrap plugin: capybara bootstrap approve --review-hash <hash> --restore <plugin>)";
+
 /** The review of one revision. Pure. */
 export function buildRevisionReview(input: RevisionReviewInput): RevisionReview {
   const approvalScope = sortedScope(input.approvalScope);
@@ -189,6 +197,14 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
   const ownMissing = ownLive ? rows.map((r) => r.key).filter((key) => !own.keys.includes(key)) : [];
   const realmsUncovered = Object.keys(ownUncovered).length > 0 || ownMissing.length > 0;
   const scopeWidened = ownLive && !realmsUncovered && scopeWider(approvalScope, own.approvalScope);
+  // A generation revoked key by key (or partly, then whole): a review reopens it with those keys
+  // still revoked, since only an explicit restore lifts them (the grant store carries them over).
+  // When they are every key the review would grant, it would reopen a grant that is born revoked.
+  const ownCarries = own !== undefined && own.state === "revoked" && own.disabledKeys.length > 0;
+  const carried = ownCarries
+    ? rows.map((r) => r.key).filter((k) => own.disabledKeys.includes(k))
+    : [];
+  const carriesEverything = ownCarries && rows.length > 0 && carried.length === rows.length;
   const lower =
     previous !== undefined &&
     semver.valid(input.revision.version) !== null &&
@@ -200,29 +216,33 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
       ? input.autoRefused !== undefined
         ? `its grant was made by automatic approval, which does not count here (${input.autoRefused}); review it`
         : "its grant was made by automatic approval; a review replaces it"
-      : own !== undefined && !ownLive
-        ? `its grant is ${own.state}; only a new review restores it`
-        : realmsUncovered
-          ? Object.keys(ownUncovered).length > 0
-            ? `its grant does not cover full access for ${Object.entries(ownUncovered)
-                .map(([realm, keys]) => `${realm} (${(keys ?? []).join(", ")})`)
-                .join(", ")}; review it`
-            : `its grant never reviewed ${ownMissing.join(", ")}; review it`
-          : scopeWidened
-            ? `the live grant of this revision covers the ${own.approvalScope.mode} scope only; review the ${approvalScope.mode} scope`
-            : // a rollback is served only under the selected revision's own grant, never continuity
-              lower
-              ? "a version below the approved one is a rollback: it needs its own grant"
-              : previous
-                ? continuityProblem(previous, {
-                    purposes: rows,
-                    realms: decision.fullAccess,
-                    approvalScope,
-                    publisher: input.publisher,
-                  })
-                : refusedAuto(input.previous)
-                  ? `the approved revision's grant was made by automatic approval, which does not count here (${input.autoRefused})`
-                  : "there is no approved revision to continue";
+      : carriesEverything
+        ? REVOKED_KEY_BY_KEY
+        : own !== undefined && !ownLive
+          ? ownCarries
+            ? `its grant is revoked; a new review restores it, but ${carried.join(", ")} stay revoked until restored`
+            : `its grant is ${own.state}; only a new review restores it`
+          : realmsUncovered
+            ? Object.keys(ownUncovered).length > 0
+              ? `its grant does not cover full access for ${Object.entries(ownUncovered)
+                  .map(([realm, keys]) => `${realm} (${(keys ?? []).join(", ")})`)
+                  .join(", ")}; review it`
+              : `its grant never reviewed ${ownMissing.join(", ")}; review it`
+            : scopeWidened
+              ? `the live grant of this revision covers the ${own.approvalScope.mode} scope only; review the ${approvalScope.mode} scope`
+              : // a rollback is served only under the selected revision's own grant, never continuity
+                lower
+                ? "a version below the approved one is a rollback: it needs its own grant"
+                : previous
+                  ? continuityProblem(previous, {
+                      purposes: rows,
+                      realms: decision.fullAccess,
+                      approvalScope,
+                      publisher: input.publisher,
+                    })
+                  : refusedAuto(input.previous)
+                    ? `the approved revision's grant was made by automatic approval, which does not count here (${input.autoRefused})`
+                    : "there is no approved revision to continue";
   const consent: RevisionReview["consent"] =
     ownLive && !realmsUncovered && !scopeWider(approvalScope, own.approvalScope)
       ? { kind: "granted", generation: own.generation }
@@ -250,15 +270,17 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
     // replacing the revision's own live generation shows it as the previous approval, its
     // revocations unchanged; an automatic one only when it carries revocations (one that merely
     // appeared between a review and its confirm changes nothing the person reviews)
-    previous: scopeWidened || realmsUncovered || autoCarries ? own : previous,
+    // (a revoked generation's key-by-key revocations, which the reopened one keeps, likewise)
+    previous: scopeWidened || realmsUncovered || autoCarries || ownCarries ? own : previous,
     preserveWithdrawals: scopeWidened
       ? true
-      : realmsUncovered || autoCarries
+      : realmsUncovered || autoCarries || ownCarries
         ? "revocations"
         : false,
   });
-  const blocked =
-    display.missingPurposes.length > 0
+  const blocked = carriesEverything
+    ? REVOKED_KEY_BY_KEY
+    : display.missingPurposes.length > 0
       ? `missing purposes: ${display.missingPurposes.join(", ")}; republish with purposes`
       : !display.execution.confirmable
         ? `unknown permission keys: ${display.unknownKeys.join(", ")}`
@@ -341,8 +363,17 @@ export class RevisionReviews {
     private readonly dbLogins?: Pick<ExtensionDbLogins, "desireOnGrant">,
   ) {}
 
-  /** The live grant of the install's approved revision, if any. */
-  async previousGrant(plugin: string): Promise<RevisionGrant | undefined> {
+  /**
+   * The live grant of the install's approved revision, if any. For a person's or the operator's
+   * review of `reviewed`, an automatic grant of that very revision is no previous approval: a
+   * replica may have granted and promoted it automatically (`extensionPermissions.autoApprove`)
+   * while the review was open, and the review replaces it. The previous approval is then the
+   * newest live grant of another revision, so prepare and confirm bind the same display.
+   */
+  async previousGrant(
+    plugin: string,
+    reviewed?: RevisionIdentity,
+  ): Promise<RevisionGrant | undefined> {
     let approved: RevisionIdentity | undefined;
     try {
       ({ approved } = await this.grants.installRevisions(plugin));
@@ -351,7 +382,13 @@ export class RevisionReviews {
       if (err instanceof RevisionGrantError && err.code === "not_found") return undefined;
       throw err;
     }
-    return approved ? this.grants.live(approved) : undefined;
+    const live = approved ? await this.grants.live(approved) : undefined;
+    const same = (r: RevisionIdentity) =>
+      reviewed !== undefined && r.version === reviewed.version && r.sha512 === reviewed.sha512;
+    if (!live || live.authority !== "auto" || !same(live.revision)) return live;
+    return (await this.grants.forPlugin(plugin)).find(
+      (g) => isLive(g.state) && g.authority !== "auto" && !same(g.revision),
+    );
   }
 
   /** The review of a revision as prepare shows it. */
@@ -359,7 +396,7 @@ export class RevisionReviews {
     return buildRevisionReview({
       ...input,
       host: await this.isolation.reviewProfile(),
-      previous: await this.previousGrant(input.revision.plugin),
+      previous: await this.previousGrant(input.revision.plugin, input.revision),
       own: await this.grants.get(input.revision),
       autoRefused: autoGrantRefusal(),
     });
@@ -392,7 +429,7 @@ export class RevisionReviews {
   }): Promise<RevisionGrantOutcome | "stale"> {
     const { prepared } = input;
     const host = await this.isolation.reviewProfile();
-    const previous = await this.previousGrant(prepared.revision.plugin);
+    const previous = await this.previousGrant(prepared.revision.plugin, prepared.revision);
     const own = await this.grants.get(prepared.revision);
     const autoRefused = autoGrantRefusal();
     const base = {
@@ -471,6 +508,15 @@ export class RevisionReviews {
         return { status: "skipped", reason: err.message };
       }
       throw err;
+    }
+    if (!isLive(grant.state)) {
+      // Defense in depth behind the blocked review: a generation born revoked grants nothing, so
+      // roll the confirmation back rather than record and audit it as granted
+      throw new ApiError(
+        "extension.permission_review_blocked",
+        `The permission review of extension ${grant.revision.plugin} cannot be approved: ${REVOKED_KEY_BY_KEY}`,
+        [{ reason: REVOKED_KEY_BY_KEY }],
+      );
     }
     await this.dbLogins?.desireOnGrant(grant.revision.plugin);
     const fullAccess = Object.keys(grant.realms) as ExecutionRealm[];

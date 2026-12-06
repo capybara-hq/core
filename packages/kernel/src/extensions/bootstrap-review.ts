@@ -31,11 +31,12 @@ import {
   readExtensionPackage,
 } from "./package.js";
 import { type ReviewDisplay, reviewDisplay, revisionReviewHash } from "./review-hash.js";
-import { ExtensionRevisionApprovals, scopeWider } from "./revision-approvals.js";
+import { ExtensionRevisionApprovals } from "./revision-approvals.js";
 import {
   type ApprovalScope,
   type ExecutionRealm,
   ExtensionRevisionGrants,
+  fullAccessKey,
   type GrantAuthority,
   isLive,
   type NewRevisionGrant,
@@ -665,11 +666,12 @@ export class BootstrapReviewService {
       (Object.keys(unreviewedForcing({ fullAccess: display.execution.realms }, live)).length > 0 ||
         display.rows.some((row) => !live.keys.includes(row.key)));
     // a grant narrower than the scope of an entry that serves every org (a named grant of a plugin
-    // now required, builtin or config-declared): reviewed again for every org. An optional pin's
-    // scope follows its catalog item, which a super admin may narrow: never compared here
+    // now required, builtin or config-declared): reviewed again for every org. Such an entry
+    // serves every org whatever the grant's scope, so an `optional` grant covers it as `all` does:
+    // only a `named` grant is narrower. An optional pin's scope follows its catalog item, which a
+    // super admin may narrow: never compared here
     const servesEveryOrg = input.required || input.builtin || input.origin === "config";
-    const narrower =
-      live !== undefined && servesEveryOrg && scopeWider(scopeOf(input), live.approvalScope);
+    const narrower = live !== undefined && servesEveryOrg && live.approvalScope.mode === "named";
     const unreviewed = reviewGap || narrower;
     // what the live grant withdrew: part of what the operator reviews, so a preseed taken before a
     // revocation never matches after it
@@ -801,7 +803,7 @@ export class BootstrapReviewService {
         `The review hash ${hash} is stale: the bootstrap review is now ${review.hash}. Run \`capybara bootstrap review\` and approve what it shows`,
       );
     }
-    const restore = opts.restore ?? [];
+    const restore = [...new Set(opts.restore ?? [])];
     if (restore.length > 0 && via !== "cli") {
       throw new Error("Only the operator's CLI review restores revoked keys");
     }
@@ -818,7 +820,7 @@ export class BootstrapReviewService {
         `--restore names ${unknown.join(", ")}, which the review shows with no revoked key; restorable: ${[...restorable.keys()].join(", ") || "none"}`,
       );
     }
-    const done = await this.grantAll(review, inputs, via);
+    const { reopened, ...done } = await this.grantAll(review, inputs, via, restore);
     if (restore.length === 0) return done;
     // read again: a generation this approval just opened carries the revocations it restores
     const after = new Map((await this.review(inputs)).entries.map((e) => [e.name, e] as const));
@@ -830,6 +832,19 @@ export class BootstrapReviewService {
       if (!e || keys.length === 0) continue;
       const revision = { plugin: e.name, version: e.version, sha512: e.sha512 };
       const generation = e.generation ?? e.terminal?.generation;
+      // the generation the operator reviewed, or the one this approval opened for it
+      const reviewedEntry = restorable.get(name);
+      const expected =
+        done.granted.find((g) => g.name === name)?.generation ??
+        reopened.get(name) ??
+        reviewedEntry?.generation ??
+        reviewedEntry?.terminal?.generation;
+      if (generation !== expected) {
+        throw new BootstrapReviewError(
+          "stale",
+          `The grant of ${name} changed since it was reviewed: run \`capybara bootstrap review\` and approve what it shows`,
+        );
+      }
       // the install row first, then the grant (the lock order every grant writer keeps)
       await this.kdb.db
         .selectFrom("extension_installs")
@@ -842,21 +857,31 @@ export class BootstrapReviewService {
         generation: generation as number,
         disabledKeys: e.revocations?.disabledKeys ?? [],
       });
+      // the full-access realms the restore gives back: copied into every org the grant reaches
+      const realms = Object.fromEntries(
+        (Object.entries(grant.realms) as [ExecutionRealm, string[]][]).filter(([realm]) =>
+          keys.includes(fullAccessKey(realm)),
+        ),
+      );
       await audit(this.kdb.db, {
         action: "extension.permission_keys_restored",
         target: e.name,
         detail: {
+          plugin: e.name,
           version: e.version,
           sha512: e.sha512,
           generation: grant.generation,
           restored: keys,
+          realms,
           actor: "operator (cli)",
           batchHash: review.hash,
         },
       });
       restored.push({ name: e.name, version: e.version, keys });
     }
-    return { ...done, restored };
+    // an entry restored here is not also reported as left revoked
+    const back = new Set(restored.map((r) => r.name));
+    return { ...done, skipped: done.skipped.filter((s) => !back.has(s.name)), restored };
   }
 
   /**
@@ -871,7 +896,8 @@ export class BootstrapReviewService {
     const entries: BootstrapReviewEntry[] = [];
     for (const input of inputs) entries.push(await this.entry(input, host, "auto"));
     const review = { hash: bootstrapBatchHash(host, entries), host, entries, complete: true };
-    return this.grantAll(review, inputs, "auto");
+    const { reopened: _reopened, ...done } = await this.grantAll(review, inputs, "auto");
+    return done;
   }
 
   @Transactional({ propagation: "mandatory" })
@@ -879,8 +905,12 @@ export class BootstrapReviewService {
     review: BootstrapReview,
     inputs: readonly BootstrapRevisionInput[],
     via: ApprovalVia,
-  ): Promise<BootstrapApproval> {
+    /** The entries the operator restores in this approval (`--restore`). */
+    restore: readonly string[] = [],
+  ): Promise<BootstrapApproval & { reopened: Map<string, number> }> {
     const granted: BootstrapApproval["granted"] = [];
+    /** Entries reopened born revoked (their revocations carried), restored by the caller. */
+    const reopened = new Map<string, number>();
     const skipped: BootstrapApproval["skipped"] = [];
     const byName = new Map(inputs.map((i) => [`${i.origin}:${i.name}`, i]));
     const grantable = (entry: BootstrapReviewEntry) =>
@@ -903,6 +933,15 @@ export class BootstrapReviewService {
         if (e.status !== "granted" && e.status !== "declarative") {
           skipped.push({ name: e.name, version: e.version, reason: skipReason(e, via) });
         }
+        continue;
+      }
+      if (reopensRevoked(e) && !restore.includes(e.name)) {
+        // reopening it would open a generation born revoked, unaudited, and change the batch hash
+        skipped.push({
+          name: e.name,
+          version: e.version,
+          reason: `every key of its grant stays revoked; restore with --restore ${e.name}`,
+        });
         continue;
       }
       const revision = { plugin: e.name, version: e.version, sha512: e.sha512 };
@@ -948,12 +987,8 @@ export class BootstrapReviewService {
         throw err;
       }
       if (!isLive(grant.state)) {
-        // reopened with its revocations, which cover every key: it stays revoked until restored
-        skipped.push({
-          name: e.name,
-          version: e.version,
-          reason: `every key of its grant stays revoked; restore with --restore ${e.name}`,
-        });
+        // reopened with its revocations, which cover every key: the caller restores it next
+        reopened.set(e.name, grant.generation);
         continue;
       }
       await this.dbLogins?.desireOnGrant(e.name, { declared: e.origin === "config" });
@@ -976,7 +1011,7 @@ export class BootstrapReviewService {
       });
       granted.push({ name: e.name, version: e.version, generation: grant.generation });
     }
-    return { hash: review.hash, granted, skipped };
+    return { hash: review.hash, granted, skipped, reopened };
   }
 
   /**
@@ -1029,6 +1064,22 @@ export class BootstrapReviewService {
           {
             preseeded,
             ...(review.complete && { hash: review.hash }),
+            command: review.complete
+              ? `capybara bootstrap approve --review-hash ${review.hash}`
+              : "capybara bootstrap review",
+          },
+        );
+      }
+      const replacing = review.entries.filter((e) => e.replaces !== undefined);
+      if (replacing.length > 0) {
+        // a preseed or automatic approval never replaces a live grant: never silent either
+        this.log.warn(
+          "bootstrap review: live grants no longer cover what these revisions need; only the operator's review replaces them",
+          {
+            revisions: replacing.map(
+              (e) =>
+                `${e.name}@${e.version} (${e.replacesReason === "scope" ? "scope" : "review"})`,
+            ),
             command: review.complete
               ? `capybara bootstrap approve --review-hash ${review.hash}`
               : "capybara bootstrap review",
@@ -1101,14 +1152,14 @@ export class BootstrapReviewService {
     for (const d of installs.missingRequired) {
       missing.add(`${d.revision.plugin}@${d.revision.version}`);
     }
-    // granted but not serving: revoked keys (a realm); only an explicit restore brings them back
+    // granted but not serving: revoked keys (a realm); or terminal with key-by-key revocations a
+    // reopen keeps (every key, or a forced realm). Only an explicit restore brings them back
     const revoked = review.entries
       .filter(
         (e) =>
           (e.required || e.origin === "config") &&
-          e.status === "granted" &&
-          e.serving === false &&
-          (e.revocations?.disabledKeys.length ?? 0) > 0,
+          (e.revocations?.disabledKeys.length ?? 0) > 0 &&
+          ((e.status === "granted" && e.serving === false) || reopensWithoutServing(e)),
       )
       .map((e) => ({
         name: e.name,
@@ -1126,6 +1177,28 @@ export class BootstrapReviewService {
       command,
     };
   }
+}
+
+/**
+ * A terminal entry whose key-by-key revocations cover every key it would grant: reopening it
+ * opens a generation born revoked, so only an explicit `--restore` brings it back.
+ */
+function reopensRevoked(e: BootstrapReviewEntry): boolean {
+  const disabled = e.revocations?.disabledKeys ?? [];
+  const rows = e.display?.rows ?? [];
+  return (
+    e.status === "revoked" && rows.length > 0 && rows.every((row) => disabled.includes(row.key))
+  );
+}
+
+/** A terminal entry a plain reopen would not serve: every key, or a forced realm, stays revoked. */
+function reopensWithoutServing(e: BootstrapReviewEntry): boolean {
+  const disabled = e.revocations?.disabledKeys ?? [];
+  const realms = Object.keys(e.display?.execution.realms ?? {}) as ExecutionRealm[];
+  return (
+    reopensRevoked(e) ||
+    (e.status === "revoked" && realms.some((realm) => disabled.includes(fullAccessKey(realm))))
+  );
 }
 
 function skipReason(e: BootstrapReviewEntry, via: ApprovalVia): string {

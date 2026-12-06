@@ -521,7 +521,9 @@ export class ExtensionRevisionGrants {
     }
     const newest = await this.get(revision);
     // A generation revoked key by key keeps its revocations when a review reopens it: only an
-    // explicit restore lifts them (a whole-grant revocation has none, and a review restores it)
+    // explicit restore lifts them. A whole-grant revocation adds none, so a review restores what
+    // it revoked but not keys revoked one by one before it; the review display lists those, and
+    // a review that would carry every key is blocked (buildRevisionReview)
     if (
       newest &&
       newest.state === "revoked" &&
@@ -719,10 +721,30 @@ export class ExtensionRevisionGrants {
       );
     }
     const disabled = row.disabled_keys.filter((key) => !keys.includes(key));
-    return this.update(row, actor, {
+    const restored = await this.update(row, actor, {
       state: disabled.length === 0 ? "approved" : "partially_revoked",
       disabled_keys: disabled,
     });
+    // A replacement born revoked (its revocations carried over) left the install pointing at the
+    // generation it retired: the restored one now serves, so the pointer follows it
+    const pointer = await this.db
+      .selectFrom("extension_installs")
+      .select("approved_generation")
+      .where("name", "=", revision.plugin)
+      .where("approved_version", "=", revision.version)
+      .where("approved_sha512", "=", revision.sha512)
+      .executeTakeFirst();
+    const from = pointer?.approved_generation;
+    if (from !== null && from !== undefined && from < restored.generation) {
+      const at = await this.db
+        .selectFrom("extension_revision_grants")
+        .select("state")
+        .where(revisionIs(revision))
+        .where("generation", "=", from)
+        .executeTakeFirst();
+      if (at && !isLive(at.state)) await this.advanceApprovedGeneration(restored, from);
+    }
+    return restored;
   }
 
   /** Revokes a live grant entirely. */

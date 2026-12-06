@@ -125,6 +125,16 @@ const approvals = () =>
     .where(({ eb, ref }) => eb(ref("detail", "->>").key("batchHash" as never), "is not", null))
     .orderBy("id")
     .execute();
+const restoreAudits = (plugin: string) =>
+  asPlatform("test reads the audit", () =>
+    db
+      .selectFrom("audit_events")
+      .select(["org_id", "detail"])
+      .where("action", "=", "extension.permission_keys_restored")
+      .where("target", "=", plugin)
+      .orderBy("id")
+      .execute(),
+  );
 const gateLogs = (logs: Record<string, unknown>[]) =>
   logs.filter((l) => String(l.msg).startsWith("missing required approval"));
 
@@ -552,11 +562,61 @@ describe("a required pin whose grant had a realm revoked", () => {
         service.approve(inputs, r.hash, "config", { restore: ["rv-alpha"] }),
       ),
     ).rejects.toThrow(/Only the operator's CLI review restores/);
+    // an org the required plugin runs in sees the restored full access in its own log
+    await sql`INSERT INTO capybara.orgs (id, slug, name) VALUES ('org-rv', 'org-rv', 'RV') ON CONFLICT DO NOTHING`.execute(
+      k.app.get(KernelDb).db,
+    );
     const done = await asPlatform("test approves", () =>
       service.approve(inputs, r.hash, "cli", { restore: ["rv-alpha"] }),
     );
     expect(done.restored).toEqual([{ name: "rv-alpha", version: "1.0.0", keys: [full] }]);
     expect((await service.gate((await review(k)).review)).missingRequired).toEqual([]);
+    expect(await restoreAudits("rv-alpha")).toEqual([
+      { org_id: null, detail: expect.objectContaining({ restored: [full], batchHash: r.hash }) },
+      {
+        org_id: "org-rv",
+        detail: expect.objectContaining({
+          via: "platform",
+          plugin: "rv-alpha",
+          restored: [full],
+          realms: { server: expect.any(Array) },
+        }),
+      },
+    ]);
+    // the copy carries no batch hash or actor
+    const copy = (await restoreAudits("rv-alpha"))[1]?.detail as Record<string, unknown>;
+    expect(copy.batchHash).toBeUndefined();
+    expect(copy.actor).toBeUndefined();
+  });
+
+  it("copies no restore of an ordinary key into the orgs", async () => {
+    const { k } = await boot();
+    const first = await review(k);
+    await asPlatform("test approves", () =>
+      first.service.approve(first.inputs, first.review.hash, "cli"),
+    );
+    await sql`INSERT INTO capybara.orgs (id, slug, name) VALUES ('org-rv', 'org-rv', 'RV') ON CONFLICT DO NOTHING`.execute(
+      k.app.get(KernelDb).db,
+    );
+    const sha512 = first.review.entries.find((e) => e.name === "rv-alpha")?.sha512 as string;
+    await asPlatform("test revokes", () =>
+      k.app
+        .get(ExtensionRevisionGrants)
+        .revokeKeys({ plugin: "rv-alpha", version: "1.0.0", sha512 }, ["permissions.kv"], null),
+    );
+    const { service, inputs, review: r } = await review(k);
+    const done = await asPlatform("test approves", () =>
+      service.approve(inputs, r.hash, "cli", { restore: ["rv-alpha"] }),
+    );
+    expect(done.restored).toEqual([
+      { name: "rv-alpha", version: "1.0.0", keys: ["permissions.kv"] },
+    ]);
+    expect(await restoreAudits("rv-alpha")).toEqual([
+      {
+        org_id: null,
+        detail: expect.objectContaining({ restored: ["permissions.kv"], realms: {} }),
+      },
+    ]);
   });
 
   it("restores only the plugins it names, never another entry's revocations", async () => {
@@ -592,6 +652,101 @@ describe("a required pin whose grant had a realm revoked", () => {
     const after = (await review(k)).review.entries;
     expect(after.find((e) => e.name === "rv-alpha")?.revocations).toBeUndefined();
     expect(after.find((e) => e.name === "rv-beta")?.revocations?.disabledKeys).toEqual([full]);
+  });
+});
+
+describe("a required pin whose grant was revoked key by key down to every key", () => {
+  it("is named in the gate's --restore; a plain approve opens no generation; a restore does", async () => {
+    const { k } = await boot();
+    const first = await review(k);
+    await asPlatform("test approves", () =>
+      first.service.approve(first.inputs, first.review.hash, "cli"),
+    );
+    const store = k.app.get(ExtensionRevisionGrants);
+    const sha512 = first.review.entries.find((e) => e.name === "rv-alpha")?.sha512 as string;
+    const rev = { plugin: "rv-alpha", version: "1.0.0", sha512 };
+    const keys = (await store.live(rev))?.keys ?? [];
+    expect(keys.length).toBeGreaterThan(0);
+    await asPlatform("test revokes", () => store.revokeKeys(rev, keys, null));
+    const { service, inputs, review: r } = await review(k);
+    expect(r.entries.find((e) => e.name === "rv-alpha")).toMatchObject({
+      status: "revoked",
+      revocations: { disabledKeys: [...keys].sort() },
+    });
+    const gate = await service.gate(r);
+    expect(gate.missingRequired).toEqual(["rv-alpha@1.0.0"]);
+    expect(gate.revoked?.map((x) => x.name)).toEqual(["rv-alpha"]);
+    expect(gate.command).toBe(
+      `capybara bootstrap approve --review-hash ${r.hash} --restore rv-alpha`,
+    );
+    // without --restore: skipped with the command, no generation opened, the hash unchanged
+    const generations = async () => (await grants()).filter((g) => g.plugin === "rv-alpha").length;
+    const before = await generations();
+    const plain = await asPlatform("test approves", () => service.approve(inputs, r.hash, "cli"));
+    expect(plain.granted).toEqual([]);
+    expect(plain.skipped).toEqual([
+      expect.objectContaining({
+        name: "rv-alpha",
+        reason: expect.stringMatching(/--restore rv-alpha/),
+      }),
+    ]);
+    expect(await generations()).toBe(before);
+    expect((await review(k)).review.hash).toBe(r.hash);
+    // a name given twice restores once; the entry it restores is not reported as skipped
+    const done = await asPlatform("test approves", () =>
+      service.approve(inputs, r.hash, "cli", { restore: ["rv-alpha", "rv-alpha"] }),
+    );
+    expect(done.restored).toEqual([{ name: "rv-alpha", version: "1.0.0", keys: [...keys].sort() }]);
+    expect(done.skipped.map((x) => x.name)).not.toContain("rv-alpha");
+    expect((await service.gate((await review(k)).review)).missingRequired).toEqual([]);
+  });
+
+  it("refuses a restore whose grant moved to another generation since the review", async () => {
+    const { k } = await boot();
+    const first = await review(k);
+    await asPlatform("test approves", () =>
+      first.service.approve(first.inputs, first.review.hash, "cli"),
+    );
+    const store = k.app.get(ExtensionRevisionGrants);
+    const sha512 = first.review.entries.find((e) => e.name === "rv-alpha")?.sha512 as string;
+    const rev = { plugin: "rv-alpha", version: "1.0.0", sha512 };
+    const full = "execution.full-access:server";
+    await asPlatform("test revokes", () => store.revokeKeys(rev, [full], null));
+    const { service, inputs, review: r } = await review(k);
+    // after the review the operator's view no longer holds: the live generation is replaced
+    // with the same revocations (a test stand-in for a concurrent writer the hash cannot see)
+    const reviewSpy = vi.spyOn(service, "review");
+    reviewSpy.mockImplementationOnce(async () => r);
+    const live = await store.live(rev);
+    await asPlatform("test replaces", () =>
+      k.app.get(TransactionHost).run(() =>
+        store.replaceApprovalScope(
+          {
+            revision: rev,
+            purposes: (live?.purposes ?? []).map(({ key, zh, en }) => ({ key, zh, en })),
+            realms: live?.realms ?? {},
+            reviewHash: live?.reviewHash as string,
+            approvalScope: { mode: "all" },
+            source: "operator_cli",
+            publisher: { evidence: "pin_only" },
+            approvedBy: null,
+          },
+          live as NonNullable<typeof live>,
+          undefined,
+          { fresh: false },
+        ),
+      ),
+    );
+    try {
+      await expect(
+        asPlatform("test approves", () =>
+          service.approve(inputs, r.hash, "cli", { restore: ["rv-alpha"] }),
+        ),
+      ).rejects.toMatchObject({ code: "stale" });
+    } finally {
+      reviewSpy.mockRestore();
+    }
+    expect((await store.live(rev))?.disabledKeys).toEqual([full]);
   });
 });
 
@@ -652,16 +807,40 @@ describe("an optional pin whose grant a super admin narrowed", () => {
 });
 
 describe("a required pin whose grant covers a narrower scope", () => {
-  it("is reviewed again for every org; only the CLI review replaces it", async () => {
+  it("counts an optional grant as every org: a required pin serves every org anyway", async () => {
     const { k } = await boot();
     const first = await review(k);
     await asPlatform("test approves", () =>
       first.service.approve(first.inputs, first.review.hash, "cli"),
     );
-    // a grant made while the plugin was optional, before it became required
     await sql`UPDATE capybara.extension_revision_grants SET approval_scope = 'optional'
       WHERE plugin = 'rv-alpha'`.execute(k.app.get(KernelDb).db);
+    const { service, review: r } = await review(k);
+    expect(r.entries.find((e) => e.name === "rv-alpha")).toMatchObject({ status: "granted" });
+    expect(r.entries.find((e) => e.name === "rv-alpha")?.replaces).toBeUndefined();
+    expect((await service.gate(r)).missingRequired).toEqual([]);
+  });
+
+  it("is reviewed again for every org when named; only the CLI review replaces it", async () => {
+    const { k, logs } = await boot();
+    const first = await review(k);
+    await asPlatform("test approves", () =>
+      first.service.approve(first.inputs, first.review.hash, "cli"),
+    );
+    // a grant made for named orgs while the plugin was optional, before it became required
+    await sql`UPDATE capybara.extension_revision_grants SET approval_scope = 'named'
+      WHERE plugin = 'rv-alpha'`.execute(k.app.get(KernelDb).db);
     const { service, inputs, review: r } = await review(k);
+    // the start says so with the command (a preseed never replaces it)
+    await asPlatform("test starts", () =>
+      service.atStart({ manifest: fx.manifest, dir: fx.dir, declared: false }),
+    );
+    expect(
+      logs.find((l) => String(l.msg).startsWith("bootstrap review: live grants no longer cover")),
+    ).toMatchObject({
+      revisions: ["rv-alpha@1.0.0 (scope)"],
+      command: `capybara bootstrap approve --review-hash ${r.hash}`,
+    });
     expect(r.entries.find((e) => e.name === "rv-alpha")).toMatchObject({
       status: "approvable",
       replaces: 1,

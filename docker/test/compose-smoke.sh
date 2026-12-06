@@ -28,6 +28,8 @@
 #   8. a volume of the earlier single-login layout (one superuser login, no db-roles) with an org
 #      converts on the next `up` with the defaults: db-roles, then init's conversion; the database
 #      records split mode, every extension login is ready, the org reads as capybara_runtime;
+#   9. a fresh isolation host (the isolation-host overlay's settings, no Engine): init reviews
+#      and preseeds the isolation profile, readies every login and imports skills-core;
 #   and db-roles reruns on every `up` (2, 4) leave the effect relay's grants on extension schemas,
 #   for an enabled and a disabled extension;
 #   and the bootstrap review preseed (plan task 1.3f): the first up applies the release's preseed
@@ -56,6 +58,7 @@ SMOKE_MODEL="$ROOT/docker/test/compose-model.yaml"
 PROJECT="capybara-smoke-$$"
 PROJECT14="$PROJECT-pg14"
 PROJECT_OLD="$PROJECT-single"
+PROJECT_ISO="$PROJECT-iso"
 TAG="${SMOKE_IMAGE_TAG:-test}"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/capybara-compose-smoke.XXXXXX")"
 ENV_FILE="$TMP/.env"
@@ -69,6 +72,12 @@ dc14() { docker compose -p "$PROJECT14" --env-file "$ENV_FILE" -f "$COMPOSE" -f 
 # defaults on the same volumes.
 dc_old() { docker compose -p "$PROJECT_OLD" --env-file "$ENV_FILE" -f "$COMPOSE" "$@"; }
 dc_single() { dc_old -f "$TMP/single-login.yaml" "$@"; }
+# A fresh isolation host's settings (docker/isolation-host/compose.isolation-host.yaml) without the
+# Engine overlay: the review binds the configured profile, never the supervisor's readiness.
+dc_iso() {
+  docker compose -p "$PROJECT_ISO" --env-file "$TMP/iso.env" -f "$COMPOSE" \
+    -f "$ROOT/docker/isolation-host/compose.isolation-host.yaml" "$@"
+}
 
 # The overlay's networks of the read-only Engine proxy run (the base file's `down` misses them).
 drop_engine_networks() {
@@ -85,10 +94,12 @@ cleanup() {
     dc logs --no-color --tail 40 >&2 2>/dev/null || true
     dc14 logs --no-color --tail 20 db-roles init >&2 2>/dev/null || true
     dc_old logs --no-color --tail 40 db-roles init api worker >&2 2>/dev/null || true
+    [ -f "$TMP/iso.env" ] && dc_iso logs --no-color --tail 60 init api >&2 2>/dev/null || true
   fi
   dc down -v --remove-orphans >/dev/null 2>&1 || true
   dc14 down -v --remove-orphans >/dev/null 2>&1 || true
   dc_old down -v --remove-orphans >/dev/null 2>&1 || true
+  [ -f "$TMP/iso.env" ] && { dc_iso down -v --remove-orphans >/dev/null 2>&1 || true; }
   drop_engine_networks
   rm -rf "$TMP"
   exit "$code"
@@ -811,5 +822,44 @@ relay_kept plugin_object_store_s3 dc_old || fail "the relay cannot read object-s
 # The org from before reads through the kernel, now as capybara_runtime under enforce
 [ "$(old_api get "$OLD_ORG")" = "Before split" ] || fail "the org from before the conversion is not readable"
 echo "    converted on up: split mode recorded, every login ready, schemas owned by the extension logins"
+
+echo "==> a fresh isolation host: init reviews and preseeds the isolation profile, then bootstraps"
+# init carries the isolation config like the serving roles, so it computes the isolation
+# profile's batch hash, applies the release's preseed, readies the granted logins and imports the
+# builtin skills-core into the object store before api starts (no supervisor needed for that)
+mkdir -p "$TMP/iso-pg"
+{
+  grep -v '^CAPYBARA_WEB_PORT=' "$ENV_FILE"
+  echo "CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID=sha256:$(printf '2%.0s' $(seq 64))"
+  echo "CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY=/srv/capyiso-smoke"
+  echo "CAPYBARA_EXTENSION_POSTGRES_SOCKET_DIR=$TMP/iso-pg"
+  echo "CAPYBARA_EXTENSION_POSTGRES_SOCKET=$TMP/iso-pg/.s.PGSQL.5432"
+} >"$TMP/iso.env"
+ISOLATION_HASH="$(node -p 'require(process.argv[1]).reviews.available' "$ROOT/docker/bootstrap-preseed.json")"
+dc_iso up -d api
+iso_q() { dc_iso exec -T postgres psql -U capybara -d capybara -tAc "$1" | tr -d '[:space:]'; }
+ok=""
+for _ in $(seq 1 240); do
+  id="$(dc_iso ps -q api)"
+  [ -n "$id" ] && [ "$(docker inspect -f '{{.State.Health.Status}}' "$id")" = "healthy" ] && ok=1 && break
+  sleep 1
+done
+[ "$(docker inspect -f '{{.State.ExitCode}}' "$(dc_iso ps -a -q init)")" = "0" ] || fail "the isolation host's init failed"
+[ -n "$ok" ] || fail "api did not become healthy on the isolation host"
+iso_init_log="$(dc_iso logs --no-color init)"
+grep -qF "the bootstrap batch $ISOLATION_HASH (operator config)" <<<"$iso_init_log" \
+  || fail "the isolation host's init did not apply the isolation profile's preseed ($ISOLATION_HASH)"
+grep -qF "Every active extension login is ready" <<<"$iso_init_log" \
+  || fail "the isolation host's init did not ready every extension login"
+[ "$(iso_q "SELECT count(*) FROM capybara.extension_db_logins WHERE desired = 'active' AND state <> 'ready'")" = "0" ] \
+  || fail "the isolation host has extension logins not ready"
+[ "$(iso_q "SELECT count(*) FROM capybara.catalog_items WHERE name = 'skills-core' AND builtin AND deleted_at IS NULL")" = "1" ] \
+  || fail "the isolation host's init did not import skills-core (object storage)"
+iso_api_log="$(dc_iso logs --no-color api)"
+if grep -qF "missing required approval" <<<"$iso_api_log"; then
+  fail "the isolation host's start logged a missing required approval"
+fi
+echo "    isolation host: init applied $ISOLATION_HASH, every login ready, skills-core imported, api serves"
+dc_iso down -v --remove-orphans >/dev/null 2>&1 || true
 
 echo "PASS: compose smoke"

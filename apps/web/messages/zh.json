@@ -4990,6 +4990,7 @@
         "extensionFullAccessEnabled": "启用了以完全访问运行的插件",
         "extensionBrowserKilled": "停止了扩展在页面中运行的客户端代码（浏览器紧急停止）",
         "extensionPermissionsRestored": "恢复了扩展权限",
+        "extensionPermissionKeysRestored": "恢复了启动扩展版本被撤销的权限",
         "extensionPermissionDenied": "扩展的调用因缺少权限被拒绝",
         "extensionDeploymentConfigUpdated": "修改了扩展的部署配置",
         "extensionConfigCleared": "清除了扩展的部署配置",

@@ -19,6 +19,7 @@ import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
  * | `extension.grant_revoked` | the revoked grant had a full-access realm | the grant's |
  * | `extension.full_access_retired` | always | the grant's |
  * | `extension.browser_killed` | always (emitted by plan task 1.5b) | the grant's |
+ * | `extension.permission_keys_restored` | a restored key is a realm's full access | the grant's |
  * | `extension.full_access_enabled` | an org enables an optional plugin whose revision has full access | that org |
  *
  * "The grant's" orgs are its named orgs for a named approval scope, otherwise the orgs where the
@@ -60,6 +61,9 @@ const REVISION_EVENTS: Readonly<Record<string, (detail: Record<string, unknown>)
   "extension.grant_revoked": (d) => hasRealms(d.realms),
   "extension.full_access_retired": () => true,
   [BROWSER_KILLED_ACTION]: () => true,
+  // the operator restored revoked keys of a bootstrap revision: full access when a realm's key is
+  // among them (`realms` lists the restored realms only)
+  "extension.permission_keys_restored": (d) => hasRealms(d.realms),
 };
 
 /** Every action an org's log can receive from this registry (the web labels them for both logs). */
@@ -107,7 +111,7 @@ const STRING_FIELDS = [
   "realm",
   "forcingKey",
 ] as const;
-const STRING_LIST_FIELDS = ["keys", "fullAccess", "remaining"] as const;
+const STRING_LIST_FIELDS = ["keys", "fullAccess", "remaining", "restored"] as const;
 
 /**
  * An org's copy of a full-access event: an allowlist of the revision, realms, permission keys and

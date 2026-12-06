@@ -205,6 +205,30 @@ describe("buildRevisionReview: re-consent matrix", () => {
     });
   });
 
+  it("blocks reopening a grant revoked key by key down to every key, pointing at restore", () => {
+    const own = previousGrant({ revision: { plugin: "p", version: "1.1.0", sha512: sha("2") } });
+    const all = review({ own: { ...own, state: "revoked", disabledKeys: [...own.keys] } });
+    expect(all.blocked).toMatch(/stays revoked through a new review; restore/);
+    expect(all.blocked).toMatch(/capybara bootstrap approve --review-hash <hash> --restore/);
+    expect(all.consent).toMatchObject({ kind: "review", reason: all.blocked });
+  });
+
+  it("shows the key-by-key revocations a review of a revoked grant carries over", () => {
+    const own = previousGrant({ revision: { plugin: "p", version: "1.1.0", sha512: sha("2") } });
+    const [kept, ...rest] = own.keys;
+    // one key revoked, then the whole grant: a review restores the rest, not that key
+    const r = review({ own: { ...own, state: "revoked", disabledKeys: [kept as string] } });
+    expect(r.blocked).toBeUndefined();
+    expect(r.consent).toEqual({
+      kind: "review",
+      reason: `its grant is revoked; a new review restores it, but ${kept} stay revoked until restored`,
+    });
+    expect(r.display.rows.find((row) => row.key === kept)?.change).toBe("withdrawn");
+    for (const key of rest) {
+      expect(r.display.rows.find((row) => row.key === key)?.change).not.toBe("withdrawn");
+    }
+  });
+
   it("an automatic grant is replaced by a review, and in production neither kept nor continued", () => {
     const auto = { source: "auto", authority: "auto" } as const;
     const refused = "NODE_ENV is production";

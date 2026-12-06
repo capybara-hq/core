@@ -690,6 +690,33 @@ describe("install revisions", () => {
     expect((await grants.installRevisions("installed")).candidate).toBeUndefined();
   });
 
+  it("moves the install to a replacement born revoked once its keys are restored", async () => {
+    await seedInstall(raw, "replace-restore", "1.0.0");
+    const rev = revision("replace-restore", "1.0.0");
+    const operator = { approvedBy: null, source: "operator_cli" as const };
+    const first = await grants.record(grant(rev, { reviewHash: "first", ...operator }));
+    await grants.promote(rev);
+    const kept = first.keys[0] as string;
+    const revoked = await grants.revokeKeys(rev, [kept], null);
+    // the replacing review has only `kept`: the carried revocation covers every key
+    const born = await txHost.run(() =>
+      grants.replaceApprovalScope(
+        grant(rev, {
+          reviewHash: "second",
+          ...operator,
+          purposes: purposes.filter((p) => p.key === kept),
+        }),
+        revoked,
+        undefined,
+        { fresh: true },
+      ),
+    );
+    expect(born).toMatchObject({ generation: 2, state: "revoked", disabledKeys: [kept] });
+    expect((await grants.installRevisions("replace-restore")).approved?.generation).toBe(1);
+    await grants.restoreKeys(rev, [kept], null, { generation: 2, disabledKeys: [kept] });
+    expect((await grants.installRevisions("replace-restore")).approved?.generation).toBe(2);
+  });
+
   it("keeps a candidate another request set when promoting a different revision", async () => {
     await seedInstall(raw, "keeps", "1.0.0");
     const approved = revision("keeps", "1.0.0");

@@ -5002,6 +5002,7 @@
         "extensionFullAccessEnabled": "Enabled a plugin that runs with full access",
         "extensionBrowserKilled": "Stopped an extension's in-page client code (browser kill switch)",
         "extensionPermissionsRestored": "Restored an extension's permissions",
+        "extensionPermissionKeysRestored": "Restored revoked permissions of a bootstrap extension revision",
         "extensionPermissionDenied": "An extension call was denied a permission",
         "extensionDeploymentConfigUpdated": "Changed an extension's deployment config",
         "extensionConfigCleared": "Cleared an extension's deployment config",
