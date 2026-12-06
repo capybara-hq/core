@@ -1155,6 +1155,12 @@ describe("catalog: the org disclosure and the scope edit", () => {
           .where("name", "=", plugin)
           .execute();
       });
+      await db
+        .updateTable("extension_replica_status")
+        .set({ heartbeat_at: new Date(0) })
+        .where("replica_id", "=", laggingReplica)
+        .execute();
+      expect(await allowed(orgB)).toBe(true);
     } finally {
       await db
         .deleteFrom("extension_replica_status")
