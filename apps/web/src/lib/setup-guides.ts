@@ -70,6 +70,13 @@ export interface RenderedSetupGuide {
   /** The content hash of this mode and audience: what an ack records (spec §11). */
   hash: string;
   target: { kind: "channel-connection" | "connector"; id: string } | null;
+  /**
+   * The extension point an `extension-deployment` guide belongs to (#1509): the extension page
+   * draws it in that capability's section; null elsewhere and for a guide of no capability (it
+   * stays in 接入指南). Absent from a kernel before the field.
+   * english-comments-ok: quotes the zh UI label.
+   */
+  capability?: string | null;
 }
 
 /** What to render the guide for: a target, a mode, an audience, the language. */

@@ -34,6 +34,8 @@ export function enableState(t: OrgCatalogTemplate): EnableState {
 export interface FromOrgOptions {
   /** A connector template row's trailing slot (the enable page: its {@link EnableState}). */
   template?: (t: OrgCatalogTemplate) => ReactNode;
+  /** The extension's state in the org and the link to its page (the org's plugin page). */
+  extension?: (extension: OrgExtension | undefined) => ReactNode;
 }
 
 /** The extension block of an org's catalog detail: what it provides, whether it needs config. */
@@ -41,6 +43,7 @@ function extensionOf(
   detail: OrgCatalogDetail,
   extension: OrgExtension | undefined,
   locale: string,
+  slot: FromOrgOptions["extension"],
 ): ContentsExtension | undefined {
   if (detail.extension === null) return undefined;
   return {
@@ -48,6 +51,7 @@ function extensionOf(
     provides: (extension?.provides ?? []).map((value) => ({ value, sensitive: false })),
     config: [],
     needsConfig: extension?.needsConfig === true,
+    ...(slot !== undefined && { end: slot(extension) }),
   };
 }
 
@@ -69,7 +73,7 @@ export function fromOrgDetail(
     const c = components.find((x) => x.kind === kind && x.name === name);
     return c === undefined ? "" : descriptionOf({ ...c, description: c.description ?? "" }, locale);
   };
-  const ext = extensionOf(detail, extension, locale);
+  const ext = extensionOf(detail, extension, locale, opts.extension);
   const templates: TemplateRow[] = detail.templates.map((c) => ({
     kind: "connectorTemplate",
     key: c.id,

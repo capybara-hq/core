@@ -133,6 +133,11 @@ export interface ContentsExtension {
   mark?: RowMark;
   /** Per-surface lines under the block (client code, UI components). */
   trailing?: ReactNode;
+  /**
+   * The surface's extension slot at the end of the block's head (plugin package and extension spec
+   * §1): the extension's state words and the link to its page ({@link ExtensionRowLink}).
+   */
+  end?: ReactNode;
 }
 
 export interface ContentsDependency {

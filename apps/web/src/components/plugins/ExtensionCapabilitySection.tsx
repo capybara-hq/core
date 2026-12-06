@@ -4,7 +4,7 @@ import { Button, Skeleton, Stack, Subsection } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect } from "react";
-import { pointName, sectionIdOf, sharedPoints } from "../../lib/capability-sections";
+import { configPoints, pointName, sectionIdOf } from "../../lib/capability-sections";
 import { capabilityOfPoint } from "../../lib/extension-capabilities";
 import { extensionChangeKeys } from "../../lib/query/admin";
 import { keys } from "../../lib/query/keys";
@@ -15,6 +15,7 @@ import {
   type CapabilityContext,
   CapabilityFields,
   CapabilityFrame,
+  CapabilityGuides,
   type CapabilityParts,
 } from "./capability-frame";
 import { CAPABILITY_PANELS } from "./capability-panels";
@@ -23,23 +24,22 @@ export type { CapabilityContext, CapabilityParts };
 
 /**
  * One capability of an extension (multi-capability extension pages spec §1, §4): the section of
- * the platform Extension tab that holds what the capability does and who owns its settings, its
- * kernel-owned state (`CAPABILITY_PANELS`), its own deployment fields with their own save, and
- * where it is used or managed. The same parts draw the capability's Sheet (`useCapabilityConfig`
+ * platform extension page that holds what the capability does and who owns its settings, its
+ * kernel-owned state (`CAPABILITY_PANELS`), its own deployment fields with their own save, its
+ * setup guides, and where it is used or managed. The same parts draw the capability's Sheet (`useCapabilityConfig`
  * with `sheet`: the 登录 Sheet on 部署设置, the model service Sheet on 模型), so the page and the
  * Sheet never drift.
  *
- * Section ids: `capability-<point name>` (`capability-identity-source`), `capability-shared`,
- * `capability-config`.
+ * Section ids: `capability-<point name>` (`capability-identity-source`), `capability-config`.
  * english-comments-ok: quotes the zh UI labels the spec names.
  */
 
-/** The section's title (渠道, 登录, 通讯录, 模型服务, 共用设置, 配置; another point by its name). (english-comments-ok: zh UI label) */
+/** The section's title (渠道, 登录, 通讯录, 模型服务, 配置; another point by its name). (english-comments-ok: zh UI label) */
 export function useCapabilityTitle(): (groupId: string) => string {
   const t = useTranslations("extensionCapability.title");
   const capabilityLabel = useCapabilityLabel();
   return (id) => {
-    if (id === "shared" || id === "config") return t(id);
+    if (id === "config") return t(id);
     const name = pointName(id);
     return t.has(name) ? t(name) : capabilityLabel(capabilityOfPoint(id));
   };
@@ -54,27 +54,28 @@ export function useCapabilityList(): (names: readonly string[]) => string {
 
 /**
  * The section's sentence: what the capability does, then who owns its settings once, when every
- * field drawn has one level (仅平台 / 组织可覆盖).
+ * field drawn has one level (仅平台 / 组织可覆盖). 配置 names the capabilities that read its fields
+ * (their hints, else every point the extension provides), or says they are the extension's
+ * settings when it provides no point.
  * english-comments-ok: quotes the zh UI labels the spec names.
  */
 export function useCapabilityDescription(): (
-  ctx: Pick<CapabilityContext, "group" | "schema" | "label">,
+  ctx: Pick<CapabilityContext, "group" | "schema" | "label"> & { provides: readonly string[] },
   level: DeploymentConfigParts["level"],
 ) => string {
   const t = useTranslations("extensionCapability");
   const title = useCapabilityTitle();
   const list = useCapabilityList();
-  return ({ group, schema, label }, level) => {
+  return ({ group, schema, label, provides }, level) => {
     const id = group.id;
     let description: string;
-    if (id === "shared") {
-      const points = sharedPoints(schema, group.fields);
+    if (id === "config") {
+      const hinted = configPoints(schema, group.fields);
+      const points = hinted.length > 0 ? hinted : provides;
       description =
         points.length > 0
-          ? t("description.shared", { capabilities: list(points.map(title)) })
-          : t("description.sharedNone");
-    } else if (id === "config") {
-      description = t("description.config");
+          ? t("description.config", { capabilities: list(points.map(title)) })
+          : t("description.configNone");
     } else {
       const name = pointName(id);
       description = t.has(`description.${name}`)
@@ -91,7 +92,7 @@ export function useCapabilityDescription(): (
  * a login entirely; a directory adds and removes the org's members).
  */
 export function useOrgCapabilityDescription(): (
-  ctx: Pick<CapabilityContext, "group" | "schema" | "label">,
+  ctx: Pick<CapabilityContext, "group" | "schema" | "label"> & { provides: readonly string[] },
 ) => string {
   const t = useTranslations("extensionCapability");
   const describe = useCapabilityDescription();
@@ -178,18 +179,19 @@ export function ExtensionCapabilitySection({
     ...ctx,
     config,
     title: titleOf(ctx.group.id),
-    description: describe(ctx, config.level),
+    description: describe({ ...ctx, provides: ctx.extension.provides }, config.level),
   };
   const Panel = CAPABILITY_PANELS[pointName(ctx.group.id)]?.platform ?? GenericSection;
   return <Panel {...parts} />;
 }
 
-/** A section without a panel (a model provider, 共用设置, 配置, a point the web does not know). (english-comments-ok: zh UI label) */
+/** A section without a panel (a model provider, 配置, a point the web does not know). (english-comments-ok: zh UI label) */
 function GenericSection(parts: CapabilityParts) {
   return (
     <CapabilityFrame parts={parts}>
       <CapabilityFields config={parts.config} />
       {parts.config.copies}
+      <CapabilityGuides guides={parts.guides} extension={parts.extension.name} />
     </CapabilityFrame>
   );
 }

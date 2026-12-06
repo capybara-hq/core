@@ -33,7 +33,7 @@ import {
   platformInboxTypeHref,
 } from "../../../../lib/admin-inbox";
 import { displayNameOf } from "../../../../lib/catalog";
-import { adminDeploymentExtensionHref } from "../../../../lib/plugin-surface";
+import { adminExtensionHref } from "../../../../lib/plugin-surface";
 import {
   adminAttentionQuery,
   adminInboxQuery,
@@ -185,7 +185,7 @@ function AttentionGroups({
       mark: { text: displayNameOf(e, locale), image: e.icon },
       title: displayNameOf(e, locale),
       status: { label: reasonOf(e, t) },
-      href: adminDeploymentExtensionHref(e.name),
+      href: adminExtensionHref({ name: e.name }),
     })),
     ...more("extensions"),
   ];

@@ -5,11 +5,14 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import type { AdminExtension } from "../../lib/admin-extensions";
 import { type CapabilityGroup, sectionIdOf } from "../../lib/capability-sections";
 import type { JsonSchema } from "../../lib/json-schema";
+import type { RenderedSetupGuide } from "../../lib/setup-guides";
 import type { DeploymentConfigParts } from "../ExtensionDeploymentConfig";
+import { SetupGuideSection } from "../SetupGuideSection";
 
 /**
  * The frame every capability section shares (multi-capability extension pages spec §1): what a
- * section knows, its `FormSection` head, its fields and its "where it is used" links. The panels
+ * section knows, its `FormSection` head, its fields, its setup guides and its "where it is used"
+ * links, in that order (plugin package and extension spec §3). The panels
  * (`capability-panels.tsx`) and the generic section (`ExtensionCapabilitySection.tsx`) draw with it.
  */
 
@@ -28,6 +31,11 @@ export interface CapabilityContext {
   orgId: string | null;
   /** The plugin's 组织 tab, where every org's directory row lives; null without one. (english-comments-ok: zh UI label) */
   orgsHref: string | null;
+  /**
+   * The platform setup guides that name this capability (their `capability`, #1509): drawn after
+   * the fields, before the links. None in a Sheet.
+   */
+  guides?: readonly RenderedSetupGuide[];
 }
 
 /** A section's parts, as its panel arranges them. */
@@ -74,6 +82,33 @@ export function CapabilityFields({ config }: { config: DeploymentConfigParts }) 
         </Stack>
       )}
     </Stack>
+  );
+}
+
+/**
+ * The setup guides of one capability, after its fields (#1509): each guide's document (its own
+ * title, steps and live check rows run against the saved deployment config).
+ */
+export function CapabilityGuides({
+  guides,
+  extension,
+}: {
+  guides: readonly RenderedSetupGuide[] | undefined;
+  /** The extension the guides belong to (their checks run against its deployment config). */
+  extension: string;
+}) {
+  if (guides === undefined || guides.length === 0) return null;
+  return (
+    <>
+      {guides.map((g) => (
+        <SetupGuideSection
+          key={g.id}
+          guide={{ itemId: g.itemId, guideId: g.id, version: g.version }}
+          query={{}}
+          deployment={extension}
+        />
+      ))}
+    </>
   );
 }
 

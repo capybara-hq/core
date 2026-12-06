@@ -1,8 +1,8 @@
 "use client";
 
 import { DetailPage, ObjectMark } from "@capybara-hq/design";
+import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useEffect } from "react";
 import { ErrorFrame } from "../../../../../../components/ErrorFrame";
 import { useLeaveGuard } from "../../../../../../components/LeaveGuard";
 import { NoAccess } from "../../../../../../components/NoAccess";
@@ -13,10 +13,11 @@ import {
 import { ExtensionConfigSection } from "../../../../../../components/plugins/ExtensionTab";
 import { PlatformExtensionTab } from "../../../../../../components/plugins/PlatformExtensionTab";
 import { usePagePath, usePathWord } from "../../../../../../components/shell/path";
-import { useRouter, useSearchParams } from "../../../../../../i18n/navigation";
+import { useSearchParams } from "../../../../../../i18n/navigation";
+import { displayNameOf } from "../../../../../../lib/catalog";
 import { extensionLabel, labelLocale } from "../../../../../../lib/extension-label";
-import { adminExtensionHref } from "../../../../../../lib/plugin-surface";
-import { adminExtensionsQuery } from "../../../../../../lib/query/admin";
+import { adminExtensionsQuery, catalogItemQuery } from "../../../../../../lib/query/admin";
+import { retryOnMountOf } from "../../../../../../lib/query/client";
 import { usePageQuery } from "../../../../../../lib/query/page-query";
 import { useAdmin } from "../../../../../../lib/query/workspace";
 import NotFound from "../../../../not-found";
@@ -30,15 +31,14 @@ const LOADING = {
 };
 
 /**
- * `/admin/plugins/extensions/[name]`: a deployment extension of the super admin's Plugins surface
- * (org usability spec "Extensions without a single canonical plugin"): the nameplate, then the
- * Extension tab's content alone, no tab row for one view ({@link PlatformExtensionTab}: the
- * deployment switch, the permissions, the deployment configuration and the facts), with no
- * package, install or plugin switch of its own; a built-in, required or config-declared
- * extension's switch is disabled and says why. An extension that has a canonical plugin goes on to
- * that plugin's Extension tab, its query and hash kept (old links to the retired extension page land
- * right). An uninstalled extension whose data is kept (split database mode) shows its login state
- * and "delete data" instead. From the deployment's extensions in the query cache.
+ * `/admin/plugins/extensions/[name]`: the extension page of the super admin's Plugins surface
+ * (plugin package and extension spec §1, §3), for every extension, whatever plugin ships it: the
+ * nameplate (with the plugin package it ships in), then its sections ({@link PlatformExtensionTab}:
+ * the deployment switch, the capabilities with their configuration, the setup guides and the
+ * facts), no tab row; a
+ * built-in, required or config-declared extension's switch is disabled and says why. An
+ * uninstalled extension whose data is kept (split database mode) shows its login state and
+ * "delete data" instead. From the deployment's extensions in the query cache.
  */
 export default function AdminDeploymentExtensionView({ name }: { name: string }) {
   const gate = useAdmin();
@@ -50,30 +50,27 @@ export default function AdminDeploymentExtensionView({ name }: { name: string })
 function DeploymentExtension({ name, orgId }: { name: string; orgId: string | null }) {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
-  const t = useTranslations("catalog.admin.deployment");
+  const t = useTranslations("extensionPage");
   const tk = useTranslations("admin.extensions.dbLogin.kept");
   const locale = useLocale();
-  const router = useRouter();
   const read = usePageQuery(adminExtensionsQuery());
   // Unsaved deployment configuration: a link out asks first
   const guard = useLeaveGuard();
   const ext = read.kind === "ready" ? read.data.extensions.find((e) => e.name === name) : undefined;
-  const forward =
-    ext !== undefined && (ext.canonicalItemId ?? null) !== null ? adminExtensionHref(ext) : null;
-  // the incoming query and hash go along (the tab param is the Extension tab's own)
   const params = useSearchParams();
-  const search = params.toString();
-  useEffect(() => {
-    if (forward === null) return;
-    const url = new URL(forward, window.location.origin);
-    for (const [k, v] of new URLSearchParams(search))
-      if (k !== "tab") url.searchParams.append(k, v);
-    router.replace(`${url.pathname}${url.search}${window.location.hash}`);
-  }, [forward, router, search]);
+  // The package the extension ships in (its canonical item), for the nameplate: a section read
+  const canonicalId = ext?.canonicalItemId ?? null;
+  const iq = catalogItemQuery(canonicalId ?? "");
+  const pkg = useQuery({
+    ...iq,
+    enabled: canonicalId !== null,
+    retry: false,
+    retryOnMount: retryOnMountOf(iq.queryKey),
+  }).data?.item;
   const path = [...scope, pw("plugins", "/admin/plugins")];
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
-  if (read.kind === "loading" || forward !== null) {
+  if (read.kind === "loading") {
     return (
       <DetailPage
         header={{ path, title: "", loading: { title: true, avatar: true } }}
@@ -115,7 +112,10 @@ function DeploymentExtension({ name, orgId }: { name: string; orgId: string | nu
         path: [...path, { label }],
         avatar: <ObjectMark size={40} text={label} image={ext.icon ?? null} />,
         title: label,
-        description: t("subtitle"),
+        ...(canonicalId !== null &&
+          pkg !== undefined && {
+            description: t("inPackage", { package: displayNameOf(pkg, locale) }),
+          }),
       }}
     >
       <PlatformExtensionTab

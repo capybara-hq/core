@@ -172,6 +172,35 @@ sections stack, three or more two columns". Later waves must not rely on one-col
 
 ## Wave W-platform and Wave W-org (two PRs in parallel, after W1; disjoint files)
 
+**Already done in W1 (core#1553).** Dropping the extension case of the tab types (W1.1) left
+neither plugin page compiling with its extension tab, so W1 took these items from P2 and O2:
+
+- both plugin pages lost their extension tab, and `?tab=extension` is redirected to the extension
+  page with query and hash (`retiredTabTarget`). The admin extension page no longer forwards;
+- the admin plugin page has tabs 组件 · 权限 · 版本 · 范围 (`?tab=orgs` reads as 范围). 权限 renders
+  `PlatformPackagePermissions`, and its prefetch reads the permission inventory on `?tab=permissions`;
+- the delete confirm's "open extension" link goes to the extension page;
+- the components tab's extension row links to the extension page (only while the extension is on
+  the deployment);
+- the org plugin page shows the overview only, with no tab row. Its 扩展 fact links to the
+  extension page;
+- both extension pages name the package in the head (「插件包 X 中的扩展」). The org page names the
+  extension after its package when it has no display name, and says when the package's install
+  failed;
+- the Platform tool's `plugins.update` handoff and the e2e specs open the extension page.
+
+**Left for the waves.**
+- P2: the 范围 tab (`OrgsTab`) still draws the directory columns (move them to P1's page); the
+  facts' 权限 row with 待确认; 版本's 状态 and 权限变化 columns; the admin plugin page's leave guard,
+  which only tab switches used.
+- O2: the tabs 组件 · 权限 · 版本, and the overview sections. The org contents' `extension` slot
+  exists in `fromOrg` but is not wired yet.
+- O1 and O2: open the members' reads in the view and in the route-table prefetch together
+  (AGENTS.md: `/plugins/**` is gated in both). W1 kept both org routes admin-only.
+- Guide points on the org extension page: none. The only extension guides are `extension-deployment`
+  guides, which only the platform renders (`deploymentGuidesQuery`). The org page draws no extension
+  guides, so `OrgExtensionTab` passes no guide points.
+
 ### Task P1 (W-platform): the platform extension page
 
 **Files:**

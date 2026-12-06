@@ -490,12 +490,14 @@ export class PluginsOperations implements OnModuleInit {
         // An extension revision that needs approval (the legacy snapshot, or a permission review
         // under the grant model) waits for the person: the extension's page leads to its
         // confirm page
-        handoff: (input, result) => {
+        handoff: (_input, result) => {
           const r = result as {
+            name?: string;
             extension?: { needsApproval?: boolean } | null;
             permissionReviewPending?: boolean;
           } | null;
-          return r?.extension?.needsApproval === true || r?.permissionReviewPending === true
+          return r?.name !== undefined &&
+            (r.extension?.needsApproval === true || r.permissionReviewPending === true)
             ? {
                 kind: "handoff",
                 title: {
@@ -504,7 +506,7 @@ export class PluginsOperations implements OnModuleInit {
                 },
                 target: {
                   type: "link",
-                  url: `/admin/plugins/${encodeURIComponent(input.itemId)}?tab=extension`,
+                  url: `/admin/plugins/extensions/${encodeURIComponent(r.name)}`,
                 },
               }
             : null;

@@ -28,7 +28,7 @@ import {
 import { ApiClientError } from "../../lib/api";
 import { useClientPaging } from "../../lib/client-paging";
 import { extensionLabel, labelLocale } from "../../lib/extension-label";
-import { adminDeploymentExtensionHref } from "../../lib/plugin-surface";
+import { adminExtensionHref } from "../../lib/plugin-surface";
 import { adminDeleteDataPreflightQuery, extensionChangeKeys } from "../../lib/query/admin";
 import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
@@ -263,7 +263,7 @@ export function DeleteDataConfirm({
         }
         toast.success(t("done", { name }));
         onOpenChange(false);
-        router.push(adminDeploymentExtensionHref(name));
+        router.push(adminExtensionHref({ name: name }));
       }}
     />
   );
@@ -377,7 +377,7 @@ export function KeptDataExtensions({
         paging={paged.paging}
         rowKey={(e) => e.name}
         rowLabel={(e) => e.name}
-        onOpen={(e) => router.push(adminDeploymentExtensionHref(e.name))}
+        onOpen={(e) => router.push(adminExtensionHref({ name: e.name }))}
         empty={{ title: t("kept.listTitle") }}
       />
     </Stack>

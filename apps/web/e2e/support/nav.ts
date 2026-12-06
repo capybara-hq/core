@@ -29,16 +29,12 @@ export async function hydrated(page: Page): Promise<void> {
 }
 
 /**
- * Opens an extension's Extension tab on the Plugins surface (org admins): the old `#plugin=<name>`
- * link on `/plugins` goes on to its plugin's `?tab=extension`, or to `/plugins/extensions/<name>`
- * for an extension without one canonical plugin (the e2e fixtures are declared in the startup
- * config), so a spec never needs the catalog item's id.
+ * Opens an extension's page on the Plugins surface (org admins): the old `#plugin=<name>` link on
+ * `/plugins` goes on to `/plugins/extensions/<name>`, so a spec never needs the catalog item's id.
  */
 export async function openExtensionTab(page: Page, name: string): Promise<void> {
   await page.goto(`/plugins#plugin=${encodeURIComponent(name)}`);
-  await expect(page).toHaveURL(
-    new RegExp(`/plugins/(extensions/${name}|[^/?#]+\\?tab=extension)$`),
-  );
+  await expect(page).toHaveURL(new RegExp(`/plugins/extensions/${name}$`));
   await expect(page.locator('[data-template="DetailPage"]')).toBeVisible();
   await hydrated(page);
 }

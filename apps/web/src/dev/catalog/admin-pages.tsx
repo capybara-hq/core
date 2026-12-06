@@ -513,9 +513,10 @@ function Page({ page }: { page: AdminPage }) {
     case "models":
       return <OrgModelsView />;
     case "plugin":
-      return <PluginItemView itemId={DETAIL_ITEM} tab="overview" />;
+      return <PluginItemView itemId={DETAIL_ITEM} />;
     case "plugin-extension":
-      return <PluginItemView itemId={DETAIL_ITEM} tab="extension" />;
+      // the plugin's extension is configured on its own page (the plugin page has no extension tab)
+      return <DeploymentExtensionView name="lark" />;
     case "deployment-extension":
       return <DeploymentExtensionView name={DEPLOYMENT_EXTENSION.plugin} />;
     case "slack-extension":

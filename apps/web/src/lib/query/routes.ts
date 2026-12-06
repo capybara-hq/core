@@ -13,7 +13,6 @@ import {
 } from "../automation-calendar";
 import {
   type CatalogItem,
-  type OrgCatalogDetail,
   ownerOrgOf,
   type PlatformUpdatePreview,
   type PluginPrepared,
@@ -39,7 +38,6 @@ import { INVITES_PREFIX, MEMBER_BLANK, myRole, type OrgRole, roleAtLeast } from 
 import { canEditAgent } from "../org-settings";
 import { NO_FILTERS, pagedArgsOf, pagedUrlOf } from "../paged-url";
 import { targetApprovalScope } from "../permission-review";
-import { EXTENSION_TAB } from "../plugin-surface";
 import { libraryDraftFileIds } from "../routes";
 import type { Me } from "../session";
 import {
@@ -681,8 +679,8 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/admin/plugins/extensions/[name]",
-    // A deployment extension's page: the deployment's extensions (it is found in them) and its
-    // deployment configuration, then what its Extension tab shows.
+    // An extension's page (every extension, whatever plugin ships it): the deployment's extensions
+    // (it is found in them) and its deployment configuration, then what its sections show.
     queries: ({ me, params }) =>
       superAdmin(me) && params.name !== undefined
         ? [q(adminExtensionsQuery()), q(extensionConfigQuery(params.name))]
@@ -694,16 +692,24 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
       const ext = qc
         .getQueryData<{ extensions: AdminExtension[] }>(adminExtensionsQuery().queryKey)
         ?.extensions.find((e) => e.name === name);
-      if (ext !== undefined) await prefetchPlatformExtensionTab(qc, ext, locale);
+      if (ext === undefined) return;
+      await Promise.all([
+        prefetchPlatformExtensionTab(qc, ext, locale),
+        // the package it ships in: the nameplate's line
+        ...(ext.canonicalItemId == null
+          ? []
+          : [qc.prefetchQuery({ ...catalogItemQuery(ext.canonicalItemId), retry: false })]),
+      ]);
     },
   },
   {
     pattern: "/admin/plugins/[itemId]",
     // The item, the marketplaces (its source), the catalog (its dependencies, the head's count),
     // the orgs (its named scope, the scope dialog), the platform components (the contents'
-    // names, descriptions, scopes and links) and the deployment's extensions (the Extension tab,
-    // the shared-extension link).
-    queries: ({ me, params }) =>
+    // names, descriptions, scopes and links) and the deployment's extensions (the extension row's
+    // state and link, the shared-extension link); `?tab=permissions` also the permission
+    // inventory (each revision's grant). The extension's own reads belong to its page.
+    queries: ({ me, params, search }) =>
       superAdmin(me) && params.itemId !== undefined
         ? [
             q(catalogItemQuery(params.itemId)),
@@ -714,23 +720,9 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
             q(adminComponentsQuery("connector_template")),
             q(adminComponentsQuery("agent_template")),
             q(adminExtensionsQuery()),
+            ...(search.get("tab") === "permissions" ? [q(permissionInventoryQuery())] : []),
           ]
         : [],
-    // `?tab=extension`: the configuration and the rest of the Extension tab of the plugin's own
-    // extension (the one whose canonical item it is)
-    // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
-    then: async ({ me, params, search, locale }, qc) => {
-      if (!superAdmin(me) || params.itemId === undefined) return;
-      if (search.get("tab") !== EXTENSION_TAB) return;
-      const ext = qc
-        .getQueryData<{ extensions: AdminExtension[] }>(adminExtensionsQuery().queryKey)
-        ?.extensions.find((e) => e.canonicalItemId === params.itemId);
-      if (ext === undefined) return;
-      await Promise.all([
-        qc.prefetchQuery({ ...extensionConfigQuery(ext.name), retry: false }),
-        prefetchPlatformExtensionTab(qc, ext, locale),
-      ]);
-    },
   },
   {
     pattern: "/admin/plugins/import",
@@ -1368,7 +1360,8 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/plugins/[itemId]",
     // Org admins: the item, its components, the org's connectors (the connectors made from its
-    // templates), the installs (the installed section) and the extensions (the Extension tab).
+    // templates), the installs (the installed section) and the extensions (the extension row's
+    // state and link). The extension's own reads belong to its page.
     queries: ({ orgId, me, params }) =>
       orgId === null || params.itemId === undefined || !atLeast(me, "admin")
         ? []
@@ -1382,20 +1375,8 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     // The personal connectors made from its templates show the viewer's own connection: their
     // details (this person's credential status)
     // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
-    then: async ({ orgId, me, params, search }, qc) => {
+    then: async ({ orgId, me, params }, qc) => {
       if (orgId === null || params.itemId === undefined || !atLeast(me, "admin")) return;
-      // `?tab=extension`: the org configuration of the plugin's own extension
-      if (search.get("tab") === EXTENSION_TAB) {
-        const detail = qc.getQueryData<OrgCatalogDetail>(
-          orgCatalogItemQuery(orgId, params.itemId).queryKey,
-        );
-        const own = qc
-          .getQueryData<{ extensions: OrgExtension[] }>(orgExtensionsQuery(orgId).queryKey)
-          ?.extensions.find((e) => e.plugin === detail?.extension);
-        if (own !== undefined && own.canonicalItemId === params.itemId) {
-          await prefetchOrgExtensionTab(qc, orgId, own);
-        }
-      }
       const list = qc.getQueryData<{ connectors: ConnectorSummary[] }>(
         connectorsQuery(orgId).queryKey,
       );
@@ -1416,7 +1397,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/plugins/[itemId]/enable",
     // Org admins: the item, the org's extensions (an extension that needs config goes on to its
-    // Extension tab after the review) and the item's components (the descriptions of its skills and agent
+    // page after the review) and the item's components (the descriptions of its skills and agent
     // templates).
     queries: ({ orgId, me, params }) =>
       orgId === null || params.itemId === undefined || !atLeast(me, "admin")
@@ -1429,8 +1410,8 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/plugins/extensions/[name]",
-    // Org admins: the org's extensions (a deployment extension's page reads its one entry), then
-    // its org configuration.
+    // Org admins: an extension's page (every extension, whatever plugin ships it) reads its one
+    // entry of the org's extensions, then its org configuration, capability state and package.
     queries: ({ orgId, me, params }) =>
       orgId === null || params.name === undefined || !atLeast(me, "admin")
         ? []
@@ -1441,7 +1422,19 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
       const ext = qc
         .getQueryData<{ extensions: OrgExtension[] }>(orgExtensionsQuery(orgId).queryKey)
         ?.extensions.find((e) => e.plugin === params.name);
-      if (ext !== undefined) await prefetchOrgExtensionTab(qc, orgId, ext);
+      if (ext === undefined) return;
+      await Promise.all([
+        prefetchOrgExtensionTab(qc, orgId, ext),
+        // the package it ships in: its name (the extension's when it has none) and a failed install
+        ...(ext.canonicalItemId == null
+          ? []
+          : [
+              qc.prefetchQuery({
+                ...orgCatalogItemQuery(orgId, ext.canonicalItemId),
+                retry: false,
+              }),
+            ]),
+      ]);
     },
   },
   {

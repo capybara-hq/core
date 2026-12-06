@@ -52,6 +52,7 @@ import {
 import {
   CapabilityFields,
   CapabilityFrame,
+  CapabilityGuides,
   type CapabilityParts,
   UsedIn,
 } from "./capability-frame";
@@ -194,6 +195,7 @@ function PlatformChannelPanel(parts: CapabilityParts) {
       )}
       <CapabilityFields config={parts.config} />
       {parts.config.copies}
+      <CapabilityGuides guides={parts.guides} extension={parts.extension.name} />
       <UsedIn
         {...(noFields && { text: t("noConfig", { name: parts.label }) })}
         links={
@@ -317,6 +319,7 @@ function PlatformLoginPanel(parts: CapabilityParts) {
         </>
       )}
       {parts.config.copies}
+      <CapabilityGuides guides={parts.guides} extension={parts.extension.name} />
       <UsedIn
         text={t("orderHint")}
         links={[{ label: t("orderLink"), href: "/admin/settings#login-methods" }]}
@@ -463,6 +466,7 @@ function PlatformDirectoryPanel(parts: CapabilityParts) {
           <CapabilityFields config={parts.config} />
         </Subsection>
       )}
+      <CapabilityGuides guides={parts.guides} extension={parts.extension.name} />
     </CapabilityFrame>
   );
 }

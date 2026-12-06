@@ -16,7 +16,7 @@ import { useTranslations } from "next-intl";
 import { capabilitiesIn } from "../lib/extension-capabilities";
 import { capabilityGroups, listedInOrg, type OrgExtension } from "../lib/extensions";
 import type { OrgModelProvider } from "../lib/models";
-import { adminDeploymentExtensionHref, extensionHref } from "../lib/plugin-surface";
+import { adminExtensionHref, extensionHref } from "../lib/plugin-surface";
 import { readinessQuery } from "../lib/query/shell";
 import { useModelServiceStatus } from "./model-service-status";
 import { ExtensionProblem, pluginHrefOf } from "./plugins/ExtensionTab";
@@ -157,7 +157,7 @@ export function OrgModelProviders({
             </LinkButton>
           )}
           {platformLink && (
-            <LinkButton density="dense" href={adminDeploymentExtensionHref(plugin)}>
+            <LinkButton density="dense" href={adminExtensionHref({ name: plugin })}>
               {te("openAdmin")}
             </LinkButton>
           )}

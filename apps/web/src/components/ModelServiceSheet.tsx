@@ -7,7 +7,7 @@ import { useMemo } from "react";
 import type { AdminExtension } from "../lib/admin-extensions";
 import { type CapabilityGroup, capabilitySections, pointName } from "../lib/capability-sections";
 import { extensionLabel, labelLocale } from "../lib/extension-label";
-import { adminDeploymentExtensionHref } from "../lib/plugin-surface";
+import { adminExtensionHref } from "../lib/plugin-surface";
 import { extensionConfigQuery } from "../lib/query/admin";
 import { retryOnMountOf } from "../lib/query/client";
 import { ExtensionStatusMark } from "./AdminExtensionParts";
@@ -85,7 +85,7 @@ export function ModelServiceSheet({
         .filter((x): x is string => x !== null)
         .join(" · ")}
       width={720}
-      openHref={adminDeploymentExtensionHref(plugin.name)}
+      openHref={adminExtensionHref({ name: plugin.name })}
       dirty={config.dirty}
       {...(config.save !== null ? { footer: config.save } : {})}
     >

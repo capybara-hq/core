@@ -56,7 +56,7 @@ import {
   parseExtensionTab,
 } from "../../../../lib/extension-capabilities";
 import { extensionLabel, labelLocale } from "../../../../lib/extension-label";
-import { adminDeploymentExtensionHref, adminExtensionHref } from "../../../../lib/plugin-surface";
+import { adminExtensionHref } from "../../../../lib/plugin-surface";
 import {
   adminExtensionsQuery,
   catalogItemsQuery,
@@ -78,7 +78,7 @@ import NotFound from "../../not-found";
  * Availability (built in, the scope with its named orgs, an org's upload and whether it is shared,
  * how many orgs use it) and Status (a builtin row's disabled switch "Built in · locked on";
  * Permissions to confirm linking to the Pending tab; its extension waiting for approval or
- * configuration, failed or in conflict linking to the Extension tab; Off; Update available;
+ * configuration, failed or in conflict linking to the extension page; Off; Update available;
  * Running). The row menu holds Update to <version> (it stages the marketplace's newer version and
  * opens the one wizard; a refusal is the list's fail callout) and Confirm permissions. A warn
  * callout names the extensions that need attention (one: a link to it), and the capability filter
@@ -196,7 +196,7 @@ function AdminPlugins({
       setBusy(undefined);
     }
   };
-  // The plugin's own extension (the one its detail's Extension tab manages), by item
+  // The plugin's own extension (the one it ships as its canonical source), by item
   const own = new Map(
     (extensions ?? []).flatMap((e) =>
       (e.canonicalItemId ?? null) === null ? [] : [[e.canonicalItemId as string, e] as const],
@@ -504,7 +504,7 @@ function DeploymentExtensions({
         rowKey={(e) => e.name}
         rowLabel={(e) => extensionLabel(e, lang)}
         rowHeight="roomy"
-        onOpen={(e) => router.push(adminDeploymentExtensionHref(e.name))}
+        onOpen={(e) => router.push(adminExtensionHref({ name: e.name }))}
         empty={{ title: t("title") }}
       />
     </Stack>

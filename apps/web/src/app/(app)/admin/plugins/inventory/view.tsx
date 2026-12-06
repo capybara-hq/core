@@ -153,10 +153,7 @@ function ShadowDetail({ row, t }: { row: PermissionInventoryEntry; t: T }) {
           <Stack gap={4}>
             <Text tone="warn">{t("shadowRevocation")}</Text>
             {!row.required && (
-              <LinkButton
-                href={adminExtensionHref({ name: row.plugin, canonicalItemId: row.catalogItemId })}
-                density="dense"
-              >
+              <LinkButton href={adminExtensionHref({ name: row.plugin })} density="dense">
                 {t("disableExtension")}
               </LinkButton>
             )}
