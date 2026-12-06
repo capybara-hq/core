@@ -502,17 +502,15 @@ describe("应用此插件的外观 on the Extension tab", () => {
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(2);
   });
 
-  it("members get the no-access state and no reads of the extensions", async () => {
+  it("members read the extension page without 应用此插件的外观 and write nothing", async () => {
     const calls = orgRoutes(ext({ suggestedAppearance: SUGGESTION }));
-    const { calls: server } = await renderRouteWithCache(PAGE, lastStubRoutes(), {
-      me: as("member"),
-    });
-    expect(await screen.findByText(en.roles.noAccess.title)).toBeTruthy();
-    expect(server.some((c) => c.url === `${ORG}/extensions`)).toBe(false);
+    await renderRouteWithCache(PAGE, lastStubRoutes(), { me: as("member") });
+    expect(
+      await screen.findByRole("region", { name: en.plugins.extensionTab.status.title }),
+    ).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: fill(A.actionLabel, { name: "Neon theme" }) }),
     ).toBeNull();
-    expect(calls.some((c) => c.url === `${ORG}/extensions`)).toBe(false);
     expect(calls.some((c) => c.method === "POST" || c.method === "PATCH")).toBe(false);
   });
 });

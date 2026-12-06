@@ -308,6 +308,25 @@ async function prefetchOrgExtensionTab(qc: QueryClient, orgId: string, ext: OrgE
 }
 
 /**
+ * What a member's extension page reads (plugin package and extension spec §1 "Members"): only
+ * member routes. A channel: this org's connections (`channels.connect`), the agents' names
+ * (`agents.use`) and the org's settings (`org.read`: whether members may connect channels); an
+ * identity source: the sign-in page's sources (public). Never the org configuration
+ * (`org.extensions.manage`) or the directory sync state (`org.members.manage`).
+ */
+async function prefetchMemberExtensionTab(qc: QueryClient, orgId: string, ext: OrgExtension) {
+  const has = (point: string) => ext.provides.some((p) => p.split("@")[0] === point);
+  await Promise.all(
+    [
+      ...(has("channel")
+        ? [q(channelsQuery(orgId)), q(agentsQuery(orgId)), q(orgSettingsQuery(orgId))]
+        : []),
+      ...(has("identity-source") ? [q(authSourcesQuery())] : []),
+    ].map((o) => qc.prefetchQuery({ ...o, retry: false })),
+  );
+}
+
+/**
  * What the platform Extension tab reads besides the extensions and the configuration: the
  * extension's org counts (its running state), the login methods for an identity source, its
  * platform setup guides with each guide's cached check states, and for client code the settings
@@ -1359,24 +1378,26 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/plugins/[itemId]",
-    // Org admins: the item, its components, the org's connectors (the connectors made from its
-    // templates), the installs (the installed section) and the extensions (the extension row's
-    // state and link). The extension's own reads belong to its page.
+    // Members up (members read it; plugin package and extension spec §1): the item, its components,
+    // the org's connectors (the connectors made from its templates) and the extensions (the
+    // extension's state and link; a member's list is the kernel's projection). Org admins also the
+    // installs (the installed section; `org.extensions.manage`). The extension's own reads belong
+    // to its page; Permissions reads the extensions, Versions the item.
     queries: ({ orgId, me, params }) =>
-      orgId === null || params.itemId === undefined || !atLeast(me, "admin")
+      orgId === null || params.itemId === undefined || !atLeast(me, "member")
         ? []
         : [
             q(orgCatalogItemQuery(orgId, params.itemId)),
             q(orgComponentsQuery(orgId, { itemId: params.itemId })),
             q(connectorsQuery(orgId)),
             q(orgExtensionsQuery(orgId)),
-            q(pluginInstallsQuery(orgId)),
+            ...(atLeast(me, "admin") ? [q(pluginInstallsQuery(orgId))] : []),
           ],
     // The personal connectors made from its templates show the viewer's own connection: their
-    // details (this person's credential status)
+    // details (this person's credential status; `connectors.use`)
     // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
     then: async ({ orgId, me, params }, qc) => {
-      if (orgId === null || params.itemId === undefined || !atLeast(me, "admin")) return;
+      if (orgId === null || params.itemId === undefined || !atLeast(me, "member")) return;
       const list = qc.getQueryData<{ connectors: ConnectorSummary[] }>(
         connectorsQuery(orgId).queryKey,
       );
@@ -1410,21 +1431,25 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/plugins/extensions/[name]",
-    // Org admins: an extension's page (every extension, whatever plugin ships it) reads its one
-    // entry of the org's extensions, then its org configuration, capability state and package.
+    // Members up: an extension's page (every extension, whatever plugin ships it) reads its one
+    // entry of the org's extensions (a member's list is the kernel's projection), then its package
+    // and its capability sections' state; an org admin also its org configuration and the
+    // directory sync state, which a member never reads (org admins' routes).
     queries: ({ orgId, me, params }) =>
-      orgId === null || params.name === undefined || !atLeast(me, "admin")
+      orgId === null || params.name === undefined || !atLeast(me, "member")
         ? []
         : [q(orgExtensionsQuery(orgId))],
     // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
     then: async ({ orgId, me, params }, qc) => {
-      if (orgId === null || params.name === undefined || !atLeast(me, "admin")) return;
+      if (orgId === null || params.name === undefined || !atLeast(me, "member")) return;
       const ext = qc
         .getQueryData<{ extensions: OrgExtension[] }>(orgExtensionsQuery(orgId).queryKey)
         ?.extensions.find((e) => e.plugin === params.name);
       if (ext === undefined) return;
       await Promise.all([
-        prefetchOrgExtensionTab(qc, orgId, ext),
+        atLeast(me, "admin")
+          ? prefetchOrgExtensionTab(qc, orgId, ext)
+          : prefetchMemberExtensionTab(qc, orgId, ext),
         // the package it ships in: its name (the extension's when it has none) and a failed install
         ...(ext.canonicalItemId == null
           ? []

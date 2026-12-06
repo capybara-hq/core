@@ -222,10 +222,34 @@ describe("the Extension tab: the extension's own switch", () => {
 });
 
 describe("/plugins/extensions/[name]: the deployment extension's page", () => {
-  it("members get the no-access state and nothing is read", async () => {
-    const { calls } = await renderRouteWithCache(LOCAL_PATH, {}, { locale: "en", me: member });
+  it("guests get the no-access state and nothing is read", async () => {
+    const guest: Me = {
+      ...admin,
+      memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "guest" }],
+    };
+    const { calls } = await renderRouteWithCache(LOCAL_PATH, {}, { locale: "en", me: guest });
     expect(await screen.findByText(en.roles.noAccess.title)).toBeTruthy();
     expect(calls.some((c) => c.url.includes("/extensions"))).toBe(false);
+  });
+
+  it("members read it: the state in words, no switch, and nothing written (Review Focus 2)", async () => {
+    // the kernel's member projection: no permissions; overridable fields still say so
+    const { permissions: _, ...projected } = { ...LOCAL, overrideState: "following" };
+    const calls = api([TODO, projected]);
+    const { calls: server } = await renderRouteWithCache(LOCAL_PATH, lastStubRoutes(), {
+      locale: "en",
+      me: member,
+    });
+    expect(await screen.findByRole("heading", { name: "local-ext", level: 1 })).toBeTruthy();
+    expect(screen.queryAllByRole("switch")).toEqual([]);
+    expect(
+      screen.getByRole("region", { name: en.plugins.extensionTab.status.title }).textContent,
+    ).toContain(en.extensionPage.member.readOnly);
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    const urls = [...server, ...calls].map((c) => c.url);
+    // no org copy, no directory state, no installs: org admins' routes
+    expect(urls.filter((u) => /overrides|directory|plugin-installs/.test(u))).toEqual([]);
+    expect(puts(calls)).toEqual([]);
   });
 
   it("a first render from the hydrated cache makes no browser read", async () => {

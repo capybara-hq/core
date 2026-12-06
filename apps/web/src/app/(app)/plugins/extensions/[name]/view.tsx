@@ -1,6 +1,6 @@
 "use client";
 
-import { DetailPage, ObjectMark } from "@capybara-hq/design";
+import { Badge, DetailPage, ObjectMark } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import type { ReactNode } from "react";
@@ -12,6 +12,7 @@ import { type PathSegment, usePagePath, usePathWord } from "../../../../../compo
 import { displayNameOf } from "../../../../../lib/catalog";
 import { extensionLabel, labelLocale } from "../../../../../lib/extension-label";
 import type { OrgExtension } from "../../../../../lib/extensions";
+import { roleAtLeast } from "../../../../../lib/members";
 import { orgCatalogItemQuery } from "../../../../../lib/query/catalog";
 import { orgExtensionsQuery } from "../../../../../lib/query/channels";
 import { retryOnMountOf } from "../../../../../lib/query/client";
@@ -20,17 +21,20 @@ import { useWorkspace } from "../../../../../lib/query/workspace";
 import NotFound from "../../../not-found";
 
 /**
- * `/plugins/extensions/[name]`: the extension page of the org admin's Plugins surface (plugin
- * package and extension spec §1, §3), for every extension, whatever plugin ships it: the
- * nameplate (named after its plugin package when it has none of its own), then its sections, no
- * tab row ({@link OrgExtensionTab}: its switch, the capabilities with the org configuration and
- * its facts), with no package, install or plugin switch of its own; a required or builtin extension's switch is disabled and says why, and one
- * waiting for its plugin links to the plugin page. Members and guests get the no-access state.
- * From the org's extensions in the query cache, and the package's catalog item (its name, a failed
- * install) as a section read.
+ * `/plugins/extensions/[name]`: the extension page of the org's Plugins surface (plugin package and
+ * extension spec §1, §3), for every extension, whatever plugin ships it: the nameplate (named after
+ * its plugin package when it has none of its own; the path goes through the package, an 扩展 badge,
+ * 「插件包 X 中的扩展」), then its sections, no tab row ({@link OrgExtensionTab}). An org admin gets
+ * its switch, the capabilities with the org configuration and its facts, with no package, install
+ * or plugin switch of its own; a required or builtin extension's switch is disabled and says why,
+ * and one waiting for its plugin links to the plugin page. A member reads it: the state, the
+ * capabilities a member meets and the facts, nothing an org admin's route serves. Guests get the
+ * no-access state. From the org's extensions in the query cache (a member's list is the kernel's
+ * member projection), and the package's catalog item (its name, a failed install) as a section
+ * read. english-comments-ok: quotes the zh UI labels the spec names.
  */
 export default function DeploymentExtensionView({ name }: { name: string }) {
-  const ws = useWorkspace({ min: "admin", setup: "step" });
+  const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return (
@@ -39,6 +43,9 @@ export default function DeploymentExtensionView({ name }: { name: string }) {
       orgId={ws.orgId}
       name={name}
       superAdmin={ws.me.account.isSuperAdmin}
+      // the org role alone, as the kernel's org guard decides (no super admin bypass)
+      admin={roleAtLeast(ws.role, "admin")}
+      accountId={ws.me.account.id}
     />
   );
 }
@@ -47,10 +54,14 @@ function DeploymentExtension({
   orgId,
   name,
   superAdmin,
+  admin,
+  accountId,
 }: {
   orgId: string;
   name: string;
   superAdmin: boolean;
+  admin: boolean;
+  accountId: string;
 }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
@@ -81,6 +92,8 @@ function DeploymentExtension({
       ext={ext}
       path={path}
       superAdmin={superAdmin}
+      admin={admin}
+      accountId={accountId}
       onDirty={guard.setDirty}
     >
       {guard.dialog}
@@ -93,6 +106,8 @@ function ExtensionPage({
   ext,
   path,
   superAdmin,
+  admin,
+  accountId,
   onDirty,
   children,
 }: {
@@ -100,6 +115,8 @@ function ExtensionPage({
   ext: OrgExtension;
   path: PathSegment[];
   superAdmin: boolean;
+  admin: boolean;
+  accountId: string;
   onDirty: (dirty: boolean) => void;
   children: ReactNode;
 }) {
@@ -126,14 +143,22 @@ function ExtensionPage({
     { name: named.plugin, displayName: named.displayName },
     labelLocale(locale),
   );
+  const packageHref =
+    canonicalId === null ? undefined : `/plugins/${encodeURIComponent(canonicalId)}`;
+  const packageName = pkg === undefined ? undefined : displayNameOf(pkg, locale);
   return (
     <DetailPage
       header={{
-        path: [...path, { label }],
+        // `<org> / Plugins / <package> / Extension`; a deployment extension: `<org> / Plugins / <name>`
+        path:
+          packageHref === undefined
+            ? [...path, { label }]
+            : [...path, { label: packageName ?? label, href: packageHref }, { label: t("badge") }],
         avatar: <ObjectMark size={40} text={label} image={ext.icon ?? null} />,
         title: label,
-        ...(pkg !== undefined && {
-          description: t("inPackage", { package: displayNameOf(pkg, locale) }),
+        status: <Badge>{t("badge")}</Badge>,
+        ...(packageName !== undefined && {
+          description: t("inPackage", { package: packageName }),
         }),
       }}
     >
@@ -142,10 +167,11 @@ function ExtensionPage({
         extension={named}
         label={label}
         superAdmin={superAdmin}
+        admin={admin}
+        accountId={accountId}
         setupFailed={pkg?.setup === "install_failed"}
-        {...(canonicalId !== null && {
-          overviewHref: `/plugins/${encodeURIComponent(canonicalId)}`,
-        })}
+        {...(packageHref !== undefined && { overviewHref: packageHref })}
+        {...(packageName !== undefined && { packageName })}
         onDirty={onDirty}
       />
       {children}

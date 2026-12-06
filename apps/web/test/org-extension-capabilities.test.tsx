@@ -11,6 +11,7 @@ import en from "../messages/en.json";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
+import { ME } from "./support/render";
 import { SLACK_API_URL, SLACK_DIRECTORY, SLACK_PROVIDES } from "./support/slack-extension";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -320,5 +321,165 @@ describe("the org Extension tab of a multi-capability extension (spec §1, §2)"
     expect((within(shared).getByLabelText("apiUrl") as HTMLInputElement).value).toBe(
       "https://example.test/api",
     );
+  });
+});
+
+const asMember = {
+  ...ME,
+  account: { ...ME.account, isSuperAdmin: false },
+  memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "member" as const }],
+};
+/** The routes only an org admin may read (`org.extensions.manage`, `org.members.manage`). */
+const ADMIN_ONLY = [/\/extensions\/[^/]+\/(overrides|directory)/, /\/plugin-installs/];
+const adminReads = (urls: string[]) => urls.filter((u) => ADMIN_ONLY.some((x) => x.test(u)));
+
+/** Slack as a member's list has it: the kernel's projection (no permissions or client data). */
+const { permissions: _p, ...SLACK_MEMBER } = { ...SLACK, overrideState: "copy" };
+
+/** A member's page of Slack, with the org's member switch for channels `memberConnect`. */
+async function openAsMember(memberConnect: "on" | "off" = "on") {
+  const calls = routes({
+    [`GET ${BASE}/extensions`]: () => json(200, { extensions: [SLACK_MEMBER] }),
+    [`GET ${BASE}/settings`]: () =>
+      json(200, { settings: memberConnect === "on" ? {} : { channelsMemberConnect: "off" } }),
+    [`GET ${BASE}/channels`]: () =>
+      json(200, {
+        channels: [
+          { ...channel("c1", "My bot", null), createdBy: "a1" },
+          { ...channel("c2", "Their bot", null), createdBy: "someone-else" },
+        ],
+      }),
+  });
+  resetNavigation(PAGE);
+  const server = await renderRouteWithCache(PAGE, lastStubRoutes(), {
+    locale: "en",
+    me: asMember,
+  });
+  const channels = await screen.findByRole("region", { name: C.title.channel });
+  return { calls, server: server.calls, channels };
+}
+
+describe("a member's extension page (plugin package and extension spec §1, Review Focus 2)", () => {
+  it("reads no org admin's route, server or browser, and shows no switch, config or permissions", async () => {
+    const { calls, server } = await openAsMember();
+    expect(await screen.findByRole("heading", { name: "Slack", level: 1 })).toBeTruthy();
+    // its state in words, no switch, no form, no save
+    const status = screen.getByRole("region", { name: en.plugins.extensionTab.status.title });
+    expect(screen.queryAllByRole("switch")).toEqual([]);
+    expect(screen.queryAllByRole("textbox")).toEqual([]);
+    expect(screen.queryByRole("button", { name: en.extensions.overrides.saveLabel })).toBeNull();
+    expect(screen.queryByRole("button", { name: en.extensions.sync })).toBeNull();
+    expect(screen.queryByRole("region", { name: C.title.config })).toBeNull();
+    expect(within(status).getByText(en.extensionPage.member.readOnly)).toBeTruthy();
+    // the directory says what it does; its sync state is the org admins'
+    const directory = screen.getByRole("region", { name: C.title.directory });
+    expect(within(directory).queryByRole("button")).toBeNull();
+    // Extension details: no permissions
+    const details = screen.getByRole("region", { name: en.plugins.extensionTab.details.title });
+    expect(within(details).queryByText(en.plugins.extensionTab.details.permissions)).toBeNull();
+    expect(within(details).queryByText(en.extensionPage.packagePermissions)).toBeNull();
+    // the section reads have settled (the member's connections are drawn)
+    expect(await screen.findByText("My bot")).toBeTruthy();
+    expect(adminReads([...server, ...calls].map((c) => c.url))).toEqual([]);
+    expect(findMixedSections(document.body).map(describeMixedSection)).toEqual([]);
+    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
+  });
+
+  it("渠道: only the member's own connections, and connecting their own agent while the org allows it", async () => {
+    const { channels } = await openAsMember("on");
+    expect(await within(channels).findByText("My bot")).toBeTruthy();
+    expect(within(channels).queryByText("Their bot")).toBeNull();
+    expect(within(channels).getByText(en.extensionPage.member.channels)).toBeTruthy();
+    expect(
+      within(channels)
+        .getByRole("link", { name: C.channel.org.new.replace("{name}", "Slack") })
+        .getAttribute("href"),
+    ).toBe("/channels/new?platform=slack");
+    expect(
+      within(channels).getByRole("link", { name: C.channel.org.open }).getAttribute("href"),
+    ).toBe("/channels");
+  });
+
+  it("渠道: with members' channels off there is no way to connect, only the channels page", async () => {
+    const { channels } = await openAsMember("off");
+    expect(await within(channels).findByText("My bot")).toBeTruthy();
+    expect(
+      within(channels).queryByRole("link", { name: C.channel.org.new.replace("{name}", "Slack") }),
+    ).toBeNull();
+    expect(within(channels).queryByText(en.extensionPage.member.channels)).toBeNull();
+    expect(within(channels).getByRole("link", { name: C.channel.org.open })).toBeTruthy();
+  });
+});
+
+describe("the org extension page's head and facts (plugin package and extension spec §1, §3, §4)", () => {
+  const ITEM = {
+    id: "i1",
+    name: "slack",
+    publisher: "Acme",
+    displayName: { zh: "Slack 套件", en: "Slack Suite" },
+    description: "",
+    scope: "optional",
+    builtin: false,
+    disabled: false,
+    latestVersion: "1.4.0",
+    versions: ["1.4.0"],
+    source: "file",
+    updatedAt: T,
+    state: "on",
+    switchable: true,
+    notDeployed: false,
+    installed: null,
+    request: null,
+    componentCounts: { extension: 1, skills: 0, connectorTemplates: 0, agentTemplates: 0 },
+    sourceFormat: "capybara",
+  };
+  const packaged = {
+    ...SLACK,
+    catalogItem: { itemId: "i1", scope: "optional" },
+    canonicalItemId: "i1",
+  };
+  const detail = () =>
+    json(200, {
+      item: ITEM,
+      hasIcon: false,
+      extension: "slack",
+      templates: [],
+      dependencies: [],
+      skills: [],
+      agents: [],
+    });
+
+  it.each([
+    ["an org admin", undefined],
+    ["a member", asMember],
+  ] as const)("%s: the path goes through the package; 扩展详情 links to it", async (_, me) => {
+    routes({
+      [`GET ${BASE}/extensions`]: () => json(200, { extensions: [packaged] }),
+      [`GET ${BASE}/catalog/i1`]: detail,
+      [`GET ${BASE}/settings`]: () => json(200, { settings: {} }),
+    });
+    resetNavigation(PAGE);
+    await renderRouteWithCache(PAGE, lastStubRoutes(), { locale: "en", ...(me && { me }) });
+    expect(
+      await screen.findByText(en.extensionPage.inPackage.replace("{package}", "Slack Suite")),
+    ).toBeTruthy();
+    const path = screen.getByRole("navigation", { name: "Path" });
+    expect(within(path).getByRole("link", { name: "Slack Suite" }).getAttribute("href")).toBe(
+      "/plugins/i1",
+    );
+    expect(within(path).getByText(en.extensionPage.badge)).toBeTruthy();
+    const details = screen.getByRole("region", { name: en.plugins.extensionTab.details.title });
+    expect(within(details).getByRole("link", { name: "Slack Suite" }).getAttribute("href")).toBe(
+      "/plugins/i1",
+    );
+    // an org admin: the grant it runs under and the package's Permissions tab, no list here
+    const permissions = within(details).queryByRole("link", {
+      name: en.extensionPage.packagePermissions,
+    });
+    if (me === undefined) {
+      expect(permissions?.getAttribute("href")).toBe("/plugins/i1?tab=permissions");
+      expect(details.textContent).toContain(en.extensionPage.runsUnder.split("{version}")[0]);
+      expect(details.textContent).toContain("1.4.0");
+    } else expect(permissions).toBeNull();
   });
 });

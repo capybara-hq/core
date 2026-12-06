@@ -17,6 +17,8 @@ import ConnectorsView from "../../app/(app)/connectors/view";
 import ConversationsView from "../../app/(app)/conversations/view";
 import FilesView from "../../app/(app)/files/view";
 import InboxView from "../../app/(app)/inbox/view";
+import PluginItemView from "../../app/(app)/plugins/[itemId]/view";
+import DeploymentExtensionView from "../../app/(app)/plugins/extensions/[name]/view";
 import PluginsView from "../../app/(app)/plugins/view";
 import AppearanceSettingsView from "../../app/(app)/settings/appearance/view";
 import SkillsView from "../../app/(app)/skills/view";
@@ -27,9 +29,11 @@ import { type Session, SessionContext } from "../../components/shell/session";
 import { useEnableAsk } from "../../components/use-enable-ask";
 import type { Agent, ModelInfo, ProviderModels } from "../../lib/agents";
 import type { AutomationListItem } from "../../lib/automations";
-import type { OrgCatalogItem } from "../../lib/catalog";
+import type { OrgCatalogDetail, OrgCatalogItem } from "../../lib/catalog";
+import type { ChannelConnection } from "../../lib/channels";
 import type { ConnectorSummary } from "../../lib/connectors";
 import type { Conversation, ConversationListRow } from "../../lib/conversations";
+import type { OrgExtension } from "../../lib/extensions";
 import type { InboxItem } from "../../lib/inbox";
 import type { LibraryFileView } from "../../lib/library-files";
 import { NO_FILTERS, pagedArgsOf, pagedUrlOf } from "../../lib/paged-url";
@@ -41,8 +45,12 @@ import {
   automationsPageQuery,
   automationsQuery,
 } from "../../lib/query/automations";
-import { orgCatalogQuery, orgMarketplaceEntriesQuery } from "../../lib/query/catalog";
-import { orgExtensionsQuery } from "../../lib/query/channels";
+import {
+  orgCatalogItemQuery,
+  orgCatalogQuery,
+  orgMarketplaceEntriesQuery,
+} from "../../lib/query/catalog";
+import { channelsQuery, orgExtensionsQuery } from "../../lib/query/channels";
 import { orgComponentsQuery } from "../../lib/query/components";
 import { connectorsQuery, modelsQuery } from "../../lib/query/conversation";
 import { inboxQuery } from "../../lib/query/inbox";
@@ -66,7 +74,8 @@ import { sidebarProps } from "./shell-fixture";
 
 /**
  * `/dev/ui/pages/member-<page>`: the member pages (agents, skills, connectors, automations'
- * list, files, conversations, inbox, account profile, the composer's model picker) drawn from a seeded query cache in the workspace
+ * list, files, conversations, inbox, account profile, the composer's model picker, a plugin
+ * package page and its extension page) drawn from a seeded query cache in the workspace
  * shell (no kernel), for the responsive matrix (`visual/responsive.spec.ts`). A member role, so
  * the compact rows, the actions of each row and the page's own primary show as a person sees them.
  */
@@ -519,6 +528,78 @@ export function seeded(): QueryClient {
   return qc;
 }
 
+/** The plugin the member's package and extension pages draw: Lark, a channel. */
+const LARK_ITEM = "item-lark";
+
+/**
+ * What a member reads on Lark's package and extension pages: the catalog detail, its components,
+ * the org's extensions as the kernel projects them for a member (no permissions or client data;
+ * `permissions` as the list reader fills it) and the org's Lark connections (one the member made).
+ */
+function withLark(qc: QueryClient): QueryClient {
+  const lark = PLUGIN_CATALOG.find((i) => i.id === LARK_ITEM);
+  if (lark !== undefined) {
+    const detail: OrgCatalogDetail = {
+      item: { ...lark, description: "Chat with your agents in Lark groups and direct messages." },
+      hasIcon: false,
+      extension: "lark",
+      templates: [],
+      dependencies: [],
+      skills: [],
+      agents: [],
+    };
+    qc.setQueryData(orgCatalogItemQuery(ORG, LARK_ITEM).queryKey, detail);
+  }
+  qc.setQueryData(orgComponentsQuery(ORG, { itemId: LARK_ITEM }).queryKey, { components: [] });
+  const ext: OrgExtension = {
+    plugin: "lark",
+    displayName: null,
+    version: "0.9.3",
+    enabled: true,
+    configurable: true,
+    permissions: [],
+    provides: ["channel@1"],
+    needsConfig: false,
+    available: true,
+    switchable: true,
+    catalogItem: { itemId: LARK_ITEM, scope: "optional" },
+    pluginUsable: true,
+    canonicalItemId: LARK_ITEM,
+    sourceItemIds: [LARK_ITEM],
+    overrideState: "following",
+  };
+  qc.setQueryData(orgExtensionsQuery(ORG).queryKey, { extensions: [ext] });
+  const channel = (id: string, name: string, createdBy: string, agentId: string) => ({
+    id,
+    orgId: ORG,
+    plugin: "lark",
+    name,
+    agentId,
+    unboundPolicy: "bind" as const,
+    status: "active" as const,
+    inboundMode: "long_connection" as const,
+    processDisplay: null,
+    webhookSupported: false,
+    webhookUrl: null,
+    lastError: null,
+    hasError: false,
+    botUserId: null,
+    tenantId: null,
+    config: {},
+    secrets: [],
+    createdBy,
+    createdAt: T,
+    updatedAt: T,
+  });
+  qc.setQueryData(channelsQuery(ORG).queryKey, {
+    channels: [
+      channel("ch1", "My Lark bot", ME.account.id, AGENTS[0]?.id ?? "ag1"),
+      channel("ch2", "Support bot", "someone-else", AGENTS[1]?.id ?? "ag1"),
+    ] as ChannelConnection[],
+  });
+  return qc;
+}
+
 /** The app route each catalog page stands for (its navigation level, levels.ts). */
 const ROUTE: Record<MemberPage, string> = {
   agents: "/agents",
@@ -532,6 +613,8 @@ const ROUTE: Record<MemberPage, string> = {
   inbox: "/inbox",
   profile: "/account/profile",
   "model-picker": "/",
+  plugin: `/plugins/${LARK_ITEM}`,
+  extension: "/plugins/extensions/lark",
 };
 
 function Page({ page }: { page: MemberPage }) {
@@ -563,17 +646,27 @@ function Page({ page }: { page: MemberPage }) {
       return <AccountProfileView />;
     case "model-picker":
       return <ModelPickerPage />;
+    case "plugin":
+      return <PluginItemView itemId={LARK_ITEM} />;
+    case "extension":
+      return <DeploymentExtensionView name="lark" />;
   }
 }
 
 /** A member page in the workspace shell. */
 export function MemberPageCatalog({ page }: { page: MemberPage }) {
-  const [client] = useState(seeded);
+  const [client] = useState(() =>
+    page === "plugin" || page === "extension" ? withLark(seeded()) : seeded(),
+  );
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
     // the fixture sidebar's merged Skills · Connectors entry stands for the Customize sub-pages
     {
       active:
-        page === "skills" || page === "connectors" || page === "plugins"
+        page === "skills" ||
+        page === "connectors" ||
+        page === "plugins" ||
+        page === "plugin" ||
+        page === "extension"
           ? "skills-connectors"
           : page,
       level: "guest",

@@ -169,10 +169,14 @@ describe("the route table", () => {
     );
   });
 
-  it("the org plugin and extension pages prefetch for org admins only, no extension reads on a plugin page", () => {
+  it("the org plugin and extension pages prefetch member reads for members, the installs for org admins only", () => {
     const asMember = {
       ...ME,
       memberships: ME.memberships.map((m) => ({ ...m, role: "member" as const })),
+    };
+    const asGuest = {
+      ...ME,
+      memberships: ME.memberships.map((m) => ({ ...m, role: "guest" as const })),
     };
     const ctxOf = (path: string) => {
       const match = matchRoute(path);
@@ -192,21 +196,83 @@ describe("the route table", () => {
     // an old ?tab=extension link reads what the plugin page reads: it goes on to the extension page
     const plugin = ctxOf("/plugins/i1?tab=extension");
     expect(plugin.match.entry.pattern).toBe("/plugins/[itemId]");
-    expect(plugin.match.entry.queries?.({ ...plugin.ctx, me: asMember })).toEqual([]);
-    expect(plugin.match.entry.queries?.({ ...plugin.ctx, me: ME }).map((x) => x.queryKey)).toEqual([
+    const memberReads = [
       orgCatalogItemQuery("o1", "i1").queryKey,
       orgComponentsQuery("o1", { itemId: "i1" }).queryKey,
       connectorsQuery("o1").queryKey,
       orgExtensionsQuery("o1").queryKey,
+    ];
+    expect(plugin.match.entry.queries?.({ ...plugin.ctx, me: asGuest })).toEqual([]);
+    // a member: no installs (`org.extensions.manage`)
+    expect(
+      plugin.match.entry.queries?.({ ...plugin.ctx, me: asMember }).map((x) => x.queryKey),
+    ).toEqual(memberReads);
+    expect(plugin.match.entry.queries?.({ ...plugin.ctx, me: ME }).map((x) => x.queryKey)).toEqual([
+      ...memberReads,
       pluginInstallsQuery("o1").queryKey,
     ]);
 
     const page = ctxOf("/plugins/extensions/crm");
     expect(page.match.entry.pattern).toBe("/plugins/extensions/[name]");
-    expect(page.match.entry.queries?.({ ...page.ctx, me: asMember })).toEqual([]);
-    expect(page.match.entry.queries?.({ ...page.ctx, me: ME }).map((x) => x.queryKey)).toEqual([
-      orgExtensionsQuery("o1").queryKey,
-    ]);
+    expect(page.match.entry.queries?.({ ...page.ctx, me: asGuest })).toEqual([]);
+    for (const me of [asMember, ME]) {
+      expect(page.match.entry.queries?.({ ...page.ctx, me }).map((x) => x.queryKey)).toEqual([
+        orgExtensionsQuery("o1").queryKey,
+      ]);
+    }
+  });
+
+  it("a member's extension page prefetch reads no org admin's route: no org copy, no directory sync state", async () => {
+    // Slack-like: a channel, a login and a directory, with overridable fields (the member list
+    // carries `overrideState`: the kernel's projection drops only permissions and client data)
+    const ext = {
+      plugin: "slack",
+      displayName: null,
+      version: "1.0.0",
+      enabled: true,
+      configurable: true,
+      provides: ["channel@1", "identity-source@1", "directory@1"],
+      overrideState: "copy",
+      needsConfig: false,
+      catalogItem: { itemId: "i1", scope: "optional" },
+      canonicalItemId: "i1",
+      switchable: true,
+      pluginUsable: true,
+    };
+    const asMember = {
+      ...ME,
+      memberships: ME.memberships.map((m) => ({ ...m, role: "member" as const })),
+    };
+    const O = "/api/v1/orgs/o1";
+    const routes = {
+      [`GET ${O}/extensions`]: () => json(200, { extensions: [ext] }),
+      [`GET ${O}/catalog/i1`]: () => json(404, { error: { code: "x", message: "x" } }),
+      [`GET ${O}/channels`]: () => json(200, { channels: [] }),
+      [`GET ${O}/agents`]: () => json(200, { agents: [] }),
+      [`GET ${O}/settings`]: () => json(200, { settings: {} }),
+      "GET /api/v1/auth/sources": () => json(200, { sources: [] }),
+      [`GET ${O}/extensions/slack/overrides`]: () => json(200, { state: "copy", fields: [] }),
+      [`GET ${O}/extensions/slack/directory`]: () => json(200, { state: null }),
+    };
+    const paths = async (me: typeof ME) => {
+      const calls = stubApi(routes);
+      await prefetchRoute(makeQueryClient(), "/plugins/extensions/slack", { me, orgId: "o1" });
+      return calls.map((c) => new URL(c.url, "http://x").pathname).sort();
+    };
+    expect(await paths(asMember)).toEqual(
+      [
+        `${O}/extensions`,
+        `${O}/catalog/i1`,
+        `${O}/channels`,
+        `${O}/agents`,
+        `${O}/settings`,
+        "/api/v1/auth/sources",
+      ].sort(),
+    );
+    // an org admin reads the org copy and the directory sync state too
+    const admin = await paths(ME);
+    expect(admin).toContain(`${O}/extensions/slack/overrides`);
+    expect(admin).toContain(`${O}/extensions/slack/directory`);
   });
 
   it("prefetches the org model detail for organization admins", () => {
