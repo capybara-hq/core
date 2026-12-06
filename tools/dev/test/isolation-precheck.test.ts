@@ -1,0 +1,544 @@
+import { spawn } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
+const SETUP_SCRIPT = join(REPO_ROOT, "docker/isolation-host/setup.sh");
+
+interface EngineInfoFixture {
+  ID?: string | null;
+  OSType?: string;
+  CgroupVersion?: string;
+  CgroupDriver?: string;
+  CpuCfsQuota?: boolean;
+  CpuCfsPeriod?: boolean;
+  MemoryLimit?: boolean;
+  SwapLimit?: boolean;
+  PidsLimit?: boolean;
+  SecurityOptions?: string[];
+  DockerRootDir?: string;
+}
+
+interface FixtureOptions {
+  /** Whether to create a real Unix socket at the precheck socket path. Default: true. */
+  createSocket?: boolean;
+  /** Numeric GID reported by `stat -Lc %g` for the engine socket. Default: "990". */
+  socketGid?: string;
+  /** Default Compose Engine ID reported by `docker info --format {{.ID}}`. Default: "compose-daemon-1". */
+  defaultEngineId?: string;
+  /** Dedicated Engine `/v1.44/info` payload, or "unreachable" / raw string. */
+  engineInfo?: EngineInfoFixture | "unreachable" | string;
+  /** Override `findmnt -n -T <path> -o TARGET` for `stage` and `binds`. */
+  stageMountTarget?: string;
+  bindsMountTarget?: string;
+  /** Runtime image OS and declared volumes reported by `docker image inspect`. */
+  runtimeImageOs?: string;
+  runtimeImageVolumes?: string[];
+  /** Override `state_dir/stage` owner/mode reported by `stat -c '%u:%g %a'`. */
+  stageOwnerMode?: string;
+}
+
+const VALID_ENGINE_INFO: EngineInfoFixture = {
+  ID: "dedicated-engine-2",
+  OSType: "linux",
+  CgroupVersion: "2",
+  CgroupDriver: "systemd",
+  CpuCfsQuota: true,
+  CpuCfsPeriod: true,
+  MemoryLimit: true,
+  SwapLimit: true,
+  PidsLimit: true,
+  SecurityOptions: ["name=seccomp,profile=builtin", "name=userns"],
+  DockerRootDir: "/var/lib/capybara-isolation/docker/165536.165536",
+};
+
+const IMAGE_ID = `sha256:${"a".repeat(64)}`;
+
+let mountDir = "";
+let workDir = "";
+let binDir = "";
+let configDir = "";
+let fixturesDir = "";
+let stateImage = "";
+let socketPath = "";
+let socketServer: Server | undefined;
+
+function writeExecutable(path: string, content: string): void {
+  writeFileSync(path, content, "utf8");
+  chmodSync(path, 0o755);
+}
+
+function spawnBash(
+  args: string[],
+  env: NodeJS.ProcessEnv,
+): Promise<{ status: number; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("bash", args, {
+      cwd: REPO_ROOT,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer | string) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer | string) => {
+      stderr += String(chunk);
+    });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ status: code ?? 1, stdout, stderr }));
+  });
+}
+
+beforeAll(async () => {
+  // Keep mountDir under /tmp with a short path: setup.sh caps --state-mount at 31 chars.
+  mountDir = mkdtempSync("/tmp/capy-m-");
+  workDir = mkdtempSync(join(tmpdir(), "capybara-precheck-"));
+  binDir = join(workDir, "bin");
+  configDir = join(workDir, "config");
+  fixturesDir = join(workDir, "fixtures");
+  const stateDir = join(mountDir, "state");
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(configDir, { recursive: true });
+  mkdirSync(fixturesDir, { recursive: true });
+  mkdirSync(join(stateDir, "binds"), { recursive: true });
+  mkdirSync(join(stateDir, "stage"), { recursive: true });
+
+  stateImage = join(workDir, "state.ext4");
+  writeFileSync(stateImage, "");
+  writeFileSync(
+    join(configDir, "runtime.env"),
+    `VERSION=0.1.0\nDIGEST=${"b".repeat(64)}\nIMAGE_ID=${IMAGE_ID}\n`,
+  );
+
+  socketPath = join(workDir, "engine.sock");
+  socketServer = createServer();
+  await new Promise<void>((resolve, reject) => {
+    socketServer?.once("error", reject);
+    socketServer?.listen(socketPath, () => {
+      socketServer?.off("error", reject);
+      resolve();
+    });
+  });
+
+  // Create PATH shims once per file so each case only swaps fixture files.
+  writeExecutable(
+    join(binDir, "docker"),
+    `#!/bin/sh
+set -eu
+fixtures='${fixturesDir}'
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --host) shift 2 ;;
+    *) break ;;
+  esac
+done
+sub="\${1:-}"
+shift || true
+if [ "$sub" = "info" ]; then
+  fmt=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --format) fmt="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  case "$fmt" in
+    "{{.ID}}") cat "$fixtures/default-id"; printf '\\n' ;;
+    "{{.CgroupVersion}}") printf '2\\n' ;;
+    *"SecurityOptions"*) printf 'name=seccomp,profile=builtin\\n' ;;
+    "{{.DockerRootDir}}") printf '/var/lib/docker\\n' ;;
+    *"HTTPProxy"*) printf '\\n' ;;
+    *"Mirrors"*) printf '\\n' ;;
+    *) printf 'Docker 27.0.0, cgroup v2 driver systemd, root /var/lib/docker, storage overlay2, 0 running / 0 containers\\n' ;;
+  esac
+  exit 0
+fi
+if [ "$sub" = "ps" ]; then
+  exit 0
+fi
+if [ "$sub" = "image" ] && [ "\${1:-}" = "inspect" ]; then
+  shift
+  fmt=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --format) fmt="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  case "$fmt" in
+    "{{.Os}}") cat "$fixtures/image-os"; printf '\\n' ;;
+    *"Config.Volumes"*) cat "$fixtures/image-volumes"; printf '\\n' ;;
+    *) printf '[{"Id":"${IMAGE_ID}"}]\\n' ;;
+  esac
+  exit 0
+fi
+exit 1
+`,
+  );
+
+  writeExecutable(
+    join(binDir, "curl"),
+    `#!/bin/sh
+set -eu
+fixtures='${fixturesDir}'
+if [ -f "$fixtures/curl-fail" ]; then
+  exit 7
+fi
+cat "$fixtures/engine-info.json"
+`,
+  );
+
+  writeExecutable(
+    join(binDir, "stat"),
+    `#!/bin/sh
+set -eu
+fixtures='${fixturesDir}'
+case "$1" in
+  -Lc)
+    cat "$fixtures/socket-gid"
+    printf '\\n'
+    ;;
+  -fc)
+    printf 'cgroup2fs\\n'
+    ;;
+  -c)
+    target="\${3:-}"
+    case "$target" in
+      */stage) cat "$fixtures/stage-mode"; printf '\\n' ;;
+      *) printf '10002:10002 755\\n' ;;
+    esac
+    ;;
+  *) exit 1 ;;
+esac
+`,
+  );
+
+  writeExecutable(
+    join(binDir, "findmnt"),
+    `#!/bin/sh
+set -eu
+fixtures='${fixturesDir}'
+mount_dir='${mountDir}'
+mode=""
+target=""
+output=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --verify) exit 0 ;;
+    -M) mode="M"; target="$2"; shift 2 ;;
+    -T) mode="T"; target="$2"; shift 2 ;;
+    -o) output="$2"; shift 2 ;;
+    -n|-rn|--fstab) shift ;;
+    *) shift ;;
+  esac
+done
+if [ "$mode" = "M" ] && [ "$target" = "$mount_dir" ]; then
+  case "$output" in
+    SOURCE) printf '/dev/loop0\\n' ;;
+    FSTYPE,SIZE,OPTIONS) printf 'ext4 4G rw,nosuid,nodev\\n' ;;
+    *) printf '%s\\n' "$mount_dir" ;;
+  esac
+  exit 0
+fi
+if [ "$mode" = "T" ]; then
+  case "$output" in
+    FSTYPE) printf 'ext4\\n' ;;
+    TARGET)
+      case "$target" in
+        */stage) cat "$fixtures/stage-target"; printf '\\n' ;;
+        */binds) cat "$fixtures/binds-target"; printf '\\n' ;;
+        *) printf '%s\\n' "$mount_dir" ;;
+      esac
+      ;;
+    *) printf '%s\\n' "$mount_dir" ;;
+  esac
+  exit 0
+fi
+exit 0
+`,
+  );
+
+  writeExecutable(
+    join(binDir, "losetup"),
+    `#!/bin/sh
+printf '%s\\n' '${stateImage}'
+`,
+  );
+
+  writeExecutable(
+    join(binDir, "systemctl"),
+    `#!/bin/sh
+if [ "\${1:-}" = "is-active" ] && [ "\${2:-}" = "--quiet" ] && [ "\${3:-}" = "capybara-isolation-engine.service" ]; then
+  exit 0
+fi
+exit 1
+`,
+  );
+
+  writeExecutable(
+    join(binDir, "getent"),
+    `#!/bin/sh
+if [ "\${1:-}" = "group" ] && [ "\${2:-}" = "capybara-isolate-engine" ]; then
+  printf 'capybara-isolate-engine:x:990:\\n'
+  exit 0
+fi
+exit 2
+`,
+  );
+
+  // Avoid slow directory-service lookups on macOS for nonexistent system users and processes.
+  writeExecutable(join(binDir, "id"), "#!/bin/sh\nexit 1\n");
+  writeExecutable(join(binDir, "pgrep"), "#!/bin/sh\nexit 1\n");
+});
+
+afterAll(async () => {
+  if (socketServer !== undefined) {
+    const server = socketServer;
+    socketServer = undefined;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+  if (mountDir !== "") rmSync(mountDir, { recursive: true, force: true });
+  if (workDir !== "") rmSync(workDir, { recursive: true, force: true });
+});
+
+async function runPrecheckWithFixtures(options: FixtureOptions = {}): Promise<{
+  status: number;
+  stdout: string;
+  stderr: string;
+  mountDir: string;
+}> {
+  writeFileSync(join(fixturesDir, "default-id"), options.defaultEngineId ?? "compose-daemon-1");
+  writeFileSync(join(fixturesDir, "socket-gid"), options.socketGid ?? "990");
+  writeFileSync(join(fixturesDir, "stage-target"), options.stageMountTarget ?? mountDir);
+  writeFileSync(join(fixturesDir, "binds-target"), options.bindsMountTarget ?? mountDir);
+  writeFileSync(join(fixturesDir, "stage-mode"), options.stageOwnerMode ?? "10002:10001 2770");
+  writeFileSync(join(fixturesDir, "image-os"), options.runtimeImageOs ?? "linux");
+  writeFileSync(
+    join(fixturesDir, "image-volumes"),
+    (options.runtimeImageVolumes ?? []).map(() => "volume ").join(""),
+  );
+
+  const curlFailFile = join(fixturesDir, "curl-fail");
+  const engineInfo = options.engineInfo ?? VALID_ENGINE_INFO;
+  if (engineInfo === "unreachable") {
+    writeFileSync(curlFailFile, "1");
+  } else {
+    rmSync(curlFailFile, { force: true });
+    writeFileSync(
+      join(fixturesDir, "engine-info.json"),
+      typeof engineInfo === "string" ? engineInfo : JSON.stringify(engineInfo),
+    );
+  }
+
+  const effectiveSocket =
+    options.createSocket === false ? join(workDir, "missing-engine.sock") : socketPath;
+
+  const result = await spawnBash(
+    [SETUP_SCRIPT, "precheck", "--any-os", "--state-mount", mountDir, "--state-image", stateImage],
+    {
+      ...process.env,
+      PATH: `${binDir}:${process.env.PATH ?? ""}`,
+      CAPYBARA_ISOLATION_PRECHECK_SOCKET: effectiveSocket,
+      CAPYBARA_ISOLATION_PRECHECK_CONFIG_DIR: configDir,
+    },
+  );
+  return { ...result, mountDir };
+}
+
+describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
+  it("passes Engine runtime, state mount, and runtime image checks with userns-remap", async () => {
+    const r = await runPrecheckWithFixtures();
+    expect(r.stdout).toContain("ok    socket ");
+    expect(r.stdout).toContain("ok    host preflight:");
+    expect(r.stdout).toContain(`ok    ${r.mountDir}/state/binds (10002:10002 755)`);
+    expect(r.stdout).toContain(`ok    ${r.mountDir}/state/stage (10002:10001 2770)`);
+    expect(r.stdout).toContain("is on the dedicated Engine (linux, no declared volumes)");
+  });
+
+  it("passes Engine runtime check with rootless Docker and systemd cgroup driver", async () => {
+    const r = await runPrecheckWithFixtures({
+      engineInfo: {
+        ...VALID_ENGINE_INFO,
+        CgroupDriver: "systemd",
+        SecurityOptions: ["name=seccomp,profile=builtin", "name=rootless"],
+      },
+    });
+    expect(r.stdout).toContain("ok    host preflight:");
+    expect(r.stdout).not.toContain("BLOCK dedicated Engine");
+  });
+
+  it("blocks when the dedicated Engine socket is missing", async () => {
+    const r = await runPrecheckWithFixtures({ createSocket: false });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("BLOCK ");
+    expect(r.stdout).toContain("missing-engine.sock is missing");
+  });
+
+  it("blocks when the dedicated Engine socket has GID 0", async () => {
+    const r = await runPrecheckWithFixtures({ socketGid: "0" });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("BLOCK socket GID 0 must be the non-zero GID");
+  });
+
+  it("blocks when the dedicated Engine socket GID does not match the engine group", async () => {
+    const r = await runPrecheckWithFixtures({ socketGid: "777" });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("BLOCK socket GID 777 must be the non-zero GID");
+  });
+
+  it("blocks when the dedicated Engine does not answer on its socket", async () => {
+    const r = await runPrecheckWithFixtures({ engineInfo: "unreachable" });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("BLOCK the dedicated Engine does not answer on its socket");
+  });
+
+  it("blocks when the dedicated Engine returns invalid JSON", async () => {
+    const r = await runPrecheckWithFixtures({ engineInfo: "not-json" });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("BLOCK the dedicated Engine returned invalid JSON from /info");
+  });
+
+  it("blocks when the dedicated Engine ID matches the default Compose Engine", async () => {
+    const r = await runPrecheckWithFixtures({
+      defaultEngineId: "same-daemon-id",
+      engineInfo: { ...VALID_ENGINE_INFO, ID: "same-daemon-id" },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain(
+      "BLOCK dedicated Engine ID matches the default Compose Engine (same-daemon-id)",
+    );
+  });
+
+  it("blocks when the default Compose Engine ID is unavailable", async () => {
+    const r = await runPrecheckWithFixtures({ defaultEngineId: "" });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("BLOCK default Compose Engine ID is unavailable");
+  });
+
+  it("blocks when dedicated Engine OSType is not linux", async () => {
+    const r = await runPrecheckWithFixtures({
+      engineInfo: { ...VALID_ENGINE_INFO, OSType: "windows" },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("BLOCK dedicated Engine OSType is windows, expected linux");
+  });
+
+  it("blocks when dedicated Engine CgroupVersion is not 2", async () => {
+    const r = await runPrecheckWithFixtures({
+      engineInfo: { ...VALID_ENGINE_INFO, CgroupVersion: "1" },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("BLOCK dedicated Engine CgroupVersion is 1, expected 2");
+  });
+
+  it("blocks when CpuCfsQuota is false", async () => {
+    const r = await runPrecheckWithFixtures({
+      engineInfo: { ...VALID_ENGINE_INFO, CpuCfsQuota: false },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("BLOCK dedicated Engine CpuCfsQuota is false, expected true");
+  });
+
+  it("blocks when CpuCfsPeriod is false", async () => {
+    const r = await runPrecheckWithFixtures({
+      engineInfo: { ...VALID_ENGINE_INFO, CpuCfsPeriod: false },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("BLOCK dedicated Engine CpuCfsPeriod is false, expected true");
+  });
+
+  it("blocks when MemoryLimit is false", async () => {
+    const r = await runPrecheckWithFixtures({
+      engineInfo: { ...VALID_ENGINE_INFO, MemoryLimit: false },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("BLOCK dedicated Engine MemoryLimit is false, expected true");
+  });
+
+  it("blocks when SwapLimit is false", async () => {
+    const r = await runPrecheckWithFixtures({
+      engineInfo: { ...VALID_ENGINE_INFO, SwapLimit: false },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("BLOCK dedicated Engine SwapLimit is false, expected true");
+  });
+
+  it("blocks when PidsLimit is false", async () => {
+    const r = await runPrecheckWithFixtures({
+      engineInfo: { ...VALID_ENGINE_INFO, PidsLimit: false },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("BLOCK dedicated Engine PidsLimit is false, expected true");
+  });
+
+  it("blocks when built-in seccomp profile is missing", async () => {
+    const r = await runPrecheckWithFixtures({
+      engineInfo: { ...VALID_ENGINE_INFO, SecurityOptions: ["name=userns"] },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain(
+      "BLOCK dedicated Engine lacks the built-in seccomp profile (name=seccomp,profile=builtin)",
+    );
+  });
+
+  it("blocks when neither userns nor rootless is enabled", async () => {
+    const r = await runPrecheckWithFixtures({
+      engineInfo: {
+        ...VALID_ENGINE_INFO,
+        SecurityOptions: ["name=seccomp,profile=builtin"],
+      },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain(
+      "BLOCK dedicated Engine lacks userns-remap (name=userns) or rootless Docker with systemd",
+    );
+  });
+
+  it("blocks when rootless Docker uses cgroupfs instead of systemd", async () => {
+    const r = await runPrecheckWithFixtures({
+      engineInfo: {
+        ...VALID_ENGINE_INFO,
+        CgroupDriver: "cgroupfs",
+        SecurityOptions: ["name=seccomp,profile=builtin", "name=rootless"],
+      },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain(
+      "BLOCK dedicated Engine uses rootless Docker with CgroupDriver=cgroupfs, expected systemd",
+    );
+  });
+
+  it("blocks when stage and binds are on different mounts, even if stage permissions differ", async () => {
+    const r = await runPrecheckWithFixtures({
+      stageMountTarget: "/var/tmp",
+      stageOwnerMode: "10002:10001 755",
+    });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain(
+      `BLOCK ${r.mountDir}/state/stage is on /var/tmp, expected ${r.mountDir}`,
+    );
+    expect(r.stdout).toContain(
+      `BLOCK ${r.mountDir}/state/stage (/var/tmp) and ${r.mountDir}/state/binds (${r.mountDir}) must share one mount`,
+    );
+  });
+
+  it("blocks when the runtime image is not linux", async () => {
+    const r = await runPrecheckWithFixtures({ runtimeImageOs: "darwin" });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("has Os=darwin, expected linux");
+  });
+
+  it("blocks when the runtime image declares Volumes", async () => {
+    const r = await runPrecheckWithFixtures({ runtimeImageVolumes: ["/data"] });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain(
+      "declares Volumes; the isolated runtime requires an image without declared volumes",
+    );
+  });
+});

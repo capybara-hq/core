@@ -1069,50 +1069,41 @@ Before enabling isolation, verify the host prerequisites.
   core release as the serving images.
 
 Deployments that use only trusted revisions can leave the isolation profile off. When
-considering promotion, use the same Docker context as the serving Compose project and set
-the two host paths below. The read-only checks show the filesystem and reject an Engine
-that fails the runtime requirements or matches the Compose daemon.
+considering promotion, run the read-only host precheck directly on the **Docker host** (not
+inside a container: a container shares the kernel but cannot see the host's cgroup view, Docker
+contexts, dedicated Engine socket, or state directory mount).
+
+On a host checkout (with Node and `pnpm`), run:
 
 ```sh
-(
-  set -eu
-  state_dir=/path/to/extension-engine-state
-  engine_socket=/path/to/dedicated-engine.sock
-
-  mount_probe=$state_dir
-  while [ ! -e "$mount_probe" ]; do mount_probe=$(dirname "$mount_probe"); done
-  findmnt -n -T "$mount_probe" -o TARGET,SOURCE,FSTYPE
-  df -hT "$mount_probe"
-
-  sudo test -S "$engine_socket"
-  socket_gid=$(sudo stat -Lc '%g' "$engine_socket")
-  printf 'Dedicated Engine socket GID: %s\n' "$socket_gid"
-  test "$socket_gid" -gt 0
-
-  compose_id=$(docker info --format '{{.ID}}')
-  test -n "$compose_id"
-  sudo curl -fsS --max-time 5 --unix-socket "$engine_socket" http://localhost/v1.44/info |
-    jq -e --arg compose_id "$compose_id" '
-      {ID, OSType, CgroupVersion, CgroupDriver, SecurityOptions,
-       CpuCfsQuota, CpuCfsPeriod, MemoryLimit, SwapLimit, PidsLimit} |
-      . as $engine |
-      ($engine.SecurityOptions // []) as $security |
-      if (($engine.ID | type) == "string" and $engine.ID != "" and
-          $engine.ID != $compose_id and $engine.OSType == "linux" and
-          $engine.CgroupVersion == "2" and
-          $engine.CpuCfsQuota == true and $engine.CpuCfsPeriod == true and
-          $engine.MemoryLimit == true and $engine.SwapLimit == true and
-          $engine.PidsLimit == true and
-          ($security | index("name=seccomp,profile=builtin")) != null and
-          (($security | index("name=userns")) != null or
-           (($security | index("name=rootless")) != null and $engine.CgroupDriver == "systemd")))
-      then $engine else $engine, false end'
-)
+sudo pnpm capybara doctor isolation --compose-dir /opt/capybara
 ```
+
+On a production host without Node or a checkout, fetch the release tag's
+[`docker/isolation-host/setup.sh`](../../docker/isolation-host/README.md) directly (the same
+command the platform admin console's isolation card copies):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/capybara-hq/core/v<version>/docker/isolation-host/setup.sh -o capybara-isolation-setup.sh && \
+  sudo bash capybara-isolation-setup.sh precheck --compose-dir /opt/capybara
+```
+
+`capybara doctor isolation` runs `bash docker/isolation-host/setup.sh precheck` and forwards its
+options (for example `--compose-dir`, `--pg-socket`, `--pg-container`, `--bundled-postgres`,
+`--state-mount`, `--data-root`, or `--any-os` on a systemd Linux outside the RHEL 8 family). Run
+inside a container, it detects that and prints the standalone host command above instead of
+guessing. `precheck` is read-only and reports each item as `ok`, `todo`, `warn`, or `BLOCK`
+(exit `0` ready, `1` changes needed, `2` blocked): Linux cgroup v2 and controllers, dedicated
+Engine socket GID and runtime requirements (separate daemon ID from the Compose Engine, Linux,
+cgroup v2, CPU quota/period, memory, swap, PIDs, built-in seccomp, and `userns` or rootless
+with `systemd`), state directory mount and shared `stage`/`binds` mount, runtime image OS and
+volumes, database split roles, and reboot impact.
 
 Confirm the state directory is on the dedicated mount or record its enforced quota hard
 limit using the filesystem's quota tools. Verify the mount for `stage` and `binds` after
-provisioning them. Use the release's tagged Compose files after the host checks pass.
+provisioning them, and run `setup.sh preflight` once the dedicated Engine and runtime image are
+installed to probe a real sandbox. Use the release's tagged Compose files after the host checks
+pass.
 
 #### Prepare a RHEL 8 or Anolis OS 8 host
 

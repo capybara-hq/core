@@ -155,6 +155,19 @@ while (($#)); do
 done
 [[ -n $command ]] || { usage; exit 2; }
 
+# Read-only path overrides for precheck tests; mutating commands ignore them.
+if [[ $command == precheck ]]; then
+  if [[ -n ${CAPYBARA_ISOLATION_PRECHECK_CONFIG_DIR:-} ]]; then
+    config_dir=$CAPYBARA_ISOLATION_PRECHECK_CONFIG_DIR
+    daemon_config=$config_dir/daemon.json
+    runtime_env=$config_dir/runtime.env
+    host_env=$config_dir/host.env
+  fi
+  if [[ -n ${CAPYBARA_ISOLATION_PRECHECK_SOCKET:-} ]]; then
+    engine_socket=$CAPYBARA_ISOLATION_PRECHECK_SOCKET
+  fi
+fi
+
 # Fill unset layout options from host.env, then from the defaults.
 recorded_data_root='' recorded_pg_socket=''
 cli_data_root=$data_root
@@ -832,25 +845,101 @@ check_engine_runtime() {
   local gid socket_gid json
   gid=$(group_gid "$engine_group")
   if [[ ! -S $engine_socket ]]; then block "$engine_socket is missing"; return; fi
-  socket_gid=$(stat -Lc '%g' "$engine_socket")
-  if [[ $socket_gid -gt 0 && $socket_gid == "$gid" ]]; then ok "socket $engine_socket, GID $socket_gid ($engine_group)"
-  else block "socket GID $socket_gid must be the non-zero GID of $engine_group (${gid:-missing})"; fi
+  socket_gid=$(stat -Lc '%g' "$engine_socket" 2>/dev/null || true)
+  if [[ $socket_gid =~ ^[0-9]+$ ]] && ((socket_gid > 0)) && [[ $socket_gid == "$gid" ]]; then
+    ok "socket $engine_socket, GID $socket_gid ($engine_group)"
+  else
+    block "socket GID ${socket_gid:-unknown} must be the non-zero GID of $engine_group (${gid:-missing})"
+  fi
   [[ -n $default_id ]] || default_id=$(docker_default info --format '{{.ID}}' 2>/dev/null || true)
   if ! has jq || ! has curl; then block 'jq and curl are needed to check the dedicated Engine'; return; fi
   if ! json=$(engine_api /info 2>/dev/null); then block 'the dedicated Engine does not answer on its socket'; return; fi
-  if jq -e --arg default "$default_id" '
-      ($default != "") and (.ID | type) == "string" and .ID != "" and .ID != $default and
-      .OSType == "linux" and .CgroupVersion == "2" and .CgroupDriver == "systemd" and
-      .CpuCfsQuota == true and .CpuCfsPeriod == true and .MemoryLimit == true and
-      .SwapLimit == true and .PidsLimit == true and
-      ((.SecurityOptions // []) | index("name=seccomp,profile=builtin")) != null and
-      ((.SecurityOptions // []) | index("name=userns")) != null' <<<"$json" >/dev/null; then
-    ok "host preflight: $(jq -c '{CgroupVersion, CgroupDriver, CpuCfsQuota, CpuCfsPeriod, MemoryLimit, SwapLimit, PidsLimit, SecurityOptions}' <<<"$json")"
-  else
-    block "host preflight failed: $(jq -c '{ID, CgroupVersion, CgroupDriver, CpuCfsQuota, CpuCfsPeriod, MemoryLimit, SwapLimit, PidsLimit, SecurityOptions}' <<<"$json")"
+  if ! jq -e 'type == "object"' <<<"$json" >/dev/null 2>&1; then
+    block 'the dedicated Engine returned invalid JSON from /info'
+    return
   fi
-  local root
-  root=$(jq -r '.DockerRootDir' <<<"$json")
+  local engine_id os_type cg_ver cg_driver cfs_quota cfs_period mem_limit swap_limit pids_limit
+  local has_seccomp has_userns has_rootless root runtime_ok=true
+  {
+    IFS= read -r engine_id
+    IFS= read -r os_type
+    IFS= read -r cg_ver
+    IFS= read -r cg_driver
+    IFS= read -r cfs_quota
+    IFS= read -r cfs_period
+    IFS= read -r mem_limit
+    IFS= read -r swap_limit
+    IFS= read -r pids_limit
+    IFS= read -r has_seccomp
+    IFS= read -r has_userns
+    IFS= read -r has_rootless
+    IFS= read -r root
+  } < <(jq -r '
+    def s(v): if (v | type) == "string" then (v | gsub("[\r\n]"; " ")) else "" end;
+    def b(v): if v == true then "true" else (v | tostring | gsub("[\r\n]"; " ")) end;
+    def has_opt(o): if ((.SecurityOptions // []) | index(o)) != null then "true" else "false" end;
+    s(.ID), s(.OSType), s(.CgroupVersion), s(.CgroupDriver),
+    b(.CpuCfsQuota), b(.CpuCfsPeriod), b(.MemoryLimit), b(.SwapLimit), b(.PidsLimit),
+    has_opt("name=seccomp,profile=builtin"), has_opt("name=userns"), has_opt("name=rootless"),
+    s(.DockerRootDir)
+  ' <<<"$json" 2>/dev/null || true)
+
+  if [[ -z $default_id ]]; then
+    runtime_ok=false
+    block 'default Compose Engine ID is unavailable; check the default Docker daemon before enabling isolation'
+  elif [[ -z $engine_id ]]; then
+    runtime_ok=false
+    block 'dedicated Engine reported an empty ID; verify the dedicated daemon is healthy'
+  elif [[ $engine_id == "$default_id" ]]; then
+    runtime_ok=false
+    block "dedicated Engine ID matches the default Compose Engine ($engine_id); run a separate Docker Engine daemon for extensions"
+  fi
+  if [[ $os_type != linux ]]; then
+    runtime_ok=false
+    block "dedicated Engine OSType is ${os_type:-missing}, expected linux; run the dedicated Engine on Linux"
+  fi
+  if [[ $cg_ver != 2 ]]; then
+    runtime_ok=false
+    block "dedicated Engine CgroupVersion is ${cg_ver:-missing}, expected 2; switch the host to unified cgroup v2 and restart the dedicated Engine"
+  fi
+  if [[ $cfs_quota != true ]]; then
+    runtime_ok=false
+    block "dedicated Engine CpuCfsQuota is ${cfs_quota:-missing}, expected true; enable CONFIG_CFS_BANDWIDTH and cpu cgroup v2 delegation"
+  fi
+  if [[ $cfs_period != true ]]; then
+    runtime_ok=false
+    block "dedicated Engine CpuCfsPeriod is ${cfs_period:-missing}, expected true; enable CONFIG_CFS_BANDWIDTH and cpu cgroup v2 delegation"
+  fi
+  if [[ $mem_limit != true ]]; then
+    runtime_ok=false
+    block "dedicated Engine MemoryLimit is ${mem_limit:-missing}, expected true; enable CONFIG_MEMCG and memory cgroup v2 delegation"
+  fi
+  if [[ $swap_limit != true ]]; then
+    runtime_ok=false
+    block "dedicated Engine SwapLimit is ${swap_limit:-missing}, expected true; enable CONFIG_MEMCG_SWAP (swap accounting) and memory cgroup v2 delegation"
+  fi
+  if [[ $pids_limit != true ]]; then
+    runtime_ok=false
+    block "dedicated Engine PidsLimit is ${pids_limit:-missing}, expected true; enable CONFIG_CGROUP_PIDS and pids cgroup v2 delegation"
+  fi
+  if [[ $has_seccomp != true ]]; then
+    runtime_ok=false
+    block 'dedicated Engine lacks the built-in seccomp profile (name=seccomp,profile=builtin); enable CONFIG_SECCOMP_FILTER and remove unconfined seccomp overrides'
+  fi
+  if [[ $has_userns == true ]]; then
+    :
+  elif [[ $has_rootless == true ]]; then
+    if [[ $cg_driver != systemd ]]; then
+      runtime_ok=false
+      block "dedicated Engine uses rootless Docker with CgroupDriver=${cg_driver:-missing}, expected systemd; configure rootless Docker with the systemd cgroup driver"
+    fi
+  else
+    runtime_ok=false
+    block "dedicated Engine lacks userns-remap (name=userns) or rootless Docker with systemd; configure userns-remap in $daemon_config"
+  fi
+  if "$runtime_ok"; then
+    ok "host preflight: $(jq -c '{CgroupVersion, CgroupDriver, CpuCfsQuota, CpuCfsPeriod, MemoryLimit, SwapLimit, PidsLimit, SecurityOptions}' <<<"$json")"
+  fi
   if [[ $root == "$data_root"/* ]]; then ok "data root $root"; else warn "dedicated Engine root $root is not under $data_root"; fi
 }
 
@@ -888,7 +977,7 @@ check_state() {
 }
 
 check_state_dirs() {
-  local dir expected want
+  local dir expected want target
   for dir in "$state_dir" "$state_dir/binds" "$state_dir/stage"; do
     case "$dir" in
       */stage) want="$guard_uid:$kernel_gid 2770" ;;
@@ -896,11 +985,42 @@ check_state_dirs() {
     esac
     if [[ -L $dir ]]; then block "$dir is a symlink"; continue; fi
     expected=$(owner_mode "$dir" || true)
-    if [[ -z $expected ]]; then todo "create $dir ($want)"
-    elif [[ $expected != "$want" ]]; then todo "$dir is $expected, want $want"
-    elif [[ $(findmnt -n -T "$dir" -o TARGET) != "$state_mount" ]]; then block "$dir is not on $state_mount"
-    else ok "$dir ($want)"; fi
+    if [[ -z $expected ]]; then
+      todo "create $dir ($want)"
+      continue
+    fi
+    target=$(findmnt -n -T "$dir" -o TARGET 2>/dev/null || true)
+    if [[ $target != "$state_mount" ]]; then
+      block "$dir is on ${target:-an unknown mount}, expected $state_mount"
+    elif [[ $expected != "$want" ]]; then
+      todo "$dir is $expected, want $want"
+    else
+      ok "$dir ($want)"
+    fi
   done
+  if [[ -d $state_dir/stage && ! -L $state_dir/stage && -d $state_dir/binds && ! -L $state_dir/binds ]]; then
+    local stage_mount binds_mount
+    stage_mount=$(findmnt -n -T "$state_dir/stage" -o TARGET 2>/dev/null || true)
+    binds_mount=$(findmnt -n -T "$state_dir/binds" -o TARGET 2>/dev/null || true)
+    if [[ -z $stage_mount || -z $binds_mount || $stage_mount != "$binds_mount" ]]; then
+      block "$state_dir/stage (${stage_mount:-unknown}) and $state_dir/binds (${binds_mount:-unknown}) must share one mount"
+    fi
+  fi
+}
+
+check_runtime_image_spec() {
+  local id=$1 img_os img_vols spec_ok=true
+  img_os=$(docker_isolated image inspect --format '{{.Os}}' "$id" 2>/dev/null || true)
+  img_vols=$(docker_isolated image inspect --format '{{range .Config.Volumes}}volume {{end}}' "$id" 2>/dev/null || true)
+  if [[ $img_os != linux ]]; then
+    spec_ok=false
+    block "runtime image $id has Os=${img_os:-unknown}, expected linux; load the official Linux capybara-extension-runtime image"
+  fi
+  if [[ -n ${img_vols// /} ]]; then
+    spec_ok=false
+    block "runtime image $id declares Volumes; the isolated runtime requires an image without declared volumes"
+  fi
+  "$spec_ok"
 }
 
 check_runtime() {
@@ -909,8 +1029,13 @@ check_runtime() {
   id=$(runtime_value IMAGE_ID)
   if [[ -z $id ]]; then todo "load the release's runtime image (runtime --runtime-digest ...)"; return; fi
   info "$runtime_env: version $(runtime_value VERSION), digest sha256:$(runtime_value DIGEST)"
-  if engine_active && docker_isolated image inspect "$id" >/dev/null 2>&1; then ok "image $id is on the dedicated Engine"
-  else todo "image $id is not on the dedicated Engine"; fi
+  if engine_active && docker_isolated image inspect "$id" >/dev/null 2>&1; then
+    if check_runtime_image_spec "$id"; then
+      ok "image $id is on the dedicated Engine (linux, no declared volumes)"
+    fi
+  else
+    todo "image $id is not on the dedicated Engine"
+  fi
 }
 
 check_compose() {
@@ -1901,8 +2026,10 @@ cmd_preflight() {
   local id
   id=$(runtime_value IMAGE_ID)
   if [[ -n $id ]] && engine_active && docker_isolated image inspect "$id" >/dev/null 2>&1; then
-    ok "$id"
-    ((blocks)) || probe_sandbox "$id"
+    if check_runtime_image_spec "$id"; then
+      ok "$id"
+      ((blocks)) || probe_sandbox "$id"
+    fi
   else block 'the runtime image is not loaded (runtime)'; fi
   if [[ -n $compose_dir ]]; then
     section "Compose deployment $compose_dir"

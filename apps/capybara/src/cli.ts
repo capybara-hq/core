@@ -12,6 +12,7 @@ import { type Command, parseCli, USAGE, UsageError } from "./args.js";
 import { type PasswordInput, runAdminCreate } from "./commands/admin-create.js";
 import { runAdminGrant } from "./commands/admin-grant.js";
 import { runBootstrap, runBootstrapApprove, runBootstrapReview } from "./commands/bootstrap.js";
+import { runDoctorIsolation } from "./commands/doctor.js";
 import {
   runExtensionsApprove,
   runExtensionsDbLoginReconcile,
@@ -179,6 +180,8 @@ export async function main(
         return runPluginsImport({ target: cmd.target, yes: cmd.yes }, log, env, io);
       case "secrets-rewrap":
         return runSecretsRewrap(log, env, io);
+      case "doctor-isolation":
+        return runDoctorIsolation({ precheckArgs: cmd.precheckArgs }, io);
       case "start":
         if (envFile !== undefined) log.info("loaded env file", { path: envFile });
         return runStart(

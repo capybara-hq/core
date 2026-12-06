@@ -8,6 +8,7 @@ import zh from "../messages/zh.json";
 import { SEARCH_DEBOUNCE_MS } from "../src/components/paged-table";
 import { activeNavOf } from "../src/components/shell/nav";
 import { Catalog } from "../src/dev/catalog";
+import { isolationPrecheckCommand } from "../src/lib/admin-isolation";
 import { adminUsageQuery } from "../src/lib/query/admin";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, kernelPage, lastStubRoutes, noContent, stubApi } from "./support/api";
@@ -813,8 +814,13 @@ describe("/admin 概览（OverviewPage）", () => {
     await screen.findByText(labels.states.not_configured);
     const card = within(section(labels.title));
     const command = (await card.findByText(/curl -fsSL/)).textContent;
-    expect(command).toContain(`/core/v${HEALTH.kernel.version}/docker/isolation-host/setup.sh`);
-    expect(command).toContain("precheck --compose-dir /opt/capybara");
+    expect(command).toBe(
+      `curl -fsSL https://raw.githubusercontent.com/capybara-hq/core/v${HEALTH.kernel.version}/docker/isolation-host/setup.sh -o capybara-isolation-setup.sh && sudo bash capybara-isolation-setup.sh precheck --compose-dir /opt/capybara`,
+    );
+    // Keep exact format parity with `apps/capybara/test/doctor.test.ts` without cross-package imports.
+    expect(isolationPrecheckCommand("0.1.0-rc.180")).toBe(
+      "curl -fsSL https://raw.githubusercontent.com/capybara-hq/core/v0.1.0-rc.180/docker/isolation-host/setup.sh -o capybara-isolation-setup.sh && sudo bash capybara-isolation-setup.sh precheck --compose-dir /opt/capybara",
+    );
     expect(card.getByRole("link", { name: labels.preflight }).getAttribute("href")).toMatch(
       /#host-preflight$/,
     );

@@ -330,6 +330,60 @@ describe("parseCli", () => {
     expect(() => parseCli(["start", "--port", "1"])).toThrow(UsageError);
     expect(() => parseCli(["start", "extra"])).toThrow(/unexpected argument/);
   });
+
+  it("doctor isolation parses and forwards setup.sh precheck options", () => {
+    expect(parseCli(["doctor", "isolation"])).toEqual({
+      command: "doctor-isolation",
+      precheckArgs: [],
+    });
+    expect(
+      parseCli([
+        "doctor",
+        "isolation",
+        "--compose-dir",
+        "/opt/capybara",
+        "--bundled-postgres",
+        "--any-os",
+        "--image-prefix",
+        "",
+        "--state-mount",
+        "/srv/capyiso",
+      ]),
+    ).toEqual({
+      command: "doctor-isolation",
+      precheckArgs: [
+        "--compose-dir",
+        "/opt/capybara",
+        "--bundled-postgres",
+        "--any-os",
+        "--image-prefix",
+        "",
+        "--state-mount",
+        "/srv/capyiso",
+      ],
+    });
+    expect(USAGE).toContain("capybara doctor isolation");
+    expect(() => parseCli(["doctor"])).toThrow(/missing doctor command/);
+    expect(() => parseCli(["doctor", "network"])).toThrow(/unknown doctor command "network"/);
+    expect(() => parseCli(["doctor", "isolation", "extra"])).toThrow(/unexpected argument "extra"/);
+    expect(() => parseCli(["doctor", "isolation", "--compose-dir", ""])).toThrow(
+      /--compose-dir needs a value/,
+    );
+    expect(() => parseCli(["doctor", "isolation", "--engine-socket", "/tmp/x"])).toThrow(
+      UsageError,
+    );
+    expect(() => parseCli(["doctor", "isolation", "--role", "api"])).toThrow(
+      /only valid for start/,
+    );
+    expect(() => parseCli(["doctor", "isolation", "--yes"])).toThrow(UsageError);
+    expect(() => parseCli(["doctor", "isolation", "--login", "a"])).toThrow(
+      /only valid for admin create/,
+    );
+    expect(() => parseCli(["start", "--compose-dir", "/opt/capybara"])).toThrow(
+      /only valid for doctor isolation/,
+    );
+    expect(() => parseCli(["migrate", "--any-os"])).toThrow(/only valid for doctor isolation/);
+  });
 });
 
 describe("startup permission activation", () => {
