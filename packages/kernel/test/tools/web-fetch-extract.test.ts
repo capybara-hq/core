@@ -11,6 +11,7 @@ import {
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import {
   afterAll,
   afterEach,
@@ -28,6 +29,7 @@ import { createDb } from "../../src/db/pool.js";
 import { usageTokens } from "../../src/evals/budget.js";
 import type { EvalRunView } from "../../src/evals/runs.service.js";
 import type { EvalSetView } from "../../src/evals/sets.service.js";
+import { audit } from "../../src/identity/audit.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ModelPurposesService, PurposeAttemptError } from "../../src/models/purposes.js";
@@ -271,6 +273,14 @@ async function converse(
 ): Promise<{ conv: string; events: ConversationEvent[] }> {
   scriptRules(rules(url));
   const conv = await createConv(owner, orgId, agentId);
+  // These conversations do not exercise title generation. Name them before posting so a
+  // background title job cannot outlive the case and race the next table cleanup.
+  const named = await owner({
+    method: "PATCH",
+    url: `/api/v1/orgs/${orgId}/conversations/${conv}`,
+    payload: { title: "WebFetch extraction" },
+  });
+  expect(named.statusCode, named.body).toBe(200);
   await postMessage(owner, orgId, conv, text);
   await waitForTerminal(db, conv, 1, 60_000);
   return { conv, events: await eventsOf(db, conv) };
@@ -520,14 +530,26 @@ describe("WebFetch extraction", () => {
       cause: "deny",
       callId: result?.payload.callId,
     });
+    // A background model call can independently record a denial for the same conversation.
+    await audit(db, {
+      orgId,
+      action: "hook.denied",
+      target: conv,
+      detail: { purpose: "title", mount: "model.request" },
+    });
     const rows = await db
       .selectFrom("audit_events")
-      .select(["target", "detail"])
+      .select("detail")
+      .where("org_id", "=", orgId)
+      .where("target", "=", conv)
       .where("action", "=", "hook.denied")
+      .where(sql<string>`detail ->> 'purpose'`, "=", "web_fetch")
       .execute();
     expect(rows).toHaveLength(1);
-    expect(rows[0]?.target).toBe(conv);
-    expect(rows[0]?.detail).toMatchObject({ purpose: "web_fetch", mount: "model.request" });
+    expect(rows[0]?.detail).toMatchObject({
+      mount: "model.request",
+      callId: result?.payload.callId,
+    });
   });
 
   it("a model error: the extraction error, never the page; the sent call's usage is logged", async () => {
