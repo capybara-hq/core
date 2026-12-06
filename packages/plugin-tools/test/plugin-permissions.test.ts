@@ -222,3 +222,22 @@ it("checks bare and inline members without treating a family as a blanket declar
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+describe("Revocable capability declarations", () => {
+  it("reports undeclared or disabled capabilities where they are accessed", () => {
+    const dir = "plugin-perm-revocable-missing";
+    const findings = checkPluginPermissions([fixture(dir)]);
+    expect(findings.map(({ file, line }) => [file, line])).toEqual([
+      ...flagged(dir).map((line) => [fixture(`${dir}/src/index.ts`), line]),
+      [fixture(`${dir}/src/jobs.ts`), 2],
+    ]);
+    expect(findings.map(({ rule }) => rule)).toEqual(Array(6).fill("capability-undeclared"));
+    for (const [index, name] of ["kv", "bus", "outbox", "lock", "lock", "queue"].entries()) {
+      expect(findings[index]?.message).toContain(`permissions.${name}`);
+    }
+  });
+
+  it("accepts boolean and purpose-bearing declarations", () => {
+    expect(checkPluginPermissions([fixture("plugin-perm-revocable-declared")])).toEqual([]);
+  });
+});

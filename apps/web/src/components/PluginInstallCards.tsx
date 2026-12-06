@@ -2,8 +2,8 @@
 
 import {
   Button,
-  Card,
   Dialog,
+  FormSection,
   formatDateTime,
   ImpactPreview,
   ItemList,
@@ -35,8 +35,9 @@ import { FormError } from "./form-error";
  * upgrade dialog (preview, inputs, confirm with the preview's diffHash); a component an upgrade
  * dropped but kept is marked. A failed or interrupted install can be cleaned up (an uninstall), after
  * which the `UninstallReport` shows what was removed, what was kept and why; a healthy install is
- * switched off with 停用 (the switch-off preview). A section: nothing while the installs load or
- * when they failed. An upgrade or a clean-up invalidates what a plugin change touches.
+ * switched off with Disable (the switch-off preview). One `FormSection` (the plugin page's overview is
+ * all form sections), each install a group in its card: nothing while the installs load or when
+ * they failed. An upgrade or a clean-up invalidates what a plugin change touches.
  */
 export function PluginInstallsSection({ orgId, itemId }: { orgId: string; itemId: string }) {
   const tp = useTranslations("plugins.detail");
@@ -51,34 +52,33 @@ export function PluginInstallsSection({ orgId, itemId }: { orgId: string; itemId
   const mine = installs.filter((i) => i.itemId === itemId);
   if (mine.length === 0 && report === null) return null;
   return (
-    <Stack gap={12}>
-      <Text variant="small" tone="muted">
-        {tp("installs")}
-      </Text>
-      {report !== null && (
-        <ReportCard
-          name={report.name}
-          report={report.report}
-          refName={report.refName}
-          onDismiss={() => setReport(null)}
-        />
-      )}
-      {mine.map((a) => (
-        <InstallCard
-          key={a.id}
-          orgId={orgId}
-          install={a}
-          refName={refNameIn(installs)}
-          usedBy={installs
-            .filter((o) => o.components.some((c) => c.kind === "plugin" && c.ref === a.id))
-            .map((o) => o.name)}
-          onUninstalled={(r) => {
-            // The names of dependency installs are read before the list reloads without them
-            setReport({ name: a.name, report: r, refName: refNameIn(installs) });
-          }}
-        />
-      ))}
-    </Stack>
+    <FormSection id="plugin-installs" title={tp("installs")}>
+      <Stack gap={16}>
+        {report !== null && (
+          <ReportCard
+            name={report.name}
+            report={report.report}
+            refName={report.refName}
+            onDismiss={() => setReport(null)}
+          />
+        )}
+        {mine.map((a) => (
+          <InstallCard
+            key={a.id}
+            orgId={orgId}
+            install={a}
+            refName={refNameIn(installs)}
+            usedBy={installs
+              .filter((o) => o.components.some((c) => c.kind === "plugin" && c.ref === a.id))
+              .map((o) => o.name)}
+            onUninstalled={(r) => {
+              // The names of dependency installs are read before the list reloads without them
+              setReport({ name: a.name, report: r, refName: refNameIn(installs) });
+            }}
+          />
+        ))}
+      </Stack>
+    </FormSection>
   );
 }
 
@@ -140,79 +140,75 @@ function InstallCard({
   };
 
   return (
-    <section aria-label={title}>
-      <Card
-        title={title}
-        tone={install.status === "install_failed" ? "danger" : "default"}
-        actions={
-          <Stack direction="row" gap={8}>
-            {broken && (
-              <Button variant="danger" disabled={busy} onClick={() => setConfirm(true)}>
-                {t("cleanup")}
-              </Button>
-            )}
-          </Stack>
+    <Subsection
+      title={title}
+      variant="divided"
+      {...(broken && {
+        actions: (
+          <Button variant="danger" disabled={busy} onClick={() => setConfirm(true)}>
+            {t("cleanup")}
+          </Button>
+        ),
+      })}
+    >
+      <Stack gap={8}>
+        <Text tone={install.status === "install_failed" ? "fail" : "muted"}>
+          {`${t(`status.${install.status}`)} · ${t("installedAt", { at: formatDateTime(install.installedAt, "full", timeZone) })}`}
+        </Text>
+        {install.deploymentPending && <Text tone="warn">{t("deploymentPending")}</Text>}
+        {usedBy.length > 0 && (
+          <Text variant="small" tone="muted">
+            {t("dependencyOf", { names: usedBy.join(", ") })}
+          </Text>
+        )}
+        {install.error !== null && (
+          <Text variant="small" tone="fail">
+            {t("failedAt", {
+              step: ti(install.error.operation),
+              code: install.error.code,
+            })}
+          </Text>
+        )}
+        {install.components.length > 0 && (
+          <Subsection title={t("components")} count={install.components.length}>
+            <ItemList label={t("components")}>
+              {install.components.map((c) => (
+                <ItemListItem
+                  key={`${c.kind}:${c.ref}`}
+                  title={refName(c)}
+                  code={t(`componentKind.${c.kind}`)}
+                  meta={
+                    <Text variant="small" tone="muted">
+                      {c.dropped ? t("dropped") : c.created ? t("created") : t("existing")}
+                    </Text>
+                  }
+                />
+              ))}
+            </ItemList>
+          </Subsection>
+        )}
+        {error !== undefined && <FormError message={error} />}
+      </Stack>
+      <Dialog
+        open={confirm}
+        onOpenChange={setConfirm}
+        title={t("confirm.title", { name: install.name })}
+        danger
+        initialFocus="cancel"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirm(false)}>
+              {t("confirm.cancel")}
+            </Button>
+            <Button variant="danger-solid" loading={busy} onClick={() => void uninstall()}>
+              {t("confirm.confirm")}
+            </Button>
+          </>
         }
       >
-        <Stack gap={8}>
-          <Text tone={install.status === "install_failed" ? "fail" : "muted"}>
-            {`${t(`status.${install.status}`)} · ${t("installedAt", { at: formatDateTime(install.installedAt, "full", timeZone) })}`}
-          </Text>
-          {install.deploymentPending && <Text tone="warn">{t("deploymentPending")}</Text>}
-          {usedBy.length > 0 && (
-            <Text variant="small" tone="muted">
-              {t("dependencyOf", { names: usedBy.join(", ") })}
-            </Text>
-          )}
-          {install.error !== null && (
-            <Text variant="small" tone="fail">
-              {t("failedAt", {
-                step: ti(install.error.operation),
-                code: install.error.code,
-              })}
-            </Text>
-          )}
-          {install.components.length > 0 && (
-            <Subsection title={t("components")} count={install.components.length}>
-              <ItemList label={t("components")}>
-                {install.components.map((c) => (
-                  <ItemListItem
-                    key={`${c.kind}:${c.ref}`}
-                    title={refName(c)}
-                    code={t(`componentKind.${c.kind}`)}
-                    meta={
-                      <Text variant="small" tone="muted">
-                        {c.dropped ? t("dropped") : c.created ? t("created") : t("existing")}
-                      </Text>
-                    }
-                  />
-                ))}
-              </ItemList>
-            </Subsection>
-          )}
-          {error !== undefined && <FormError message={error} />}
-        </Stack>
-        <Dialog
-          open={confirm}
-          onOpenChange={setConfirm}
-          title={t("confirm.title", { name: install.name })}
-          danger
-          initialFocus="cancel"
-          footer={
-            <>
-              <Button variant="ghost" onClick={() => setConfirm(false)}>
-                {t("confirm.cancel")}
-              </Button>
-              <Button variant="danger-solid" loading={busy} onClick={() => void uninstall()}>
-                {t("confirm.confirm")}
-              </Button>
-            </>
-          }
-        >
-          <Text variant="prose">{t("confirm.hint")}</Text>
-        </Dialog>
-      </Card>
-    </section>
+        <Text variant="prose">{t("confirm.hint")}</Text>
+      </Dialog>
+    </Subsection>
   );
 }
 
@@ -230,44 +226,43 @@ function ReportCard({
 }) {
   const t = useTranslations("catalog.plugins");
   return (
-    <section aria-label={t("report.title", { name })}>
-      <Card
-        title={t("report.title", { name })}
-        actions={<Button onClick={onDismiss}>{t("report.dismiss")}</Button>}
-      >
-        <ImpactPreview
-          empty={t("report.nothing")}
-          groups={[
-            {
-              id: "removed",
-              title: t("report.removed"),
-              items: report.removed.map((c) => ({
-                id: `${c.kind}:${c.ref}`,
-                title: refName(c),
-                code: t(`componentKind.${c.kind}`),
-              })),
-              empty: t("report.noneRemoved"),
-            },
-            {
-              id: "kept",
-              title: t("report.kept"),
-              items: report.kept.map((c) => ({
-                id: `${c.kind}:${c.ref}`,
-                title: refName(c),
-                code: t(`componentKind.${c.kind}`),
-                notes: [
-                  {
-                    text: t.has(`report.reason.${c.reason}`)
-                      ? t(`report.reason.${c.reason}`)
-                      : c.reason,
-                  },
-                ],
-              })),
-              empty: t("report.noneKept"),
-            },
-          ]}
-        />
-      </Card>
-    </section>
+    <Subsection
+      title={t("report.title", { name })}
+      variant="divided"
+      actions={<Button onClick={onDismiss}>{t("report.dismiss")}</Button>}
+    >
+      <ImpactPreview
+        empty={t("report.nothing")}
+        groups={[
+          {
+            id: "removed",
+            title: t("report.removed"),
+            items: report.removed.map((c) => ({
+              id: `${c.kind}:${c.ref}`,
+              title: refName(c),
+              code: t(`componentKind.${c.kind}`),
+            })),
+            empty: t("report.noneRemoved"),
+          },
+          {
+            id: "kept",
+            title: t("report.kept"),
+            items: report.kept.map((c) => ({
+              id: `${c.kind}:${c.ref}`,
+              title: refName(c),
+              code: t(`componentKind.${c.kind}`),
+              notes: [
+                {
+                  text: t.has(`report.reason.${c.reason}`)
+                    ? t(`report.reason.${c.reason}`)
+                    : c.reason,
+                },
+              ],
+            })),
+            empty: t("report.noneKept"),
+          },
+        ]}
+      />
+    </Subsection>
   );
 }

@@ -61,6 +61,9 @@ export const PAGE_ROUTES = [
   "pages/member-profile",
   // the composer's model picker drawn open, a model off in the org asked for ("Ask to turn on")
   "pages/member-model-picker",
+  // a plugin package page and its extension page as a member reads them (no switch, no config)
+  "pages/member-plugin",
+  "pages/member-extension",
   // the org admin pages of phase 2 (`admin-pages.tsx`)
   "pages/org-members",
   "pages/org-tokens",
@@ -69,9 +72,10 @@ export const PAGE_ROUTES = [
   "pages/org-plugins",
   "pages/org-appearance",
   "pages/org-models",
-  // the Plugins surface's detail: Overview, the extension page, a deployment extension's page
+  // the Plugins surface's detail: a package's overview, its extension's page, a deployment
+  // extension's page
   "pages/org-plugin",
-  "pages/org-plugin-extension",
+  "pages/org-extension",
   "pages/plugin-full-access-disclosure",
   "pages/org-deployment-extension",
   "pages/org-slack-extension",
@@ -102,6 +106,14 @@ export const PAGE_ROUTES = [
   "pages/collab-projects",
   "pages/collab-project",
   "pages/collab-item",
+  // the plugin package / extension split prototype of item #55 (`package-extension-prototype.tsx`),
+  // no visual spec; `?tab=`, `?ext=slack|jina|openai|openapi|ticket`, `?role=admin|member`
+  "pages/proto-pkg-index",
+  "pages/proto-pkg-platform-plugin",
+  "pages/proto-pkg-platform-extension",
+  "pages/proto-pkg-platform-models",
+  "pages/proto-pkg-org-plugin",
+  "pages/proto-pkg-org-extension",
 ] as const;
 
 /** The member pages drawn at `pages/member-<page>` (`member-pages.tsx`). */

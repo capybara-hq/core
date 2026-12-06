@@ -421,18 +421,66 @@ describe("/plugins/<id>: the org's own plugin", () => {
     expect(await within(dialog).findByText(en.plugins.delete.removed)).toBeTruthy();
   });
 
-  it("members have no plugin page: the no-access state, no 可共享 switch or 删除", async () => {
+  it("members read the plugin page: no 可共享 switch, no 删除, no 版本 tab", async () => {
     stubApi({
       [`GET ${ORG}/catalog/${ID}`]: () =>
         json(200, detailOf(orgItem({ owner: ACME, shareable: true }))),
     });
     await renderItem({ locale: "zh", me: MEMBER });
-    expect(
-      document.querySelector('[data-template="StatusPage"][data-kind="no-access"]'),
-    ).not.toBeNull();
-    expect(screen.queryByText(zh.plugins.chips.ownUpload)).toBeNull();
-    expect(screen.queryByRole("switch", { name: zh.plugins.owned.shareable })).toBeNull();
+    expect(await screen.findByText(zh.plugins.chips.ownUpload)).toBeTruthy();
+    expect(screen.queryAllByRole("switch")).toEqual([]);
     expect(screen.queryByRole("button", { name: zh.common.moreActions })).toBeNull();
+    expect(screen.getAllByRole("tab").map((x) => x.textContent)).toEqual([
+      zh.plugins.detail.tabs.overview,
+      zh.plugins.detail.tabs.components,
+    ]);
+  });
+
+  it("a member asking for ?tab=versions of the org's own upload reads the overview", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => json(200, detailOf(orgItem({ owner: ACME }))),
+    });
+    params.current = { itemId: ID };
+    window.history.replaceState(null, "", `/plugins/${ID}?tab=versions`);
+    await renderRouteWithCache(`/plugins/${ID}?tab=versions`, lastStubRoutes(), {
+      locale: "zh",
+      me: MEMBER,
+    });
+    expect(await screen.findByRole("region", { name: zh.plugins.bundle.title })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: zh.plugins.versions.title })).toBeNull();
+    expect(
+      screen
+        .getByRole("tab", { name: zh.plugins.detail.tabs.overview })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("an org admin's own upload has 版本: the uploaded versions, the one in use marked", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        json(
+          200,
+          detailOf(
+            orgItem({
+              owner: ACME,
+              latestVersion: "1.1.0",
+              versions: ["1.1.0", "1.0.0"],
+              installed: { pluginInstallId: "pi1", version: "1.0.0", upgradeAvailable: "1.1.0" },
+            }),
+          ),
+        ),
+    });
+    params.current = { itemId: ID };
+    window.history.replaceState(null, "", `/plugins/${ID}?tab=versions`);
+    await renderRouteWithCache(`/plugins/${ID}?tab=versions`, lastStubRoutes(), { locale: "zh" });
+    const list = await screen.findByRole("list", { name: zh.plugins.versions.title });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      expect.stringContaining(zh.plugins.versions.latest),
+      expect.stringContaining(zh.plugins.versions.installed),
+    ]);
+    window.history.replaceState(null, "", "/");
   });
 
   it("the plugin's switch waits (disabled) while switching on is pending", async () => {
@@ -482,8 +530,13 @@ describe("/plugins/<id>: the org's own plugin", () => {
     const facts = block.querySelector('[data-part="key-value"]');
     expect(facts?.textContent).toContain(zh.catalog.org.detail.fields.owner);
     expect(facts?.textContent).toContain(zh.catalog.owner.self);
-    // no extension: one view, no tab row; the version is the head's, not a fact again
-    expect(document.querySelector('[data-part="page-tabs"]')).toBeNull();
+    // no extension tab; the version is the head's, not a fact again
+    expect(screen.getAllByRole("tab").map((x) => x.textContent)).toEqual([
+      zh.plugins.detail.tabs.overview,
+      zh.plugins.detail.tabs.components,
+      zh.plugins.detail.tabs.permissions,
+      zh.plugins.detail.tabs.versions,
+    ]);
     expect(facts?.textContent).not.toContain(zh.catalog.org.detail.fields.version);
   });
 });

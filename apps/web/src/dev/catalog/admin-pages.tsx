@@ -482,7 +482,7 @@ const ROUTE: Record<AdminPage, string> = {
   appearance: "/settings/appearance",
   models: "/settings/models",
   plugin: `/plugins/${DETAIL_ITEM}`,
-  "plugin-extension": `/plugins/${DETAIL_ITEM}`,
+  extension: "/plugins/extensions/lark",
   "deployment-extension": "/plugins/extensions/directory-sso",
   "slack-extension": `/plugins/extensions/${SLACK}`,
   trajectories: "/trajectories",
@@ -514,7 +514,7 @@ function Page({ page }: { page: AdminPage }) {
       return <OrgModelsView />;
     case "plugin":
       return <PluginItemView itemId={DETAIL_ITEM} />;
-    case "plugin-extension":
+    case "extension":
       // the plugin's extension is configured on its own page (the plugin page has no extension tab)
       return <DeploymentExtensionView name="lark" />;
     case "deployment-extension":

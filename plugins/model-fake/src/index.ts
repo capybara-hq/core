@@ -143,6 +143,14 @@ export default defineExtension({
       },
     },
   ],
+  permissions: {
+    kv: {
+      purpose: {
+        en: "Store expiring simulated prompt-cache entries so test and demo calls can report cache hits across replicas.",
+        zh: "保存会过期的模拟提示词缓存条目，让测试和演示调用能跨副本报告缓存命中。",
+      },
+    },
+  },
   config: { deployment: DeploymentConfig },
   setup(ctx) {
     const { models } = DeploymentConfig.parse(ctx.config ?? {});
