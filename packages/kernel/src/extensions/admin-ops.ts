@@ -392,8 +392,9 @@ export class ExtensionAdminOps {
       );
     }
     // The downgrade and trust-admission checks need the target package bytes (and the bootstrap
-    // manifest when installing a bootstrap revision): read outside the transaction so no storage
-    // or filesystem I/O runs inside the database transaction.
+    // manifest only when installing a bootstrap revision): read outside the transaction so no
+    // storage or filesystem I/O runs inside the database transaction, and so a missing or invalid
+    // `bootstrap.extraManifest` never breaks ordinary npm/file/catalog installs.
     const bytes = await this.blobs.get(sha256);
     const target = await readExtensionPackage(bytes, {
       maxBytes: this.config.get().packages.maxBytes,
@@ -401,7 +402,22 @@ export class ExtensionAdminOps {
     }).catch((e: unknown) => {
       throw e instanceof ExtensionPackageError ? extensionPackageApiError(e) : e;
     });
-    const preloadedManifest = await this.bootstrapManifest(opts.bootstrapManifest);
+    const needsBootstrapManifest =
+      opts.bootstrap === true ||
+      pkg.source === "bootstrap" ||
+      (opts.catalogItemId !== undefined &&
+        (
+          await this.db
+            .selectFrom("catalog_item_versions")
+            .select("source")
+            .where("item_id", "=", opts.catalogItemId)
+            .where("version", "=", pkg.version)
+            .where("extension_sha256", "=", sha256)
+            .executeTakeFirst()
+        )?.source === "bootstrap");
+    const preloadedManifest = needsBootstrapManifest
+      ? await this.bootstrapManifest(opts.bootstrapManifest)
+      : undefined;
     const changed = await this.writeInstall(
       name,
       sha256,
@@ -443,7 +459,7 @@ export class ExtensionAdminOps {
     },
     bytes: Uint8Array,
     target: { migrationSql: { file: string; sql: string }[]; section: PluginExtensionSection },
-    preloadedManifest: LoadedBootstrapManifest,
+    preloadedManifest: LoadedBootstrapManifest | undefined,
     actor: string | null,
     actorTokenId: string | undefined,
     opts: InstallOptions,
@@ -553,9 +569,13 @@ export class ExtensionAdminOps {
         },
       }),
     };
+    const manifestForBootstrap = () =>
+      preloadedManifest !== undefined
+        ? Promise.resolve(preloadedManifest)
+        : this.bootstrapManifest(opts.bootstrapManifest);
     const tier = await installedExtensionTier(
       candidate,
-      () => Promise.resolve(preloadedManifest),
+      manifestForBootstrap,
       { get: async () => bytes },
       true,
       this.pinOnlyAdmission(pendingGrant),
@@ -566,16 +586,19 @@ export class ExtensionAdminOps {
     }
     const fixtures = this.appOptions?.[KERNEL_FIXTURE_TRUST];
     const fixtureTrusted = fixtures === true || fixtures?.installDigests.includes(sha256) === true;
-    const isVerifiedExtraBootstrapPin =
-      candidate.source === "bootstrap" &&
-      preloadedManifest.extra?.plugins.includes(name) === true &&
-      preloadedManifest.plugins.some(
-        (entry) =>
-          entry.name === name &&
-          entry.source === "npm" &&
-          entry.version === pkg.version &&
-          `sha512-${createHash("sha512").update(bytes).digest("base64")}` === entry.integrity,
-      );
+    let isVerifiedExtraBootstrapPin = false;
+    if (candidate.source === "bootstrap") {
+      const manifest = await manifestForBootstrap();
+      isVerifiedExtraBootstrapPin =
+        manifest.extra?.plugins.includes(name) === true &&
+        manifest.plugins.some(
+          (entry) =>
+            entry.name === name &&
+            entry.source === "npm" &&
+            entry.version === pkg.version &&
+            `sha512-${createHash("sha512").update(bytes).digest("base64")}` === entry.integrity,
+        );
+    }
     // Advancing an already-enabled install into the isolated tier notifies replicas immediately;
     // refuse revisions the host's `assertIsolatedSection` would reject so the serving revision
     // stays up. A new or disabled install stays disabled until reviewed/approved (e.g. a browser

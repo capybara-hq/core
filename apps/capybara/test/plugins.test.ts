@@ -744,4 +744,35 @@ describe("capybara plugins import git:", () => {
       });
     }
   }, 90_000);
+
+  it("installs a file extension even when bootstrap.extraManifest is invalid (#1504)", async () => {
+    const tgz = await pluginTgz({
+      packageName: "@acme/no-extra-boot",
+      manifest: { name: "no-extra-boot", version: "1.0.0" },
+      extension: { manifest: { provides: [] } },
+    });
+    const pkgPath = join(work, "no-extra-boot-1.0.0.tgz");
+    const badExtra = join(work, "missing-bootstrap-extra.json");
+    await writeFile(pkgPath, tgz);
+    try {
+      const installed = await runCliInProcess(["extensions", "install", pkgPath, "--yes"], {
+        ...testEnv(true, []),
+        CAPYBARA_BOOTSTRAP__EXTRA_MANIFEST: badExtra,
+      });
+      expect(installed.code, installed.stderr).toBe(0);
+      const row = await query((db) =>
+        db
+          .selectFrom("extension_installs")
+          .select(["version", "source"])
+          .where("name", "=", "no-extra-boot")
+          .executeTakeFirst(),
+      );
+      expect(row).toEqual({ version: "1.0.0", source: "file" });
+    } finally {
+      await query(async (db) => {
+        await db.deleteFrom("extension_installs").where("name", "=", "no-extra-boot").execute();
+        await db.deleteFrom("extension_name_owners").where("name", "=", "no-extra-boot").execute();
+      });
+    }
+  });
 });
