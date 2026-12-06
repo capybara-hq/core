@@ -3483,6 +3483,17 @@ export class ExtensionHost {
           !authority.signal.aborted &&
           !this.closed &&
           this.registry.current(name) === active;
+        // a config-declared extension's exact revision, its grant's identity
+        const { version: declaredVersion, sha512: declaredSha512 } = declaredRevisionFacts(
+          spec.manifest,
+          spec.permissions,
+          spec.isolated,
+        ).revision;
+        // no digest: nothing is admitted (fail closed)
+        const declaredRevision =
+          declaredSha512 === null
+            ? undefined
+            : { version: declaredVersion, sha512: declaredSha512 };
         const authorize = (orgId?: string) => {
           if (!current()) return Promise.resolve(undefined);
           const scope = orgId === undefined ? { plugin: name } : { plugin: name, orgId };
@@ -3491,6 +3502,7 @@ export class ExtensionHost {
             (await readIsolatedGrant(db, {
               plugin: name,
               installedSha: spec.source === "install" ? spec.sha256 : undefined,
+              ...(spec.source !== "install" && { revision: declaredRevision }),
               permissions: spec.permissions,
               orgId,
             })) &&

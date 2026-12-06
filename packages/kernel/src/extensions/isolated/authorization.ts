@@ -8,6 +8,8 @@ export async function readIsolatedGrant(
   grant: {
     plugin: string;
     installedSha: string | null | undefined;
+    /** A config-declared extension's revision (see `admittedApprovalCovers`). */
+    revision?: { version: string; sha512: string } | undefined;
     permissions: PermissionSet;
     orgId: string | undefined;
   },
