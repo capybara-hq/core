@@ -4,11 +4,16 @@ import {
   SDK_VERSION,
   staticPermissionDeclarations,
 } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import semver from "semver";
+import type { KernelAppOptions } from "../app.js";
 import { oweDeployedExtensionSync } from "../catalog/effect-work.js";
 import { itemRemovedError } from "../catalog/ownership.js";
+import {
+  OFFICIAL_MARKETPLACE_ID,
+  officialPublisherProofMode,
+} from "../catalog/publisher-policy.js";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
 import { ConfiguredExtensionDbIdentity, type ExtensionDbIdentity } from "../db/extension-db.js";
 import { EMPTY_EXTENSION_SCHEMA_COMMENT } from "../db/extension-login-provisioner.js";
@@ -29,11 +34,22 @@ import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import { type HintPublisher, publishPlatformCapabilities } from "../invalidation/audiences.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
+import { KERNEL_APP_OPTIONS } from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { ExtensionAdmin, type PublishBus } from "./admin-view.js";
 import { ExtensionBlobs } from "./blobs.js";
+import { type LoadedBootstrapManifest, loadBootstrapManifest } from "./bootstrap-extra.js";
 import { ExtensionDbLogins } from "./db-logins.js";
+import type { DesiredExtension } from "./installs.js";
+import {
+  installedExtensionTier,
+  type PinOnlyAdmission,
+  publisherProofMissing,
+  publisherProofRefusal,
+  REVIEWED_GRANTS,
+  type ReviewedGrants,
+} from "./isolated/tier.js";
 import { ExtensionLifecycle, PLUGINS_CHANGED_TOPIC } from "./lifecycle.js";
 import { PluginInstallLock } from "./locks.js";
 import { unrunMigrations } from "./migrate-lock.js";
@@ -94,6 +110,8 @@ type InstallOptions = {
   owner?: ExtensionOpsOwner;
   /** Selects a verified bootstrap installation, including restoration during rollback. */
   bootstrap?: true;
+  /** The bootstrap manifest being applied (e.g. CLI `--manifest` or custom test manifest). */
+  bootstrapManifest?: LoadedBootstrapManifest;
 };
 
 @Injectable()
@@ -142,10 +160,70 @@ export class ExtensionAdminOps {
      * disabled and an uninstall that keeps data want it disabled.
      */
     @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desire">,
+    /**
+     * Human-reviewed revision grants for `installedExtensionTier` (pin-only official revisions
+     * and extra-manifest npm pins), matching `KernelLifecycle`.
+     */
+    @Optional() @Inject(REVIEWED_GRANTS) private readonly reviewedGrants?: ReviewedGrants,
+    /** Startup options (test `bootstrapManifest` override and `bootstrap.extraManifest`). */
+    @Optional() @Inject(KERNEL_APP_OPTIONS) private readonly appOptions?: KernelAppOptions,
   ) {}
+
+  private cachedManifest:
+    | { extraManifest: string | undefined; promise: Promise<LoadedBootstrapManifest> }
+    | undefined;
 
   private get db(): KernelSchemaDb {
     return this.kdb.db;
+  }
+
+  private pinOnlyAdmission(): PinOnlyAdmission | undefined {
+    const grants = this.reviewedGrants;
+    if (!grants) return undefined;
+    return {
+      mode: () => officialPublisherProofMode(this.db),
+      reviewedGrant: (revision) => grants.reviewedGrant(revision),
+    };
+  }
+
+  private bootstrapManifest(
+    override: LoadedBootstrapManifest | undefined,
+  ): Promise<LoadedBootstrapManifest> {
+    if (override !== undefined) return Promise.resolve(override);
+    const extraManifest =
+      this.appOptions?.bootstrap?.extraManifest ?? this.config.get().bootstrap.extraManifest;
+    if (this.cachedManifest !== undefined && this.cachedManifest.extraManifest === extraManifest) {
+      return this.cachedManifest.promise;
+    }
+    const promise = loadBootstrapManifest({
+      ...(this.appOptions?.bootstrapManifest !== undefined && {
+        builtin: this.appOptions.bootstrapManifest,
+      }),
+      ...(extraManifest !== undefined && { extraManifest }),
+    });
+    promise.catch(() => {
+      if (this.cachedManifest?.promise === promise) this.cachedManifest = undefined;
+    });
+    this.cachedManifest = { extraManifest, promise };
+    return promise;
+  }
+
+  private async admissionRefused(candidate: DesiredExtension): Promise<ApiError> {
+    if (publisherProofMissing(candidate)) {
+      const mode = await officialPublisherProofMode(this.db);
+      return new ApiError("extension.admission_refused", publisherProofRefusal(mode).detail);
+    }
+    const marketplace = candidate.marketplaceId ?? candidate.catalogEvidence?.marketplaceId;
+    if (candidate.source === "catalog" && marketplace === OFFICIAL_MARKETPLACE_ID) {
+      return new ApiError(
+        "extension.admission_refused",
+        `Extension ${candidate.name} ${candidate.version} did not pass trust admission for the official marketplace; import a verified release from the official marketplace instead`,
+      );
+    }
+    return new ApiError(
+      "extension.admission_refused",
+      `Extension ${candidate.name} ${candidate.version} did not pass trust admission`,
+    );
   }
 
   /**
@@ -222,7 +300,16 @@ export class ExtensionAdminOps {
     this.assertInstallable(name);
     const pkg = await this.db
       .selectFrom("extension_packages")
-      .select(["sha256", "name", "package_name", "version", "source", "section"])
+      .select([
+        "sha256",
+        "sha512",
+        "name",
+        "package_name",
+        "version",
+        "source",
+        "blob_store",
+        "section",
+      ])
       .where("sha256", "=", sha256)
       .executeTakeFirst();
     if (!pkg) {
@@ -237,15 +324,25 @@ export class ExtensionAdminOps {
         `Package ${sha256} contains extension ${pkg.name}, not ${name}`,
       );
     }
-    // The downgrade check needs the target package's migration files: read and parse the package
-    // outside the transaction (inside it only _migrations is compared).
-    const target = await readExtensionPackage(await this.blobs.get(sha256), {
+    // The downgrade and trust-admission checks need the target package bytes: read and parse once
+    // outside the transaction so no object-storage I/O runs inside the database transaction.
+    const bytes = await this.blobs.get(sha256);
+    const target = await readExtensionPackage(bytes, {
       maxBytes: this.config.get().packages.maxBytes,
       hostSdkVersion: SDK_VERSION,
     }).catch((e: unknown) => {
       throw e instanceof ExtensionPackageError ? extensionPackageApiError(e) : e;
     });
-    const changed = await this.writeInstall(name, sha256, pkg, target, actor, actorTokenId, opts);
+    const changed = await this.writeInstall(
+      name,
+      sha256,
+      pkg,
+      bytes,
+      target,
+      actor,
+      actorTokenId,
+      opts,
+    );
     const view = await this.viewAfterCommit(name, {
       version: pkg.version,
       sha256,
@@ -267,11 +364,14 @@ export class ExtensionAdminOps {
     name: string,
     sha256: string,
     pkg: {
+      sha512: string | null;
       package_name: string;
       version: string;
       source: "npm" | "file" | "catalog" | "bootstrap";
+      blob_store: "pg" | "object";
       section: unknown;
     },
+    bytes: Uint8Array,
     target: { migrationSql: { file: string; sql: string }[]; section: PluginExtensionSection },
     actor: string | null,
     actorTokenId: string | undefined,
@@ -288,15 +388,18 @@ export class ExtensionAdminOps {
     // foreign key (FOR KEY SHARE), and an org deletion or an item removal holds it FOR UPDATE
     // while it waits for the install lock (CatalogService.removeIn). Taken after the install lock
     // instead, the two deadlock (40P01).
+    let lockedItem:
+      | { deleted_at: Date | null; marketplace_id: string | null; package_name: string | null }
+      | undefined;
     if (opts.catalogItemId !== undefined) {
-      const item = await db
+      lockedItem = await db
         .selectFrom("catalog_items")
-        .select("deleted_at")
+        .select(["deleted_at", "marketplace_id", "package_name"])
         .where("id", "=", opts.catalogItemId)
         .forKeyShare()
         .executeTakeFirst();
       // The lock waits out a removal holding the row; the row read then is the removed one
-      if (opts.liveItem && (item === undefined || item.deleted_at !== null)) {
+      if (opts.liveItem && (lockedItem === undefined || lockedItem.deleted_at !== null)) {
         throw itemRemovedError(name);
       }
     }
@@ -309,7 +412,7 @@ export class ExtensionAdminOps {
         ? undefined
         : await db
             .selectFrom("catalog_item_versions")
-            .select("source")
+            .select(["version", "source", "integrity", "source_detail"])
             .where("item_id", "=", opts.catalogItemId)
             .where("version", "=", pkg.version)
             .where("extension_sha256", "=", sha256)
@@ -322,8 +425,54 @@ export class ExtensionAdminOps {
           : pkg.source === "npm"
             ? "npm"
             : "file";
-    // 不经目录重装时保留原来的来源条目（不清空，C22）
+    // Keep the existing catalog item link when reinstalling outside the catalog (C22).
     const catalogItemId = opts.catalogItemId ?? row?.catalog_item_id ?? null;
+    // Install-time trust admission: reuse the exact `installedExtensionTier` rule the host
+    // enforces before mutating `extension_installs`, so a refused revision keeps the serving one.
+    const catalogItem =
+      catalogItemId === null
+        ? undefined
+        : catalogItemId === opts.catalogItemId
+          ? lockedItem
+          : await db
+              .selectFrom("catalog_items")
+              .select(["marketplace_id", "package_name"])
+              .where("id", "=", catalogItemId)
+              .executeTakeFirst();
+    const candidate: DesiredExtension = {
+      name,
+      sha256,
+      version: pkg.version,
+      source,
+      required: row?.required ?? false,
+      migratedSha: row?.migrated_sha ?? null,
+      sha512: pkg.sha512,
+      catalogItemId,
+      blobStore: pkg.blob_store,
+      section: target.section,
+      marketplaceId: catalogItem?.marketplace_id ?? null,
+      ...(catalogRevision !== undefined && {
+        catalogEvidence: {
+          marketplaceId: catalogItem?.marketplace_id ?? null,
+          npmName: catalogItem?.package_name ?? null,
+          version: catalogRevision.version,
+          source: catalogRevision.source,
+          integrity: catalogRevision.integrity,
+          proof: catalogRevision.source_detail?.publisherProof,
+        },
+      }),
+    };
+    const tier = await installedExtensionTier(
+      candidate,
+      () => this.bootstrapManifest(opts.bootstrapManifest),
+      { get: async () => bytes },
+      true,
+      this.pinOnlyAdmission(),
+      this.reviewedGrants,
+    );
+    if (tier === "refused") {
+      throw await this.admissionRefused(candidate);
+    }
     const sourceIntent =
       row &&
       opts.catalogItemId !== undefined &&
@@ -734,6 +883,7 @@ export class ExtensionAdminOps {
         "extension_installs.desired_state",
         "extension_installs.catalog_item_id",
         "extension_installs.required",
+        "extension_installs.migrated_sha",
         "extension_packages.package_name",
         "extension_packages.section",
       ])

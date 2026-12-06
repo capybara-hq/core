@@ -25,6 +25,7 @@ import { ExtensionAdminOps, type InstallView } from "../extensions/admin-ops.js"
 import { ExtensionAdmin } from "../extensions/admin-view.js";
 import { writeSnapshot } from "../extensions/approvals.js";
 import { ExtensionBlobs } from "../extensions/blobs.js";
+import type { LoadedBootstrapManifest } from "../extensions/bootstrap-extra.js";
 import { ExtensionDbLogins } from "../extensions/db-logins.js";
 import { ExtensionInstalls } from "../extensions/installs.js";
 import { PluginApproveLock, PluginInstallLock } from "../extensions/locks.js";
@@ -989,6 +990,7 @@ export class PluginImport {
             packageName,
             version: m.version,
             contentDigest: pkg.contentDigest,
+            sourceKind: source.kind,
             ...(source.integrity !== undefined && { integrity: source.integrity }),
             ...(source.detail !== undefined && { detail: source.detail }),
             ...(source.marketplaceId !== undefined && { marketplaceId: source.marketplaceId }),
@@ -1410,9 +1412,12 @@ export class PluginImport {
   /** Records a pinned candidate for the separate bootstrap batch approval. */
   confirmBootstrap(
     stagingId: string,
-    input: Pick<PluginConfirmInput, "reviewHash" | "scope" | "enable" | "updateFollows">,
+    input: Pick<PluginConfirmInput, "reviewHash" | "scope" | "enable" | "updateFollows"> & {
+      bootstrapManifest?: LoadedBootstrapManifest;
+    },
   ): Promise<PluginConfirmResult> {
-    return this.confirmStaging(null, stagingId, input, {}, true);
+    const { bootstrapManifest, ...rest } = input;
+    return this.confirmStaging(null, stagingId, rest, {}, true, bootstrapManifest);
   }
 
   private async confirmStaging(
@@ -1421,6 +1426,7 @@ export class PluginImport {
     input: PluginConfirmInput,
     opts: ImportActorOpts & { owner?: ImportOwner },
     bootstrap: boolean,
+    bootstrapManifest?: LoadedBootstrapManifest,
   ): Promise<PluginConfirmResult> {
     if (!UUID_RE.test(stagingId)) throw notFound();
     const owner = opts.owner;
@@ -1561,6 +1567,7 @@ export class PluginImport {
             committed.previous,
             opts,
             input.enable ?? true,
+            bootstrapManifest,
           )
         : null;
     return {
@@ -2084,6 +2091,7 @@ export class PluginImport {
     previous: PreviousSnapshot | null | undefined,
     opts: ActorOpts,
     enable: boolean,
+    bootstrapManifest?: LoadedBootstrapManifest,
   ): Promise<ExtensionDeployResult> {
     const base = {
       name: p.name,
@@ -2099,6 +2107,7 @@ export class PluginImport {
     try {
       installed = await this.ops.install(p.name, p.sha256, actor, opts.actorTokenId, {
         catalogItemId: itemId,
+        ...(bootstrapManifest !== undefined && { bootstrapManifest }),
       });
     } catch (e) {
       this.log.warn("installing a plugin's extension on the deployment failed", {

@@ -167,6 +167,11 @@ export const ERROR_CODES = {
   "extension.package_not_found": 404,
   "extension.name_mismatch": 409,
   "extension.downgrade_unsupported": 409,
+  /**
+   * Moving an extension install to a revision that `installedExtensionTier` refuses (e.g., an
+   * official-marketplace revision without verified publisher proof, or a mismatched bootstrap pin).
+   */
+  "extension.admission_refused": 409,
   "extension.not_disabled": 409,
   /**
    * Split database mode: the extension's login row (`extension_db_logins`) is not `ready`, so the
@@ -231,6 +236,11 @@ export const ERROR_CODES = {
   /** What deleting an org's own plugin does changed since its preview (P3-19). */
   "catalog.preview_stale": 409,
   "catalog.name_conflict": 409,
+  /**
+   * A direct npm / file / git import (or an import from another marketplace) targeting a catalog
+   * item owned by a marketplace: import the new version from that marketplace instead.
+   */
+  "catalog.marketplace_item": 409,
   /** A theme of an imported plugin fails its file or asset checks (themes spec §4, §5). */
   "theme.invalid": 400,
   /** A theme of an imported plugin fails the readability checks of its merged schemes (§5). */

@@ -274,6 +274,10 @@ export class CatalogAdminOperations implements OnModuleInit {
             next: "A catalog plugin of this name comes from another npm package; check the package name.",
           },
           {
+            code: "catalog.marketplace_item",
+            next: "This plugin belongs to a marketplace; import the new version from that marketplace instead.",
+          },
+          {
             code: "catalog.invalid_manifest",
             next: "The package is not a valid plugin (the details list each problem); tell the person.",
           },
@@ -323,6 +327,10 @@ export class CatalogAdminOperations implements OnModuleInit {
           {
             code: "catalog.name_conflict",
             next: "A catalog plugin of this name comes from another npm package; check the package name.",
+          },
+          {
+            code: "catalog.marketplace_item",
+            next: "This plugin belongs to a marketplace; import the new version from that marketplace instead.",
           },
           {
             code: "catalog.invalid_manifest",
@@ -381,6 +389,10 @@ export class CatalogAdminOperations implements OnModuleInit {
           {
             code: "catalog.version_exists",
             next: "This version is in the catalog already: update the plugin to it with plugins.update-preview.",
+          },
+          {
+            code: "catalog.marketplace_item",
+            next: "This plugin belongs to a marketplace; import the new version from that marketplace instead.",
           },
           {
             code: "catalog.invalid_manifest",

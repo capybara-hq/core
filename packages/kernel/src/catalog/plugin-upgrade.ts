@@ -11,6 +11,7 @@ import type { KernelSchemaDb, SkillManifest } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { ExtensionAdminOps } from "../extensions/admin-ops.js";
 import { ExtensionBlobs } from "../extensions/blobs.js";
+import type { LoadedBootstrapManifest } from "../extensions/bootstrap-extra.js";
 import { PluginInstallLock } from "../extensions/locks.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../extensions/package.js";
 import type { PermissionSet } from "../extensions/permission-set.js";
@@ -821,9 +822,10 @@ export class PlatformPluginUpdater {
   async updateBootstrap(
     itemId: string,
     input: Omit<PlatformUpdateInput, "fullAccessAcknowledgement">,
+    bootstrapManifest?: LoadedBootstrapManifest,
   ) {
     return this.withItemLock(itemId, () =>
-      this.updateLocked(null, itemId, input, {}, undefined, "bootstrap"),
+      this.updateLocked(null, itemId, input, {}, undefined, "bootstrap", bootstrapManifest),
     );
   }
 
@@ -834,6 +836,7 @@ export class PlatformPluginUpdater {
     opts: { actorTokenId?: string; auditDetail?: Record<string, unknown> },
     owner?: OwnerMode,
     mode: "standalone" | "reviewed-import" | "bootstrap" = "standalone",
+    bootstrapManifest?: LoadedBootstrapManifest,
   ): Promise<PlatformUpdateResult> {
     // Storage is read and written here, before any transaction (see the class comment)
     const checked = await this.diff(itemId, input.version, {
@@ -921,6 +924,7 @@ export class PlatformPluginUpdater {
             catalogItemId: itemId,
             ...(opsOwner && { owner: opsOwner }),
             ...(checkTargetConsent && { checkTargetConsent }),
+            ...(bootstrapManifest !== undefined && { bootstrapManifest }),
           },
         );
         extensionMoved = true;

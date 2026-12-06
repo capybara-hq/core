@@ -367,8 +367,12 @@ export async function runPluginsImport(
         );
         return 0;
       }
+      const retryHint =
+        deploy.code === "extension.admission_refused"
+          ? ""
+          : `; retry with: capybara extensions install ${opts.target}, then run: capybara extensions enable ${deploy.name} (a new install starts disabled)`;
       io.stderr.write(
-        `capybara: plugins import: the plugin is in the catalog but its extension was not deployed (${deploy.code}: ${deploy.message}); retry with: capybara extensions install ${opts.target}, then run: capybara extensions enable ${deploy.name} (a new install starts disabled)\n`,
+        `capybara: plugins import: the plugin is in the catalog but its extension was not deployed (${deploy.code}: ${deploy.message})${retryHint}\n`,
       );
       return 1;
     });

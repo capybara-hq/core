@@ -365,18 +365,20 @@ export function recordedVersion(existing: ExistingVersion[], p: ImportIdentity):
 
 /**
  * Conflict precheck before writing (no lock; {@link writeCatalogVersion}'s re-check inside the
- * transaction is final): an item with the same name from another npm package (or, without one,
- * another git source) -> `catalog.name_conflict`; the release already imported with the same
- * content -> `catalog.version_exists`. Returns the existing item (undefined when there is none) and
- * the version to record ({@link recordedVersion}).
+ * transaction is final): a marketplace-owned item accepts new versions only from that marketplace
+ * (or bootstrap) -> `catalog.marketplace_item`; an item with the same name from another npm package
+ * (or, without one, another git source) -> `catalog.name_conflict`; the release already imported
+ * with the same content -> `catalog.version_exists`. Returns the existing item (undefined when
+ * there is none) and the version to record ({@link recordedVersion}).
  */
 export async function precheckCatalogImport(
   db: KernelSchemaDb,
   name: string,
-  p: ImportIdentity,
+  p: ImportIdentity & { sourceKind: CatalogVersionSource },
 ): Promise<{ existing: { id: string } | undefined; version: string }> {
   const existing = await liveItem(db, name);
   if (!existing) return { existing, version: p.version };
+  assertMarketplaceSource(existing, name, p.sourceKind, p.marketplaceId);
   assertSameSource(existing, p.packageName, sourceIdentity(p.detail, p.marketplaceId));
   return { existing, version: recordedVersion(await itemVersions(db, existing.id), p) };
 }
@@ -402,6 +404,7 @@ export async function writeCatalogVersion(
   let selectedVersionChanged = created;
   if (live) {
     id = live.id;
+    assertMarketplaceSource(live, name, w.source.source, w.marketplaceId);
     assertSameSource(live, w.packageName, sourceIdentity(w.source.detail, w.marketplaceId));
     const existing = await itemVersions(t, id);
     // the same content under any version of the release, then the recorded version itself
@@ -548,6 +551,30 @@ export async function assertPluginNameOwner(
 /** "package <name>", or what a plugin without package.json is called in messages. */
 const packageLabel = (p: string | null) =>
   p === null ? "a plugin without package.json" : `package ${p}`;
+
+/**
+ * A catalog item owned by a marketplace (`marketplace_id !== null`) accepts new versions only from
+ * that marketplace (npm, archive or git/path entry) or from the kernel's pinned bootstrap manifest
+ * (`sourceKind === "bootstrap"`). Direct `npm`, `file` or `git` imports and imports from another
+ * marketplace are refused (`catalog.marketplace_item`).
+ */
+export function assertMarketplaceSource(
+  item: { marketplace_id: string | null },
+  name: string,
+  sourceKind: CatalogVersionSource,
+  marketplaceId: string | undefined,
+): void {
+  if (item.marketplace_id === null) return;
+  if (sourceKind === "bootstrap") return;
+  if (marketplaceId === item.marketplace_id) return;
+  throw new ApiError(
+    "catalog.marketplace_item",
+    marketplaceId === undefined
+      ? `Catalog item ${name} belongs to marketplace ${item.marketplace_id}; import it from that marketplace instead of a direct ${sourceKind} import`
+      : `Catalog item ${name} belongs to marketplace ${item.marketplace_id}; import it from that marketplace instead of marketplace ${marketplaceId}`,
+    [{ marketplaceId: item.marketplace_id }],
+  );
+}
 
 /**
  * Whether a plugin may add a version to an existing item: the same npm package, or, for an item

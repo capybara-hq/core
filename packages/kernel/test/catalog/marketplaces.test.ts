@@ -28,6 +28,7 @@ import { ConfigError } from "../../src/config/types.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { ExtensionBlobs } from "../../src/extensions/blobs.js";
 import { type DesiredExtension, ExtensionInstalls } from "../../src/extensions/installs.js";
 import {
@@ -51,7 +52,7 @@ import { KERNEL_VERSION } from "../../src/version.js";
 import { importReviewConfirmation } from "../helpers/catalog-review.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
-import { legacyTgz, pluginTgz } from "../helpers/plugin-packages.js";
+import { fixturePublisherProof, legacyTgz, pluginTgz } from "../helpers/plugin-packages.js";
 import {
   buildKernel,
   PW,
@@ -804,20 +805,36 @@ describe("从清单引入", () => {
       .select("id")
       .where("is_super_admin", "=", true)
       .executeTakeFirstOrThrow();
-    const pluginImport = k.app.get(PluginImport);
-    await asPlatform("stage an older catalog version without publisher evidence", async () => {
-      const staging = await pluginImport.prepareNpm(actor.id, { package: pkg, version: "2.0.0" });
-      await pluginImport.confirm(actor.id, staging.stagingId, {
-        ...importReviewConfirmation(staging.review),
-        deploy: false,
-      });
-    });
     const itemId = confirmed.item.id as string;
-    await db
-      .updateTable("catalog_item_versions")
-      .set({ source: "marketplace", source_ref: `official:${pkg}@2.0.0` })
+    const v1 = await db
+      .selectFrom("catalog_item_versions")
+      .select("manifest")
       .where("item_id", "=", itemId)
-      .where("version", "=", "2.0.0")
+      .where("version", "=", "1.0.0")
+      .executeTakeFirstOrThrow();
+    const v2Bytes = pkgs["cat-a@2"] as Uint8Array;
+    const v2Ingested = await asPlatform("ingest v2 package fixture", () =>
+      k.app.get(ExtensionInstalls).ingest(actor.id, v2Bytes, {
+        source: "catalog",
+        ref: `catalog:official:${pkg}@2.0.0`,
+      }),
+    );
+    await db
+      .insertInto("catalog_item_versions")
+      .values({
+        item_id: itemId,
+        version: "2.0.0",
+        manifest: JSON.stringify({ ...(v1.manifest as Record<string, unknown>), version: "2.0.0" }),
+        source: "marketplace",
+        source_ref: `official:${pkg}@2.0.0`,
+        integrity: sri(v2Bytes),
+        source_detail: JSON.stringify({ registry: reg.url }),
+        object_prefix: null,
+        extension_sha256: v2Ingested.sha256,
+        files: JSON.stringify([]),
+        size: v2Bytes.length,
+        imported_by: actor.id,
+      })
       .execute();
     const source = await db
       .selectFrom("marketplaces")
@@ -850,6 +867,332 @@ describe("从清单引入", () => {
     } finally {
       await db.updateTable("marketplaces").set(source).where("id", "=", "official").execute();
     }
+  });
+
+  it("refuses direct npm, file, and cross-marketplace imports onto a marketplace-owned item (#1504)", async () => {
+    const { confirmed } = await importAndConfirm(id, "cat-a");
+    const itemId = confirmed.item.id as string;
+
+    const viaNpm = await admin({
+      method: "POST",
+      url: "/api/v1/admin/catalog/import/npm",
+      payload: { package: "@acme/plugin-cat-a", version: "2.0.0" },
+    });
+    expect(viaNpm.statusCode, viaNpm.body).toBe(409);
+    expect(viaNpm.json().error).toMatchObject({
+      code: "catalog.marketplace_item",
+      details: [{ marketplaceId: id }],
+    });
+    expect(viaNpm.json().error.message).toContain(`belongs to marketplace ${id}`);
+
+    const viaFile = await admin({
+      method: "POST",
+      url: "/api/v1/admin/catalog/import/file",
+      headers: { "content-type": "application/octet-stream" },
+      payload: Buffer.from(pkgs["cat-a@2"] as Uint8Array),
+    });
+    expect(viaFile.statusCode, viaFile.body).toBe(409);
+    expect(viaFile.json().error).toMatchObject({
+      code: "catalog.marketplace_item",
+      details: [{ marketplaceId: id }],
+    });
+
+    // CLI-style operator npm import is refused at prepare before anything is staged.
+    const pluginImport = k.app.get(PluginImport);
+    await expect(
+      asPlatform("cli operator direct npm import onto marketplace item", () =>
+        pluginImport.prepareNpm(
+          null,
+          { package: "@acme/plugin-cat-a", version: "2.0.0" },
+          { operator: true },
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "catalog.marketplace_item", status: 409 });
+
+    // Cross-marketplace import onto an item owned by another marketplace is also refused.
+    const other = await admin({
+      method: "POST",
+      url: "/api/v1/admin/marketplaces",
+      payload: { name: "Other", url: mirror.url },
+    });
+    expect(other.statusCode, other.body).toBe(201);
+    const otherId = other.json().id as string;
+    expect((await refresh(admin, otherId)).json().lastStatus).toBe("ok");
+    const cross = await importEntry(admin, otherId, "cat-a");
+    expect(cross.statusCode, cross.body).toBe(409);
+    expect(cross.json().error).toMatchObject({
+      code: "catalog.marketplace_item",
+      details: [{ marketplaceId: id }],
+    });
+
+    // Nothing was staged or written and the serving install stayed on 1.0.0.
+    expect(await db.selectFrom("plugin_import_staging").select("id").execute()).toEqual([]);
+    expect(
+      await db
+        .selectFrom("catalog_item_versions")
+        .select("version")
+        .where("item_id", "=", itemId)
+        .execute(),
+    ).toEqual([{ version: "1.0.0" }]);
+    const installed = await db
+      .selectFrom("extension_installs")
+      .select("version")
+      .where("name", "=", "cat-a")
+      .executeTakeFirstOrThrow();
+    expect(installed.version).toBe("1.0.0");
+
+    // Once its owning marketplace is deleted (`marketplace_id` becomes null), direct npm import works.
+    expect(
+      (await admin({ method: "DELETE", url: `/api/v1/admin/marketplaces/${id}` })).statusCode,
+    ).toBe(204);
+    const afterDetach = await admin({
+      method: "POST",
+      url: "/api/v1/admin/catalog/import/npm",
+      payload: { package: "@acme/plugin-cat-a", version: "2.0.0" },
+    });
+    expect(afterDetach.statusCode, afterDetach.body).toBe(200);
+  });
+
+  it("rechecks marketplace ownership at confirm when an item becomes marketplace-owned after prepare (#1504)", async () => {
+    // First import v1 directly from npm (`marketplace_id` is null).
+    const v1Prep = await admin({
+      method: "POST",
+      url: "/api/v1/admin/catalog/import/npm",
+      payload: { package: "@acme/plugin-cat-a", version: "1.0.0" },
+    });
+    expect(v1Prep.statusCode, v1Prep.body).toBe(200);
+    const v1Conf = await admin({
+      method: "POST",
+      url: `/api/v1/admin/catalog/imports/${v1Prep.json().stagingId}/confirm`,
+      payload: importReviewConfirmation(v1Prep.json().review),
+    });
+    expect(v1Conf.statusCode, v1Conf.body).toBe(201);
+    const itemId = v1Conf.json().item.id as string;
+
+    // Stage direct npm v2 while `marketplace_id` is still null.
+    const prepared = await admin({
+      method: "POST",
+      url: "/api/v1/admin/catalog/import/npm",
+      payload: { package: "@acme/plugin-cat-a", version: "2.0.0" },
+    });
+    expect(prepared.statusCode, prepared.body).toBe(200);
+
+    // Before confirm, another import adopts the item into the marketplace (without moving the install).
+    await db
+      .updateTable("catalog_items")
+      .set({ marketplace_id: id })
+      .where("id", "=", itemId)
+      .execute();
+
+    // Confirming the earlier direct npm staging must be refused under CatalogItemLock.
+    const confirmed = await admin({
+      method: "POST",
+      url: `/api/v1/admin/catalog/imports/${prepared.json().stagingId}/confirm`,
+      payload: importReviewConfirmation(prepared.json().review),
+    });
+    expect(confirmed.statusCode, confirmed.body).toBe(409);
+    expect(confirmed.json().error).toMatchObject({
+      code: "catalog.marketplace_item",
+      details: [{ marketplaceId: id }],
+    });
+    const installed = await db
+      .selectFrom("extension_installs")
+      .select("version")
+      .where("name", "=", "cat-a")
+      .executeTakeFirstOrThrow();
+    expect(installed.version).toBe("1.0.0");
+  });
+
+  it("refuses to advance an official-marketplace install to a revision installedExtensionTier refuses (#1504)", async () => {
+    const name = "cat-adm";
+    const npmName = `@capybara-hq/plugin-${name}`;
+    const v1Bytes = await pluginTgz({
+      packageName: npmName,
+      manifest: { name, version: "1.0.0" },
+      extension: { manifest: { provides: [] } },
+    });
+    const v2Bytes = await pluginTgz({
+      packageName: npmName,
+      manifest: { name, version: "2.0.0" },
+      extension: { manifest: { provides: [] } },
+    });
+    const v3Bytes = await pluginTgz({
+      packageName: npmName,
+      manifest: { name, version: "3.0.0" },
+      extension: { manifest: { provides: [] } },
+    });
+    const actor = await db
+      .selectFrom("accounts")
+      .select("id")
+      .where("is_super_admin", "=", true)
+      .executeTakeFirstOrThrow();
+    const installs = k.app.get(ExtensionInstalls);
+    const ops = k.app.get(ExtensionAdminOps);
+    const [v1Pkg, v2Pkg, v3Pkg] = await asPlatform("ingest official admission fixtures", () =>
+      Promise.all([
+        installs.ingest(actor.id, v1Bytes, {
+          source: "catalog",
+          ref: `catalog:official:${npmName}@1.0.0`,
+        }),
+        installs.ingest(actor.id, v2Bytes, {
+          source: "catalog",
+          ref: `catalog:official:${npmName}@2.0.0`,
+        }),
+        installs.ingest(actor.id, v3Bytes, {
+          source: "catalog",
+          ref: `catalog:official:${npmName}@3.0.0`,
+        }),
+      ]),
+    );
+    const itemId = randomUUID();
+    await db
+      .insertInto("catalog_items")
+      .values({
+        id: itemId,
+        name,
+        package_name: npmName,
+        publisher: "Capybara",
+        description: name,
+        latest_version: "1.0.0",
+        marketplace_id: OFFICIAL_MARKETPLACE_ID,
+      })
+      .execute();
+    const v1Integrity = sri(v1Bytes);
+    const v2Integrity = sri(v2Bytes);
+    const v3Integrity = sri(v3Bytes);
+    await db
+      .insertInto("catalog_item_versions")
+      .values([
+        {
+          item_id: itemId,
+          version: "1.0.0",
+          manifest: JSON.stringify({ name, version: "1.0.0" }),
+          source: "marketplace",
+          source_ref: `official:${npmName}@1.0.0`,
+          integrity: v1Integrity,
+          source_detail: JSON.stringify({
+            registry: reg.url,
+            publisherProof: fixturePublisherProof({
+              name: npmName,
+              version: "1.0.0",
+              integrity: v1Integrity,
+            }),
+          }),
+          object_prefix: null,
+          extension_sha256: v1Pkg.sha256,
+          files: JSON.stringify([]),
+          size: v1Bytes.length,
+          imported_by: actor.id,
+        },
+        {
+          // Proofless npm version (the #1504 failure state).
+          item_id: itemId,
+          version: "2.0.0",
+          manifest: JSON.stringify({ name, version: "2.0.0" }),
+          source: "npm",
+          source_ref: `${npmName}@2.0.0`,
+          integrity: v2Integrity,
+          source_detail: JSON.stringify({ registry: reg.url }),
+          object_prefix: null,
+          extension_sha256: v2Pkg.sha256,
+          files: JSON.stringify([]),
+          size: v2Bytes.length,
+          imported_by: actor.id,
+        },
+        {
+          // Proofless marketplace version under `require` mode.
+          item_id: itemId,
+          version: "3.0.0",
+          manifest: JSON.stringify({ name, version: "3.0.0" }),
+          source: "marketplace",
+          source_ref: `official:${npmName}@3.0.0`,
+          integrity: v3Integrity,
+          source_detail: JSON.stringify({ registry: reg.url }),
+          object_prefix: null,
+          extension_sha256: v3Pkg.sha256,
+          files: JSON.stringify([]),
+          size: v3Bytes.length,
+          imported_by: actor.id,
+        },
+      ])
+      .execute();
+
+    // Verified official revision 1.0.0 installs cleanly.
+    await asPlatform("install verified official revision", () =>
+      ops.install(name, v1Pkg.sha256, actor.id, undefined, { catalogItemId: itemId }),
+    );
+    expect(
+      await db
+        .selectFrom("extension_installs")
+        .select(["version", "sha256", "source"])
+        .where("name", "=", name)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ version: "1.0.0", sha256: v1Pkg.sha256, source: "catalog" });
+
+    // Proofless npm revision 2.0.0 is refused; serving revision 1.0.0 stays intact.
+    await expect(
+      asPlatform("refuse proofless npm revision on official item", () =>
+        ops.install(name, v2Pkg.sha256, actor.id, undefined, { catalogItemId: itemId }),
+      ),
+    ).rejects.toMatchObject({ code: "extension.admission_refused", status: 409 });
+
+    // Proofless marketplace revision 3.0.0 is refused under `require` mode; 1.0.0 stays intact.
+    await expect(
+      asPlatform("refuse proofless marketplace revision under require", () =>
+        ops.install(name, v3Pkg.sha256, actor.id, undefined, { catalogItemId: itemId }),
+      ),
+    ).rejects.toMatchObject({ code: "extension.admission_refused", status: 409 });
+
+    // Even under `pin-only`, a proofless `npm` revision or an ungranted `marketplace` revision is refused.
+    const setMode = (officialPublisherProof: "require" | "pin-only") =>
+      admin({ method: "PUT", url: "/api/v1/admin/settings", payload: { officialPublisherProof } });
+    try {
+      expect((await setMode("pin-only")).statusCode).toBe(200);
+      await expect(
+        asPlatform("refuse npm revision even under pin-only", () =>
+          ops.install(name, v2Pkg.sha256, actor.id, undefined, { catalogItemId: itemId }),
+        ),
+      ).rejects.toMatchObject({ code: "extension.admission_refused", status: 409 });
+      await expect(
+        asPlatform("refuse ungranted marketplace revision under pin-only", () =>
+          ops.install(name, v3Pkg.sha256, actor.id, undefined, { catalogItemId: itemId }),
+        ),
+      ).rejects.toMatchObject({ code: "extension.admission_refused", status: 409 });
+    } finally {
+      await setMode("require");
+    }
+
+    // Tampered integrity recorded on catalog_item_versions fails verifyBytes and is refused.
+    await db
+      .updateTable("catalog_item_versions")
+      .set({
+        integrity: OTHER_INTEGRITY,
+        source_detail: JSON.stringify({
+          registry: reg.url,
+          publisherProof: fixturePublisherProof({
+            name: npmName,
+            version: "3.0.0",
+            integrity: OTHER_INTEGRITY,
+          }),
+        }),
+      })
+      .where("item_id", "=", itemId)
+      .where("version", "=", "3.0.0")
+      .execute();
+    await expect(
+      asPlatform("refuse integrity mismatch at install time", () =>
+        ops.install(name, v3Pkg.sha256, actor.id, undefined, { catalogItemId: itemId }),
+      ),
+    ).rejects.toMatchObject({ code: "extension.admission_refused", status: 409 });
+
+    // Serving install stayed on 1.0.0 throughout every refusal.
+    expect(
+      await db
+        .selectFrom("extension_installs")
+        .select(["version", "sha256", "source"])
+        .where("name", "=", name)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ version: "1.0.0", sha256: v1Pkg.sha256, source: "catalog" });
   });
 
   it("the staged review keeps the marketplace's permission mismatch: GET imports/:stagingId returns it", async () => {
