@@ -108,7 +108,7 @@ function pipeline(): ToolPipeline {
     eventLog,
     registry: {
       forAgent: async () => ({ tools: [bashTool], unavailable: [], hidden: [], toolSearch: false }),
-      findConnector: () => undefined,
+      findEnabledConnector: async () => undefined,
       handler: (source) =>
         source.kind === "builtin" && source.name === "Bash" ? handler : undefined,
     },

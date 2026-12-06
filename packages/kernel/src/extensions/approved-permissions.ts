@@ -166,8 +166,9 @@ function grantReachesOrg(eb: ExpressionBuilder<GrantsDb, "g">, orgId: string | E
 /**
  * An installed extension reaches an org only if every revision still serving it has a live
  * grant that covers that org. An individual request can land on any replica during a rollout,
- * including while a replica drains after the install is disabled. Until a replica reports
- * serving, use the enabled install's exact package digest.
+ * including while a replica drains after the install is disabled. An enabled install with a
+ * live grant can already be serving before the replica status write, so include it as well.
+ * When no replica reports serving, fall back to the install and fail closed if it lacks a grant.
  */
 export function installedGrantsReachOrg(
   db: KernelSchemaDb,
@@ -191,7 +192,21 @@ export function installedGrantsReachOrg(
     .where("scope_replica.plugin", "=", plugin)
     .where("scope_replica.state", "<>", "unloaded")
     .where("scope_replica.serving_sha512", "is not", null);
-  const revisions = serving.union(installed.where(({ not, exists }) => not(exists(serving))));
+  const revisions = serving.union(
+    installed.where(({ not, exists, or, ref }) =>
+      or([
+        not(exists(serving)),
+        exists(
+          grants(db)
+            .select("g.plugin")
+            .where("g.plugin", "=", plugin)
+            .where("g.sha512", "=", ref("scope_package.sha512"))
+            .where("g.version", "=", ref("scope_install.version"))
+            .where(liveGrant),
+        ),
+      ]),
+    ),
+  );
   const uncovered = db
     .selectFrom(revisions.as("scope_revision"))
     .select("scope_revision.digest")

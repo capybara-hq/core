@@ -206,13 +206,8 @@ describe("ToolRegistry", () => {
     const before = await withOrgScope(orgId, () =>
       registry.forAgent(orgId, { ...def, source: "web" }),
     );
-    expect(before.tools.map((t) => t.key)).toEqual([
-      "AskUserQuestion",
-      "mcp__docs__drop",
-      "mcp__docs__read",
-      "mcp__docs__write",
-    ]);
-    // an extension that is off in the org is simply not offered (no reminder)
+    expect(before.tools.map((t) => t.key)).toEqual(["AskUserQuestion"]);
+    // Both kinds of tool disappear when their extension is switched off.
     expect(before.unavailable).toEqual([]);
 
     await enablePlugin("mem-connector", true);

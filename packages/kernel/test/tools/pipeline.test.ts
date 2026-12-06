@@ -224,7 +224,8 @@ function pipeline(): ToolPipeline {
     eventLog,
     registry: {
       forAgent: async () => ({ tools: resolved, unavailable, hidden, toolSearch }),
-      findConnector: (kind: string) => (kind === "test" ? testConnector : undefined),
+      findEnabledConnector: async (_orgId: string, kind: string) =>
+        kind === "test" ? testConnector : undefined,
       handler: (source) =>
         source.kind === "plugin"
           ? handlers[`plugin__${source.plugin}__${source.name}`]

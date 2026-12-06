@@ -163,7 +163,7 @@ describe("tools 节点（LangGraphLoop + 执行管线）", () => {
     });
     const registry = {
       forAgent: async () => ({ tools: [echo], unavailable: [] }),
-      findConnector: () => undefined,
+      findEnabledConnector: async () => undefined,
       handler:
         () =>
         async (input: unknown): Promise<ToolResult> => {
