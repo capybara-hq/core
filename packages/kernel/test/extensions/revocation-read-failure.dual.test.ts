@@ -1,14 +1,19 @@
 import { expect, it } from "vitest";
-import { REVOCATION_FIXTURE, startRevocationReplicas } from "../helpers/revocation-replicas.js";
+import {
+  REVOCATION_FIXTURE,
+  REVOCATION_PROVIDED,
+  startRevocationReplicas,
+} from "../helpers/revocation-replicas.js";
 
 /**
  * A sibling that cannot read its revision grant (plan task 1.5a, "Failed revalidation closes the
  * affected authority"): the loaded revision stays loaded and nothing is withdrawn, but none of
  * its registrations is dispatched until a read succeeds again: a tool call is refused, a policy
- * hook denies, a route answers 503, and a capability is refused as unconfirmed.
+ * hook denies, a route answers 503, a provider call is refused, and a capability is refused as
+ * unconfirmed.
  */
 it("closes the registrations of a sibling whose grant read fails, and reopens them after", async () => {
-  const r = await startRevocationReplicas({ inflight: true });
+  const r = await startRevocationReplicas({ inflight: true, provider: true });
   try {
     const { sibling, siblingCtx } = r;
     const leases = (
@@ -28,11 +33,22 @@ it("closes the registrations of a sibling whose grant read fails, and reopens th
       if (handler === undefined) throw new Error("The sibling serves echo");
       return handler({}, { signal: new AbortController().signal } as never);
     };
+    // the provider as the kernel calls it (its provided implementation on the sibling)
+    const search = () => {
+      const impl = sibling
+        .current(REVOCATION_FIXTURE)
+        ?.provided.get(REVOCATION_PROVIDED as never) as
+        | { search: (q: string) => Promise<unknown> }
+        | undefined;
+      if (!impl) throw new Error("The sibling provides the extension point");
+      return impl.search("q");
+    };
     const route = async () =>
       (await fetch(`${r.siblingUrl}/plugins/${REVOCATION_FIXTURE}/stream-kept`)).status;
     // serving before: the tool answers, the policy hook allows
     await expect(echo()).resolves.toMatchObject({ content: [{ text: "echo" }] });
     expect(await r.policyOnSibling()).toEqual({ allowed: true });
+    await expect(search()).resolves.toEqual({ results: [] });
 
     // the sibling's grant reads fail from now on; a fence revalidates (as a hint or an epoch
     // change would)
@@ -48,6 +64,10 @@ it("closes the registrations of a sibling whose grant read fails, and reopens th
     });
     expect(await r.policyOnSibling()).toMatchObject({ allowed: false, plugin: REVOCATION_FIXTURE });
     expect(await route()).toBe(503);
+    await expect(search()).rejects.toMatchObject({
+      name: "ExtensionPermissionError",
+      message: expect.stringMatching(/cannot be confirmed right now/),
+    });
     await expect(siblingCtx.kv.get("k")).rejects.toMatchObject({
       message: expect.stringMatching(/cannot be confirmed right now/),
     });
@@ -60,6 +80,7 @@ it("closes the registrations of a sibling whose grant read fails, and reopens th
     await leases.fence(REVOCATION_FIXTURE);
     await expect(echo()).resolves.toMatchObject({ content: [{ text: "echo" }] });
     expect(await r.policyOnSibling()).toEqual({ allowed: true });
+    await expect(search()).resolves.toEqual({ results: [] });
   } finally {
     await r.close();
   }

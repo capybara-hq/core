@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ExtensionPointDeclarations } from "@capybara-hq/plugin-sdk";
 import {
   defineExtension,
   type ExtensionContext,
@@ -136,13 +137,17 @@ const INFLIGHT_SETUP = `
     }
 `;
 
-async function fixture(inflight: boolean): Promise<Uint8Array> {
+/** The extension point the `provider: true` fixture provides (a provider the kernel does not call at load). */
+export const REVOCATION_PROVIDED = "web-search@1";
+
+async function fixture(inflight: boolean, provider: boolean): Promise<Uint8Array> {
   const permissions = permissionsOf(inflight);
+  const provides: ExtensionPointDeclarations = provider ? [REVOCATION_PROVIDED] : [];
   const real = defineExtension({
     name: REVOCATION_FIXTURE,
     version: "1.0.0",
     sdk: "^0.1.0-rc.0",
-    provides: [],
+    provides,
     permissions,
     setup() {},
   });
@@ -151,12 +156,17 @@ export default defineExtension({
   name: ${JSON.stringify(REVOCATION_FIXTURE)},
   version: "1.0.0",
   sdk: "^0.1.0-rc.0",
-  provides: [],
+  provides: ${JSON.stringify(provides)},
   permissions: ${JSON.stringify(permissions)},
   setup(ctx) {
     (globalThis.__revocationCtxs ??= []).push(ctx);
     ctx.tools.register(${JSON.stringify(ECHO)}, async () => ({ content: [{ type: "text", text: "echo" }] }));
-    ctx.hooks.on("tool.preExecute", async () => undefined, { mode: "policy" });${inflight ? INFLIGHT_SETUP : ""}
+    ctx.hooks.on("tool.preExecute", async () => undefined, { mode: "policy" });${
+      provider
+        ? `
+    ctx.provide(${JSON.stringify(REVOCATION_PROVIDED)}, { async search() { return { results: [] }; } });`
+        : ""
+    }${inflight ? INFLIGHT_SETUP : ""}
   },
 });
 `;
@@ -166,7 +176,9 @@ export default defineExtension({
   });
 }
 
-export async function startRevocationReplicas(opts: { inflight?: boolean } = {}) {
+export async function startRevocationReplicas(
+  opts: { inflight?: boolean; provider?: boolean } = {},
+) {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-revocation-dual-"));
   const raw = createDb(postgres.url, 2);
@@ -194,7 +206,7 @@ export async function startRevocationReplicas(opts: { inflight?: boolean } = {})
     await Promise.all([postgres.stop(), redis.stop(), rm(root, { force: true, recursive: true })]);
   };
   try {
-    const artifact = await fixture(opts.inflight === true);
+    const artifact = await fixture(opts.inflight === true, opts.provider === true);
     const sha256 = createHash("sha256").update(artifact).digest("hex");
     await asPlatform("stage the revocation fixture", async () => {
       const review = await cli.installs.ingest(null, artifact, { source: "file", ref: "dual" });

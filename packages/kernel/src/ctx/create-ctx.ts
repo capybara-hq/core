@@ -270,6 +270,21 @@ function declarationOf(key: string): string {
   if (key.startsWith(TRIGGERS_KEY_PREFIX)) {
     return `triggers.emit "${key.slice(TRIGGERS_KEY_PREFIX.length)}"`;
   }
+  if (key.startsWith(POLICY_HOOK_KEY_PREFIX)) {
+    return `policyHooks "${key.slice(POLICY_HOOK_KEY_PREFIX.length)}"`;
+  }
+  if (key.startsWith(DIAL_IN_KEY_PREFIX)) {
+    return `dialIn.protocol "${key.slice(DIAL_IN_KEY_PREFIX.length)}"`;
+  }
+  // permissions.models:<purpose> (<kind>)
+  const model = /^permissions\.models:(.+) \(([a-z_]+)\)$/.exec(key);
+  if (model) return `models { purpose: "${model[1]}", kind: "${model[2]}" }`;
+  // permissions.http[.<access>]:<METHOD> <path>
+  const http = /^permissions\.http(?:\.([a-z]+))?:(\S+) (.+)$/.exec(key);
+  if (http) {
+    const [, access, method, path] = http;
+    return `http { method: "${method}", path: "${path}"${access ? `, access: "${access}"` : ""} }`;
+  }
   const bare = key.startsWith("permissions.") ? key.slice("permissions.".length) : key;
   const colon = bare.indexOf(":");
   return colon < 0 ? `"${bare}"` : `${bare.slice(0, colon)} "${bare.slice(colon + 1)}"`;
@@ -611,7 +626,7 @@ export function createExtensionContext(
   const ledger = new RegistrationLedger(name);
   const serviceEventHandlers = new Map<string, ServiceEventHandler>();
   const lifecycle = new AbortController();
-  /** 撤销时队列 worker 排空的截止时刻（epoch 毫秒）；undefined = 一直等（停机路径）。 */
+  /** When queue workers stop draining on dispose (epoch ms); undefined: wait (shutdown). */
   let drainDeadline: number | undefined;
   /** Set once this instance begins to be disposed (an upgrade or unload drains it). */
   let disposing = false;
@@ -675,6 +690,115 @@ export function createExtensionContext(
     for (const key of keys) if (!(await lease.check(key))) return false;
     return true;
   };
+  /**
+   * A dispatch refused by the lease: the kernel's call into the extension, not an extension's
+   * misuse, so nothing is audited.
+   */
+  const refuseDispatch = (key: string): never => {
+    const why = lease?.refusalOf(key) ?? "unconfirmed";
+    throw new ExtensionPermissionError(
+      name,
+      key,
+      why === "unconfirmed"
+        ? `extension ${name}: ${key} cannot be confirmed right now (the revision's grant could not be read); retry later`
+        : `extension ${name}: ${key} is not served by this revision's grant`,
+    );
+  };
+  /**
+   * The one dispatch gate (plan task 1.5a, "Failed revalidation closes the affected authority"):
+   * `fn` runs only while the lease serves every one of `keys`. A confirmed lease answers at once;
+   * an unconfirmed one is awaited by async functions and generators, and a plain function is
+   * decided by the last confirmed state (a failed read refuses). `refused` answers a refusal
+   * (default: throw).
+   */
+  // biome-ignore lint/suspicious/noExplicitAny: wraps any extension callback, keeping its type
+  const gate = <F extends (...args: any[]) => any>(
+    fn: F,
+    keys: readonly string[],
+    refused: (key: string) => ReturnType<F> = refuseDispatch,
+  ): F => {
+    const l = lease;
+    if (!l || keys.length === 0) return fn;
+    const kind = fn.constructor?.name;
+    return function (this: unknown, ...args: Parameters<F>): ReturnType<F> {
+      const answers = keys.map((key) => l.check(key));
+      const no = keys.find((_, i) => answers[i] === false);
+      if (no !== undefined) return refused(no);
+      if (answers.every((a) => a === true)) return fn.apply(this, args);
+      const settle = async (): Promise<string | undefined> => {
+        for (const [i, a] of answers.entries()) if (!(await a)) return keys[i];
+        return undefined;
+      };
+      if (kind === "AsyncFunction") {
+        return (async () => {
+          const blocked = await settle();
+          return blocked !== undefined ? refused(blocked) : fn.apply(this, args);
+        })() as ReturnType<F>;
+      }
+      if (kind === "AsyncGeneratorFunction") {
+        const self = this;
+        return (async function* () {
+          const blocked = await settle();
+          // a refusal throws (a generator's refusal never yields)
+          if (blocked !== undefined) return refused(blocked);
+          return yield* fn.apply(self, args);
+        })() as ReturnType<F>;
+      }
+      const blocked = keys.find((key) => !l.wouldAllow(key));
+      return blocked !== undefined ? refused(blocked) : fn.apply(this, args);
+    } as F;
+  };
+  /**
+   * A provided implementation whose methods pass the gate of `provides:<ref>`: a new object over
+   * the original (its own and inherited methods wrapped, called on the original; its own data
+   * members read live from it; inherited ones through the prototype), so a frozen or class
+   * implementation keeps working.
+   */
+  const gateProvider = <T>(impl: T, ref: string): T => {
+    if (!lease || typeof impl !== "object" || impl === null) return impl;
+    const shell = Object.create(impl as object) as Record<PropertyKey, unknown>;
+    const seen = new Set<PropertyKey>();
+    for (
+      let o: object | null = impl as object;
+      o !== null && o !== Object.prototype;
+      o = Object.getPrototypeOf(o)
+    ) {
+      for (const prop of Reflect.ownKeys(o)) {
+        if (prop === "constructor" || seen.has(prop)) continue;
+        seen.add(prop);
+        const d = Object.getOwnPropertyDescriptor(o, prop);
+        if (!d) continue;
+        if (typeof d.value !== "function") {
+          // the implementation's own data members stay readable as its own (a spread, a
+          // comparison), live from the original
+          if (o === impl) {
+            Object.defineProperty(shell, prop, {
+              get: () => (impl as Record<PropertyKey, unknown>)[prop],
+              enumerable: d.enumerable === true,
+              configurable: true,
+            });
+          }
+          continue;
+        }
+        const method = d.value as (...args: unknown[]) => unknown;
+        const gated = gate(method, [`provides:${ref}`]);
+        Object.defineProperty(shell, prop, {
+          value: (...args: unknown[]) => gated.apply(impl, args),
+          enumerable: d.enumerable === true,
+          // like an ordinary method: a proxy over the provider (the kernel wraps some) may
+          // return its own value for it
+          writable: true,
+          configurable: true,
+        });
+      }
+    }
+    return shell as T;
+  };
+  /** The key a UI view or action id is declared under (a component's server view, or a view). */
+  const uiViewKey = (id: string): string =>
+    (perms.ui?.views ?? []).includes(id)
+      ? `${UI_VIEW_KEY_PREFIX}${id}`
+      : `${UI_COMPONENT_KEY_PREFIX}${id}`;
   /** The instance's signal, also aborted when `key` is revoked or the lease is fenced. */
   const leaseSignal = (key: string): AbortSignal =>
     lease ? AbortSignal.any([lifecycle.signal, lease.signal(key)]) : lifecycle.signal;
@@ -1012,12 +1136,13 @@ export function createExtensionContext(
               );
             if (serviceEventHandlers.has(service))
               throw new Error(`plugin ${name}: duplicate onServiceEvent handler for "${service}"`);
-            serviceEventHandlers.set(service, handler);
+            const gatedHandler = gate(handler, [`${DEVICE_HOST_KEY_PREFIX}${service}`]);
+            serviceEventHandlers.set(service, gatedHandler);
             ledger.add({
               kind: "service.event",
               key: service,
               dispose: async () => {
-                if (serviceEventHandlers.get(service) === handler)
+                if (serviceEventHandlers.get(service) === gatedHandler)
                   serviceEventHandlers.delete(service);
               },
             });
@@ -1486,7 +1611,11 @@ export function createExtensionContext(
         const closedError = () =>
           new Error(`plugin ${name}: ctx is closed; bus.subscribe is not allowed after close`);
         if (closing || ledger.sealed) throw closedError();
-        const un = await bus.subscribe(topic, handler);
+        // a message is not delivered while the lease does not serve permissions.bus
+        const un = await bus.subscribe(
+          topic,
+          gate(handler, ["permissions.bus"], () => undefined as never),
+        );
         // 订阅期间 ctx 被关闭 / 实例开始撤销：账已封，这里自己退订，不留下无人管的订阅
         if (closing || ledger.sealed) {
           await un();
@@ -1503,7 +1632,8 @@ export function createExtensionContext(
       define(qname, handler, o) {
         // a worker is a handle under permissions.queue: the manifest must declare it
         if (!perms.queue) refuse("permissions.queue", "permissions.queue", "undeclared");
-        queue.define(qname, handler, o);
+        // a job fails (and is retried) while the lease does not serve permissions.queue
+        queue.define(qname, gate(handler, ["permissions.queue"]), o);
         ledger.add({
           kind: "queue",
           key: qname,
@@ -1598,13 +1728,13 @@ export function createExtensionContext(
         }
         const toolKey = `permissions.tools:${spec.name}`;
         const gated = (async (...args: Parameters<ToolHandler>) => {
-          if (!(await dispatchable([toolKey]))) refuse(toolKey);
+          if (!(await dispatchable([toolKey]))) refuseDispatch(toolKey);
           return handler(...args);
         }) as ToolHandler;
         const tool: RegisteredTool = {
           spec,
           handler: lease ? gated : handler,
-          ...(watch !== undefined && { watch }),
+          ...(watch !== undefined && { watch: gate(watch, [toolKey]) }),
         };
         registeredTools.push(tool);
         ledger.add({
@@ -1653,7 +1783,7 @@ export function createExtensionContext(
         }
         const check: RegisteredSetupCheck = Object.freeze({
           place: place as SetupGuidePlace,
-          run: run as RegisteredSetupCheck["run"],
+          run: gate(run as RegisteredSetupCheck["run"], [`${SETUP_CHECK_KEY_PREFIX}${id}`]),
         });
         setupChecks.set(id, check);
         ledger.add({
@@ -1712,32 +1842,38 @@ export function createExtensionContext(
     },
     ui: {
       view(id, render) {
-        uiReg.view(id, render);
+        const gated = typeof render === "function" ? gate(render, [uiViewKey(id)]) : render;
+        uiReg.view(id, gated);
         ledger.add({
           kind: "ui.view",
           key: id,
           dispose: async () => {
-            if (uiReg.views.get(id) === render) uiReg.views.delete(id);
+            if (uiReg.views.get(id) === gated) uiReg.views.delete(id);
           },
         });
       },
       action(id, handler) {
-        uiReg.action(id, handler);
+        const gated = typeof handler === "function" ? gate(handler, [uiViewKey(id)]) : handler;
+        uiReg.action(id, gated);
         ledger.add({
           kind: "ui.action",
           key: id,
           dispose: async () => {
-            if (uiReg.actions.get(id) === handler) uiReg.actions.delete(id);
+            if (uiReg.actions.get(id) === gated) uiReg.actions.delete(id);
           },
         });
       },
       query(id, handler) {
-        uiReg.query(id, handler);
+        const gated =
+          typeof handler === "function"
+            ? gate(handler, [`${UI_COMPONENT_KEY_PREFIX}${id}`])
+            : handler;
+        uiReg.query(id, gated);
         ledger.add({
           kind: "ui.query",
           key: id,
           dispose: async () => {
-            if (uiReg.queries.get(id) === handler) uiReg.queries.delete(id);
+            if (uiReg.queries.get(id) === gated) uiReg.queries.delete(id);
           },
         });
       },
@@ -1793,12 +1929,14 @@ export function createExtensionContext(
           `plugin ${name}: extension point ${extensionPoint} provided more than once`,
         );
       }
-      const served =
+      const checked =
         extensionPoint === FILE_PREVIEW_EXTENSION_POINT
           ? checkFilePreviewProvider(manifest, impl, uiResolution, deps.log)
           : extensionPoint === DEVICE_PROVIDER_EXTENSION_POINT
             ? checkDeviceProvider(name, impl, manifest.permissions?.dialIn)
             : impl;
+      // every call into the provider passes the gate of its provides key
+      const served = gateProvider(checked, extensionPoint);
       provided.set(extensionPoint, served);
       ledger.add({
         kind: "provide",
@@ -1847,7 +1985,6 @@ export function createExtensionContext(
     close() {
       closing ??= (async () => {
         if (!lifecycle.signal.aborted) lifecycle.abort();
-        lease?.close();
         await ledger.disposeAll((r, err) =>
           deps.log.warn("plugin registration dispose failed", {
             plugin: name,
@@ -1857,9 +1994,11 @@ export function createExtensionContext(
           }),
         );
         try {
+          // the queue jobs still finishing keep their permissions: the lease closes after them
           await queue.close();
           await Promise.allSettled([...audits]);
         } finally {
+          lease?.close();
           await identity.db?.destroy();
         }
       })();

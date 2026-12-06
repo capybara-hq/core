@@ -173,11 +173,14 @@ export type HookMountPoint = (typeof HOOK_MOUNT_POINTS)[number];
 
 const HOOKS: ReadonlySet<string> = new Set(HOOK_MOUNT_POINTS);
 
-/** A platform API not declared in the manifest was used. */
+/**
+ * A platform API the extension may not use now: its manifest does not declare it, the platform
+ * revoked it for this revision, or the kernel cannot confirm the revision's grant right now (the
+ * message says which).
+ */
 export class ExtensionPermissionError extends Error {
   /**
-   * `message`: the kernel's own wording when the declaration is not the cause (a permission the
-   * platform revoked, or a grant it cannot confirm right now).
+   * `message`: the kernel's own wording; without it the manifest is named as the cause.
    */
   constructor(plugin: string, what: string, message?: string) {
     super(

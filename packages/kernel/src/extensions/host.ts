@@ -4231,6 +4231,9 @@ export class ExtensionHost {
       }
       if (grant.wouldServe || grant.unavailable) return;
       await this.doUnload(plugin, this.drainMs(), null);
+      // pending activation again: a new review lets the next convergence load it
+      const declared = this.declaredActivations.get(plugin);
+      if (declared) this.pendingActivations.set(plugin, { ...declared, fatal: false });
       await this.writeStatus({
         plugin,
         version: inst.version,

@@ -232,6 +232,12 @@ describe("ExtensionHost.load admits each revision by its own grant", () => {
     await expect
       .poll(() => written.filter((w) => w.plugin === "perm-a").at(-1))
       .toEqual({ plugin: "perm-a", state: "pending", reason: "approval" });
+    // a new review grants it again: the next convergence loads it, no restart
+    for (const p of await ExtensionHost.inspect([fx("perm-a")], { [KERNEL_FIXTURE_TRUST]: true })) {
+      await grantDeclaredRevision(deps.db, p.facts, { source: "operator_cli" });
+    }
+    await h.converge();
+    expect(h.manifests().map((m) => m.name)).toEqual(["perm-a"]);
   });
 
   it("autoApprove records an auto grant for a fixture and loads it, with the banner; once only", async () => {

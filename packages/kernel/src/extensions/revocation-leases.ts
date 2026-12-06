@@ -229,12 +229,13 @@ export const NO_GRANT: LeaseState = {
 export function leaseStateOf(grant: GrantSurface | undefined): LeaseState {
   if (!grant) return NO_GRANT;
   if (grant.state === "retired") {
+    // what the superseded generation still served: never a key it had revoked or retired
+    const serving = new Set(effectiveKeys(grant));
     return {
       status: "retired",
       generation: grant.generation,
-      refused: new Set(),
-      // what the superseded generation still served: never a key it had revoked or retired
-      serving: new Set(effectiveKeys(grant)),
+      refused: new Set(grant.keys.filter((key) => !serving.has(key))),
+      serving,
       realmsRevoked: [],
     };
   }
@@ -248,8 +249,9 @@ export function leaseStateOf(grant: GrantSurface | undefined): LeaseState {
   };
 }
 
+/** A grant is behind the state: a retired one too (it still serves its effective keys). */
 const hasGrant = (state: LeaseState | undefined): boolean =>
-  state !== undefined && state.status !== "no_grant" && state.status !== "retired";
+  state !== undefined && state.status !== "no_grant";
 
 /**
  * The newest grant generation of each revision stored under the given package sha256s (the
