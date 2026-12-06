@@ -71,7 +71,7 @@ const httpBodies: string[] = [];
 const ofType = <T extends ConversationEvent["type"]>(evs: ConversationEvent[], type: T) =>
   evs.filter((e): e is Extract<ConversationEvent, { type: T }> => e.type === type);
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+let slowResponseGate: Promise<void> | undefined;
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -137,10 +137,10 @@ beforeAll(async () => {
       },
       {
         name: "slow",
-        description: "Takes longer than the tool timeout",
+        description: "Waits for the test to release its response",
         annotations: { readOnlyHint: true },
         handler: async () => {
-          await sleep(4_000);
+          await slowResponseGate;
           return { content: [{ type: "text", text: "late" }] };
         },
       },
@@ -387,7 +387,7 @@ describe("connector end to end (fake-connector)", () => {
     }
   });
 
-  it("只读工具直接执行；resources；超时；Review Focus 3：凭据回显处处打码", async () => {
+  it("runs read-only tools and resources, times out a pending call, and redacts credentials", async () => {
     const { connectorId } = await installConnector();
     const agentId = await agentFor(connectorId);
     const convId = await createConv(req, orgId, agentId);
@@ -435,11 +435,21 @@ describe("connector end to end (fake-connector)", () => {
     const read = await runTool(convId, 7, "mcp__docs__read_resource", { uri: "docs://handbook" });
     expect(read).toMatchObject({ content: "# Handbook", isError: false });
 
-    const t0 = Date.now();
-    const slow = await runTool(convId, 8, "mcp__docs__slow", {});
-    expect(slow.content).toMatch(/^Tool mcp__docs__slow timed out after 2s\./);
-    expect(slow.isError).toBe(true);
-    expect(Date.now() - t0).toBeLessThan(4_000);
+    const callCount = mcp.calls.length;
+    let releaseSlowResponse!: () => void;
+    slowResponseGate = new Promise<void>((resolve) => {
+      releaseSlowResponse = resolve;
+    });
+    try {
+      // The timeout result must be recorded while the server is still holding its response.
+      const slow = await runTool(convId, 8, "mcp__docs__slow", {});
+      expect(mcp.calls.slice(callCount).map((call) => call.name)).toEqual(["slow"]);
+      expect(slow.content).toMatch(/^Tool mcp__docs__slow timed out after 2s\./);
+      expect(slow.isError).toBe(true);
+    } finally {
+      releaseSlowResponse();
+      slowResponseGate = undefined;
+    }
 
     // 没有审批：只读工具与 resources 工具都直接执行
     const evs = await eventsOf(db, convId);
