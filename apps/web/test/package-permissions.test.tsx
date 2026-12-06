@@ -51,9 +51,7 @@ const entry = (over: Partial<PermissionInventoryEntry> = {}): PermissionInventor
   status: "granted",
   decision: {
     status: "granted",
-    legacy: "approved",
     wouldServe: true,
-    diverges: false,
     missingPurposes: [],
   },
   grant: null,
