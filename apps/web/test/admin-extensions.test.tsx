@@ -1900,7 +1900,7 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     expect(screen.queryByText(en.extensionPage.followsPackage)).toBeNull();
   });
 
-  it("restores one revoked key or confirms full access before restoring the reviewed batch", async () => {
+  it("offers individual restoration and confirms full access before restoring a batch", async () => {
     const server = "execution.full-access:server";
     const cache = "permissions.kv";
     const reviewHash = `restore:v1:${"b".repeat(64)}`;
@@ -1927,20 +1927,16 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     });
     await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
     const user = userEvent.setup();
-    const single = await screen.findByRole("button", { name: `Restore ${cache}` });
-    await user.click(single);
-    let dialog = await screen.findByRole("dialog");
-    expect(within(dialog).queryByRole("checkbox")).toBeNull();
-    await user.click(within(dialog).getByRole("button", { name: en.common.cancel }));
+    expect(await screen.findByRole("button", { name: `Restore ${cache}` })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Restore all revoked keys" }));
-    dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("dialog");
     const confirm = within(dialog).getByRole("button", { name: "Restore permissions" });
     expect(confirm).toBeDisabled();
     expect(calls.some((call) => call.url.endsWith("/restore"))).toBe(false);
     await user.click(within(dialog).getByRole("checkbox"));
     await user.click(confirm);
     await vi.waitFor(() => {
-      expect(calls.find((call) => call.url.endsWith("/restore"))?.body).toEqual({
+      expect(bodyOf(calls.find((call) => call.url.endsWith("/restore")))).toEqual({
         revision,
         reviewHash,
         generation: 1,

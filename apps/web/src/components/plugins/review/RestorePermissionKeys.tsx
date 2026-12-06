@@ -25,8 +25,8 @@ import { useAcknowledgeLabel } from "./PermissionReview";
 export function RestorePermissionKeys({
   review,
   restoration,
-  disabled,
-  pending,
+  disabled = false,
+  pending = false,
   onRestore,
   onRefresh,
 }: {
@@ -130,7 +130,7 @@ export function RestorePermissionKeys({
               <Button
                 variant="primary"
                 loading={pending}
-                disabled={error?.stale || realms.some((realm) => !checked.includes(realm))}
+                disabled={error?.stale === true || realms.some((realm) => !checked.includes(realm))}
                 onClick={() => void submit()}
               >
                 {t("restore.confirm")}
@@ -140,9 +140,9 @@ export function RestorePermissionKeys({
         }
       >
         <Stack gap={12}>
-          <Text variant="prose" id={description}>
-            {t("restore.consequences")}
-          </Text>
+          <div id={description}>
+            <Text variant="prose">{t("restore.consequences")}</Text>
+          </div>
           <Stack gap={4}>
             {selected.map((key) => (
               <Text key={key} variant="small">
