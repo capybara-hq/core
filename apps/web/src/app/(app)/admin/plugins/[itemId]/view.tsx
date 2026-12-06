@@ -24,7 +24,6 @@ import { useComponentScopeText } from "../../../../../components/AdminComponents
 import { useApplyAppearance } from "../../../../../components/ApplyAppearance";
 import { ScopeBadge, useOrigin, useSourceLabel } from "../../../../../components/CatalogParts";
 import { ErrorFrame } from "../../../../../components/ErrorFrame";
-import { useLeaveGuard } from "../../../../../components/LeaveGuard";
 import { NoAccess } from "../../../../../components/NoAccess";
 import { PlatformUpdateDialog } from "../../../../../components/PlatformUpdateDialog";
 import {
@@ -43,7 +42,6 @@ import {
   PluginContents,
 } from "../../../../../components/plugin-contents/PluginContents";
 import { ExtensionRowLink } from "../../../../../components/plugin-contents/rows";
-import { useDirectoryColumns } from "../../../../../components/plugins/DirectoryOrgs";
 import { PlatformPackagePermissions } from "../../../../../components/plugins/PackagePermissions";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { Link, useRouter, useSearchParams } from "../../../../../i18n/navigation";
@@ -56,7 +54,6 @@ import {
   type CatalogItemDetail,
   type CatalogItemVersion,
   compareSemver,
-  declaredPermissions,
   descriptionOf,
   displayNameOf,
   importMarketplaceEntry,
@@ -102,8 +99,6 @@ import NotFound from "../../../not-found";
 const TABS = ADMIN_PLUGIN_TABS;
 type Tab = AdminPluginTab;
 
-/** An org's upload whose first version waits for the super admin (no platform action yet). */
-
 /**
  * `/admin/plugins/[itemId]`: one plugin (super admins, DetailPage; spec §9). Head: the name, the
  * platform's version, the 内置 / Claude Code chips and the scope; actions 设置范围 (the scope dialog with
@@ -115,17 +110,18 @@ type Tab = AdminPluginTab;
  * row menu moves the platform to any other imported version (更新到 / 回退到, the same dialog). A
  * built-in plugin has neither 设置范围 nor 停用. An org's upload (phase 3) names its owner org, takes no
  * 更新到 or version moves (its org uploads its versions), only narrows when its org does not share
- * it, and takes no scope change while its first version waits. Tabs: components (the plugin
- * contents view of the platform version: its extension, skills, connector templates, agent
- * templates and themes, each with its scope (follow the plugin or the component's own, linking to
- * the component); its dependencies; the translation report), orgs (the scope and the orgs it
- * names, or how many turned it on), versions (each version's source, origin and import time). One centred column (no
- * inspector): the full description first, the notes and the facts (the icon is the head's 40 px
- * mark) (package, source, publisher, owner, scope, orgs using it, the permissions with their
- * state, updated, the license, whose full text opens a Dialog) as a KeyValue, then the tab; Delete
- * is the head's ⋯ menu item. Apply this plugin's appearance (a plugin with a suggested
- * appearance, client extensions spec §6.5) previews the platform changes in a confirm dialog,
- * then applies them. From the query cache (the layout
+ * it, and takes no scope change while its first version waits. Tabs (plugin package and extension
+ * spec §1): 组件 (the plugin contents view of the platform version: its extension, linking to the
+ * extension's own page, skills, connector templates, agent templates and themes, each with its
+ * scope (follow the plugin or the component's own, linking to the component); its dependencies;
+ * the translation report), 权限 (where the platform version runs, its declared permissions and
+ * each revision's grant), 版本 (each version's source, origin and import time) and 范围 (the scope
+ * and the orgs it names, or how many turned it on). One centred column (no inspector): the full
+ * description first, the notes and the facts (the icon is the head's 40 px mark) (package, source,
+ * publisher, owner, scope, orgs using it, updated, the license, whose full text opens a Dialog) as
+ * a KeyValue, then the tab; Delete is the head's ⋯ menu item. Apply this plugin's appearance (a
+ * plugin with a suggested appearance, client extensions spec §6.5) previews the platform changes
+ * in a confirm dialog, then applies them. From the query cache (the layout
  * prefetched the reads on a first load): the item (a 404 is the not-found state); the marketplaces,
  * the catalog and the orgs are sections.
  */
@@ -182,9 +178,9 @@ function PluginDetailRead({
           value: initialTab,
           onChange: () => {},
         }}
-        // The facts (the description over a KeyValue of nine), then the contents' sections
+        // The facts (the description over a KeyValue of eight), then the contents' sections
         loading={{
-          facts: { rows: 9, keyWidth: "10ch", lead: true },
+          facts: { rows: 8, keyWidth: "10ch", lead: true },
           content: [{ kind: "list" }, { kind: "list" }],
         }}
       />
@@ -255,9 +251,8 @@ function PluginDetail({
       retiredTabTarget(adminExtensionHref(forward), window.location.search, window.location.hash),
     );
   }, [forward, router]);
-  const guard = useLeaveGuard();
   const [dialog, setDialog] = useState<"scope" | "disable" | null>(null);
-  /** The version the platform update dialog moves to (更新到, or a 版本 row's move). */
+  /** The version the platform update dialog moves to (更新到, or a 版本 row's move). (english-comments-ok: zh UI labels) */
   const [moveTo, setMoveTo] = useState<string | null>(null);
   const item = detail.item;
   const platformVersion = item.platformVersion ?? item.latestVersion;
@@ -270,8 +265,6 @@ function PluginDetail({
   const name = displayNameOf(item, locale);
   const latest = detail.versions.find((v) => v.version === item.latestVersion);
   const ext = latest?.manifest.extension?.manifest;
-  const permissionCount =
-    ext === undefined ? 0 : declaredPermissions(ext).reduce((n, g) => n + g.items.length, 0);
   const claudeCode = latest?.sourceFormat === "claude-code";
   const deleted = item.deletedAt !== null;
   // The marketplace's newer version, when it is newer than every imported one: 更新到 stages it
@@ -507,15 +500,6 @@ function PluginDetail({
                       },
                       { k: t("detail.fields.scope"), v: scopeLabel(item) },
                       { k: t("detail.fields.orgs"), v: String(item.enabledOrgs) },
-                      {
-                        k: t("detail.fields.permissions"),
-                        v:
-                          ext === undefined
-                            ? t("detail.permissions.none")
-                            : item.pending
-                              ? t("detail.permissions.pending", { n: permissionCount })
-                              : t("detail.permissions.confirmed", { n: permissionCount }),
-                      },
                       { k: t("detail.fields.updated"), v: <DateTime value={item.updatedAt} /> },
                       ...(license !== undefined
                         ? [
@@ -540,7 +524,7 @@ function PluginDetail({
               : {}),
           })),
           value: tab,
-          onChange: (x) => guard.attempt(() => setTab(parseAdminPluginTab(x))),
+          onChange: (x) => setTab(parseAdminPluginTab(x)),
         }}
         {...(waiting || forward !== undefined
           ? { loading: { content: [{ kind: "list" as const }, { kind: "list" as const }] } }
@@ -564,10 +548,7 @@ function PluginDetail({
           ) : tab === "permissions" ? (
             <PlatformPackagePermissions release={platformRelease} />
           ) : tab === "scope" ? (
-            <OrgsTab
-              item={item}
-              directory={own?.provides.some((p) => p.startsWith("directory@")) ? own.name : null}
-            />
+            <OrgsTab item={item} />
           ) : (
             <Versions
               versions={detail.versions}
@@ -577,7 +558,6 @@ function PluginDetail({
           )}
         </Stack>
       </DetailPage>
-      {guard.dialog}
       {appearance.dialog}
       {dialog === "scope" && (
         <PluginScopeDialog item={item} orgId={orgId} onClose={() => setDialog(null)} />
@@ -733,34 +713,29 @@ function ComponentsTab({
 }
 
 /**
- * The Organizations tab: who the scope gives the plugin to. Scope "all": every org, read page by
- * page (table pagination spec §2.3) under its own names in the address (`orgsPage`, `orgsSize`);
- * scope "named": the named orgs, named from the org list and paged on the client. A plugin whose
- * extension provides a directory adds each org's sync (multi-capability extension pages spec §1):
- * its directory config (follows the platform or its own copy), people, last sync and result; an
- * org not using the extension reads 未启用. The super admin never starts an org's sync
- * (decision 2).
- * english-comments-ok: quotes the zh UI labels the spec names.
+ * The 范围 tab: who the scope gives the plugin to. Scope "all": every org, read page by page (table
+ * pagination spec §2.3) under its own names in the address (`orgsPage`, `orgsSize`); scope
+ * "named": the named orgs, named from the org list and paged on the client. Run state (each org's
+ * directory sync) is the extension page's (plugin package and extension spec §1, §3).
+ * english-comments-ok: quotes the zh UI label.
  */
-function OrgsTab({ item, directory }: { item: CatalogItem; directory: string | null }) {
+function OrgsTab({ item }: { item: CatalogItem }) {
   const t = useTranslations("catalog.admin.detail");
-  const { columns: extra, notice } = useDirectoryColumns<AdminOrgRef>(directory, (o) => o.id);
   return (
     <Stack gap={12}>
       <Text variant="prose" tone="muted">
         {t(`orgsHint.${item.scope}`, { n: item.enabledOrgs })}
       </Text>
-      {notice}
       {item.scope === "all" ? (
-        <AllOrgsTable extra={extra} />
+        <AllOrgsTable />
       ) : item.scope === "named" ? (
-        <NamedOrgsTable ids={item.scopeOrgs} extra={extra} />
+        <NamedOrgsTable ids={item.scopeOrgs} />
       ) : null}
     </Stack>
   );
 }
 
-/** The address prefix of the Organizations tab's table. */
+/** The address prefix of the 范围 tab's table. (english-comments-ok: zh UI label) */
 const ORGS_PREFIX = "orgs";
 
 function useOrgColumns(): Column<AdminOrgRef>[] {
@@ -772,9 +747,9 @@ function useOrgColumns(): Column<AdminOrgRef>[] {
 }
 
 /** Every org, read page by page (the tab opens after the first paint: its first page is read then). */
-function AllOrgsTable({ extra }: { extra: Column<AdminOrgRef>[] }) {
+function AllOrgsTable() {
   const t = useTranslations("catalog.admin.detail");
-  const columns = [...useOrgColumns(), ...extra];
+  const columns = useOrgColumns();
   const initial = pagedUrlOf(useSearchParams(), ADMIN_ORG_BLANK, ORGS_PREFIX);
   const p = usePagedQuery(adminOrgsPageQuery, initial, { prefix: ORGS_PREFIX });
   return (
@@ -792,9 +767,9 @@ function AllOrgsTable({ extra }: { extra: Column<AdminOrgRef>[] }) {
 }
 
 /** The named orgs, their names from the org list (an org it does not hold shows its id). */
-function NamedOrgsTable({ ids, extra }: { ids: string[]; extra: Column<AdminOrgRef>[] }) {
+function NamedOrgsTable({ ids }: { ids: string[] }) {
   const t = useTranslations("catalog.admin.detail");
-  const columns = [...useOrgColumns(), ...extra];
+  const columns = useOrgColumns();
   const oq = adminOrgsQuery();
   const orgs = useQuery({ ...oq, retryOnMount: retryOnMountOf(oq.queryKey) });
   const all = orgs.data?.orgs ?? [];

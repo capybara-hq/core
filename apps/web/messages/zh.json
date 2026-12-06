@@ -5489,7 +5489,6 @@
         "refresh": "刷新",
         "noReplicas": "还没有副本上报状态。",
         "actions": {
-          "upgrade": "升级",
           "uninstall": "卸载"
         },
         "uninstallNeedsDisable": "卸载前须先停用",
@@ -5931,7 +5930,6 @@
           "origin": "出处",
           "scope": "范围",
           "orgs": "在用组织",
-          "permissions": "权限",
           "owner": "归属"
         },
         "delete": "删除插件",
@@ -5957,11 +5955,6 @@
         "format": {
           "capybara": "Capybara",
           "claudeCode": "Claude Code"
-        },
-        "permissions": {
-          "none": "没有扩展",
-          "confirmed": "{n} 项 · 已确认",
-          "pending": "{n} 项 · 待确认"
         },
         "actions": {
           "scope": "设置范围",
@@ -8644,10 +8637,6 @@
         "result": "结果",
         "org": "组织"
       },
-      "notEnabled": "未启用",
-      "unknown": "未知",
-      "truncatedRows": "只读取了前 {n} 个组织的同步，其余组织显示「未知」。",
-      "retry": "重试",
       "flushTitle": "各组织的同步",
       "flushDescription": "启用了 {name} 的每个组织：配置来源、人数、上次同步和结果。同步由各组织管理员在组织里发起。",
       "org": {

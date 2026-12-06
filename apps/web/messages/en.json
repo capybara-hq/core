@@ -5501,7 +5501,6 @@
         "refresh": "Refresh",
         "noReplicas": "No replica has reported yet.",
         "actions": {
-          "upgrade": "Upgrade",
           "uninstall": "Uninstall"
         },
         "uninstallNeedsDisable": "Disable the extension before uninstalling it",
@@ -5943,7 +5942,6 @@
           "origin": "Origin",
           "scope": "Scope",
           "orgs": "Organizations using it",
-          "permissions": "Permissions",
           "owner": "Owner"
         },
         "delete": "Delete plugin",
@@ -5969,11 +5967,6 @@
         "format": {
           "capybara": "Capybara",
           "claudeCode": "Claude Code"
-        },
-        "permissions": {
-          "none": "No extension",
-          "confirmed": "{n} · confirmed",
-          "pending": "{n} · to confirm"
         },
         "actions": {
           "scope": "Set scope",
@@ -8656,10 +8649,6 @@
         "result": "Result",
         "org": "Organization"
       },
-      "notEnabled": "Not in use",
-      "unknown": "Unknown",
-      "truncatedRows": "Only the first {n} organizations' sync was read; the others read Unknown.",
-      "retry": "Retry",
       "flushTitle": "Sync per organization",
       "flushDescription": "Every organization using {name}: where its config comes from, its people, its last sync and the result. Each organization's admins start a sync in the organization.",
       "org": {

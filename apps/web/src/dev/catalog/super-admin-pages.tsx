@@ -9,6 +9,7 @@ import AdminAgentTemplateView from "../../app/(app)/admin/agents/templates/[id]/
 import AdminAgentTemplatesView from "../../app/(app)/admin/agents/templates/view";
 import AdminAuditView from "../../app/(app)/admin/audit/view";
 import AdminOrgsView from "../../app/(app)/admin/orgs/view";
+import PluginDetailView from "../../app/(app)/admin/plugins/[itemId]/view";
 import AdminDeploymentExtensionView from "../../app/(app)/admin/plugins/extensions/[name]/view";
 import PermissionInventoryView from "../../app/(app)/admin/plugins/inventory/view";
 import PendingView from "../../app/(app)/admin/plugins/pending/view";
@@ -29,6 +30,7 @@ import type { LoginSource } from "../../lib/login-sources";
 import { pagedArgsOf, pagedUrlOf } from "../../lib/paged-url";
 import {
   adminExtensionOrgCountsQuery,
+  adminExtensionQuery,
   adminExtensionsQuery,
   adminOrgsPageQuery,
   adminOrgsQuery,
@@ -69,12 +71,14 @@ import {
 /**
  * `/dev/ui/pages/platform-<page>`: super admin pages (a list of agent templates with the owner
  * scope chips, one template's detail, the deployment settings form, and the Plugins surface: the
- * installed list with its Deployment extensions, a plugin's Extension tab and a deployment
- * extension's page, org usability spec layout A, the platform audit log with one filter set, its
+ * installed list with its Deployment extensions, a plugin package's page (its 组件 and 权限 tabs),
+ * its extension's page and a deployment extension's page (plugin package and extension spec §1),
+ * the platform audit log with one filter set, its
  * search leading the filter row, and the orgs table, its search alone above it) drawn from a seeded
  * query cache in the admin console's shell, for the sizing audit of the responsive matrix
  * (`visual/responsive.spec.ts`). The console is desktop-only on touch, so the matrix draws them
  * with a fine pointer at every width.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 
 const SUPER_ME: Me = {
@@ -434,8 +438,19 @@ const config = (plugin: string): DeploymentConfigView => ({
   issues: [],
 });
 
+/**
+ * The model plugin package: its marketplace has a newer version (the package page's 更新到 and the
+ * extension page's newer-version line).
+ * english-comments-ok: quotes the zh UI label.
+ */
 const MODEL_DETAIL = {
-  item: { ...PLUGINS[1], packageName: "@capybara-hq/plugin-polaris-models", deletedAt: null },
+  item: {
+    ...PLUGINS[1],
+    latestMarketplaceVersion: "1.3.0",
+    newerInMarketplace: true,
+    packageName: "@capybara-hq/plugin-polaris-models",
+    deletedAt: null,
+  },
   versions: [
     {
       version: "1.2.0",
@@ -540,7 +555,34 @@ const PERMISSION_INVENTORY: PermissionInventory = {
   ],
 };
 
-function seededSuper(): QueryClient {
+/**
+ * The model extension's grant (the package page's 权限 tab and the extension page's 运行方式): its
+ * version approved, isolated on both replicas. Only the model pages see it, so the inventory page
+ * keeps its own rows.
+ * english-comments-ok: quotes the zh UI labels.
+ */
+const MODEL_INVENTORY_ENTRY = {
+  ...inventoryBase,
+  plugin: MODEL_EXT,
+  catalogItemId: MODEL_ITEM,
+  source: "catalog",
+  status: "granted",
+  decision: decision("granted", true),
+  executions: ["api-1", "api-2"].map((replicaId) => ({
+    replicaId,
+    version: "1.2.0",
+    host: "available",
+    would: "isolated",
+    diverges: false,
+    uncovered: {},
+    hostReasonRetired: false,
+  })),
+} as PermissionInventory["entries"][number];
+
+/** The pages that show the model package's grant. */
+const MODEL_PAGES: readonly SuperAdminPage[] = ["plugin", "plugin-permissions", "extension"];
+
+function seededSuper(page: SuperAdminPage): QueryClient {
   const qc = seeded();
   qc.setQueryData(meQuery().queryKey, SUPER_ME);
   qc.setQueryData(adminComponentsQuery("agent_template").queryKey, { components: TEMPLATES });
@@ -575,11 +617,21 @@ function seededSuper(): QueryClient {
   // the Plugins surface: the installed plugins, the deployment's extensions, one plugin's detail
   qc.setQueryData(catalogItemsQuery().queryKey, { items: PLUGINS, nextOffset: null });
   qc.setQueryData(pendingPluginsQuery().queryKey, { items: [], nextOffset: null });
-  qc.setQueryData(permissionInventoryQuery().queryKey, PERMISSION_INVENTORY);
+  qc.setQueryData(
+    permissionInventoryQuery().queryKey,
+    MODEL_PAGES.includes(page)
+      ? {
+          ...PERMISSION_INVENTORY,
+          entries: [...PERMISSION_INVENTORY.entries, MODEL_INVENTORY_ENTRY],
+        }
+      : PERMISSION_INVENTORY,
+  );
   qc.setQueryData(deploymentRequestsQuery().queryKey, { requests: [] });
   qc.setQueryData(marketplacesQuery().queryKey, { offline: false, items: [] });
   qc.setQueryData(adminExtensionsQuery().queryKey, { extensions: EXTENSIONS, drainSeconds: 30 });
   qc.setQueryData(catalogItemQuery(MODEL_ITEM).queryKey, MODEL_DETAIL);
+  // the package page's delete confirm reads whether its extension runs
+  qc.setQueryData(adminExtensionQuery(MODEL_EXT).queryKey, EXTENSIONS[0]);
   qc.setQueryData(adminComponentsQuery("skill").queryKey, { components: [] });
   qc.setQueryData(adminComponentsQuery("connector_template").queryKey, { components: [] });
   for (const name of [MODEL_EXT, DIRECTORY_EXT, SLACK]) {
@@ -608,7 +660,9 @@ const ROUTE: Record<SuperAdminPage, string> = {
   plugins: "/admin/plugins",
   "permission-inventory": "/admin/plugins/inventory",
   "permission-pending": "/admin/plugins/pending",
-  "plugin-extension": `/admin/plugins/${MODEL_ITEM}`,
+  plugin: `/admin/plugins/${MODEL_ITEM}`,
+  "plugin-permissions": `/admin/plugins/${MODEL_ITEM}`,
+  extension: `/admin/plugins/extensions/${MODEL_EXT}`,
   "deployment-extension": `/admin/plugins/extensions/${DIRECTORY_EXT}`,
   "slack-extension": `/admin/plugins/extensions/${SLACK}`,
   "slack-login-sheet": "/admin/settings",
@@ -632,7 +686,11 @@ function Page({ page }: { page: SuperAdminPage }) {
       return <PermissionInventoryView />;
     case "permission-pending":
       return <PendingView />;
-    case "plugin-extension":
+    case "plugin":
+      return <PluginDetailView itemId={MODEL_ITEM} />;
+    case "plugin-permissions":
+      return <PluginDetailView itemId={MODEL_ITEM} tab="permissions" />;
+    case "extension":
       // the plugin's extension is configured on its own page (the plugin page has no extension tab)
       return <AdminDeploymentExtensionView name={MODEL_EXT} />;
     case "deployment-extension":
@@ -656,7 +714,7 @@ function Page({ page }: { page: SuperAdminPage }) {
 
 /** A super admin page in the admin console's shell. */
 export function SuperAdminPageCatalog({ page }: { page: SuperAdminPage }) {
-  const [client] = useState(seededSuper);
+  const [client] = useState(() => seededSuper(page));
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
     {
       active:
