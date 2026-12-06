@@ -632,8 +632,8 @@ function DeploymentStatus({
       }),
       tone: "warn",
     });
-  // the head's 卸载扩展 waits for the switch: said here too, since the ⋯ menu does not draw a
-  // menu of disabled items only (english-comments-ok: zh UI label)
+  // the head's uninstall item waits for the switch: said here too, since the ⋯ menu does not draw
+  // a menu of disabled items only
   if (installed && on && p.removable && !p.required)
     lines.push({ text: t("detail.uninstallNeedsDisable") });
   return (
