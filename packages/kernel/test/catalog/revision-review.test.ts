@@ -173,6 +173,27 @@ const installRow = (plugin: string) =>
     .where("name", "=", plugin)
     .executeTakeFirstOrThrow();
 
+async function autoPromoteInstalledUpdate(plugin: string, version: string): Promise<void> {
+  const approvals = k.app.get(ExtensionRevisionApprovals);
+  await asPlatform("auto-grant the installed update before its review is confirmed", async () => {
+    const current = await approvals.installedRevision(plugin);
+    if (current === undefined) throw new Error("Expected the update's installed revision");
+    expect(current.revision.version).toBe(version);
+    await k.app.get(RevisionReviews).autoGrant({
+      revision: current.revision,
+      pkg: { section: current.section },
+      set: current.set,
+      approvalScope: current.approvalScope,
+    });
+    await approvals.promoteIfCurrent(current.revision);
+    expect(await installRow(plugin)).toMatchObject({ approved_version: version });
+    expect(await k.app.get(ExtensionRevisionGrants).live(current.revision)).toMatchObject({
+      source: "auto",
+      publisherEvidence: "none",
+    });
+  });
+}
+
 beforeAll(async () => {
   [pgc, rd, s3] = await Promise.all([startTestPostgres(), startTestRedis(), startTestS3()]);
   await migrate(pgc.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
@@ -748,6 +769,14 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
         "verifyStoredPublisher",
       )
       .mockResolvedValue(proof);
+    const ops = k.app.get(ExtensionAdminOps);
+    const install = ops.install.bind(ops);
+    const reconcile = vi.spyOn(ops, "install").mockImplementationOnce(async (...args) => {
+      const result = await install(...args);
+      // Give the replica its turn after installation and before the human approval is recorded.
+      await autoPromoteInstalledUpdate("rr-pub", "1.0.0");
+      return result;
+    });
     try {
       const p = await previewTo(itemId, "1.0.0");
       const done = await updateTo(itemId, "1.0.0", p.diffHash, {
@@ -755,12 +784,16 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
         realms: p.extension.review.acknowledge,
       });
       expect(done.statusCode, done.body).toBe(200);
-      expect(done.json()).toMatchObject({ grant: { status: "granted" } });
+      const { approved_generation: generation } = await installRow("rr-pub");
+      expect(done.json()).toMatchObject({ grant: { status: "granted", generation } });
+      expect((await grantRows("rr-pub")).filter((g) => g.version === "1.0.0")).toMatchObject([
+        { state: "retired", source: "auto", publisher_evidence: "none" },
+        { generation, state: "approved", source: "review", publisher_evidence: "verified" },
+      ]);
     } finally {
+      reconcile.mockRestore();
       spy.mockRestore();
     }
-    const grant = (await grantRows("rr-pub")).find((g) => g.version === "1.0.0");
-    expect(grant?.publisher_evidence).toBe("verified");
   });
 
   it("refuses an acknowledgement for a blocked target review, writing nothing (#1512)", async () => {
@@ -826,14 +859,13 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     const prepareApproval = permissions.prepareApproval.bind(permissions);
     const spy = vi.spyOn(permissions, "prepareApproval").mockImplementation(async (...args) => {
       const prepared = await prepareApproval(...args);
-      const [old] = await grantRows("rr-late");
+      await autoPromoteInstalledUpdate("rr-late", "1.0.0");
+      const old = prepared.prepared.display.previous?.revision;
+      expect(old?.version).toBe("1.1.0");
+      if (old === undefined) throw new Error("Expected the previously approved revision");
       await k.app
         .get(ExtensionRevisionGrants)
-        .revokeKeys(
-          { plugin: "rr-late", version: "1.1.0", sha512: old?.sha512 as string },
-          ["permissions.network:api.example.com"],
-          null,
-        );
+        .revokeKeys(old, ["permissions.network:api.example.com"], null);
       return prepared;
     });
     let res: Awaited<ReturnType<typeof updateTo>>;

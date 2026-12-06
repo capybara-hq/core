@@ -871,6 +871,7 @@ export class PlatformPluginUpdater {
       reviewTarget === undefined
         ? undefined
         : await this.permissions.prepareTargetReview(checked.name, reviewTarget, { publisher });
+    let acknowledgedReview: RevisionReview | undefined;
     const checkTargetConsent =
       rebuildReview &&
       (async () => {
@@ -883,6 +884,7 @@ export class PlatformPluginUpdater {
             `The confirmed revision of ${checked.name} no longer has a covering grant; review it again`,
           );
         }
+        if (ack !== undefined) acknowledgedReview = review;
       });
     await checkTargetConsent?.();
     const prepared = await this.platform.prepareSync(itemId, input.version);
@@ -936,12 +938,20 @@ export class PlatformPluginUpdater {
           if (!r.enabled) leftDisabled = r.note;
         }
       }
-      // The installed revision's review must still be the acknowledged one (outside the
-      // transaction: it reads the stored package); written at the end of the update's transaction
-      const approval =
-        ack !== undefined && actor !== null && ext?.sha256
-          ? await this.permissions.prepareApproval(checked.name, ext.sha256, ack, { publisher })
-          : undefined;
+      // Load the installed revision outside the transaction. Carry the acknowledged review
+      // through installation so a replica's automatic promotion cannot rebase its previous grant.
+      let approval: PreparedApproval | undefined;
+      if (ack !== undefined) {
+        if (!ext?.sha256 || acknowledgedReview === undefined) {
+          throw ackInvalid("this update installs no extension revision to acknowledge");
+        }
+        approval = await this.permissions.prepareApproval(
+          checked.name,
+          ext.sha256,
+          ack,
+          acknowledgedReview,
+        );
+      }
       step = "components";
       const { diff, grant } = await this.commit(
         actor,
