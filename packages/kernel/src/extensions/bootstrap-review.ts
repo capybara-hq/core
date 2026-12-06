@@ -22,6 +22,7 @@ import { ExtensionDbLogins } from "./db-logins.js";
 import type { HostIsolation } from "./execution-realm.js";
 import { deploymentConfigIsolatable } from "./isolated/admission.js";
 import { readConfiguredExtensionPackage } from "./isolated/configured-package.js";
+import { unreviewedForcing } from "./isolated/tier.js";
 import {
   type ExtensionPackage,
   ExtensionPackageError,
@@ -132,6 +133,11 @@ export interface BootstrapReviewEntry {
   generation?: number;
   /** The live grant's authority, when granted (an `auto` one is refused in production). */
   authority?: GrantAuthority;
+  /**
+   * The generation of a live grant this revision's approval replaces: its grant no longer covers a
+   * full-access realm this host forces (isolation lost, a realm revoked), so it is approvable again.
+   */
+  replaces?: number;
   /**
    * The newest grant when it is no longer live (revoked or retired): bound by the batch hash, so a
    * hash taken before a revocation cannot reopen the revision without a new review.
@@ -613,7 +619,14 @@ export class BootstrapReviewService {
     );
     const reviewHash = revisionReviewHash(display);
     const live = await this.grants.live(revision);
-    if (live) {
+    // An automatic grant that does not count here (production, an official image) is no grant: the
+    // operator's approval retires it. A live grant that no longer covers a forced realm is
+    // replaced by a new approval.
+    const autoRefused = live?.authority === "auto" && autoGrantRefusal() !== undefined;
+    const uncovered =
+      live !== undefined &&
+      Object.keys(unreviewedForcing({ fullAccess: display.execution.realms }, live)).length > 0;
+    if (live && !autoRefused && !uncovered) {
       return {
         ...base,
         status: "granted",
@@ -621,6 +634,15 @@ export class BootstrapReviewService {
         reviewHash,
         generation: live.generation,
         authority: live.authority,
+      };
+    }
+    if (live) {
+      return {
+        ...base,
+        status: ungrantedStatus(display),
+        display,
+        reviewHash,
+        ...(uncovered && !autoRefused && { replaces: live.generation }),
       };
     }
     const newest = await this.grants.get(revision);
@@ -736,7 +758,7 @@ export class BootstrapReviewService {
       const revision = { plugin: e.name, version: e.version, sha512: e.sha512 };
       let grant: RevisionGrant;
       try {
-        grant = await this.grants.record({
+        const record = {
           revision,
           purposes: e.display.rows.map(({ key, zh, en }) => ({ key, zh, en })),
           realms: e.display.execution.realms,
@@ -745,7 +767,27 @@ export class BootstrapReviewService {
           source: SOURCE[via],
           publisher: { evidence: e.origin === "config" ? "none" : "pin_only" },
           approvedBy: null,
-        });
+        } satisfies NewRevisionGrant;
+        if (e.replaces !== undefined) {
+          // the live grant reviewed for a host that no longer forces the same realms: replaced by
+          // the operator's approval only, never automatically
+          if (via === "auto") {
+            skipped.push({
+              name: e.name,
+              version: e.version,
+              reason:
+                "its grant does not cover the full access this host forces; an operator approves it again",
+            });
+            continue;
+          }
+          const live = await this.grants.live(revision);
+          if (live?.generation !== e.replaces) {
+            throw new RevisionGrantError("conflict", "The live grant changed while reviewing it");
+          }
+          grant = await this.grants.replaceApprovalScope(record, live, undefined, { fresh: true });
+        } else {
+          grant = await this.grants.record(record);
+        }
       } catch (err) {
         if (err instanceof RevisionGrantError && err.code !== "invalid") {
           skipped.push({ name: e.name, version: e.version, reason: err.message });
