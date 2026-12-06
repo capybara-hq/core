@@ -12,6 +12,7 @@ import {
   type TestContainer,
   type TestS3,
 } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as bootstrapManifests from "../../../packages/kernel/src/extensions/bootstrap-extra.js";
 import { skillPlugin } from "../../../packages/kernel/test/catalog/packages.js";
@@ -221,109 +222,139 @@ describe("capybara bootstrap with a declarative entry (second pass)", () => {
     ]);
   });
 
-  it("installs the extensions, then imports the declarative and builtin plugins through the installed store", async () => {
-    const notes = await skillPlugin("notes", { version: "1.2.0" });
-    await writeFile(join(dir2, "notes-1.2.0.tgz"), notes);
-    // A builtin entry is left to the second pass (no failure, no warning) and is builtin there
-    const guide = await skillPlugin("guide", { version: "1.0.0" });
-    await writeFile(join(dir2, "guide-1.0.0.tgz"), guide);
-    const manifest = join(dir2, "bootstrap.json");
-    await writeFile(
-      manifest,
-      JSON.stringify(
-        fakeManifest([
-          ...boot.entries,
-          {
-            name: "notes",
-            source: "npm",
-            npm: "@capybara-hq/plugin-notes",
-            version: "1.2.0",
-            integrity: `sha512-${createHash("sha512").update(notes).digest("base64")}`,
-            required: false,
-          } satisfies BootstrapEntry,
-          {
-            name: "guide",
-            source: "npm",
-            npm: "@capybara-hq/plugin-guide",
-            version: "1.0.0",
-            integrity: `sha512-${createHash("sha512").update(guide).digest("base64")}`,
-            required: false,
-            builtin: true,
-          } satisfies BootstrapEntry,
-        ]),
-      ),
-    );
-    const testEnv = {
-      ...env(),
-      CAPYBARA_DB__URL: pg2.url,
-      CAPYBARA_EXTENSION_CONFIG: JSON.stringify({
-        [B]: {
-          endpoint: s3.endpoint,
-          region: s3.region,
-          bucket: s3.bucket,
-          accessKeyId: s3.accessKey,
-          secretAccessKey: s3.secretKey,
-          forcePathStyle: true,
-        },
-      }),
-    };
-    const paths = ["--dir", dir2, "--manifest", manifest];
-    // Approve the offline batch before installing it. The first pass still has no installed store.
-    await migrate(pg2.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
-    const review = await runCliInProcess(
-      ["bootstrap", "review", "--print-review", ...paths],
-      testEnv,
-    );
-    expect(review.code, review.stderr).toBe(0);
-    const hash = /^bootstrap:v1:[0-9a-f]{64}$/m.exec(review.stdout)?.[0];
-    if (!hash) throw new Error(`Missing bootstrap review hash: ${review.stdout}`);
-    const approval = await runCliInProcess(
-      ["bootstrap", "approve", "--review-hash", hash, ...paths],
-      testEnv,
-    );
-    expect(approval.code, approval.stderr).toBe(0);
-    expect(approval.stdout).toContain(`${B} ${B_V}: approved (grant generation 1)`);
-
-    // Substitute the image manifest for this test only. The CLI still checks that the
-    // installed store matches an exact pin before its setup can run in-process.
-    const loadManifest = bootstrapManifests.loadBootstrapManifest;
-    const builtin = vi
-      .spyOn(bootstrapManifests, "loadBootstrapManifest")
-      .mockImplementation((options) =>
-        loadManifest({ ...options, manifestFile: options.manifestFile ?? boot.manifest }),
+  // The store's grant comes from an operator's approval before the step, or, outside production,
+  // from autoApprove when the second pass opens the store (as a kernel start applies it)
+  it.each(["approved before", "autoApprove"] as const)(
+    "installs the extensions, then imports the declarative and builtin plugins through the installed store (%s)",
+    async (mode) => {
+      const notes = await skillPlugin("notes", { version: "1.2.0" });
+      await writeFile(join(dir2, "notes-1.2.0.tgz"), notes);
+      // A builtin entry is left to the second pass (no failure, no warning) and is builtin there
+      const guide = await skillPlugin("guide", { version: "1.0.0" });
+      await writeFile(join(dir2, "guide-1.0.0.tgz"), guide);
+      const manifest = join(dir2, "bootstrap.json");
+      await writeFile(
+        manifest,
+        JSON.stringify(
+          fakeManifest([
+            ...boot.entries,
+            {
+              name: "notes",
+              source: "npm",
+              npm: "@capybara-hq/plugin-notes",
+              version: "1.2.0",
+              integrity: `sha512-${createHash("sha512").update(notes).digest("base64")}`,
+              required: false,
+            } satisfies BootstrapEntry,
+            {
+              name: "guide",
+              source: "npm",
+              npm: "@capybara-hq/plugin-guide",
+              version: "1.0.0",
+              integrity: `sha512-${createHash("sha512").update(guide).digest("base64")}`,
+              required: false,
+              builtin: true,
+            } satisfies BootstrapEntry,
+          ]),
+        ),
       );
-    const r = await runCliInProcess(["bootstrap", ...paths], testEnv).finally(() =>
-      builtin.mockRestore(),
-    );
-    expect(r.code, r.stderr).toBe(0);
-    expect(r.stdout).toContain(`${A} ${A_V}: installed\n`);
-    expect(r.stdout).toContain(`${B} ${B_V}: installed\n`);
-    expect(r.stdout).toContain("notes 1.2.0: imported into the catalog\n");
-    expect(r.stdout).toContain("guide 1.0.0: imported into the catalog\n");
-    // notes fails the first pass (no object store yet) and is logged; guide is never tried there
-    const out = `${r.stdout}${r.stderr}`;
-    expect(out).toContain('"plugin":"notes"');
-    expect(out).not.toContain('"plugin":"guide"');
-    const raw = createDb(pg2.url, 1);
-    try {
-      const db = kernelDb(raw);
-      expect(
-        await db.selectFrom("bootstrap_runs").select("manifest_sha256").execute(),
-      ).toHaveLength(1);
-      expect(
-        await db.selectFrom("catalog_items").select("name").where("name", "=", "notes").execute(),
-      ).toHaveLength(1);
-      expect(
-        await db
-          .selectFrom("catalog_items")
-          .select(["builtin", "scope", "disabled"])
-          .where("name", "=", "guide")
-          .execute(),
-      ).toEqual([{ builtin: true, scope: "all", disabled: false }]);
-    } finally {
-      await raw.destroy();
-    }
-  }, 180_000);
+      // each mode on its own database of the same server
+      const dbName = mode === "autoApprove" ? "bootstrap_auto" : undefined;
+      if (dbName !== undefined) {
+        const admin = createDb(pg2.url, 1);
+        try {
+          await sql.raw(`CREATE DATABASE ${dbName}`).execute(admin);
+        } finally {
+          await admin.destroy();
+        }
+      }
+      const dbUrl =
+        dbName === undefined ? pg2.url : pg2.url.replace(/\/[^/?]+(\?|$)/, `/${dbName}$1`);
+      const testEnv = {
+        ...env(),
+        CAPYBARA_DB__URL: dbUrl,
+        ...(mode === "autoApprove" && { CAPYBARA_EXTENSION_PERMISSIONS__AUTO_APPROVE: "true" }),
+        CAPYBARA_EXTENSION_CONFIG: JSON.stringify({
+          [B]: {
+            endpoint: s3.endpoint,
+            region: s3.region,
+            bucket: s3.bucket,
+            accessKeyId: s3.accessKey,
+            secretAccessKey: s3.secretKey,
+            forcePathStyle: true,
+          },
+        }),
+      };
+      const paths = ["--dir", dir2, "--manifest", manifest];
+      await migrate(dbUrl, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+      // Approve the offline batch before installing it. The first pass still has no installed store.
+      if (mode === "approved before") {
+        const review = await runCliInProcess(
+          ["bootstrap", "review", "--print-review", ...paths],
+          testEnv,
+        );
+        expect(review.code, review.stderr).toBe(0);
+        const hash = /^bootstrap:v1:[0-9a-f]{64}$/m.exec(review.stdout)?.[0];
+        if (!hash) throw new Error(`Missing bootstrap review hash: ${review.stdout}`);
+        const approval = await runCliInProcess(
+          ["bootstrap", "approve", "--review-hash", hash, ...paths],
+          testEnv,
+        );
+        expect(approval.code, approval.stderr).toBe(0);
+        expect(approval.stdout).toContain(`${B} ${B_V}: approved (grant generation 1)`);
+      }
+
+      // Substitute the image manifest for this test only. The CLI still checks that the
+      // installed store matches an exact pin before its setup can run in-process.
+      const loadManifest = bootstrapManifests.loadBootstrapManifest;
+      const builtin = vi
+        .spyOn(bootstrapManifests, "loadBootstrapManifest")
+        .mockImplementation((options) =>
+          loadManifest({ ...options, manifestFile: options.manifestFile ?? boot.manifest }),
+        );
+      const r = await runCliInProcess(["bootstrap", ...paths], testEnv).finally(() =>
+        builtin.mockRestore(),
+      );
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.stdout).toContain(`${A} ${A_V}: installed\n`);
+      expect(r.stdout).toContain(`${B} ${B_V}: installed\n`);
+      expect(r.stdout).toContain("notes 1.2.0: imported into the catalog\n");
+      expect(r.stdout).toContain("guide 1.0.0: imported into the catalog\n");
+      // notes fails the first pass (no object store yet) and is logged; guide is never tried there
+      const out = `${r.stdout}${r.stderr}`;
+      expect(out).toContain('"plugin":"notes"');
+      expect(out).not.toContain('"plugin":"guide"');
+      const raw = createDb(dbUrl, 1);
+      try {
+        const db = kernelDb(raw);
+        if (mode === "autoApprove") {
+          expect(
+            await db
+              .selectFrom("extension_revision_grants")
+              .select(["plugin", "source"])
+              .where("plugin", "=", B)
+              .execute(),
+          ).toEqual([{ plugin: B, source: "auto" }]);
+        }
+        expect(
+          await db.selectFrom("bootstrap_runs").select("manifest_sha256").execute(),
+        ).toHaveLength(1);
+        expect(
+          await db.selectFrom("catalog_items").select("name").where("name", "=", "notes").execute(),
+        ).toHaveLength(1);
+        expect(
+          await db
+            .selectFrom("catalog_items")
+            .select(["builtin", "scope", "disabled"])
+            .where("name", "=", "guide")
+            .execute(),
+        ).toEqual([{ builtin: true, scope: "all", disabled: false }]);
+      } finally {
+        await raw.destroy();
+      }
+    },
+    180_000,
+  );
 });
 
 /**

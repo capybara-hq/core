@@ -4,7 +4,7 @@
   "reviewContract": 1,
   "catalog": 3,
   "reviews": {
-    "not_configured": "bootstrap:v1:6cfa5c985e2757e191b51a114e72d5ad29184d89555bd3bfb1663b0e5ec645f4",
-    "available": "bootstrap:v1:e1d8f3bbeee78378c4d61af72de3f23477980b55d877a72d8e1e20e91ee5c72f"
+    "not_configured": "bootstrap:v1:35656df4fcee911d906bb03cf29908e93c7f572946c3d3747f756e6494afe2d1",
+    "available": "bootstrap:v1:469aa04210e9bb24113d2a8a28169d5d5905aa6b2f773202f4faa931af917078"
   }
 }

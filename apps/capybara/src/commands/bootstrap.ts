@@ -157,6 +157,29 @@ export async function runBootstrap(
           },
         );
       }
+      // The second pass uses the object store the first installed, opened with the CLI context:
+      // the batch's grants (preseed, autoApprove) are applied in a context of their own first, so
+      // the store's revision may serve it. Without either the store waits for `capybara bootstrap
+      // approve`, and the entries needing it stay optional failures the next bootstrap or start
+      // retries.
+      await withOpened(
+        log,
+        env,
+        (config) => openCatalogCli(config, log),
+        async (cli) => {
+          const extraManifest = bootstrapExtraManifestOf(cli.config, opts.extraManifest);
+          const manifest = await loadBootstrapManifest({
+            ...(opts.manifest !== undefined && { manifestFile: opts.manifest }),
+            ...(extraManifest !== undefined && { extraManifest }),
+          });
+          // as at a kernel start: the preseed, or autoApprove outside production
+          await cli.bootstrapReview.atStart({
+            manifest,
+            dir: bootstrapDirOf(cli.config, opts.dir),
+            declared: true,
+          });
+        },
+      );
       try {
         results = await pass(e.results, e.packages);
       } catch (e2) {
