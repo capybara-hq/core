@@ -466,22 +466,45 @@ describe("targets and the first message", () => {
   });
 
   it("a target call's person handle is refused after the call settles", async () => {
-    const seen: { method: string; person: unknown; live: ReturnType<typeof personOf> }[] = [];
+    const seen: {
+      method: FakeTargetCall["method"];
+      conversationId: unknown;
+      person: unknown;
+      live: ReturnType<typeof personOf>;
+    }[] = [];
     setFakeTargetOnCall((method, args) => {
-      seen.push({ method, person: args.person, live: personOf(args.person) });
+      seen.push({
+        method,
+        conversationId: args.conversationId,
+        person: args.person,
+        live: personOf(args.person),
+      });
     });
     const id = await startConversation("handle");
     // the call settled once the cursor moved past its message
     await waitFor(async () => (await deliveredSeq(id)) === "1", 30_000, "the start settled");
-    const start = seen.find((s) => s.method === "start");
-    // live during the call, for the owner and bound to the conversation's device (none here)
+    const start = seen.find((s) => s.method === "start" && s.conversationId === id);
+    // The start handle belongs to the owner and is bound to the conversation's device.
     expect(start?.live).toEqual({ orgId, accountId: ownerId, deviceId: device });
     expect(personOf(start?.person)).toBeNull();
-    // the targets route's handle: the caller's, bound to no device in particular, also ended
+    // Deliver a device-bound call after resetting the probe, before the targets call is recorded.
+    hold = true;
+    const queued = await send(id, { text: "queued", clientMessageId: randomUUID() });
+    expect(queued.statusCode, queued.body).toBe(202);
     seen.length = 0;
-    await owner({ method: "GET", url: `/api/v1/orgs/${orgId}/conversation-targets` });
-    expect(seen[0]?.live).toEqual({ orgId, accountId: ownerId });
-    expect(personOf(seen[0]?.person)).toBeNull();
+    await release();
+    await waitFor(async () => (await deliveredSeq(id)) === "2");
+    const sent = seen.find((s) => s.method === "send" && s.conversationId === id);
+    expect(sent?.live).toEqual({ orgId, accountId: ownerId, deviceId: device });
+
+    const listed = await owner({
+      method: "GET",
+      url: `/api/v1/orgs/${orgId}/conversation-targets`,
+    });
+    expect(listed.statusCode, listed.body).toBe(200);
+    const targets = seen.find((s) => s.method === "targets");
+    expect(targets?.live).toEqual({ orgId, accountId: ownerId });
+    expect(personOf(targets?.person)).toBeNull();
   });
 });
 
