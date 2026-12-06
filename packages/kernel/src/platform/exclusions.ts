@@ -78,6 +78,12 @@ export const PLATFORM_EXCLUSIONS: readonly {
       "Human security consent: a person approves an extension revision's permission review, full access included with one acknowledgement per realm; refused unattended",
   },
   {
+    route: "POST /api/v1/admin/extension-permissions/:name/restore",
+    category: "human-only",
+    reason:
+      "Human security consent: restoring revoked permissions widens an extension grant, with fresh acknowledgement of any restored full-access realm",
+  },
+  {
     route: "POST /api/v1/admin/extensions/:name/install",
     category: "human-only",
     reason:

@@ -14,7 +14,12 @@ import {
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { vi } from "vitest";
-import { closeKernelApp, KERNEL_FIXTURE_TRUST, startKernelApp } from "../../src/app.js";
+import {
+  closeKernelApp,
+  KERNEL_FIXTURE_TRUST,
+  kernelAppHttp,
+  startKernelApp,
+} from "../../src/app.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
@@ -35,8 +40,9 @@ import { createLogger } from "../../src/log.js";
 import type { KernelOverride } from "../../src/overrides.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { databaseHandles } from "./database.js";
+import { accountsFor } from "./identity.js";
 import { pluginTgz } from "./plugin-packages.js";
-import { runConfig } from "./runs.js";
+import { PW, type Req, runConfig, session } from "./runs.js";
 
 /**
  * Two replicas serving one in-process extension under a revision grant, for the revocation
@@ -310,6 +316,17 @@ export async function startRevocationReplicas(opts: { enforce: boolean; inflight
       /** The sibling's tool registry (extension tools run through the instance's tracker). */
       siblingTools: second.get(ToolRegistry),
       revocations: first.get(ExtensionRevocations),
+      async adminSession(): Promise<{ account: { id: string }; request: Req }> {
+        const login = "restore-admin";
+        const account = await accountsFor(db).createLocal({
+          login,
+          password: PW,
+          displayName: "Restore admin",
+          superAdmin: true,
+        });
+        const request = await session({ http: kernelAppHttp(first) }, login);
+        return { account, request };
+      },
       sibling,
       siblingCtx,
       dropped,

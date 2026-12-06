@@ -7,6 +7,7 @@ import type { ConfigIssue, JsonSchema } from "./json-schema";
 import type {
   ExtensionPermissionApproval,
   ExtensionPermissionApprovalResult,
+  ExtensionPermissionRestore,
   ExtensionPermissionReview,
   TargetApprovalScope,
 } from "./permission-review";
@@ -373,6 +374,9 @@ export const getExtensionPermissionReview = (name: string, scope?: TargetApprova
 
 export const approveExtension = (name: string, body: ExtensionPermissionApproval) =>
   apiFetch<ExtensionPermissionApprovalResult>(`${extensionPermissions(name)}/approve`, post(body));
+
+export const restoreExtensionPermissions = (name: string, body: ExtensionPermissionRestore) =>
+  apiFetch<{ restored: string[] }>(`${extensionPermissions(name)}/restore`, post(body));
 
 export const enableExtension = (name: string) =>
   apiFetch<AdminExtension>(`${one(name)}/enable`, post());

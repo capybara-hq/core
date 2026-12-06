@@ -147,6 +147,18 @@ export function isLive(state: RevisionGrantState): boolean {
   return state === "approved" || state === "partially_revoked";
 }
 
+/** A whole-grant revocation stops every remaining key and requires a new review. */
+export function canRestoreRevisionKeys(
+  grant: Pick<RevisionGrant, "state" | "keys" | "disabledKeys" | "retiredKeys">,
+): boolean {
+  return (
+    isLive(grant.state) ||
+    (grant.state === "revoked" &&
+      grant.disabledKeys.length > 0 &&
+      effectiveKeys(grant).length === 0)
+  );
+}
+
 export type RevisionGrantErrorCode =
   | "invalid"
   | "conflict"
@@ -707,7 +719,12 @@ export class ExtensionRevisionGrants {
       .executeTakeFirst();
     const restorable =
       row !== undefined &&
-      (isLive(row.state) || (row.state === "revoked" && row.disabled_keys.length > 0));
+      canRestoreRevisionKeys({
+        state: row.state,
+        keys: row.keys,
+        disabledKeys: row.disabled_keys,
+        retiredKeys: row.retired_keys,
+      });
     if (
       !row ||
       !restorable ||

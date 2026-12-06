@@ -339,7 +339,7 @@ export function assertReviewConfirmable(review: RevisionReview): void {
 
 /** Requires an acknowledgement bound to the prepared review and naming exactly its realms. */
 export function checkAcknowledgement(
-  review: RevisionReview,
+  review: Pick<RevisionReview, "hash" | "acknowledge">,
   ack: FullAccessAcknowledgement | undefined,
 ): void {
   if (ack !== undefined && ack.reviewHash !== review.hash) {

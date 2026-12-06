@@ -1,5 +1,6 @@
 import { Redis } from "ioredis";
 import { expect, it } from "vitest";
+import type { PermissionReviewView } from "../../src/extensions/permissions.schemas.js";
 import { REVOCATION_FIXTURE, startRevocationReplicas } from "../helpers/revocation-replicas.js";
 
 /**
@@ -84,6 +85,47 @@ it("enforces each revocation on a sibling that dropped the hint within 5 s", asy
     await expect.poll(() => r.dropped.mock.calls.length).toBeGreaterThan(0);
   } finally {
     redis.disconnect();
+    await r.close();
+  }
+});
+
+it("restores a reviewed permission through the admin API on a second replica within five seconds", async () => {
+  const r = await startRevocationReplicas({ enforce: true });
+  try {
+    const { account, request } = await r.adminSession();
+    const key = "permissions.bus";
+    const path = `/api/v1/admin/extension-permissions/${REVOCATION_FIXTURE}`;
+    await r.revocations.revokeKeys(r.revision, [key], { accountId: account.id });
+    const useBus = async () => {
+      try {
+        await r.siblingCtx.bus.publish("restore-check", {});
+        return "available";
+      } catch (err) {
+        return (err as Error).name;
+      }
+    };
+    await expect.poll(useBus, { timeout: 5_000 }).toBe("ExtensionPermissionError");
+    const response = await request({ method: "GET", url: `${path}/review` });
+    expect(response.statusCode, response.body).toBe(200);
+    const { revision, restoration } = response.json() as PermissionReviewView;
+    if (!restoration) throw new Error("The review must include the revoked bus key");
+    const start = performance.now();
+    const restored = await request({
+      method: "POST",
+      url: `${path}/restore`,
+      payload: {
+        revision,
+        generation: restoration.generation,
+        disabledKeys: restoration.disabledKeys,
+        reviewHash: restoration.hash,
+        keys: [key],
+      },
+    });
+    expect(restored.statusCode, restored.body).toBe(200);
+    await expect.poll(useBus, { timeout: 5_000 }).toBe("available");
+    expect(performance.now() - start).toBeLessThan(5_000);
+    expect(r.dropped).toHaveBeenCalled();
+  } finally {
     await r.close();
   }
 });

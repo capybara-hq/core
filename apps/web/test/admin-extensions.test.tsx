@@ -1900,6 +1900,60 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     expect(screen.queryByText(en.extensionPage.followsPackage)).toBeNull();
   });
 
+  it("restores one revoked key or confirms full access before restoring the reviewed batch", async () => {
+    const server = "execution.full-access:server";
+    const cache = "permissions.kv";
+    const reviewHash = `restore:v1:${"b".repeat(64)}`;
+    let restoration:
+      | undefined
+      | {
+          hash: string;
+          generation: number;
+          disabledKeys: string[];
+          choices: { key: string; realm?: "server" }[];
+        } = {
+      hash: reviewHash,
+      generation: 1,
+      disabledKeys: [server, cache],
+      choices: [{ key: server, realm: "server" }, { key: cache }],
+    };
+    const calls = detailRoutes(plugin(), {
+      "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+      [`GET ${PERMISSION_API}/review`]: () => json(200, { ...permissionReview([]), restoration }),
+      [`POST ${PERMISSION_API}/restore`]: () => {
+        restoration = undefined;
+        return json(200, { restored: [server, cache] });
+      },
+    });
+    await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
+    const user = userEvent.setup();
+    const single = await screen.findByRole("button", { name: `Restore ${cache}` });
+    await user.click(single);
+    let dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: en.common.cancel }));
+    await user.click(screen.getByRole("button", { name: "Restore all revoked keys" }));
+    dialog = await screen.findByRole("dialog");
+    const confirm = within(dialog).getByRole("button", { name: "Restore permissions" });
+    expect(confirm).toBeDisabled();
+    expect(calls.some((call) => call.url.endsWith("/restore"))).toBe(false);
+    await user.click(within(dialog).getByRole("checkbox"));
+    await user.click(confirm);
+    await vi.waitFor(() => {
+      expect(calls.find((call) => call.url.endsWith("/restore"))?.body).toEqual({
+        revision,
+        reviewHash,
+        generation: 1,
+        disabledKeys: [server, cache],
+        keys: [server, cache],
+        fullAccessAcknowledgement: { reviewHash, realms: ["server"] },
+      });
+    });
+    await vi.waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Restore all revoked keys" })).toBeNull(),
+    );
+  });
+
   it("approves the exact revision with one acknowledgement naming every realm, in the action row (#1512)", async () => {
     const calls = detailRoutes(plugin(), {
       "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
