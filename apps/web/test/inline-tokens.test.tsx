@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { draftKey, refusedTokens } from "../src/components/conversation/ComposerBar";
@@ -30,6 +30,7 @@ import {
   userMsg,
 } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
+import { preloadRoute } from "./support/query";
 
 /**
  * Composer inline tokens (spec 2026-11-28, plan Task T9b): `@` and `/` picks are inline tokens in
@@ -132,6 +133,10 @@ async function mentionSlack(before: string, after: string) {
   typeComposer(after);
 }
 
+// The routes' page modules load outside the 5 s per-test timeout: the first test rendering a
+// route does not pay Vite's cold transform under parallel load (issue #1582).
+beforeAll(() => preloadRoute("/chat/c1"));
+
 beforeEach(() => {
   params.conversationId = "c1";
   resetNavigation("/chat/c1");
@@ -201,8 +206,12 @@ describe("composer tokens", () => {
     // connector's resources
     await vi.waitFor(() => expect(draftText()).toBe("@"));
     await within(await menu()).findByRole("option", { name: /general/ });
-    expect(calls.some((c) => c.url === `${ORG}/connectors/resources?connectorId=${SLACK}`)).toBe(
-      true,
+    // under parallel load the option was seen before the connector's own read was recorded
+    // (#1582): the read is waited for, not checked the instant the option shows
+    await vi.waitFor(() =>
+      expect(calls.some((c) => c.url === `${ORG}/connectors/resources?connectorId=${SLACK}`)).toBe(
+        true,
+      ),
     );
     pressComposer("Enter");
     expect(screen.getByRole("img", { name: "Resource: general" })).toBeTruthy();

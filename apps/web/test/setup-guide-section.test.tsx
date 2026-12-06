@@ -1,13 +1,14 @@
 import { findNestedBoxes } from "@capybara-hq/design/reference";
 import { act, cleanup, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { setupGuideQuery } from "../src/lib/query/setup";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
+import { enter } from "./support/input";
 import { resetNavigation, router } from "./support/navigation";
-import { renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteWithCache } from "./support/query";
 import { pickOption } from "./support/select";
 
 // Markdown setup guides on the channel pages (setup guides v2 spec §7.3, §8, §9.2, §11).
@@ -150,6 +151,10 @@ const g = zh.setupGuide;
 const names = (template: string, ...n: string[]) =>
   template.replace("{names}", n.map((x) => `{{${x}}}`).join(", "));
 
+// The routes' page modules load outside the 5 s per-test timeout: the first test rendering a
+// route does not pay Vite's cold transform under parallel load (issue #1582).
+beforeAll(() => preloadRoute("/channels/new", "/channels/ch1", "/devices"));
+
 beforeEach(() => resetNavigation("/channels"));
 afterEach(() => {
   cleanup();
@@ -203,7 +208,8 @@ describe("新建渠道: 接入指南 once the plugin is picked", () => {
     expect(screen.queryByRole("link", { name: /evil/ })).toBeNull();
     // the code block with its title; the name typed so far fills it (sent as `name`)
     expect(screen.getByText("manifest.socket.yaml")).toBeTruthy();
-    await user.type(
+    await enter(
+      user,
       screen.getByRole("textbox", { name: new RegExp(`^${zh.channels.form.nameLabel}`) }),
       "Sales",
     );
@@ -259,11 +265,12 @@ describe("新建渠道: 接入指南 once the plugin is picked", () => {
     // long connection: the app token is drawn and required, the signing secret is not drawn
     expect(screen.getByLabelText(/^App token/)).toBeTruthy();
     expect(screen.queryByLabelText(/^Signing secret/)).toBeNull();
-    await user.type(
+    await enter(
+      user,
       screen.getByRole("textbox", { name: new RegExp(`^${zh.channels.form.nameLabel}`) }),
       "Sales",
     );
-    await user.type(screen.getByLabelText(/^Bot token/), "xoxb-1");
+    await enter(user, screen.getByLabelText(/^Bot token/), "xoxb-1");
     await pickOption(
       screen.getByRole("combobox", { name: new RegExp(`^${zh.channels.form.agentLabel}`) }),
       "ag1",
@@ -272,14 +279,14 @@ describe("新建渠道: 接入指南 once the plugin is picked", () => {
     const submit = screen.getByRole("button", { name: zh.channels.form.submit });
     // the app token is still missing
     expect(submit.hasAttribute("disabled")).toBe(true);
-    await user.type(screen.getByLabelText(/^App token/), "xapp-1");
+    await enter(user, screen.getByLabelText(/^App token/), "xapp-1");
     await vi.waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
     // webhook: the signing secret instead (the app token typed is kept, but not sent)
     await user.click(screen.getByRole("radio", { name: g.modes.webhook }));
     expect(await screen.findByLabelText(/^Signing secret/)).toBeTruthy();
     expect(screen.queryByLabelText(/^App token/)).toBeNull();
     await vi.waitFor(() => expect(submit.hasAttribute("disabled")).toBe(true));
-    await user.type(screen.getByLabelText(/^Signing secret/), "sig-1");
+    await enter(user, screen.getByLabelText(/^Signing secret/), "sig-1");
     await vi.waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
     await user.click(submit);
     await vi.waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
@@ -685,7 +692,8 @@ describe("channel detail: 接入指南 and the drift notice", () => {
   it("ask an agent before saving: the name typed so far, no target yet", async () => {
     const { user } = await openNewChannel();
     await screen.findByText("manifest.socket.yaml");
-    await user.type(
+    await enter(
+      user,
       screen.getByRole("textbox", { name: new RegExp(`^${zh.channels.form.nameLabel}`) }),
       "Sales",
     );

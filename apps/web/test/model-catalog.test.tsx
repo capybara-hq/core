@@ -2,7 +2,7 @@ import { cleanup, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { useSelection } from "../src/components/conversation/useSelection";
@@ -10,9 +10,10 @@ import { ModelCatalog } from "../src/components/ModelCatalog";
 import { listModels, type ModelInfo, type ModelKind } from "../src/lib/agents";
 import { type AdminModelInfo, pickerOptions, targetName } from "../src/lib/models";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
+import { enter } from "./support/input";
 import { modelServiceExtension } from "./support/model-services";
 import { resetNavigation } from "./support/navigation";
-import { renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteWithCache } from "./support/query";
 import { renderPage } from "./support/render";
 import { optionValues, pickOption } from "./support/select";
 
@@ -57,6 +58,17 @@ function generated(disabled: string[] = []) {
 }
 
 const regionOf = (kind: string) => within(screen.getByRole("region", { name: kind }));
+
+// The routes' page modules load outside the 5 s per-test timeout: the first test rendering a
+// route does not pay Vite's cold transform under parallel load (issue #1582).
+beforeAll(() =>
+  preloadRoute(
+    "/admin/models",
+    "/admin/models/alpha",
+    "/settings/models",
+    "/settings/models/alpha",
+  ),
+);
 
 beforeEach(() => {
   resetNavigation("/settings/models");
@@ -116,7 +128,7 @@ describe("ModelCatalog", () => {
     expect(within(chat).getAllByRole("row")).toHaveLength(21);
 
     // The search narrows every kind; a kind without a match disappears
-    await user.type(screen.getByRole("textbox", { name: en.models.catalog.search }), "chat-7");
+    await enter(user, screen.getByRole("textbox", { name: en.models.catalog.search }), "chat-7");
     // chat-7, chat-70..chat-79
     expect(regionOf(k.chat).getByText("11")).toBeTruthy();
     expect(screen.queryByRole("region", { name: k.embedding })).toBeNull();
@@ -209,7 +221,7 @@ describe("bulk follows the rows on screen", () => {
     renderPage(
       <ModelCatalog provider="big" title="Big" models={generated(["emb-3"])} onChange={onChange} />,
     );
-    await user.type(screen.getByRole("textbox", { name: en.models.catalog.search }), "chat-7");
+    await enter(user, screen.getByRole("textbox", { name: en.models.catalog.search }), "chat-7");
     const chat = regionOf(en.models.kind.chat);
     expect(chat.getByText("11")).toBeTruthy();
     await user.click(chat.getByRole("button", { name: en.models.catalog.turnAllOff }));
@@ -584,7 +596,7 @@ describe("the models pages' tabs and provider selection", () => {
     const input = await screen.findByRole("textbox", { name: p.input });
     expect(screen.queryByRole("textbox", { name: p.output })).toBeNull();
     await user.clear(input);
-    await user.type(input, "0.75");
+    await enter(user, input, "0.75");
     await user.click(
       screen.getByRole("button", { name: p.saveLabel.replace("{model}", "Embed One") }),
     );
@@ -605,7 +617,8 @@ describe("the models pages' tabs and provider selection", () => {
     adminMixed();
     await renderRouteWithCache("/admin/models/mixed", lastStubRoutes());
     const user = userEvent.setup();
-    await user.type(
+    await enter(
+      user,
       await screen.findByRole("textbox", { name: en.models.catalog.search }),
       "zzz-nothing",
     );
