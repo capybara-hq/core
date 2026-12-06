@@ -938,12 +938,13 @@ export class PlatformPluginUpdater {
           if (!r.enabled) leftDisabled = r.note;
         }
       }
-      // Load the installed revision outside the transaction. Carry the acknowledged review
-      // through installation so a replica's automatic promotion cannot rebase its previous grant.
+      // Carry the acknowledged review rebuilt under the install lock into the approval
+      // transaction. Load the installed package outside that transaction without rebasing
+      // the review's previous grant after a replica's automatic promotion.
       let approval: PreparedApproval | undefined;
       if (ack !== undefined) {
         if (!ext?.sha256 || acknowledgedReview === undefined) {
-          throw ackInvalid("this update installs no extension revision to acknowledge");
+          throw new Error("Catalog update lost its checked approval target");
         }
         approval = await this.permissions.prepareApproval(
           checked.name,
