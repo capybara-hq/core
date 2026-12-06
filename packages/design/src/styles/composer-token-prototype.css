@@ -1,0 +1,54 @@
+/* Comparison only. This attribute is set by /dev/ui/pages/proto-token-polish. */
+[data-composer-token-prototype] {
+  max-width: var(--cb-layout-content);
+  margin-inline: auto;
+  padding: var(--cb-space-6);
+}
+
+[data-composer-token-prototype-grid] {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--cb-space-6);
+}
+
+@media (max-width: 840px) {
+  [data-composer-token-prototype-grid] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media not all and (min-width: 600px) {
+  [data-composer-token-prototype] {
+    padding: var(--cb-space-4);
+  }
+}
+
+[data-composer-token-prototype-appearance="soft"] {
+  --cb-prototype-token-fill: var(--cb-hover);
+}
+
+[data-composer-token-prototype-appearance]:not([data-composer-token-prototype-appearance="current"])
+  .cb-inline-token {
+  background: var(--cb-prototype-token-fill, transparent);
+  box-shadow: inset 0 0 0 1px var(--cb-line-card);
+  padding-inline: calc(var(--cb-space-1) * 1.5);
+  font-family: var(--cb-font);
+  font-size: var(--cb-type-prose-small-size);
+  font-weight: 500;
+}
+
+[data-composer-token-prototype-appearance]:not([data-composer-token-prototype-appearance="current"])
+  .cb-inline-token[data-selected="true"] {
+  background: var(--cb-selected);
+}
+
+[data-composer-token-prototype-appearance]:not([data-composer-token-prototype-appearance="current"])
+  .cb-inline-token-mark:has(> .cb-mark-image) {
+  background: transparent;
+}
+
+[data-composer-token-prototype-appearance]:not([data-composer-token-prototype-appearance="current"])
+  .cb-inline-token-host
+  + .cb-inline-token-host {
+  margin-inline-start: var(--cb-space-1);
+}
