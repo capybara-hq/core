@@ -61,6 +61,9 @@ export const PAGE_ROUTES = [
   "pages/member-profile",
   // the composer's model picker drawn open, a model off in the org asked for ("Ask to turn on")
   "pages/member-model-picker",
+  // a plugin package page and its extension page as a member reads them (no switch, no config)
+  "pages/member-plugin",
+  "pages/member-extension",
   // the org admin pages of phase 2 (`admin-pages.tsx`)
   "pages/org-members",
   "pages/org-tokens",
@@ -69,9 +72,10 @@ export const PAGE_ROUTES = [
   "pages/org-plugins",
   "pages/org-appearance",
   "pages/org-models",
-  // the Plugins surface's detail: Overview, the Extension tab, a deployment extension's page
+  // the Plugins surface's detail: a package's overview, its extension's page, a deployment
+  // extension's page
   "pages/org-plugin",
-  "pages/org-plugin-extension",
+  "pages/org-extension",
   "pages/plugin-full-access-disclosure",
   "pages/org-deployment-extension",
   "pages/org-slack-extension",

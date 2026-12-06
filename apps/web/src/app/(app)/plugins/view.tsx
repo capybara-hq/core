@@ -60,9 +60,10 @@ import { useErrorMessage } from "../../../lib/use-error-message";
 import NotFound from "../not-found";
 
 /**
- * `/plugins`: the org admin's one Plugins surface (org usability spec "One Plugins management
- * surface"; members and guests get the no-access state, and the route table prefetches nothing for
- * them). A record list (ListPage + DataTable) of the plugins the platform offers this org: Package
+ * `/plugins`: the org's one Plugins surface (org usability spec "One Plugins management
+ * surface"): org admins manage it, members read it (a row opens the plugin's page, read-only;
+ * no upload, market or admin sections), guests get the no-access state and the route table
+ * prefetches nothing for them. A record list (ListPage + DataTable) of the plugins the platform offers this org: Package
  * (icon, name, what it brings), Availability (built in, all organizations, the organization's
  * choice, this organization's upload) and Status (a builtin row's disabled switch, "Built in · locked on";
  * Enabled / Off; Setup failed links to the detail with the error; a pending request). A row opens
@@ -265,7 +266,7 @@ function PluginList({
   orgId: string;
   header: Parameters<typeof ListPage>[0]["header"];
   sectionNav: NonNullable<Parameters<typeof ListPage>[0]["sectionNav"]>;
-  /** An org admin: rows open the plugin's detail and the management sections show. */
+  /** An org admin: the status links and the management sections show. */
   manage: boolean;
   items: OrgCatalogItem[];
   extensions: OrgExtension[] | undefined;
@@ -364,9 +365,8 @@ function PluginList({
           rowKey={(i) => i.id}
           rowLabel={(i) => displayNameOf(i, locale)}
           rowHeight="roomy"
-          {...(manage
-            ? { onOpen: (i: OrgCatalogItem) => router.push(`/plugins/${encodeURIComponent(i.id)}`) }
-            : {})}
+          // a member opens it too: the plugin page is read-only for members (spec §1 "Members")
+          onOpen={(i: OrgCatalogItem) => router.push(`/plugins/${encodeURIComponent(i.id)}`)}
           empty={{ title: t("empty") }}
           {...(query !== "" && items.length > 0
             ? { noResults: { description: t("noResults", { query }), onClear: clearSearch } }

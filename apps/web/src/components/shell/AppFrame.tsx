@@ -45,7 +45,7 @@ import { usePreferences } from "../../lib/preferences";
 import { retryOnMountOf } from "../../lib/query/client";
 import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
-import { matchRoute } from "../../lib/query/routes";
+import { desktopOnlyFor, matchRoute } from "../../lib/query/routes";
 import { meQuery, readinessQuery } from "../../lib/query/shell";
 import { markSigningOut, resetSession } from "../../lib/query/workspace";
 import { HOME_PATH, onboardingConversationPath } from "../../lib/routes";
@@ -454,8 +454,10 @@ function ShellFrame({
       : commands;
   // A management page is desktop-only on touch (plan Task 29): the shell shows the notice there.
   const notice = useDesktopOnlyNotice(pathname);
+  // role-aware: a page members read is desktop-only for org admins alone
+  const route = matchRoute(pathname);
   const desktopOnly: DesktopOnlyNoticeProps | undefined =
-    matchRoute(pathname)?.entry.desktopOnly === true ? notice : undefined;
+    route !== null && desktopOnlyFor(route.entry, me) ? notice : undefined;
 
   const [switching, setSwitching] = useState(false);
   const [refreshing, startRefresh] = useTransition();

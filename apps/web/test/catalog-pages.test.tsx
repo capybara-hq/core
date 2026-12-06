@@ -1,4 +1,9 @@
-import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
+import {
+  describeMixedSection,
+  describeNestedBox,
+  findMixedSections,
+  findNestedBoxes,
+} from "@capybara-hq/design/reference";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createTranslator } from "next-intl";
@@ -547,7 +552,7 @@ describe("/plugins: the org admin's table of plugins", () => {
     expect(screen.getByRole("button", { name: en.plugins.upload.action })).toBeTruthy();
   });
 
-  it("a member reads the table without upload, the market tab, row links or the admin sections", async () => {
+  it("a member reads the table without upload, the market tab, status links or the admin sections", async () => {
     const browser = stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem()] }) });
     const { calls } = await renderPlugins({ me: MEMBER });
     expect(await screen.findByRole("table")).toBeTruthy();
@@ -562,6 +567,16 @@ describe("/plugins: the org admin's table of plugins", () => {
     const admin = (c: { url: string }) =>
       /\/(marketplaces|extension-points|file-previewers)/.test(c.url);
     expect([...calls, ...browser].filter(admin)).toEqual([]);
+  });
+
+  it("a member's row opens the plugin's page, which members read (spec §1 \"Members\")", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem({ id: "a", name: "notes" })] }),
+    });
+    await renderPlugins({ me: MEMBER });
+    const table = await screen.findByRole("table", { name: en.plugins.title });
+    await userEvent.setup().click(within(tableRow(table, "notes")).getByText("notes"));
+    expect(router.push).toHaveBeenCalledWith("/plugins/a");
   });
 
   it.each([
@@ -1126,14 +1141,6 @@ describe("/plugins/[itemId]: the Overview's plugin switch", () => {
       expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({ kind: "access" }),
     );
   });
-
-  it("a member gets the no-access state and reads no item", async () => {
-    const browser = stubApi({ [`GET ${ORG}/catalog/${ID}`]: () => detailOf(orgItem()) });
-    const { calls } = await renderDetail({ me: MEMBER });
-    expect((await screen.findAllByText(en.roles.noAccess.title)).length).toBeGreaterThan(0);
-    await settle();
-    expect([...calls, ...browser].filter((c) => c.url.includes("/catalog"))).toEqual([]);
-  });
 });
 
 describe("/plugins/extensions/[name]: the extension's own page", () => {
@@ -1406,7 +1413,7 @@ describe("/plugins/extensions/[name]: the extension's own page", () => {
     await renderDetail({});
     const link = await screen.findByRole("link", { name: en.plugins.details.sharedExtension });
     expect(link.getAttribute("href")).toBe("/plugins/extensions/crm");
-    expect(screen.queryByRole("tab")).toBeNull();
+    expect(tabNames()).toEqual(ORG_ADMIN_TABS);
   });
 
   it("the one source plugin links to its extension page from the facts; no extension tab", async () => {
@@ -1418,8 +1425,257 @@ describe("/plugins/extensions/[name]: the extension's own page", () => {
     await renderDetail({});
     const link = await screen.findByRole("link", { name: en.extensionPage.open });
     expect(link.getAttribute("href")).toBe("/plugins/extensions/crm");
-    expect(screen.queryByRole("tab")).toBeNull();
+    expect(tabNames()).toEqual(ORG_ADMIN_TABS);
     expect(screen.queryByRole("link", { name: en.plugins.details.sharedExtension })).toBeNull();
+  });
+});
+
+/** The names of the page's tabs. */
+const tabNames = () => screen.getAllByRole("tab").map((x) => x.textContent);
+/** An org admin's tabs on a platform plugin: no Versions (the platform's), no extension tab. */
+const ORG_ADMIN_TABS = [
+  en.plugins.detail.tabs.overview,
+  en.plugins.detail.tabs.components,
+  en.plugins.detail.tabs.permissions,
+];
+
+describe("/plugins/[itemId]: the package page's tabs (plugin package and extension spec §1)", () => {
+  const EXT = {
+    plugin: "crm",
+    displayName: null,
+    version: "1.0.0",
+    enabled: true,
+    configurable: true,
+    overrideState: "following",
+    permissions: [
+      {
+        category: "network",
+        sensitive: true,
+        items: ["api.crm.example"],
+        entries: [{ value: "api.crm.example", sensitive: true }],
+      },
+    ],
+    provides: ["tool@1"],
+    needsConfig: false,
+    catalogItem: { itemId: ID, scope: "optional" },
+    canonicalItemId: ID,
+    sourceItemIds: [ID],
+    switchable: true,
+    pluginUsable: true,
+  };
+  const DETAIL = (extension: string | null = "crm", over: Record<string, unknown> = {}) => ({
+    item: orgItem({ name: "crm", state: "on", installed: ON }),
+    hasIcon: false,
+    extension,
+    templates: [],
+    dependencies: [],
+    skills: ["skills/notes"],
+    agents: [],
+    ...over,
+  });
+  /** The org admins' routes: a member's page must ask none of them (Review Focus 2). */
+  const ADMIN_ONLY = [/\/plugin-installs/, /\/extensions\/[^/]+\/(overrides|directory)/];
+  const adminReads = (urls: string[]) => urls.filter((u) => ADMIN_ONLY.some((x) => x.test(u)));
+  const sectionsClean = () => {
+    expect(findMixedSections(document.body).map(describeMixedSection)).toEqual([]);
+    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
+  };
+
+  it("an org admin's 概览 is form sections only: 插件状态 with 打开扩展页, 详情, the installs", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => json(200, DETAIL()),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+      [`GET ${ORG}/plugin-installs`]: () =>
+        json(200, {
+          installs: [
+            {
+              id: "i1",
+              itemId: ID,
+              name: "crm",
+              version: "1.0.0",
+              status: "installed",
+              installedAt: "2026-10-22T00:00:00.000Z",
+              deploymentPending: false,
+              error: null,
+              components: [],
+            },
+          ],
+        }),
+    });
+    await renderDetail();
+    const status = await screen.findByRole("region", { name: en.plugins.bundle.title });
+    expect(within(status).getByRole("switch")).toBeTruthy();
+    expect(
+      within(status).getByRole("link", { name: en.extensionPage.open }).getAttribute("href"),
+    ).toBe("/plugins/extensions/crm");
+    expect(screen.getByRole("region", { name: en.plugins.details.title })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: en.plugins.detail.installs })).toBeTruthy();
+    expect(document.querySelectorAll('[data-part="content-section"]')).toHaveLength(0);
+    sectionsClean();
+  });
+
+  it("组件: the extension row says its state and opens the extension page", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => json(200, DETAIL()),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+    });
+    await renderDetail({}, "components");
+    const block = await screen.findByRole("region", { name: en.catalog.components.extension });
+    expect(
+      within(block).getByRole("link", { name: en.extensionPage.open }).getAttribute("href"),
+    ).toBe("/plugins/extensions/crm");
+    expect(screen.getByText(en.catalog.components.skills)).toBeTruthy();
+    sectionsClean();
+  });
+
+  it("权限 (org admins): the declared permissions read-only and the version the platform approved", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        json(
+          200,
+          DETAIL("crm", {
+            fullAccessDisclosure: {
+              approvedRevision: { version: "1.0.0" },
+              realms: ["server"],
+              reasons: ["declared"],
+              approverAuthority: "super_admin",
+              approvedAt: "2026-12-01T00:00:00.000Z",
+            },
+          }),
+        ),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+    });
+    await renderDetail({}, "permissions");
+    const declared = await screen.findByRole("region", {
+      name: en.packagePermissions.declared.title,
+    });
+    expect(within(declared).getByText("api.crm.example")).toBeTruthy();
+    const realms = screen.getByRole("region", { name: en.packagePermissions.realms.title });
+    expect(within(realms).getByText(en.packagePermissions.realms.mode["full-access"])).toBeTruthy();
+    // the platform's approval: the version, who approved it and when
+    const grants = screen.getByRole("region", { name: en.packagePermissions.grants.title });
+    expect(within(grants).getByText(en.pluginFullAccessDisclosure.approvedBy)).toBeTruthy();
+    expect(
+      within(grants).getByText(en.pluginFullAccessDisclosure.authority.super_admin),
+    ).toBeTruthy();
+    expect(within(grants).getByText(en.pluginFullAccessDisclosure.approvedAt)).toBeTruthy();
+    // consent is the platform's: no confirm action here
+    expect(screen.queryByRole("link", { name: en.packagePermissions.grants.confirm })).toBeNull();
+    expect(screen.queryAllByRole("switch")).toEqual([]);
+    sectionsClean();
+  });
+
+  it("a plugin shipping no extension opens: no extension link, no extension row, 权限 says it declares none (Review Focus 3)", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => json(200, DETAIL(null)),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [] }),
+    });
+    await renderDetail();
+    expect(await screen.findByRole("heading", { level: 1, name: "crm" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: en.extensionPage.open })).toBeNull();
+    expect(tabNames()).toEqual(ORG_ADMIN_TABS);
+    cleanup();
+    await renderDetail({}, "components");
+    await screen.findByText(en.catalog.components.skills);
+    expect(screen.queryByRole("region", { name: en.catalog.components.extension })).toBeNull();
+    cleanup();
+    await renderDetail({}, "permissions");
+    expect(await screen.findByText(en.packagePermissions.declared.noExtension)).toBeTruthy();
+  });
+
+  it("an extension several plugins ship is linked from 组件 to its own page (Review Focus 3)", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => json(200, DETAIL()),
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, {
+          extensions: [{ ...EXT, canonicalItemId: null, sourceItemIds: [ID, "other"] }],
+        }),
+    });
+    await renderDetail({}, "components");
+    const block = await screen.findByRole("region", { name: en.catalog.components.extension });
+    expect(
+      within(block).getByRole("link", { name: en.extensionPage.open }).getAttribute("href"),
+    ).toBe("/plugins/extensions/crm");
+  });
+
+  it("a member reads 概览 and 组件: no switch, no 权限 tab, no installs, no admin-only read (Review Focus 2)", async () => {
+    // the kernel's member projection of the extensions: no permissions
+    const { permissions: _, ...projected } = EXT;
+    const browser = stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => json(200, DETAIL()),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [projected] }),
+    });
+    const { calls } = await renderDetail({ me: MEMBER });
+    const status = await screen.findByRole("region", { name: en.plugins.bundle.title });
+    expect(within(status).getByText(en.plugins.bundle.memberReadOnly)).toBeTruthy();
+    expect(
+      within(status).getByRole("link", { name: en.extensionPage.open }).getAttribute("href"),
+    ).toBe("/plugins/extensions/crm");
+    expect(screen.queryAllByRole("switch")).toEqual([]);
+    expect(screen.queryByRole("region", { name: en.plugins.detail.installs })).toBeNull();
+    expect(tabNames()).toEqual([
+      en.plugins.detail.tabs.overview,
+      en.plugins.detail.tabs.components,
+    ]);
+    sectionsClean();
+    cleanup();
+    // Components: states without switches
+    const more = await renderDetail({ me: MEMBER }, "components");
+    expect(await screen.findByText(en.catalog.components.skills)).toBeTruthy();
+    expect(screen.queryAllByRole("switch")).toEqual([]);
+    sectionsClean();
+    cleanup();
+    // an address asking for Permissions shows the overview: members have no permission view
+    const asked = await renderDetail({ me: MEMBER }, "permissions");
+    expect(await screen.findByRole("region", { name: en.plugins.bundle.title })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: en.packagePermissions.declared.title })).toBeNull();
+    await settle();
+    const urls = [...calls, ...more.calls, ...asked.calls, ...browser].map((c) => c.url);
+    expect(adminReads(urls)).toEqual([]);
+    expect(browser.filter((c) => c.method !== "GET")).toEqual([]);
+  });
+
+  it("a member's ?tab=extension link goes on to the extension page, query and hash kept (Review Focus 1)", async () => {
+    const { permissions: _, ...projected } = EXT;
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => json(200, DETAIL()),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [projected] }),
+    });
+    params.current = { itemId: ID };
+    window.history.replaceState(
+      null,
+      "",
+      `/plugins/${ID}?tab=extension&from=inbox#capability-tool`,
+    );
+    await renderRouteWithCache(`/plugins/${ID}?tab=extension&from=inbox`, lastStubRoutes(), {
+      me: MEMBER,
+    });
+    await waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith(
+        "/plugins/extensions/crm?from=inbox#capability-tool",
+      ),
+    );
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("an org admin's ?tab=extension link still goes on to the extension page, query and hash kept (Review Focus 1)", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => json(200, DETAIL()),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+    });
+    params.current = { itemId: ID };
+    window.history.replaceState(
+      null,
+      "",
+      `/plugins/${ID}?tab=extension&from=inbox#capability-tool`,
+    );
+    await renderRouteWithCache(`/plugins/${ID}?tab=extension&from=inbox`, lastStubRoutes(), {});
+    await waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith(
+        "/plugins/extensions/crm?from=inbox#capability-tool",
+      ),
+    );
+    window.history.replaceState(null, "", "/");
   });
 });
 
@@ -5154,10 +5410,16 @@ describe("phase A1: the org plugin page and skill conflicts", () => {
         }),
     });
     await renderItem();
-    await screen.findByText(en.catalog.components.skills);
+    await screen.findByRole("region", { name: en.plugins.details.title });
     expect(screen.getAllByText(en.catalog.org.detail.fields.publisher)).toHaveLength(1);
     expect(screen.getAllByText("Acme")).toHaveLength(1);
     expect(screen.getAllByText("Takes notes. Keeps them tidy.")).toHaveLength(1);
+    cleanup();
+    // Components: the contents leave the description and the facts to the overview
+    await renderDetail({}, "components");
+    await screen.findByText(en.catalog.components.skills);
+    expect(screen.queryByText(en.catalog.org.detail.fields.publisher)).toBeNull();
+    expect(screen.queryByText("Takes notes. Keeps them tidy.")).toBeNull();
     expect(
       screen.queryByRole("button", { name: en.catalog.admin.review.fullDescription }),
     ).toBeNull();
@@ -5169,7 +5431,7 @@ describe("phase A1: the org plugin page and skill conflicts", () => {
       [`GET ${ORG}/catalog/${ID}`]: () =>
         json(200, { ...DETAIL, agents: ["agents/reviewer.md", "agents/tester.md"] }),
     });
-    await renderItem();
+    await renderDetail({}, "components");
     const list = await screen.findByRole("list", { name: en.catalog.components.agentTemplates });
     expect(
       within(list)
@@ -5875,11 +6137,7 @@ describe("/plugins and /plugins/[itemId] render on the server (web-SSR spec §6)
     const browser = expectNoFirstPaintFetch();
     await renderRouteWithCache(`/plugins/${ID}`, routes, { readiness: NOT_READY });
     expect(screen.getByRole("heading", { level: 1, name: "crm" })).toBeTruthy();
-    expect(
-      within(screen.getByRole("region", { name: en.catalog.components.extension })).getByText(
-        "crm",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByRole("region", { name: en.plugins.bundle.title })).toBeTruthy();
     // no connector from this plugin: no the org's connectors section
     expect(
       screen.queryByRole("region", { name: en.catalog.org.detail.connectors.title }),
@@ -6849,7 +7107,7 @@ describe("/plugins: rows without a configure action, market source filter", () =
 describe("dev catalog: the Plugins surface's detail pages draw from the seeded cache", () => {
   it.each([
     ["plugin", "region", en.plugins.bundle.title],
-    ["plugin-extension", "region", en.plugins.extensionTab.status.title],
+    ["extension", "region", en.plugins.extensionTab.status.title],
     ["deployment-extension", "region", en.extensionCapability.title["identity-source"]],
   ] as const)("pages/org-%s", async (page, role, name) => {
     const { AdminPageCatalog } = await import("../src/dev/catalog/admin-pages");
@@ -6859,5 +7117,22 @@ describe("dev catalog: the Plugins surface's detail pages draw from the seeded c
     expect(template("DetailPage")).not.toBeNull();
     // everything the page draws is in the seeded cache
     expect(calls).toEqual([]);
+    expect(findMixedSections(document.body).map(describeMixedSection)).toEqual([]);
+    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
+  });
+
+  it.each([
+    ["plugin", en.plugins.bundle.title],
+    ["extension", en.extensionCapability.title.channel],
+  ] as const)("pages/member-%s: a member's read-only view, no switch", async (page, name) => {
+    const { MemberPageCatalog } = await import("../src/dev/catalog/member-pages");
+    const calls = expectNoFirstPaintFetch();
+    renderPage(<MemberPageCatalog page={page} />, { locale: "en" });
+    expect(await screen.findByRole("region", { name })).toBeTruthy();
+    expect(template("DetailPage")).not.toBeNull();
+    expect(screen.queryAllByRole("switch")).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(findMixedSections(document.body).map(describeMixedSection)).toEqual([]);
+    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 });

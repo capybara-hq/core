@@ -229,9 +229,10 @@ export interface RouteEntry {
   /**
    * A management page that is desktop-only on touch (mobile touch plan Task 29): the shell shows
    * "Manage this on a computer" in its place. Set from {@link DESKTOP_ONLY_PREFIXES}; presentation only, the
-   * kernel still decides access.
+   * kernel still decides access. `"orgAdmins"`: only for an org admin, who manages there; a member
+   * reads the page on touch ({@link MEMBER_READABLE_ON_TOUCH}, decided by {@link desktopOnlyFor}).
    */
-  desktopOnly?: boolean;
+  desktopOnly?: boolean | "orgAdmins";
 }
 
 /**
@@ -303,6 +304,25 @@ async function prefetchOrgExtensionTab(qc: QueryClient, orgId: string, ext: OrgE
       ...(has("channel") ? [q(channelsQuery(orgId)), q(agentsQuery(orgId))] : []),
       ...(has("identity-source") ? [q(authSourcesQuery())] : []),
       ...(has("directory") && running ? [q(directoryStateQuery(orgId, ext.plugin))] : []),
+    ].map((o) => qc.prefetchQuery({ ...o, retry: false })),
+  );
+}
+
+/**
+ * What a member's extension page reads (plugin package and extension spec §1 "Members"): only
+ * member routes. A channel: this org's connections (`channels.connect`), the agents' names
+ * (`agents.use`) and the org's settings (`org.read`: whether members may connect channels); an
+ * identity source: the sign-in page's sources (public). Never the org configuration
+ * (`org.extensions.manage`) or the directory sync state (`org.members.manage`).
+ */
+async function prefetchMemberExtensionTab(qc: QueryClient, orgId: string, ext: OrgExtension) {
+  const has = (point: string) => ext.provides.some((p) => p.split("@")[0] === point);
+  await Promise.all(
+    [
+      ...(has("channel")
+        ? [q(channelsQuery(orgId)), q(agentsQuery(orgId)), q(orgSettingsQuery(orgId))]
+        : []),
+      ...(has("identity-source") ? [q(authSourcesQuery())] : []),
     ].map((o) => qc.prefetchQuery({ ...o, retry: false })),
   );
 }
@@ -1359,24 +1379,26 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/plugins/[itemId]",
-    // Org admins: the item, its components, the org's connectors (the connectors made from its
-    // templates), the installs (the installed section) and the extensions (the extension row's
-    // state and link). The extension's own reads belong to its page.
+    // Members up (members read it; plugin package and extension spec §1): the item, its components,
+    // the org's connectors (the connectors made from its templates) and the extensions (the
+    // extension's state and link; a member's list is the kernel's projection). Org admins also the
+    // installs (the installed section; `org.extensions.manage`). The extension's own reads belong
+    // to its page; Permissions reads the extensions, Versions the item.
     queries: ({ orgId, me, params }) =>
-      orgId === null || params.itemId === undefined || !atLeast(me, "admin")
+      orgId === null || params.itemId === undefined || !atLeast(me, "member")
         ? []
         : [
             q(orgCatalogItemQuery(orgId, params.itemId)),
             q(orgComponentsQuery(orgId, { itemId: params.itemId })),
             q(connectorsQuery(orgId)),
             q(orgExtensionsQuery(orgId)),
-            q(pluginInstallsQuery(orgId)),
+            ...(atLeast(me, "admin") ? [q(pluginInstallsQuery(orgId))] : []),
           ],
     // The personal connectors made from its templates show the viewer's own connection: their
-    // details (this person's credential status)
+    // details (this person's credential status; `connectors.use`)
     // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
     then: async ({ orgId, me, params }, qc) => {
-      if (orgId === null || params.itemId === undefined || !atLeast(me, "admin")) return;
+      if (orgId === null || params.itemId === undefined || !atLeast(me, "member")) return;
       const list = qc.getQueryData<{ connectors: ConnectorSummary[] }>(
         connectorsQuery(orgId).queryKey,
       );
@@ -1410,21 +1432,25 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/plugins/extensions/[name]",
-    // Org admins: an extension's page (every extension, whatever plugin ships it) reads its one
-    // entry of the org's extensions, then its org configuration, capability state and package.
+    // Members up: an extension's page (every extension, whatever plugin ships it) reads its one
+    // entry of the org's extensions (a member's list is the kernel's projection), then its package
+    // and its capability sections' state; an org admin also its org configuration and the
+    // directory sync state, which a member never reads (org admins' routes).
     queries: ({ orgId, me, params }) =>
-      orgId === null || params.name === undefined || !atLeast(me, "admin")
+      orgId === null || params.name === undefined || !atLeast(me, "member")
         ? []
         : [q(orgExtensionsQuery(orgId))],
     // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
     then: async ({ orgId, me, params }, qc) => {
-      if (orgId === null || params.name === undefined || !atLeast(me, "admin")) return;
+      if (orgId === null || params.name === undefined || !atLeast(me, "member")) return;
       const ext = qc
         .getQueryData<{ extensions: OrgExtension[] }>(orgExtensionsQuery(orgId).queryKey)
         ?.extensions.find((e) => e.plugin === params.name);
       if (ext === undefined) return;
       await Promise.all([
-        prefetchOrgExtensionTab(qc, orgId, ext),
+        atLeast(me, "admin")
+          ? prefetchOrgExtensionTab(qc, orgId, ext)
+          : prefetchMemberExtensionTab(qc, orgId, ext),
         // the package it ships in: its name (the extension's when it has none) and a failed install
         ...(ext.canonicalItemId == null
           ? []
@@ -1741,7 +1767,8 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
  * The route prefixes that are desktop-only on touch: a plugin's detail, enabling and extension
  * pages (management), organization settings, evals and runs, and the admin console (mobile layout
  * spec §15, decision 4). The plugins list and the channel pages are readable on touch (workspace
- * nav spec §5, decision 5).
+ * nav spec §5, decision 5); so are a plugin's package and extension pages for members, who read
+ * them without configuration ({@link MEMBER_READABLE_ON_TOUCH}).
  */
 export const DESKTOP_ONLY_PREFIXES = [
   "/plugins/[itemId]",
@@ -1755,12 +1782,31 @@ export const DESKTOP_ONLY_PREFIXES = [
 const underPrefix = (pattern: string, prefix: string) =>
   pattern === prefix || pattern.startsWith(`${prefix}/`);
 
+/**
+ * The pages under {@link DESKTOP_ONLY_PREFIXES} a member reads (plugin package and extension spec §1
+ * "Members": read-only, no configuration): desktop-only on touch for org admins alone. Enabling a
+ * plugin (`/plugins/[itemId]/enable`) stays desktop-only for everyone.
+ */
+export const MEMBER_READABLE_ON_TOUCH = [
+  "/plugins/[itemId]",
+  "/plugins/extensions/[name]",
+] as const;
+
 /** The route table: every entry, the ones under {@link DESKTOP_ONLY_PREFIXES} flagged. */
 export const ROUTES: readonly RouteEntry[] = ROUTE_TABLE.map((entry) =>
   DESKTOP_ONLY_PREFIXES.some((p) => underPrefix(entry.pattern, p))
-    ? { ...entry, desktopOnly: true }
+    ? {
+        ...entry,
+        desktopOnly: (MEMBER_READABLE_ON_TOUCH as readonly string[]).includes(entry.pattern)
+          ? ("orgAdmins" as const)
+          : true,
+      }
     : entry,
 );
+
+/** Whether the route is desktop-only on touch for this session (the shell's notice). */
+export const desktopOnlyFor = (entry: RouteEntry, me: Me | null): boolean =>
+  entry.desktopOnly === true || (entry.desktopOnly === "orgAdmins" && atLeast(me, "admin"));
 
 /** The catch-all entry: a path no page serves. */
 export const UNKNOWN_ROUTE = "/[...rest]";

@@ -241,22 +241,23 @@ const PAGES: [string, ComponentType | RoutePage, "member" | "admin", string][] =
     "member",
     zh.roles.need.member,
   ],
-  // Members read the plugins list (workspace nav spec §4.2); a plugin's detail, its extension
-  // page and enabling stay the org admin's: below them the no-access state and no reads
+  // Members read the plugins list (workspace nav spec §4.2), a plugin's package page and its
+  // extension page (plugin package and extension spec §1 "Members"); enabling stays the org
+  // admin's: below it the no-access state and no reads
   ["/plugins", route("/plugins", () => PluginsPage()), "member", zh.roles.need.member],
   [
     "/plugins/i1",
     route("/plugins/i1", () => PluginItemPage(params({ itemId: "i1" }))),
-    "admin",
-    zh.roles.need.admin,
+    "member",
+    zh.roles.need.member,
   ],
   [
     "/plugins/extensions/web-search",
     route("/plugins/extensions/web-search", () =>
       DeploymentExtensionPage(params({ name: "web-search" })),
     ),
-    "admin",
-    zh.roles.need.admin,
+    "member",
+    zh.roles.need.member,
   ],
   [
     "/plugins/i1/enable",
@@ -297,17 +298,26 @@ describe("NoAccess names the page by its nav label", () => {
 
 describe("a super admin who is only a member of the org has no plugin management", () => {
   // The kernel's org guard checks only the org role (no super admin bypass), so the UI gates the
-  // same way: the no-access state and no reads (the list itself is readable by members)
+  // same way: enabling is the no-access state with no reads; the package and extension pages are
+  // a member's read-only views, which read no org admin's route
+  const ADMIN_ONLY = [/\/plugin-installs/, /\/extensions\/[^/]+\/(overrides|directory)/];
   const surface = PAGES.filter(([path]) => path.startsWith("/plugins/"));
-  for (const [path, Page] of surface) {
-    it(`${path} · member + super admin → no access, nothing loaded`, async () => {
+  for (const [path, Page, min] of surface) {
+    const denied = min === "admin";
+    it(`${path} · member + super admin → ${denied ? "no access, nothing loaded" : "read-only, no admin reads"}`, async () => {
       resetNavigation(path);
       if (!("route" in Page)) throw new Error(`${path} is a route page`);
       const { reads } = await runRoutePage(Page, meAs("member", true));
-      expect(reads).toEqual([]);
-      expect(noAccess()).toBeTruthy();
-      await Promise.resolve();
-      expect(calls).toEqual([]);
+      if (denied) {
+        expect(reads).toEqual([]);
+        expect(noAccess()).toBeTruthy();
+        await Promise.resolve();
+        expect(calls).toEqual([]);
+        return;
+      }
+      expect(noAccess()).toBeNull();
+      expect(reads.length).toBeGreaterThan(0);
+      expect([...reads, ...calls].filter((r) => ADMIN_ONLY.some((x) => x.test(r)))).toEqual([]);
     });
   }
 });

@@ -72,9 +72,10 @@ for (const theme of THEMES) {
         });
       }
 
-      // The member pages (agents, skills, connectors, automations' list, conversations, inbox and
-      // the account profile): the real views at a member's role from a seeded query cache, so the
-      // grouped rows, the row actions and the primaries draw as a person sees them.
+      // The member pages (agents, skills, connectors, automations' list, conversations, inbox, the
+      // account profile, a plugin package page and its extension page): the real views at a
+      // member's role from a seeded query cache, so the grouped rows, the row actions and the
+      // primaries draw as a person sees them.
       for (const p of MEMBER_PAGES) {
         test(`member ${p}`, async ({ page }) => {
           await open(page, memberRoute(p), theme);
@@ -86,8 +87,9 @@ for (const theme of THEMES) {
     });
   }
 
-  // The org admin pages (settings members, tokens, automations, audit, the Plugins list, a plugin's
-  // Overview and Extension tab, a deployment extension, trajectories, evals with a set and a run):
+  // The org admin pages (settings members, tokens, automations, audit, the Plugins list, a plugin
+  // package's overview, its extension's page, a deployment extension, trajectories, evals with a
+  // set and a run):
   // a fine pointer at every width, 390 included (they have no touch form).
   for (const width of [390, 768, 1440]) {
     test.describe(`responsive org ${width} fine pointer ${theme}`, () => {

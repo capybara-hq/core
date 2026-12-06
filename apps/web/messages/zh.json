@@ -7223,18 +7223,24 @@
       "description": "部署直接提供、不属于单个插件的扩展：在启动配置中声明，或由多个插件提供。"
     },
     "bundle": {
-      "title": "插件",
+      "title": "插件状态",
       "description": "启用插件会把它连同全部组件安装到本组织；停用即卸载。",
       "switchLabel": "在本组织使用 {name}",
       "locked": "内置插件：在所有组织中始终启用。",
       "setupFailed": "未能为此组织完成设置",
       "setupFailedNext": "下方本组织的安装中有错误详情和清理方法。",
-      "lockedByPlatform": "平台为本组织保持启用此插件，此处不能停用。"
+      "lockedByPlatform": "平台为本组织保持启用此插件，此处不能停用。",
+      "memberReadOnly": "这个插件由组织管理员管理，你可以查看它的状态和内容。"
     },
     "details": {
       "title": "插件详情",
-      "extension": "扩展",
       "sharedExtension": "由多个插件提供 · 打开它的页面"
+    },
+    "versions": {
+      "title": "版本",
+      "description": "本组织上传的各个版本。新版本在插件列表上传。",
+      "latest": "最新",
+      "installed": "本组织在用"
     },
     "extensionTab": {
       "status": {
@@ -8689,7 +8695,8 @@
     "packagePermissions": "查看插件包的权限",
     "member": {
       "readOnly": "这个扩展由组织管理员设置，你可以查看它的状态。",
-      "channels": "你可以在「渠道」页新建自己的连接，接入我的智能体。"
+      "channels": "你可以在「渠道」页新建自己的连接，接入我的智能体。",
+      "noConnections": "你还没有 {name} 连接。"
     }
   },
   "packagePermissions": {

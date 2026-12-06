@@ -7235,18 +7235,24 @@
       "description": "Extensions the deployment provides without a single plugin of their own: declared in the startup configuration, or shipped by several plugins."
     },
     "bundle": {
-      "title": "Plugin",
+      "title": "Plugin status",
       "description": "Turning the plugin on installs it in this organization with all its components; turning it off uninstalls it.",
       "switchLabel": "Use {name} in this organization",
       "locked": "Built in: always on in every organization.",
       "setupFailed": "Setup failed in this organization",
       "setupFailedNext": "This organization's install below shows the error and how to clean it up.",
-      "lockedByPlatform": "The platform keeps this plugin on for this organization; it cannot be turned off here."
+      "lockedByPlatform": "The platform keeps this plugin on for this organization; it cannot be turned off here.",
+      "memberReadOnly": "Organization admins manage this plugin; you can see its state and what it contains."
     },
     "details": {
       "title": "Plugin details",
-      "extension": "Extension",
       "sharedExtension": "Shared by several plugins · open its page"
+    },
+    "versions": {
+      "title": "Versions",
+      "description": "The versions this organization uploaded. Upload a new version from the plugin list.",
+      "latest": "Latest",
+      "installed": "In use here"
     },
     "extensionTab": {
       "status": {
@@ -8701,7 +8707,8 @@
     "packagePermissions": "See the package's permissions",
     "member": {
       "readOnly": "Organization admins set this extension up; you can see its state.",
-      "channels": "You can create your own connections on the Channels page and connect them to your agents."
+      "channels": "You can create your own connections on the Channels page and connect them to your agents.",
+      "noConnections": "You have no {name} connection yet."
     }
   },
   "packagePermissions": {
