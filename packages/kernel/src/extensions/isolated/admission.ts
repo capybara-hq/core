@@ -47,6 +47,7 @@ const ANNOTATIONS = new Set([
   "$schema",
   "title",
   "description",
+  "purpose",
   "default",
   "secret",
   "platformOnly",
