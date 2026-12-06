@@ -825,7 +825,9 @@ export class BootstrapReviewService {
     // read again: a generation this approval just opened carries the revocations it restores
     const after = new Map((await this.review(inputs)).entries.map((e) => [e.name, e] as const));
     const restored: NonNullable<BootstrapApproval["restored"]> = [];
-    for (const name of restore) {
+    const granted = [...done.granted];
+    // in name order, the order grantAll locked their install rows in
+    for (const name of [...restore].sort()) {
       const e = after.get(name);
       const reviewed = restorable.get(name)?.revocations?.disabledKeys ?? [];
       const keys = (e?.revocations?.disabledKeys ?? []).filter((key) => reviewed.includes(key));
@@ -845,14 +847,8 @@ export class BootstrapReviewService {
           `The grant of ${name} changed since it was reviewed: run \`capybara bootstrap review\` and approve what it shows`,
         );
       }
-      // the install row first, then the grant (the lock order every grant writer keeps)
-      await this.kdb.db
-        .selectFrom("extension_installs")
-        .select("name")
-        .where("name", "=", e.name)
-        .forNoKeyUpdate()
-        .execute();
-      // bound to the generation and revocations read: one revoked since is never restored
+      // its install row is locked (grantAll), then the grant: the lock order every grant writer
+      // keeps. Bound to the generation and revocations read: one revoked since is never restored
       const grant = await this.grants.restoreKeys(revision, keys, null, {
         generation: generation as number,
         disabledKeys: e.revocations?.disabledKeys ?? [],
@@ -878,10 +874,37 @@ export class BootstrapReviewService {
         },
       });
       restored.push({ name: e.name, version: e.version, keys });
+      if (reopened.has(name) && isLive(grant.state)) {
+        // the generation this approval opened born revoked serves now: it is granted like the
+        // rest of the batch (its login wanted active, the approval audited)
+        await this.dbLogins?.desireOnGrant(e.name, { declared: e.origin === "config" });
+        await audit(this.kdb.db, {
+          action: "extension.permissions_approved",
+          target: e.name,
+          detail: {
+            version: e.version,
+            sha512: e.sha512,
+            generation: grant.generation,
+            source: grant.source,
+            authority: grant.authority,
+            actor: "operator (cli)",
+            batchHash: review.hash,
+            reviewHash: reviewedEntry?.reviewHash ?? null,
+            realms: grant.realms,
+            keys: grant.keys,
+          },
+        });
+        granted.push({ name: e.name, version: e.version, generation: grant.generation });
+      }
     }
     // an entry restored here is not also reported as left revoked
     const back = new Set(restored.map((r) => r.name));
-    return { ...done, skipped: done.skipped.filter((s) => !back.has(s.name)), restored };
+    return {
+      ...done,
+      granted,
+      skipped: done.skipped.filter((s) => !back.has(s.name)),
+      restored,
+    };
   }
 
   /**
@@ -915,10 +938,13 @@ export class BootstrapReviewService {
     const byName = new Map(inputs.map((i) => [`${i.origin}:${i.name}`, i]));
     const grantable = (entry: BootstrapReviewEntry) =>
       entry.status === "approvable" || (entry.status === "revoked" && via === "cli");
-    const names = review.entries.filter(grantable).map((entry) => entry.name);
+    // the entries to restore too: their install rows are locked here with the rest
+    const names = [
+      ...new Set([...review.entries.filter(grantable).map((entry) => entry.name), ...restore]),
+    ];
     if (names.length > 0) {
-      // A replacement can move an install's approved generation. Lock installs before any
-      // grant rows, like replica promotion, and take the install locks in name order.
+      // A replacement or a restore can move an install's approved generation. Lock installs
+      // before any grant rows, like replica promotion, and take the install locks in name order.
       await this.kdb.db
         .selectFrom("extension_installs")
         .select("name")
@@ -935,12 +961,15 @@ export class BootstrapReviewService {
         }
         continue;
       }
-      if (reopensRevoked(e) && !restore.includes(e.name)) {
-        // reopening it would open a generation born revoked, unaudited, and change the batch hash
+      if (reopensWithoutServing(e) && !restore.includes(e.name)) {
+        // reopening it would open a generation that never serves (born revoked, or without the
+        // full access this host forces) and change the batch hash: only a restore brings it back
         skipped.push({
           name: e.name,
           version: e.version,
-          reason: `every key of its grant stays revoked; restore with --restore ${e.name}`,
+          reason: reopensRevoked(e)
+            ? `every key of its grant stays revoked; restore with --restore ${e.name}`
+            : `the full access this host forces stays revoked; restore with --restore ${e.name}`,
         });
         continue;
       }

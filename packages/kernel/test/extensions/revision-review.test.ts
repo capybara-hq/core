@@ -208,16 +208,28 @@ describe("buildRevisionReview: re-consent matrix", () => {
   it("blocks reopening a grant revoked key by key down to every key, pointing at restore", () => {
     const own = previousGrant({ revision: { plugin: "p", version: "1.1.0", sha512: sha("2") } });
     const all = review({ own: { ...own, state: "revoked", disabledKeys: [...own.keys] } });
-    expect(all.blocked).toMatch(/stays revoked through a new review; restore/);
+    expect(all.blocked).toMatch(/stay revoked through a new review; restore/);
     expect(all.blocked).toMatch(/capybara bootstrap approve --review-hash <hash> --restore/);
     expect(all.consent).toMatchObject({ kind: "review", reason: all.blocked });
   });
 
+  it("blocks reopening a grant whose carried revocations include the forced full access", () => {
+    const own = previousGrant({ revision: { plugin: "p", version: "1.1.0", sha512: sha("2") } });
+    const full = own.keys.find((key) => key.startsWith("execution.full-access:")) as string;
+    expect(full).toBeDefined();
+    // the realm revoked, then the whole grant: the reopened grant would never serve the server
+    const r = review({ own: { ...own, state: "revoked", disabledKeys: [full] } });
+    expect(r.blocked).toMatch(/the full access this host forces/);
+    expect(r.consent).toMatchObject({ kind: "review", reason: r.blocked });
+  });
+
   it("shows the key-by-key revocations a review of a revoked grant carries over", () => {
     const own = previousGrant({ revision: { plugin: "p", version: "1.1.0", sha512: sha("2") } });
-    const [kept, ...rest] = own.keys;
+    // an ordinary key (a carried full-access key of a forced realm blocks the review instead)
+    const kept = own.keys.find((key) => !key.startsWith("execution.full-access:")) as string;
+    const rest = own.keys.filter((key) => key !== kept);
     // one key revoked, then the whole grant: a review restores the rest, not that key
-    const r = review({ own: { ...own, state: "revoked", disabledKeys: [kept as string] } });
+    const r = review({ own: { ...own, state: "revoked", disabledKeys: [kept] } });
     expect(r.blocked).toBeUndefined();
     expect(r.consent).toEqual({
       kind: "review",

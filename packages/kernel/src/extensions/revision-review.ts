@@ -34,6 +34,7 @@ import {
   type ExecutionRealm,
   ExtensionRevisionGrants,
   effectiveRealms,
+  fullAccessKey,
   isLive,
   type NewRevisionGrant,
   type RevisionGrant,
@@ -162,12 +163,13 @@ export function revisionPlacement(
 }
 
 /**
- * Why a review cannot reopen a grant revoked key by key down to every key. Restoring is the
+ * Why a review cannot reopen a grant revoked key by key down to every key, or down to the full
+ * access a realm this host forces needs (it would never serve that realm). Restoring is the
  * only way back: bootstrap plugins through `capybara bootstrap approve --restore`; other plugins
  * have no restore path yet (#1566).
  */
 const REVOKED_KEY_BY_KEY =
-  "every permission of its grant was revoked one by one and stays revoked through a new review; restore the revoked permissions instead (a bootstrap plugin: capybara bootstrap approve --review-hash <hash> --restore <plugin>)";
+  "permissions of its grant were revoked one by one (every key, or the full access this host forces) and stay revoked through a new review; restore the revoked permissions instead (a bootstrap plugin: capybara bootstrap approve --review-hash <hash> --restore <plugin>)";
 
 /** The review of one revision. Pure. */
 export function buildRevisionReview(input: RevisionReviewInput): RevisionReview {
@@ -204,7 +206,13 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
   const carried = ownCarries
     ? rows.map((r) => r.key).filter((k) => own.disabledKeys.includes(k))
     : [];
-  const carriesEverything = ownCarries && rows.length > 0 && carried.length === rows.length;
+  // A carried revocation of a realm's full access the host forces: the reopened grant would
+  // never serve that realm, so the review is refused like one that carries every key
+  const carriesForcedRealm = (Object.keys(decision.fullAccess) as ExecutionRealm[]).some((realm) =>
+    carried.includes(fullAccessKey(realm)),
+  );
+  const carriesEverything =
+    ownCarries && rows.length > 0 && (carried.length === rows.length || carriesForcedRealm);
   const lower =
     previous !== undefined &&
     semver.valid(input.revision.version) !== null &&
@@ -367,12 +375,14 @@ export class RevisionReviews {
    * The live grant of the install's approved revision, if any. For a person's or the operator's
    * review of `reviewed`, an automatic grant of that very revision is no previous approval: a
    * replica may have granted and promoted it automatically (`extensionPermissions.autoApprove`)
-   * while the review was open, and the review replaces it. The previous approval is then the
-   * newest live grant of another revision, so prepare and confirm bind the same display.
+   * while the review was open, and the review replaces it. The previous approval is then the grant
+   * the install pointed at before that promotion: at confirm, the one the prepared review bound
+   * (`bound`, read live again); at prepare, unknown, so none (the person reviews in full).
    */
   async previousGrant(
     plugin: string,
     reviewed?: RevisionIdentity,
+    bound?: RevisionIdentity,
   ): Promise<RevisionGrant | undefined> {
     let approved: RevisionIdentity | undefined;
     try {
@@ -386,9 +396,7 @@ export class RevisionReviews {
     const same = (r: RevisionIdentity) =>
       reviewed !== undefined && r.version === reviewed.version && r.sha512 === reviewed.sha512;
     if (!live || live.authority !== "auto" || !same(live.revision)) return live;
-    return (await this.grants.forPlugin(plugin)).find(
-      (g) => isLive(g.state) && g.authority !== "auto" && !same(g.revision),
-    );
+    return bound !== undefined && !same(bound) ? this.grants.live({ ...bound, plugin }) : undefined;
   }
 
   /** The review of a revision as prepare shows it. */
@@ -429,7 +437,11 @@ export class RevisionReviews {
   }): Promise<RevisionGrantOutcome | "stale"> {
     const { prepared } = input;
     const host = await this.isolation.reviewProfile();
-    const previous = await this.previousGrant(prepared.revision.plugin, prepared.revision);
+    const previous = await this.previousGrant(
+      prepared.revision.plugin,
+      prepared.revision,
+      prepared.display.previous?.revision,
+    );
     const own = await this.grants.get(prepared.revision);
     const autoRefused = autoGrantRefusal();
     const base = {

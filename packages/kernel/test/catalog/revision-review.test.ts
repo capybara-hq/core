@@ -1446,6 +1446,106 @@ describe("continuity and pin-only evidence", () => {
     });
   });
 
+  it("refuses a confirm whose generation would be born revoked, writing no grant or audit", async () => {
+    const reviews = k.app.get(RevisionReviews);
+    const store = k.app.get(ExtensionRevisionGrants);
+    const rev = await storedRevision("rr-born", "1.0.0");
+    const input = {
+      revision: rev.revision,
+      pkg: rev.pkg,
+      set: rev.set,
+      approvalScope: { mode: "optional" as const },
+      publisher: { evidence: "pin_only" as const },
+    };
+    const prepared = await reviews.prepare(input);
+    // a recording that comes back revoked (a stand-in for revocations carried over): the confirm
+    // must refuse it and roll back, not grant and audit it
+    const record = vi.spyOn(store, "record").mockImplementationOnce(async (grant) => {
+      const recorded = await store.recordReporting(grant);
+      return store.revokeKeys(grant.revision, recorded.grant.keys, null);
+    });
+    const rows = () =>
+      db
+        .selectFrom("extension_revision_grants")
+        .select("generation")
+        .where("plugin", "=", "rr-born")
+        .execute();
+    try {
+      await expect(
+        asPlatform("confirm a born-revoked generation", () =>
+          k.app.get(TransactionHost).run(() =>
+            reviews.confirm({
+              ...input,
+              actor: adminId,
+              prepared,
+              ack: { reviewHash: prepared.hash, realms: prepared.acknowledge },
+            }),
+          ),
+        ),
+      ).rejects.toMatchObject({ code: "extension.permission_review_blocked" });
+    } finally {
+      record.mockRestore();
+    }
+    expect(await rows()).toEqual([]);
+    const audited = await db
+      .selectFrom("audit_events")
+      .select("id")
+      .where("target", "=", "rr-born")
+      .where("action", "=", "extension.revision_granted")
+      .execute();
+    expect(audited).toEqual([]);
+  });
+
+  it("binds the approval from before a replica's automatic promotion of the reviewed revision", async () => {
+    const reviews = k.app.get(RevisionReviews);
+    const store = k.app.get(ExtensionRevisionGrants);
+    const one = await storedRevision("rr-auto-race", "1.0.0");
+    const two = await storedRevision("rr-auto-race", "1.0.1");
+    const inputOf = (r: typeof one) => ({
+      revision: r.revision,
+      pkg: r.pkg,
+      set: r.set,
+      approvalScope: { mode: "optional" as const },
+      publisher: { evidence: "pin_only" as const },
+    });
+    const confirm = (r: typeof one, prepared: Awaited<ReturnType<typeof reviews.prepare>>) =>
+      asPlatform("confirm the review", () =>
+        k.app.get(TransactionHost).run(() =>
+          reviews.confirm({
+            ...inputOf(r),
+            actor: adminId,
+            prepared,
+            ack: { reviewHash: prepared.hash, realms: prepared.acknowledge },
+          }),
+        ),
+      );
+    // 1.0.0 is reviewed, installed and the install's approved revision
+    expect(await confirm(one, await reviews.prepare(inputOf(one)))).toMatchObject({
+      status: "granted",
+    });
+    await asPlatform("install and approve 1.0.0", async () => {
+      await k.app.get(ExtensionAdminOps).install("rr-auto-race", one.sha256, null);
+      await store.promote(one.revision);
+    });
+    const prepared = await reviews.prepare(inputOf(two));
+    expect(prepared.display.previous?.revision).toEqual(one.revision);
+    // a replica loads 1.0.1 under autoApprove before the confirm: granted and promoted
+    await asPlatform("a replica auto-grants and promotes 1.0.1", async () => {
+      expect(
+        await reviews.autoGrant({
+          revision: two.revision,
+          pkg: two.pkg,
+          set: two.set,
+          approvalScope: { mode: "optional" },
+        }),
+      ).toMatchObject({ status: "granted" });
+      await store.promote(two.revision);
+    });
+    // the confirm binds the same previous approval as prepare: not stale, a review grant
+    expect(await confirm(two, prepared)).toMatchObject({ status: "granted" });
+    expect(await store.live(two.revision)).toMatchObject({ source: "review" });
+  });
+
   it("preserves withdrawals when one concurrent confirmation replaces a live generation", async () => {
     const name = "rr-scope-race";
     const bytes = await tgz(name, "1.0.0");

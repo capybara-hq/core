@@ -693,11 +693,60 @@ describe("a required pin whose grant was revoked key by key down to every key", 
     expect(await generations()).toBe(before);
     expect((await review(k)).review.hash).toBe(r.hash);
     // a name given twice restores once; the entry it restores is not reported as skipped
+    const desire = vi.spyOn(k.app.get(ExtensionDbLogins), "desireOnGrant");
     const done = await asPlatform("test approves", () =>
       service.approve(inputs, r.hash, "cli", { restore: ["rv-alpha", "rv-alpha"] }),
     );
     expect(done.restored).toEqual([{ name: "rv-alpha", version: "1.0.0", keys: [...keys].sort() }]);
     expect(done.skipped.map((x) => x.name)).not.toContain("rv-alpha");
+    expect((await service.gate((await review(k)).review)).missingRequired).toEqual([]);
+    // the generation reopened born revoked serves after the restore: granted and audited as an
+    // approval, its login wanted active
+    const reopened = (await store.live(rev))?.generation;
+    expect(done.granted).toEqual([{ name: "rv-alpha", version: "1.0.0", generation: reopened }]);
+    expect(
+      (await approvals()).filter(
+        (a) =>
+          a.target === "rv-alpha" && (a.detail as { generation?: number }).generation === reopened,
+      ),
+    ).toHaveLength(1);
+    expect(desire).toHaveBeenCalledWith("rv-alpha", { declared: false });
+  });
+
+  it("names a terminal entry whose only revoked key is the forced full access in --restore", async () => {
+    const { k } = await boot();
+    const first = await review(k);
+    await asPlatform("test approves", () =>
+      first.service.approve(first.inputs, first.review.hash, "cli"),
+    );
+    const store = k.app.get(ExtensionRevisionGrants);
+    const sha512 = first.review.entries.find((e) => e.name === "rv-alpha")?.sha512 as string;
+    const rev = { plugin: "rv-alpha", version: "1.0.0", sha512 };
+    const full = "execution.full-access:server";
+    // the realm first, then the whole grant: a reopen would keep the realm revoked
+    await asPlatform("test revokes", async () => {
+      await store.revokeKeys(rev, [full], null);
+      await store.revoke(rev, null);
+    });
+    const { service, inputs, review: r } = await review(k);
+    expect(r.entries.find((e) => e.name === "rv-alpha")).toMatchObject({
+      status: "revoked",
+      revocations: { disabledKeys: [full] },
+    });
+    const gate = await service.gate(r);
+    expect(gate.revoked).toEqual([{ name: "rv-alpha", version: "1.0.0", keys: [full] }]);
+    expect(gate.command).toMatch(/--restore rv-alpha$/);
+    // without --restore no generation that cannot serve is opened
+    const count = async () => (await grants()).filter((g) => g.plugin === "rv-alpha").length;
+    const before = await count();
+    const plain = await asPlatform("test approves", () => service.approve(inputs, r.hash, "cli"));
+    expect(plain.skipped).toEqual([
+      expect.objectContaining({ name: "rv-alpha", reason: expect.stringMatching(/full access/) }),
+    ]);
+    expect(await count()).toBe(before);
+    await asPlatform("test approves", () =>
+      service.approve(inputs, r.hash, "cli", { restore: ["rv-alpha"] }),
+    );
     expect((await service.gate((await review(k)).review)).missingRequired).toEqual([]);
   });
 
@@ -819,6 +868,26 @@ describe("a required pin whose grant covers a narrower scope", () => {
     expect(r.entries.find((e) => e.name === "rv-alpha")).toMatchObject({ status: "granted" });
     expect(r.entries.find((e) => e.name === "rv-alpha")?.replaces).toBeUndefined();
     expect((await service.gate(r)).missingRequired).toEqual([]);
+  });
+
+  it("warns at start only while a live grant needs the operator's replacement", async () => {
+    const { k, logs } = await boot();
+    const first = await review(k);
+    await asPlatform("test approves", () =>
+      first.service.approve(first.inputs, first.review.hash, "cli"),
+    );
+    const replacing = () =>
+      logs.filter((l) => String(l.msg).startsWith("bootstrap review: live grants no longer cover"));
+    const start = () =>
+      asPlatform("test starts", () =>
+        first.service.atStart({ manifest: fx.manifest, dir: fx.dir, declared: false }),
+      );
+    await start();
+    expect(replacing()).toEqual([]);
+    await sql`UPDATE capybara.extension_revision_grants SET approval_scope = 'named'
+      WHERE plugin = 'rv-alpha'`.execute(k.app.get(KernelDb).db);
+    await start();
+    expect(replacing()).toHaveLength(1);
   });
 
   it("is reviewed again for every org when named; only the CLI review replaces it", async () => {
