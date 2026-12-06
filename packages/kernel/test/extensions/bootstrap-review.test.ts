@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -27,6 +27,7 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { XactLock } from "../../src/infra/database/xact-lock.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
+import { WorkerRole } from "../../src/roles/worker-role.js";
 import { truncateTables } from "../helpers/db.js";
 import { bootstrapFixture, pluginTgz } from "../helpers/plugin-packages.js";
 import { buildKernel, runConfig, type TestKernel } from "../helpers/runs.js";
@@ -52,7 +53,10 @@ const kernels: TestKernel[] = [];
  * `refused`, with an unstarted kernel on the same database to drive the review services: the
  * bootstrap step ran before the gate, so the installs and packages are there.
  */
-async function boot(overrides: Record<string, unknown> = {}): Promise<{
+async function boot(
+  overrides: Record<string, unknown> = {},
+  beforeStart?: (k: TestKernel) => void,
+): Promise<{
   k: TestKernel;
   logs: Record<string, unknown>[];
   refused?: BootstrapStartGateError;
@@ -80,6 +84,7 @@ async function boot(overrides: Record<string, unknown> = {}): Promise<{
     return k;
   };
   const k = await build();
+  beforeStart?.(k);
   try {
     await k.start();
   } catch (err) {
@@ -155,8 +160,15 @@ beforeEach(async () => {
 
 describe("bootstrap review and approve", () => {
   it("refuses to start with a missing required approval, logged with the hash and the command", async () => {
-    const { k, logs, refused } = await boot();
+    // the worker role never starts on a replica that refuses to serve
+    let workerStarted = false;
+    const { k, logs, refused } = await boot({}, (built) => {
+      vi.spyOn(built.app.get(WorkerRole), "start").mockImplementation(() => {
+        workerStarted = true;
+      });
+    });
     expect(refused).toBeInstanceOf(BootstrapStartGateError);
+    expect(workerStarted).toBe(false);
     const { review: r } = await review(k);
     expect(r.complete).toBe(true);
     expect(r.entries.map((e) => [e.name, e.status, e.required])).toEqual([

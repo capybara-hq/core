@@ -3161,10 +3161,12 @@ export class ExtensionHost {
     const db = kernelDb(this.deps.db);
     // the desired revisions, and the ones live replicas still serve (an upgrade waiting for
     // review keeps serving the old one, whose policy hooks stay expected)
+    // (only for a plugin the deployment still wants: a disabled one stops being expected at once)
+    const wanted = new Set([...this.declaredInfo.keys(), ...desired.map((d) => d.name)]);
     const revisions = [
       ...[...this.declaredInfo.values()].map((d) => d.facts.revision),
       ...desired.map((d) => ({ plugin: d.name, version: d.version, sha512: d.sha512 })),
-      ...(await revisionsLiveReplicasServe(db)),
+      ...(await revisionsLiveReplicasServe(db)).filter((r) => wanted.has(r.plugin)),
     ].flatMap((r) => (r.sha512 === null ? [] : [{ ...r, sha512: r.sha512 }]));
     const keys = await servingKeysOf(db, revisions);
     const next = new Map<string, Set<string>>();
@@ -4195,12 +4197,30 @@ export class ExtensionHost {
     }
   }
 
+  /**
+   * A config-declared extension's reload is admitted by its grant like its first load: a
+   * cascade or a config change never reloads a revision whose grant no longer serves it.
+   */
+  private async assertDeclaredAdmitted(spec: InstanceSpec): Promise<void> {
+    const name = spec.manifest.name;
+    const facts =
+      this.declaredInfo.get(name)?.facts ??
+      declaredRevisionFacts(spec.manifest, spec.permissions, spec.isolated);
+    const grant = await this.admissionOf(facts);
+    if (!grant.wouldServe) {
+      throw new Error(
+        `The config-declared extension is no longer admitted by its grant: ${grant.detail ?? grant.status}`,
+      );
+    }
+  }
+
   /** 新建实例并原子替换、撤销旧实例（不做连锁）。 */
   private async doReload(plugin: string, drainMs: number): Promise<ExtensionInstance> {
     if (this.closed) throw new Error("plugin host is closed");
     const spec = this.specs.get(plugin);
     if (!spec) throw new Error(`plugin ${plugin} has never been loaded in this process`);
     if (spec.source === "install") await this.assertCurrentInstall(spec);
+    else await this.assertDeclaredAdmitted(spec);
     const available = new Set(
       this.registry
         .all()
