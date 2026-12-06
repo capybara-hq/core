@@ -1,4 +1,9 @@
-import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
+import {
+  describeMixedSection,
+  describeNestedBox,
+  findMixedSections,
+  findNestedBoxes,
+} from "@capybara-hq/design/reference";
 import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,10 +11,15 @@ import en from "../messages/en.json";
 import { type Call, json, kernelPage, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
-import { SLACK_DIRECTORY_ORGS, slackAdminExtension } from "./support/slack-extension";
+import {
+  SLACK_CHANNEL_SUMMARY,
+  SLACK_CONFIG,
+  SLACK_DIRECTORY_ORGS,
+  SLACK_LOGIN_SOURCE,
+  slackAdminExtension,
+} from "./support/slack-extension";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
-const params = { current: {} as Record<string, string> };
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => {
     throw new Error(`REDIRECT ${to}`);
@@ -25,9 +35,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const D = en.extensionCapability.directory;
+const C = en.extensionCapability;
+const D = C.directory;
 const ID = "11111111-1111-4111-8111-111111111111";
-const PATH = `/admin/plugins/${ID}`;
+const PLUGIN_PATH = `/admin/plugins/${ID}`;
+const EXTENSION_PATH = "/admin/plugins/extensions/slack";
+const API = "/api/v1/admin/extensions/slack";
 const T = "2026-10-22T00:00:00.000Z";
 
 /** The Slack plugin: every org (scope all), its extension providing a directory. */
@@ -85,6 +98,21 @@ const org = (id: string, slug: string, name: string) => ({
   createdAt: T,
 });
 
+/** 21 orgs' directory rows: the first three of the fixture, then plain synced ones. */
+const MANY_DIRECTORY_ORGS = {
+  items: [
+    ...SLACK_DIRECTORY_ORGS.items,
+    ...Array.from({ length: 18 }, (_, i) => ({
+      ...SLACK_DIRECTORY_ORGS.items[0],
+      orgId: `o${i + 4}`,
+      orgName: `Org ${String(i + 4).padStart(2, "0")}`,
+      people: 1,
+    })),
+  ],
+  next: null,
+};
+
+/** The plugin package page and its extension's page (Slack ships in its own plugin). */
 function routes(extra: Record<string, (c: Call) => Response> = {}) {
   const ext = slackAdminExtension({ canonicalItemId: ID, sourceItemIds: [ID] });
   return stubApi({
@@ -92,6 +120,15 @@ function routes(extra: Record<string, (c: Call) => Response> = {}) {
     "GET /api/v1/admin/components?kind=connector_template": () => json(200, { components: [] }),
     "GET /api/v1/admin/components?kind=agent_template": () => json(200, { components: [] }),
     "GET /api/v1/admin/extensions": () => json(200, { extensions: [ext], drainSeconds: 30 }),
+    "GET /api/v1/admin/extensions/counts/orgs": () =>
+      json(200, { counts: [{ name: "slack", enabledOrgs: 3 }] }),
+    [`GET ${API}`]: () => json(200, ext),
+    [`GET ${API}/guides`]: () => json(200, { guides: [] }),
+    [`GET ${API}/config`]: () => json(200, SLACK_CONFIG),
+    [`GET ${API}/org-overrides`]: () => json(200, { overrides: [] }),
+    [`GET ${API}/channel-connections/summary`]: () => json(200, SLACK_CHANNEL_SUMMARY),
+    [`GET ${API}/directory/orgs`]: () => json(200, SLACK_DIRECTORY_ORGS),
+    "GET /api/v1/admin/login-sources": () => json(200, { items: [SLACK_LOGIN_SOURCE] }),
     "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: [] }),
     "GET /api/v1/admin/catalog/items": () => json(200, { items: [ITEM], nextOffset: null }),
     "GET /api/v1/admin/catalog/items?pending=true": () =>
@@ -101,100 +138,111 @@ function routes(extra: Record<string, (c: Call) => Response> = {}) {
     "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [] }),
     "GET /api/v1/admin/marketplaces": () => json(200, { offline: true, items: [] }),
     [`GET /api/v1/admin/catalog/items/${ID}`]: () => json(200, DETAIL),
-    "GET /api/v1/admin/orgs": (c) =>
-      c.url.includes("page=2")
-        ? json(200, kernelPage([org("o21", "zeta", "Zeta")], { page: 2, total: 21 }))
-        : json(
-            200,
-            kernelPage(
-              [org("o1", "acme", "Acme"), org("o2", "globex", "Globex"), org("o4", "beta", "Beta")],
-              { total: 21 },
-            ),
-          ),
-    "GET /api/v1/admin/extensions/slack/directory/orgs": () => json(200, SLACK_DIRECTORY_ORGS),
+    "GET /api/v1/admin/orgs": () =>
+      json(
+        200,
+        kernelPage(
+          [org("o1", "acme", "Acme"), org("o2", "globex", "Globex"), org("o4", "beta", "Beta")],
+          { total: 3 },
+        ),
+      ),
     ...extra,
   });
 }
 
-describe("directory sync per org on the plugin's 组织 tab (spec §1, decision 2)", () => {
-  it("orgs tab shows directory columns, paged with the page in the address", async () => {
-    const calls = routes();
-    params.current = { itemId: ID };
-    window.history.replaceState(null, "", `${PATH}?tab=orgs`);
-    resetNavigation(`${PATH}?tab=orgs`);
-    await renderRouteWithCache(`${PATH}?tab=orgs`, lastStubRoutes(), { locale: "en" });
+async function openExtension() {
+  resetNavigation(EXTENSION_PATH);
+  window.history.replaceState(null, "", EXTENSION_PATH);
+  await renderRouteWithCache(EXTENSION_PATH, lastStubRoutes(), { locale: "en" });
+  return screen.findByRole("region", { name: D.flushTitle });
+}
+
+describe("the package's 范围 tab carries no run state (plugin package and extension spec §1)", () => {
+  it("?tab=orgs reads as 范围: the orgs the scope gives the plugin to, no directory columns", async () => {
+    routes();
+    window.history.replaceState(null, "", `${PLUGIN_PATH}?tab=orgs`);
+    resetNavigation(`${PLUGIN_PATH}?tab=orgs`);
+    await renderRouteWithCache(`${PLUGIN_PATH}?tab=orgs`, lastStubRoutes(), { locale: "en" });
     const table = await screen.findByRole("table", { name: en.catalog.admin.detail.tabs.scope });
+    await within(table).findByText("Acme");
     const headers = within(table)
       .getAllByRole("columnheader")
       .map((h) => h.textContent);
-    expect(headers).toEqual(
-      expect.arrayContaining([
-        D.columns.config,
-        D.columns.people,
-        D.columns.last,
-        D.columns.result,
-      ]),
+    expect(headers).toEqual([
+      en.catalog.admin.detail.orgColumns.name,
+      en.catalog.admin.detail.orgColumns.slug,
+    ]);
+    for (const column of [D.columns.config, D.columns.people, D.columns.last, D.columns.result])
+      expect(headers).not.toContain(column);
+  });
+});
+
+describe("各组织的同步 on the extension page of a plugin's own extension (spec §3, decision 2)", () => {
+  it("follows 通讯录 with every org's sync, paged with the page in the address", async () => {
+    const calls = routes({ [`GET ${API}/directory/orgs`]: () => json(200, MANY_DIRECTORY_ORGS) });
+    const orgs = await openExtension();
+    // right after 通讯录 (english-comments-ok: zh UI label)
+    const directory = screen.getByRole("region", { name: C.title.directory });
+    expect(directory.compareDocumentPosition(orgs) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    const sections = [...document.querySelectorAll("section[id]")].map((s) => s.id);
+    expect(sections[sections.indexOf("capability-directory") + 1]).toBe(
+      "capability-directory-orgs",
     );
+    const table = within(orgs).getByRole("table", { name: D.flushTitle });
+    const headers = within(table)
+      .getAllByRole("columnheader")
+      .map((h) => h.textContent);
+    expect(headers).toEqual([
+      D.columns.org,
+      D.columns.config,
+      D.columns.people,
+      D.columns.last,
+      D.columns.result,
+    ]);
     const row = (name: string) =>
       within(table).getByText(name, { exact: true }).closest("tr") as HTMLElement;
-    await within(row("Acme")).findByText("42");
+    expect(within(row("Acme")).getByText("42")).toBeTruthy();
     expect(within(row("Acme")).getByText(D.config.platform)).toBeTruthy();
     expect(within(row("Acme")).getByText(D.outcome.synced)).toBeTruthy();
     // a failure names its outcome and reason; an org keeping its own copy says since when
     expect(within(row("Globex")).getByText(D.outcome.failed)).toBeTruthy();
     expect(within(row("Globex")).getByText(D.code.list_failed)).toBeTruthy();
     expect(row("Globex").textContent).toContain(D.config.ownShort);
-    // an org the directory has no row for
-    expect(within(row("Beta")).getByText(D.notEnabled)).toBeTruthy();
     // read only: no sync on the platform side
-    expect(
-      within(table).queryByRole("button", { name: new RegExp(en.extensions.sync) }),
-    ).toBeNull();
-    // 21 orgs: the next page is read under the table's own address names
-    await userEvent.setup().click(screen.getByRole("button", { name: /next/i }));
-    expect(await within(table).findByText("Zeta")).toBeTruthy();
-    expect(calls.some((c) => c.url.startsWith("/api/v1/admin/orgs?page=2"))).toBe(true);
-    expect(window.location.search).toContain("orgsPage=2");
+    expect(within(orgs).queryByRole("button", { name: new RegExp(en.extensions.sync) })).toBeNull();
+    // 21 orgs: the next page under the section's own address names, read from the cached list
+    await userEvent.setup().click(within(orgs).getByRole("button", { name: /next/i }));
+    expect(await within(table).findByText("Org 21")).toBeTruthy();
+    expect(window.location.search).toContain("dirOrgsPage=2");
+    // the page is the cached list's: no second read
+    expect(calls.filter((c) => c.url.startsWith(`${API}/directory/orgs`)).length).toBeLessThan(2);
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
+    expect(findMixedSections(document.body).map(describeMixedSection)).toEqual([]);
   });
 
-  async function openOrgs() {
-    params.current = { itemId: ID };
-    window.history.replaceState(null, "", `${PATH}?tab=orgs`);
-    resetNavigation(`${PATH}?tab=orgs`);
-    await renderRouteWithCache(`${PATH}?tab=orgs`, lastStubRoutes(), { locale: "en" });
-    const table = await screen.findByRole("table", { name: en.catalog.admin.detail.tabs.scope });
-    return (name: string) =>
-      within(table).getByText(name, { exact: true }).closest("tr") as HTMLElement;
-  }
-
-  it("a cut-off directory list reads Unknown for the orgs it did not reach", async () => {
+  it("a cut-off list says how many orgs it counted", async () => {
     // every page names a next one: the list stops at its page cap
     routes({
-      "GET /api/v1/admin/extensions/slack/directory/orgs": () =>
-        json(200, { ...SLACK_DIRECTORY_ORGS, next: "more" }),
+      [`GET ${API}/directory/orgs`]: () => json(200, { ...SLACK_DIRECTORY_ORGS, next: "more" }),
     });
-    const row = await openOrgs();
-    await within(row("Acme")).findByText("42");
-    expect(within(row("Beta")).getByText(D.unknown)).toBeTruthy();
-    expect(within(row("Beta")).queryByText(D.notEnabled)).toBeNull();
+    const orgs = await openExtension();
+    await within(orgs).findAllByText("Acme");
+    expect(orgs.textContent).toMatch(/\(only the first \d+ organizations counted\)/);
   });
 
-  it("a failed directory read says so with 重试 and reads again", async () => {
+  it("a failed read says so with a retry and reads again", async () => {
     let fail = true;
     routes({
-      "GET /api/v1/admin/extensions/slack/directory/orgs": () =>
+      [`GET ${API}/directory/orgs`]: () =>
         fail
           ? json(500, { error: { code: "internal", message: "boom" } })
           : json(200, SLACK_DIRECTORY_ORGS),
     });
-    const row = await openOrgs();
-    expect(await screen.findByText(D.loadFailed)).toBeTruthy();
-    expect(within(row("Beta")).queryByText("…")).toBeNull();
+    const orgs = await openExtension();
+    const retry = await within(orgs).findByRole("button", { name: /retry/i });
     fail = false;
-    await userEvent.setup().click(screen.getByRole("button", { name: D.retry }));
-    await within(row("Acme")).findByText("42");
-    expect(within(row("Beta")).getByText(D.notEnabled)).toBeTruthy();
-    expect(screen.queryByText(D.loadFailed)).toBeNull();
+    await userEvent.setup().click(retry);
+    const table = within(orgs).getByRole("table", { name: D.flushTitle });
+    expect(await within(table).findByText("Acme")).toBeTruthy();
   });
 });

@@ -131,6 +131,13 @@ const pageOf = (name: string, search = "") => {
   return path;
 };
 
+/** "Uninstall and delete data" from the head's ⋯ menu (decision 3). */
+async function openDeleteData(user: ReturnType<typeof userEvent.setup>, label: string) {
+  const more = [en.common.moreActions, zh.common.moreActions];
+  await user.click(await screen.findByRole("button", { name: (n) => more.includes(n) }));
+  await user.click(await screen.findByRole("menuitem", { name: label }));
+}
+
 beforeEach(() => {
   resetNavigation("/admin/plugins");
   window.history.replaceState(null, "", "/");
@@ -241,6 +248,8 @@ describe("the extension page: Database login not ready", () => {
     expect(screen.queryByText(d.fact)).toBeNull();
     expect(screen.queryByText(d.notReady)).toBeNull();
     expect(screen.queryByRole("button", { name: d.deleteData.action })).toBeNull();
+    // the head's ⋯ menu holds only the disabled uninstall, so it is not drawn
+    expect(screen.queryByRole("button", { name: en.common.moreActions })).toBeNull();
   });
 });
 
@@ -254,7 +263,7 @@ describe("the extension page: uninstall and delete data", () => {
       });
       await renderRouteWithCache(pageOf("demo"), lastStubRoutes(), { locale });
       const user = userEvent.setup();
-      await user.click(await screen.findByRole("button", { name: d.action }));
+      await openDeleteData(user, d.action);
       const dialog = await screen.findByRole("dialog");
       expect(within(dialog).getByText(fill(d.title, { name: "demo" }))).toBeTruthy();
       // it is on: the dialog says what turning it off does, as the plain disable does
@@ -299,7 +308,7 @@ describe("the extension page: uninstall and delete data", () => {
       });
       await renderRouteWithCache(pageOf("demo"), lastStubRoutes(), { locale });
       const user = userEvent.setup();
-      await user.click(await screen.findByRole("button", { name: d.action }));
+      await openDeleteData(user, d.action);
       const dialog = await screen.findByRole("dialog");
       expect(await within(dialog).findByText(d.blockedTitle)).toBeTruthy();
       // it is on: its plugins' delete needs it off first
@@ -340,7 +349,7 @@ describe("the extension page: uninstall and delete data", () => {
     });
     await renderRouteWithCache(pageOf("demo"), lastStubRoutes(), { locale: "en" });
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: d.action }));
+    await openDeleteData(user, d.action);
     const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByRole("textbox"), "demo");
     await user.click(within(dialog).getByRole("button", { name: d.confirm }));
@@ -373,6 +382,8 @@ describe("the extension page: uninstall and delete data", () => {
     expect(
       screen.queryByRole("button", { name: en.admin.extensions.dbLogin.deleteData.action }),
     ).toBeNull();
+    // nothing to act on in the head's ⋯ menu (a lone disabled uninstall is not drawn)
+    expect(screen.queryByRole("button", { name: en.common.moreActions })).toBeNull();
   });
 });
 

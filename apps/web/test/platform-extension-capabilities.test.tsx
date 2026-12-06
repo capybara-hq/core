@@ -41,7 +41,7 @@ const API = "/api/v1/admin/extensions/slack";
 const fill = (s: string, vars: Record<string, string | number>) =>
   s.replace(/\{(\w+)\}/g, (_, k: string) => String(vars[k]));
 
-/** Slack's deployment extension page (no 组织 tab) with everything its sections read. (english-comments-ok: zh UI label) */
+/** Slack's deployment extension page (no plugin package) with everything its sections read. */
 function routes(
   over: { ext?: Record<string, unknown>; config?: unknown } = {},
   extra: Record<string, (c: Call) => Response> = {},
@@ -73,7 +73,7 @@ async function open() {
 
 const headings = () => screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
 
-describe("the platform Extension tab of a multi-capability extension (spec §1)", () => {
+describe("the platform extension page of a multi-capability extension (spec §1)", () => {
   it("draws 运行状态, 渠道, 登录, 通讯录, 各组织的同步, 配置, 扩展详情 in order for Slack", async () => {
     routes();
     await open();
@@ -157,7 +157,7 @@ describe("the platform Extension tab of a multi-capability extension (spec §1)"
     );
     // decision 2: the super admin never starts an org's sync
     expect(screen.queryByRole("button", { name: new RegExp(en.extensions.sync) })).toBeNull();
-    // no 组织 tab on a deployment extension's page: every org's sync is the flush section (english-comments-ok: zh UI label)
+    // every org's sync is the flush section after 通讯录 (english-comments-ok: zh UI label)
     const orgs = screen.getByRole("region", { name: C.directory.flushTitle });
     const table = within(orgs).getByRole("table", { name: C.directory.flushTitle });
     expect(within(table).getByText("Acme")).toBeTruthy();
