@@ -167,7 +167,6 @@ async function fixture(
       plugin: "isolated",
       current: () => current,
       network: async () => false,
-      privateEndpoints: () => ({}),
       effects: () => {
         throw new Error("No effects available");
       },

@@ -173,8 +173,8 @@ then the plugins. Upgrading a plugin that is not a bootstrap plugin to the versi
 an alias needs a new approval even when the deployment configures no alias: its new permission key
 holds the upgrade until a super admin approves it.
 
-**object-store-s3 0.1.0-rc.15 and later need the alias when the endpoint is private.** From this
-pin, object-store-s3 reaches its endpoint through `ctx.net`, and the bootstrap preflight (which runs
+**Use object-store-s3 0.1.0-rc.16 or later for private endpoints.** The rc.15 build was the first
+to use `ctx.net`. The rc.16 build first declares the `object-store` alias. The bootstrap preflight (which runs
 while the bootstrap step of the new pins is not done yet: `capybara bootstrap`, init, or the first
 start after the upgrade) **refuses** a deployment whose
 `extensionConfig.object-store-s3.endpoint` is a private address without an `object-store` alias

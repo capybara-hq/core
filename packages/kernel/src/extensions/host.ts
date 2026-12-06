@@ -3614,7 +3614,6 @@ export class ExtensionHost {
               if (!modules) throw new Error("Extension effect keys are unavailable");
               return modules.get(ExtensionEffectKeys, { strict: false });
             },
-            privateEndpoints: () => this.config.get().net.privateEndpoints,
             network: async (url, orgId) => {
               const approved = (value: string) => value === url.hostname || value === url.origin;
               if (declared.some(approved)) return true;

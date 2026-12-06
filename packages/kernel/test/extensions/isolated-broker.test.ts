@@ -59,7 +59,6 @@ beforeEach(() => {
     plugin: "isolated-fixture",
     current: allow,
     network,
-    privateEndpoints: () => ({}),
     effects: () => ({ prepare }) as unknown as ExtensionEffects,
     keys: () => {
       throw new Error("No keyring in this fixture");

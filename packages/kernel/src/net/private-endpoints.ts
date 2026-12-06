@@ -135,29 +135,29 @@ export class UndeclaredPrivateEndpointError extends NetDeniedError {
 }
 
 /**
- * The configured alias matching `plugin`'s request to `url`, or undefined when no alias listing
+ * Configured aliases matching `plugin`'s request to `url`, ordered as configured. Returns an empty list when no alias listing
  * the plugin has the URL's origin. The caller must check the revision grant before using the
  * match. Throws `net.private_address` when the plugin is listed for the origin but no declared
  * alias admits the path or method.
  */
-export function matchPrivateEndpoint(
+export function matchPrivateEndpoints(
   endpoints: Readonly<Record<string, PrivateEndpoint>>,
   plugin: string,
   url: string,
   method: string,
   headers?: RequestInit["headers"],
   declared?: (alias: string) => boolean,
-): PrivateEndpointMatch | undefined {
+): PrivateEndpointMatch[] {
   let target: URL;
   try {
     target = new URL(url);
   } catch {
-    return undefined;
+    return [];
   }
   const candidates = Object.entries(endpoints).filter(
     ([, e]) => e.plugins.includes(plugin) && sameOrigin(e.origin, target.origin),
   );
-  if (candidates.length === 0) return undefined;
+  if (candidates.length === 0) return [];
   const granted = declared ? candidates.filter(([alias]) => declared(alias)) : candidates;
   if (granted.length === 0) {
     throw new UndeclaredPrivateEndpointError(
@@ -173,13 +173,15 @@ export function matchPrivateEndpoint(
   const overridden =
     METHOD_OVERRIDE_HEADERS.some((name) => h.has(name)) ||
     [...target.searchParams.keys()].some((k) => k.toLowerCase() === "_method");
+  const matches: PrivateEndpointMatch[] = [];
   for (const [alias, e] of granted) {
     const prefixed = e.pathPrefix.replace(/\/+$/, "") !== "";
     if (prefixed && ambiguous) continue;
     if (!underPrefix(target.pathname, e.pathPrefix)) continue;
     if (e.methods !== undefined && (!e.methods.includes(m) || overridden)) continue;
-    return { alias, origin: target.origin, allowLoopback: e.allowLoopback };
+    matches.push({ alias, origin: target.origin, allowLoopback: e.allowLoopback });
   }
+  if (matches.length > 0) return matches;
   const host = normalizeHost(target.hostname);
   const names = granted.map(([alias]) => alias).join(", ");
   throw new NetDeniedError(

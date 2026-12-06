@@ -8,7 +8,7 @@ import type { KernelConfigService } from "../infra/config/kernel-config.service.
 import { aliasConfigHint, BROKERED_ENDPOINT_PINS } from "../net/private-endpoint-preflight.js";
 import {
   aliasNetPolicy,
-  matchPrivateEndpoint,
+  matchPrivateEndpoints,
   type PrivateEndpointMatch,
   UndeclaredPrivateEndpointError,
 } from "../net/private-endpoints.js";
@@ -83,6 +83,13 @@ function noOrgPrivateHint(url: string, plugin: string): string {
  * - a refusal rejects with the SDK's `NetDeniedError` and is logged at `warn` with the plugin, org,
  *   host and code (never the URL's path, query or headers).
  */
+/** The host can require its broker policy if a request cannot use an alias. */
+export type KernelExtensionNet = {
+  fetch(
+    ...args: [...Parameters<ExtensionNet["fetch"]>, authorizeWithoutAlias?: () => Promise<void>]
+  ): Promise<Response>;
+};
+
 export function createExtensionNet(
   deps: ExtensionNetServices & {
     log: Pick<Logger, "warn">;
@@ -92,12 +99,13 @@ export function createExtensionNet(
     privateEndpointGranted(
       alias: string,
     ): false | { signal?: AbortSignal } | Promise<false | { signal?: AbortSignal }>;
+    privateEndpointDenied?(alias: string): never;
     /** `ctx.signal`: aborts every request of the instance. */
     signal: AbortSignal;
   },
-): ExtensionNet {
+): KernelExtensionNet {
   return {
-    async fetch(url, init, opts) {
+    async fetch(url, init, opts, authorizeWithoutAlias) {
       const orgId = opts?.orgId;
       const cfg = deps.config.get();
       const net = cfg.net;
@@ -108,9 +116,9 @@ export function createExtensionNet(
       let privateEndpoint: NetPolicy["privateEndpoint"];
       let signal = init?.signal ? AbortSignal.any([deps.signal, init.signal]) : deps.signal;
       try {
-        match =
+        const matches =
           orgId === undefined
-            ? matchPrivateEndpoint(
+            ? matchPrivateEndpoints(
                 net.privateEndpoints ?? {},
                 deps.plugin,
                 url,
@@ -118,19 +126,28 @@ export function createExtensionNet(
                 init?.headers,
                 deps.privateEndpointDeclared,
               )
-            : undefined;
-        if (match !== undefined) {
-          const grant = await deps.privateEndpointGranted(match.alias);
-          if (!grant) {
-            const host = normalizeHost(new URL(match.origin).hostname);
+            : [];
+        for (const candidate of matches) {
+          const grant = await deps.privateEndpointGranted(candidate.alias);
+          if (!grant) continue;
+          match = candidate;
+          if (grant.signal) signal = AbortSignal.any([signal, grant.signal]);
+          privateEndpoint = aliasNetPolicy(match, cfg.extensionHost?.isolation?.engineUrl);
+          break;
+        }
+        if (match === undefined) {
+          const first = matches[0];
+          if (first !== undefined) {
+            match = first;
+            deps.privateEndpointDenied?.(first.alias);
+            const host = normalizeHost(new URL(first.origin).hostname);
             throw new NetDeniedError(
               "net.private_address",
               host,
-              `Access to ${host} is refused: the extension has no serving grant for the private endpoint alias ${match.alias}.`,
+              `Access to ${host} is refused: the extension has no serving grant for the private endpoint alias ${first.alias}.`,
             );
           }
-          if (grant.signal) signal = AbortSignal.any([signal, grant.signal]);
-          privateEndpoint = aliasNetPolicy(match, cfg.extensionHost?.isolation?.engineUrl);
+          await authorizeWithoutAlias?.();
         }
       } catch (e) {
         throw refusal(

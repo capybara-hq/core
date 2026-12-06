@@ -138,6 +138,17 @@ async function cliOf(
 }
 
 describe("loadCliObjectStore", () => {
+  it("returns an unavailable store when the config provider's grant read fails", async () => {
+    const cli = await cliOf([fixture("mem-store")], [], true);
+    cli.revisionApprovals.decideRevision = async () => {
+      throw new Error("DB unavailable");
+    };
+    await expect(loadCliObjectStore(cli, log, syncDir)).resolves.toMatchObject({
+      store: undefined,
+      reason: expect.stringContaining("mem-store could not read its revision grant"),
+    });
+  });
+
   it("refuses a config-declared object store whose permissions are not approved", async () => {
     const r = await loadCliObjectStore(await cliOf([fixture("mem-store")]), log, syncDir);
     expect(r.store).toBeUndefined();
