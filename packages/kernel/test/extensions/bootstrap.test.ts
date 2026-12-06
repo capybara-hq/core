@@ -1018,9 +1018,15 @@ describe("the private endpoint preflight (net.privateEndpoints, plan P1.2b)", ()
         .get(ExtensionRevocations)
         .revokeKeys(grant.revision, [`${PRIVATE_ENDPOINT_KEY_PREFIX}store`], { accountId: null });
       await expect(host.reload("config-store")).rejects.toMatchObject({
-        cause: { code: "net.private_address" },
+        cause: { name: "ExtensionPermissionError" },
       });
       expect(requests).toBe(2);
+      expect(await audits("extension.permission_denied")).toEqual([
+        {
+          target: "config-store",
+          detail: { plugin: "config-store", item: `revoked ${PRIVATE_ENDPOINT_KEY_PREFIX}store` },
+        },
+      ]);
     } finally {
       await stopAll();
       server.closeAllConnections();

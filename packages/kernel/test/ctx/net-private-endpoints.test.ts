@@ -25,6 +25,7 @@ import { leaseStateOf, RevisionLeases } from "../../src/extensions/revocation-le
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import {
   aliasEnvLines,
+  BROKERED_ENDPOINT_PINS,
   type BrokeredEndpointPin,
   PrivateEndpointMissingError,
   platformUrlGaps,
@@ -124,13 +125,19 @@ const netServices = {
 } satisfies NonNullable<KernelDeps["net"]>;
 
 const aliasKey = `${PRIVATE_ENDPOINT_KEY_PREFIX}llm-gateway`;
+const primaryKey = `${PRIVATE_ENDPOINT_KEY_PREFIX}primary`;
 const hostManifest = defineExtension({
   name: "anthropic",
   version: "1.0.0",
   sdk: "^0.1.0-rc.0",
   provides: [],
   permissions: {
-    net: { privateEndpoints: [{ alias: "llm-gateway", purpose: { en: "Gateway", zh: "网关" } }] },
+    net: {
+      privateEndpoints: [
+        { alias: "llm-gateway", purpose: { en: "Gateway", zh: "网关" } },
+        { alias: "primary", purpose: { en: "Primary gateway", zh: "主网关" } },
+      ],
+    },
   },
   setup() {},
 });
@@ -138,7 +145,7 @@ const hostManifest = defineExtension({
 function hostContext(o: { packaged: boolean; inProcess?: boolean; admittedKeys?: Set<string> }) {
   let state = leaseStateOf({
     generation: 1,
-    keys: [aliasKey],
+    keys: [aliasKey, primaryKey],
     disabledKeys: [],
     retiredKeys: [],
     realms: {},
@@ -158,6 +165,7 @@ function hostContext(o: { packaged: boolean; inProcess?: boolean; admittedKeys?:
   const deps = {
     db,
     net: netServices,
+    locks: { lease: async () => false },
     leases,
     runWorkers: false,
     log: { warn: (_msg: string, fields: Record<string, unknown>) => warnings.push(fields ?? {}) },
@@ -170,8 +178,8 @@ function hostContext(o: { packaged: boolean; inProcess?: boolean; admittedKeys?:
   });
   return {
     ctx,
-    async revoke() {
-      state = { ...state, status: "partially_revoked", refused: new Set([aliasKey]) };
+    async revoke(key = aliasKey) {
+      state = { ...state, status: "partially_revoked", refused: new Set([...state.refused, key]) };
       await leases.fence(hostManifest.name);
     },
   };
@@ -284,6 +292,53 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
     }
   });
 
+  it("tries a later declared alias when the first matching key is revoked", async () => {
+    cfg.net.privateEndpoints = { primary: alias(), "llm-gateway": alias() };
+    const { ctx, revoke } = hostContext({ packaged: true });
+    try {
+      const target = `http://gw.internal:${httpPort}/v1`;
+      await revoke(primaryKey);
+      expect(await (await ctx.net.fetch(target)).text()).toBe("ok");
+      await revoke(aliasKey);
+      await expect(ctx.net.fetch(target)).rejects.toMatchObject({
+        name: "ExtensionPermissionError",
+      });
+      expect(seen).toHaveLength(1);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  it("checks ordinary broker authorization if the active config has no alias", async () => {
+    const origin = `https://public.example:${tlsPort}`;
+    cfg.net.privateEndpoints = { "llm-gateway": alias({ origin }) };
+    const { ctx } = hostContext({ packaged: true, inProcess: false });
+    const fetch = ctx.net.fetch.bind(ctx.net);
+    ctx.net.fetch = (...args) => {
+      cfg.net.privateEndpoints = {};
+      return fetch(...args);
+    };
+    const unavailable = (): never => {
+      throw new Error("This fixture uses only ctx.net");
+    };
+    const broker = createIsolatedBroker({
+      ctx,
+      plugin: "anthropic",
+      current: () => true,
+      network: async () => false,
+      effects: unavailable,
+      keys: unavailable,
+    });
+    try {
+      await expect(
+        broker("broker.net.probe", [origin], { mode: "setupCheck" }, new AbortController().signal),
+      ).rejects.toMatchObject({ code: "refused" });
+      expect(seen).toEqual([]);
+    } finally {
+      await ctx.close();
+    }
+  });
+
   it("uses the admitted keys of a config-declared revision without a lease", async () => {
     const granted = hostContext({ packaged: false, admittedKeys: new Set([aliasKey]) }).ctx;
     const refusedCtx = hostContext({ packaged: false }).ctx;
@@ -291,7 +346,7 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
       const target = `http://gw.internal:${httpPort}/v1`;
       expect(await (await granted.net.fetch(target)).text()).toBe("ok");
       await expect(refusedCtx.net.fetch(target)).rejects.toMatchObject({
-        code: "net.private_address",
+        name: "ExtensionPermissionError",
       });
       expect(seen).toHaveLength(1);
     } finally {
@@ -334,7 +389,6 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
       plugin: "anthropic",
       current: () => true,
       network: async () => false,
-      privateEndpoints: () => cfg.net.privateEndpoints,
       effects: unavailable,
       keys: unavailable,
     });
@@ -348,7 +402,7 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
       await expect(probe()).rejects.toMatchObject({ code: "net.private_address" });
       cfg.net.privateEndpoints["llm-gateway"] = alias();
       await revoke();
-      await expect(probe()).rejects.toMatchObject({ code: "net.private_address" });
+      await expect(probe()).rejects.toMatchObject({ name: "ExtensionPermissionError" });
       await expect(
         broker("broker.net.fetch", [target], { mode: "deployment" }, controller.signal),
       ).rejects.toMatchObject({ code: "refused" });
@@ -711,6 +765,25 @@ describe("the private endpoint preflight", () => {
     expect(
       await gaps({ ...input, privateEndpoints: { minio: store, "object-store": store } }),
     ).toEqual([]);
+  });
+
+  it("blocks the object store build that uses ctx.net before declaring its alias", async () => {
+    const endpoint = "http://gw.internal:8333";
+    const input = {
+      config: {
+        net: { privateEndpoints: { "object-store": ep({ origin: endpoint }) } } as never,
+        extensionConfig: { "object-store-s3": { endpoint, forcePathStyle: true } },
+      },
+      storedConfig: async () => undefined,
+      lookup,
+      brokered: BROKERED_ENDPOINT_PINS,
+    };
+    const at = (version: string) =>
+      privateEndpointGaps({ ...input, pins: [{ name: "object-store-s3", version }] });
+    const [gap] = await at("0.1.0-rc.15");
+    expect(gap).toMatchObject({ kind: "undeclared", blocking: true, env: "" });
+    expect(gap?.message).toContain("0.1.0-rc.16");
+    expect(await at("0.1.0-rc.16")).toEqual([]);
   });
 
   it("reads the config stored in PG under the file and env values", async () => {

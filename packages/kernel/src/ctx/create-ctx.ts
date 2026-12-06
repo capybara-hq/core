@@ -122,7 +122,7 @@ import {
 import { guardDb } from "./guard-db.js";
 import { createKv } from "./kv.js";
 import { createLock } from "./lock.js";
-import { createExtensionNet, type ExtensionNetServices } from "./net.js";
+import { createExtensionNet, type ExtensionNetServices, type KernelExtensionNet } from "./net.js";
 import { createQueue } from "./queue.js";
 import { createSecrets, type Keyring } from "./secrets.js";
 
@@ -524,8 +524,8 @@ async function recordDenial(deps: KernelDeps, plugin: string, item: string): Pro
 export type UiResolution = ReturnType<typeof resolveUiSlots>;
 
 /** 内核视角的插件 ctx：插件契约之外还带宿主要用的登记信息与关闭方法。 */
-export type KernelExtensionContext = ExtensionContext & {
-  privateEndpointDeclared(alias: string): boolean;
+export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
+  net: KernelExtensionNet;
   /** 本实例的登记账（C17）：每次登记记一笔，撤销时逐项撤销。 */
   ledger: RegistrationLedger;
   hasEffectQueue(name: string): boolean;
@@ -1736,7 +1736,6 @@ export function createExtensionContext(
         };
       },
     },
-    privateEndpointDeclared,
     // A private endpoint alias requires both its declaration and its revision grant.
     net: deps.net
       ? createExtensionNet({
@@ -1745,6 +1744,7 @@ export function createExtensionContext(
           plugin: name,
           signal: lifecycle.signal,
           privateEndpointDeclared,
+          privateEndpointDenied: (alias) => deny(`revoked ${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`),
           privateEndpointGranted: async (alias) => {
             const key = `${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`;
             if (lease) return (await lease.check(key)) && { signal: leaseSignal(key) };

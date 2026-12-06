@@ -5,7 +5,7 @@ import type { KernelConfig } from "../config/schema.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import {
   aliasNetPolicy,
-  matchPrivateEndpoint,
+  matchPrivateEndpoints,
   type PrivateEndpointMatch,
   UndeclaredPrivateEndpointError,
 } from "./private-endpoints.js";
@@ -46,6 +46,8 @@ export type BrokeredEndpointPin = {
    * The PR moving the pin to that build sets it, which turns the warning into a refusal.
    */
   ctxNetFrom: string | undefined;
+  /** The first brokered version to declare this alias, when later than ctxNetFrom. */
+  aliasFrom?: string;
 };
 
 /**
@@ -83,6 +85,7 @@ export const BROKERED_ENDPOINT_PINS: readonly BrokeredEndpointPin[] = [
     methods: ["GET", "HEAD", "PUT", "POST", "DELETE"],
     target: s3Target,
     ctxNetFrom: "0.1.0-rc.15",
+    aliasFrom: "0.1.0-rc.16",
   },
 ];
 
@@ -169,7 +172,7 @@ type Verdict =
   | { kind: "ok" }
   | { kind: "missing"; http: boolean }
   | { kind: "narrow"; alias: string; reason: string }
-  | { kind: "undeclared"; aliases: string[] }
+  | { kind: "undeclared"; aliases: string[]; aliasFrom?: string }
   | { kind: "address"; alias: string; reason: string }
   | { kind: "unresolved" };
 
@@ -183,30 +186,41 @@ async function verdictFor(
   target: URL,
   config: PreflightConfig,
   lookup: LookupFn,
-  declaredAlias?: string,
+  declaration?: { alias: string; upgradeTo?: string },
 ): Promise<Verdict> {
   const host = normalizeHost(target.hostname);
+  const declared = declaration
+    ? (alias: string) => declaration.upgradeTo === undefined && alias === declaration.alias
+    : undefined;
+  const missing = (http: boolean): Verdict =>
+    declaration?.upgradeTo === undefined
+      ? { kind: "missing", http }
+      : { kind: "undeclared", aliases: [], aliasFrom: declaration.upgradeTo };
   const matches = new Map<string, PrivateEndpointMatch>();
   let anyAlias = true;
   for (const method of pin.methods) {
     let match: PrivateEndpointMatch | undefined;
     try {
-      match = matchPrivateEndpoint(
+      [match] = matchPrivateEndpoints(
         config.net.privateEndpoints,
         pin.plugin,
         target.href,
         method,
         undefined,
-        declaredAlias === undefined ? undefined : (alias) => alias === declaredAlias,
+        declared,
       );
     } catch (e) {
       if (e instanceof UndeclaredPrivateEndpointError) {
-        return { kind: "undeclared", aliases: e.aliases };
+        return {
+          kind: "undeclared",
+          aliases: e.aliases,
+          ...(declaration?.upgradeTo !== undefined && { aliasFrom: declaration.upgradeTo }),
+        };
       }
       if (!(e instanceof NetDeniedError)) throw e;
       return {
         kind: "narrow",
-        alias: declaredAlias ?? aliasesOf(config, pin, target.origin),
+        alias: declaration?.alias ?? aliasesOf(config, pin, target.origin),
         reason: e.message,
       };
     }
@@ -223,7 +237,7 @@ async function verdictFor(
     target.protocol === "http:" &&
     !(config.net.allowInsecureLoopback === true && isLoopbackHost(host))
   ) {
-    return { kind: "missing", http: true };
+    return missing(true);
   }
   const policies: { alias?: string; policy: NetPolicy }[] = [];
   try {
@@ -244,7 +258,7 @@ async function verdictFor(
     if (!(e instanceof NetDeniedError)) throw e;
     return {
       kind: "address",
-      alias: declaredAlias ?? aliasesOf(config, pin, target.origin),
+      alias: declaration?.alias ?? aliasesOf(config, pin, target.origin),
       reason: e.message,
     };
   }
@@ -254,9 +268,7 @@ async function verdictFor(
     } catch (e) {
       if (!(e instanceof NetDeniedError)) throw e;
       if (e.code === "net.dns_failed") return { kind: "unresolved" };
-      return alias === undefined
-        ? { kind: "missing", http: false }
-        : { kind: "address", alias, reason: e.message };
+      return alias === undefined ? missing(false) : { kind: "address", alias, reason: e.message };
     }
   }
   return { kind: "ok" };
@@ -324,8 +336,13 @@ function gapFrom(o: {
       env = aliasEnvLines(alias, origin, plugin);
       break;
     case "undeclared":
-      problem = `matches the configured net.privateEndpoints alias ${verdict.aliases.join(", ")}, which ${plugin} does not declare: ${effect}. Configure its declared alias ${alias}. ${aliasConfigHint(alias, origin, plugin)}`;
-      env = aliasEnvLines(alias, origin, plugin);
+      if (verdict.aliasFrom !== undefined) {
+        problem = `requires a private endpoint alias, but ${plugin} ${o.version} declares none. Upgrade ${plugin} to ${verdict.aliasFrom} or later to use the ${alias} alias. See ${PRIVATE_ENDPOINTS_DOC}.`;
+        env = "";
+      } else {
+        problem = `matches the configured net.privateEndpoints alias ${verdict.aliases.join(", ")}, which ${plugin} does not declare: ${effect}. ${aliasConfigHint(alias, origin, plugin)}`;
+        env = aliasEnvLines(alias, origin, plugin);
+      }
       alias = verdict.aliases[0] ?? alias;
       break;
     case "narrow":
@@ -390,7 +407,13 @@ export async function privateEndpointGaps(o: {
       target,
       o.config,
       o.lookup ?? defaultLookup,
-      ctxNet ? pin.alias : undefined,
+      ctxNet
+        ? {
+            alias: pin.alias,
+            ...(pin.aliasFrom !== undefined &&
+              semver.lt(entry.version, pin.aliasFrom) && { upgradeTo: pin.aliasFrom }),
+          }
+        : undefined,
     );
     if (verdict.kind === "ok") continue;
     gaps.push(
