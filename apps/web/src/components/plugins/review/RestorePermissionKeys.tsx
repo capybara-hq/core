@@ -75,20 +75,19 @@ export function RestorePermissionKeys({
           const row = rows.get(key);
           const purpose = locale.startsWith("zh") ? row?.zh : row?.en;
           return (
-            <ItemListItem
-              key={key}
-              title={purpose || key}
-              {...(purpose && { code: key })}
-              marks={<Badge tone="warn">{t("restore.mark")}</Badge>}
-            >
-              <Stack direction="row">
-                <Button
-                  disabled={disabled || pending}
-                  aria-label={t("restore.restoreKey", { key })}
-                  onClick={() => show([key])}
-                >
-                  {t("restore.action")}
-                </Button>
+            <ItemListItem key={key} title={key}>
+              <Stack gap={4}>
+                {purpose && <Text variant="prose">{purpose}</Text>}
+                <Stack direction="row" align="center" wrap>
+                  <Badge tone="warn">{t("restore.mark")}</Badge>
+                  <Button
+                    disabled={disabled || pending}
+                    aria-label={t("restore.restoreKey", { key })}
+                    onClick={() => show([key])}
+                  >
+                    {t("restore.action")}
+                  </Button>
+                </Stack>
               </Stack>
             </ItemListItem>
           );
@@ -145,7 +144,7 @@ export function RestorePermissionKeys({
           </div>
           <Stack gap={4}>
             {selected.map((key) => (
-              <Text key={key} variant="small">
+              <Text key={key} variant="small" pre>
                 {key}
               </Text>
             ))}

@@ -23,6 +23,7 @@ for (const [locale, messages] of [
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
         width,
       );
+      await batch.scrollIntoViewIfNeeded();
       await expect(page).toHaveScreenshot(`permission-restore-${locale}-${width}.png`, {
         fullPage: true,
       });
