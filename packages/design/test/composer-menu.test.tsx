@@ -123,14 +123,14 @@ describe("filterMenuEntries", () => {
 
 const wrap = (ui: ReactElement) => render(<DesignProvider locale="zh">{ui}</DesignProvider>);
 
-function models(onPick = vi.fn(), checked = "p2/model-80"): PickerProps {
+function models(onPick = vi.fn(), checked = "p2/model-80", perGroup = 50): PickerProps {
   return {
     label: "切换模型",
     value: "model-80",
     groups: ["p1", "p2"].map((p, gi) => ({
       label: p === "p1" ? "Provider One" : "Provider Two",
-      items: Array.from({ length: 50 }, (_, i) => {
-        const n = gi * 50 + i + 1;
+      items: Array.from({ length: perGroup }, (_, i) => {
+        const n = gi * perGroup + i + 1;
         return {
           id: `${p}/model-${n}`,
           label: `model-${n}`,
@@ -284,8 +284,7 @@ describe("the composer's permission picker", () => {
     );
   }
 
-  it("places permissions after the device and selects every profile with the same neutral presentation", async () => {
-    const user = userEvent.setup();
+  it("places permissions after the device", () => {
     wrap(<Harness />);
     const pickers = document.querySelector('[data-part="composer-pickers"]') as HTMLElement;
     expect(
@@ -293,7 +292,15 @@ describe("the composer's permission picker", () => {
         .getAllByRole("button")
         .map((button) => button.getAttribute("aria-label")),
     ).toEqual(["Device: Laptop", "Permissions: Approve for me", "Model: gpt-6", "Effort: High"]);
-    for (const label of ["Read only", "Full access", "Approve for me"]) {
+  });
+
+  // one profile per case: each opens the menu twice, which is slow in jsdom under load
+  it.each(["Read only", "Full access", "Approve for me"])(
+    "selects %s with the same neutral presentation as every profile",
+    async (label) => {
+      const user = userEvent.setup();
+      wrap(<Harness />);
+      const pickers = document.querySelector('[data-part="composer-pickers"]') as HTMLElement;
       await user.click(within(pickers).getByRole("button", { name: /^Permissions:/ }));
       const menu = screen.getByRole("menu");
       const items = within(menu).getAllByRole("menuitemradio");
@@ -315,8 +322,8 @@ describe("the composer's permission picker", () => {
       expect(selected.querySelector('[data-icon="check"]')).not.toBeNull();
       expect(screen.getByRole("menu").querySelectorAll('[data-icon="check"]')).toHaveLength(1);
       await user.keyboard("{Escape}");
-    }
-  });
+    },
+  );
 
   it("shows an unsupported capability reason and keeps its profile unselectable", async () => {
     const user = userEvent.setup();
@@ -542,10 +549,28 @@ describe("an anchored picker menu with 100 models", () => {
     await vi.waitFor(() => expect(room(menu())).toBe(`${400 - 212 - 4 - 8}px`));
   });
 
-  it("has a filter: focus starts there, typing narrows (group labels stay), ↓ moves into the matches, Enter picks", async () => {
-    const onPick = vi.fn();
+  it(`ten items or fewer: no filter (the threshold is ${MENU_FILTER_THRESHOLD})`, async () => {
     const user = userEvent.setup();
-    wrap(<Picker {...models(onPick)} />);
+    const few = models();
+    few.groups = [{ items: (few.groups[0]?.items ?? []).slice(0, MENU_FILTER_THRESHOLD) }];
+    wrap(<Picker {...few} />);
+    await user.click(screen.getByRole("button", { name: "切换模型: model-80" }));
+    expect(within(menu()).queryByRole("textbox")).toBeNull();
+    expect(within(menu()).getAllByRole("menuitemradio")).toHaveLength(MENU_FILTER_THRESHOLD);
+  });
+});
+
+/**
+ * The filter of a long picker menu. 24 models are enough (the filter shows above
+ * MENU_FILTER_THRESHOLD items): every keystroke re-renders the list, and 100 Radix items per
+ * keystroke outlast the test timeout in jsdom under load.
+ */
+describe("the filter of a long picker menu", () => {
+  const filterable = (onPick = vi.fn()) => models(onPick, undefined, 12);
+
+  it("has a filter: focus starts there, typing narrows (group labels stay), ↓ moves into the matches", async () => {
+    const user = userEvent.setup();
+    wrap(<Picker {...filterable()} />);
     await user.click(screen.getByRole("button", { name: "切换模型: model-80" }));
     const filter = await screen.findByRole("textbox", { name: "筛选" });
     await vi.waitFor(() => expect(document.activeElement).toBe(filter));
@@ -554,15 +579,15 @@ describe("an anchored picker menu with 100 models", () => {
     expect(filter.getAttribute("aria-controls")).toBe(list.id);
     const count = document.getElementById(filter.getAttribute("aria-describedby") ?? "");
     expect(count?.getAttribute("role")).toBe("status");
-    await user.keyboard("model-7");
+    await user.keyboard("model-1");
     const items = () =>
       within(menu())
         .getAllByRole("menuitemradio")
         .map((i) => i.textContent);
-    // model-7 and model-70…79: one in the first group, the rest in the second
+    // model-1 and model-10…12 in the first group, model-13…19 in the second
     expect(items()).toEqual([
-      "model-7",
-      ...Array.from({ length: 10 }, (_, i) => `model-${70 + i}`),
+      "model-1",
+      ...Array.from({ length: 10 }, (_, i) => `model-${10 + i}`),
     ]);
     expect(count?.textContent).toBe("11 项匹配");
     const labels = [...menu().querySelectorAll('[data-part="menu-label"]')].map(
@@ -571,24 +596,37 @@ describe("an anchored picker menu with 100 models", () => {
     expect(labels).toEqual(["Provider One", "Provider Two"]);
     // ↓ goes to the first match
     await user.keyboard("{ArrowDown}");
-    expect(document.activeElement?.textContent).toContain("model-7");
-    // back in the filter, a query that matches nothing says so
-    await user.click(filter);
-    await user.clear(filter);
+    expect(document.activeElement?.textContent).toContain("model-1");
+  });
+
+  it("a filter query that matches nothing says so", async () => {
+    const user = userEvent.setup();
+    wrap(<Picker {...filterable()} />);
+    await user.click(screen.getByRole("button", { name: "切换模型: model-80" }));
+    const filter = await screen.findByRole("textbox", { name: "筛选" });
+    await vi.waitFor(() => expect(document.activeElement).toBe(filter));
+    const count = document.getElementById(filter.getAttribute("aria-describedby") ?? "");
     await user.keyboard("zzz");
     expect(within(menu()).queryAllByRole("menuitemradio")).toHaveLength(0);
     expect(within(menu()).getAllByText("没有匹配项").length).toBeGreaterThan(0);
     expect(count?.textContent).toBe("没有匹配项");
-    // Enter picks the first match and closes
-    await user.clear(filter);
-    await user.keyboard("model-42{Enter}");
-    expect(onPick).toHaveBeenCalledWith("p1/model-42");
+  });
+
+  it("Enter in the filter picks the first match and closes", async () => {
+    const onPick = vi.fn();
+    const user = userEvent.setup();
+    wrap(<Picker {...filterable(onPick)} />);
+    await user.click(screen.getByRole("button", { name: "切换模型: model-80" }));
+    const filter = await screen.findByRole("textbox", { name: "筛选" });
+    await vi.waitFor(() => expect(document.activeElement).toBe(filter));
+    await user.keyboard("model-12{Enter}");
+    expect(onPick).toHaveBeenCalledWith("p1/model-12");
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("after the pointer moved the focus onto an item, typing and Backspace land in the filter again", async () => {
     const user = userEvent.setup();
-    wrap(<Picker {...models()} />);
+    wrap(<Picker {...filterable()} />);
     await user.click(screen.getByRole("button", { name: "切换模型: model-80" }));
     const filter = (await screen.findByRole("textbox", { name: "筛选" })) as HTMLInputElement;
     await vi.waitFor(() => expect(document.activeElement).toBe(filter));
@@ -611,7 +649,7 @@ describe("an anchored picker menu with 100 models", () => {
   it("Space on a focused item picks it; Space in the filter is text", async () => {
     const onPick = vi.fn();
     const user = userEvent.setup();
-    wrap(<Picker {...models(onPick)} />);
+    wrap(<Picker {...filterable(onPick)} />);
     await user.click(screen.getByRole("button", { name: "切换模型: model-80" }));
     const filter = (await screen.findByRole("textbox", { name: "筛选" })) as HTMLInputElement;
     await vi.waitFor(() => expect(document.activeElement).toBe(filter));
@@ -626,7 +664,7 @@ describe("an anchored picker menu with 100 models", () => {
 
   it("↑ on the first item returns to the filter", async () => {
     const user = userEvent.setup();
-    wrap(<Picker {...models()} />);
+    wrap(<Picker {...filterable()} />);
     await user.click(screen.getByRole("button", { name: "切换模型: model-80" }));
     const filter = await screen.findByRole("textbox", { name: "筛选" });
     await vi.waitFor(() => expect(document.activeElement).toBe(filter));
@@ -639,7 +677,7 @@ describe("an anchored picker menu with 100 models", () => {
   it("an IME composition's Enter neither picks nor closes", async () => {
     const onPick = vi.fn();
     const user = userEvent.setup();
-    wrap(<Picker {...models(onPick)} />);
+    wrap(<Picker {...filterable(onPick)} />);
     await user.click(screen.getByRole("button", { name: "切换模型: model-80" }));
     const filter = await screen.findByRole("textbox", { name: "筛选" });
     await vi.waitFor(() => expect(document.activeElement).toBe(filter));
@@ -650,16 +688,6 @@ describe("an anchored picker menu with 100 models", () => {
     expect(document.activeElement).toBe(filter);
     fireEvent.keyDown(filter, { key: "Enter" });
     expect(onPick).toHaveBeenCalledWith("p1/model-1");
-  });
-
-  it(`ten items or fewer: no filter (the threshold is ${MENU_FILTER_THRESHOLD})`, async () => {
-    const user = userEvent.setup();
-    const few = models();
-    few.groups = [{ items: (few.groups[0]?.items ?? []).slice(0, MENU_FILTER_THRESHOLD) }];
-    wrap(<Picker {...few} />);
-    await user.click(screen.getByRole("button", { name: "切换模型: model-80" }));
-    expect(within(menu()).queryByRole("textbox")).toBeNull();
-    expect(within(menu()).getAllByRole("menuitemradio")).toHaveLength(MENU_FILTER_THRESHOLD);
   });
 });
 
