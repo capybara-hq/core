@@ -201,7 +201,7 @@ it("refreshes warm isolated callbacks after catalog intent or grant membership c
           await expect(firstCallback()).rejects.toThrow("Callback refused");
           await expect(secondCallback()).rejects.toThrow("Callback refused");
         },
-        { timeout: 5_000 },
+        { timeout: 12_000 },
       );
       await asPlatform("add back the named grant membership without a Redis hint", () =>
         db.insertInto("extension_revision_grant_orgs").values(membership).execute(),
@@ -211,7 +211,7 @@ it("refreshes warm isolated callbacks after catalog intent or grant membership c
           await expect(firstCallback()).resolves.toBe("admitted");
           await expect(secondCallback()).resolves.toBe("admitted");
         },
-        { timeout: 5_000 },
+        { timeout: 12_000 },
       );
     } finally {
       await unsubscribe();

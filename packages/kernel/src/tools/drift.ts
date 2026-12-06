@@ -268,7 +268,7 @@ export interface DriftConnectorJobData {
 export class ToolDrift {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
-    @Inject(ToolRegistry) private readonly registry: Pick<ToolRegistry, "findConnector">,
+    @Inject(ToolRegistry) private readonly registry: Pick<ToolRegistry, "findEnabledConnector">,
     @Inject(Credentials)
     private readonly credentials: Pick<
       Credentials,
@@ -302,9 +302,12 @@ export class ToolDrift {
     /** 收到 401：OAuth 连接器在刷新锁内刷新（参数为最后一次注入的鉴权）。 */
     onUnauthorized: (last: AuthInjection | undefined) => Promise<void> = async () => {},
   ): Promise<{ specs: unknown; resources: boolean }> {
-    const c = this.registry.findConnector(connector);
+    const c = await this.registry.findEnabledConnector(orgId, connector);
     if (!c) {
-      throw new ApiError("connector.connect_failed", `The connector ${connector} is not installed`);
+      throw new ApiError(
+        "connector.connect_failed",
+        `The connector ${connector} is unavailable in this organization`,
+      );
     }
     const signal = AbortSignal.timeout(this.config.get().tools.timeoutMs);
     const injected: AuthInjection[] = [];
@@ -560,8 +563,8 @@ export class ToolDrift {
       .executeTakeFirst()) as ConnectorRow | undefined;
     if (!app) return { status: "skipped", reason: "not_found" };
     if (app.status !== "active") return { status: "skipped", reason: "inactive" };
-    if (!this.registry.findConnector(app.connector)) {
-      log.warn("tool drift check skipped: connector not installed", {
+    if (!(await this.registry.findEnabledConnector(orgId, app.connector))) {
+      log.warn("tool drift check skipped: connector unavailable in the organization", {
         orgId,
         connectorId,
         connector: app.connector,

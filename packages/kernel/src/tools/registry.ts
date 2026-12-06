@@ -456,7 +456,7 @@ const builtinTool = (b: BuiltinTool, spec: ToolSpec): ResolvedTool => ({
  *   org did not switch off (§7: the org's switch wins);
  * - connector tools: every enabled tool of every live, active, `ready` connector of the org
  *   (a `needs_config` one offers none, plugin pages spec §5.2.1) whose connector extension is
- *   installed, with a valid key.
+ *   loaded and enabled for the org, with a valid key.
  * What cannot be offered goes to `hidden` with the reason; nothing is reported to the model as
  * unavailable except two sources with one key (the first wins).
  */
@@ -495,9 +495,22 @@ export class ToolRegistry {
 
   /** `host.list("connector")` 中 `kind` 匹配的第一个实现；未安装返回 undefined。 */
   findConnector(kind: string): Connector | undefined {
-    for (const e of this.extensions.list("connector")) {
-      const impl = e.impl as Connector;
-      if (impl?.kind === kind) return impl;
+    return this.connectorEntry(kind)?.connector;
+  }
+
+  private connectorEntry(kind: string): { plugin: string; connector: Connector } | undefined {
+    for (const { plugin, impl } of this.extensions.list("connector")) {
+      const connector = impl as Connector;
+      if (connector?.kind === kind) return { plugin, connector };
+    }
+    return undefined;
+  }
+
+  /** The loaded connector implementation if it may serve this organization right now. */
+  async findEnabledConnector(orgId: string, kind: string): Promise<Connector | undefined> {
+    const entry = this.connectorEntry(kind);
+    if (entry && (await isExtensionEnabled(this.db.db, orgId, entry.plugin))) {
+      return entry.connector;
     }
     return undefined;
   }
@@ -600,10 +613,7 @@ export class ToolRegistry {
 
   /** Setup sees the same intent as the runtime, including writes in its transaction. */
   async connectorKindAvailable(orgId: string, kind: string): Promise<boolean> {
-    const entry = this.extensions
-      .list("connector")
-      .find((entry) => (entry.impl as Connector | undefined)?.kind === kind);
-    return entry !== undefined && (await isExtensionEnabled(this.db.db, orgId, entry.plugin));
+    return (await this.findEnabledConnector(orgId, kind)) !== undefined;
   }
 
   /**
@@ -876,8 +886,10 @@ export class ToolRegistry {
 
     // extension tools: the extensions enabled in the org
     const pluginTools = this.host.tools();
+    const apps = await this.loadOrgConnectors(orgId, { includeDeleted: false });
+    const enabledPlugins =
+      pluginTools.length > 0 || apps.length > 0 ? await this.enabledPlugins(orgId) : new Set();
     if (pluginTools.length > 0) {
-      const enabledPlugins = await this.enabledPlugins(orgId);
       // one effective config read per extension and resolution, however many tools it has
       const configured = new Map<string, Promise<boolean>>();
       const configuredIn = (plugin: string): Promise<boolean> => {
@@ -919,7 +931,6 @@ export class ToolRegistry {
     }
 
     // connector tools: the org's live connectors, none from one that needs an org admin's input
-    const apps = await this.loadOrgConnectors(orgId, { includeDeleted: false });
     const setups = await connectorSetups(this.credentials, orgId, apps);
     for (const app of apps) {
       if (
@@ -941,10 +952,11 @@ export class ToolRegistry {
         });
         continue;
       }
-      if (!this.findConnector(app.connector)) {
+      const entry = this.connectorEntry(app.connector);
+      if (!entry || !enabledPlugins.has(entry.plugin)) {
         hidden.push({
           ref: all,
-          reason: `Connector ${app.connector} for app ${app.slug} is not installed`,
+          reason: `The connector for app ${app.slug} is unavailable in this organization`,
         });
         continue;
       }

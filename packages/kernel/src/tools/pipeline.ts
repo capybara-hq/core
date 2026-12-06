@@ -581,7 +581,10 @@ interface PipelineDeps {
   /** The kernel-schema handle of the current context (its transaction, else the pool). */
   readonly db: KernelSchemaDb;
   readonly eventLog: EventLog;
-  readonly registry: Pick<ToolRegistry, "forAgent" | "findConnector" | "handler" | "watcher">;
+  readonly registry: Pick<
+    ToolRegistry,
+    "forAgent" | "findEnabledConnector" | "handler" | "watcher"
+  >;
   readonly credentials: Pick<Credentials, "injection" | "onUnauthorized">;
   readonly breaker: Pick<Breaker, "check" | "failure" | "success">;
   readonly outputs: Pick<ToolOutputs, "save" | "load">;
@@ -1465,7 +1468,7 @@ export class ToolPipeline {
     @Inject(SubagentMessages) messages: Pick<SubagentMessages, "toChild" | "toParent"> | undefined,
     @Inject(ToolRegistry) registry: Pick<
       ToolRegistry,
-      "forAgent" | "findConnector" | "handler" | "watcher"
+      "forAgent" | "findEnabledConnector" | "handler" | "watcher"
     >,
     @Inject(Credentials) credentials: Pick<Credentials, "injection" | "onUnauthorized">,
     @Inject(Breaker) breaker: Pick<Breaker, "check" | "failure" | "success">,
@@ -5088,11 +5091,11 @@ export class ToolPipeline {
     if (app?.status !== "active") {
       return { kind: "error", message: `The app providing ${tool.key} is no longer available.` };
     }
-    const connector = registry.findConnector(app.connector);
+    const connector = await registry.findEnabledConnector(orgId, app.connector);
     if (!connector) {
       return {
         kind: "error",
-        message: `The connector for ${tool.key} is not installed; ask an administrator.`,
+        message: `The connector for ${tool.key} is unavailable in this organization.`,
       };
     }
     const state = await breaker.check(orgId, connectorId);

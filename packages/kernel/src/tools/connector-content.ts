@@ -140,7 +140,7 @@ const errName = (e: unknown): string =>
 export class ConnectorContent {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
-    @Inject(ToolRegistry) private readonly registry: Pick<ToolRegistry, "findConnector">,
+    @Inject(ToolRegistry) private readonly registry: Pick<ToolRegistry, "findEnabledConnector">,
     @Inject(Credentials)
     private readonly credentials: Pick<Credentials, "injection" | "onUnauthorized">,
     @Inject(Breaker) private readonly breaker: Pick<Breaker, "check">,
@@ -202,11 +202,11 @@ export class ConnectorContent {
     timeoutMs: number,
     work: (s: ConnectorSession) => Promise<T>,
   ): Promise<T> {
-    const connector = this.registry.findConnector(app.connector);
+    const connector = await this.registry.findEnabledConnector(orgId, app.connector);
     if (!connector) {
       throw new ApiError(
         "connector.connect_failed",
-        `The connector ${app.connector} is not installed`,
+        `The connector ${app.connector} is unavailable in this organization`,
       );
     }
     const breaker = await this.breaker.check(orgId, app.id);

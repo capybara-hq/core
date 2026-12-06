@@ -140,7 +140,7 @@ beforeAll(async () => {
   const config = () => ({ ...base, runtime: { ...base.runtime, ...runtimeOverrides } });
   const noTools = {
     forAgent: async () => ({ tools: [], unavailable: [] }),
-    findConnector: () => undefined,
+    findEnabledConnector: async () => undefined,
     handler: () => undefined,
   };
   deps = {
