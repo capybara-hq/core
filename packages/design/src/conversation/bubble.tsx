@@ -13,7 +13,11 @@ import { Avatar } from "../display/avatar";
 import type { PersonLike } from "../display/person-name";
 import { Icon } from "../icons/icon";
 import { LinkPendingMark, useDesignLink, useDesignT } from "../provider";
-import type { ComposerSegment, ComposerTokenData } from "./composer-editor/segments";
+import {
+  type ComposerSegment,
+  type ComposerTokenData,
+  normalizeSegments,
+} from "./composer-editor/segments";
 import { InlineToken, type InlineTokenAction, skillText } from "./composer-editor/token";
 import { fillCopy } from "./tool-copy";
 
@@ -153,7 +157,8 @@ export function UserBubble({
   tokenAction,
 }: UserBubbleProps): JSX.Element {
   const t = useDesignT();
-  const text = segments ? segmentsText(segments) : (textProp ?? "");
+  const inline = segments ? normalizeSegments(segments) : undefined;
+  const text = inline ? segmentsText(inline) : (textProp ?? "");
   const bodyId = useId();
   const bodyRef = useRef<HTMLDivElement>(null);
   // Per bubble and local to the view (acceptance item AC4): never persisted.
@@ -209,14 +214,19 @@ export function UserBubble({
               }}
             >
               {skill !== undefined ? <BubbleSkill label={skill} /> : null}
-              {segments
-                ? segments.map((seg, i) =>
+              {inline
+                ? inline.map((seg, i) =>
                     typeof seg === "string" ? (
                       // biome-ignore lint/suspicious/noArrayIndexKey: a fixed, ordered list
                       <Fragment key={i}>{seg}</Fragment>
                     ) : (
-                      // biome-ignore lint/suspicious/noArrayIndexKey: a fixed, ordered list
-                      <InlineToken key={i} token={seg} {...actionOf(tokenAction, seg)} />
+                      <InlineToken
+                        // biome-ignore lint/suspicious/noArrayIndexKey: a fixed, ordered list
+                        key={i}
+                        token={seg}
+                        adjacent={i > 0 && typeof inline[i - 1] !== "string"}
+                        {...actionOf(tokenAction, seg)}
+                      />
                     ),
                   )
                 : text}

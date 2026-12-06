@@ -170,12 +170,24 @@ describe("UserBubble (§6.16.6)", () => {
     expect(body.getAttribute("data-expanded")).toBe("true");
   });
 
-  it("token names read in line order", () => {
-    const { container } = wrap(<UserBubble segments={["a ", slackToken, " b ", fileToken]} />);
-    const names = [...container.querySelectorAll('[data-part="inline-token"]')].map((n) =>
-      n.getAttribute("aria-label"),
+  it("marks adjacent tokens for spacing while keeping their accessible names in order", () => {
+    const { container } = wrap(
+      <UserBubble
+        segments={["a ", slackToken, "", fileToken, " b ", slackToken]}
+        tokenAction={(token) => (token.kind === "file" ? { onOpen: vi.fn() } : undefined)}
+      />,
     );
-    expect(names).toEqual(["连接器：Slack", "文件：a.pdf"]);
+    const tokens = [...container.querySelectorAll('[data-part="inline-token"]')];
+    expect(tokens.map((token) => token.getAttribute("aria-label"))).toEqual([
+      "连接器：Slack",
+      "文件：a.pdf",
+      "连接器：Slack",
+    ]);
+    expect(tokens.map((token) => token.hasAttribute("data-adjacent"))).toEqual([
+      false,
+      true,
+      false,
+    ]);
   });
 
   it("skill: the chip before the arguments in the bubble, details under it", () => {
