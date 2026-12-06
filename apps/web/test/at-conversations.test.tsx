@@ -1,6 +1,6 @@
 import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { refusedTokens } from "../src/components/conversation/ComposerBar";
@@ -29,7 +29,7 @@ import {
   userMsg,
 } from "./support/conversation";
 import { resetNavigation, router } from "./support/navigation";
-import { renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteWithCache } from "./support/query";
 
 /**
  * @ conversations (spec 2026-11-28 @ conversations §3, composer inline tokens spec): the `@`
@@ -177,6 +177,10 @@ const refusalLine = () =>
       throw new Error("no refused token drawn yet");
     return el as HTMLElement;
   });
+
+// The routes' page modules load outside the 5 s per-test timeout: the first test rendering a
+// route does not pay Vite's cold transform under parallel load (issue #1582).
+beforeAll(() => preloadRoute("/", "/chat/c1"));
 
 beforeEach(() => {
   params.conversationId = "c1";
