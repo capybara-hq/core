@@ -42,6 +42,8 @@ import {
   PEOPLE_KEY,
   type PeopleCtx,
   POLICY_HOOK_KEY_PREFIX,
+  PRIVATE_ENDPOINT_KEY_PREFIX,
+  permissionKeys,
   type RouteCaller,
   resolveUiSlots,
   SETUP_CHECK_ID_RE,
@@ -594,6 +596,8 @@ export function createExtensionContext(
   const tag = (fields?: Record<string, unknown>) => ({ ...fields, plugin: name });
   let closing: Promise<void> | undefined;
   const perms = manifest.permissions ?? {};
+  const privateEndpointKeys =
+    perms.net && new Set(permissionKeys({ permissions: { net: perms.net } }));
   /** 进行中的越权审计写入（close 时等待，保证不比 ctx 活得久）。 */
   const audits = new Set<Promise<void>>();
   const deny = (item: string): never => {
@@ -1404,10 +1408,20 @@ export function createExtensionContext(
         };
       },
     },
-    // the kernel's guarded client for person-supplied URLs, no permission needed; without the
-    // services (a ctx built alone in a test) it refuses rather than reaching the network unguarded
+    // Only private endpoint aliases require a declaration and a live permission lease.
     net: deps.net
-      ? createExtensionNet({ ...deps.net, log: deps.log, plugin: name, signal: lifecycle.signal })
+      ? createExtensionNet({
+          ...deps.net,
+          log: deps.log,
+          plugin: name,
+          signal: lifecycle.signal,
+          privateEndpointGranted: (alias) => {
+            const key = `${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`;
+            return (
+              lease !== undefined && privateEndpointKeys?.has(key) === true && lease.check(key)
+            );
+          },
+        })
       : {
           async fetch() {
             throw new Error(`plugin ${name}: ctx.net is not available`);

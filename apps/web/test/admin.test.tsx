@@ -1292,7 +1292,7 @@ describe("/admin 概览（OverviewPage）", () => {
     expect(screen.getAllByText(/CAPYBARA_NET__PRIVATE_ENDPOINTS__/)).toHaveLength(2);
   });
 
-  it("shows an alias that lists a plugin which does not declare it, admitted in shadow mode only", async () => {
+  it("shows that the kernel refuses requests through an undeclared alias", async () => {
     stubApi(
       overviewRoutes({
         "GET /api/v1/admin/overview/health": () =>
@@ -1315,7 +1315,7 @@ describe("/admin 概览（OverviewPage）", () => {
     );
     await renderRouteWithCache("/admin", lastStubRoutes());
     const line = await screen.findByText(
-      /The net\.privateEndpoints alias minio \(http:\/\/minio\.internal:9000\) lists object-store-s3, but object-store-s3 does not declare it.*shadow mode only/,
+      /The net\.privateEndpoints alias minio \(http:\/\/minio\.internal:9000\) lists object-store-s3, but object-store-s3 does not declare it.*refuses requests through this alias/,
     );
     // about the manifest, not the transport: no phase sentence
     expect(line.textContent).not.toMatch(/guarded client/);

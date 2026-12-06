@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { Redis } from "ioredis";
 import { expect, it } from "vitest";
 import { REVOCATION_FIXTURE, startRevocationReplicas } from "../helpers/revocation-replicas.js";
@@ -85,5 +87,50 @@ it("enforces each revocation on a sibling that dropped the hint within 5 s", asy
   } finally {
     redis.disconnect();
     await r.close();
+  }
+});
+
+it("refuses a revoked private endpoint on the sibling without an invalidation hint", async () => {
+  const server = createServer((_req, res) => res.end("private test endpoint"));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const r = await startRevocationReplicas({ enforce: true, privateEndpointOrigin: origin });
+    try {
+      const probe = async () => (await r.siblingCtx.net.fetch(`${origin}/probe`)).text();
+      expect(await probe()).toBe("private test endpoint");
+      await expect(r.siblingCtx.net.fetch(`${origin}/undeclared`)).rejects.toMatchObject({
+        code: "net.private_address",
+      });
+      const revokedAt = performance.now();
+      await r.revocations.revokeKeys(
+        r.revision,
+        ["permissions.net.privateendpoints:revocation-test"],
+        {
+          accountId: null,
+        },
+      );
+      await expect
+        .poll(
+          async () => {
+            try {
+              await probe();
+              return undefined;
+            } catch (error) {
+              return error;
+            }
+          },
+          { timeout: 5_000, interval: 50 },
+        )
+        .toMatchObject({ code: "net.private_address" });
+      expect(performance.now() - revokedAt).toBeLessThan(5_000);
+      await expect(r.siblingCtx.bus.publish("still-serving", {})).resolves.toBeUndefined();
+      expect(r.dropped).toHaveBeenCalled();
+    } finally {
+      await r.close();
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

@@ -12,7 +12,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { envOverrides } from "../../src/config/env.js";
 import { resolveConfig } from "../../src/config/load.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
+import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import { createExtensionNet } from "../../src/ctx/net.js";
+import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import {
   aliasEnvLines,
@@ -101,12 +103,16 @@ function toLocalServers(): Agent {
   return new Agent({ connect: (opts, cb) => connect({ ...opts, hostname: "127.0.0.1" }, cb) });
 }
 
-function makeNet(plugin = "anthropic") {
+function makeNet(
+  plugin = "anthropic",
+  privateEndpointGranted: (alias: string) => boolean | Promise<boolean> = () => true,
+) {
   return createExtensionNet({
     config,
     allowances,
     log: { warn: (_msg, fields) => warnings.push(fields ?? {}) },
     plugin,
+    privateEndpointGranted,
     signal: new AbortController().signal,
     seams: {
       lookup,
@@ -186,6 +192,51 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
     expect(await res.text()).toBe("ok");
     expect(pinned).toEqual([["10.9.0.1"]]);
     expect(seen).toEqual([`POST gw.internal:${httpPort}/v1/messages`]);
+  });
+
+  it("refuses a matching alias without its grant before resolving or connecting", async () => {
+    const checked: string[] = [];
+    const net = makeNet("anthropic", async (alias) => {
+      checked.push(alias);
+      return false;
+    });
+    const e = await refused(net.fetch(`http://gw.internal:${httpPort}/v1/messages`));
+    expect(e.code).toBe("net.private_address");
+    expect(e.message).toContain("llm-gateway");
+    expect(checked).toEqual(["llm-gateway"]);
+    expect(pinned).toEqual([]);
+    expect(seen).toEqual([]);
+  });
+
+  it("admits an isolated platform setup probe only through the host's alias grant", async () => {
+    let granted = true;
+    const unavailable = (): never => {
+      throw new Error("This fixture uses only ctx.net");
+    };
+    const controller = new AbortController();
+    const broker = createIsolatedBroker({
+      ctx: { net: makeNet("anthropic", () => granted) } as KernelExtensionContext,
+      plugin: "anthropic",
+      current: () => true,
+      network: async () => false,
+      privateEndpoints: () => cfg.net.privateEndpoints,
+      effects: unavailable,
+      keys: unavailable,
+    });
+    const target = `http://gw.internal:${httpPort}/v1`;
+    const probe = (orgId?: string) =>
+      broker("broker.net.probe", [target], { mode: "setupCheck", orgId }, controller.signal);
+    await expect(probe()).resolves.toEqual({ status: 200 });
+    granted = false;
+    await expect(probe()).rejects.toMatchObject({ code: "net.private_address" });
+    granted = true;
+    await expect(probe("test-org")).rejects.toMatchObject({ code: "refused" });
+    cfg.net.privateEndpoints["llm-gateway"] = alias({ methods: ["GET"] });
+    await expect(probe()).rejects.toMatchObject({ code: "net.private_address" });
+    await expect(
+      broker("broker.net.fetch", [target], { mode: "deployment" }, controller.signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    expect(seen).toEqual([`HEAD gw.internal:${httpPort}/v1`]);
   });
 
   it("refuses another plugin, naming the alias config that would admit it", async () => {
@@ -824,7 +875,7 @@ describe("declared private endpoint aliases", () => {
         { alias: "llm-gateway", origin: null },
         { alias: "object-store", origin: "http://seaweedfs-s3:8333" },
       ],
-      // listed by the operator under another name: admitted in shadow mode only
+      // listed by the operator under another name: refused
       undeclared: [{ alias: "minio", origin: "http://minio.internal:9000" }],
     });
     expect(privateEndpointReview("openai", ["permissions.kv"], endpoints)).toEqual({
@@ -850,7 +901,7 @@ describe("declared private endpoint aliases", () => {
     });
   });
 
-  it("reports an alias listing an installed plugin that does not declare it, never blocking", () => {
+  it("reports that the kernel refuses an alias an installed plugin does not declare", () => {
     const config = { net: { privateEndpoints: endpoints } } as never;
     const gaps = undeclaredAliasGaps({
       config,
@@ -863,14 +914,14 @@ describe("declared private endpoint aliases", () => {
     expect(
       gaps.map(({ plugin, alias, kind, blocking }) => ({ plugin, alias, kind, blocking })),
     ).toEqual([
-      { plugin: "object-store-s3", alias: "minio", kind: "undeclared", blocking: false },
-      { plugin: "other", alias: "minio", kind: "undeclared", blocking: false },
+      { plugin: "object-store-s3", alias: "minio", kind: "undeclared", blocking: true },
+      { plugin: "other", alias: "minio", kind: "undeclared", blocking: true },
     ]);
     // a plugin declaring another alias gets the lines that move the origin to it
     expect(gaps[0]?.env).toBe(
       "CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN=http://minio.internal:9000\nCAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__PLUGINS='[\"object-store-s3\"]'",
     );
-    expect(gaps[0]?.message).toMatch(/Shadow mode admits it; the enforcing release refuses it/);
+    expect(gaps[0]?.message).toMatch(/The kernel refuses requests through this alias/);
     expect(gaps[1]?.env).toBe("");
   });
 });
