@@ -121,11 +121,24 @@ const METHOD_OVERRIDE_HEADERS = ["x-http-method-override", "x-http-method", "x-m
 /** The alias that admits a request, as the `NetPolicy.privateEndpoint` it needs. */
 export type PrivateEndpointMatch = { alias: string; origin: string; allowLoopback: boolean };
 
+export class UndeclaredPrivateEndpointError extends NetDeniedError {
+  constructor(
+    host: string,
+    readonly aliases: string[],
+  ) {
+    super(
+      "net.private_address",
+      host,
+      `Access to ${host} is refused: the extension does not declare the private endpoint alias ${aliases.join(", ")}.`,
+    );
+  }
+}
+
 /**
  * The configured alias matching `plugin`'s request to `url`, or undefined when no alias listing
  * the plugin has the URL's origin. The caller must check the revision grant before using the
- * match. Throws {@link NetDeniedError} `net.private_address` when the plugin is listed for the
- * origin but no such alias admits the path or method.
+ * match. Throws `net.private_address` when the plugin is listed for the origin but no declared
+ * alias admits the path or method.
  */
 export function matchPrivateEndpoint(
   endpoints: Readonly<Record<string, PrivateEndpoint>>,
@@ -133,6 +146,7 @@ export function matchPrivateEndpoint(
   url: string,
   method: string,
   headers?: RequestInit["headers"],
+  declared?: (alias: string) => boolean,
 ): PrivateEndpointMatch | undefined {
   let target: URL;
   try {
@@ -140,10 +154,17 @@ export function matchPrivateEndpoint(
   } catch {
     return undefined;
   }
-  const granted = Object.entries(endpoints).filter(
+  const candidates = Object.entries(endpoints).filter(
     ([, e]) => e.plugins.includes(plugin) && sameOrigin(e.origin, target.origin),
   );
-  if (granted.length === 0) return undefined;
+  if (candidates.length === 0) return undefined;
+  const granted = declared ? candidates.filter(([alias]) => declared(alias)) : candidates;
+  if (granted.length === 0) {
+    throw new UndeclaredPrivateEndpointError(
+      normalizeHost(target.hostname),
+      candidates.map(([alias]) => alias),
+    );
+  }
   const m = method.toUpperCase();
   const ambiguous = ambiguousPath(target.pathname);
   const h = new Headers(headers);

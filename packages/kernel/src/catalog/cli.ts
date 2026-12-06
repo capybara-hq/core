@@ -18,7 +18,7 @@ import { assertSecretsReachable } from "../extensions/host.js";
 import { importExtensionModule, matchesSection } from "../extensions/instance.js";
 import { installedExtensionTier } from "../extensions/isolated/tier.js";
 import { type PermissionSet, permissionKeys } from "../extensions/permission-set.js";
-import type { RevisionDecision } from "../extensions/revision-approvals.js";
+import { type RevisionDecision, revisionServingKeys } from "../extensions/revision-approvals.js";
 import { packageRootOf, syncPackage } from "../extensions/sync.js";
 import type { KernelLogger } from "../log.js";
 import { packagePath } from "../packages/tgz.js";
@@ -97,8 +97,8 @@ export async function loadCliObjectStore(
     grant: RevisionDecision,
   ) => {
     const name = manifest.name;
-    const served = new Set(permissionKeys(permissions));
-    for (const key of [...grant.refusedKeys, ...grant.ungrantedKeys]) served.delete(key);
+    const declared = new Set(permissionKeys(permissions));
+    const served = revisionServingKeys(permissions, grant);
     let store: ObjectStore | undefined;
     const ctx = new Proxy(
       {
@@ -118,7 +118,10 @@ export async function loadCliObjectStore(
           },
           log,
           plugin: name,
-          privateEndpointGranted: (alias) => served.has(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`),
+          privateEndpointDeclared: (alias) =>
+            declared.has(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`),
+          privateEndpointGranted: (alias) =>
+            served.has(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`) && {},
           signal: new AbortController().signal,
         }),
       },

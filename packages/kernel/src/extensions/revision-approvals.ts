@@ -110,6 +110,13 @@ export interface RevisionDecision {
   wouldServe: boolean;
 }
 
+/** The declared keys a successfully admitted revision may serve. */
+export function revisionServingKeys(set: PermissionSet, decision: RevisionDecision): Set<string> {
+  if (!decision.wouldServe) return new Set();
+  const refused = new Set([...decision.refusedKeys, ...decision.ungrantedKeys]);
+  return new Set(permissionKeys(set).filter((key) => !refused.has(key)));
+}
+
 export interface RevisionStartGate {
   /** Required installs without a serving grant: the start gate refuses to serve. */
   missingRequired: RevisionDecision[];

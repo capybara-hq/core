@@ -298,6 +298,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         url.href,
         init.method,
         init.headers,
+        (name) => ctx.privateEndpointDeclared(name),
       );
     if ((!alias && !(await options.network(url, org))) || !isCurrent(signal)) return refuse();
     if (init.body !== undefined) observer?.netBytesOut(org, Buffer.byteLength(init.body, "base64"));

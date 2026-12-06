@@ -59,6 +59,8 @@ export type ApprovalDecision =
 
 /** Whether a revision is admitted by its grant, and why not (what {@link planAdmission} reads). */
 export type AdmissionGrant = Pick<RevisionDecision, "status" | "wouldServe"> & {
+  /** Effective keys for a config-declared instance that cannot open a package lease. */
+  servingKeys?: ReadonlySet<string>;
   /** Shown when it is not admitted ({@link revisionDecisionDetail}). */
   detail?: string;
 };

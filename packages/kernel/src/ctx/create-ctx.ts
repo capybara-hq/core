@@ -455,6 +455,7 @@ export type UiResolution = ReturnType<typeof resolveUiSlots>;
 
 /** 内核视角的插件 ctx：插件契约之外还带宿主要用的登记信息与关闭方法。 */
 export type KernelExtensionContext = ExtensionContext & {
+  privateEndpointDeclared(alias: string): boolean;
   /** 本实例的登记账（C17）：每次登记记一笔，撤销时逐项撤销。 */
   ledger: RegistrationLedger;
   hasEffectQueue(name: string): boolean;
@@ -562,6 +563,8 @@ export function createExtensionContext(
     db?: Kysely<any>;
     /** The instance runs in the kernel process (default); false for an isolated instance. */
     inProcess?: boolean;
+    /** Effective keys at admission, used by config-declared instances without a package lease. */
+    admittedKeys?: ReadonlySet<string>;
     /**
      * The instance's in-flight tracker (`loadInstance` passes the instance's own): `withdraw`
      * aborts the in-flight calls of the withdrawn registrations through it (plan task 1.5c).
@@ -598,6 +601,8 @@ export function createExtensionContext(
   const perms = manifest.permissions ?? {};
   const privateEndpointKeys =
     perms.net && new Set(permissionKeys({ permissions: { net: perms.net } }));
+  const privateEndpointDeclared = (alias: string): boolean =>
+    privateEndpointKeys?.has(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`) === true;
   /** 进行中的越权审计写入（close 时等待，保证不比 ctx 活得久）。 */
   const audits = new Set<Promise<void>>();
   const deny = (item: string): never => {
@@ -1408,18 +1413,19 @@ export function createExtensionContext(
         };
       },
     },
-    // Only private endpoint aliases require a declaration and a live permission lease.
+    privateEndpointDeclared,
+    // A private endpoint alias requires both its declaration and its revision grant.
     net: deps.net
       ? createExtensionNet({
           ...deps.net,
           log: deps.log,
           plugin: name,
           signal: lifecycle.signal,
-          privateEndpointGranted: (alias) => {
+          privateEndpointDeclared,
+          privateEndpointGranted: async (alias) => {
             const key = `${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`;
-            return (
-              lease !== undefined && privateEndpointKeys?.has(key) === true && lease.check(key)
-            );
+            if (lease) return (await lease.check(key)) && { signal: leaseSignal(key) };
+            return identity.sha256 === null && identity.admittedKeys?.has(key) === true && {};
           },
         })
       : {
