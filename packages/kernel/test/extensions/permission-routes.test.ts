@@ -44,6 +44,7 @@ import { PlatformOperations } from "../../src/platform/registry.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { ConnectorContent } from "../../src/tools/connector-content.js";
 import { ToolDrift } from "../../src/tools/drift.js";
+import { ToolPipeline } from "../../src/tools/pipeline.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { accountsFor } from "../helpers/identity.js";
 import { approveBody, approveUrl, reviewUrl } from "../helpers/permissions.js";
@@ -911,7 +912,7 @@ describe("catalog: the org disclosure and the scope edit", () => {
     }
   });
 
-  it.each(["the model response", "the execution step's tool resolution"])(
+  it.each(["the model response", "tool dispatch"])(
     "rejects a tool call when its org loses grant membership during %s",
     async (phase) => {
       const duringResponse = phase === "the model response";
@@ -957,19 +958,12 @@ describe("catalog: the org disclosure and the scope edit", () => {
           },
         };
       });
-      const registry = k.app.get(ToolRegistry);
-      const forAgent = registry.forAgent.bind(registry);
-      const registrySpy = vi.spyOn(registry, "forAgent").mockImplementation(async (...args) => {
-        const resolved = await forAgent(...args);
-        if (
-          !duringResponse &&
-          modelSawTool &&
-          !withdrew &&
-          resolved.tools.some(({ key }) => key === tool)
-        ) {
-          await withdraw();
-        }
-        return resolved;
+      const pipeline = k.app.get(ToolPipeline);
+      const execute = pipeline.execute.bind(pipeline);
+      const executeSpy = vi.spyOn(pipeline, "execute").mockImplementation(async (...args) => {
+        // The pipeline has resolved the target call; unrelated tool listings cannot withdraw early.
+        if (!duringResponse && !withdrew && args[0].key === tool) await withdraw();
+        return execute(...args);
       });
 
       try {
@@ -990,7 +984,7 @@ describe("catalog: the org disclosure and the scope edit", () => {
         ]);
       } finally {
         providerSpy.mockRestore();
-        registrySpy.mockRestore();
+        executeSpy.mockRestore();
       }
     },
   );
@@ -1222,6 +1216,68 @@ describe("catalog: the org disclosure and the scope edit", () => {
       expect(await withOrgScope(orgA, () => isExtensionEnabled(trx, orgA, plugin))).toBe(true);
       expect(await withOrgScope(orgB, () => isExtensionEnabled(trx, orgB, plugin))).toBe(false);
       await status().set(current).execute();
+    });
+  });
+
+  it("uses the serving config revision's scope when it overrides a same-name install", async () => {
+    const plugin = "pr-scope-config-override";
+    const bytes = await servingPackage(plugin, "1.0.0");
+    const itemId = await importScoped(plugin, "named", bytes);
+    await db.updateTable("catalog_items").set({ scope: "all" }).where("id", "=", itemId).execute();
+    const replicaId = k.app.get(ReplicaStatusStore).replicaId;
+    const status = (db: KernelSchemaDb) =>
+      db
+        .selectFrom("extension_replica_status")
+        .selectAll()
+        .where("replica_id", "=", replicaId)
+        .where("plugin", "=", plugin);
+    await waitFor(
+      async () => (await status(db).executeTakeFirst())?.serving_sha512 === sha512(bytes),
+    );
+
+    const revision = {
+      plugin,
+      version: "2.0.0",
+      sha512: sha512(Buffer.from("configured revision")),
+    };
+    await asPlatform("approve the independently configured revision", () =>
+      k.app.get(ExtensionRevisionGrants).record({
+        revision,
+        purposes: [],
+        realms: {},
+        reviewHash: "configured revision",
+        approvalScope: { mode: "all" },
+        approvedBy: rootId,
+        source: "review",
+        publisher: { evidence: "none" },
+      }),
+    );
+    const enabledInB = (db: KernelSchemaDb) =>
+      withOrgScope(orgB, () => isExtensionEnabled(db, orgB, plugin));
+    expect(await enabledInB(db)).toBe(false);
+    await db.transaction().execute(async (trx) => {
+      const before = await status(trx).forUpdate().executeTakeFirstOrThrow();
+      const update = () =>
+        trx
+          .updateTable("extension_replica_status")
+          .where("replica_id", "=", replicaId)
+          .where("plugin", "=", plugin);
+      // Model the status this replica writes once its configured instance supersedes the install.
+      await update()
+        .set({
+          source: "config",
+          version: revision.version,
+          sha256: null,
+          serving_sha256: null,
+          serving_sha512: revision.sha512,
+        })
+        .execute();
+      expect(await enabledInB(trx)).toBe(true);
+      await update()
+        .set({ heartbeat_at: new Date(0) })
+        .execute();
+      expect(await enabledInB(trx)).toBe(false);
+      await update().set(before).execute();
     });
   });
 

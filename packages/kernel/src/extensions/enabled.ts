@@ -8,7 +8,8 @@ type Key = string | Expression<string>;
 
 /**
  * The names of the always-on extensions (a subquery with one column, `plugin`): required bootstrap
- * plugins and the extensions of live builtin platform plugins (see the file header).
+ * plugins and the extensions of live builtin platform plugins. They need no org switch in
+ * organizations covered by their grants.
  */
 export function alwaysOnExtensionsQuery(db: KernelSchemaDb, plugin?: string | Expression<string>) {
   const required = db
@@ -192,7 +193,7 @@ export async function isExtensionEnabled(
 
 /**
  * The names of the required bootstrap plugins (installed with `required`): the ones that refuse
- * `extension.required`. Whether an extension is on in every org is {@link alwaysOnExtensions}.
+ * `extension.required` when switched off. Organization coverage still follows the grant.
  */
 export async function requiredExtensions(db: KernelSchemaDb): Promise<Set<string>> {
   const rows = await db
@@ -203,7 +204,7 @@ export async function requiredExtensions(db: KernelSchemaDb): Promise<Set<string
   return new Set(rows.map((r) => r.name));
 }
 
-/** The names of the always-on extensions ({@link alwaysOnExtensionsQuery}). */
+/** The names of extensions enabled by default in every organization their grants cover. */
 export async function alwaysOnExtensions(db: KernelSchemaDb): Promise<Set<string>> {
   const rows = await alwaysOnExtensionsQuery(db).execute();
   return new Set(rows.map((r) => r.plugin));

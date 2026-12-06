@@ -1410,7 +1410,9 @@ describe("条目详情与图标（安装向导、网页只以 <img> 显示）", 
         url: `/api/v1/orgs/${env.orgId}/connectors/${row.id}`,
         payload: { endpoint: { url: `${env.mcp.url}/other` } },
       });
-      expect(res.json().error.code).toBe("connector.kind_unavailable");
+      expect(res.statusCode, res.body).toBe(400);
+      expect(res.json().error.code).toBe("validation_failed");
+      expect(res.json().error.details[0].message).toContain('Unknown connector "fake"');
       expect(parse).not.toHaveBeenCalled();
     } finally {
       parse.mockRestore();
