@@ -45,7 +45,7 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { accountsFor } from "../helpers/identity.js";
-import { pluginTgz } from "../helpers/plugin-packages.js";
+import { fixturePublisherProof, pluginTgz } from "../helpers/plugin-packages.js";
 import {
   createOrg,
   PW,
@@ -734,18 +734,45 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
   });
 
   it("records the publisher the update verified in the grant (#1512)", async () => {
-    await prepareAndGrant("rr-pub", "1.1.0");
-    const itemId = await catalogOnly("rr-pub", "1.0.0");
-    const pkg = "@acme/plugin-rr-pub";
-    const row = await db
-      .selectFrom("catalog_item_versions")
-      .select(["integrity"])
-      .where("item_id", "=", itemId)
+    const officialTgz = (version: string) =>
+      pluginTgz({
+        manifest: { name: "rr-pub", version },
+        packageName: "@capybara-hq/plugin-rr-pub",
+        extension: {
+          entry: "export default {}",
+          manifest: {
+            permissions: { network: [{ value: "api.example.com", purpose }] },
+          } as never,
+        },
+      });
+    const v11 = await officialTgz("1.1.0");
+    const v10 = await officialTgz("1.0.0");
+    const prepared = await prepare(v11);
+    const confirmed = await confirm(prepared.stagingId, {
+      reviewHash: prepared.review.reviewHash,
+      fullAccessAcknowledgement: {
+        reviewHash: prepared.permission.hash,
+        realms: prepared.permission.acknowledge,
+      },
+    });
+    expect(confirmed.statusCode, confirmed.body).toBe(201);
+    const itemId = confirmed.json().item.id as string;
+    const p10 = await prepare(v10);
+    const c10 = await confirm(p10.stagingId, {
+      reviewHash: p10.review.reviewHash,
+      fullAccessAcknowledgement: {
+        reviewHash: p10.permission.hash,
+        realms: p10.permission.acknowledge,
+      },
+    });
+    expect(c10.statusCode, c10.body).toBe(201);
+    await db
+      .deleteFrom("extension_revision_grants")
+      .where("plugin", "=", "rr-pub")
       .where("version", "=", "1.0.0")
-      .executeTakeFirstOrThrow();
-    const integrity =
-      row.integrity ??
-      `sha512-${Buffer.from(sha512(await tgz("rr-pub", "1.0.0")), "hex").toString("base64")}`;
+      .execute();
+    const pkg = "@capybara-hq/plugin-rr-pub";
+    const integrity = `sha512-${Buffer.from(sha512(v10), "hex").toString("base64")}`;
     // an official marketplace revision: the update verifies its publisher and writes the proof
     await db
       .updateTable("catalog_item_versions")
@@ -759,10 +786,7 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
       .where("id", "=", itemId)
       .execute();
     const updater = k.app.get(PlatformPluginUpdater);
-    const proof = {
-      revision: { name: pkg, version: "1.0.0", integrity },
-      publisher: { evidence: "verified" },
-    };
+    const proof = fixturePublisherProof({ name: pkg, version: "1.0.0", integrity });
     const spy = vi
       .spyOn(
         updater as unknown as { verifyStoredPublisher(): Promise<unknown> },
@@ -790,6 +814,14 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
         { state: "retired", source: "auto", publisher_evidence: "none" },
         { generation, state: "approved", source: "review", publisher_evidence: "verified" },
       ]);
+      // And the verified publisher proof is recorded on catalog_item_versions in commit().
+      const storedVersion = await db
+        .selectFrom("catalog_item_versions")
+        .select("source_detail")
+        .where("item_id", "=", itemId)
+        .where("version", "=", "1.0.0")
+        .executeTakeFirstOrThrow();
+      expect(storedVersion.source_detail).toMatchObject({ publisherProof: proof });
     } finally {
       reconcile.mockRestore();
       spy.mockRestore();

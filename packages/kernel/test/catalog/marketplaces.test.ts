@@ -1193,6 +1193,207 @@ describe("从清单引入", () => {
         .where("name", "=", name)
         .executeTakeFirstOrThrow(),
     ).toEqual({ version: "1.0.0", sha256: v1Pkg.sha256, source: "catalog" });
+
+    // A freshly verified publisher proof passed via `verifiedEvidence.proof` (as PlatformPluginUpdater
+    // does before commit writes `publisherProof`) is accepted only when its revision matches the row.
+    await db
+      .updateTable("catalog_item_versions")
+      .set({
+        integrity: v3Integrity,
+        source_detail: JSON.stringify({ registry: reg.url }),
+      })
+      .where("item_id", "=", itemId)
+      .where("version", "=", "3.0.0")
+      .execute();
+    const mismatchedProof = fixturePublisherProof({
+      name: npmName,
+      version: "1.0.0",
+      integrity: v1Integrity,
+    });
+    await expect(
+      asPlatform("refuse mismatched verifiedEvidence.proof", () =>
+        ops.install(name, v3Pkg.sha256, actor.id, undefined, {
+          catalogItemId: itemId,
+          verifiedEvidence: { proof: mismatchedProof },
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "extension.admission_refused", status: 409 });
+
+    const matchingProof = fixturePublisherProof({
+      name: npmName,
+      version: "3.0.0",
+      integrity: v3Integrity,
+    });
+    await asPlatform("admit matching verifiedEvidence.proof before commit persists it", () =>
+      ops.install(name, v3Pkg.sha256, actor.id, undefined, {
+        catalogItemId: itemId,
+        verifiedEvidence: { proof: matchingProof },
+      }),
+    );
+    expect(
+      await db
+        .selectFrom("extension_installs")
+        .select(["version", "sha256", "source"])
+        .where("name", "=", name)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ version: "3.0.0", sha256: v3Pkg.sha256, source: "catalog" });
+    // `ops.install` itself did not mutate `catalog_item_versions.source_detail`.
+    const v3Row = await db
+      .selectFrom("catalog_item_versions")
+      .select("source_detail")
+      .where("item_id", "=", itemId)
+      .where("version", "=", "3.0.0")
+      .executeTakeFirstOrThrow();
+    expect((v3Row.source_detail as Record<string, unknown>)?.publisherProof).toBeUndefined();
+  });
+
+  it("admits a pin-only official platform update when the update passes its freshly reviewed grant (#1504)", async () => {
+    const name = "cat-po-upd";
+    const npmName = `@capybara-hq/plugin-${name}`;
+    const v1Bytes = await pluginTgz({
+      packageName: npmName,
+      manifest: { name, version: "1.0.0" },
+      extension: { manifest: { provides: [] } },
+    });
+    const v2Bytes = await pluginTgz({
+      packageName: npmName,
+      manifest: { name, version: "2.0.0" },
+      extension: { manifest: { provides: [] } },
+    });
+    const actor = await db
+      .selectFrom("accounts")
+      .select("id")
+      .where("is_super_admin", "=", true)
+      .executeTakeFirstOrThrow();
+    const installs = k.app.get(ExtensionInstalls);
+    const [v1Pkg, v2Pkg] = await asPlatform("ingest pin-only update fixtures", () =>
+      Promise.all([
+        installs.ingest(actor.id, v1Bytes, {
+          source: "catalog",
+          ref: `catalog:official:${npmName}@1.0.0`,
+        }),
+        installs.ingest(actor.id, v2Bytes, {
+          source: "catalog",
+          ref: `catalog:official:${npmName}@2.0.0`,
+        }),
+      ]),
+    );
+    const itemId = randomUUID();
+    const v1Integrity = sri(v1Bytes);
+    const v2Integrity = sri(v2Bytes);
+    const baseManifest = (version: string) => ({
+      schemaVersion: 1,
+      name,
+      version,
+      publisher: "Capybara",
+      description: name,
+      extension: { entry: "./dist/index.js", manifest: { name, version, provides: [] } },
+    });
+    await db
+      .insertInto("catalog_items")
+      .values({
+        id: itemId,
+        name,
+        package_name: npmName,
+        publisher: "Capybara",
+        description: name,
+        latest_version: "2.0.0",
+        platform_synced_version: "1.0.0",
+        marketplace_id: OFFICIAL_MARKETPLACE_ID,
+      })
+      .execute();
+    await db
+      .insertInto("catalog_item_versions")
+      .values([
+        {
+          item_id: itemId,
+          version: "1.0.0",
+          manifest: JSON.stringify(baseManifest("1.0.0")),
+          source: "marketplace",
+          source_ref: `official:${npmName}@1.0.0`,
+          integrity: v1Integrity,
+          source_detail: JSON.stringify({
+            registry: reg.url,
+            publisherProof: fixturePublisherProof({
+              name: npmName,
+              version: "1.0.0",
+              integrity: v1Integrity,
+            }),
+          }),
+          object_prefix: null,
+          extension_sha256: v1Pkg.sha256,
+          files: JSON.stringify([]),
+          size: v1Bytes.length,
+          imported_by: actor.id,
+        },
+        {
+          // Proofless official marketplace row (no grant yet; commit() records the pin_only grant).
+          item_id: itemId,
+          version: "2.0.0",
+          manifest: JSON.stringify(baseManifest("2.0.0")),
+          source: "marketplace",
+          source_ref: `official:${npmName}@2.0.0`,
+          integrity: v2Integrity,
+          source_detail: JSON.stringify({ registry: reg.url }),
+          object_prefix: null,
+          extension_sha256: v2Pkg.sha256,
+          files: JSON.stringify([]),
+          size: v2Bytes.length,
+          imported_by: actor.id,
+        },
+      ])
+      .execute();
+    await asPlatform("install v1 baseline", () =>
+      k.app.get(ExtensionAdminOps).install(name, v1Pkg.sha256, actor.id, undefined, {
+        catalogItemId: itemId,
+      }),
+    );
+
+    const setMode = (officialPublisherProof: "require" | "pin-only") =>
+      admin({ method: "PUT", url: "/api/v1/admin/settings", payload: { officialPublisherProof } });
+    try {
+      expect((await setMode("pin-only")).statusCode).toBe(200);
+      const url = `/api/v1/admin/catalog/items/${itemId}/update`;
+      const preview = await admin({
+        method: "POST",
+        url: `${url}/preview`,
+        payload: { version: "2.0.0" },
+      });
+      expect(preview.statusCode, preview.body).toBe(200);
+      const rev = preview.json().extension.review;
+      const updated = await admin({
+        method: "PUT",
+        url,
+        payload: {
+          version: "2.0.0",
+          diffHash: preview.json().diffHash,
+          fullAccessAcknowledgement: { reviewHash: rev.hash, realms: rev.acknowledge },
+        },
+      });
+      expect(updated.statusCode, updated.body).toBe(200);
+      expect(
+        await db
+          .selectFrom("extension_installs")
+          .select(["version", "sha256", "source"])
+          .where("name", "=", name)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ version: "2.0.0", sha256: v2Pkg.sha256, source: "catalog" });
+      expect(
+        await db
+          .selectFrom("extension_revision_grants")
+          .select(["version", "state", "source", "publisher_evidence"])
+          .where("plugin", "=", name)
+          .where("version", "=", "2.0.0")
+          .executeTakeFirstOrThrow(),
+      ).toEqual({
+        version: "2.0.0",
+        state: "approved",
+        source: "review",
+        publisher_evidence: "pin_only",
+      });
+    } finally {
+      await setMode("require");
+    }
   });
 
   it("the staged review keeps the marketplace's permission mismatch: GET imports/:stagingId returns it", async () => {

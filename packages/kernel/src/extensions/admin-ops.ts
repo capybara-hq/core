@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   extensionPointRefs,
   type PluginExtensionSection,
@@ -34,16 +35,19 @@ import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import { type HintPublisher, publishPlatformCapabilities } from "../invalidation/audiences.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
-import { KERNEL_APP_OPTIONS } from "../lifecycle/tokens.js";
+import { KERNEL_APP_OPTIONS, KERNEL_FIXTURE_TRUST } from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
+import type { OfficialPublisherProof } from "../packages/official-publisher.js";
 import { ExtensionAdmin, type PublishBus } from "./admin-view.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { type LoadedBootstrapManifest, loadBootstrapManifest } from "./bootstrap-extra.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import type { DesiredExtension } from "./installs.js";
+import { assertIsolatedSection } from "./isolated/admission.js";
 import {
   installedExtensionTier,
+  isolatedSectionGrant,
   type PinOnlyAdmission,
   publisherProofMissing,
   publisherProofRefusal,
@@ -63,6 +67,9 @@ import type { AdminExtensionView } from "./permission-view.js";
 import { extensionSourcesQuery } from "./plugin-items.js";
 import { ExtensionRegistry } from "./registry.js";
 import { ExtensionRevisionApprovals } from "./revision-approvals.js";
+import type { RevisionGrant } from "./revision-grants.js";
+import type { RevisionReview } from "./revision-review.js";
+import { readGrantSurfaceBySha256 } from "./revocation-leases.js";
 import {
   isSingleProviderCode,
   SingleProviderGuard,
@@ -102,6 +109,48 @@ export interface ExtensionOpsOwner {
  */
 export type InstallView = AdminExtensionView & { leftDisabled?: SingleProviderNote };
 
+/**
+ * Freshly verified publisher proof or human-reviewed grant that the caller will persist in its
+ * commit step right after {@link ExtensionAdminOps.install}. Used only when its identity matches
+ * the exact catalog revision / extension revision being installed.
+ */
+export interface InstallVerifiedEvidence {
+  proof?: OfficialPublisherProof;
+  reviewedGrant?: () => RevisionGrant | undefined;
+}
+
+/**
+ * Builds the in-memory `RevisionGrant` representation of a freshly verified and acknowledged
+ * {@link RevisionReview} whose DB row is written immediately after `ops.install` commits.
+ */
+export function pendingGrantFromReview(review: RevisionReview): RevisionGrant {
+  const purposes = review.display.rows.map(({ key, zh, en }) => ({ key, zh, en }));
+  return {
+    revision: { ...review.revision },
+    generation: 0,
+    keys: purposes.map((p) => p.key),
+    purposes,
+    purposesDigest: "",
+    realms: review.display.execution.realms,
+    reviewHash: review.hash,
+    approvalScope: review.display.approvalScope,
+    source: "review",
+    authority: review.display.authority,
+    publisher: review.publisher.evidence === "verified" ? review.publisher.identity : null,
+    publisherEvidence: review.publisher.evidence,
+    continuedFrom: null,
+    state: "approved",
+    revokedByKeys: false,
+    disabledKeys: [],
+    retiredKeys: [],
+    retiredForcing: {},
+    approvedBy: null,
+    approvedAt: new Date(0),
+    stateChangedBy: null,
+    stateChangedAt: null,
+  };
+}
+
 type InstallOptions = {
   catalogItemId?: string;
   liveItem?: true;
@@ -110,8 +159,14 @@ type InstallOptions = {
   owner?: ExtensionOpsOwner;
   /** Selects a verified bootstrap installation, including restoration during rollback. */
   bootstrap?: true;
-  /** The bootstrap manifest being applied (e.g. CLI `--manifest` or custom test manifest). */
+  /**
+   * The bootstrap manifest being applied (e.g. CLI `--manifest` or a custom test manifest).
+   * Note: serving kernel replicas always validate bootstrap pins against their own built-in
+   * `bootstrap.json` + `bootstrap.extraManifest`, not a one-off CLI `--manifest`.
+   */
   bootstrapManifest?: LoadedBootstrapManifest;
+  /** Freshly verified publisher proof or reviewed grant the caller commits right after install. */
+  verifiedEvidence?: InstallVerifiedEvidence;
 };
 
 @Injectable()
@@ -177,12 +232,24 @@ export class ExtensionAdminOps {
     return this.kdb.db;
   }
 
-  private pinOnlyAdmission(): PinOnlyAdmission | undefined {
+  private pinOnlyAdmission(pendingGrant?: RevisionGrant): PinOnlyAdmission | undefined {
     const grants = this.reviewedGrants;
-    if (!grants) return undefined;
+    if (!grants && !pendingGrant) return undefined;
     return {
       mode: () => officialPublisherProofMode(this.db),
-      reviewedGrant: (revision) => grants.reviewedGrant(revision),
+      reviewedGrant: async (revision) => {
+        const stored = grants ? await grants.reviewedGrant(revision) : undefined;
+        if (stored) return stored;
+        if (
+          pendingGrant &&
+          pendingGrant.revision.plugin === revision.plugin &&
+          pendingGrant.revision.version === revision.version &&
+          pendingGrant.revision.sha512 === revision.sha512
+        ) {
+          return pendingGrant;
+        }
+        return undefined;
+      },
     };
   }
 
@@ -324,8 +391,9 @@ export class ExtensionAdminOps {
         `Package ${sha256} contains extension ${pkg.name}, not ${name}`,
       );
     }
-    // The downgrade and trust-admission checks need the target package bytes: read and parse once
-    // outside the transaction so no object-storage I/O runs inside the database transaction.
+    // The downgrade and trust-admission checks need the target package bytes (and the bootstrap
+    // manifest when installing a bootstrap revision): read outside the transaction so no storage
+    // or filesystem I/O runs inside the database transaction.
     const bytes = await this.blobs.get(sha256);
     const target = await readExtensionPackage(bytes, {
       maxBytes: this.config.get().packages.maxBytes,
@@ -333,12 +401,14 @@ export class ExtensionAdminOps {
     }).catch((e: unknown) => {
       throw e instanceof ExtensionPackageError ? extensionPackageApiError(e) : e;
     });
+    const preloadedManifest = await this.bootstrapManifest(opts.bootstrapManifest);
     const changed = await this.writeInstall(
       name,
       sha256,
       pkg,
       bytes,
       target,
+      preloadedManifest,
       actor,
       actorTokenId,
       opts,
@@ -373,6 +443,7 @@ export class ExtensionAdminOps {
     },
     bytes: Uint8Array,
     target: { migrationSql: { file: string; sql: string }[]; section: PluginExtensionSection },
+    preloadedManifest: LoadedBootstrapManifest,
     actor: string | null,
     actorTokenId: string | undefined,
     opts: InstallOptions,
@@ -427,8 +498,9 @@ export class ExtensionAdminOps {
             : "file";
     // Keep the existing catalog item link when reinstalling outside the catalog (C22).
     const catalogItemId = opts.catalogItemId ?? row?.catalog_item_id ?? null;
-    // Install-time trust admission: reuse the exact `installedExtensionTier` rule the host
-    // enforces before mutating `extension_installs`, so a refused revision keeps the serving one.
+    // Install-time trust admission: reuse the exact `installedExtensionTier` + `assertIsolatedSection`
+    // rules the host enforces before mutating `extension_installs`, so a refused revision keeps
+    // the serving one.
     const catalogItem =
       catalogItemId === null
         ? undefined
@@ -439,6 +511,25 @@ export class ExtensionAdminOps {
               .select(["marketplace_id", "package_name"])
               .where("id", "=", catalogItemId)
               .executeTakeFirst();
+    const suppliedProof = opts.verifiedEvidence?.proof;
+    const verifiedProof =
+      suppliedProof !== undefined &&
+      catalogRevision !== undefined &&
+      catalogItem?.package_name != null &&
+      suppliedProof.revision.name === catalogItem.package_name &&
+      suppliedProof.revision.version === catalogRevision.version &&
+      suppliedProof.revision.integrity === catalogRevision.integrity
+        ? suppliedProof
+        : undefined;
+    const suppliedGrant = opts.verifiedEvidence?.reviewedGrant?.();
+    const pendingGrant =
+      suppliedGrant !== undefined &&
+      pkg.sha512 !== null &&
+      suppliedGrant.revision.plugin === name &&
+      suppliedGrant.revision.version === pkg.version &&
+      suppliedGrant.revision.sha512 === pkg.sha512
+        ? suppliedGrant
+        : undefined;
     const candidate: DesiredExtension = {
       name,
       sha256,
@@ -458,20 +549,53 @@ export class ExtensionAdminOps {
           version: catalogRevision.version,
           source: catalogRevision.source,
           integrity: catalogRevision.integrity,
-          proof: catalogRevision.source_detail?.publisherProof,
+          proof: catalogRevision.source_detail?.publisherProof ?? verifiedProof,
         },
       }),
     };
     const tier = await installedExtensionTier(
       candidate,
-      () => this.bootstrapManifest(opts.bootstrapManifest),
+      () => Promise.resolve(preloadedManifest),
       { get: async () => bytes },
       true,
-      this.pinOnlyAdmission(),
+      this.pinOnlyAdmission(pendingGrant),
       this.reviewedGrants,
     );
     if (tier === "refused") {
       throw await this.admissionRefused(candidate);
+    }
+    const fixtures = this.appOptions?.[KERNEL_FIXTURE_TRUST];
+    const fixtureTrusted = fixtures === true || fixtures?.installDigests.includes(sha256) === true;
+    const isVerifiedExtraBootstrapPin =
+      candidate.source === "bootstrap" &&
+      preloadedManifest.extra?.plugins.includes(name) === true &&
+      preloadedManifest.plugins.some(
+        (entry) =>
+          entry.name === name &&
+          entry.source === "npm" &&
+          entry.version === pkg.version &&
+          `sha512-${createHash("sha512").update(bytes).digest("base64")}` === entry.integrity,
+      );
+    // Advancing an already-enabled install into the isolated tier notifies replicas immediately;
+    // refuse revisions the host's `assertIsolatedSection` would reject so the serving revision
+    // stays up. A new or disabled install stays disabled until reviewed/approved (e.g. a browser
+    // full-access grant is only recorded after install), and a verified extra-manifest bootstrap
+    // pin awaits `capybara bootstrap approve` for its trusted grant.
+    if (
+      tier === "isolated" &&
+      !fixtureTrusted &&
+      !isVerifiedExtraBootstrapPin &&
+      row?.desired_state === "enabled"
+    ) {
+      const grant = (await readGrantSurfaceBySha256(db, sha256)) ?? pendingGrant;
+      try {
+        assertIsolatedSection(candidate.section, isolatedSectionGrant(candidate, grant));
+      } catch (err) {
+        throw new ApiError(
+          "extension.admission_refused",
+          `Extension ${name} ${pkg.version} cannot run in the isolated tier: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
     const sourceIntent =
       row &&

@@ -114,6 +114,14 @@ export async function runBootstrap(
           const traces = await cli.bootstrap.extraManifestTraces();
           if (hasExtraManifestTraces(traces)) return { mismatch: traces };
         }
+        // `--manifest` validates CLI bootstrap installs against that file, while serving replicas
+        // always validate bootstrap pins against their built-in manifest (+ bootstrap.extraManifest).
+        if (opts.manifest !== undefined && carry === undefined) {
+          log.warn(
+            "bootstrap: --manifest overrides the CLI run only; serving replicas validate bootstrap pins against their built-in manifest",
+            { manifest: opts.manifest },
+          );
+        }
         const manifest = await loadBootstrapManifest({
           ...(opts.manifest !== undefined && { manifestFile: opts.manifest }),
           ...(extraManifest !== undefined && { extraManifest }),

@@ -570,8 +570,8 @@ export function assertMarketplaceSource(
   throw new ApiError(
     "catalog.marketplace_item",
     marketplaceId === undefined
-      ? `Catalog item ${name} belongs to marketplace ${item.marketplace_id}; import it from that marketplace instead of a direct ${sourceKind} import`
-      : `Catalog item ${name} belongs to marketplace ${item.marketplace_id}; import it from that marketplace instead of marketplace ${marketplaceId}`,
+      ? `Catalog item ${name} belongs to marketplace ${item.marketplace_id}; import it from that marketplace instead of a direct ${sourceKind} import (deleting the marketplace detaches ownership of its items)`
+      : `Catalog item ${name} belongs to marketplace ${item.marketplace_id}; import it from that marketplace instead of marketplace ${marketplaceId} (deleting the marketplace detaches ownership of its items)`,
     [{ marketplaceId: item.marketplace_id }],
   );
 }

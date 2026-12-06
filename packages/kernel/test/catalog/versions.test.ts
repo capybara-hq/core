@@ -315,7 +315,7 @@ describe("assertMarketplaceSource", () => {
       ).toEqual({
         code: "catalog.marketplace_item",
         status: 409,
-        message: `Catalog item demo belongs to marketplace official; import it from that marketplace instead of a direct ${kind} import`,
+        message: `Catalog item demo belongs to marketplace official; import it from that marketplace instead of a direct ${kind} import (deleting the marketplace detaches ownership of its items)`,
         details: [{ marketplaceId: "official" }],
       });
     }
@@ -327,7 +327,7 @@ describe("assertMarketplaceSource", () => {
       code: "catalog.marketplace_item",
       status: 409,
       message:
-        "Catalog item demo belongs to marketplace official; import it from that marketplace instead of marketplace other-mkt",
+        "Catalog item demo belongs to marketplace official; import it from that marketplace instead of marketplace other-mkt (deleting the marketplace detaches ownership of its items)",
       details: [{ marketplaceId: "official" }],
     });
   });

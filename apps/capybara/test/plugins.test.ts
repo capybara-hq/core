@@ -697,4 +697,51 @@ describe("capybara plugins import git:", () => {
       await query((db) => db.deleteFrom("catalog_items").where("id", "=", itemId).execute());
     }
   }, 90_000);
+
+  it("refuses extensions install of a non-isolatable package and preserves the serving revision (#1504)", async () => {
+    const v1 = await pluginTgz({
+      packageName: "@acme/iso-gate",
+      manifest: { name: "iso-gate", version: "1.0.0" },
+      extension: { manifest: { provides: [] } },
+    });
+    const v2 = await pluginTgz({
+      packageName: "@acme/iso-gate",
+      manifest: { name: "iso-gate", version: "2.0.0" },
+      extension: {
+        manifest: {
+          provides: [],
+          permissions: { secrets: true },
+        },
+      },
+    });
+    const v1Path = join(work, "iso-gate-1.0.0.tgz");
+    const v2Path = join(work, "iso-gate-2.0.0.tgz");
+    await writeFile(v1Path, v1);
+    await writeFile(v2Path, v2);
+    try {
+      const ok = await run(["extensions", "install", v1Path, "--yes"]);
+      expect(ok.code, ok.stderr).toBe(0);
+      const enabled = await run(["extensions", "enable", "iso-gate"]);
+      expect(enabled.code, enabled.stderr).toBe(0);
+
+      const refused = await run(["extensions", "install", v2Path, "--yes"]);
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain("cannot run in the isolated tier");
+      expect(refused.stderr).toContain("requires trusted execution");
+
+      const installed = await query((db) =>
+        db
+          .selectFrom("extension_installs")
+          .select(["version", "source"])
+          .where("name", "=", "iso-gate")
+          .executeTakeFirst(),
+      );
+      expect(installed).toEqual({ version: "1.0.0", source: "file" });
+    } finally {
+      await query(async (db) => {
+        await db.deleteFrom("extension_installs").where("name", "=", "iso-gate").execute();
+        await db.deleteFrom("extension_name_owners").where("name", "=", "iso-gate").execute();
+      });
+    }
+  }, 90_000);
 });

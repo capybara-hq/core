@@ -9,7 +9,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { KernelSchemaDb, SkillManifest } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
-import { ExtensionAdminOps } from "../extensions/admin-ops.js";
+import { ExtensionAdminOps, pendingGrantFromReview } from "../extensions/admin-ops.js";
 import { ExtensionBlobs } from "../extensions/blobs.js";
 import type { LoadedBootstrapManifest } from "../extensions/bootstrap-extra.js";
 import { PluginInstallLock } from "../extensions/locks.js";
@@ -915,6 +915,18 @@ export class PlatformPluginUpdater {
         extensionMoved = true;
         await this.ops.uninstall(checked.name, actor, opts.actorTokenId, opsOwner);
       } else if (ext) {
+        const verifiedEvidence =
+          publisherProof !== undefined || ack !== undefined
+            ? {
+                ...(publisherProof !== undefined && { proof: publisherProof }),
+                ...(ack !== undefined && {
+                  reviewedGrant: () =>
+                    acknowledgedReview !== undefined
+                      ? pendingGrantFromReview(acknowledgedReview)
+                      : undefined,
+                }),
+              }
+            : undefined;
         const installed = await this.ops.install(
           checked.name,
           ext.sha256,
@@ -925,6 +937,7 @@ export class PlatformPluginUpdater {
             ...(opsOwner && { owner: opsOwner }),
             ...(checkTargetConsent && { checkTargetConsent }),
             ...(bootstrapManifest !== undefined && { bootstrapManifest }),
+            ...(verifiedEvidence !== undefined && { verifiedEvidence }),
           },
         );
         extensionMoved = true;
@@ -995,7 +1008,10 @@ export class PlatformPluginUpdater {
             const { source, sha256, catalog_item_id } = ext.previous;
             await this.ops.install(checked.name, sha256, actor, opts.actorTokenId, {
               ...(source === "catalog" && catalog_item_id && { catalogItemId: catalog_item_id }),
-              ...(source === "bootstrap" && { bootstrap: true }),
+              ...(source === "bootstrap" && {
+                bootstrap: true,
+                ...(bootstrapManifest !== undefined && { bootstrapManifest }),
+              }),
               ...(back && { owner: back }),
             });
             // Restore the serving state after a removal or a single-provider conflict.

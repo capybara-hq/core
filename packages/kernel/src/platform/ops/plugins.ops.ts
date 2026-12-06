@@ -458,6 +458,10 @@ export class PluginsOperations implements OnModuleInit {
             code: "plugin.install_in_progress",
             next: "Another update of this plugin is running; try again in a minute.",
           },
+          {
+            code: "extension.admission_refused",
+            next: "This extension revision did not pass trust admission; import a verified release from the marketplace instead.",
+          },
         ],
         summary: async (i, ctx) => {
           await assertNotOtherOrgs(this.kdb.db, i.itemId, ctx.orgId);
