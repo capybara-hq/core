@@ -190,9 +190,9 @@ describe("ToolRegistry", () => {
     expect(specHash({ ...FIXED, title: "Search", keyArgs: ["q"] })).toBe("6cf0248e7eacad8c");
   });
 
-  it("connector(kind) 按 kind 查找；未安装抛错", () => {
-    expect(registry.connector("mem").kind).toBe("mem");
-    expect(() => registry.connector("nope")).toThrow();
+  it("finds a connector by kind on this replica", () => {
+    expect(registry.findConnector("mem")?.kind).toBe("mem");
+    expect(registry.findConnector("nope")).toBeUndefined();
   });
 
   /** The connector extension's own tools turned off (installConnector enables it). */

@@ -522,13 +522,6 @@ export class ToolRegistry {
     ];
   }
 
-  /** 同 {@link findConnector}，未安装时抛错。 */
-  connector(kind: string): Connector {
-    const c = this.findConnector(kind);
-    if (!c) throw new Error(`connector ${kind} is not installed`);
-    return c;
-  }
-
   /**
    * The handler of a builtin / extension tool (for the execution pipeline); connector tools run
    * through the connector and return undefined. Also undefined when the extension was unloaded and so
@@ -585,11 +578,6 @@ export class ToolRegistry {
   /** The loaded extensions' registered tool specs, with their extension's name. */
   extensionToolSpecs(): { plugin: string; spec: ToolSpec }[] {
     return this.host.tools().map((t) => ({ plugin: t.plugin, spec: t.spec }));
-  }
-
-  /** 已安装连接器的 kind 列表（去重，按加载顺序）。 */
-  connectorKinds(): string[] {
-    return [...new Set(this.extensions.list("connector").map((e) => (e.impl as Connector).kind))];
   }
 
   /**
