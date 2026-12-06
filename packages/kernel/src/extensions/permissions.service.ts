@@ -283,7 +283,7 @@ export class ExtensionPermissions {
         : undefined;
     const review = await this.prepare(installed, opts.operator === true);
     const restoration =
-      opts.operator || opts.approvalScope !== undefined
+      review.blocked !== undefined || opts.operator || opts.approvalScope !== undefined
         ? undefined
         : restorationReview(await this.grants.get(installed.revision));
     const client = reviewPackageClient(installed.pkg);
@@ -511,6 +511,8 @@ export class ExtensionPermissions {
     ) {
       throw stale(name);
     }
+    // Check policy again under the install lock before writing the reviewed grant.
+    await this.publisherOf(now.catalog_item_id, now.sha256, name);
     const outcome = await this.reviews.confirm({
       actor,
       actorTokenId: opts.actorTokenId,
@@ -900,7 +902,10 @@ export class ExtensionPermissions {
       return { evidence: "pin_only" };
     }
     if (requireCurrentProofFor !== undefined) {
-      throw restoreBlocked(requireCurrentProofFor, "the official catalog requires publisher proof");
+      throw new ApiError(
+        "extension.permission_review_blocked",
+        `The official catalog requires publisher proof for ${requireCurrentProofFor}. Verify the publisher proof and review the extension again.`,
+      );
     }
     return { evidence: "none" };
   }

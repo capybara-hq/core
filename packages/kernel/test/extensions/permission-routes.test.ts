@@ -103,10 +103,10 @@ async function installed(name: string, version = "1.0.0", blocked = false) {
   return { bytes, sha256: review.sha256, sha512: sha512(bytes) };
 }
 
-const getReview = async (name: string) => {
+const getReview = async (name: string): Promise<PermissionReviewView> => {
   const res = await admin({ method: "GET", url: reviewUrl(name) });
   expect(res.statusCode, res.body).toBe(200);
-  return res.json();
+  return res.json<PermissionReviewView>();
 };
 
 beforeAll(async () => {
@@ -747,10 +747,14 @@ describe("restoring reviewed revoked keys", () => {
     const { url, payload } = await revoked("pr-restore-policy", "permissions.kv");
     const reviews = k.app.get(RevisionReviews);
     const prepare = reviews.prepare.bind(reviews);
-    vi.spyOn(reviews, "prepare").mockImplementationOnce(async (facts) => ({
+    const blocked: typeof reviews.prepare = async (facts) => ({
       ...(await prepare(facts)),
       blocked: "test permission policy has changed",
-    }));
+    });
+    vi.spyOn(reviews, "prepare").mockImplementationOnce(blocked).mockImplementationOnce(blocked);
+    const view = await getReview("pr-restore-policy");
+    expect(view.review.blocked).toBe("test permission policy has changed");
+    expect(view.restoration).toBeUndefined();
     const response = await admin({ method: "POST", url, payload });
     expect(response.statusCode, response.body).toBe(409);
     expect(response.json().error).toMatchObject({
@@ -760,7 +764,7 @@ describe("restoring reviewed revoked keys", () => {
     expect((await getReview("pr-restore-policy")).restoration?.disabledKeys).toEqual(payload.keys);
   });
 
-  it("refuses to restore a key if current official publisher policy requires missing proof", async () => {
+  it("refuses restoration and fresh approval when required official publisher proof is missing", async () => {
     const plugin = "pr-restore-publisher";
     const { url, payload } = await revoked(plugin, "permissions.kv", [], true);
     const item = await db
@@ -785,6 +789,18 @@ describe("restoring reviewed revoked keys", () => {
       code: "extension.permission_review_blocked",
       message: expect.stringContaining("publisher proof"),
     });
+    const view = await getReview(plugin);
+    const approved = await admin({
+      method: "POST",
+      url: approveUrl(plugin),
+      payload: approveBody(view),
+    });
+    expect(approved.statusCode, approved.body).toBe(409);
+    expect(approved.json().error).toMatchObject({
+      code: "extension.permission_review_blocked",
+      message: expect.stringContaining("publisher proof"),
+    });
+    expect((await getReview(plugin)).restoration?.generation).toBe(payload.generation);
   });
 
   it("requires fresh consent for exactly the full-access realm being restored", async () => {
