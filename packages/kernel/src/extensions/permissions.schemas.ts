@@ -36,6 +36,8 @@ import type { RevisionReview } from "./revision-review.js";
  * - `POST /api/v1/admin/extension-permissions/:name/revoke`: revokes keys of a revision's grant,
  *   or the whole grant ({@link PermissionRevokeBody}); revocation only narrows, so the Platform
  *   tool may do it. Returns {@link PermissionRevokeResult}.
+ * - `POST /api/v1/admin/extension-permissions/:name/restore`: restores selected keys of the
+ *   installed revision after a super admin's session confirms the reviewed grant state.
  * - `GET  /api/v1/admin/extension-isolation`: the isolation status ({@link IsolationStatus}).
  *
  * The catalog import and import-and-update confirms take the same
@@ -124,6 +126,21 @@ export const PermissionRevokeBody = z
   })
   .strict();
 
+const RestoreKeys = z.array(z.string().min(1).max(512)).min(1).max(10_000);
+
+export const PermissionRestoreBody = z
+  .object({
+    revision: PermissionRevisionBody,
+    reviewHash: z.string().regex(/^restore:v1:[0-9a-f]{64}$/),
+    generation: z.int().positive(),
+    disabledKeys: RestoreKeys,
+    keys: RestoreKeys,
+    fullAccessAcknowledgement: FullAccessAcknowledgementBody.optional(),
+  })
+  .strict();
+
+export type PermissionRestoreInput = z.infer<typeof PermissionRestoreBody>;
+
 export const PERMISSION_ROUTES: readonly RouteSchemas[] = [
   { route: "GET /api/v1/admin/extension-permissions" },
   {
@@ -140,6 +157,11 @@ export const PERMISSION_ROUTES: readonly RouteSchemas[] = [
     route: "POST /api/v1/admin/extension-permissions/:name/revoke",
     params: PermissionNamePathParams,
     body: PermissionRevokeBody,
+  },
+  {
+    route: "POST /api/v1/admin/extension-permissions/:name/restore",
+    params: PermissionNamePathParams,
+    body: PermissionRestoreBody,
   },
   { route: "GET /api/v1/admin/extension-isolation" },
 ];
@@ -224,6 +246,7 @@ export interface PermissionReviewView {
   review: Pick<RevisionReview, "hash" | "consent" | "acknowledge" | "blocked"> & {
     display: ReviewDisplay;
   };
+  restoration?: PermissionRestorationReview;
   /** The web confirm page for this review (what the Platform operation's handoff opens). */
   confirmUrl: string;
   /** Manifest paths and sizes of the client files in the exact revision being reviewed. */
@@ -251,6 +274,21 @@ export interface PermissionReviewView {
   privateEndpoints: PrivateEndpointReview;
   /** Display names of the organizations in a named target approval scope. */
   scopeOrgNames?: string[];
+}
+
+/** The installed grant state shown before the person chooses the keys to restore. */
+export interface PermissionRestorationReview {
+  hash: string;
+  generation: number;
+  disabledKeys: string[];
+  choices: { key: string; realm?: ExecutionRealm }[];
+}
+
+export interface PermissionRestoreResult {
+  plugin: string;
+  revision: PermissionReviewView["revision"];
+  grant: PermissionGrantSummary;
+  restored: string[];
 }
 
 /** `POST …/:name/approve`. */

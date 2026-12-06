@@ -73,6 +73,7 @@ export interface ExtensionPermissionReview {
   revision: { version: string; sha512: string };
   review: RevisionPermissionReview;
   confirmUrl: string;
+  restoration?: ExtensionPermissionRestoration;
   scopeOrgNames?: string[];
   clientFiles?: { path: string; size: number }[];
   isolation: "not_configured" | "available" | "failing" | "unknown";
@@ -95,6 +96,22 @@ export interface PrivateEndpointReview {
 
 /** The permission family of a declared private endpoint alias. */
 export const PRIVATE_ENDPOINT_FAMILY = "permissions.net.privateendpoints";
+
+export interface ExtensionPermissionRestoration {
+  hash: string;
+  generation: number;
+  disabledKeys: string[];
+  choices: { key: string; realm?: ReviewRealm }[];
+}
+
+export interface ExtensionPermissionRestore {
+  revision: ExtensionPermissionReview["revision"];
+  reviewHash: string;
+  generation: number;
+  disabledKeys: string[];
+  keys: string[];
+  fullAccessAcknowledgement?: FullAccessAcknowledgement;
+}
 
 export interface ExtensionPermissionApproval {
   revision: ExtensionPermissionReview["revision"];

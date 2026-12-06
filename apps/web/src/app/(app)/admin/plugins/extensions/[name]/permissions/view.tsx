@@ -25,13 +25,18 @@ import {
   PermissionReview,
   useAcknowledgeLabel,
 } from "../../../../../../../components/plugins/review/PermissionReview";
+import { RestorePermissionKeys } from "../../../../../../../components/plugins/review/RestorePermissionKeys";
 import { usePagePath, usePathWord } from "../../../../../../../components/shell/path";
 import { useRouter, useSearchParams } from "../../../../../../../i18n/navigation";
-import { approveExtension } from "../../../../../../../lib/admin-extensions";
+import {
+  approveExtension,
+  restoreExtensionPermissions,
+} from "../../../../../../../lib/admin-extensions";
 import { ApiClientError } from "../../../../../../../lib/api";
 import { safeReturnTo } from "../../../../../../../lib/auth-sources";
 import {
   type ExtensionPermissionApproval,
+  type ExtensionPermissionRestore,
   type FullAccessAcknowledgement,
   fullAccessAcknowledgement,
   scopeReviewSearch,
@@ -109,12 +114,26 @@ function Review({
     ],
   });
 
+  const restore = useAppMutation({
+    fn: (body: ExtensionPermissionRestore) => restoreExtensionPermissions(name, body),
+    invalidates: () => [
+      keys.deployment().extensionPermissionReview(name),
+      keys.deployment().extension(name),
+      keys.deployment().extensions(),
+      keys.deployment().catalog(),
+      keys.deployment().catalogItemsAll(),
+      keys.deployment().catalogPending(),
+      ...extensionChangeKeys(orgId),
+    ],
+  });
+
   if (read.kind === "notFound" || live.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
   if (live.kind === "error") return <ErrorFrame reset={live.retry} />;
 
   const data = read.kind === "ready" && live.kind === "ready" ? read.data : undefined;
   const review = data?.review;
+  const restoration = target === undefined ? data?.restoration : undefined;
   const warnings = live.kind === "ready" ? live.data.warnings : [];
   const warningKey =
     live.kind === "ready" && review ? `${review.hash}:${live.data.reviewHash}` : undefined;
@@ -202,6 +221,7 @@ function Review({
             read.refreshing ||
             (live.kind === "ready" && live.refreshing) ||
             stale ||
+            restore.isPending ||
             blocked ||
             warningsPending ||
             (data.review.acknowledge.length > 0 && acknowledgement === undefined),
@@ -264,6 +284,34 @@ function Review({
             clientFiles={data.clientFiles}
             privateEndpoints={data.privateEndpoints}
             plugin={name}
+            restoreActions={
+              restoration && {
+                keys: restoration.choices.map(({ key }) => key),
+                content: (
+                  <RestorePermissionKeys
+                    key={restoration.hash}
+                    review={review}
+                    restoration={restoration}
+                    disabled={approval.isPending || (read.kind === "ready" && read.refreshing)}
+                    pending={restore.isPending}
+                    onRestore={async (keys, realms) => {
+                      await restore.mutateAsync({
+                        revision: data.revision,
+                        reviewHash: restoration.hash,
+                        generation: restoration.generation,
+                        disabledKeys: restoration.disabledKeys,
+                        keys,
+                        ...(realms.length > 0 && {
+                          fullAccessAcknowledgement: { reviewHash: restoration.hash, realms },
+                        }),
+                      });
+                      toast.success(t("restore.done"));
+                    }}
+                    onRefresh={() => qc.refetchQueries({ queryKey: query.queryKey })}
+                  />
+                ),
+              }
+            }
           />
           {data.clientFiles && (
             <ContentSection title={extensions("category.client")}>

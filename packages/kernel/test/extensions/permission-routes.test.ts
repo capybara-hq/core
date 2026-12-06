@@ -567,6 +567,124 @@ describe("inventory and revocation", () => {
   });
 });
 
+describe("restoring reviewed revoked keys", () => {
+  async function revoked(name: string, key: string, also: string[] = []) {
+    await installed(name);
+    const review = await getReview(name);
+    const approved = await admin({
+      method: "POST",
+      url: approveUrl(name),
+      payload: approveBody(review),
+    });
+    expect(approved.statusCode, approved.body).toBe(200);
+    const revoke = (keys?: string[]) =>
+      admin({
+        method: "POST",
+        url: `/api/v1/admin/extension-permissions/${name}/revoke`,
+        payload: { revision: review.revision, ...(keys && { keys }) },
+      });
+    const keys = [key, ...also].sort();
+    const withdrawn = await revoke(keys);
+    expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+    const current = await getReview(name);
+    const restore = current.restoration;
+    expect(restore).toMatchObject({ generation: 1, disabledKeys: keys });
+    expect(restore?.choices.map((choice) => choice.key)).toEqual(keys);
+    if (!restore) throw new Error("The permission review must include the restore snapshot");
+    const payload = {
+      revision: current.revision,
+      reviewHash: restore.hash,
+      generation: restore.generation,
+      disabledKeys: restore.disabledKeys,
+      keys: [key],
+    };
+    const url = `/api/v1/admin/extension-permissions/${name}/restore`;
+    return { url, payload, revoke };
+  }
+
+  it("restores the selected keys and audits exactly what became available", async () => {
+    const key = "permissions.kv";
+    const server = "execution.full-access:server";
+    const { url, payload } = await revoked("pr-restore", key, [server]);
+    const restored = await admin({ method: "POST", url, payload });
+    expect(restored.statusCode, restored.body).toBe(200);
+    expect(restored.json()).toMatchObject({
+      restored: [key],
+      grant: { state: "partially_revoked", withdrawn: [server] },
+    });
+    expect((await getReview("pr-restore")).restoration).toMatchObject({ disabledKeys: [server] });
+    expect((await admin({ method: "POST", url, payload })).statusCode).toBe(409);
+    expect(
+      await db
+        .selectFrom("audit_events")
+        .select(["actor_account_id", "detail"])
+        .where("action", "=", "extension.permission_keys_restored")
+        .where("target", "=", "pr-restore")
+        .execute(),
+    ).toEqual([
+      {
+        actor_account_id: rootId,
+        detail: expect.objectContaining({ generation: 1, restored: [key] }),
+      },
+    ]);
+  });
+
+  it("rejects PATs, non-admins, and stale generations or revocation snapshots", async () => {
+    const { url, payload, revoke } = await revoked("pr-restore-stale", "permissions.kv");
+    const { token } = await k.app
+      .get(ApiTokenService)
+      .createPersonal(rootId, { name: "no-restore" });
+    const viaToken = await k.http.inject({
+      method: "POST",
+      url,
+      payload,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(viaToken.statusCode, viaToken.body).toBe(403);
+    expect(viaToken.json().error.code).toBe("auth.session_required");
+    expect((await member({ method: "POST", url, payload })).statusCode).toBe(403);
+    for (const stale of [
+      { ...payload, generation: 2 },
+      { ...payload, disabledKeys: ["permissions.bus"] },
+    ]) {
+      const denied = await admin({ method: "POST", url, payload: stale });
+      expect(denied.statusCode, denied.body).toBe(409);
+      expect(denied.json().error.code).toBe("extension.permission_review_stale");
+    }
+    const whole = await revoke();
+    expect(whole.statusCode, whole.body).toBe(200);
+    expect((await getReview("pr-restore-stale")).restoration).toBeUndefined();
+    expect((await admin({ method: "POST", url, payload })).statusCode).toBe(409);
+  });
+
+  it("requires fresh consent for exactly the full-access realm being restored", async () => {
+    const key = "execution.full-access:server";
+    const { url, payload } = await revoked("pr-restore-realm", key);
+    const missing = await admin({ method: "POST", url, payload });
+    expect(missing.statusCode, missing.body).toBe(409);
+    expect(missing.json().error.code).toBe("plugin.full_access_ack_invalid");
+    const wrong = await admin({
+      method: "POST",
+      url,
+      payload: {
+        ...payload,
+        fullAccessAcknowledgement: { reviewHash: payload.reviewHash, realms: ["browser"] },
+      },
+    });
+    expect(wrong.statusCode, wrong.body).toBe(409);
+    const allowed = await admin({
+      method: "POST",
+      url,
+      payload: {
+        ...payload,
+        fullAccessAcknowledgement: { reviewHash: payload.reviewHash, realms: ["server"] },
+      },
+    });
+    expect(allowed.statusCode, allowed.body).toBe(200);
+    expect(allowed.json().restored).toEqual([key]);
+  });
+});
+
 describe("isolation status", () => {
   it("is only not_configured without the supervisor, and probes nothing", async () => {
     const res = await admin({ method: "GET", url: "/api/v1/admin/extension-isolation" });

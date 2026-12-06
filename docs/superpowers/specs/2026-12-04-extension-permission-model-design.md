@@ -241,6 +241,13 @@ them inside that bound. Failed revalidation closes the affected authority. Coale
 without allowing expiry renewal on a stale read. Dual-replica tests block or drop the hint,
 assert refusal by the bound on the sibling, and verify that unaffected permissions still serve.
 
+A super admin can restore selected revoked keys of the currently installed revision from its
+permission review (#1566). The session-only confirmation binds the exact revision, grant
+generation and disabled keys. Restoring a full-access key requires a new acknowledgement for
+that realm. Lock the install before updating the grant and audit only the keys restored in the
+transaction. The normal grant epoch brings the restored keys back into service. A whole-grant
+revocation requires a new review. Organization views expose no restore action.
+
 For browser full access, emit a scoped, revision-bound kill switch on the existing client SSE
 path. Bind the event to the plugin, revision digest and generation. Connected hosts invalidate
 module admission and force a clean page reload. On reconnect
