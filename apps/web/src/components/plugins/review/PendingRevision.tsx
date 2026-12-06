@@ -35,7 +35,7 @@ export function usePendingRevisionText(): (entry: PermissionInventoryEntry) => s
 }
 
 /**
- * The Extension tab's notice for a revision the grant model holds back (#1512): a `warn` Callout
+ * The extension page's notice for a revision the grant model holds back (#1512): a `warn` Callout
  * with "Confirm permissions" to the confirm page; a revision missing purposes gets a `fail` one
  * with no action (it cannot be confirmed until republished).
  */

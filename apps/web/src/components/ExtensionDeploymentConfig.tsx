@@ -368,7 +368,7 @@ export function useDeploymentConfig({
 }
 
 /**
- * The deployment configuration on an extension's page (the platform Extension tab): the notice,
+ * The deployment configuration on an extension's page (the platform extension page): the notice,
  * the form, the save under it and the org copies.
  */
 export function ExtensionDeploymentConfig({ onDirty, ...props }: PageOptions) {

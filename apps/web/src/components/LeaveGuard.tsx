@@ -7,7 +7,7 @@ import { useRouter } from "../i18n/navigation";
 import { guardedHref } from "./agent/AgentPage";
 
 /**
- * Unsaved edits on a page that is not a FormPage (the Plugins surface's Extension tab): while
+ * Unsaved edits on a page that is not a FormPage (the Plugins surface's extension page): while
  * `dirty`, an in-app link (the path, the sidebar, a tab link) is held back before next/link sees
  * it and asked about, as on the agent page; closing or reloading the tab gets the browser's own
  * prompt; an in-page change (a tab switch) goes through `attempt`. Discarding clears `dirty` and

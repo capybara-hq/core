@@ -44,10 +44,10 @@ import {
 } from "./ExtensionCapabilitySection";
 
 /**
- * The Extension tab of the Plugins surface (org usability spec "One Plugins management surface",
+ * The extension page of the Plugins surface (org usability spec "One Plugins management surface",
  * layout A; multi-capability extension pages spec §1): one column, the extension's switch first, then
  * one section per capability (its panel and the org's copy of its fields), then its facts. The
- * parts are shared with the platform's Extension tab: {@link ExtensionStatusSection} (the switch
+ * parts are shared with the platform's extension page: {@link ExtensionStatusSection} (the switch
  * and the lines that explain its state), {@link ExtensionConfigSection} (a titled section frame)
  * and {@link ExtensionDetailsFacts} (capabilities, permissions, availability).
  * {@link OrgExtensionTab} puts them together for an org admin.
@@ -322,7 +322,7 @@ export function useExtensionCapabilities(): (e: OrgExtension) => string[] {
 }
 
 /**
- * An org admin's Extension tab for one extension (multi-capability extension pages spec §1, §2):
+ * An org admin's extension page for one extension (multi-capability extension pages spec §1, §2):
  * one column of `FormSection`s. 扩展状态 holds the extension's own switch (switching off asks
  * first: the org loses what it provides, the plugin stays installed and settings are kept; it
  * never installs or removes the plugin) and the plugin's appearance; then one section per

@@ -287,7 +287,7 @@ async function prefetchNewConversation(
 }
 
 /**
- * What an extension's org Extension tab reads: the org configuration (only an available extension
+ * What an extension's org extension page reads: the org configuration (only an available extension
  * with overridable fields has one) and its capability sections' state: this org's channel
  * connections and agents (a channel), the login page's sources (an identity source) and the
  * directory sync state of a running directory.
@@ -308,7 +308,7 @@ async function prefetchOrgExtensionTab(qc: QueryClient, orgId: string, ext: OrgE
 }
 
 /**
- * What the platform Extension tab reads besides the extensions and the configuration: the
+ * What the platform extension page reads besides the extensions and the configuration: the
  * extension's org counts (its running state), the login methods for an identity source, its
  * platform setup guides with each guide's cached check states, and for client code the settings
  * (whether it is stopped) and the orgs its reports name.

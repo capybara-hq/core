@@ -69,7 +69,7 @@ import {
 /**
  * `/dev/ui/pages/platform-<page>`: super admin pages (a list of agent templates with the owner
  * scope chips, one template's detail, the deployment settings form, and the Plugins surface: the
- * installed list with its Deployment extensions, a plugin's Extension tab and a deployment
+ * installed list with its Deployment extensions, a plugin's extension page and a deployment
  * extension's page, org usability spec layout A, the platform audit log with one filter set, its
  * search leading the filter row, and the orgs table, its search alone above it) drawn from a seeded
  * query cache in the admin console's shell, for the sizing audit of the responsive matrix
@@ -309,7 +309,7 @@ const PLUGINS: CatalogItem[] = [
   plugin("item-archive", "archive-store", "归档存储"),
 ];
 
-/** A deployment extension (the Extension tab's subject). */
+/** A deployment extension (the extension page's subject). */
 const extension = (name: string, label: string, over: Partial<AdminExtension>): AdminExtension =>
   ({
     name,

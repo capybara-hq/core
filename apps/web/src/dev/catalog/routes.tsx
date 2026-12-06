@@ -69,7 +69,7 @@ export const PAGE_ROUTES = [
   "pages/org-plugins",
   "pages/org-appearance",
   "pages/org-models",
-  // the Plugins surface's detail: Overview, the Extension tab, a deployment extension's page
+  // the Plugins surface's detail: Overview, the extension page, a deployment extension's page
   "pages/org-plugin",
   "pages/org-plugin-extension",
   "pages/plugin-full-access-disclosure",
@@ -102,14 +102,6 @@ export const PAGE_ROUTES = [
   "pages/collab-projects",
   "pages/collab-project",
   "pages/collab-item",
-  // the plugin package / extension split prototype of item #55 (`package-extension-prototype.tsx`),
-  // no visual spec; `?tab=`, `?ext=slack|jina|openai|openapi|ticket`, `?role=admin|member`
-  "pages/proto-pkg-index",
-  "pages/proto-pkg-platform-plugin",
-  "pages/proto-pkg-platform-extension",
-  "pages/proto-pkg-platform-models",
-  "pages/proto-pkg-org-plugin",
-  "pages/proto-pkg-org-extension",
 ] as const;
 
 /** The member pages drawn at `pages/member-<page>` (`member-pages.tsx`). */

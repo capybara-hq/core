@@ -104,7 +104,7 @@ const PENDING_STATUS: Partial<
 };
 
 /**
- * The super admin's Extension tab (org usability spec "Super admin", layout A; multi-capability
+ * The super admin's extension page (org usability spec "Super admin", layout A; multi-capability
  * extension pages spec §1): one column of `FormSection`s, the controls first, then the facts.
  *
  * - **运行状态**: the design switch says whether the platform runs the extension (the desired

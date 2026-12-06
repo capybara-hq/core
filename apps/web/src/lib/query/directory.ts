@@ -3,7 +3,7 @@ import { defineQuery } from "./define";
 import { keys } from "./keys";
 
 /**
- * The org's directory sync state of one extension (the org Extension tab's 通讯录 section). The
+ * The org's directory sync state of one extension (the org extension page's 通讯录 section). The
  * section polls it (`refetchInterval`) while `state.running` is true; 立即同步 invalidates it.
  * english-comments-ok: quotes the zh UI labels the spec names.
  */

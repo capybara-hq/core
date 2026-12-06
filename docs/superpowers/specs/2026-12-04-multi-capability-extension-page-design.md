@@ -7,6 +7,11 @@ implementation (branch `feat/extension-capability-web`); the real pages are draw
 `/dev/ui/pages/platform-slack-extension`, `pages/org-slack-extension` and
 `pages/platform-slack-login-sheet`.
 
+Note (2026-12-06, plugin package / extension split): the page described here is the extension
+page (`/admin/plugins/extensions/<name>`, `/plugins/extensions/<name>`), no longer a tab of the
+plugin page. 共用设置 is now 配置, and setup guides live in their capability's section. See
+`2026-12-06-plugin-package-extension-split-design.md`.
+
 ## Intent
 
 An extension that provides several extension points reads as one undivided form today. Slack

@@ -24,7 +24,7 @@ import { signIn } from "./support/sign-in";
 const pd = zh.extensions.pointDefaults;
 
 /**
- * Sets the org token of a fake web provider and switches it on, on its Extension tab of the Plugins
+ * Sets the org token of a fake web provider and switches it on, on its extension page in the Plugins
  * surface: the provider covers two points and leaves its fields unhinted, so they sit in the 配置
  * section; saving the token there gives the org its own copy, then the extension's switch turns it
  * on. (english-comments-ok: zh UI label)

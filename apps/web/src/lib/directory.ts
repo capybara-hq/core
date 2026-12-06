@@ -96,7 +96,7 @@ export const getDirectoryOrgsPage = (plugin: string, cursor: string | null, sign
 
 /**
  * Every org of the platform's list, page by page (at most {@link DIRECTORY_ORG_PAGES_MAX}); the
- * tab's summary counts every org and the 组织 tab joins the rows into its org table.
+ * tab's summary counts every org and the extension page's 各组织的同步 section joins the rows into its org table.
  * `truncated`: more pages were left unread.
  * english-comments-ok: quotes the zh UI labels the spec names.
  */

@@ -220,7 +220,7 @@ const DEPLOYMENT_EXTENSION = {
   overrideState: "following",
 } as OrgExtension;
 
-/** The org's Lark and Slack connections (their Extension tabs' 渠道): one failing each. (english-comments-ok: zh UI label) */
+/** The org's Lark and Slack connections (their extension pages' 渠道): one failing each. (english-comments-ok: zh UI label) */
 const LARK_CHANNELS: ChannelConnection[] = [
   ["ch1", "Support bot", null, "lark"],
   ["ch2", "Sales bot", "app_ticket_invalid", "lark"],
@@ -263,7 +263,7 @@ const SLACK_ORG_EXTENSION = {
 /** The plugin the detail pages draw: Lark, whose extension needs the org's configuration. */
 const DETAIL_ITEM = "item-lark";
 
-/** The org configuration of an extension (the Extension tab's form), following the platform. */
+/** The org configuration of an extension (the extension page's form), following the platform. */
 const OVERRIDES = {
   state: "following" as const,
   valid: false,
