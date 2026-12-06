@@ -458,6 +458,8 @@ export class ExtensionPermissions {
       .selectFrom("extension_installs")
       .select(["sha256", "catalog_item_id", "desired_state"])
       .where("name", "=", name)
+      // Replica promotion locks this row before reading and locking the live grant.
+      .forNoKeyUpdate()
       .executeTakeFirst();
     if (
       now?.sha256 !== installed.sha256 ||
