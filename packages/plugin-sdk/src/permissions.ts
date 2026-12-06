@@ -175,8 +175,14 @@ const HOOKS: ReadonlySet<string> = new Set(HOOK_MOUNT_POINTS);
 
 /** A platform API not declared in the manifest was used. */
 export class ExtensionPermissionError extends Error {
-  constructor(plugin: string, what: string) {
-    super(`extension ${plugin}: not allowed; declare "${what}" in the extension manifest`);
+  /**
+   * `message`: the kernel's own wording when the declaration is not the cause (a permission the
+   * platform revoked, or a grant it cannot confirm right now).
+   */
+  constructor(plugin: string, what: string, message?: string) {
+    super(
+      message ?? `extension ${plugin}: not allowed; declare "${what}" in the extension manifest`,
+    );
     this.name = "ExtensionPermissionError";
   }
 }

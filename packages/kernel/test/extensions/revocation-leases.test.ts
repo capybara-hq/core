@@ -444,3 +444,30 @@ it("keys a config-declared archive's lease by its revision, never its archive di
   expect(await lease?.check("permissions.kv")).toBe(false);
   expect(await lease?.check("permissions.secrets")).toBe(true);
 });
+
+it("a retired grant serves only what it still served: never a key it had revoked or retired", () => {
+  const retired = leaseStateOf(
+    grant({
+      state: "retired",
+      disabledKeys: ["permissions.kv"],
+      retiredKeys: ["permissions.secrets"],
+    }),
+  );
+  expect([...retired.serving]).toEqual(["permissions.tools:echo"]);
+  expect(leaseAllows(retired, "permissions.kv", true)).toBe(false);
+  expect(leaseAllows(retired, "permissions.secrets", true)).toBe(false);
+});
+
+it("a closed lease refuses every key a revocation can withdraw", async () => {
+  const { owner } = leases(leaseStateOf(grant()));
+  const lease = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: true });
+  if (!lease) throw new Error("A package opens a lease");
+  await lease.revalidate();
+  expect(await lease.check("permissions.kv")).toBe(true);
+  lease.close();
+  expect(await lease.check("permissions.kv")).toBe(false);
+  expect(await lease.check("permissions.tools:echo")).toBe(false);
+  expect(lease.refusalOf("permissions.kv")).toBe("unconfirmed");
+  // a key no revocation can withdraw is not the lease's to refuse
+  expect(await lease.check("permissions.network:api.example.com")).toBe(true);
+});

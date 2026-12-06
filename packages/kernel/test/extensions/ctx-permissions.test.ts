@@ -15,6 +15,7 @@ import { createKeyring } from "../../src/ctx/secrets.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { type LeaseState, RevisionLeases } from "../../src/extensions/revocation-leases.js";
 import { currentScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
@@ -564,6 +565,46 @@ describe("ctx 按权限清单构造", () => {
     expect(ctx.registeredTools.map((t) => t.spec.name)).toEqual(["echo"]);
     await ctx.close();
     expect(await denials()).toHaveLength(1);
+  });
+
+  it("refuses an undeclared capability with what to declare, and a revoked one as the platform's", async () => {
+    // the revision's grant: it serves kv and had lock, which the platform revoked; it never
+    // reviewed bus (the manifest does not declare it)
+    const state: LeaseState = {
+      status: "partially_revoked",
+      generation: 1,
+      refused: new Set(["permissions.lock"]),
+      serving: new Set(["permissions.kv"]),
+      realmsRevoked: [],
+    };
+    const leases = new RevisionLeases({
+      epochs: { start: () => {}, fresh: () => "1", ensureFresh: async () => "1" },
+      read: async (sha256s) => new Map(sha256s.map((sha256) => [sha256, state])),
+      onUnload: () => {},
+      onRestored: () => {},
+      now: () => 0,
+    });
+    const ctx = createExtensionContext(
+      { ...deps, leases },
+      mf({ permissions: { kv: true, lock: true } }),
+      {},
+      undefined,
+      { sha256: "a".repeat(64) },
+    );
+    await expect(ctx.kv.get("k")).resolves.toBeNull();
+    const undeclared = await ctx.bus.publish("t", {}).catch((err: unknown) => err);
+    expect(undeclared).toBeInstanceOf(ExtensionPermissionError);
+    expect((undeclared as Error).message).toBe(
+      'extension perm-test: not allowed; declare "bus" in the permissions of the extension manifest, then republish and review it',
+    );
+    const revoked = await ctx.lock.acquire("x", { ttlMs: 1_000 }).catch((err: unknown) => err);
+    expect(revoked).toBeInstanceOf(ExtensionPermissionError);
+    expect((revoked as Error).message).toBe(
+      "extension perm-test: the platform revoked permissions.lock for this revision; ask the super admin to restore it",
+    );
+    // a queue worker needs the declaration too
+    expect(() => ctx.queue.define("jobs", async () => {})).toThrow(/declare "queue"/);
+    await ctx.close();
   });
 
   it("自动授予的基础能力无需声明", async () => {

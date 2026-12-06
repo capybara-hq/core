@@ -49,7 +49,7 @@ import {
 /**
  * A revision whose grant no longer lets it run where it would (whole grant revoked, or server full
  * access revoked while the remaining grant still needs it, or no isolated form): it waits for a new
- * review instead of failing (enforcing only).
+ * review instead of failing.
  */
 export class RevocationPendingError extends Error {
   constructor(message: string) {
@@ -233,7 +233,8 @@ export function leaseStateOf(grant: GrantSurface | undefined): LeaseState {
       status: "retired",
       generation: grant.generation,
       refused: new Set(),
-      serving: new Set(grant.keys),
+      // what the superseded generation still served: never a key it had revoked or retired
+      serving: new Set(effectiveKeys(grant)),
       realmsRevoked: [],
     };
   }
@@ -377,8 +378,11 @@ export async function readGrantSurfaceBySha256(
   return (await readGrantSurfacesBySha256(db, [sha256])).get(sha256);
 }
 
-/** Newly refused keys of a lease, after a revalidation that saw them (enforcing only). */
+/** Newly refused keys of a lease, after a revalidation that saw them. */
 export type LeaseRefusalListener = (keys: string[], state: LeaseState) => void;
+
+/** Why a lease refuses a key ({@link PermissionLease.refusalOf}). */
+export type LeaseRefusal = "revoked" | "undeclared" | "unconfirmed";
 
 export interface LeaseOptions {
   plugin: string;
@@ -461,8 +465,28 @@ export class PermissionLease {
    * closed; a revision confirmed without a grant has nothing to revoke).
    */
   wouldAllow(key: string): boolean {
+    // a closed lease (its instance unloaded) confirms nothing any more
+    if (this.closed) return classifyKey(key).kind === "unenforced";
     if (this.readFailed && (this.state === undefined || hasGrant(this.state))) return false;
     return this.state ? leaseAllows(this.state, key, this.inProcess) : true;
+  }
+
+  /**
+   * Why `key` is refused, for the extension's error: the platform revoked it (or the whole grant,
+   * or the server full access of an in-process generation), the revision's grant never had it
+   * (the manifest does not declare it), or the grant could not be confirmed now.
+   */
+  refusalOf(key: string): LeaseRefusal {
+    if (this.closed || this.readFailed || this.state === undefined) return "unconfirmed";
+    const state = this.state;
+    if (
+      state.refused.has(key) ||
+      state.status === "revoked" ||
+      (this.inProcess && state.realmsRevoked.includes("server"))
+    ) {
+      return "revoked";
+    }
+    return "undeclared";
   }
 
   /** The keys refused by the last confirmed state. */

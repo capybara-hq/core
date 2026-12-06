@@ -80,7 +80,11 @@ import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.js";
 import { InflightTracker } from "../extensions/inflight.js";
 import { RegistrationLedger } from "../extensions/ledger.js";
-import type { LeaseOptions, PermissionLease } from "../extensions/revocation-leases.js";
+import type {
+  LeaseOptions,
+  LeaseRefusal,
+  PermissionLease,
+} from "../extensions/revocation-leases.js";
 import { audit } from "../identity/audit.js";
 import type { InboxItemsService } from "../inbox/inbox-items.service.js";
 import { appendEffect } from "../infra/database/extension-handoff.js";
@@ -252,6 +256,24 @@ export type DeviceAccessBackend = Pick<
   | "stopHostService"
   | "personalDevices"
 >;
+
+/** How the manifest declares a permission key, for an error the author can act on. */
+function declarationOf(key: string): string {
+  if (key.startsWith(DEVICE_HOST_KEY_PREFIX)) {
+    return `deviceAccess.hostServices "${key.slice(DEVICE_HOST_KEY_PREFIX.length)}"`;
+  }
+  if (key.startsWith(DEVICE_ACCESS_KEY_PREFIX)) {
+    return `deviceAccess.services "${key.slice(DEVICE_ACCESS_KEY_PREFIX.length)}"`;
+  }
+  if (key === DEVICE_LOOPBACK_PORTS_KEY) return "deviceAccess.loopbackPorts";
+  if (key === DEVICE_SITE_ACCESS_KEY) return "deviceAccess.siteAccess";
+  if (key.startsWith(TRIGGERS_KEY_PREFIX)) {
+    return `triggers.emit "${key.slice(TRIGGERS_KEY_PREFIX.length)}"`;
+  }
+  const bare = key.startsWith("permissions.") ? key.slice("permissions.".length) : key;
+  const colon = bare.indexOf(":");
+  return colon < 0 ? `"${bare}"` : `${bare.slice(0, colon)} "${bare.slice(colon + 1)}"`;
+}
 
 /** What `ctx.triggers` calls through (`TriggerEventsService`). */
 export type TriggersBackend = Pick<TriggerEventsService, "emit" | "causeOf">;
@@ -583,7 +605,8 @@ export function createExtensionContext(
     ...(deps.startWorker !== undefined && { startWorker: deps.startWorker }),
   });
   const bus = createBus(deps.redis, deps.busSubscriber, name, deps.log);
-  // 界面刷新发在内核命名空间（会话主题 conv.<id> / 组织主题 org-ui.<orgId>），不在插件自己的命名空间
+  // UI refreshes go to the kernel namespace (conversation topic conv.<id>, org topic
+  // org-ui.<orgId>), not the plugin's own namespace
   const kernelBus = createBus(deps.redis, deps.busSubscriber, "kernel", deps.log);
   const ledger = new RegistrationLedger(name);
   const serviceEventHandlers = new Map<string, ServiceEventHandler>();
@@ -612,14 +635,45 @@ export function createExtensionContext(
     revision: identity.revision,
     inProcess: identity.inProcess ?? true,
   });
+  /**
+   * Refuses `key` with what the extension's author can act on: declare it in the manifest (the
+   * grant never had it), ask the super admin (the platform revoked it), or retry (the grant could
+   * not be confirmed now). Audited like any denial.
+   */
+  const refuse = (
+    key: string,
+    what = key,
+    why: LeaseRefusal = lease?.refusalOf(key) ?? "unconfirmed",
+  ): never => {
+    const message =
+      why === "undeclared"
+        ? `extension ${name}: not allowed; declare ${declarationOf(what)} in the permissions of the extension manifest, then republish and review it`
+        : why === "revoked"
+          ? `extension ${name}: the platform revoked ${what} for this revision; ask the super admin to restore it`
+          : `extension ${name}: ${what} cannot be confirmed right now (the revision's grant could not be read); retry later`;
+    const item = why === "undeclared" ? what : `${why} ${what}`;
+    const p: Promise<void> = recordDenial(deps, name, item).finally(() => audits.delete(p));
+    audits.add(p);
+    throw new ExtensionPermissionError(name, what, message);
+  };
   const revoked = async (key: string): Promise<void> => {
-    if (lease && !(await lease.check(key))) deny(`revoked ${key}`);
+    if (lease && !(await lease.check(key))) refuse(key);
   };
   /** Refused only when every one of `keys` is refused (a call that may use any of them). */
   const revokedAll = async (keys: readonly string[], item: string): Promise<void> => {
     if (!lease || keys.length === 0) return;
     for (const key of keys) if (await lease.check(key)) return;
-    deny(`revoked ${item}`);
+    refuse(keys[0] as string, item);
+  };
+  /**
+   * Whether a registration may be dispatched now: every one of its keys is confirmed served. The
+   * withdrawal on a revocation is the fast path; this check fails closed while the grant cannot
+   * be confirmed (a read failure or an epoch outage), which never withdraws anything.
+   */
+  const dispatchable = async (keys: readonly string[]): Promise<boolean> => {
+    if (!lease) return true;
+    for (const key of keys) if (!(await lease.check(key))) return false;
+    return true;
   };
   /** The instance's signal, also aborted when `key` is revoked or the lease is fenced. */
   const leaseSignal = (key: string): AbortSignal =>
@@ -1447,6 +1501,8 @@ export function createExtensionContext(
     },
     queue: {
       define(qname, handler, o) {
+        // a worker is a handle under permissions.queue: the manifest must declare it
+        if (!perms.queue) refuse("permissions.queue", "permissions.queue", "undeclared");
         queue.define(qname, handler, o);
         ledger.add({
           kind: "queue",
@@ -1483,12 +1539,28 @@ export function createExtensionContext(
         if (routes.some((r) => r.method === method && r.path === full)) {
           throw new Error(`plugin ${name}: duplicate route ${method} ${path}`);
         }
+        const routeKey = `permissions.http.${access}:${method} ${path}`;
         const route: Route = {
           plugin: name,
           method,
           path: full,
           access,
-          handler,
+          handler: !lease
+            ? handler
+            : async (req, caller) => {
+                if (!(await dispatchable([routeKey]))) {
+                  return Response.json(
+                    {
+                      error: {
+                        code: "extension.unavailable",
+                        message: `The ${name} route cannot be served right now: its permission is not confirmed`,
+                      },
+                    },
+                    { status: 503 },
+                  );
+                }
+                return handler(req, caller);
+              },
           verifyEmbed: verifyEmbedToken,
         };
         routes.push(route);
@@ -1524,7 +1596,16 @@ export function createExtensionContext(
         if (registeredTools.some((t) => t.spec.name === spec.name)) {
           throw new Error(`plugin ${name}: duplicate tool "${spec.name}"`);
         }
-        const tool: RegisteredTool = { spec, handler, ...(watch !== undefined && { watch }) };
+        const toolKey = `permissions.tools:${spec.name}`;
+        const gated = (async (...args: Parameters<ToolHandler>) => {
+          if (!(await dispatchable([toolKey]))) refuse(toolKey);
+          return handler(...args);
+        }) as ToolHandler;
+        const tool: RegisteredTool = {
+          spec,
+          handler: lease ? gated : handler,
+          ...(watch !== undefined && { watch }),
+        };
         registeredTools.push(tool);
         ledger.add({
           kind: "tool",
@@ -1598,9 +1679,24 @@ export function createExtensionContext(
         if (opts.mode === "policy" && !declaredPolicyHooks.has(mount)) {
           deny(`permissions.policyHooks ${mount}`);
         }
+        const hookKeys =
+          opts.mode === "policy"
+            ? [`permissions.hooks:${mount}`, `${POLICY_HOOK_KEY_PREFIX}${mount}`]
+            : [`permissions.hooks:${mount}`];
+        const inner = handler as unknown as (...args: unknown[]) => Promise<unknown>;
+        // an unconfirmed policy hook denies (its mount stays expected: fail closed); an observe
+        // hook sees nothing
+        const gatedHook = (async (...args: unknown[]) => {
+          if (!(await dispatchable(hookKeys))) {
+            return opts.mode === "policy"
+              ? { deny: `The ${name} hook permission on ${mount} is not confirmed` }
+              : undefined;
+          }
+          return inner(...args);
+        }) as unknown as HookHandler<AvailableHook>;
         const hook: RegisteredHook = {
           mount: mount as AvailableHook,
-          handler: handler as HookHandler<AvailableHook>,
+          handler: lease ? gatedHook : (handler as HookHandler<AvailableHook>),
           mode: opts.mode,
         };
         registeredHooks.push(hook);

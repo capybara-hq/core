@@ -892,7 +892,9 @@ Extension lifecycle, permissions and the trust model are described in
 The [permission model](../superpowers/specs/2026-12-04-extension-permission-model-design.md) is
 enforced. The kernel records a revision grant (plugin, version, sha512) for every reviewed
 approval, and an extension loads only when its exact revision has a live grant covering every key
-it declares and every full-access realm this host forces. An extension uses only the capabilities
+it declares. Where it runs (in the kernel process or isolated) follows its trust tier until the
+placement cutover (plan task 1.5a, part 2b), which also requires the grant to cover every
+full-access realm this host forces. An extension uses only the capabilities
 it declares (`ctx.kv`, `ctx.lock`, `ctx.bus`, `ctx.queue`, `ctx.outbox` included): an undeclared
 one is refused. A required bootstrap pin or config-declared extension without a serving grant
 stops the kernel from starting, naming the revisions, the batch hash and the command to run.

@@ -207,6 +207,7 @@ import {
   readGrantSurfacesByLeaseKey,
   readGrantSurfacesBySha256,
   realmAfterRevocation,
+  revisionLeaseKey,
 } from "./revocation-leases.js";
 import {
   type ExtensionLoadStatus,
@@ -1188,7 +1189,12 @@ export class ExtensionHost {
       },
       onUnload: (plugin) => {
         this.log.warn("extension grant revoked: unloading its generation", { plugin });
-        void this.converge().catch((err: unknown) =>
+        // installs converge; a config-declared extension is admitted again by its own grant
+        const after =
+          this.specs.get(plugin)?.source === "config"
+            ? this.unloadDeclaredUnlessAdmitted(plugin)
+            : this.converge();
+        void after.catch((err: unknown) =>
           this.log.error("converging after a grant revocation failed", { plugin, err }),
         );
       },
@@ -1738,10 +1744,10 @@ export class ExtensionHost {
   }
 
   /**
-   * Shadow mode (plan task 1.3b, rollout fence until 1.5a): where each admitted install would run
-   * under the execution-realm decision and whether its grant covers the forcing keys, including
-   * the kernel's `host.no-isolation` on a host without isolation. Logged when it changes; never
-   * refuses or moves a revision: the legacy tier governs.
+   * Where each admitted install would run under the execution-realm decision (plan task 1.3b) and
+   * whether its grant covers the forcing keys, including the kernel's `host.no-isolation` on a
+   * host without isolation. Logged when it changes; it neither refuses nor moves a revision: the
+   * trust tier places revisions until the placement cutover (plan task 1.5a, part 2b).
    */
   private reportShadowExecution(
     desired: DesiredExtension[],
@@ -1923,8 +1929,20 @@ export class ExtensionHost {
     isolated?: IsolatedSource | undefined;
   }): Promise<IsolatedSectionGrant | undefined> {
     const isolated = spec.isolated;
-    if (!isolated || !spec.sha256) return isolated?.grant;
-    const grant = await readGrantSurfaceBySha256(kernelDb(this.deps.db), spec.sha256);
+    if (!isolated) return undefined;
+    // a config-declared archive's grant is keyed by its revision, an install's by its package
+    let grant: GrantSurface | undefined;
+    if (isolated.sha512 !== undefined) {
+      const key = revisionLeaseKey(spec.manifest.name, {
+        version: spec.manifest.version,
+        sha512: isolated.sha512,
+      });
+      grant = (await readGrantSurfacesByLeaseKey(kernelDb(this.deps.db), [key])).get(key);
+    } else if (spec.sha256) {
+      grant = await readGrantSurfaceBySha256(kernelDb(this.deps.db), spec.sha256);
+    } else {
+      return isolated.grant;
+    }
     return isolatedSectionGrant(
       { name: spec.manifest.name, version: spec.manifest.version, section: isolated.section },
       grant,
@@ -1948,7 +1966,13 @@ export class ExtensionHost {
     revision: DesiredExtension,
     tier: ExtensionTier,
   ): Promise<ExtensionTier> {
-    const grant = await readGrantSurfaceBySha256(kernelDb(this.deps.db), revision.sha256);
+    let grant: GrantSurface | undefined;
+    try {
+      grant = await readGrantSurfaceBySha256(kernelDb(this.deps.db), revision.sha256);
+    } catch (err) {
+      // a read error is no refusal: a serving revision keeps its tier (keepsServingAdmission)
+      throw new GrantReadError(err);
+    }
     if (!grant) return tier;
     if (grant.state === "revoked") {
       throw new RevocationPendingError(
@@ -4179,6 +4203,44 @@ export class ExtensionHost {
         `The cached extension revision is no longer admitted by its grant: ${grant.detail ?? grant.status}`,
       );
     }
+  }
+
+  /**
+   * After a whole-grant or server full-access revocation, a config-declared extension is admitted
+   * again by its grant (plan task 1.5a): no longer served, its generation is unloaded and waits
+   * for a review (a restore reloads it). A grant that cannot be read keeps it serving: a read
+   * error is no refusal, and the lease already refuses its revocable keys.
+   */
+  private unloadDeclaredUnlessAdmitted(plugin: string): Promise<void> {
+    return this.serial(async () => {
+      const spec = this.specs.get(plugin);
+      const inst = this.registry.current(plugin);
+      if (!spec || spec.source !== "config" || !inst) return;
+      const facts =
+        this.declaredInfo.get(plugin)?.facts ??
+        declaredRevisionFacts(spec.manifest, spec.permissions, spec.isolated);
+      let grant: AdmissionGrant & { unavailable?: true };
+      try {
+        grant = await this.admissionOf(facts);
+      } catch (err) {
+        this.log.warn("reading a config-declared extension's grant failed; it keeps serving", {
+          plugin,
+          err,
+        });
+        return;
+      }
+      if (grant.wouldServe || grant.unavailable) return;
+      await this.doUnload(plugin, this.drainMs(), null);
+      await this.writeStatus({
+        plugin,
+        version: inst.version,
+        sha256: inst.sha256,
+        source: "config",
+        state: "pending",
+        reason: "approval",
+        detail: `Its grant no longer serves it: ${grant.detail ?? grant.status}; review it again`,
+      });
+    });
   }
 
   /**
