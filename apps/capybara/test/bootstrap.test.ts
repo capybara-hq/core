@@ -87,8 +87,8 @@ const state = () =>
       .select(["name", "version", "source", "required", "desired_state", "updated_at"])
       .orderBy("name")
       .execute(),
-    snapshots: await db
-      .selectFrom("extension_permission_snapshots")
+    grants: await db
+      .selectFrom("extension_revision_grants")
       .select(["plugin", "source"])
       .orderBy("plugin")
       .execute(),
@@ -155,7 +155,7 @@ describe("capybara bootstrap (a manifest of npm pins, an offline directory)", ()
     expect(s.runs).toEqual([]);
   }, 90_000);
 
-  it("installs, approves and enables every pinned plugin from the directory (no registry), required, and prints what it did", async () => {
+  it("installs every required pin from the offline directory and leaves revision approval to a separate command", async () => {
     const r = await bootstrap(dir);
     expect(r.code, r.stderr).toBe(0);
     expect(r.stdout).toContain(`${A} ${A_V}: installed\n`);
@@ -178,10 +178,7 @@ describe("capybara bootstrap (a manifest of npm pins, an offline directory)", ()
         desired_state: "enabled",
       }),
     ]);
-    expect(s.snapshots).toEqual([
-      { plugin: A, source: "bootstrap" },
-      { plugin: B, source: "bootstrap" },
-    ]);
+    expect(s.grants).toEqual([]);
     expect(s.runs).toHaveLength(1);
     expect(s.completed).toHaveLength(1);
   }, 120_000);
@@ -256,15 +253,7 @@ describe("capybara bootstrap with a declarative entry (second pass)", () => {
         ]),
       ),
     );
-    // Substitute the image manifest for this test only. The CLI still checks that the
-    // installed store matches an exact pin before its setup can run in-process.
-    const loadManifest = bootstrapManifests.loadBootstrapManifest;
-    const builtin = vi
-      .spyOn(bootstrapManifests, "loadBootstrapManifest")
-      .mockImplementation((options) =>
-        loadManifest({ ...options, manifestFile: options.manifestFile ?? boot.manifest }),
-      );
-    const r = await runCliInProcess(["bootstrap", "--dir", dir2, "--manifest", manifest], {
+    const testEnv = {
       ...env(),
       CAPYBARA_DB__URL: pg2.url,
       CAPYBARA_EXTENSION_CONFIG: JSON.stringify({
@@ -277,7 +266,35 @@ describe("capybara bootstrap with a declarative entry (second pass)", () => {
           forcePathStyle: true,
         },
       }),
-    }).finally(() => builtin.mockRestore());
+    };
+    const paths = ["--dir", dir2, "--manifest", manifest];
+    // Approve the offline batch before installing it. The first pass still has no installed store.
+    await migrate(pg2.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+    const review = await runCliInProcess(
+      ["bootstrap", "review", "--print-review", ...paths],
+      testEnv,
+    );
+    expect(review.code, review.stderr).toBe(0);
+    const hash = /^bootstrap:v1:[0-9a-f]{64}$/m.exec(review.stdout)?.[0];
+    if (!hash) throw new Error(`Missing bootstrap review hash: ${review.stdout}`);
+    const approval = await runCliInProcess(
+      ["bootstrap", "approve", "--review-hash", hash, ...paths],
+      testEnv,
+    );
+    expect(approval.code, approval.stderr).toBe(0);
+    expect(approval.stdout).toContain(`${B} ${B_V}: approved (grant generation 1)`);
+
+    // Substitute the image manifest for this test only. The CLI still checks that the
+    // installed store matches an exact pin before its setup can run in-process.
+    const loadManifest = bootstrapManifests.loadBootstrapManifest;
+    const builtin = vi
+      .spyOn(bootstrapManifests, "loadBootstrapManifest")
+      .mockImplementation((options) =>
+        loadManifest({ ...options, manifestFile: options.manifestFile ?? boot.manifest }),
+      );
+    const r = await runCliInProcess(["bootstrap", ...paths], testEnv).finally(() =>
+      builtin.mockRestore(),
+    );
     expect(r.code, r.stderr).toBe(0);
     expect(r.stdout).toContain(`${A} ${A_V}: installed\n`);
     expect(r.stdout).toContain(`${B} ${B_V}: installed\n`);
