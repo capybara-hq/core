@@ -25,7 +25,7 @@ import { FormError } from "./form-error";
 import { OrgOverrideDiff } from "./OrgOverrideDiff";
 
 /**
- * The org's deployment config of an extension on its Extension tab (spec A §5.3 to §5.6): the
+ * The org's deployment config of an extension on its extension page (spec A §5.3 to §5.6): the
  * overridable fields in one form. While the org follows the platform
  * the fields show the platform's values and the first edit says the org will use its own
  * configuration, with its own keys in the same save. An existing copy can be compared or cleared.

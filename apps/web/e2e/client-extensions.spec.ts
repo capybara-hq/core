@@ -193,7 +193,7 @@ test("apply appearance picks the brand replacement and the theme", async ({ brow
   // the built-in brand and theme first
   await pickSlot(page.request, w.b.orgId, "shell.brand", null);
   await resetOrgTheme(page);
-  // the plugin's appearance action is on its Extension tab (the Plugins surface)
+  // the plugin's appearance action is on its extension page (the Plugins surface)
   await openExtensionTab(page, "fake-client");
   await expect(brandRow(page).getByTestId("fake-client-brand")).toHaveCount(0);
   const before = await rootToken(page, "--cb-accent");

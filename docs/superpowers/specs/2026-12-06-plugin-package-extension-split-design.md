@@ -4,7 +4,7 @@ Acceptance item #55. Tracking issue: core#1530. Refs #1509, #1510.
 
 Status: approved by the maintainer on 2026-12-06 (core#1532, decisions below). Plan:
 `docs/superpowers/plans/2026-12-06-plugin-package-extension-split.md`. The design PR added this
-document and a `/dev/ui` prototype (`apps/web/src/dev/catalog/package-extension-prototype.tsx`);
+document and a `/dev/ui` prototype (`apps/web/src/dev/catalog/package-extension-prototype.tsx`, deleted in Wave F);
 its 模型 view (`pages/proto-pkg-platform-models`) is not part of the approved design (decision 7).
 
 ## Intent

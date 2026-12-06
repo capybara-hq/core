@@ -25,7 +25,7 @@ made a `DetailPage` stack its `FormSection`s at every count (reverted 2026-12-06
 
 **Spec:** `docs/superpowers/specs/2026-12-06-plugin-package-extension-split-design.md` (approved
 2026-12-06, decisions 1–7). Prototype: `/dev/ui/pages/proto-pkg-index`
-(`apps/web/src/dev/catalog/package-extension-prototype.tsx`), the visual reference except its 模型
+(`apps/web/src/dev/catalog/package-extension-prototype.tsx`, deleted in Wave F), the visual reference except its 模型
 view (decision 7); deleted in Task F2.
 
 ## Global Constraints

@@ -52,10 +52,10 @@ import {
 } from "./ExtensionCapabilitySection";
 
 /**
- * The Extension tab of the Plugins surface (org usability spec "One Plugins management surface",
+ * The extension page of the Plugins surface (org usability spec "One Plugins management surface",
  * layout A; multi-capability extension pages spec §1): one column, the extension's switch first, then
  * one section per capability (its panel and the org's copy of its fields), then its facts. The
- * parts are shared with the platform's Extension tab: {@link ExtensionStatusSection} (the switch
+ * parts are shared with the platform's extension page: {@link ExtensionStatusSection} (the switch
  * and the lines that explain its state), {@link ExtensionConfigSection} (a titled section frame)
  * and {@link ExtensionDetailsFacts} (capabilities, permissions, availability).
  * {@link OrgExtensionTab} puts them together for the org's extension page: an org admin's controls,

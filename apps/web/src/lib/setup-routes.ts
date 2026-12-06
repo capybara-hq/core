@@ -29,7 +29,7 @@ export function setupRouteOf(pathname: string): "outside" | "home" | "step" | "r
     under(pathname, "/connectors") ||
     under(pathname, "/skills") ||
     under(pathname, "/devices") ||
-    // connecting a channel needs its extension switched on (Plugins, its Extension tab), and creating one opens
+    // connecting a channel needs its extension switched on (Plugins, its extension page), and creating one opens
     // its page
     under(pathname, "/channels") ||
     under(pathname, "/agents") ||

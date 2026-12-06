@@ -45,7 +45,7 @@ export const moreModelPluginsIn = (extensions: readonly OrgExtension[]): boolean
 
 /**
  * The model services' switch on both model views: the same mutation and switch-off confirmation as
- * the Plugins surface's Extension tab (`useOrgExtensionActions`); configuration lives on that tab
+ * the Plugins surface's extension page (`useOrgExtensionActions`); configuration lives on that tab
  * ({@link extensionHref}). `problems` draws why a switch was refused.
  */
 export function useOrgModelServiceActions(orgId: string, providers: readonly OrgExtension[]) {

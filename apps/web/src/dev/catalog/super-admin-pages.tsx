@@ -313,7 +313,7 @@ const PLUGINS: CatalogItem[] = [
   plugin("item-archive", "archive-store", "归档存储"),
 ];
 
-/** A deployment extension (the Extension tab's subject). */
+/** A deployment extension (the extension page's subject). */
 const extension = (name: string, label: string, over: Partial<AdminExtension>): AdminExtension =>
   ({
     name,

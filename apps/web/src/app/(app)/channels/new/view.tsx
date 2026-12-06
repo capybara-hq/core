@@ -163,7 +163,7 @@ function NewChannel({
   const enabled = channels.filter((p) => p.enabled);
   if (enabled.length === 0) {
     // Nothing to create: say what is missing and who acts (#1226). A channel extension the org
-    // has but keeps off is switched on on its Extension tab of Plugins (the list when several);
+    // has but keeps off is switched on on its extension page in Plugins (the list when several);
     // none at all means the platform has no channel plugin yet, which only a super admin can
     // import (from the plugin market).
     const empty =

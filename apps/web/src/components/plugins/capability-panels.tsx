@@ -65,7 +65,7 @@ import {
  * english-comments-ok: quotes the zh UI labels the spec names.
  */
 
-/** What an org capability section knows (the org Extension tab). */
+/** What an org capability section knows (the org extension page). */
 export interface OrgCapabilityParts {
   orgId: string;
   ext: OrgExtension;

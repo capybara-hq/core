@@ -62,7 +62,7 @@ test("IM binding: enable fake channel → create connection → sign in and conf
 }) => {
   await signIn(page);
 
-  // 1. fake-im's Extension tab on the Plugins surface: it covers three points and leaves its
+  // 1. fake-im's extension page on the Plugins surface: it covers three points and leaves its
   //    fields unhinted, so the 配置 section holds them (english-comments-ok: zh UI label); saving
   //    it gives the org its own directory URL; then the extension's switch turns it on
   await openExtensionTab(page, "fake-im");

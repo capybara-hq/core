@@ -57,7 +57,7 @@ const strings = (raw: unknown[], key: string): string[] => [
 
 /**
  * What an org admin does with the org's extensions, shared by every place that shows them (the
- * Plugins surface's lists and Extension tab, Model services on `/settings/models`): each
+ * Plugins surface's lists and extension page, Model services on `/settings/models`): each
  * extension's row state (unavailable with the kernel's reason, a refused switch, Needs config, on /
  * platform / off), the switch, the directory sync, and why a switch was refused (`onOpen` tells the
  * page, which shows {@link OrgExtensionRow.problem}). The switch
@@ -281,7 +281,7 @@ export type OrgExtensionActions = ReturnType<typeof useOrgExtensionActions>;
 /**
  * The confirmation of switching one extension off (extension switch spec 2026-12-02 §3.4, org
  * usability spec copy table): the org loses what it provides, while its plugin stays installed and
- * its settings are kept. No preview: nothing is removed. Shared by the Extension tab and Models.
+ * its settings are kept. No preview: nothing is removed. Shared by the extension page and Models.
  */
 function ExtensionSwitchOffDialog({
   name,
