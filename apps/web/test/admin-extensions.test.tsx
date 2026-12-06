@@ -4,7 +4,7 @@ import {
   findMixedSections,
   findNestedBoxes,
 } from "@capybara-hq/design/reference";
-import { act, cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -1652,6 +1652,7 @@ describe("plugin icons on the admin extension pages (maintainer decision 2026-11
 });
 
 describe("/admin/plugins/extensions/[name]: deployment state, permissions and configuration", () => {
+  beforeAll(() => preloadRoute(APPROVE_PAGE));
   it.each(LOCALES)(
     "a required bootstrap plugin: a locked switch that says why, no uninstall, no upgrade here; approved via bootstrap (%s)",
     async (locale) => {
@@ -1926,28 +1927,25 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
       },
     });
     await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
-    const user = userEvent.setup();
-    expect(await screen.findByRole("button", { name: `Restore ${cache}` })).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Restore all revoked keys" }));
-    const dialog = await screen.findByRole("dialog");
-    const confirm = within(dialog).getByRole("button", { name: "Restore permissions" });
+    expect(screen.getByRole("button", { name: `Restore ${cache}` })).toBeTruthy();
+    const restoreAll = screen.getByRole("button", { name: "Restore all revoked keys" });
+    fireEvent.click(restoreAll);
+    const dialog = within(screen.getByRole("dialog"));
+    const confirm = dialog.getByRole("button", { name: "Restore permissions" });
     expect(confirm).toHaveProperty("disabled", true);
     expect(calls.some((call) => call.url.endsWith("/restore"))).toBe(false);
-    await user.click(within(dialog).getByRole("checkbox"));
-    await user.click(confirm);
-    await vi.waitFor(() => {
-      expect(bodyOf(calls.find((call) => call.url.endsWith("/restore")))).toEqual({
-        revision,
-        reviewHash,
-        generation: 1,
-        disabledKeys: [server, cache],
-        keys: [server, cache],
-        fullAccessAcknowledgement: { reviewHash, realms: ["server"] },
-      });
+    fireEvent.click(dialog.getByRole("checkbox"));
+    expect(confirm).toHaveProperty("disabled", false);
+    fireEvent.click(confirm);
+    await vi.waitFor(() => expect(restoreAll.isConnected).toBe(false));
+    expect(bodyOf(calls.find((call) => call.url.endsWith("/restore")))).toEqual({
+      revision,
+      reviewHash,
+      generation: 1,
+      disabledKeys: [server, cache],
+      keys: [server, cache],
+      fullAccessAcknowledgement: { reviewHash, realms: ["server"] },
     });
-    await vi.waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Restore all revoked keys" })).toBeNull(),
-    );
   });
 
   it("approves the exact revision with one acknowledgement naming every realm, in the action row (#1512)", async () => {
