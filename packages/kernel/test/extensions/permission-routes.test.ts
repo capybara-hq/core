@@ -827,6 +827,65 @@ describe("restoring reviewed revoked keys", () => {
     expect((await getReview(plugin)).restoration?.generation).toBe(payload.generation);
   });
 
+  it("restores the only revoked key when it is full access forced on this host", async () => {
+    const plugin = "pr-restore-forced-realm";
+    const key = "execution.full-access:server";
+    await installed(plugin);
+    const view = await getReview(plugin);
+    const accepted = await admin({
+      method: "POST",
+      url: approveUrl(plugin),
+      payload: approveBody(view),
+    });
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    const revision = { plugin, ...view.revision };
+    const grants = k.app.get(ExtensionRevisionGrants);
+    const grant = await grants.get(revision);
+    if (!grant) throw new Error("The approved revision must have a grant");
+    const retiredKeys = grant.keys.filter((permission) => permission !== key);
+    expect(retiredKeys).not.toHaveLength(0);
+    await grants.retireKeys(revision, retiredKeys, rootId);
+    const permissionUrl = `/api/v1/admin/extension-permissions/${plugin}`;
+    const withdrawn = await admin({
+      method: "POST",
+      url: `${permissionUrl}/revoke`,
+      payload: { revision: view.revision, keys: [key] },
+    });
+    expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+    expect(await grants.get(revision)).toMatchObject({ state: "revoked", disabledKeys: [key] });
+
+    const current = await getReview(plugin);
+    expect(current.review.blocked).toBeDefined();
+    const disallowed = await admin({
+      method: "POST",
+      url: approveUrl(plugin),
+      payload: approveBody(current),
+    });
+    expect(disallowed.statusCode, disallowed.body).toBe(409);
+    expect(disallowed.json().error.code).toBe("extension.permission_review_blocked");
+    if (!current.restoration) throw new Error("The forced-realm key must be restorable");
+    const { hash, generation, disabledKeys } = current.restoration;
+    const restored = await admin({
+      method: "POST",
+      url: `${permissionUrl}/restore`,
+      payload: {
+        revision: current.revision,
+        reviewHash: hash,
+        generation,
+        disabledKeys,
+        keys: [key],
+        fullAccessAcknowledgement: { reviewHash: hash, realms: ["server"] },
+      },
+    });
+    expect(restored.statusCode, restored.body).toBe(200);
+    expect(restored.json().restored).toEqual([key]);
+    expect(await grants.get(revision)).toMatchObject({
+      state: "approved",
+      disabledKeys: [],
+      retiredKeys: [...retiredKeys].sort(),
+    });
+  });
+
   it("requires fresh consent for exactly the full-access realm being restored", async () => {
     const key = "execution.full-access:server";
     const { url, payload } = await revoked("pr-restore-realm", key);

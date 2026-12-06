@@ -323,6 +323,13 @@ describe("buildRevisionReview: re-consent matrix", () => {
     expect(review({ set: setOf({ bare: true }) }).blocked).toBe(
       "missing purposes: permissions.network:api.example.com; republish with purposes",
     );
+    const own = previousGrant({ state: "revoked" });
+    const alsoRevoked = review({
+      set: setOf({ bare: true }),
+      own: { ...own, disabledKeys: [...own.keys] },
+    });
+    expect(alsoRevoked.blocked).toContain("missing purposes");
+    expect(alsoRevoked.blockKind).toBeUndefined();
   });
 
   it("binds the prepared scope into the hash", () => {
