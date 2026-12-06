@@ -528,28 +528,48 @@ describe("state transitions", () => {
     ).resolves.toMatchObject({ generation: 2, authority: "operator" });
   });
 
-  it("a person's review supersedes an automatic grant only where automatic grants do not count", async () => {
-    const rev = revision("supersede-auto", "1.0.0");
-    const auto = await grants.record(
-      grant(rev, { source: "auto", approvedBy: null, reviewHash: "auto" }),
+  it.each(["test", "production"])(
+    "a person's review supersedes an automatic grant (NODE_ENV=%s)",
+    async (env) => {
+      const rev = revision(`supersede-auto-${env}`, "1.0.0");
+      const auto = await grants.record(
+        grant(rev, { source: "auto", approvedBy: null, reviewHash: "auto" }),
+      );
+      expect(auto).toMatchObject({ generation: 1, authority: "auto" });
+      const nodeEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = env;
+      try {
+        const person = await grants.record(grant(rev, { reviewHash: "person" }));
+        expect(person).toMatchObject({
+          generation: 2,
+          authority: "super_admin",
+          state: "approved",
+        });
+        expect((await grants.history(rev)).map((g) => [g.generation, g.state])).toEqual([
+          [1, "retired"],
+          [2, "approved"],
+        ]);
+      } finally {
+        process.env.NODE_ENV = nodeEnv;
+      }
+    },
+  );
+
+  it("replaces a live generation afresh: no revocation or retirement carries over", async () => {
+    const rev = revision("replace-fresh", "1.0.0");
+    const first = await grants.record(
+      grant(rev, { reviewHash: "first", approvedBy: null, source: "operator_cli" }),
     );
-    expect(auto).toMatchObject({ generation: 1, authority: "auto" });
-    // where they count, the automatic grant is the live one and another review conflicts
-    await expect(grants.record(grant(rev, { reviewHash: "person" }))).rejects.toMatchObject({
-      code: "conflict",
-    });
-    const nodeEnv = process.env.NODE_ENV;
-    process.env.NODE_ENV = "production";
-    try {
-      const person = await grants.record(grant(rev, { reviewHash: "person" }));
-      expect(person).toMatchObject({ generation: 2, authority: "super_admin", state: "approved" });
-      expect((await grants.history(rev)).map((g) => [g.generation, g.state])).toEqual([
-        [1, "retired"],
-        [2, "approved"],
-      ]);
-    } finally {
-      process.env.NODE_ENV = nodeEnv;
-    }
+    const revoked = await grants.revokeKeys(rev, [first.keys[0] as string], null);
+    const next = await txHost.run(() =>
+      grants.replaceApprovalScope(
+        grant(rev, { reviewHash: "second", approvedBy: null, source: "operator_config" }),
+        revoked,
+        undefined,
+        { fresh: true },
+      ),
+    );
+    expect(next).toMatchObject({ generation: 2, state: "approved", disabledKeys: [] });
   });
 
   it("opens the next generation for a new review after revocation, keeping the history", async () => {

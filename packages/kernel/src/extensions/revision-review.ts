@@ -173,7 +173,13 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
     grant !== undefined && grant.authority === "auto" && input.autoRefused !== undefined;
   // an automatic grant that does not count here is no continuity source
   const previous = refusedAuto(input.previous) ? undefined : input.previous;
-  const ownAutoRefused = own !== undefined && isLive(own.state) && refusedAuto(own);
+  // A person's or the operator's review replaces a live automatic grant, which then counts as no
+  // grant: it never counts in production, and elsewhere it only stands in until someone reviews
+  const ownAutoRefused =
+    own !== undefined &&
+    isLive(own.state) &&
+    own.authority === "auto" &&
+    (input.autoRefused !== undefined || (input.authority ?? "super_admin") !== "auto");
   const ownLive = own !== undefined && isLive(own.state) && !ownAutoRefused;
   // The live grant no longer covers a full-access realm this host forces (isolation lost, a realm
   // revoked): a new review of the whole revision replaces it
@@ -188,7 +194,9 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
   const problem =
     // A revoked or retired revision comes back only through a fresh human review, never continuity
     ownAutoRefused
-      ? `its grant was made by automatic approval, which does not count here (${input.autoRefused}); review it`
+      ? input.autoRefused !== undefined
+        ? `its grant was made by automatic approval, which does not count here (${input.autoRefused}); review it`
+        : "its grant was made by automatic approval; a review replaces it"
       : own !== undefined && !ownLive
         ? `its grant is ${own.state}; only a new review restores it`
         : realmsUncovered
@@ -424,7 +432,8 @@ export class RevisionReviews {
       own !== undefined &&
       isLive(own.state) &&
       chosen.consent.kind === "review" &&
-      !(own.authority === "auto" && autoRefused !== undefined);
+      // an automatic grant is replaced by the store (retired before the review is recorded)
+      own.authority !== "auto";
     // a new review of a revision whose live grant no longer covers a forced realm replaces it,
     // whatever scope it asks for; the revocations of the old generation do not carry over: the
     // person consented to every key of this review
