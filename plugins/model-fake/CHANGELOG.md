@@ -1,5 +1,12 @@
 # @capybara-hq/plugin-model-fake
 
+## 0.1.0-rc.109
+
+### Patch Changes
+
+- 94b12c3: Report undeclared use of extension key-value storage, locks, pub/sub, queues, and the outbox during
+  plugin checks. Declare the capabilities used by the scripted model and shared test fixtures.
+
 ## 0.1.0-rc.108
 
 ### Patch Changes
