@@ -77,8 +77,8 @@ function InventoryRead() {
     },
     {
       key: "decision",
-      header: t("shadowTitle"),
-      cell: (row) => <ShadowDetail row={row} t={t} />,
+      header: t("admissionTitle"),
+      cell: (row) => <AdmissionDetail row={row} t={t} />,
     },
   ];
   if (read.kind === "loading") {
@@ -94,7 +94,7 @@ function InventoryRead() {
       {...(read.data.missingRequired.length > 0 && {
         callout: {
           tone: "warn",
-          children: t("requiredWaiting", { plugins: read.data.missingRequired.join(", ") }),
+          children: t("requiredBlocked", { plugins: read.data.missingRequired.join(", ") }),
         },
       })}
       {...(read.data.entries.length === 0 && { empty: { text: t("empty") } })}
@@ -110,11 +110,11 @@ function InventoryRead() {
   );
 }
 
-function ShadowDetail({ row, t }: { row: PermissionInventoryEntry; t: T }) {
+function AdmissionDetail({ row, t }: { row: PermissionInventoryEntry; t: T }) {
   const withdrawn = row.grant?.withdrawn ?? [];
   return (
     <Stack gap={4}>
-      <Text>{t(row.decision.wouldServe ? "wouldServe" : "wouldWait")}</Text>
+      <Text>{t(row.decision.wouldServe ? "admitted" : "admissionBlocked")}</Text>
       {row.executions.map((execution) => (
         <Stack key={execution.replicaId} gap={4}>
           <Text tone="muted">
@@ -143,15 +143,11 @@ function ShadowDetail({ row, t }: { row: PermissionInventoryEntry; t: T }) {
       ))}
       {withdrawn.length > 0 && (
         <Disclosure summary={t("withdrawn", { count: withdrawn.length })} defaultOpen>
-          {/* Inventory has no enforcement flag. Remove this note when 1.5a enforces revocation. */}
-          <Stack gap={4}>
-            <Text tone="warn">{t("shadowRevocation")}</Text>
-            {!row.required && (
-              <LinkButton href={adminExtensionHref({ name: row.plugin })} density="dense">
-                {t("disableExtension")}
-              </LinkButton>
-            )}
-          </Stack>
+          {!row.required && (
+            <LinkButton href={adminExtensionHref({ name: row.plugin })} density="dense">
+              {t("disableExtension")}
+            </LinkButton>
+          )}
           <CodeBlock text={withdrawn.join("\n")} />
           {row.grant?.serving.length ? (
             <>
