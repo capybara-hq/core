@@ -34,7 +34,7 @@ let db: KernelSchemaDb;
 
 const hex = (seed: string, algorithm: "sha256" | "sha512") =>
   createHash(algorithm).update(seed).digest("hex");
-const HOOK = "run.end";
+const HOOK = "usage.report";
 const PLUGIN = "same-version";
 const OLD = { sha256: hex("old", "sha256"), sha512: hex("old", "sha512") };
 const NEW = { sha256: hex("new", "sha256"), sha512: hex("new", "sha512") };

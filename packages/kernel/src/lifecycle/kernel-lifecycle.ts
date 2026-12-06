@@ -404,6 +404,11 @@ export class KernelLifecycle
         this.log[w.level](w.message);
       }
     }
+    // The bootstrap review's start gate, enforcing, before any role part runs: a replica that
+    // will not serve consumes no queue, runs no schedule and holds no channel connection. The
+    // pass after the second bootstrap pass checks again what that pass added.
+    await this.bootstrapReview.atStart({ ...(await reviewInput()), enforce: true });
+    this.checkpoint();
     // The role parts (nest kernel spec §4): the worker role's queue consumers and schedules (the
     // start gate: their timers are armed at application bootstrap, but no tick runs before the
     // worker role opens the start gate here; the runOnStart jobs run then), the gateway role's
