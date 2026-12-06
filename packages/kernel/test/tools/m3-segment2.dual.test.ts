@@ -87,6 +87,8 @@ const redisClient = (): Redis => {
 let petsMcp: FakeMcpServer;
 let as: FakeOAuthServer;
 let oauthMcp: FakeMcpServer;
+let refreshResponseGate: Promise<void> | undefined;
+let onRejectedOAuthBearer: ((token: string) => void) | undefined;
 let docsMcp: FakeMcpServer;
 let bigMcp: FakeMcpServer;
 let base = "";
@@ -269,9 +271,13 @@ beforeAll(async () => {
     intercept: (r) =>
       r.headers["x-api-key"] === API_KEY ? undefined : { status: 401, body: "API key required" },
   });
-  as = await startFakeOAuthServer({ tokenDelayMs: 400 });
+  as = await startFakeOAuthServer({ beforeRefresh: () => refreshResponseGate });
   oauthMcp = await startFakeMcpServer({
-    verifyBearer: (t) => as.verify(t),
+    verifyBearer: (token) => {
+      const valid = as.verify(token);
+      if (!valid) onRejectedOAuthBearer?.(token);
+      return valid;
+    },
     protectedResource: { authorizationServers: [as.issuer], advertise: "header" },
     tools: [
       {
@@ -444,7 +450,7 @@ describe("M3 第二段双副本验收", () => {
     expect(JSON.stringify(await eventsOf(db, conv.id))).not.toContain(API_KEY);
   });
 
-  it("2. OAuth 连接器：跨副本连接（cap_oauth cookie）→ 工具可用；两个副本上的运行并发 401 只刷新一次", async () => {
+  it("2. connects across replicas and shares one OAuth refresh after two 401 responses", async () => {
     const app = await at(0, "POST", `${base}/connectors`, {
       name: "Me",
       slug: "me",
@@ -478,31 +484,46 @@ describe("M3 第二段双副本验收", () => {
     const oldAuth = oauthMcp.calls.at(-1)?.headers.authorization as string;
     expect(oldAuth).toMatch(/^Bearer at_/);
 
-    // 作废 access token：两个副本上的运行同时调用 → 都带旧 token 收到 401 → 只刷新一次
     as.revokeAccessTokens();
     const refreshes = () => as.tokenRequests.filter((r) => r.grantType === "refresh_token");
     const before = refreshes().length;
     const reqsBefore = oauthMcp.requests.length;
-    await Promise.all([a.send(0, "mcp__me__whoami", {}), b.send(1, "mcp__me__whoami", {})]);
-    const [ra, rb] = await Promise.all([a.finish(), b.finish()]);
-    for (const r of [ra, rb]) {
-      expect(r.result).toMatchObject({
-        toolKey: "mcp__me__whoami",
-        isError: false,
-        content: "you are owner",
-      });
+    const callsBefore = oauthMcp.calls.length;
+    let releaseRefresh!: () => void;
+    refreshResponseGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    let rejectedOldToken = 0;
+    // The first refresh stays pending until both calls have reached the resource with the old token.
+    onRejectedOAuthBearer = (token) => {
+      if (`Bearer ${token}` === oldAuth && ++rejectedOldToken === 2) releaseRefresh();
+    };
+    try {
+      await Promise.all([a.send(0, "mcp__me__whoami", {}), b.send(1, "mcp__me__whoami", {})]);
+      const [ra, rb] = await Promise.all([a.finish(), b.finish()]);
+      for (const r of [ra, rb]) {
+        expect(r.result).toMatchObject({
+          toolKey: "mcp__me__whoami",
+          isError: false,
+          content: "you are owner",
+        });
+      }
+      const grants = refreshes().slice(before);
+      expect(grants).toHaveLength(1);
+      expect(grants[0]?.status).toBe(200);
+      const after = oauthMcp.requests.slice(reqsBefore);
+      expect(after.filter((request) => request.headers.authorization === oldAuth)).toHaveLength(2);
+      const successfulCalls = oauthMcp.calls.slice(callsBefore);
+      expect(successfulCalls).toHaveLength(2);
+      const newAuth = successfulCalls[0]?.headers.authorization;
+      expect(newAuth).toMatch(/^Bearer at_/);
+      expect(newAuth).not.toBe(oldAuth);
+      expect(successfulCalls[1]?.headers.authorization).toBe(newAuth);
+    } finally {
+      releaseRefresh();
+      refreshResponseGate = undefined;
+      onRejectedOAuthBearer = undefined;
     }
-    const grants = refreshes().slice(before);
-    expect(grants).toHaveLength(1);
-    expect(grants[0]?.status).toBe(200);
-    // 两次调用都先带旧 token 撞上 401（并发），之后都用同一个新 token
-    const after = oauthMcp.requests.slice(reqsBefore);
-    expect(after.filter((r) => r.headers.authorization === oldAuth).length).toBeGreaterThanOrEqual(
-      2,
-    );
-    const newAuth = oauthMcp.calls.slice(-2).map((x) => x.headers.authorization);
-    expect(new Set(newAuth).size).toBe(1);
-    expect(newAuth[0]).not.toBe(oldAuth);
     // 凭据值不进事件
     const evs = JSON.stringify([...(await eventsOf(db, a.id)), ...(await eventsOf(db, b.id))]);
     for (const s of as.issuedSecrets()) expect(evs).not.toContain(s);
