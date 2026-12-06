@@ -421,6 +421,7 @@ export async function setupInstance(
     config: unknown;
     configHash: string;
     permissions: PermissionSet;
+    admittedKeys?: ReadonlySet<string>;
     /** 已建好 ctx、setup 进行中时回调（宿主据此在 close() 时立即关闭它）。 */
     onCtx?: (ctx: KernelExtensionContext | undefined) => void;
     extensionDb?: ReturnType<typeof extensionDbPool>;
@@ -434,6 +435,7 @@ export async function setupInstance(
   const ctx = createExtensionContext(deps.kernel, manifest, live, deps.objectStore, {
     sha256: input.sha256,
     inflight,
+    ...(input.admittedKeys !== undefined && { admittedKeys: input.admittedKeys }),
     ...(input.extensionDb && { db: input.extensionDb }),
     ...(input.inProcess !== undefined && { inProcess: input.inProcess }),
   });

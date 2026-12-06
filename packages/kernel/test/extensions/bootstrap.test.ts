@@ -1,9 +1,15 @@
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type BootstrapManifest, bootstrapFileName } from "@capybara-hq/plugin-sdk";
+import {
+  type BootstrapManifest,
+  bootstrapFileName,
+  PRIVATE_ENDPOINT_KEY_PREFIX,
+} from "@capybara-hq/plugin-sdk";
 import {
   type FakeNpmPackage,
   type FakeNpmRegistry,
@@ -29,6 +35,7 @@ import {
 import { bootstrapManifestSha256 } from "../../src/extensions/bootstrap-manifest.js";
 import { enabledExtensionsByOrg, isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
@@ -39,6 +46,10 @@ import {
 import type { KernelOverride } from "../../src/overrides.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
+import {
+  declaredFixtureFacts,
+  grantDeclaredRevision,
+} from "../helpers/approve-configured-fixture.js";
 import { truncateTables } from "../helpers/db.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -940,6 +951,89 @@ describe("the private endpoint preflight (net.privateEndpoints, plan P1.2b)", ()
     },
   ];
   const endpoint = { extensionConfig: { alpha: { endpoint: "http://10.9.0.1:9000" } } };
+
+  it("refuses before installing when only an undeclared alias matches", async () => {
+    const fx = await fixture([
+      { bytes: await lifePkg({ name: "alpha", version: "1.0.0" }), required: true },
+    ]);
+    const err = await boot(
+      fx,
+      {
+        ...endpoint,
+        net: {
+          privateEndpoints: { minio: { origin: "http://10.9.0.1:9000", plugins: ["alpha"] } },
+        },
+      },
+      createLogger("error"),
+      brokered,
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    if (err !== undefined) kernels.pop();
+    expect(err).toBeInstanceOf(PrivateEndpointMissingError);
+    expect((err as Error).message).toContain("minio");
+    expect(await installs()).toEqual([]);
+  });
+
+  it("uses a config-declared revision's grant on setup and reads it again on reload", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "kernel-alias-config-"));
+    const entry = join(dir, "index.mjs");
+    let requests = 0;
+    const server = createServer((_req, res) => {
+      requests++;
+      res.end("endpoint");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      await writeFile(
+        entry,
+        `export default {
+          name: "config-store",
+          version: "1.0.0",
+          sdk: "^0.1.0-rc.0",
+          provides: [],
+          permissions: {
+            net: { privateEndpoints: [{ alias: "store", purpose: { en: "Storage", zh: "存储" } }] },
+          },
+          async setup(ctx) {
+            await (await ctx.net.fetch(${JSON.stringify(origin)})).text();
+          },
+        };`,
+      );
+      const grant = await grantDeclaredRevision(db, await declaredFixtureFacts(entry));
+      const k = await boot(undefined, {
+        extensions: [entry],
+        net: {
+          privateEndpoints: { store: { origin, plugins: ["config-store"], allowLoopback: true } },
+        },
+      });
+      const host = k.app.get(ExtensionHost);
+      expect(host.current("config-store")?.sha256).toBeNull();
+      expect(requests).toBe(1);
+      await host.reload("config-store");
+      expect(requests).toBe(2);
+      await k.app
+        .get(ExtensionRevocations)
+        .revokeKeys(grant.revision, [`${PRIVATE_ENDPOINT_KEY_PREFIX}store`], { accountId: null });
+      await expect(host.reload("config-store")).rejects.toMatchObject({
+        cause: { name: "ExtensionPermissionError" },
+      });
+      expect(requests).toBe(2);
+      expect(await audits("extension.permission_denied")).toEqual([
+        {
+          target: "config-store",
+          detail: { plugin: "config-store", item: `revoked ${PRIVATE_ENDPOINT_KEY_PREFIX}store` },
+        },
+      ]);
+    } finally {
+      await stopAll();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 
   it("refuses before installing anything when the ctx.net build's private endpoint has no alias", async () => {
     const fx = await fixture([

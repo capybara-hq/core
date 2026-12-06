@@ -214,8 +214,7 @@ function usePermissionReviewParts({
       title: t("attentionTitle"),
       body: (
         <Stack gap={16}>
-          {/* an alias that lists the plugin without its declaring it: admitted in shadow mode
-              only; a warning, never a block on the confirm */}
+          {/* The kernel refuses requests through an undeclared alias. The review can still be confirmed. */}
           {undeclared.map((e) => (
             <Callout key={e.alias} tone="warn">
               {t("privateEndpoint.undeclared", { alias: e.alias, origin: e.origin })}

@@ -285,8 +285,12 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     signal: AbortSignal,
   ) => {
     const url = new URL(string(urlValue));
-    if (!(await options.network(url, org)) || !isCurrent(signal)) return refuse();
     const init = requestInit.parse(initValue);
+    const authorize = async () => {
+      if (!(await options.network(url, org)) || !isCurrent(signal)) return refuse();
+    };
+    if (org !== undefined) await authorize();
+    if (!isCurrent(signal)) return refuse();
     if (init.body !== undefined) observer?.netBytesOut(org, Buffer.byteLength(init.body, "base64"));
     return ctx.net.fetch(
       url.href,
@@ -298,6 +302,8 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         signal,
       },
       org === undefined ? {} : { orgId: org },
+      // A platform setup probe must satisfy broker policy unless the host uses a live alias.
+      org === undefined ? authorize : undefined,
     );
   };
   const dispatch: Record<string, Dispatch> = {

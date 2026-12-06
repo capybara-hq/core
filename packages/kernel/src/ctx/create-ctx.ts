@@ -42,6 +42,8 @@ import {
   PEOPLE_KEY,
   type PeopleCtx,
   POLICY_HOOK_KEY_PREFIX,
+  PRIVATE_ENDPOINT_KEY_PREFIX,
+  permissionKeys,
   type RouteCaller,
   resolveUiSlots,
   SETUP_CHECK_ID_RE,
@@ -115,7 +117,7 @@ import {
 import { guardDb } from "./guard-db.js";
 import { createKv } from "./kv.js";
 import { createLock } from "./lock.js";
-import { createExtensionNet, type ExtensionNetServices } from "./net.js";
+import { createExtensionNet, type ExtensionNetServices, type KernelExtensionNet } from "./net.js";
 import { createQueue } from "./queue.js";
 import { createSecrets, type Keyring } from "./secrets.js";
 
@@ -452,7 +454,8 @@ async function recordDenial(deps: KernelDeps, plugin: string, item: string): Pro
 export type UiResolution = ReturnType<typeof resolveUiSlots>;
 
 /** 内核视角的插件 ctx：插件契约之外还带宿主要用的登记信息与关闭方法。 */
-export type KernelExtensionContext = ExtensionContext & {
+export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
+  net: KernelExtensionNet;
   /** 本实例的登记账（C17）：每次登记记一笔，撤销时逐项撤销。 */
   ledger: RegistrationLedger;
   hasEffectQueue(name: string): boolean;
@@ -560,6 +563,8 @@ export function createExtensionContext(
     db?: Kysely<any>;
     /** The instance runs in the kernel process (default); false for an isolated instance. */
     inProcess?: boolean;
+    /** Effective keys at admission, used by config-declared instances without a package lease. */
+    admittedKeys?: ReadonlySet<string>;
     /**
      * The instance's in-flight tracker (`loadInstance` passes the instance's own): `withdraw`
      * aborts the in-flight calls of the withdrawn registrations through it (plan task 1.5c).
@@ -594,6 +599,10 @@ export function createExtensionContext(
   const tag = (fields?: Record<string, unknown>) => ({ ...fields, plugin: name });
   let closing: Promise<void> | undefined;
   const perms = manifest.permissions ?? {};
+  const privateEndpointKeys =
+    perms.net && new Set(permissionKeys({ permissions: { net: perms.net } }));
+  const privateEndpointDeclared = (alias: string): boolean =>
+    privateEndpointKeys?.has(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`) === true;
   /** 进行中的越权审计写入（close 时等待，保证不比 ctx 活得久）。 */
   const audits = new Set<Promise<void>>();
   const deny = (item: string): never => {
@@ -1404,10 +1413,21 @@ export function createExtensionContext(
         };
       },
     },
-    // the kernel's guarded client for person-supplied URLs, no permission needed; without the
-    // services (a ctx built alone in a test) it refuses rather than reaching the network unguarded
+    // A private endpoint alias requires both its declaration and its revision grant.
     net: deps.net
-      ? createExtensionNet({ ...deps.net, log: deps.log, plugin: name, signal: lifecycle.signal })
+      ? createExtensionNet({
+          ...deps.net,
+          log: deps.log,
+          plugin: name,
+          signal: lifecycle.signal,
+          privateEndpointDeclared,
+          privateEndpointDenied: (alias) => deny(`revoked ${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`),
+          privateEndpointGranted: async (alias) => {
+            const key = `${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`;
+            if (lease) return (await lease.check(key)) && { signal: leaseSignal(key) };
+            return identity.sha256 === null && identity.admittedKeys?.has(key) === true && {};
+          },
+        })
       : {
           async fetch() {
             throw new Error(`plugin ${name}: ctx.net is not available`);

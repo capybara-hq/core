@@ -5,8 +5,9 @@ import type { KernelConfig } from "../config/schema.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import {
   aliasNetPolicy,
-  matchPrivateEndpoint,
+  matchPrivateEndpoints,
   type PrivateEndpointMatch,
+  UndeclaredPrivateEndpointError,
 } from "./private-endpoints.js";
 import {
   isLoopbackHost,
@@ -45,6 +46,8 @@ export type BrokeredEndpointPin = {
    * The PR moving the pin to that build sets it, which turns the warning into a refusal.
    */
   ctxNetFrom: string | undefined;
+  /** The first brokered version to declare this alias, when later than ctxNetFrom. */
+  aliasFrom?: string;
 };
 
 /**
@@ -82,6 +85,7 @@ export const BROKERED_ENDPOINT_PINS: readonly BrokeredEndpointPin[] = [
     methods: ["GET", "HEAD", "PUT", "POST", "DELETE"],
     target: s3Target,
     ctxNetFrom: "0.1.0-rc.15",
+    aliasFrom: "0.1.0-rc.16",
   },
 ];
 
@@ -93,7 +97,7 @@ export const PRIVATE_ENDPOINTS_DOC = "docs/deploy/upgrade.md#private-endpoints-f
  * to an address it may not reach (`address`: loopback without `allowLoopback`, link-local,
  * metadata, the Engine's port), the host does not resolve where the check runs (`unresolved`), or
  * an alias lists a plugin that does not declare it in `permissions.net.privateEndpoints`
- * (`undeclared`: admitted in shadow mode only; the enforcing cutover, plan task 1.5a, refuses it).
+ * (`undeclared`: the extension cannot use this alias).
  */
 export type PrivateEndpointGapKind = "missing" | "narrow" | "address" | "unresolved" | "undeclared";
 
@@ -104,7 +108,7 @@ export type PrivateEndpointGap = {
   kind: PrivateEndpointGapKind;
   /** The origin the plugin's requests go to (for S3 without path style: the bucket's host). */
   origin: string;
-  /** The alias to add (`missing`, `unresolved`) or to change (`narrow`, `address`). */
+  /** The alias to add (`missing`, `unresolved`) or the configured alias reporting a gap. */
   alias: string;
   /**
    * The version reaches the endpoint through `ctx.net` (the gap applies now, not after an upgrade);
@@ -113,7 +117,7 @@ export type PrivateEndpointGap = {
   ctxNet: boolean | null;
   /** The config field holding the URL (the generic scan), e.g. `endpoints[0].baseUrl`. */
   field?: string;
-  /** `ctxNet` and the gap is certain (not `unresolved`): the endpoint is unreachable. */
+  /** The gap blocks a known ctx.net endpoint or a configured alias the extension cannot use. */
   blocking: boolean;
   /** English, actionable: what to change and where it is documented. */
   message: string;
@@ -168,6 +172,7 @@ type Verdict =
   | { kind: "ok" }
   | { kind: "missing"; http: boolean }
   | { kind: "narrow"; alias: string; reason: string }
+  | { kind: "undeclared"; aliases: string[]; aliasFrom?: string }
   | { kind: "address"; alias: string; reason: string }
   | { kind: "unresolved" };
 
@@ -181,17 +186,43 @@ async function verdictFor(
   target: URL,
   config: PreflightConfig,
   lookup: LookupFn,
+  declaration?: { alias: string; upgradeTo?: string },
 ): Promise<Verdict> {
   const host = normalizeHost(target.hostname);
+  const declared = declaration
+    ? (alias: string) => declaration.upgradeTo === undefined && alias === declaration.alias
+    : undefined;
+  const missing = (http: boolean): Verdict =>
+    declaration?.upgradeTo === undefined
+      ? { kind: "missing", http }
+      : { kind: "undeclared", aliases: [], aliasFrom: declaration.upgradeTo };
   const matches = new Map<string, PrivateEndpointMatch>();
   let anyAlias = true;
   for (const method of pin.methods) {
     let match: PrivateEndpointMatch | undefined;
     try {
-      match = matchPrivateEndpoint(config.net.privateEndpoints, pin.plugin, target.href, method);
+      [match] = matchPrivateEndpoints(
+        config.net.privateEndpoints,
+        pin.plugin,
+        target.href,
+        method,
+        undefined,
+        declared,
+      );
     } catch (e) {
+      if (e instanceof UndeclaredPrivateEndpointError) {
+        return {
+          kind: "undeclared",
+          aliases: e.aliases,
+          ...(declaration?.upgradeTo !== undefined && { aliasFrom: declaration.upgradeTo }),
+        };
+      }
       if (!(e instanceof NetDeniedError)) throw e;
-      return { kind: "narrow", alias: aliasesOf(config, pin, target.origin), reason: e.message };
+      return {
+        kind: "narrow",
+        alias: declaration?.alias ?? aliasesOf(config, pin, target.origin),
+        reason: e.message,
+      };
     }
     // no alias of the plugin has the origin: the same for every method
     if (match === undefined) {
@@ -206,7 +237,7 @@ async function verdictFor(
     target.protocol === "http:" &&
     !(config.net.allowInsecureLoopback === true && isLoopbackHost(host))
   ) {
-    return { kind: "missing", http: true };
+    return missing(true);
   }
   const policies: { alias?: string; policy: NetPolicy }[] = [];
   try {
@@ -225,7 +256,11 @@ async function verdictFor(
     }
   } catch (e) {
     if (!(e instanceof NetDeniedError)) throw e;
-    return { kind: "address", alias: aliasesOf(config, pin, target.origin), reason: e.message };
+    return {
+      kind: "address",
+      alias: declaration?.alias ?? aliasesOf(config, pin, target.origin),
+      reason: e.message,
+    };
   }
   for (const { alias, policy } of policies) {
     try {
@@ -233,9 +268,7 @@ async function verdictFor(
     } catch (e) {
       if (!(e instanceof NetDeniedError)) throw e;
       if (e.code === "net.dns_failed") return { kind: "unresolved" };
-      return alias === undefined
-        ? { kind: "missing", http: false }
-        : { kind: "address", alias, reason: e.message };
+      return alias === undefined ? missing(false) : { kind: "address", alias, reason: e.message };
     }
   }
   return { kind: "ok" };
@@ -302,6 +335,16 @@ function gapFrom(o: {
       problem = `${verdict.http ? "uses plain http" : "is a private address"} and no net.privateEndpoints alias grants it to ${plugin}: ${effect}. ${aliasConfigHint(alias, origin, plugin)}`;
       env = aliasEnvLines(alias, origin, plugin);
       break;
+    case "undeclared":
+      if (verdict.aliasFrom !== undefined) {
+        problem = `requires a private endpoint alias, but ${plugin} ${o.version} declares none. Upgrade ${plugin} to ${verdict.aliasFrom} or later to use the ${alias} alias. See ${PRIVATE_ENDPOINTS_DOC}.`;
+        env = "";
+      } else {
+        problem = `matches the configured net.privateEndpoints alias ${verdict.aliases.join(", ")}, which ${plugin} does not declare: ${effect}. ${aliasConfigHint(alias, origin, plugin)}`;
+        env = aliasEnvLines(alias, origin, plugin);
+      }
+      alias = verdict.aliases[0] ?? alias;
+      break;
     case "narrow":
       alias = verdict.alias.split(", ")[0] ?? alias;
       env = widenEnv(o.config, alias, caller, target);
@@ -358,10 +401,21 @@ export async function privateEndpointGaps(o: {
     const effective = { ...((await o.storedConfig(pin.plugin)) ?? {}), ...fromFile };
     const target = pin.target(effective);
     if (target === undefined) continue;
-    const origin = target.origin;
-    const verdict = await verdictFor(pin, target, o.config, o.lookup ?? defaultLookup);
-    if (verdict.kind === "ok") continue;
     const ctxNet = routesThroughCtxNet(pin, entry.version);
+    const verdict = await verdictFor(
+      pin,
+      target,
+      o.config,
+      o.lookup ?? defaultLookup,
+      ctxNet
+        ? {
+            alias: pin.alias,
+            ...(pin.aliasFrom !== undefined &&
+              semver.lt(entry.version, pin.aliasFrom) && { upgradeTo: pin.aliasFrom }),
+          }
+        : undefined,
+    );
+    if (verdict.kind === "ok") continue;
     gaps.push(
       gapFrom({
         caller: pin,
@@ -445,10 +499,9 @@ export type ScannedExtension = {
 
 /**
  * The aliases of `net.privateEndpoints` that list an extension which does not declare them in its
- * manifest (`permissions.net.privateEndpoints`). Shadow mode admits them; the enforcing cutover
- * (plan task 1.5a) admits an alias only for a plugin whose revision grant holds its key, so these
- * requests would be refused there. Never blocking now. When the plugin declares other aliases, the
- * env lines move the origin to the first of them.
+ * manifest (`permissions.net.privateEndpoints`). These aliases are refused because admission
+ * requires a declared key served by the revision grant. When the plugin declares other aliases,
+ * the env lines move the origin to the first of them.
  */
 export function undeclaredAliasGaps(o: {
   config: Pick<KernelConfig, "net">;
@@ -470,10 +523,10 @@ export function undeclaredAliasGaps(o: {
         origin: e.origin,
         alias,
         ctxNet: null,
-        blocking: false,
+        blocking: true,
         message:
           `The net.privateEndpoints alias ${alias} (${e.origin}) lists ${ext.name}, but ${ext.name} ${ext.version} does not declare it (permissions.net.privateEndpoints${declared === undefined ? "" : `: ${aliases.join(", ")}`}). ` +
-          `Shadow mode admits it; the enforcing release refuses it. ${declared === undefined ? `Remove ${ext.name} from the alias, or upgrade ${ext.name} to a version that declares it.` : `Rename the alias to ${declared}.`} See ${PRIVATE_ENDPOINTS_DOC}.`,
+          `The kernel refuses requests through this alias. ${declared === undefined ? `Remove ${ext.name} from the alias, or upgrade ${ext.name} to a version that declares it.` : `Rename the alias to ${declared}.`} See ${PRIVATE_ENDPOINTS_DOC}.`,
         env: declared === undefined ? "" : aliasEnvLines(declared, e.origin, ext.name),
       });
     }
@@ -639,5 +692,18 @@ export async function readDeploymentPrivateEndpointGaps(
       ...undeclaredAliasGaps({ config, extensions }),
     ]),
   ]);
-  return [...pinned, ...generic];
+  return [
+    ...pinned,
+    ...generic.filter(
+      (gap) =>
+        gap.kind !== "undeclared" ||
+        !pinned.some(
+          (pin) =>
+            pin.kind === gap.kind &&
+            pin.plugin === gap.plugin &&
+            pin.origin === gap.origin &&
+            pin.alias === gap.alias,
+        ),
+    ),
+  ];
 }
