@@ -386,17 +386,21 @@ describe("the org form of a two-level extension config (Extension tab)", () => {
     },
   );
 
-  it("a member gets the no-access state: no extensions or overrides read", async () => {
+  it("a member reads the page without the org configuration: no overrides read, no form or switch", async () => {
     const calls = routes(FOLLOWING);
     const { calls: server } = await renderRouteWithCache(PAGE, lastStubRoutes(), {
       locale: "en",
       me: MEMBER,
     });
-    expect(await screen.findByText(en.roles.noAccess.title)).toBeTruthy();
-    for (const c of [...calls, ...server]) {
-      expect(c.url.endsWith("/overrides")).toBe(false);
-      expect(c.url).not.toBe(`${BASE}/extensions`);
-    }
+    // the last section drawn: every section's read has been asked for
+    expect(
+      await screen.findByRole("region", { name: en.plugins.extensionTab.details.title }),
+    ).toBeTruthy();
+    expect(screen.queryAllByRole("switch")).toEqual([]);
+    expect(screen.queryAllByRole("textbox")).toEqual([]);
+    expect(screen.queryByText(en.extensions.overrides.ownConfig)).toBeNull();
+    // the org copy is an org admin's route (`org.extensions.manage`)
+    for (const c of [...calls, ...server]) expect(c.url.endsWith("/overrides")).toBe(false);
   });
 
   it("the kernel's needsConfig says the org configuration comes first, the switch stays usable", async () => {

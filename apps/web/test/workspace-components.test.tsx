@@ -761,8 +761,16 @@ describe("/plugins/[itemId]: components and 补充配置", () => {
       }),
   });
   const section = () => screen.findByRole("region", { name: C.inOrg });
+  /** The package page's Components tab (the components in the org), as a first load. */
+  const COMPONENTS = `/plugins/${ITEM}?tab=components`;
+  const renderComponents = (r: Routes, opts: Parameters<typeof renderRouteWithCache>[2] = {}) => {
+    resetNavigation(COMPONENTS);
+    window.history.replaceState(null, "", COMPONENTS);
+    return renderRouteWithCache(COMPONENTS, r, opts);
+  };
 
   beforeEach(() => resetNavigation(`/plugins/${ITEM}`));
+  afterEach(() => window.history.replaceState(null, "", "/"));
 
   it("lists the plugin's components with their state; an org admin switches one; `all` has none", async () => {
     const r = {
@@ -771,7 +779,7 @@ describe("/plugins/[itemId]: components and 补充配置", () => {
         json(200, { preview: { agents: [], connectorsKept: 0 }, confirm: "b".repeat(64) }),
     };
     const calls = stubApi(r);
-    await renderRouteWithCache(`/plugins/${ITEM}`, r);
+    await renderComponents(r);
     const s = await section();
     expect(within(s).getByText("pdf")).toBeTruthy();
     expect(within(s).getByText(en.plugins.state.platform)).toBeTruthy();
@@ -783,19 +791,22 @@ describe("/plugins/[itemId]: components and 补充配置", () => {
     expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({ enabled: false });
   });
 
-  it("members have no plugin page: the no-access state, nothing read past the session", async () => {
-    const r = await renderRouteWithCache(`/plugins/${ITEM}`, routes(), { me: MEMBER });
-    expect(
-      document.querySelector('[data-template="StatusPage"][data-kind="no-access"]'),
-    ).not.toBeNull();
-    expect(screen.queryByRole("region", { name: C.inOrg })).toBeNull();
-    expect(r.calls.every((c) => c.url === "/api/v1/me" || c.url === `${ORG}/readiness`)).toBe(true);
+  it("members read the components without switches, and read no org admin's route", async () => {
+    const browser = stubApi(routes());
+    const r = await renderComponents(routes(), { me: MEMBER });
+    const s = await section();
+    expect(within(s).getByText("pdf")).toBeTruthy();
+    expect(within(s).queryAllByRole("button")).toEqual([]);
+    expect(screen.queryAllByRole("switch")).toEqual([]);
+    // the installs (`org.extensions.manage`) and an extension's org copy are org admins' reads
+    const urls = [...r.calls, ...browser].map((c) => c.url);
+    expect(urls.filter((u) => /plugin-installs|\/overrides|\/directory/.test(u))).toEqual([]);
   });
 
   it("an installed needs_config plugin (its extension's config waits) has no 补充配置 page link", async () => {
     const r = routes({ state: "needs_config" });
     stubApi(r);
-    await renderRouteWithCache(`/plugins/${ITEM}`, r);
+    await renderComponents(r);
     await section();
     expect(
       screen
