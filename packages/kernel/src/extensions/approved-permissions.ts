@@ -3,6 +3,8 @@ import {
   DEVICE_ACCESS_KEY_PREFIX,
   DEVICE_HOST_KEY_PREFIX,
   deviceServiceId,
+  PRIVATE_ENDPOINT_KEY_PREFIX,
+  RAW_EGRESS_PERMISSION_KEY,
   UI_COMPONENT_KEY_PREFIX,
 } from "@capybara-hq/plugin-sdk";
 import {
@@ -15,6 +17,7 @@ import {
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { enabledExtensionsQuery } from "./enabled.js";
+import { STALE_RECONCILE_PERIODS } from "./lifecycle-topics.js";
 import { blockingKeys, permissionKeysOf } from "./permission-diff.js";
 import type { PermissionSet } from "./permission-set.js";
 
@@ -55,6 +58,60 @@ function servesKey(key: RawBuilder<unknown> | string): RawBuilder<boolean> {
   return sql<boolean>`(g.keys ? ${k} and not (g.disabled_keys ? ${k}) and not (g.retired_keys ? ${k}))`;
 }
 
+/** The kernel pool's setting holding {@link replicaStaleSeconds} (a connection startup option). */
+export const REPLICA_STALE_SECONDS_SETTING = "capybara.replica_stale_seconds";
+
+/** The fallback where the setting is absent (a bare pool): three reconcile periods of 60 s. */
+const DEFAULT_REPLICA_STALE_SECONDS = STALE_RECONCILE_PERIODS * 60;
+
+/**
+ * How old a replica's heartbeat may be before its status rows no longer count: the readers of
+ * `extension_replica_status` share it (`STALE_RECONCILE_PERIODS` reconcile intervals).
+ */
+export function replicaStaleSeconds(config: {
+  extensionHost: { reconcileIntervalSeconds: number };
+}): number {
+  return STALE_RECONCILE_PERIODS * config.extensionHost.reconcileIntervalSeconds;
+}
+
+/**
+ * A replica status row (`alias`) of a live replica: its heartbeat within `staleSeconds`, or, when
+ * not given, within the kernel pool's {@link REPLICA_STALE_SECONDS_SETTING} (a bare pool falls back
+ * to three 60 s reconcile periods). The one freshness comparison of the seam's SQL.
+ */
+export function freshReplica<DB, TB extends keyof DB>(
+  eb: ExpressionBuilder<DB, TB>,
+  alias: string,
+  staleSeconds?: number,
+): Expression<SqlBool> {
+  const seconds =
+    staleSeconds !== undefined
+      ? sql`${staleSeconds}::int`
+      : sql`coalesce(nullif(current_setting(${REPLICA_STALE_SECONDS_SETTING}, true), '')::int, ${DEFAULT_REPLICA_STALE_SECONDS}::int)`;
+  void eb;
+  return sql<boolean>`${sql.ref(`${alias}.heartbeat_at`)} > now() - make_interval(secs => ${seconds})`;
+}
+
+/**
+ * The revisions live replicas serve (a status row that is not `unloaded`, with a fresh heartbeat
+ * and the served revision's digest): an upgrade waiting for review keeps the old one here.
+ */
+export async function revisionsLiveReplicasServe(
+  db: Pick<KernelSchemaDb, "selectFrom">,
+): Promise<{ plugin: string; version: string; sha512: string }[]> {
+  const rows = await db
+    .selectFrom("extension_replica_status as r")
+    .innerJoin("extension_revision_grants as g", (join) =>
+      join.onRef("g.plugin", "=", "r.plugin").onRef("g.sha512", "=", "r.serving_sha512"),
+    )
+    .select(["g.plugin", "g.version", "g.sha512"])
+    .distinct()
+    .where("r.state", "<>", "unloaded")
+    .where((eb) => freshReplica(eb, "r"))
+    .execute();
+  return rows;
+}
+
 /** `g` is the grant of the revision the deployment runs (see the module comment). */
 function deployedGrant(eb: ExpressionBuilder<GrantsDb, "g">): Expression<SqlBool> {
   return eb.and([
@@ -78,7 +135,9 @@ function deployedGrant(eb: ExpressionBuilder<GrantsDb, "g">): Expression<SqlBool
           .select(sql`1`.as("one"))
           .whereRef("r.plugin", "=", "g.plugin")
           .where("r.state", "<>", "unloaded")
-          .whereRef("r.serving_sha512", "=", "g.sha512"),
+          .whereRef("r.serving_sha512", "=", "g.sha512")
+          // a crashed replica's rows stop counting with its heartbeat
+          .where((r) => freshReplica(r, "r")),
       ),
     ]),
   ]);
@@ -125,10 +184,12 @@ export async function deployedPluginDeclaresHook(
 }
 
 /**
- * Plugins with a live grant (of any revision) that serves `hook` in `permissions.hooks`, for a
- * plugin the deployment still knows: an enabled install, or a config-declared plugin with a replica
- * status row that is not `unloaded`. With `orgId`, only plugins the organization enabled (org
- * config rows and required bootstrap plugins).
+ * Plugins whose deployed revision's grant serves `hook` in `permissions.hooks` (an enabled
+ * install's exact revision, or the revision a live replica serves), as {@link
+ * deployedPluginsDeclaringHook}. With `orgId`, only plugins the organization enabled (org config
+ * rows and required bootstrap plugins). A grant of another revision of the plugin counts for
+ * nothing: a key the deployed revision's grant lost is not served on account of an older one. A
+ * disabled install is no longer known, even while a replica has yet to unload it.
  */
 export async function knownPluginsApprovedForHook(
   db: KernelSchemaDb,
@@ -137,8 +198,10 @@ export async function knownPluginsApprovedForHook(
 ): Promise<Set<string>> {
   let q = grants(db)
     .select("g.plugin")
-    .where(liveGrant)
     .where(servesKey(`permissions.hooks:${hook}`))
+    .where(deployedGrant)
+    // a plugin the deployment still runs: an enabled install (a disabled one stops at once, before
+    // its replicas unload it), or a config-declared plugin some live replica has not unloaded
     .where((eb) =>
       eb.or([
         eb.exists(
@@ -148,15 +211,14 @@ export async function knownPluginsApprovedForHook(
             .whereRef("i.name", "=", "g.plugin")
             .where("i.desired_state", "=", "enabled"),
         ),
-        // config-declared plugins still declared (and not unloaded) on some replica; installs are
-        // covered by desired_state above (their replica rows linger as `unloaded` when disabled)
         eb.exists(
           eb
-            .selectFrom("extension_replica_status as r")
+            .selectFrom("extension_replica_status as rc")
             .select(sql`1`.as("one"))
-            .whereRef("r.plugin", "=", "g.plugin")
-            .where("r.source", "=", "config")
-            .where("r.state", "<>", "unloaded"),
+            .whereRef("rc.plugin", "=", "g.plugin")
+            .where("rc.source", "=", "config")
+            .where("rc.state", "<>", "unloaded")
+            .where((r) => freshReplica(r, "rc")),
         ),
       ]),
     );
@@ -264,24 +326,47 @@ export async function admittedApprovalCovers(
 }
 
 /**
- * The names of plugins with a live grant, whatever revision or install state, as a subquery (column
- * `plugin`) to narrow other queries with (`where(col, "in", …)`).
+ * Whether the install `installAlias` (an `extension_installs` row of the caller's query) runs a
+ * revision with a live grant: its package's exact revision (version and sha512).
  */
-export function approvedPluginsQuery(db: Pick<KernelSchemaDb, "selectFrom">) {
-  return grants(db).select("g.plugin").where(liveGrant);
-}
-
-/** The names of plugins with a live grant ({@link approvedPluginsQuery}), each once. */
-export async function approvedPluginNames(
-  db: Pick<KernelSchemaDb, "selectFrom">,
-): Promise<string[]> {
-  const rows = await approvedPluginsQuery(db).distinct().execute();
-  return rows.map((r) => r.plugin);
+export function installHasLiveGrant<DB, TB extends keyof DB>(
+  eb: ExpressionBuilder<DB, TB>,
+  installAlias: string,
+): Expression<SqlBool> {
+  const k = eb as unknown as ExpressionBuilder<KernelDatabase, never>;
+  return k.exists(
+    k
+      .selectFrom("extension_revision_grants as g")
+      .innerJoin("extension_packages as ip", "ip.sha512", "g.sha512")
+      .select(sql`1`.as("one"))
+      .where(sql<boolean>`ip.sha256 = ${sql.ref(`${installAlias}.sha256`)}`)
+      .where(sql<boolean>`g.plugin = ${sql.ref(`${installAlias}.name`)}`)
+      .whereRef("g.version", "=", "ip.version")
+      .where((g) => liveGrant(g as unknown as ExpressionBuilder<GrantsDb, "g">)),
+  ) as unknown as Expression<SqlBool>;
 }
 
 /**
+ * History, not current approval: the names of plugins any revision of which was ever granted, in
+ * any grant state (revoked, retired, an automatic grant production refuses). Their data may still
+ * be stored, so a deletion that clears what extensions stored covers them all.
+ */
+export async function everGrantedPluginNames(
+  db: Pick<KernelSchemaDb, "selectFrom">,
+): Promise<string[]> {
+  const rows = await grants(db).select("g.plugin").distinct().execute();
+  return rows.map((r) => r.plugin);
+}
+
+/** The key of an exact revision in {@link servingKeysOf}'s result. */
+export const revisionKey = (r: { plugin: string; version: string; sha512: string }): string =>
+  `${r.plugin}@${r.version}#${r.sha512}`;
+
+/**
  * The serving keys of the live grant of each given exact revision (plugin, version, sha512), by
- * plugin; a revision without one is absent.
+ * {@link revisionKey}; a revision without one is absent. Two revisions of one plugin (a config
+ * declaration and an install, or an upgrade beside the revision still served) never overwrite
+ * each other.
  */
 export async function servingKeysOf(
   db: Pick<KernelSchemaDb, "selectFrom">,
@@ -290,7 +375,7 @@ export async function servingKeysOf(
   const out = new Map<string, string[]>();
   if (revisions.length === 0) return out;
   const rows = await grants(db)
-    .select(["g.plugin", "g.keys", "g.disabled_keys", "g.retired_keys"])
+    .select(["g.plugin", "g.version", "g.sha512", "g.keys", "g.disabled_keys", "g.retired_keys"])
     .where(liveGrant)
     .where((eb) =>
       eb.or(
@@ -307,7 +392,7 @@ export async function servingKeysOf(
   for (const r of rows) {
     const withdrawn = new Set([...(r.disabled_keys ?? []), ...(r.retired_keys ?? [])]);
     out.set(
-      r.plugin,
+      revisionKey(r),
       (r.keys as string[]).filter((key) => !withdrawn.has(key)),
     );
   }
@@ -380,6 +465,7 @@ export function approvedClientBuild<DB, TB extends keyof DB>(
 
 /** The data capability keys erasure's opaque history check looks for (and the `table:` prefix). */
 const DATA_CAPABILITY_KEYS = [
+  RAW_EGRESS_PERMISSION_KEY,
   "permissions.kv",
   "permissions.queue",
   "permissions.secrets",
@@ -388,7 +474,8 @@ const DATA_CAPABILITY_KEYS = [
 
 /**
  * History, not current approval: whether any revision was ever granted a data capability (its own
- * tables, `kv`, `queue`, `secrets`, `storage`, or network egress), in any grant state, installed or
+ * tables, `kv`, `queue`, `secrets`, `storage`, network egress, a private endpoint or raw egress), in
+ * any grant state, installed or
  * not. Grants outlive revocation and uninstall, so a live install list cannot rule out data an
  * earlier extension left behind.
  */
@@ -399,6 +486,7 @@ export async function everApprovedDataCapability(db: KernelSchemaDb): Promise<bo
       sql<boolean>`(g.keys ?| ${sql.val([...DATA_CAPABILITY_KEYS])}::text[] or exists (
         select 1 from jsonb_array_elements_text(g.keys) as k(key)
         where k.key like 'table:%' or k.key like 'permissions.network:%'
+          or k.key like ${`${PRIVATE_ENDPOINT_KEY_PREFIX}%`}
       ))`,
     )
     .limit(1)

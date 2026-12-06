@@ -10,7 +10,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import type { Keyring } from "../ctx/secrets.js";
 import { ApiError } from "../errors.js";
-import { approvedPluginNames } from "../extensions/approved-permissions.js";
+import { everGrantedPluginNames } from "../extensions/approved-permissions.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { KEYRING } from "../infra/tokens.js";
@@ -252,8 +252,9 @@ export class StorageService extends PrefixedStorage {
         return { store, identity };
       },
       plugins: async () => {
-        const approved = await approvedPluginNames(db);
-        return [...approved, ...registry.manifests().map((m) => m.name)];
+        // every plugin ever granted (any state): its data may be stored whatever its grant now
+        const granted = await everGrantedPluginNames(db);
+        return [...granted, ...registry.manifests().map((m) => m.name)];
       },
     });
   }
