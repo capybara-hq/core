@@ -1,7 +1,7 @@
 import { focusComposerEnd } from "@capybara-hq/design/testing";
 import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { bodyOf, type Call, json, stubApi } from "./support/api";
@@ -21,7 +21,7 @@ import {
   userMsg,
 } from "./support/conversation";
 import { resetNavigation, router } from "./support/navigation";
-import { renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteWithCache } from "./support/query";
 
 /**
  * Project files (composer menus §5, composer inline tokens spec): the + menu's Project files row
@@ -148,6 +148,10 @@ const refusalLine = () =>
   });
 const posted = (calls: Call[]) =>
   calls.filter((c) => c.method === "POST" && c.url === `${BASE}/messages`);
+
+// The routes' page modules load outside the 5 s per-test timeout: the first test rendering a
+// route does not pay Vite's cold transform under parallel load (issue #1582).
+beforeAll(() => preloadRoute("/", "/chat/c1"));
 
 beforeEach(() => {
   params.conversationId = "c1";

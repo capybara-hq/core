@@ -1,7 +1,7 @@
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
 import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { bodyOf, type Call, json, stubApi } from "./support/api";
@@ -21,7 +21,7 @@ import {
   userMsg,
 } from "./support/conversation";
 import { resetNavigation, router } from "./support/navigation";
-import { renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteWithCache } from "./support/query";
 import { expectNoFirstPaintFetch } from "./support/server";
 
 /**
@@ -88,6 +88,10 @@ const strip = (container: HTMLElement) =>
   container.querySelector('[data-part="composer-place-full"]') as HTMLElement;
 const createdAt = () =>
   json(201, { ...CONV("c9"), event: userMsg(1, "go"), events: [userMsg(1, "go")] });
+
+// The routes' page modules load outside the 5 s per-test timeout: the first test rendering a
+// route does not pay Vite's cold transform under parallel load (issue #1582).
+beforeAll(() => preloadRoute("/", "/chat/c1"));
 
 beforeEach(() => {
   params.conversationId = "c1";

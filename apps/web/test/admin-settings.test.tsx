@@ -1,14 +1,15 @@
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { cdnOriginOf, isCdnOrigin } from "../src/lib/admin";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
+import { enter } from "./support/input";
 import { resetNavigation } from "./support/navigation";
-import { renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteWithCache } from "./support/query";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -96,6 +97,10 @@ const radioIn = (group: HTMLElement, label: string) =>
   within(group).getByRole("radio", {
     name: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
   }) as HTMLInputElement;
+
+// The routes' page modules load outside the 5 s per-test timeout: the first test rendering a
+// route does not pay Vite's cold transform under parallel load (issue #1582).
+beforeAll(() => preloadRoute("/admin/settings"));
 
 beforeEach(() => resetNavigation("/admin/settings"));
 afterEach(() => {
@@ -306,7 +311,7 @@ describe("External sharing on /admin/settings", () => {
     await user.click(within(section).getByRole("switch", { name: S.external }));
     const days = within(section).getByRole("spinbutton", { name: S.maxExpiryDays });
     await user.clear(days);
-    await user.type(days, "7");
+    await enter(user, days, "7");
     const list = within(section).getByRole("textbox", { name: S.cdnAllowlist });
     // Pasting the complete origin exercises one input event on the full form.
     await user.click(list);
@@ -363,12 +368,14 @@ it("saves a zero token ceiling and exact default-currency spend", async () => {
   const calls = routes();
   await renderRouteWithCache("/admin/settings", lastStubRoutes());
   const user = userEvent.setup();
-  await user.type(
+  await enter(
+    user,
     await screen.findByRole("textbox", { name: "Maximum organization budget · Token limit" }),
     "0",
   );
   const amount = "98765432101234567890.123456789012345678";
-  await user.type(
+  await enter(
+    user,
     screen.getByRole("textbox", { name: "Default member budget · Spend limit" }),
     amount,
   );
@@ -414,7 +421,7 @@ it("invalidates organization and member budget reads when only the pricing curre
   const user = userEvent.setup();
   const currency = await screen.findByRole("textbox", { name: en.admin.settings.currency.label });
   await user.clear(currency);
-  await user.type(currency, "EUR");
+  await enter(user, currency, "EUR");
   await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
   await waitFor(() =>
     expect(budgetKeys.map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([true, true]),
@@ -442,7 +449,7 @@ it("asks for confirmation before shortening platform retention and resubmits the
   const field = await screen.findByRole("textbox", { name: "Platform audit retention (days)" });
   const user = userEvent.setup();
   await user.clear(field);
-  await user.type(field, "30");
+  await enter(user, field, "30");
   await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
   const confirm = await screen.findByRole("dialog", { name: "Shorten data retention?" });
   expect(within(confirm).getByText(/future sweeps/i)).toBeTruthy();

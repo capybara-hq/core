@@ -1,12 +1,14 @@
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
 import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { renderEditAgent } from "./support/agents";
 import { bodyOf, json, memberDirectory, stubApi } from "./support/api";
+import { enter } from "./support/input";
 import { resetNavigation } from "./support/navigation";
+import { preloadRoute } from "./support/query";
 import { pickOption } from "./support/select";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -117,6 +119,10 @@ function routes(lead = LEAD) {
 
 const section = (name = S.section) => screen.findByRole("region", { name });
 
+// The routes' page modules load outside the 5 s per-test timeout: the first test rendering a
+// route does not pay Vite's cold transform under parallel load (issue #1582).
+beforeAll(() => preloadRoute("/agents/ag1"));
+
 beforeEach(() => resetNavigation("/agents/ag1"));
 afterEach(() => {
   cleanup();
@@ -144,20 +150,22 @@ describe("the agent page's Sub-agents section", () => {
     // the allowlist warnings: what is shown to every user, and the narrower visibility
     expect(s.textContent).toContain(S.agentsWarning);
     expect(s.textContent).toContain(S.widerWarning.replaceAll("{name}", "Data analyst"));
-    await user.type(
+    await enter(
+      user,
       within(s).getByRole("textbox", { name: S.agentAs.replace("{name}", "Data analyst") }),
       "analyst",
     );
-    await user.type(
+    await enter(
+      user,
       within(s).getByRole("textbox", {
         name: S.agentDescription.replace("{name}", "Data analyst"),
       }),
       "Answers data questions.",
     );
     await user.click(within(s).getByRole("button", { name: S.addInline }));
-    await user.type(within(s).getByRole("textbox", { name: S.inlineName }), "helper");
-    await user.type(within(s).getByRole("textbox", { name: S.inlineDescription }), "Helps.");
-    await user.type(within(s).getByRole("textbox", { name: S.inlineInstructions }), "Help out.");
+    await enter(user, within(s).getByRole("textbox", { name: S.inlineName }), "helper");
+    await enter(user, within(s).getByRole("textbox", { name: S.inlineDescription }), "Helps.");
+    await enter(user, within(s).getByRole("textbox", { name: S.inlineInstructions }), "Help out.");
     await pickOption(within(s).getByRole("combobox", { name: S.inlineModel }), "fast", user);
     await user.click(screen.getByRole("button", { name: en.agents.form.submit }));
     await vi.waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
@@ -243,7 +251,7 @@ describe("the agent page's Sub-agents section", () => {
       const s = await section(m.section);
       const user = userEvent.setup();
       // an edit opens the save row
-      await user.type(within(s).getByRole("textbox", { name: m.inlineDescription }), "!");
+      await enter(user, within(s).getByRole("textbox", { name: m.inlineDescription }), "!");
       await user.click(
         screen.getByRole("button", { name: (locale === "zh" ? zh : en).agents.form.submit }),
       );
@@ -276,7 +284,7 @@ describe("the agent page's Sub-agents section", () => {
     const s = await section();
     const user = userEvent.setup();
     // an edit opens the save row (the instructions stay valid)
-    await user.type(within(s).getByRole("textbox", { name: S.inlineInstructions }), "!");
+    await enter(user, within(s).getByRole("textbox", { name: S.inlineInstructions }), "!");
     await user.click(screen.getByRole("button", { name: en.agents.form.submit }));
     const description = within(s).getByRole("textbox", { name: S.inlineDescription });
     await vi.waitFor(() => expect(description.getAttribute("aria-invalid")).toBe("true"));
