@@ -7,7 +7,7 @@ import {
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { useConversationGroups } from "../src/components/shell/conversations";
@@ -38,6 +38,7 @@ import {
 import { Link, resetNavigation, router } from "./support/navigation";
 import {
   hydrateRouteWithCache,
+  preloadRoute,
   renderRouteEmptyCache,
   renderRouteWithCache,
   testQueryClient,
@@ -127,18 +128,26 @@ const routes = (agents: unknown = AGENTS, groups: unknown = GROUPS) => ({
 });
 
 const input = () => screen.getByRole("combobox", { name: en.chat.inputLabel, hidden: true });
-const row = () => screen.queryByRole("group", { name: "Choose an agent" });
+/*
+ * The agent row, the zap button and its menu are found with selectors on their accessible names
+ * (`aria-label`), not role queries by name: those compute the accessible name of every candidate on
+ * the whole page, and these helpers run several times per case, polling in waits (#1582).
+ */
+const row = () =>
+  document.querySelector<HTMLElement>('[role="group"][aria-label="Choose an agent"]');
 /** The quick actions: a zap button in the composer's control row (spec §6.16.27). */
-const quick = () => screen.queryByRole("button", { name: "Common tasks" });
+const quick = () => document.querySelector<HTMLElement>('button[aria-label="Common tasks"]');
 /** Opens the quick actions menu and reads its titles, then closes it with Escape. */
 async function titles(user: ReturnType<typeof userEvent.setup>) {
   await user.click(quick() as HTMLElement);
-  const menu = await screen.findByRole("menu", { name: "Common tasks" });
-  const out = within(menu)
-    .getAllByRole("menuitem")
-    .map((b) => b.textContent);
+  const menu = await vi.waitFor(() => {
+    const open = document.querySelector<HTMLElement>('[role="menu"][aria-label="Common tasks"]');
+    if (open === null) throw new Error("the quick actions menu is not open");
+    return open;
+  });
+  const out = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent);
   await user.keyboard("{Escape}");
-  await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
   return out;
 }
 /** Picks a quick action from the zap menu. */
@@ -146,6 +155,10 @@ async function pick(user: ReturnType<typeof userEvent.setup>, title: string) {
   await user.click(quick() as HTMLElement);
   await user.click(await screen.findByRole("menuitem", { name: title }));
 }
+
+// The routes' page modules load outside the 5 s per-test timeout: the first test rendering a
+// route does not pay Vite's cold transform under parallel load (issue #1582).
+beforeAll(() => preloadRoute("/", "/agents", "/onboarding/unknown"));
 
 beforeEach(() => {
   resetNavigation("/");
