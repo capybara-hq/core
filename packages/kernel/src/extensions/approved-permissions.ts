@@ -191,7 +191,8 @@ export function installedGrantsReachOrg(
     .select("scope_replica.serving_sha512 as digest")
     .where("scope_replica.plugin", "=", plugin)
     .where("scope_replica.state", "<>", "unloaded")
-    .where("scope_replica.serving_sha512", "is not", null);
+    .where("scope_replica.serving_sha512", "is not", null)
+    .where((eb) => freshReplica(eb, "scope_replica"));
   const revisions = serving.union(
     installed.where(({ not, exists, or, ref }) =>
       or([
