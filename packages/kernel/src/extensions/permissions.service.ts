@@ -642,7 +642,14 @@ export class ExtensionPermissions {
     const install = await this.kdb.db
       .selectFrom("extension_installs as i")
       .innerJoin("extension_packages as p", "p.sha256", "i.sha256")
-      .select(["i.version", "i.sha256", "i.catalog_item_id", "i.desired_state", "p.sha512"])
+      .select([
+        "i.version",
+        "i.sha256",
+        "i.catalog_item_id",
+        "i.desired_state",
+        "i.required",
+        "p.sha512",
+      ])
       .where("i.name", "=", name)
       .forNoKeyUpdate("i")
       .executeTakeFirst();
@@ -684,8 +691,11 @@ export class ExtensionPermissions {
     const policy = await this.prepare(
       {
         ...installed,
+        catalogItemId: install.catalog_item_id,
         publisher,
-        approvalScope: await this.itemScope(install.catalog_item_id),
+        approvalScope: install.required
+          ? { mode: "all" }
+          : await this.itemScope(install.catalog_item_id),
       },
       false,
     );

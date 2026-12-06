@@ -913,6 +913,25 @@ describe("restoring reviewed revoked keys", () => {
     expect(allowed.json().restored).toEqual([key]);
   });
 
+  it("restores a required extension's key without widening its existing named grant", async () => {
+    const plugin = "pr-restore-required-scope";
+    const key = "permissions.kv";
+    const { url, payload } = await revoked(plugin, key, [], true);
+    await db
+      .updateTable("extension_installs")
+      .set({ required: true })
+      .where("name", "=", plugin)
+      .execute();
+    const view = await getReview(plugin);
+    expect(view.review.display.approvalScope.mode).toBe("all");
+    const restored = await admin({ method: "POST", url, payload });
+    expect(restored.statusCode, restored.body).toBe(200);
+    expect(restored.json()).toMatchObject({
+      restored: [key],
+      grant: { approvalScope: { mode: "named", orgs: [orgA] } },
+    });
+  });
+
   it("copies restoration to organization audit only for a restored full-access realm", async () => {
     const plugin = "pr-restore-org-audit";
     const realm = "execution.full-access:server";
