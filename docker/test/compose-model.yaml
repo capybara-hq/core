@@ -3,9 +3,9 @@ x-model-config: &model-config
   CAPYBARA_EXTENSION_CONFIG__OPENAI_COMPATIBLE__ENDPOINTS: >-
     [{"name":"smoke","dialect":"generic","baseUrl":"http://smoke-model:8080/v1","models":[{"id":"echo","contextWindow":32768,"maxOutputTokens":2048}]}]
   # The platform's own base URL is private (the compose network): openai-compatible reaches it
-  # through ctx.net without an org, so it needs this net.privateEndpoints alias.
-  CAPYBARA_NET__PRIVATE_ENDPOINTS__SMOKE_MODEL__ORIGIN: http://smoke-model:8080
-  CAPYBARA_NET__PRIVATE_ENDPOINTS__SMOKE_MODEL__PLUGINS: '["openai-compatible"]'
+  # through ctx.net without an org, using the plugin's declared llm-gateway alias.
+  CAPYBARA_NET__PRIVATE_ENDPOINTS__LLM_GATEWAY__ORIGIN: http://smoke-model:8080
+  CAPYBARA_NET__PRIVATE_ENDPOINTS__LLM_GATEWAY__PLUGINS: '["openai-compatible"]'
 
 services:
   api:
