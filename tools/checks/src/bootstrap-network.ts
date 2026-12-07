@@ -154,6 +154,7 @@ async function checkNpmEntry(
       const proof = await fetchOfficialPublisher(
         {
           registry,
+          retryIncompleteAttestations: true,
           maxBytes: PACKAGES_MAX_BYTES_DEFAULT,
           ...(token !== undefined && { token }),
           net: {

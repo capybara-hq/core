@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { bundleFromJSON } from "@sigstore/bundle";
 import { PublicKey, TrustedRoot } from "@sigstore/protobuf-specs";
 import { type SignedEntity, toSignedEntity, toTrustMaterial, Verifier } from "@sigstore/verify";
@@ -197,6 +198,20 @@ const genericBuildSchema = z.object({
   }),
 });
 
+class PublisherAttestationCountError extends Error {
+  constructor(publishCount: number, workflowCount: number, predicateTypes: string[]) {
+    const types = JSON.stringify(
+      predicateTypes.map((type) => (type.length > 256 ? `${type.slice(0, 256)}…` : type)),
+    );
+    super(
+      `Expected one registry publish attestation and one workflow attestation (registry publish: ${publishCount}, workflow: ${workflowCount}, predicateTypes: ${types})`,
+    );
+    this.incomplete = publishCount + workflowCount === 1;
+  }
+
+  readonly incomplete: boolean;
+}
+
 /**
  * Checks both signatures and the transparency evidence of an npm package revision built by GitHub
  * Actions, with the bundled roots: the registry's publish attestation (an npm registry key) and the
@@ -215,7 +230,11 @@ function attested(
     (a) => a.predicateType === SLSA_PROVENANCE_V1,
   );
   if (!publish || !build || duplicatePublish.length || duplicateBuild.length) {
-    throw new Error("Expected one registry publish attestation and one workflow attestation");
+    throw new PublisherAttestationCountError(
+      Number(publish !== undefined) + duplicatePublish.length,
+      Number(build !== undefined) + duplicateBuild.length,
+      attestations.map((attestation) => attestation.predicateType),
+    );
   }
 
   const published = checkEnvelope(publish.bundle, NPM_PUBLISH, revision);
@@ -380,29 +399,42 @@ export async function fetchAttestationEvidence(
   }
 }
 
-/** Uses the same bounded registry client as the review's display-only provenance. */
+/**
+ * Uses the review's bounded registry client. Bootstrap may opt into up to three attempts
+ * when an otherwise valid registry response lists exactly one of the two required attestations.
+ */
 export async function fetchOfficialPublisher(
-  cfg: NpmFetchConfig,
+  cfg: NpmFetchConfig & { retryIncompleteAttestations?: boolean },
   revision: OfficialNpmRevision,
   signal?: AbortSignal,
 ): Promise<OfficialPublisherProof> {
-  const timeout = AbortSignal.timeout(PROVENANCE_TIMEOUT_MS);
-  let attestations: unknown;
-  try {
-    attestations = await fetchNpmAttestations(
-      cfg,
-      revision.name,
-      revision.version,
-      signal ? AbortSignal.any([signal, timeout]) : timeout,
-    );
-  } catch (e) {
-    throw new OfficialPublisherError(e, isTransientAttestationsFailure(e));
-  }
-  try {
-    return verifyOfficialPublisher(attestations, revision);
-  } catch (e) {
-    // Verification is deterministic for the fetched evidence: another signer, digest or name.
-    throw new OfficialPublisherError(e, false);
+  const maxAttempts = cfg.retryIncompleteAttestations ? 3 : 1;
+  for (let attempt = 1; ; attempt++) {
+    const timeout = AbortSignal.timeout(PROVENANCE_TIMEOUT_MS);
+    let attestations: unknown;
+    try {
+      attestations = await fetchNpmAttestations(
+        cfg,
+        revision.name,
+        revision.version,
+        signal ? AbortSignal.any([signal, timeout]) : timeout,
+      );
+    } catch (e) {
+      throw new OfficialPublisherError(e, isTransientAttestationsFailure(e));
+    }
+    try {
+      return verifyOfficialPublisher(attestations, revision);
+    } catch (e) {
+      if (!(e instanceof PublisherAttestationCountError && e.incomplete)) {
+        throw new OfficialPublisherError(e, false);
+      }
+      if (attempt === maxAttempts) {
+        const cause =
+          attempt === 1 ? e : new Error(`After ${attempt} attempts: ${e.message}`, { cause: e });
+        throw new OfficialPublisherError(cause, false);
+      }
+    }
+    await delay(250 * 2 ** (attempt - 1), undefined, { signal });
   }
 }
 
