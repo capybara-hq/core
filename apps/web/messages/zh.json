@@ -2260,6 +2260,7 @@
       "connectors": "连接器",
       "themes": "主题",
       "models": "模型",
+      "usage": "用量",
       "settings": "部署设置",
       "templates": "模板",
       "market": "市场",
@@ -4794,7 +4795,6 @@
         "historicalUnknownTokens": "{count, number} 个历史价格未知的 token",
         "images": "生成图片 {count, number} 张",
         "page": {
-          "title": "用量",
           "sources": "计数来源",
           "window": "统计区间为 {from} 至 {to}（{zone}），不含结束时刻。",
           "computedAt": "报表生成于 {date}。",

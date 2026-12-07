@@ -2272,6 +2272,7 @@
       "connectors": "Connectors",
       "themes": "Themes",
       "models": "Models",
+      "usage": "Usage",
       "settings": "Deployment settings",
       "templates": "Templates",
       "market": "Marketplace",
@@ -4806,7 +4807,6 @@
         "historicalUnknownTokens": "{count, number} tokens with unknown historical prices",
         "images": "{count, plural, one {# image generated} other {# images generated}}",
         "page": {
-          "title": "Usage",
           "sources": "Counter sources",
           "window": "Reporting window {from} to {to} ({zone}). The end is exclusive.",
           "computedAt": "Report computed at {date}.",
