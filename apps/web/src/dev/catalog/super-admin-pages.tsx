@@ -632,7 +632,6 @@ function seededSuper(page: SuperAdminPage): QueryClient {
   );
   qc.setQueryData(deploymentRequestsQuery().queryKey, { requests: [] });
   qc.setQueryData(marketplacesQuery().queryKey, { offline: false, items: [] });
-  qc.setQueryData(adminExtensionsQuery().queryKey, { extensions: EXTENSIONS, drainSeconds: 30 });
   const permissionTools = ["list_models", "inspect_model"];
   const modelDetail: CatalogItemDetail =
     page === "plugin-permissions"
@@ -664,8 +663,7 @@ function seededSuper(page: SuperAdminPage): QueryClient {
   qc.setQueryData(catalogItemQuery(MODEL_ITEM).queryKey, modelDetail);
   // The package page reads the extension's serving revision and its confirmed grants.
   const modelExtension = EXTENSIONS[0];
-  qc.setQueryData(
-    adminExtensionQuery(MODEL_EXT).queryKey,
+  const modelWithGrants =
     page === "plugin-permissions" && modelExtension
       ? {
           ...modelExtension,
@@ -684,8 +682,14 @@ function seededSuper(page: SuperAdminPage): QueryClient {
             },
           ],
         }
-      : modelExtension,
-  );
+      : modelExtension;
+  qc.setQueryData(adminExtensionsQuery().queryKey, {
+    extensions: EXTENSIONS.map((extension) =>
+      extension === modelExtension ? (modelWithGrants ?? extension) : extension,
+    ),
+    drainSeconds: 30,
+  });
+  qc.setQueryData(adminExtensionQuery(MODEL_EXT).queryKey, modelWithGrants);
   qc.setQueryData(adminComponentsQuery("skill").queryKey, { components: [] });
   qc.setQueryData(adminComponentsQuery("connector_template").queryKey, { components: [] });
   for (const name of [MODEL_EXT, DIRECTORY_EXT, SLACK]) {

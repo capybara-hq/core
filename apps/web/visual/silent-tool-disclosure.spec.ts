@@ -11,15 +11,24 @@ for (const [locale, messages] of [
     for (const [surface, states] of [
       [
         "platform-plugin-permissions",
-        [messages.packagePermissions.toolSilent, messages.packagePermissions.toolAsksEachTime],
+        [
+          ["list_models", messages.packagePermissions.toolSilent],
+          ["inspect_model", messages.packagePermissions.toolAsksEachTime],
+        ],
       ],
       [
         "org-plugin-permissions",
-        [messages.packagePermissions.toolSilent, messages.packagePermissions.toolAsks],
+        [
+          ["list_messages", messages.packagePermissions.toolSilent],
+          ["send_message", messages.packagePermissions.toolAsks],
+        ],
       ],
       [
         "org-security",
-        [messages.orgSecurity.toolDefaultAllow, messages.orgSecurity.toolDefaultAsk],
+        [
+          ["plugin__lark__list_messages", messages.orgSecurity.toolDefaultAllow],
+          ["plugin__lark__send_message", messages.orgSecurity.toolDefaultAsk],
+        ],
       ],
     ] as const) {
       test(`silent tool disclosure ${surface} ${locale} ${width}`, async ({ page, baseURL }) => {
@@ -30,8 +39,12 @@ for (const [locale, messages] of [
           ]);
         await page.setViewportSize({ width, height: 950 });
         await openInteractive(page, `/dev/ui/pages/${surface}`);
-        for (const state of states) {
-          await expect(page.getByText(state, { exact: true }).last()).toBeVisible();
+        for (const [tool, state] of states) {
+          const row = page
+            .getByText(tool, { exact: true })
+            .locator("..")
+            .filter({ has: page.getByText(state, { exact: true }) });
+          await expect(row).toBeVisible();
         }
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
           width,

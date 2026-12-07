@@ -8755,6 +8755,7 @@
     }
   },
   "packagePermissions": {
+    "silentToolGroup": "Silent tools",
     "toolSilent": "Runs without asking",
     "toolAsks": "Asks",
     "toolAsksEachTime": "Asks each time",

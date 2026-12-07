@@ -8743,6 +8743,7 @@
     }
   },
   "packagePermissions": {
+    "silentToolGroup": "静默调用",
     "toolSilent": "无需确认即可运行",
     "toolAsks": "询问",
     "toolAsksEachTime": "每次询问",

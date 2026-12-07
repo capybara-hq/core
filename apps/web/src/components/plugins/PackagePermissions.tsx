@@ -209,7 +209,7 @@ export function PackagePermissions({
     );
   }
   const row = (g: DeclaredGroup) => ({
-    k: label(g.category),
+    k: g.category === "silentTools" ? t("silentToolGroup") : label(g.category),
     v: (
       <Stack gap={4}>
         {g.sensitive && <Badge tone="warn">{te("sensitive")}</Badge>}
