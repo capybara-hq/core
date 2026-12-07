@@ -1,4 +1,25 @@
 {
+  "capabilityEntry": {
+    "hub": "能力",
+    "customize": "个性化",
+    "marketplace": "市场",
+    "plugins": "插件",
+    "extensions": "扩展",
+    "skills": "技能",
+    "connectors": "连接器",
+    "models": "模型",
+    "channels": "渠道",
+    "webTools": "网页工具",
+    "devices": "设备",
+    "loginMethods": "登录方式",
+    "directory": "通讯录",
+    "filePreviews": "文件预览",
+    "context": "上下文",
+    "localAgents": "本机智能体",
+    "triggerSources": "触发源",
+    "push": "推送",
+    "storage": "存储"
+  },
   "metadata": {
     "description": "面向组织的智能体平台"
   },

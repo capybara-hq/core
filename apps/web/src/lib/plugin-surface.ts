@@ -1,4 +1,5 @@
 import type { OrgExtension } from "./extensions";
+import { routeWithLocation } from "./routes";
 
 /**
  * The Plugins surface's two objects (plugin package and extension spec §1, §6): a plugin page
@@ -38,8 +39,7 @@ export const RETIRED_EXTENSION_TAB = "extension";
 export function retiredTabTarget(extensionPage: string, search: string, hash: string): string {
   const params = new URLSearchParams(search);
   params.delete("tab");
-  const query = params.toString();
-  return `${extensionPage}${query === "" ? "" : `?${query}`}${hash}`;
+  return routeWithLocation(extensionPage, params.toString(), hash);
 }
 
 /** The org plugin page's tabs (`?tab=`; none for the overview). */

@@ -33,6 +33,8 @@ export function hintKeys(orgId: string, kind: HintKind): (readonly unknown[])[] 
         k.modelsCatalog(),
         k.agentTemplates(),
         k.orgExtensions(),
+        k.capabilityProviders(),
+        d.capabilityProviders(),
       ];
     case "platform-inbox":
       return [d.adminInbox(), d.adminInboxCount(), d.catalogRequests()];

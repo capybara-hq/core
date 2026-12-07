@@ -27,6 +27,16 @@ export const LINK_PAGE_PATH = "/login/link";
 
 const under = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);
 
+/** Match a route and its descendants, ignoring query and fragment components. */
+export const routeWithin = (url: string, route: string): boolean =>
+  under(url.split(/[?#]/, 1)[0] ?? "", route);
+
+/** Build a replacement href while carrying its existing query and fragment. */
+export function routeWithLocation(path: string, search: string, hash = ""): string {
+  const query = search.startsWith("?") ? search.slice(1) : search;
+  return `${path}${query === "" ? "" : `?${query}`}${hash}`;
+}
+
 /** Whether a page path (no query) is public: one of {@link PUBLIC_PREFIXES} or below it. */
 export const isPublicPath = (path: string): boolean => PUBLIC_PREFIXES.some((p) => under(path, p));
 

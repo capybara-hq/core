@@ -1,4 +1,25 @@
 {
+  "capabilityEntry": {
+    "hub": "Capabilities",
+    "customize": "Customize",
+    "marketplace": "Marketplace",
+    "plugins": "Plugins",
+    "extensions": "Extensions",
+    "skills": "Skills",
+    "connectors": "Connectors",
+    "models": "Models",
+    "channels": "Channels",
+    "webTools": "Web tools",
+    "devices": "Devices",
+    "loginMethods": "Login methods",
+    "directory": "Directory",
+    "filePreviews": "File previews",
+    "context": "Context",
+    "localAgents": "Local agents",
+    "triggerSources": "Trigger sources",
+    "push": "Push",
+    "storage": "Storage"
+  },
   "metadata": {
     "description": "Agent platform for organizations"
   },

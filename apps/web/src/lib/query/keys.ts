@@ -265,6 +265,11 @@ export const keys = {
       ],
       /** The org's extensions (installed plugins with an extension, enabled or not). */
       orgExtensions: (): readonly unknown[] => [...all, "orgExtensions"],
+      /** Provider availability reads for this scope. */
+      capabilityProviders: (point?: string): readonly unknown[] =>
+        point === undefined
+          ? [...all, "capabilityProviders"]
+          : [...all, "capabilityProviders", point],
       /** One extension's two-level config in the org: following or a copy, per-field levels. */
       orgExtensionOverrides: (name: string): readonly unknown[] => [
         ...all,
@@ -849,6 +854,11 @@ export const keys = {
       adminPurposes: (): readonly unknown[] => [...all, "adminPurposes"],
       /** The deployment's extensions (with the drain time limit). */
       extensions: (): readonly unknown[] => [...all, "extensions"],
+      /** Provider availability reads for this scope. */
+      capabilityProviders: (point?: string): readonly unknown[] =>
+        point === undefined
+          ? [...all, "capabilityProviders"]
+          : [...all, "capabilityProviders", point],
       /** What blocks "uninstall and delete data" of one extension (under the extensions prefix). */
       extensionDeleteData: (name: string): readonly unknown[] => [
         ...all,
