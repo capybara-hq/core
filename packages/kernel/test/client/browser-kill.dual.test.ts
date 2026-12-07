@@ -33,7 +33,7 @@ import { type OrgEnv, startOrgEnv } from "../catalog/org-env.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { seedLibraryFile } from "../helpers/library-files.js";
 import { drainOutbox } from "../helpers/outbox.js";
-import { createOrg, type Req, startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
+import { createOrg, PW, type Req, startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
 import { openSse, type SseClient } from "../helpers/sse.js";
 import { importGrantedClientPlugin, type Person, signIn } from "./client-env.js";
 
@@ -1021,6 +1021,26 @@ it("contains only the selected incident evidence and signs out the account on bo
   } finally {
     failShare.mockRestore();
   }
+
+  await env.db
+    .updateTable("sessions")
+    .set({ authenticated_at: sql<Date>`now() - interval '10 minutes'` })
+    .where("account_id", "=", env.rootId)
+    .execute();
+  const stale = await contain(path());
+  expect(stale.statusCode, stale.body).toBe(403);
+  expect(stale.json().error).toMatchObject({
+    code: "auth.reauth_required",
+    details: [{ methods: ["password"] }],
+  });
+  await live();
+
+  const proof = await root.req({
+    method: "POST",
+    url: "/api/v1/auth/reauth",
+    payload: { password: PW },
+  });
+  expect(proof.statusCode, proof.body).toBe(200);
 
   const accepted = await contain(path());
   expect(accepted.statusCode, accepted.body).toBe(204);
