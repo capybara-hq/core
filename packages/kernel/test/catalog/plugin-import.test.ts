@@ -193,8 +193,19 @@ async function reset(): Promise<void> {
   });
   await truncateTables(
     db,
-    "capybara.plugin_import_staging, capybara.catalog_item_versions, capybara.catalog_items, capybara.extension_installs, capybara.extension_permission_snapshots, capybara.extension_revision_grant_orgs, capybara.extension_revision_grants, capybara.extension_name_owners, capybara.extension_blobs, capybara.extension_packages, capybara.audit_events",
+    "capybara.plugin_import_staging, capybara.catalog_item_versions, capybara.catalog_items, capybara.extension_installs, capybara.extension_permission_snapshots, capybara.extension_name_owners, capybara.extension_blobs, capybara.extension_packages, capybara.audit_events",
   );
+  // the grants of the imported plugins go; the config-declared extensions keep theirs (they
+  // serve the whole file: object storage, the model, the connector)
+  const declared = k.app
+    .get(ExtensionHost)
+    .declaredPlugins()
+    .map((p) => p.name);
+  await db
+    .deleteFrom("extension_revision_grant_orgs")
+    .where("plugin", "not in", declared)
+    .execute();
+  await db.deleteFrom("extension_revision_grants").where("plugin", "not in", declared).execute();
   await k.app.get(StorageService).deployment().deletePrefix("directory/");
 }
 
