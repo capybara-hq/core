@@ -657,7 +657,9 @@ What to know when writing an extension:
   signal and is not cooperatively cancelled once started. Its subsequent attempts to use the
   withdrawn capability are denied by the lease. The kernel ends the delivery attempt without
   advancing its cursor and retries through the existing queue; if the registration is still absent,
-  the retry drops the event using the existing missing-handler path.
+  the retry drops the event using the existing missing-handler path. Handlers must be idempotent
+  by device, service, and event `seq`. A retry can overlap a callback from an earlier attempt
+  that has not yet returned.
 
 ## Changing the host or the contract
 

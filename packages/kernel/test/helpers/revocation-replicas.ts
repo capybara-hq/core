@@ -83,7 +83,7 @@ const INFLIGHT_PERMISSIONS: ExtensionPermissionDeclarations = {
   ],
 };
 const CALL_PERMISSIONS: ExtensionPermissionDeclarations = {
-  setupChecks: ["check-revoked", "check-kept"],
+  setupChecks: ["check-revoked", "check-kept", "check-unloaded"],
   client: true,
   ui: {
     views: ["view-revoked", "view-kept"],
@@ -116,10 +116,10 @@ const CALL_UI: UiContribution[] = [
 ];
 const CHECK_GUIDE = "withdrawal-checks";
 const CHECK_DOC =
-  "# Withdrawal checks\n\n::check check-revoked Withdrawn check\n\n::check check-kept Unaffected check\n";
+  "# Withdrawal checks\n\n::check check-revoked Withdrawn check\n\n::check check-kept Unaffected check\n\n::check check-unloaded Unloaded check\n";
 const CALL_SETUP = `
     const hold = (kind, id, signal) => globalThis.__revocationCalls.hold(kind + ":" + id, signal);
-    for (const id of ["check-revoked", "check-kept"]) {
+    for (const id of ["check-revoked", "check-kept", "check-unloaded"]) {
       ctx.setup.check(id, {
         place: "extension-deployment",
         async run({ signal }) {
@@ -582,6 +582,8 @@ export async function startRevocationReplicas(
         second
           .get(SetupChecksService)
           .deploymentRun(accountId, REVOCATION_FIXTURE, CHECK_GUIDE, id, {}),
+      siblingCheckStates: (accountId: string) =>
+        second.get(SetupChecksService).deploymentStates(accountId, REVOCATION_FIXTURE, CHECK_GUIDE),
       siblingLifecycle: second.get(ExtensionLifecycle),
       siblingCtx,
       /** The first replica's host (where revocations commit). */

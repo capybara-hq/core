@@ -56,8 +56,9 @@ registrations.
   query key withdrawn while the owner check was pending. Check the merged signal before dispatch
   and pass it to the callback. The stored wrapper travels with the handler, so a reload between
   resolving a contribution and calling it cannot attach the call to the new generation. Leave
-  validation and error mapping in `packages/kernel/src/ui/views.ts`, where the existing
-  `finally` clauses revoke person handles when the tracked call rejects.
+  validation in `packages/kernel/src/ui/views.ts`, where the existing `finally` clauses revoke
+  person handles when the tracked call rejects. Map an unloaded or withdrawn callback to
+  the operation's existing not-found response without a failure warning.
 - [ ] In `packages/kernel/src/device-access/service-events.ts`, supply the service key in the
   existing `instance.inflight.run` around `callWithin`. Withdrawal rejects the delivery attempt
   and releases its lock via the existing `finally`. Preserve delivery marking and the retry/drop
@@ -95,7 +96,7 @@ registrations.
   same and new dispatch through the withdrawn registrations is refused or dropped as before.
 - [ ] Exercise a view key and separate action/query keys, including an unaffected render on the
   same component. Exercise a component key affecting all its callbacks in its own phase.
-  Check that UI requests report their ordinary failure codes rather than timeout; the render
+  Check that withdrawn UI requests report not-found rather than timeout; the render
   and action budget is itself 5 s, so elapsed time alone cannot prove withdrawal. Use signal
   reasons and completion ordering. Do not adjust test or product timeouts.
 - [ ] First run the dual regression against the baseline and observe the missing selective

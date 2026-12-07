@@ -427,6 +427,7 @@ export class SetupChecksService {
       );
       if (!slot) return { status: "running" };
       const result = await this.execute(p, check, config);
+      if ("interrupted" in result) return unknownState(result.interrupted);
       const checkedAt = new Date().toISOString();
       const cooldownUntil = new Date(Date.now() + SETUP_CHECK_LIMITS.cooldownMs).toISOString();
       await this.store(keys, { result, fingerprint, checkedAt });
@@ -726,7 +727,7 @@ export class SetupChecksService {
     p: Prepared,
     check: ResolvedSetupCheck,
     config: unknown,
-  ): Promise<SetupCheckResult> {
+  ): Promise<SetupCheckResult | { interrupted: SetupCheckText }> {
     const material = await this.material(p, check);
     if ("result" in material) return material.result;
     const secrets = [...material.secrets, ...this.configSecrets(p.plugin, config)];
@@ -773,13 +774,13 @@ export class SetupChecksService {
       this.log.warn("setup check timed out", { ...fields, timeoutMs: this.timeoutMs });
       return { status: "unknown", reason: REASONS.timedOut };
     }
-    if (answer === "unloaded") return { status: "unknown", reason: REASONS.notRunning(p.plugin) };
+    if (answer === "unloaded") return { interrupted: REASONS.notRunning(p.plugin) };
     if ("error" in answer) {
       if (answer.error instanceof RegistrationWithdrawnError) {
-        return { status: "unknown", reason: REASONS.withdrawn };
+        return { interrupted: REASONS.withdrawn };
       }
       if (answer.error instanceof ExtensionUnloadedError) {
-        return { status: "unknown", reason: REASONS.notRunning(p.plugin) };
+        return { interrupted: REASONS.notRunning(p.plugin) };
       }
       this.log.warn("setup check failed", {
         ...fields,

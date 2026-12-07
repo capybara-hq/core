@@ -111,6 +111,7 @@ it("aborts only the in-flight calls of the revoked tool and route within 5 s", a
 it("withdraws only the named setup checks, UI operations and service deliveries on the sibling", async () => {
   const r = await startRevocationReplicas({ extendedInflight: true });
   const release = gate();
+  const releaseUnloaded = gate();
   const started = new Map<string, AbortSignal | undefined>();
   const settled = new Set<string>();
   const finished = new Set<string>();
@@ -119,7 +120,7 @@ it("withdraws only the named setup checks, UI operations and service deliveries 
   globalThis.__revocationCalls = {
     hold(id, signal) {
       started.set(id, signal);
-      return release.promise;
+      return id === "check:check-unloaded" ? releaseUnloaded.promise : release.promise;
     },
     hostRequest(error) {
       hostRequestError = error;
@@ -197,26 +198,23 @@ it("withdraws only the named setup checks, UI operations and service deliveries 
     const checks = ["check-revoked", "check-kept"].map((id) =>
       watch(`check:${id}`, r.runSiblingCheck(account.id, id)),
     );
-    const views = ["view-revoked", "view-kept", "board", "removed-board"].map((id) =>
-      watch(`view:${id}`, r.siblingViews.render(target(id))),
-    );
+    const deliver = (data: (typeof devices)[number]) =>
+      withOrgScope(r.orgId, () =>
+        r.siblingServiceEvents.deliver(data, new AbortController().signal),
+      );
+    const deliveries = devices.map((data) => watch(`service:${data.service}`, deliver(data)));
+    await expect.poll(() => started.size).toBe(4);
+
+    const render = (id: string) => watch(`view:${id}`, r.siblingViews.render(target(id)));
+    const revokedView = render("view-revoked");
+    const removedBoard = render("removed-board");
     const actions = ["board", "removed-board"].map((id) =>
       watch(`action:${id}`, r.siblingViews.act(target(id), { actionId: "run" })),
     );
     const queries = ["board", "removed-board"].map((id) =>
       watch(`query:${id}`, r.siblingViews.query(target(id), { query: "run" })),
     );
-    const deliver = (data: (typeof devices)[number]) =>
-      withOrgScope(r.orgId, () =>
-        r.siblingServiceEvents.deliver(data, new AbortController().signal),
-      );
-    const deliveries = devices.map((data) => watch(`service:${data.service}`, deliver(data)));
-    await expect
-      .poll(() => ({ started: started.size, settled: [...settled] }))
-      .toEqual({
-        started: 12,
-        settled: [],
-      });
+    await expect.poll(() => started.size).toBe(10);
 
     const keys = {
       "check:check-revoked": "setup.check:check-revoked",
@@ -231,12 +229,19 @@ it("withdraws only the named setup checks, UI operations and service deliveries 
     const revoked = [...new Set(Object.values(keys))];
     expect(r.grantKeys).toEqual(expect.arrayContaining(revoked));
     const instance = r.sibling.current(REVOCATION_FIXTURE);
+    // Start retained renders last so their normal deadline does not overlap the other entry barriers.
+    const keptView = render("view-kept");
+    const keptBoard = render("board");
+    await expect.poll(() => started.size).toBe(12);
+    expect(settled.size).toBe(0);
     const revokedAt = performance.now();
     await r.revocations.revokeKeys(r.revision, revoked, { accountId: null });
     const affected = Object.keys(keys).sort();
     await expect
       .poll(() => [...settled].sort(), { timeout: 5_000, interval: 50 })
       .toEqual(affected);
+    expect(settled.has("view:view-kept")).toBe(false);
+    expect(settled.has("view:board")).toBe(false);
     expect(performance.now() - revokedAt).toBeLessThan(5_000);
     expect(r.dropped).toHaveBeenCalled();
     expect(r.sibling.current(REVOCATION_FIXTURE)).toBe(instance);
@@ -256,14 +261,18 @@ it("withdraws only the named setup checks, UI operations and service deliveries 
       reason: { en: "The permission for this check was revoked while it was running." },
     });
     await expect(checks[1]).resolves.toMatchObject({ status: "ok" });
-    await expect(views[0]).rejects.toMatchObject({ code: "ui.render_failed" });
-    await expect(views[1]).resolves.toEqual({ blocks: [] });
-    await expect(views[2]).resolves.toEqual({ blocks: [] });
-    await expect(views[3]).rejects.toMatchObject({ code: "ui.render_failed" });
+    await expect(r.siblingCheckStates(account.id)).resolves.toMatchObject({
+      "check-revoked": { status: "not_run" },
+      "check-kept": { status: "ok" },
+    });
+    await expect(revokedView).rejects.toMatchObject({ code: "ui.not_found" });
+    await expect(keptView).resolves.toEqual({ blocks: [] });
+    await expect(keptBoard).resolves.toEqual({ blocks: [] });
+    await expect(removedBoard).rejects.toMatchObject({ code: "ui.not_found" });
     for (const action of actions)
-      await expect(action).rejects.toMatchObject({ code: "ui.action_failed" });
+      await expect(action).rejects.toMatchObject({ code: "ui.not_found" });
     for (const query of queries)
-      await expect(query).rejects.toMatchObject({ code: "ui.query_failed" });
+      await expect(query).rejects.toMatchObject({ code: "ui.query_not_found" });
     await expect(deliveries[0]).rejects.toMatchObject({
       name: "RegistrationWithdrawnError",
       key: keys["service:svc-revoked"],
@@ -298,8 +307,25 @@ it("withdraws only the named setup checks, UI operations and service deliveries 
     await withOrgScope(r.orgId, async () => {
       expect(await cursor("svc-revoked")).toEqual({ delivered_seq: "1" });
     });
+
+    const unloadedCheck = watch(
+      "check:check-unloaded",
+      r.runSiblingCheck(account.id, "check-unloaded"),
+    );
+    await expect.poll(() => started.has("check:check-unloaded")).toBe(true);
+    await r.sibling.unload(REVOCATION_FIXTURE, { drainMs: 0 });
+    await expect(unloadedCheck).resolves.toMatchObject({
+      status: "unknown",
+      reason: {
+        en: `The ${REVOCATION_FIXTURE} plugin is not running on this server right now; retry later.`,
+      },
+    });
+    await expect(r.siblingCheckStates(account.id)).resolves.toMatchObject({
+      "check-unloaded": { status: "not_run" },
+    });
   } finally {
     release.open();
+    releaseUnloaded.open();
     globalThis.__revocationCalls = undefined;
     await r.close();
   }

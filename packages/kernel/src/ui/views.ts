@@ -363,6 +363,7 @@ const TOAST_MAX = 500;
 const MAX_LOGGED_PROBLEMS = 10;
 
 const notFound = () => new ApiError("ui.not_found", "UI contribution not found");
+const queryNotFound = () => new ApiError("ui.query_not_found", "UI component query not found");
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -808,7 +809,7 @@ export class UiViews {
       resolved = await this.resolve(t, "query");
     } catch (e) {
       if (e instanceof ApiError && e.code === "ui.not_found") {
-        throw new ApiError("ui.query_not_found", "UI component query not found");
+        throw queryNotFound();
       }
       throw e;
     }
@@ -829,6 +830,7 @@ export class UiViews {
       timeoutMs: UI_QUERY_TIMEOUT_MS,
       failCode: "ui.query_failed",
       timeoutCode: "ui.query_timeout",
+      unloaded: queryNotFound,
       failMessage: `Plugin ${t.plugin} failed to answer query ${input.query} of ${t.id}`,
       fn: async (signal) => {
         const a = resolved.args;
@@ -1062,6 +1064,7 @@ export class UiViews {
       what,
       fields: { plugin: t.plugin, contribution: t.id, ...whereOf(t) },
       timeoutMs: UI_CALL_TIMEOUT_MS,
+      unloaded: notFound,
       failCode: what === "render" ? "ui.render_failed" : "ui.action_failed",
       failMessage: `Plugin ${t.plugin} failed to ${what} ${t.id}`,
       fn,
