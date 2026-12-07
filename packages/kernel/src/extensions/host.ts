@@ -200,6 +200,7 @@ import {
 import { readLiveGrant } from "./revision-grants.js";
 import { RevisionReviews } from "./revision-review.js";
 import {
+  type AdmissionLeaseState,
   type GrantSurface,
   type LeaseState,
   leaseStateOf,
@@ -247,6 +248,11 @@ const CLOSED_DURING_LOAD = "plugin host closed during load";
 const CLOSE_LIFECYCLE_WAIT_MS = 2_000;
 /** 部署已知插件名（配置声明 / 安装记录）缓存的有效期：路由闸门 503 / 404 用，跨副本靠它收敛。 */
 const KNOWN_NAMES_TTL_MS = 5_000;
+
+type HostAdmission = AdmissionGrant & {
+  unavailable?: true;
+  lease?: AdmissionLeaseState | undefined;
+};
 
 /** The load parameters of one extension ({@link ExtensionHost.reload} runs setup again with the same ones). */
 interface InstanceSpec {
@@ -682,7 +688,7 @@ interface Activation {
    * Its admission by its own grant, as last decided (a retry of a pending config-declared
    * extension decides it again, {@link activatePendingNow}).
    */
-  grant: AdmissionGrant;
+  grant: HostAdmission;
   /** 配置声明的插件出错直接抛（内核启动失败）；安装记录只记 failed，其余照常。 */
   fatal: boolean;
   /** Install records: migrate under the lock (see {@link InstalledExtensionLoader.migrate}) instead of migrating under the schema lock directly. */
@@ -1135,7 +1141,7 @@ export class ExtensionHost {
     @Inject(ExtensionRevisionApprovals)
     private readonly revisionApprovals?: Pick<
       ExtensionRevisionApprovals,
-      "startGate" | "installedRevision" | "promoteIfCurrent" | "decideRevision"
+      "startGate" | "installedRevision" | "promoteIfCurrent" | "decideRevisionWithGrant"
     >,
     /** Split mode: the `28P01` path owes the reconcile that re-asserts a changed verifier. */
     @Optional()
@@ -1443,8 +1449,9 @@ export class ExtensionHost {
    */
   private async admissionOf(
     facts: RevisionFacts,
-    install?: Parameters<ExtensionRevisionApprovals["decideRevision"]>[1],
-  ): Promise<AdmissionGrant & { unavailable?: true }> {
+    install?: Parameters<ExtensionRevisionApprovals["decideRevisionWithGrant"]>[1],
+    packageSha256?: string,
+  ): Promise<HostAdmission> {
     if (!this.revisionApprovals) {
       return {
         status: "missing_grant",
@@ -1453,7 +1460,22 @@ export class ExtensionHost {
       };
     }
     try {
-      return admissionGrantOf(await this.revisionApprovals.decideRevision(facts, install));
+      // Start the confirmation window at the read. Imports or migrations must not extend it.
+      const checkedAt = this.revisionLeases.now();
+      const { decision, grant } = await this.revisionApprovals.decideRevisionWithGrant(
+        facts,
+        install,
+      );
+      const admission = admissionGrantOf(decision);
+      if (!decision.wouldServe || !grant) return admission;
+      return {
+        ...admission,
+        lease: {
+          key: packageSha256 ?? revisionLeaseKey(grant.revision.plugin, grant.revision),
+          state: leaseStateOf(grant),
+          checkedAt,
+        },
+      };
     } catch (err) {
       if (this.closed) throw err;
       this.log.warn("reading the revision grant for admission failed", {
@@ -1476,8 +1498,8 @@ export class ExtensionHost {
   private async declaredAdmission(
     manifests: readonly ExtensionManifest[],
     sets: ReadonlyMap<string, PermissionSet>,
-  ): Promise<Map<string, AdmissionGrant>> {
-    const out = new Map<string, AdmissionGrant>();
+  ): Promise<Map<string, HostAdmission>> {
+    const out = new Map<string, HostAdmission>();
     for (const manifest of manifests) {
       const facts = declaredRevisionFacts(
         manifest,
@@ -1652,7 +1674,7 @@ export class ExtensionHost {
           manifest,
           decisions.get(manifest.name) as ApprovalDecision,
         ),
-        grant: grants.get(manifest.name) as AdmissionGrant,
+        grant: grants.get(manifest.name) as HostAdmission,
         fatal: true,
       });
     }
@@ -2481,6 +2503,7 @@ export class ExtensionHost {
           required: c.d.required,
         },
         { catalogItemId: c.d.catalogItemId },
+        c.d.sha256,
       );
       if (grant.unavailable) {
         await this.writeStatus({
@@ -2781,7 +2804,7 @@ export class ExtensionHost {
           action: "pending",
           pending: { plugin: m.name, version: m.version, reason: "dependency", blockedBy },
         },
-        grant: grants.get(m.name) as AdmissionGrant,
+        grant: grants.get(m.name) as HostAdmission,
         fatal: true,
       });
     }
@@ -2811,7 +2834,7 @@ export class ExtensionHost {
           manifest,
           decisions.get(manifest.name) as ApprovalDecision,
         ),
-        grant: grants.get(manifest.name) as AdmissionGrant,
+        grant: grants.get(manifest.name) as HostAdmission,
         fatal: true,
       });
     }
@@ -3160,7 +3183,7 @@ export class ExtensionHost {
     };
     let inst: ExtensionInstance;
     try {
-      inst = await this.setup(spec, setupTimeoutMs);
+      inst = await this.setup(spec, setupTimeoutMs, a.grant.lease);
     } catch (e) {
       if (this.closed) throw new Error(CLOSED_DURING_LOAD, { cause: e });
       if (a.fatal && !a.isolated) throw e;
@@ -3618,7 +3641,11 @@ export class ExtensionHost {
    * Build a new generation. Track its context during setup so shutdown can close it immediately.
    * A reload deadline closes incomplete setup and any late instance that reaches registration.
    */
-  private async setup(spec: InstanceSpec, timeoutMs?: number): Promise<ExtensionInstance> {
+  private async setup(
+    spec: InstanceSpec,
+    timeoutMs?: number,
+    admission?: AdmissionLeaseState,
+  ): Promise<ExtensionInstance> {
     if (this.imports.record(spec.manifest.name, spec.entryUrl)) {
       warnUpgrades(this.log, this.imports);
     }
@@ -3787,6 +3814,7 @@ export class ExtensionHost {
         ...(declaredSha512 !== null && {
           revision: { version: spec.manifest.version, sha512: declaredSha512 },
         }),
+        admission,
         config: spec.config,
         configHash: spec.configHash,
         permissions: spec.permissions,
@@ -4341,7 +4369,7 @@ export class ExtensionHost {
     return inst;
   }
 
-  private async assertCurrentInstall(spec: InstanceSpec): Promise<void> {
+  private async assertCurrentInstall(spec: InstanceSpec): Promise<AdmissionLeaseState | undefined> {
     const name = spec.manifest.name;
     const loader = this.installLoader;
     const revision = loader && (await loader.desired()).find((d) => d.name === name);
@@ -4377,12 +4405,14 @@ export class ExtensionHost {
         required: revision.required,
       },
       { catalogItemId: revision.catalogItemId },
+      revision.sha256,
     );
     if (!grant.wouldServe) {
       throw new Error(
         `The cached extension revision is no longer admitted by its grant: ${grant.detail ?? grant.status}`,
       );
     }
+    return grant.lease;
   }
 
   /**
@@ -4430,7 +4460,9 @@ export class ExtensionHost {
    * A config-declared extension's reload is admitted by its grant like its first load: a
    * cascade or a config change never reloads a revision whose grant no longer serves it.
    */
-  private async assertDeclaredAdmitted(spec: InstanceSpec): Promise<void> {
+  private async assertDeclaredAdmitted(
+    spec: InstanceSpec,
+  ): Promise<AdmissionLeaseState | undefined> {
     const name = spec.manifest.name;
     const facts =
       this.declaredInfo.get(name)?.facts ??
@@ -4441,6 +4473,7 @@ export class ExtensionHost {
         `The config-declared extension is no longer admitted by its grant: ${grant.detail ?? grant.status}`,
       );
     }
+    return grant.lease;
   }
 
   /**
@@ -4469,8 +4502,10 @@ export class ExtensionHost {
     if (this.closed) throw new Error("plugin host is closed");
     const spec = this.specs.get(plugin);
     if (!spec) throw new Error(`plugin ${plugin} has never been loaded in this process`);
-    if (spec.source === "install") await this.assertCurrentInstall(spec);
-    else await this.assertDeclaredAdmitted(spec);
+    const admission =
+      spec.source === "install"
+        ? await this.assertCurrentInstall(spec)
+        : await this.assertDeclaredAdmitted(spec);
     const available = new Set(
       this.registry
         .all()
@@ -4483,7 +4518,7 @@ export class ExtensionHost {
         `plugin ${plugin}: required extension point ${missing.join(", ")} has no provider`,
       );
     }
-    const inst = await this.setup(spec, this.reloadSetupTimeoutMs());
+    const inst = await this.setup(spec, this.reloadSetupTimeoutMs(), admission);
     if (this.closed) {
       await this.disposeQuietly(inst, 0);
       throw new Error("plugin host is closed");
