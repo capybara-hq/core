@@ -12,6 +12,17 @@ export const PLATFORM_EXCLUSIONS: readonly {
   reason: string;
 }[] = [
   {
+    route: "PUT /api/v1/admin/capability-availability/:point/:extension",
+    category: "human-only",
+    reason:
+      "Provider switches change what deployments can execute and require a super admin session",
+  },
+  {
+    route: "PUT /api/v1/orgs/:orgId/capability-availability/:point/:extension",
+    category: "human-only",
+    reason: "Provider switches change what the org can execute and require an org admin session",
+  },
+  {
     route: "GET /api/v1/orgs/:orgId/conversations/:id/permissions",
     category: "human-only",
     reason: "Interactive owner session permission selection and device-bound consent",

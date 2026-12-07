@@ -10,6 +10,7 @@ import { ClientModule } from "../client/client.module.js";
 import { ConversationsModule } from "../conversations/conversations.module.js";
 import { DevicesModule } from "../devices/devices.module.js";
 import { EvalsModule } from "../evals/evals.module.js";
+import { CapabilityAvailabilityModule } from "../extensions/capability-availability.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { FilesModule } from "../files/files.module.js";
 import { LibraryReadModule } from "../files/library-read.module.js";
@@ -33,6 +34,7 @@ import { AgentsOperations } from "./ops/agents.ops.js";
 import { ApprovalsOperations } from "./ops/approvals.ops.js";
 import { AutomationsOperations } from "./ops/automations.ops.js";
 import { BackgroundOperations } from "./ops/background.ops.js";
+import { CapabilityAvailabilityOperations } from "./ops/capability-availability.ops.js";
 import { CatalogAdminOperations } from "./ops/catalog-admin.ops.js";
 import { ChannelsOperations } from "./ops/channels.ops.js";
 import { ComponentsOperations } from "./ops/components.ops.js";
@@ -77,6 +79,7 @@ export const PLATFORM_OPERATION_PROVIDERS = [
   RequestsOperations,
   ConnectorsOperations,
   ExtensionsOperations,
+  CapabilityAvailabilityOperations,
   ConversationsOperations,
   ComponentsOperations,
   // Task 7: admin accounts and orgs
@@ -137,6 +140,7 @@ export const PLATFORM_OPERATION_PROVIDERS = [
     CatalogModule,
     AppearanceModule,
     ExtensionsModule,
+    CapabilityAvailabilityModule,
     ClientModule,
     ToolsModule,
     ConversationsModule,

@@ -67,6 +67,11 @@ import { EvalsModule } from "../evals/evals.module.js";
 import { EvalRunsController } from "../evals/runs.controller.js";
 import { EvalSetsController } from "../evals/sets.controller.js";
 import { TrajectoryController } from "../evals/trajectory.controller.js";
+import {
+  OrgCapabilityAvailabilityController,
+  PlatformCapabilityAvailabilityController,
+} from "../extensions/capability-availability.controller.js";
+import { CapabilityAvailabilityModule } from "../extensions/capability-availability.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { ExtensionPermissionsController } from "../extensions/permissions.controller.js";
 import { ExtensionPointDefaultsController } from "../extensions/point-defaults.controller.js";
@@ -235,6 +240,8 @@ const CONTROLLERS: Type[] = [
   SharePreviewsController,
   HtmlDocumentController,
   ExtensionPointDefaultsController,
+  OrgCapabilityAvailabilityController,
+  PlatformCapabilityAvailabilityController,
   TrajectoryController,
   EvalSetsController,
   EvalRunsController,
@@ -274,6 +281,7 @@ const CONTROLLERS: Type[] = [
     PlatformModule,
     AdminModule,
     ExtensionsModule,
+    CapabilityAvailabilityModule,
     PushHostModule,
     // push registrations and preferences under /api/v1/me
     PushModule,

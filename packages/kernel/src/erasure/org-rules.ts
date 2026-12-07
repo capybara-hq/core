@@ -93,6 +93,7 @@ export const rowRules: OrgRule[] = [
   rule("model_budget_org_usage", "org_id, period_start, bucket, shard"),
   rule("model_disabled", "org_id, provider, model"),
   rule("model_purpose_mappings", "org_id, purpose"),
+  rule("org_capability_denials", "org_id, point, extension"),
   rule("org_extension_point_defaults", "org_id, point"),
   rule("org_git_push_denials", "org_id, target"),
   rule("org_network_allowances", "id"),
