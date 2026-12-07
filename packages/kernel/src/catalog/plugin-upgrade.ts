@@ -950,6 +950,10 @@ export class PlatformPluginUpdater {
             actor,
             opts.actorTokenId,
             opsOwner,
+            {
+              ...(bootstrapManifest !== undefined && { bootstrapManifest }),
+              ...(verifiedEvidence !== undefined && { verifiedEvidence }),
+            },
           );
           enabledHere = r.enabled;
           if (!r.enabled) leftDisabled = r.note;
@@ -1016,7 +1020,16 @@ export class PlatformPluginUpdater {
             });
             // Restore the serving state after a removal or a single-provider conflict.
             if (removedEnabled || leftDisabled !== undefined) {
-              await this.ops.enable(checked.name, actor, opts.actorTokenId, back);
+              await this.ops.enable(
+                checked.name,
+                actor,
+                opts.actorTokenId,
+                back,
+                undefined,
+                source === "bootstrap" && bootstrapManifest !== undefined
+                  ? { bootstrapManifest }
+                  : undefined,
+              );
             }
           } else {
             // Installed by this update: an uninstall needs it disabled first

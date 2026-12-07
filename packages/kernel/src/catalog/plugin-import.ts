@@ -2136,7 +2136,13 @@ export class PluginImport {
     }
     if (!enable) return { ...base, result: "installed" };
     try {
-      const r = await this.ops.enableUnlessOccupied(p.name, actor, opts.actorTokenId);
+      const r = await this.ops.enableUnlessOccupied(
+        p.name,
+        actor,
+        opts.actorTokenId,
+        undefined,
+        bootstrapManifest !== undefined ? { bootstrapManifest } : undefined,
+      );
       if (r.enabled) return { ...base, result: "enabled" };
       // A single-provider point another enabled extension provides: installed disabled, and why
       return { ...base, result: "installed", ...r.note };

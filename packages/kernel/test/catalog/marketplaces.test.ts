@@ -1247,6 +1247,125 @@ describe("从清单引入", () => {
     expect((v3Row.source_detail as Record<string, unknown>)?.publisherProof).toBeUndefined();
   });
 
+  it("refuses enable and enableUnlessOccupied for a proofless official revision without changing state, and enables a verified revision", async () => {
+    const name = "cat-en-adm";
+    const npmName = `@capybara-hq/plugin-${name}`;
+    const bytes = await pluginTgz({
+      packageName: npmName,
+      manifest: { name, version: "1.0.0" },
+      extension: { manifest: { provides: [] } },
+    });
+    const actor = await db
+      .selectFrom("accounts")
+      .select("id")
+      .where("is_super_admin", "=", true)
+      .executeTakeFirstOrThrow();
+    const installs = k.app.get(ExtensionInstalls);
+    const pkg = await asPlatform("ingest enable-admission fixture", () =>
+      installs.ingest(actor.id, bytes, {
+        source: "catalog",
+        ref: `catalog:official:${npmName}@1.0.0`,
+      }),
+    );
+    const itemId = randomUUID();
+    const integrity = sri(bytes);
+    await db
+      .insertInto("catalog_items")
+      .values({
+        id: itemId,
+        name,
+        package_name: npmName,
+        publisher: "Capybara",
+        description: name,
+        latest_version: "1.0.0",
+        marketplace_id: OFFICIAL_MARKETPLACE_ID,
+      })
+      .execute();
+    await db
+      .insertInto("catalog_item_versions")
+      .values({
+        item_id: itemId,
+        version: "1.0.0",
+        manifest: JSON.stringify({
+          name,
+          version: "1.0.0",
+          publisher: "Capybara",
+          description: name,
+        }),
+        source: "marketplace",
+        source_ref: `official:${npmName}@1.0.0`,
+        integrity,
+        source_detail: JSON.stringify({ registry: reg.url }),
+        object_prefix: null,
+        extension_sha256: pkg.sha256,
+        files: JSON.stringify([]),
+        size: bytes.length,
+        imported_by: actor.id,
+      })
+      .execute();
+    // Simulate a legacy disabled install row pointing at the proofless official revision.
+    await db
+      .insertInto("extension_installs")
+      .values({
+        name,
+        sha256: pkg.sha256,
+        version: "1.0.0",
+        source: "catalog",
+        desired_state: "disabled",
+        catalog_item_id: itemId,
+      })
+      .execute();
+
+    const ops = k.app.get(ExtensionAdminOps);
+    await expect(
+      asPlatform("refuse enable of proofless official revision", () => ops.enable(name, actor.id)),
+    ).rejects.toMatchObject({ code: "extension.admission_refused", status: 409 });
+    await expect(
+      asPlatform("refuse enableUnlessOccupied of proofless official revision", () =>
+        ops.enableUnlessOccupied(name, actor.id),
+      ),
+    ).rejects.toMatchObject({ code: "extension.admission_refused", status: 409 });
+    expect(
+      await db
+        .selectFrom("extension_installs")
+        .select(["desired_state", "enabled_at"])
+        .where("name", "=", name)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ desired_state: "disabled", enabled_at: null });
+    expect(
+      await db
+        .selectFrom("audit_events")
+        .select("action")
+        .where("action", "=", "extension.enabled")
+        .where("target", "=", name)
+        .execute(),
+    ).toEqual([]);
+
+    // Once the official revision carries a verified publisher proof, enableUnlessOccupied succeeds.
+    await db
+      .updateTable("catalog_item_versions")
+      .set({
+        source_detail: JSON.stringify({
+          registry: reg.url,
+          publisherProof: fixturePublisherProof({ name: npmName, version: "1.0.0", integrity }),
+        }),
+      })
+      .where("item_id", "=", itemId)
+      .where("version", "=", "1.0.0")
+      .execute();
+    const enabled = await asPlatform("enable verified official revision", () =>
+      ops.enableUnlessOccupied(name, actor.id),
+    );
+    expect(enabled).toEqual({ enabled: true });
+    expect(
+      await db
+        .selectFrom("extension_installs")
+        .select("desired_state")
+        .where("name", "=", name)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ desired_state: "enabled" });
+  });
+
   it("admits a pin-only official platform update when the update passes its freshly reviewed grant (#1504)", async () => {
     const name = "cat-po-upd";
     const npmName = `@capybara-hq/plugin-${name}`;

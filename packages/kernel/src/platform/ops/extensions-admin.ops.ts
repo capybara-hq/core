@@ -525,6 +525,10 @@ export class ExtensionsAdminOperations implements OnModuleInit {
             code: "extension.single_provider_required",
             next: "A required plugin of this deployment provides this extension point; it cannot be disabled, so this extension cannot replace it. Tell the user; there is nothing to retry.",
           },
+          {
+            code: "extension.admission_refused",
+            next: "Trust admission refused this extension revision (missing official publisher proof, invalid bootstrap pin, or isolated-tier capability restriction). Upgrade from the owning marketplace or install a revision that satisfies trust admission before enabling.",
+          },
         ],
         precheck: async (i, ctx) => {
           const r = await this.viewFor(i.name, ctx.orgId);

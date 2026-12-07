@@ -775,4 +775,59 @@ describe("capybara plugins import git:", () => {
       });
     }
   });
+
+  it("refuses enable for a browser-client extension before live browser grant, then enables after approve", async () => {
+    // `fake-client` was imported with its client build in the earlier suite above.
+    const clientName = "fake-client";
+    const disabled = await run(["extensions", "disable", clientName]);
+    expect(disabled.code, disabled.stderr).toBe(0);
+    await query(async (db) => {
+      await db
+        .updateTable("extension_installs")
+        .set({ approved_version: null, approved_sha512: null, approved_generation: null })
+        .where("name", "=", clientName)
+        .execute();
+      await db.deleteFrom("extension_revision_grants").where("plugin", "=", clientName).execute();
+    });
+    const earlyEnable = await run(["extensions", "enable", clientName]);
+    expect(earlyEnable.code).toBe(1);
+    expect(earlyEnable.stderr).toContain("cannot run in the isolated tier");
+    expect(
+      await query((db) =>
+        db
+          .selectFrom("extension_installs")
+          .select(["desired_state", "enabled_at"])
+          .where("name", "=", clientName)
+          .executeTakeFirstOrThrow(),
+      ),
+    ).toEqual({ desired_state: "disabled", enabled_at: null });
+
+    const review = await run(["extensions", "review"]);
+    expect(review.code, review.stderr).toBe(0);
+    const block = review.stdout.slice(review.stdout.indexOf(`${clientName} 0.1.0`));
+    const hash = /Review hash: (review:v1:[0-9a-f]{64})/.exec(block)?.[1];
+    if (!hash) throw new Error(`Missing review hash for ${clientName}: ${review.stdout}`);
+    const approved = await run([
+      "extensions",
+      "approve",
+      clientName,
+      "--yes",
+      "--review-hash",
+      hash,
+      "--acknowledge-full-access",
+      "browser,server",
+    ]);
+    expect(approved.code, approved.stderr).toBe(0);
+    const enabled = await run(["extensions", "enable", clientName]);
+    expect(enabled.code, enabled.stderr).toBe(0);
+    expect(
+      await query((db) =>
+        db
+          .selectFrom("extension_installs")
+          .select("desired_state")
+          .where("name", "=", clientName)
+          .executeTakeFirstOrThrow(),
+      ),
+    ).toEqual({ desired_state: "enabled" });
+  });
 });

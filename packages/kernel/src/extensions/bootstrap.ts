@@ -796,7 +796,7 @@ export class BootstrapService {
     }
     // A required install must run on the deployment (an org cannot use it otherwise)
     if (e.required && row?.desired_state === "disabled") {
-      leftDisabled = await this.enableOrWarn(e);
+      leftDisabled = await this.enableOrWarn(e, at.manifest);
     }
     await this.markBuiltin(e.name, builtin);
     // The catalog version of the pin is imported now; the platform (its skills, templates, themes
@@ -1141,15 +1141,20 @@ export class BootstrapService {
     });
     // An upgrade newly providing a held single-provider point is left disabled by the install
     if (installed.leftDisabled !== undefined) return this.leftDisabled(e, installed.leftDisabled);
-    return enable ? this.enableOrWarn(e) : undefined;
+    return enable ? this.enableOrWarn(e, manifest) : undefined;
   }
 
   /**
    * Enables a bootstrap extension unless another enabled extension provides one of its
    * single-provider extension points (see {@link leftDisabled}).
    */
-  private async enableOrWarn(e: MergedBootstrapEntry): Promise<SingleProviderNote | undefined> {
-    const r = await this.ops.enableUnlessOccupied(e.name, null);
+  private async enableOrWarn(
+    e: MergedBootstrapEntry,
+    manifest: MergedBootstrapManifest,
+  ): Promise<SingleProviderNote | undefined> {
+    const r = await this.ops.enableUnlessOccupied(e.name, null, undefined, undefined, {
+      bootstrapManifest: manifest,
+    });
     return r.enabled ? undefined : this.leftDisabled(e, r.note);
   }
 

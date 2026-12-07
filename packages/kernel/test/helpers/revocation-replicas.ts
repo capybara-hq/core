@@ -232,8 +232,14 @@ export async function startRevocationReplicas(
     await asPlatform("stage the revocation fixture", async () => {
       const review = await cli.installs.ingest(null, artifact, { source: "file", ref: "dual" });
       await cli.ops.install(REVOCATION_FIXTURE, review.sha256, null);
-      await cli.ops.enable(REVOCATION_FIXTURE, null);
     });
+    // The fixture declares policyHooks and is trusted only by the two replicas via
+    // KERNEL_FIXTURE_TRUST (not by openExtensionCli); mark it enabled directly before startup.
+    await db
+      .updateTable("extension_installs")
+      .set({ desired_state: "enabled", enabled_at: sql<Date>`now()` as unknown as Date })
+      .where("name", "=", REVOCATION_FIXTURE)
+      .execute();
     const pkg = await db
       .selectFrom("extension_packages")
       .select(["sha512", "version"])
