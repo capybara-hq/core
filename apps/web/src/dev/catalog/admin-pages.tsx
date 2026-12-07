@@ -499,7 +499,10 @@ function seededAdmin(page: AdminPage): QueryClient {
   });
   qc.setQueryData(orgSecurityQuery(ORG, FIRST(NO_FILTERS)).queryKey, SECURITY);
   qc.setQueryData(orgExtensionOverridesQuery(ORG, SLACK).queryKey, SLACK_ORG_OVERRIDES);
-  qc.setQueryData(directoryStateQuery(ORG, SLACK).queryKey, SLACK_ORG_SYNC);
+  qc.setQueryData(directoryStateQuery(ORG, SLACK).queryKey, {
+    state: SLACK_ORG_SYNC,
+    availability: "ready",
+  });
   const lark = PLUGIN_CATALOG.find((i) => i.id === DETAIL_ITEM);
   if (lark !== undefined) {
     const detail: OrgCatalogDetail = {
@@ -580,7 +583,10 @@ function seededAdmin(page: AdminPage): QueryClient {
     off: [],
   });
   if (page === "directory") {
-    qc.setQueryData(directoryStateQuery(ORG, DEPLOYMENT_EXTENSION.plugin).queryKey, null);
+    qc.setQueryData(directoryStateQuery(ORG, DEPLOYMENT_EXTENSION.plugin).queryKey, {
+      state: null,
+      availability: "unavailable",
+    });
   }
   qc.setQueryData(orgMarketplaceEntriesQuery(ORG, "", "").queryKey, { items: [] });
   qc.setQueryData(

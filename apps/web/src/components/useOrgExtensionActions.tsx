@@ -139,7 +139,7 @@ export function useOrgExtensionActions({
     const state: OrgExtensionRow["state"] = unavailable
       ? {
           label:
-            ext.reason === undefined
+            !canEdit || ext.reason === undefined
               ? t("unavailable")
               : t("unavailableWith", { reason: t(`reasons.${ext.reason}`) }),
           tone: "warn",

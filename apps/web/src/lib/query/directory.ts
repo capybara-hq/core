@@ -10,7 +10,7 @@ import { keys } from "./keys";
 export const directoryStateQuery = (orgId: string, plugin: string) =>
   defineQuery({
     key: keys.org(orgId).directoryState(plugin),
-    fn: ({ signal }) => getDirectoryState(orgId, plugin, signal).then((r) => r.state),
+    fn: ({ signal }) => getDirectoryState(orgId, plugin, signal),
     freshness: "live",
   });
 

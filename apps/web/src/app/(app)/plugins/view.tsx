@@ -91,7 +91,7 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
         loading={{ table: { label: t("title"), columns } }}
       />
     );
-  const upload = uploading && (
+  const upload = manage && uploading && (
     <OrgPluginUploadDialog
       orgId={orgId}
       me={me}

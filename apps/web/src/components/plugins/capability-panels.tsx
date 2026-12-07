@@ -521,6 +521,7 @@ export function useOrgDirectoryStatus({
 }) {
   const t = useTranslations("extensions");
   const tc = useTranslations("common");
+  const td = useTranslations("orgCapability.directory");
   const errorMessage = useErrorMessage();
   const qc = useQueryClient();
   const q = directoryStateQuery(orgId, plugin);
@@ -530,9 +531,9 @@ export function useOrgDirectoryStatus({
     enabled: active,
     retryOnMount: retryOnMountOf(q.queryKey),
     refetchInterval: (query) => {
-      const data = query.state.data;
+      const data = query.state.data?.state;
       if (data?.running === true) return DIRECTORY_RUNNING_POLL_MS;
-      if (queued === null) return false;
+      if (queued === null || query.state.data?.availability !== "ready") return false;
       const started = data?.lastStartedAt ? Date.parse(data.lastStartedAt) : Number.NaN;
       if (started >= queued.at) return false;
       return query.state.dataUpdateCount - queued.reads < DIRECTORY_QUEUED_POLLS
@@ -540,22 +541,24 @@ export function useOrgDirectoryStatus({
         : false;
     },
   });
-  const state = read.data ?? null;
+  const state = read.data?.state ?? null;
+  const availability = read.data?.availability;
   const queue = async () => {
     const at = Date.now();
     const reads = qc.getQueryState(q.queryKey)?.dataUpdateCount ?? 0;
     if (await onSync()) setQueued({ at, reads });
   };
-  const sync = (
-    <Button
-      loading={syncing}
-      disabled={busy || state?.running === true}
-      aria-label={t("syncLabel", { plugin: label })}
-      onClick={() => void queue()}
-    >
-      {t("sync")}
-    </Button>
-  );
+  const sync =
+    availability === "ready" ? (
+      <Button
+        loading={syncing}
+        disabled={busy || state?.running === true}
+        aria-label={t("syncLabel", { plugin: label })}
+        onClick={() => void queue()}
+      >
+        {t("sync")}
+      </Button>
+    ) : null;
   const status = !active ? null : read.data === undefined && read.isError ? (
     <Callout tone="fail" action={{ label: tc("retry"), onSelect: () => void read.refetch() }}>
       {errorMessage(read.error)}
@@ -563,7 +566,22 @@ export function useOrgDirectoryStatus({
   ) : read.data === undefined && read.isPending ? (
     <Skeleton rows={3} />
   ) : (
-    <DirectoryState state={state} sync={sync} onSync={() => void queue()} busy={busy} />
+    <Stack gap={12}>
+      {availability !== undefined && availability !== "ready" && (
+        <Callout tone="warn">{td(availability)}</Callout>
+      )}
+      <DirectoryState
+        state={state}
+        sync={sync}
+        onSync={
+          sync === null
+            ? undefined
+            : () => {
+                if (!busy && !state?.running) void queue();
+              }
+        }
+      />
+    </Stack>
   );
   return { state, status };
 }
@@ -591,12 +609,10 @@ function DirectoryState({
   state,
   sync,
   onSync,
-  busy,
 }: {
   state: DirectorySyncState | null;
   sync: ReactNode;
-  onSync(): void;
-  busy: boolean;
+  onSync: (() => void) | undefined;
 }) {
   const t = useTranslations("extensionCapability.directory.org");
   const te = useTranslations("extensions");
@@ -628,12 +644,11 @@ function DirectoryState({
       {problem && (
         <Callout
           tone={state.lastOutcome === "failed" ? "fail" : "warn"}
-          action={{
-            label: te("sync"),
-            onSelect: () => {
-              if (!busy && !state.running) onSync();
-            },
-          }}
+          {...(onSync === undefined
+            ? {}
+            : {
+                action: { label: te("sync"), onSelect: onSync },
+              })}
         >
           <Stack gap={4}>
             <Text>
@@ -661,7 +676,7 @@ function DirectoryState({
               ? [{ k: t("lastSuccess"), v: short(state.lastSuccessAt) }]
               : []),
           { k: t("people"), v: t("peopleValue", { n: state.people }) },
-          { k: t("next"), v: t("nextValue", { time: next }) },
+          ...(sync === null ? [] : [{ k: t("next"), v: t("nextValue", { time: next }) }]),
         ]}
       />
       {state.lastError !== null && state.lastError !== "" && (

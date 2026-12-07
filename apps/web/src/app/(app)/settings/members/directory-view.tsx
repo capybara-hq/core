@@ -73,7 +73,6 @@ function DirectorySection({
 }) {
   const t = useTranslations("orgCapability.directory");
   const { onSync, busy } = actions.rowProps(row);
-  const available = row.ext.enabled && !row.unavailable && !row.needsConfig;
   const { status } = useOrgDirectoryStatus({
     orgId,
     plugin: row.ext.plugin,
@@ -81,16 +80,11 @@ function DirectorySection({
     active: true,
     onSync,
     syncing: busy === "sync",
-    busy: !available || busy !== undefined,
+    busy: busy !== undefined,
   });
   return (
     <FormSection id={`directory-${row.ext.plugin}`} title={row.label}>
       <LinkButton href={extensionHref(row.ext)}>{t("extension")}</LinkButton>
-      {!available && (
-        <Text variant="prose" tone="muted">
-          {row.state.label}
-        </Text>
-      )}
       {status}
     </FormSection>
   );

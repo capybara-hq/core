@@ -201,6 +201,7 @@ function ModelsBody({
   extensions: OrgExtension[];
 }) {
   const t = useTranslations("models");
+  const tc = useTranslations("orgCapability.models");
   const qc = useQueryClient();
   const key = orgPurposesQuery(orgId).queryKey;
   // The answer is the saved purpose: it replaces that purpose in the cache (a functional update:
@@ -242,11 +243,17 @@ function ModelsBody({
   const services = modelProvidersOf(extensions).filter(
     (extension) => !capability || catalog.some((provider) => provider.plugin === extension.plugin),
   );
-  const morePlugins =
-    moreModelPluginsIn(extensions) ||
-    (capability &&
-      services.length === 0 &&
-      extensions.some((extension) => extension.provides.includes("model-provider@2")));
+  const morePlugins = moreModelPluginsIn(extensions);
+  if (capability && services.length === 0) {
+    return (
+      <Frame header={header} nav={nav} activeNav="models">
+        <EmptyState
+          text={tc("none")}
+          action={<LinkButton href="/plugins/extensions">{tc("extensions")}</LinkButton>}
+        />
+      </Frame>
+    );
+  }
   if (services.length === 0 && morePlugins) {
     // Offered but not installed here: the Plugins page enables them
     return (

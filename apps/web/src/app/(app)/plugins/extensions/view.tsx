@@ -43,14 +43,7 @@ function Extensions({ orgId, manage }: { orgId: string; manage: boolean }) {
   const nav = useOrgCapabilityNav();
   const [search, setSearch] = useState("");
   const read = usePageQuery(orgExtensionsQuery(orgId));
-  const extensions =
-    read.kind === "ready"
-      ? read.data.extensions.filter(listedInOrg).map((extension) => {
-          if (manage) return extension;
-          const { reason: _reason, ...summary } = extension;
-          return summary;
-        })
-      : [];
+  const extensions = read.kind === "ready" ? read.data.extensions.filter(listedInOrg) : [];
   const { rows } = useOrgExtensionActions({ orgId, canEdit: manage, extensions, onOpen: () => {} });
   const labelOf = (point: string) => {
     const capability = capabilityOfPoint(point);

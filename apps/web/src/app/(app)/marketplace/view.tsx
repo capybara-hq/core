@@ -242,7 +242,7 @@ function ExternalEntries({
   };
   const summaryOf = (e: MarketplaceEntry) =>
     locale === "zh" && e.summary.zh !== undefined ? e.summary.zh : e.summary.en;
-  /** 已废弃 with the marketplace's reason when it gives one. */
+  /** The deprecation label includes the marketplace’s reason when present. */
   const deprecatedLabel = (e: MarketplaceEntry) => {
     const version = e.version === null ? tc("noVersion") : versionLabel(e.version);
     const reason = e.deprecated?.reason ?? null;
@@ -274,10 +274,7 @@ function ExternalEntries({
     e.importable &&
     !entryDeprecated(e) &&
     e.version !== null;
-  /**
-   * 其他版本: 申请安装 each other version that can be asked for (asked ones read 已申请); a
-   * deprecated version reads 已废弃 (with the reason) and cannot be asked for.
-   */
+  /** Requestable versions, previous requests and deprecated releases in the version menu. */
   const menuOf = ({ others }: MarketplacePlugin): MenuItem[] => {
     const items = others.flatMap((o): MenuItem[] => {
       if (o.version === null) return [];

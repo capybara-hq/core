@@ -191,7 +191,13 @@ export const listedInOrg = (e: Pick<OrgExtension, "pluginUsable" | "enabled">): 
 const base = (orgId: string) => `/api/v1/orgs/${encodeURIComponent(orgId)}/extensions`;
 
 /** Fields excluded from the member projection (kernel `OrgExtensionMemberItem`). */
-type AdminOnlyField = "permissions" | "toolDefaults" | "suggestedAppearance" | "client";
+type AdminOnlyField =
+  | "permissions"
+  | "toolDefaults"
+  | "suggestedAppearance"
+  | "client"
+  | "reason"
+  | "overrideState";
 
 export const listOrgExtensions = (orgId: string) =>
   apiFetch<{

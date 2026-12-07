@@ -109,7 +109,8 @@ function routes(extra: Record<string, (c: Call) => Response | Promise<Response>>
     [`GET ${BASE}/extension-points`]: () => json(200, { points: [] }),
     [`GET ${BASE}/extensions`]: () => json(200, { extensions: [SLACK] }),
     [`GET ${BASE}/extensions/slack/overrides`]: () => json(200, FOLLOWING),
-    [`GET ${BASE}/extensions/slack/directory`]: () => json(200, { state: FAILED_SYNC }),
+    [`GET ${BASE}/extensions/slack/directory`]: () =>
+      json(200, { state: FAILED_SYNC, availability: "ready" }),
     [`GET ${BASE}/channels`]: () =>
       json(200, {
         channels: [channel("c1", "Support bot", null), channel("c2", "Sales bot", "invalid_auth")],
@@ -189,6 +190,7 @@ describe("the org extension page of a multi-capability extension (spec §1, §2)
         [`GET ${BASE}/extensions/slack/directory`]: () => {
           reads++;
           return json(200, {
+            availability: "ready",
             state: started
               ? { ...FAILED_SYNC, lastStartedAt: new Date().toISOString() }
               : FAILED_SYNC,

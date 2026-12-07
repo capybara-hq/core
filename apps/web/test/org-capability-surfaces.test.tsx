@@ -1,9 +1,10 @@
 import { findMixedSections, findNestedBoxes } from "@capybara-hq/design/reference";
-import { screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
-import { matchRoute } from "../src/lib/query/routes";
+import { hintKeys } from "../src/components/shell/use-invalidation-stream";
+import { desktopOnlyFor, matchRoute } from "../src/lib/query/routes";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
@@ -14,6 +15,13 @@ import { openSelect, optionOf } from "./support/select";
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
 const ORG = "/api/v1/orgs/o1";
+const MANAGEMENT_TOUCH_PATHS = [
+  "/capabilities/models",
+  "/capabilities/models/acme",
+  "/capabilities/web-tools?tab=fetch",
+  "/capabilities/context",
+  "/capabilities/trigger-sources",
+];
 const ADMIN_ONLY = [
   "/marketplace",
   "/marketplace?tab=discover",
@@ -30,8 +38,15 @@ const MEMBER_READS = [
 ] as const;
 
 beforeAll(async () => {
-  await preloadRoute(...ADMIN_ONLY, ...MEMBER_READS.map(([path]) => path));
+  await preloadRoute(
+    "/plugins",
+    "/plugins/extensions/fake-im",
+    ...ADMIN_ONLY,
+    ...MEMBER_READS.map(([path]) => path),
+  );
 });
+
+afterEach(cleanup);
 
 const viewer = (role: "admin" | "member" | "guest"): Me => ({
   ...ME,
@@ -69,6 +84,24 @@ describe("org capability prefetch", () => {
   );
 });
 
+describe("org capability touch routes", () => {
+  it.each(MANAGEMENT_TOUCH_PATHS)("requires a desktop at %s", (path) => {
+    const match = matchRoute(path);
+    if (match === null) throw new Error(`No route for ${path}`);
+    expect(desktopOnlyFor(match.entry, viewer("admin"))).toBe(true);
+  });
+
+  it("lets a member read file previews and use channels on touch", () => {
+    const preview = matchRoute("/capabilities/file-previews")?.entry;
+    const channels = matchRoute("/channels")?.entry;
+    if (preview === undefined || channels === undefined) throw new Error("Missing routes");
+    expect(desktopOnlyFor(preview, viewer("admin"))).toBe(true);
+    expect(desktopOnlyFor(preview, viewer("member"))).toBe(false);
+    expect(desktopOnlyFor(channels, viewer("admin"))).toBe(false);
+    expect(desktopOnlyFor(channels, viewer("member"))).toBe(false);
+  });
+});
+
 const adminRead = (call: { url: string }) =>
   call.url.startsWith(ORG) && !call.url.endsWith("/readiness");
 
@@ -79,6 +112,42 @@ describe("org capability document loads", () => {
     const { calls } = await renderRouteWithCache(path, {}, { me: viewer("member") });
     expect(document.querySelector('[data-kind="no-access"]')).not.toBeNull();
     expect([...calls, ...browser].filter(adminRead)).toEqual([]);
+  });
+
+  it("does not open an administrator's staged upload from a member bookmark", async () => {
+    const path = "/plugins?staging=staged-upload";
+    resetNavigation(path);
+    const routes = {
+      [`GET ${ORG}/catalog`]: () => json(200, { items: [] }),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [] }),
+    };
+    const browser = stubApi(routes);
+    const { calls } = await renderRouteWithCache(path, routes, { me: viewer("member") });
+    expect(screen.getByText(en.plugins.empty)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      [...calls, ...browser]
+        .filter(adminRead)
+        .map(({ url }) => url)
+        .sort(),
+    ).toEqual([`${ORG}/catalog`, `${ORG}/extensions`]);
+  });
+
+  it("loads an existing staged upload as an administrator", async () => {
+    const path = "/plugins?staging=staged-upload";
+    resetNavigation(path);
+    const stagedUpload = `${ORG}/catalog/uploads/staged-upload`;
+    const routes = {
+      [`GET ${ORG}/catalog`]: () => json(200, { items: [] }),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [] }),
+      [`GET ${stagedUpload}`]: () =>
+        json(404, { error: { code: "plugin.staging_not_found", message: "Expired" } }),
+    };
+    const browser = stubApi(routes);
+    await renderRouteWithCache(path, routes, { me: viewer("admin") });
+    await waitFor(() =>
+      expect(browser.some((call) => call.url === stagedUpload && call.method === "GET")).toBe(true),
+    );
   });
 
   it("shows file previewers without controls for a member", async () => {
@@ -149,6 +218,37 @@ describe("org capability document loads", () => {
     ]);
   });
 
+  it("keeps a direct member extension detail link and displays generic availability", async () => {
+    const path = "/plugins/extensions/fake-im";
+    resetNavigation(path);
+    const routes = {
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, {
+          extensions: [
+            {
+              plugin: "fake-im",
+              version: "1.0.0",
+              enabled: true,
+              available: false,
+              needsConfig: false,
+              provides: ["directory@1"],
+              pluginUsable: true,
+              reason: "needs_deployment_config",
+            },
+          ],
+        }),
+    };
+    const browser = stubApi(routes);
+    const { calls } = await renderRouteWithCache(path, routes, { me: viewer("member") });
+    expect(await screen.findByRole("heading", { name: "fake-im", level: 1 })).toBeTruthy();
+    expect(screen.getByText(en.extensions.unavailable)).toBeTruthy();
+    expect(screen.queryByText(en.extensions.reasons.needs_deployment_config)).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect([...calls, ...browser].filter(adminRead).map(({ url }) => url)).toEqual([
+      `${ORG}/extensions`,
+    ]);
+  });
+
   it("shows imported enrollment without querying external discovery", async () => {
     const path = "/marketplace";
     resetNavigation(path);
@@ -200,6 +300,7 @@ describe("org capability document loads", () => {
         }),
       [`GET ${directory}`]: () =>
         json(200, {
+          availability: "ready",
           state: synced
             ? {
                 orgId: "o1",
@@ -237,6 +338,93 @@ describe("org capability document loads", () => {
     expect(await screen.findByText(en.extensionCapability.directory.org.lastRun)).toBeTruthy();
     expect(findMixedSections(document.body)).toEqual([]);
     expect(findNestedBoxes(document.body)).toEqual([]);
+  });
+
+  it("preserves directory history with no next-run or sync action while paused", async () => {
+    const path = "/settings/members?tab=directory";
+    resetNavigation(path);
+    const directory = `${ORG}/extensions/fake-im/directory`;
+    let availability = "paused";
+    const routes = {
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, {
+          extensions: [
+            {
+              plugin: "fake-im",
+              provides: ["directory@1"],
+              enabled: true,
+              available: true,
+              needsConfig: false,
+            },
+          ],
+        }),
+      [`GET ${directory}`]: () =>
+        json(200, {
+          availability,
+          state: {
+            orgId: "o1",
+            plugin: "fake-im",
+            running: false,
+            runningSince: null,
+            lastStartedAt: "2026-12-08T00:00:00Z",
+            lastFinishedAt: "2026-12-08T00:00:01Z",
+            lastTrigger: "manual",
+            lastOutcome: "failed",
+            lastCounts: null,
+            lastErrorCode: "list_failed",
+            lastError: "Read rejected",
+            lastSuccessAt: "2026-12-07T00:00:01Z",
+            consecutiveFailures: 1,
+            people: 4,
+          },
+        }),
+    };
+    const browser = stubApi(routes);
+    const { client } = await renderRouteWithCache(path, routes, { me: viewer("admin") });
+    expect(await screen.findByText(en.extensionCapability.directory.org.lastSuccess)).toBeTruthy();
+    expect(screen.getByText(en.extensionCapability.directory.org.people)).toBeTruthy();
+    expect(screen.getByText(en.orgCapability.directory.paused)).toBeTruthy();
+    expect(screen.queryByText(en.extensionCapability.directory.org.next)).toBeNull();
+    expect(screen.queryByRole("button", { name: /sync/i })).toBeNull();
+    expect(browser.some((call) => call.method === "POST")).toBe(false);
+    availability = "ready";
+    await act(async () => {
+      await Promise.all(
+        hintKeys("o1", "capabilities").map((queryKey) => client.invalidateQueries({ queryKey })),
+      );
+    });
+    expect(await screen.findByRole("button", { name: en.extensions.sync })).toBeTruthy();
+  });
+
+  it("links to remediation when an installed model service cannot serve", async () => {
+    const path = "/capabilities/models";
+    resetNavigation(path);
+    const routes = {
+      [`GET ${ORG}/models`]: () => json(200, { providers: [] }),
+      [`GET ${ORG}/models/catalog`]: () => json(200, { providers: [] }),
+      [`GET ${ORG}/model-purposes`]: () => json(200, { purposes: [] }),
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, {
+          extensions: [
+            {
+              plugin: "model-fake",
+              version: "1.0.0",
+              enabled: true,
+              pluginUsable: true,
+              needsConfig: false,
+              available: true,
+              provides: ["model-provider@2"],
+            },
+          ],
+        }),
+    };
+    stubApi(routes);
+    await renderRouteWithCache(path, routes, { me: viewer("admin") });
+    expect(await screen.findByText(en.orgCapability.models.none)).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: en.orgCapability.models.extensions }).getAttribute("href"),
+    ).toBe("/plugins/extensions");
+    expect(screen.queryByText(en.models.org.noInstalledProviders)).toBeNull();
   });
 
   it("shows a fallback for an unavailable saved web default and only offers eligible providers", async () => {
