@@ -25,7 +25,7 @@ export class PushProviderHost {
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     @Inject(PlatformCapabilityPolicy)
-    private readonly policy: Pick<PlatformCapabilityPolicy, "allows">,
+    private readonly policy: Pick<PlatformCapabilityPolicy, "allows" | "deniedExtensions">,
   ) {}
 
   /** The `@1` provider of `plugin`, or null when it provides none (or is not loaded). */
@@ -74,8 +74,9 @@ export class PushProviderHost {
     const entries = this.registry
       .list("push-provider")
       .filter((entry) => entry.capability === PUSH_PROVIDER_EXTENSION_POINT);
-    const allowed = await Promise.all(entries.map((entry) => this.allows(entry.plugin)));
-    return entries.filter((_, index) => allowed[index]);
+    if (entries.length === 0) return entries;
+    const denied = await this.policy.deniedExtensions("push-provider");
+    return entries.filter((entry) => !denied.has(entry.plugin));
   }
 
   /**

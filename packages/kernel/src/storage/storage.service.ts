@@ -224,8 +224,8 @@ function selectedStore(registry: ExtensionRegistry) {
     .find((entry) => entry.capability === OBJECT_STORE_EXTENSION_POINT);
 }
 
+/** Registration of the selected object store on the replica serving the request. */
 export interface StorageStatus {
-  status: "available";
   extension: string;
   configurationHref: string;
 }
@@ -269,7 +269,7 @@ export class StorageService extends PrefixedStorage {
   }
 }
 
-/** The super-admin projection of the selected store. */
+/** Reports the selected store from the local registry. It does not contact the backend. */
 @Injectable()
 export class StorageStatusService {
   constructor(@Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry) {}
@@ -279,11 +279,10 @@ export class StorageStatusService {
     if (!entry) {
       throw new ApiError(
         "storage.unavailable",
-        "No object storage provider is serving this deployment",
+        "No object storage provider is registered on this replica",
       );
     }
     return {
-      status: "available",
       extension: entry.plugin,
       configurationHref: `/admin/plugins/extensions/${encodeURIComponent(entry.plugin)}`,
     };

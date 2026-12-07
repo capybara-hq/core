@@ -222,7 +222,7 @@ export class AdminOperations implements OnModuleInit {
       defineOperation({
         id: "admin.storage",
         description:
-          "Read whether the deployment has an active object store and the extension configuration link (super admin). The response contains the serving extension name and availability status.",
+          "Read the object store registered on the responding replica and its extension configuration link (super admin). This checks the replica registry only and does not probe the storage backend.",
         input: z.object({}).strict(),
         example: {},
         authz: { superAdmin: true },
