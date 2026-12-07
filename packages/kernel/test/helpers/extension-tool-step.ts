@@ -4,10 +4,12 @@ import { expect, vi } from "vitest";
 import { AgentDefinitionSchema } from "../../src/agents/definition.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
+import { REVOCATION_BOUND_MS } from "../../src/extensions/grant-epoch.js";
 import { PermissionLease } from "../../src/extensions/revocation-leases.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
 import { ToolPipeline } from "../../src/tools/pipeline.js";
+import type { ToolPolicy } from "../../src/tools/registry.js";
 import { eventsOf } from "./runs.js";
 import { webCaller } from "./step-context.js";
 
@@ -109,9 +111,10 @@ export async function expectSilentCallbackFenced(options: {
   orgId: string;
   plugin: string;
   tool: string;
-  revoke: () => Promise<void>;
+  revoke: () => Promise<unknown>;
+  readDefaultPolicy: () => Promise<ToolPolicy>;
 }) {
-  const { app, db, orgId, plugin, tool, revoke } = options;
+  const { app, db, orgId, plugin, tool, revoke, readDefaultPolicy } = options;
   const toolKey = `plugin__${plugin}__${tool}`;
   const step = await seedTwoToolCalls(app, db, orgId, toolKey);
   let enter!: () => void;
@@ -147,6 +150,8 @@ export async function expectSilentCallbackFenced(options: {
       }),
     ]);
     await revoke();
+    // When the sibling drops the hint, its registered policy converges through the grant epoch.
+    await expect.poll(readDefaultPolicy, { timeout: REVOCATION_BOUND_MS }).toBe("ask");
     release();
     expect(await pending).toMatchObject({ kind: "suspended", waitingFor: { kind: "approval" } });
     const events = await withOrgScope(orgId, () => eventsOf(db, step.conversationId));
