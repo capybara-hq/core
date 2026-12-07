@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChildBrokerCall } from "../../src/extensions/isolated/child-protocol.js";
-import { createChildSession } from "../../src/extensions/isolated/child-session.js";
+import {
+  createChildSession,
+  startFailureSummary,
+} from "../../src/extensions/isolated/child-session.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 
 let root: string | undefined;
@@ -12,11 +15,15 @@ afterEach(async () => {
   root = undefined;
 });
 
-async function fixture(code: string, reply: ChildBrokerCall = async () => "result") {
+async function fixture(
+  code: string,
+  reply: ChildBrokerCall = async () => "result",
+  options: Parameters<typeof createChildSession>[2] = {},
+) {
   root = await mkdtemp(join(tmpdir(), "cap-isolated-child-test-"));
   await writeFile(join(root, "index.mjs"), code);
   const broker = vi.fn(reply);
-  const session = createChildSession(root, broker);
+  const session = createChildSession(root, broker, options);
   return { ...session, broker };
 }
 
@@ -332,4 +339,73 @@ it("propagates caller cancellation into an active broker operation", async () =>
   const refusal = expect(called).rejects.toThrow("Caller cancelled");
   caller.abort(new Error("Caller cancelled"));
   await refusal;
+});
+
+// collab and todo keep ctx.db (and kv) from setup, as they do in process (prod rc.181 incident)
+const keepsHandles = `
+  export default {
+    name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
+    permissions: { tools: ["query"] },
+    setup(ctx) {
+      const db = ctx.db;
+      const kv = ctx.kv;
+      let early;
+      try { db.selectFrom("items"); } catch (error) { early = error.message; }
+      ctx.tools.register({name: "query", description: "Query", inputSchema: {}}, async () => {
+        let sql;
+        try { sql = db.selectFrom("items").selectAll().compile().sql; } catch (error) { sql = error.message; }
+        return { early, sql, value: await kv.get("key") };
+      });
+    }
+  };
+`;
+
+it("lets setup keep ctx.db and broker capabilities and resolves them inside a call", async () => {
+  const { handle } = await fixture(keepsHandles, async () => "kept", { postgresDir: "/gate" });
+  await handle(
+    "initialize",
+    {
+      ...initialize,
+      mode: "org",
+      orgId: "org-a",
+      db: { login: "test_plugin", url: "postgresql://test_plugin@localhost/db?host=%2Fgate" },
+    },
+    signal,
+  );
+  const result = await handle(
+    "invoke",
+    { callback: "tool:query", invocation: "one", args: [null, {}] },
+    signal,
+  );
+  expect(result).toEqual({
+    early: expect.stringContaining("only while the extension handles a call"),
+    sql: 'select * from "plugin_test_plugin"."items"',
+    value: "kept",
+  });
+});
+
+it("refuses ctx.db in a call that runs without an organization", async () => {
+  const { handle } = await fixture(keepsHandles);
+  await handle("initialize", initialize, signal);
+  expect(
+    await handle("invoke", { callback: "tool:query", invocation: "one", args: [null, {}] }, signal),
+  ).toMatchObject({ sql: expect.stringContaining("runs without an organization") });
+});
+
+it("reports why a start failed in one bounded line", async () => {
+  const report = vi.fn();
+  const { handle } = await fixture(
+    `export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
+      setup() { throw new TypeError("bad\\u0007setup " + "x".repeat(400)); }
+    };`,
+    undefined,
+    { report },
+  );
+  await expect(handle("initialize", initialize, signal)).rejects.toThrow(TypeError);
+  expect(report).toHaveBeenCalledOnce();
+  const line = report.mock.calls[0]?.[0] as string;
+  expect(line).toMatch(/^isolated extension start failed: TypeError: bad setup x+…\n$/);
+  expect(line.length).toBeLessThan(400);
+  expect(startFailureSummary("plain")).toBe("isolated extension start failed: string\n");
 });

@@ -4,6 +4,7 @@ import {
   staticPermissionDeclarations,
   type ToolHandler,
   type ToolSpec,
+  type TriggerSource,
 } from "@capybara-hq/plugin-sdk";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
@@ -107,6 +108,7 @@ async function fixture(
   let handler: ToolHandler | undefined;
   let setupCheck: SetupCheckDefinition | undefined;
   let queue: ((data: unknown) => unknown) | undefined;
+  let source: TriggerSource | undefined;
   const logs: string[] = [];
   const effective = vi.fn(async () => ({ ok: true as const, config: { token: "config-sek" } }));
   const ctx = {
@@ -127,6 +129,9 @@ async function fixture(
       define(_name: string, run: (data: unknown) => unknown) {
         queue = run;
       },
+    },
+    provide(_point: string, impl: TriggerSource) {
+      source = impl;
     },
   } as unknown as KernelExtensionContext;
   const adapter = await isolatedRevision({
@@ -184,6 +189,7 @@ async function fixture(
     tool: (meta = call) => handler?.({}, meta),
     effective,
     queue: () => withOrgScope("org-a", () => queue?.({ job: "id" })),
+    source: () => source,
     setupCheck: () =>
       setupCheck?.run({
         orgId: null,
@@ -264,6 +270,37 @@ it("fences an adapter captured before its revision was replaced", async () => {
   ).rejects.toMatchObject({ code: "refused" });
   expect(adapter.logs).toEqual([]);
   expect(transport.invoke).toHaveBeenCalledTimes(1);
+});
+
+// collab's trigger source queries ctx.db: only an org lane has a database endpoint
+it("sends trigger source visibility and subject links to the caller's org lane", async () => {
+  transport.register.mockResolvedValue([
+    tool,
+    {
+      kind: "trigger-source",
+      id: "trigger-source",
+      events: [],
+      visibleId: "trigger-source.visible",
+      subjectLinkId: "trigger-source.subjectLink",
+    },
+  ]);
+  transport.invoke.mockResolvedValueOnce(["account-a"] as never);
+  transport.invoke.mockResolvedValueOnce(null as never);
+  const adapter = await fixture(["worker"]);
+  await adapter.setup();
+  const source = adapter.source();
+  const subject = { kind: "item", id: "item-1", title: "Item" };
+  await expect(
+    source?.visible({ orgId: "org-b", accountIds: ["account-a"], subject, config: {} }),
+  ).resolves.toEqual(["account-a"]);
+  await source?.subjectLink?.({ orgId: "org-b", subject });
+  for (const id of ["trigger-source.visible", "trigger-source.subjectLink"]) {
+    expect(transport.invoke).toHaveBeenCalledWith(
+      id,
+      expect.any(Array),
+      expect.objectContaining({ mode: "org", orgId: "org-b" }),
+    );
+  }
 });
 
 it("binds worker callbacks to the worker role even on an API-only replica", async () => {

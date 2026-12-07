@@ -3753,6 +3753,15 @@ export class ExtensionHost {
               )
               .catch(() => {});
           },
+          onStartFailure: ({ mode, failure, stderr }) => {
+            // The child's start output, before any call: the plugin's own error summary.
+            this.log.warn("Isolated extension lane failed to start", {
+              plugin: name,
+              mode,
+              failure,
+              ...(stderr && { stderr: this.log.redact(stderr) }),
+            });
+          },
           onGateRefusal: (reason, suppressed) => {
             this.log.warn("Isolated PostgreSQL gate refused an upstream login", {
               plugin: name,
