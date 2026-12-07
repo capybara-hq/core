@@ -1,5 +1,136 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.153
+
+### Minor Changes
+
+- 9ef99b2: Extension admission is enforced by revision grants (extension permission model plan task 1.5a,
+  part 1). An extension loads only when its exact revision (version and package digest) has a live
+  grant that covers it; the legacy permission snapshot no longer admits anything. A required
+  bootstrap or config-declared revision without a serving grant stops the kernel from starting
+  (`BootstrapStartGateError`, naming the revisions, the batch hash and the command to run), and so
+  does a required plugin whose package cannot be read. An `auto` grant does not count in the official images or with `NODE_ENV=production`: it is shown as
+  needing review, is no continuity source, and a person's review (or the operator CLI) retires it and
+  records the next generation. `extensionPermissions.autoApprove` also grants a required install a
+  super admin moved off its pin. A replica is bound to the grant of exactly the revision it serves
+  (`extension_replica_status.serving_sha512`, migration 0244), so a replica still running an older
+  package of the same version never borrows a newer one's grant. Isolated deployment config schemas
+  accept the `purpose` annotation. `capybara extensions approve` requires `--review-hash`.
+  
+  Upgrading is a one-time stop-the-world step at this milestone: review and approve the bootstrap
+  batch (`capybara bootstrap review`, then `capybara bootstrap approve --review-hash <hash>`) and
+  re-approve any other installed extension in the admin console before serving.
+  
+  A grant revoked key by key keeps those revocations through a new review; a review that would
+  reopen it with every key revoked is refused with the restore command, and a bootstrap entry in
+  that state is named in the start gate's `--restore` list instead of reopening unaudited. The
+  operator's `--restore` of a full-access key is copied into every affected org's audit log
+  (`extension.permission_keys_restored`). On an isolation host (`docker/isolation-host`) init now
+  has the isolation config, so it applies the isolation profile's bootstrap preseed and readies the
+  granted extensions' database logins before the serving roles start.
+- f88be7d: Revocation is enforced (extension permission model plan task 1.5a, part 2a): within 5 seconds on
+  every replica a revoked key is refused, its handles close and its registrations are withdrawn, a
+  revoked whole grant or server full access the remaining grant cannot run without unloads the
+  extension, a browser kill stops the revision's client code, and a whole-grant revocation disables
+  the extension's database login. A key serves only while the revision's grant serves it: a
+  capability the extension did not declare (`ctx.kv`, `ctx.lock`, `ctx.bus`, `ctx.queue`,
+  `ctx.outbox` included) is refused. A config-declared extension's permission lease follows its
+  exact revision's grant. The revoke result drops its `enforced` field, and the
+  `REVOCATION_ENFORCEMENT` test seam is gone.
+- 93f0e45: Extension placement follows the execution decision (extension permission model plan task 1.5a,
+  part 2b) instead of the trust tier. A revision runs isolated when nothing forces full access, and
+  in the kernel process only under a grant covering every full-access realm the host forces; a live
+  grant that does not cover them leaves it pending review. A replica whose isolation supervisor
+  fails does not serve a revision that runs isolated (it reports it `isolation_unavailable`, logs an
+  error naming it and never loads it in the kernel process): a call that replica takes gets a clear
+  unavailable error (calls are not routed to the other replicas), while the replicas whose
+  supervisor is ready keep serving it. The admin console shows the extension as degraded.
+  The supervisor is probed before the first placement and once per reconcile period. Each replica
+  records where it placed each revision for the isolation status page. Trust admission (integrity
+  and publisher proof) still refuses as before.
+
+### Patch Changes
+
+- e1db28e: The bootstrap pins move to the official plugins that declare their `net.privateEndpoints` alias
+  (plugins commit 10aec5c6b): object-store-s3 0.1.0-rc.16 (`object-store`), anthropic 0.1.0-rc.17,
+  openai 0.1.0-rc.19, openai-compatible 0.1.0-rc.20, ark 0.1.0-rc.19, bailian 0.1.0-rc.20 and
+  deepseek 0.1.0-rc.18 (`llm-gateway`), jina 0.1.0-rc.14 (`web-gateway`), and device-docker
+  0.1.0-rc.39 (no change); the Compose sandbox build contexts follow the commit. The Compose
+  quickstart's bootstrap review preseed is regenerated. On a deployment that already approved the
+  earlier pins, the batch review changes: approve it with `capybara bootstrap review` and
+  `capybara bootstrap approve --review-hash <hash>`.
+- 9ade029: `extensionPermissions.autoApprove` (development and tests only) now also records an `auto`
+  revision grant (source and authority `auto`, audited as `extension.revision_granted` with actor
+  `auto`) for each enabled install whose revision has none, full access included, and promotes it;
+  required (bootstrap) installs keep being granted with their batch by the bootstrap review. A
+  revision without purposes is skipped with a warning. The grant store refuses an `auto` grant in the
+  official images and with `NODE_ENV=production`, in addition to the config refusal. Shadow mode: the
+  legacy snapshot still decides admission.
+- 644f9ce: Operator CLI permission approval enforces the platform's publisher-proof policy for official catalog revisions. If publisher evidence changes during approval, review the extension again before confirming.
+- 0dc0391: Browser kill switch (extension permission model plan task 1.5b). Once revocation is enforced (plan
+  task 1.5a), a revocation that takes `execution.full-access:browser` from a revision stops its
+  client code:
+  - the revocation's transaction writes `extension.browser_killed` (deployment audit, copied into
+    each affected org) and owes the `client-kill` outbox job;
+  - the job sends `event: client-kill` (`{ plugin, sha512, generation, builds }`) on the org UI
+    streams of every org running the plugin and on the platform stream;
+  - the shell reads and the client delivery stop serving the killed build at once;
+  - the component's kernel bridge (views, actions, queries) refuses within 5 s. The serving
+    instance's permission lease is checked on the grant epoch, failing closed. When it differs, the
+    page's own build is checked too: the web host sends it as `x-capybara-client-build`.
+  
+  A page running the build fences its calls, stops the plugin and reloads once. The shell reads list
+  the killed builds (`killed`), and every client set read compares the document's builds with the set.
+  That covers the stream's open and reconnects, a back-forward cache restore, a refused bridge call
+  and the 30 s freshness.
+  - A killed build stops the same way: a missed frame, a superseded tab, a guest without a stream.
+  - A build that is only no longer served (an upgrade, a switch-off) gets one "a plugin was updated"
+    notice with a reload action. It is never forced, because composer drafts and unsaved forms are not
+    kept across a reload.
+  
+  In shadow mode a kill is only logged. Code with browser full access shares the page and the
+  session, so the server fence covers component calls only.
+- 5b291ed: Report private endpoint grant refusals consistently through `NetDeniedError` in replicas and the CLI. Show each undeclared alias once in deployment diagnostics.
+- de0b410: Require a serving revision grant for each private endpoint alias used by an extension. Apply the same check to isolated setup probes and CLI object-store requests, and withdraw a revoked alias without disabling unrelated extension capabilities.
+- 07dbc11: Serve an installed extension only in organizations covered by every active revision grant.
+  The startup gate refuses to start while a required plugin lacks an all-organization grant.
+  Check organization access again before running a plugin tool.
+- 15fff5c: Wait for extension grant confirmation before calling asynchronous provider methods, including methods
+  implemented as plain functions that return a promise. Keep refusing dispatch when permission cannot
+  be confirmed.
+- de5c36c: Refuse direct npm/file/git and cross-marketplace imports onto marketplace-owned catalog items (`409 catalog.marketplace_item`), and enforce `installedExtensionTier` trust admission in `ExtensionAdminOps.install` (`409 extension.admission_refused`) before advancing `extension_installs`.
+- c1ae450: Enforce trust-tier admission (`installedExtensionTier`) in `ExtensionAdminOps.enable` and `enableUnlessOccupied`, returning `409 extension.admission_refused` without mutating state when `installedExtensionTier` returns `"refused"`, while letting revisions awaiting approval enable as pending until approved.
+- 85af07b: Keep the acknowledged permission review when a replica automatically approves a marketplace
+  update during installation. Recheck the original review before recording the reviewed grant and
+  its verified publisher evidence.
+- 10d5989: Every extension is configured on its own page (`/admin/plugins/extensions/<name>`,
+  `/plugins/extensions/<name>`), whatever plugin ships it: the plugin pages lose their 扩展 tab, and
+  an old `?tab=extension` link goes on to the extension page with its query and hash. The platform
+  plugin page's tabs are 组件 · 权限 · 版本 · 范围 (the new 权限 tab shows where the version runs, its
+  declared permissions and each version's approval; `?tab=orgs` reads as 范围). On an extension page
+  a setup guide that names a capability sits in that capability's section, after its fields, and
+  every other field is in one section named 配置 on both levels (共用设置 is gone). The platform
+  plugin update's result names the plugin, and the Platform tool's handoff for a revision waiting
+  for consent opens the extension page.
+- 9645d32: Remove the legacy extension permission snapshots. Catalog and extension administration read
+  revision grants, and the admin extension view batches its grant and scope reads. The inventory
+  reports actual replica placements under `placements`, with the `placement` of each revision. Stop
+  all serving replicas before running the migrations for this release.
+- c2b89ae: Require the reviewed per-realm full-access acknowledgement before confirming a catalog import,
+  applying a platform plugin update, or approving an installed revision.
+- ba78f0b: Let super admins restore selected revoked permission keys from the installed extension's permission review.
+- 06a3507: Require a new extension permission review before a plugin's catalog scope can reach
+  organizations beyond its revision grant.
+- 34a2385: A review that would reopen a revoked grant without the full access the host forces is refused
+  with the restore command, like one that carries every key, and the bootstrap approval skips such
+  an entry unless `--restore` names it. A generation the restore brings back to serving is granted
+  and audited as an approval (`extension.permissions_approved`) with its database login wanted
+  active. A confirm whose revision a replica granted and promoted automatically meanwhile binds
+  the approval it was prepared against. On an isolation host, init refuses to start with an
+  isolation-host overlay from an earlier release: rerun `docker/isolation-host/setup.sh compose`.
+- Updated dependencies [f88be7d]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.107
+
 ## 0.1.0-rc.152
 
 ### Minor Changes
