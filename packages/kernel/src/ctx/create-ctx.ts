@@ -43,6 +43,8 @@ import {
   PEOPLE_KEY,
   type PeopleCtx,
   POLICY_HOOK_KEY_PREFIX,
+  PRIVATE_ENDPOINT_KEY_PREFIX,
+  permissionKeys,
   type RouteCaller,
   resolveUiSlots,
   SETUP_CHECK_ID_RE,
@@ -120,7 +122,7 @@ import {
 import { guardDb } from "./guard-db.js";
 import { createKv } from "./kv.js";
 import { createLock } from "./lock.js";
-import { createExtensionNet, type ExtensionNetServices } from "./net.js";
+import { createExtensionNet, type ExtensionNetServices, type KernelExtensionNet } from "./net.js";
 import { createQueue } from "./queue.js";
 import { createSecrets, type Keyring } from "./secrets.js";
 
@@ -522,7 +524,8 @@ async function recordDenial(deps: KernelDeps, plugin: string, item: string): Pro
 export type UiResolution = ReturnType<typeof resolveUiSlots>;
 
 /** 内核视角的插件 ctx：插件契约之外还带宿主要用的登记信息与关闭方法。 */
-export type KernelExtensionContext = ExtensionContext & {
+export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
+  net: KernelExtensionNet;
   /** 本实例的登记账（C17）：每次登记记一笔，撤销时逐项撤销。 */
   ledger: RegistrationLedger;
   hasEffectQueue(name: string): boolean;
@@ -670,6 +673,10 @@ export function createExtensionContext(
   const tag = (fields?: Record<string, unknown>) => ({ ...fields, plugin: name });
   let closing: Promise<void> | undefined;
   const perms = manifest.permissions ?? {};
+  const privateEndpointKeys =
+    perms.net && new Set(permissionKeys({ permissions: { net: perms.net } }));
+  const privateEndpointDeclared = (alias: string): boolean =>
+    privateEndpointKeys?.has(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`) === true;
   /** Denial audits being written (close waits for them, so none outlives the ctx). */
   const audits = new Set<Promise<void>>();
   const deny = (item: string): never => {
@@ -1727,10 +1734,20 @@ export function createExtensionContext(
         };
       },
     },
-    // the kernel's guarded client for person-supplied URLs, no permission needed; without the
-    // services (a ctx built alone in a test) it refuses rather than reaching the network unguarded
+    // A private endpoint alias requires both its declaration and its revision grant.
     net: deps.net
-      ? createExtensionNet({ ...deps.net, log: deps.log, plugin: name, signal: lifecycle.signal })
+      ? createExtensionNet({
+          ...deps.net,
+          log: deps.log,
+          plugin: name,
+          signal: lifecycle.signal,
+          privateEndpointDeclared,
+          privateEndpointDenied: (alias) => refuse(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`),
+          privateEndpointGranted: async (alias) => {
+            const key = `${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`;
+            return lease !== undefined && (await lease.check(key)) && { signal: leaseSignal(key) };
+          },
+        })
       : {
           async fetch() {
             throw new Error(`plugin ${name}: ctx.net is not available`);

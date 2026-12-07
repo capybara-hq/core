@@ -268,8 +268,8 @@ export interface PermissionReviewView {
    * Private endpoints beside the review (deployment config, not part of its hash): `declared`,
    * per alias the revision declares (`permissions.net.privateEndpoints`), the origin this
    * deployment's `net.privateEndpoints.<alias>` grants the plugin, or null when that alias is not
-   * configured for it; `undeclared`, the aliases that list the plugin without its declaring them,
-   * admitted in shadow mode only (the enforcing cutover, plan task 1.5a, no longer admits them).
+   * configured for it; `undeclared`, the aliases that list the plugin without a matching
+   * declaration. The kernel refuses requests through those aliases.
    */
   privateEndpoints: PrivateEndpointReview;
   /** Display names of the organizations in a named target approval scope. */

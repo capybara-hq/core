@@ -6,6 +6,7 @@ import {
   extensionPointRefs,
   OBJECT_STORE_EXTENSION_POINT,
   type ObjectStore,
+  PRIVATE_ENDPOINT_KEY_PREFIX,
 } from "@capybara-hq/plugin-sdk";
 import { ClientBuilds } from "../client/client-builds.service.js";
 import type { KernelConfig } from "../config/schema.js";
@@ -16,7 +17,8 @@ import { type ExtensionCli, openExtensionCli } from "../extensions/cli.js";
 import { assertSecretsReachable } from "../extensions/host.js";
 import { importExtensionModule, matchesSection } from "../extensions/instance.js";
 import { installedExtensionTier } from "../extensions/isolated/tier.js";
-import type { PermissionSet } from "../extensions/permission-set.js";
+import { type PermissionSet, permissionKeys } from "../extensions/permission-set.js";
+import { type RevisionDecision, revisionServingKeys } from "../extensions/revision-approvals.js";
 import { packageRootOf, syncPackage } from "../extensions/sync.js";
 import type { KernelLogger } from "../log.js";
 import { packagePath } from "../packages/tgz.js";
@@ -85,11 +87,25 @@ export async function loadCliObjectStore(
     return { store: undefined, reason: "no object-store extension is declared or installed" };
   }
   // the replicas' admission: each revision by its own grant
-  const decisions = await cli.declaredAdmission();
   const reasons: string[] = [];
+  const decisions =
+    providers.length === 0
+      ? []
+      : await cli.declaredAdmission().catch((err: unknown) => {
+          log.warn("the CLI could not read the config-declared extension grants", { err });
+          reasons.push("the config-declared object stores' revision grants could not be read");
+          return undefined;
+        });
   /** Runs `setup` with the restricted context; the store it provided, or undefined (reason noted). */
-  const setUp = async (manifest: ExtensionManifest, config: unknown) => {
+  const setUp = async (
+    manifest: ExtensionManifest,
+    config: unknown,
+    permissions: PermissionSet,
+    grant: RevisionDecision,
+  ) => {
     const name = manifest.name;
+    const declared = new Set(permissionKeys(permissions));
+    const served = revisionServingKeys(permissions, grant);
     let store: ObjectStore | undefined;
     const ctx = new Proxy(
       {
@@ -109,6 +125,10 @@ export async function loadCliObjectStore(
           },
           log,
           plugin: name,
+          privateEndpointDeclared: (alias) =>
+            declared.has(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`),
+          privateEndpointGranted: (alias) =>
+            served.has(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`) && {},
           signal: new AbortController().signal,
         }),
       },
@@ -130,13 +150,13 @@ export async function loadCliObjectStore(
     if (!store) reasons.push(`${name} provided no object store`);
     return store;
   };
-  for (const provider of providers) {
+  for (const provider of decisions === undefined ? [] : providers) {
     const name = provider.manifest.name;
     if (provider.isolated) {
       reasons.push(`${name} requires isolated execution`);
       continue;
     }
-    const decision = decisions.find((d) => d.plugin === name);
+    const decision = decisions?.find((d) => d.plugin === name);
     if (decision?.action === "pending") {
       reasons.push(`${name} awaits permission approval`);
       continue;
@@ -146,7 +166,24 @@ export async function loadCliObjectStore(
       reasons.push(`${name} is not configured (pending deployment config)`);
       continue;
     }
-    const store = await setUp(provider.manifest, cli.deploymentConfigs.get(name) ?? {});
+    let grant: RevisionDecision;
+    try {
+      grant = await cli.revisionApprovals.decideRevision(provider.facts);
+    } catch (err) {
+      log.warn("the CLI could not read an object store's revision grant", { plugin: name, err });
+      reasons.push(`${name} could not read its revision grant`);
+      continue;
+    }
+    if (!grant.wouldServe) {
+      reasons.push(`${name} awaits permission approval (${grant.status})`);
+      continue;
+    }
+    const store = await setUp(
+      provider.manifest,
+      cli.deploymentConfigs.get(name) ?? {},
+      provider.permissions,
+      grant,
+    );
     if (store) return { store };
   }
   for (const d of installed) {
@@ -221,7 +258,7 @@ export async function loadCliObjectStore(
       reasons.push(`${d.name} is not configured (pending deployment config)`);
       continue;
     }
-    const store = await setUp(manifest, config.value);
+    const store = await setUp(manifest, config.value, set, grant);
     if (store) return { store };
   }
   return { store: undefined, reason: reasons.join("; ") };

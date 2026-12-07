@@ -14,7 +14,8 @@ import {
  * custody"): named private destinations a super admin grants to named plugins. A request through
  * `ctx.net.fetch` made outside an organization (no `orgId`) to exactly an alias's origin (scheme,
  * host and port), under its path prefix and with one of its methods, by a plugin the alias names,
- * may reach the private addresses that origin resolves to. The address checks still run at
+ * may reach the private addresses that origin resolves to when the revision grant serves the
+ * declared alias key. The address checks still run at
  * resolution and the connection is pinned to the checked addresses; link-local and cloud metadata
  * addresses stay refused; loopback only when the alias sets `allowLoopback`; the isolation tier's
  * Engine API proxy (`extensionHost.isolation.engineUrl`) never. An alias request never uses
@@ -120,29 +121,50 @@ const METHOD_OVERRIDE_HEADERS = ["x-http-method-override", "x-http-method", "x-m
 /** The alias that admits a request, as the `NetPolicy.privateEndpoint` it needs. */
 export type PrivateEndpointMatch = { alias: string; origin: string; allowLoopback: boolean };
 
+export class UndeclaredPrivateEndpointError extends NetDeniedError {
+  constructor(
+    host: string,
+    readonly aliases: string[],
+  ) {
+    super(
+      "net.private_address",
+      host,
+      `Access to ${host} is refused: the extension does not declare the private endpoint alias ${aliases.join(", ")}.`,
+    );
+  }
+}
+
 /**
- * The alias admitting `plugin`'s `method` request to `url`, or undefined when no alias granted to
- * the plugin has the URL's origin (the request is then judged like any other). Throws
- * {@link NetDeniedError} `net.private_address` when an alias granted to the plugin has the origin
- * but none admits the path or method: the destination is private and only the alias reaches it.
+ * Configured aliases matching `plugin`'s request to `url`, ordered as configured. Returns an empty list when no alias listing
+ * the plugin has the URL's origin. The caller must check the revision grant before using the
+ * match. Throws `net.private_address` when the plugin is listed for the origin but no declared
+ * alias admits the path or method.
  */
-export function matchPrivateEndpoint(
+export function matchPrivateEndpoints(
   endpoints: Readonly<Record<string, PrivateEndpoint>>,
   plugin: string,
   url: string,
   method: string,
   headers?: RequestInit["headers"],
-): PrivateEndpointMatch | undefined {
+  declared?: (alias: string) => boolean,
+): PrivateEndpointMatch[] {
   let target: URL;
   try {
     target = new URL(url);
   } catch {
-    return undefined;
+    return [];
   }
-  const granted = Object.entries(endpoints).filter(
+  const candidates = Object.entries(endpoints).filter(
     ([, e]) => e.plugins.includes(plugin) && sameOrigin(e.origin, target.origin),
   );
-  if (granted.length === 0) return undefined;
+  if (candidates.length === 0) return [];
+  const granted = declared ? candidates.filter(([alias]) => declared(alias)) : candidates;
+  if (granted.length === 0) {
+    throw new UndeclaredPrivateEndpointError(
+      normalizeHost(target.hostname),
+      candidates.map(([alias]) => alias),
+    );
+  }
   const m = method.toUpperCase();
   const ambiguous = ambiguousPath(target.pathname);
   const h = new Headers(headers);
@@ -151,13 +173,15 @@ export function matchPrivateEndpoint(
   const overridden =
     METHOD_OVERRIDE_HEADERS.some((name) => h.has(name)) ||
     [...target.searchParams.keys()].some((k) => k.toLowerCase() === "_method");
+  const matches: PrivateEndpointMatch[] = [];
   for (const [alias, e] of granted) {
     const prefixed = e.pathPrefix.replace(/\/+$/, "") !== "";
     if (prefixed && ambiguous) continue;
     if (!underPrefix(target.pathname, e.pathPrefix)) continue;
     if (e.methods !== undefined && (!e.methods.includes(m) || overridden)) continue;
-    return { alias, origin: target.origin, allowLoopback: e.allowLoopback };
+    matches.push({ alias, origin: target.origin, allowLoopback: e.allowLoopback });
   }
+  if (matches.length > 0) return matches;
   const host = normalizeHost(target.hostname);
   const names = granted.map(([alias]) => alias).join(", ");
   throw new NetDeniedError(
@@ -223,10 +247,7 @@ export function aliasNetPolicy(
 export type PrivateEndpointReview = {
   /** Each declared alias with the origin this deployment's alias of that name grants the plugin. */
   declared: { alias: string; origin: string | null }[];
-  /**
-   * Aliases that list the plugin but that it does not declare: admitted in shadow mode only. From
-   * the enforcing cutover (plan task 1.5a) they no longer admit it.
-   */
+  /** Aliases that list the plugin but cannot admit it because its revision does not declare them. */
   undeclared: { alias: string; origin: string }[];
 };
 

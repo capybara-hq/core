@@ -1249,7 +1249,9 @@ describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own
     expect(await screen.findByText(line)).toBeTruthy();
     // and, once the revision's review is read, the aliases it does not declare (#1536)
     expect(
-      await screen.findByText(/1 private endpoint alias lists it without its declaring them/),
+      await screen.findByText(
+        /1 private endpoint alias lists this plugin.*refuses requests through undeclared aliases/,
+      ),
     ).toBeTruthy();
     expect(screen.getByRole("link", { name: need.confirm }).getAttribute("href")).toBe(
       "/admin/plugins/extensions/crm-ext/permissions",

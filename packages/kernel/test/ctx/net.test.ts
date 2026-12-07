@@ -111,6 +111,8 @@ function makeNet(signal: AbortSignal = new AbortController().signal) {
     allowances,
     log: { warn: (msg, fields) => warnings.push({ msg, fields }) },
     plugin: "connector-test",
+    privateEndpointDeclared: () => false,
+    privateEndpointGranted: () => false,
     signal,
     seams: {
       lookup,

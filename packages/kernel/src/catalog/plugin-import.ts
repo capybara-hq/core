@@ -251,8 +251,8 @@ export interface PluginReviewExtension {
   /**
    * The private endpoint aliases (#1536): per alias the revision declares, the origin this
    * deployment configures for the plugin (null: not configured), and the aliases that list the
-   * plugin without its declaring them (admitted in shadow mode only). Deployment config, not part
-   * of the review: never in `reviewHash`, not stored with the staging, recomputed on every read.
+   * plugin without a matching declaration. The kernel refuses requests through those aliases.
+   * This deployment configuration is recomputed on every read, outside the staged review hash.
    */
   privateEndpoints?: PrivateEndpointReview;
 }

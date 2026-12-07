@@ -1,8 +1,12 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { type ExtensionContext, PRIVATE_ENDPOINT_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
 import {
   prepareRlsTestDb,
   registerTestExtensionNames,
@@ -19,6 +23,7 @@ import {
 } from "../../src/extensions/isolated/configured-package.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { createLogger } from "../../src/log.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
@@ -129,22 +134,38 @@ it("activates an isolated declaration in split database mode on its provisioned 
   const archive = join(root, "fixture.tgz");
   const evaluated = join(root, "evaluated");
   const name = "isolated-split";
-  const revision = vi
-    .mocked(isolatedRevision)
-    .mockImplementation(async ({ manifest }) => ({ ...manifest, setup() {} }));
+  const version = "1.0.0";
+  const alias = "fixture";
+  const key = `${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`;
+  const server = createServer((_req, res) => res.end("configured endpoint"));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  let ctx: ExtensionContext | undefined;
+  // The host loads the real archive and opens its lease. Only the sandbox adapter is substituted.
+  const revision = vi.mocked(isolatedRevision).mockImplementation(async ({ manifest }) => ({
+    ...manifest,
+    setup(context) {
+      ctx = context;
+    },
+  }));
   revision.mockClear();
   let app: Awaited<ReturnType<typeof startKernelApp>> | undefined;
   try {
-    await writeFile(
-      archive,
-      await pluginTgz({
-        manifest: { name },
-        extension: {
-          entry: `import { writeFileSync } from "node:fs";
+    const bytes = await pluginTgz({
+      manifest: { name, version },
+      extension: {
+        manifest: {
+          permissions: {
+            net: {
+              privateEndpoints: [{ alias, purpose: { en: "Test endpoint", zh: "测试端点" } }],
+            },
+          },
+        } as never,
+        entry: `import { writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(evaluated)}, "loaded");`,
-        },
-      }),
-    );
+      },
+    });
+    await writeFile(archive, bytes);
     await registerTestExtensionNames([name]);
     const base = runConfig(
       { pg: postgres.url, redis: redis.url },
@@ -160,6 +181,7 @@ writeFileSync(${JSON.stringify(evaluated)}, "loaded");`,
           },
         },
         roles: ["api"],
+        net: { privateEndpoints: { [alias]: { origin, plugins: [name], allowLoopback: true } } },
       },
     );
     const config = { ...base, db: await prepareRlsTestDb({ ...base.db, rls: "enforce" }) };
@@ -183,7 +205,31 @@ writeFileSync(${JSON.stringify(evaluated)}, "loaded");`,
     untrack?.();
     expect(host.trackedDbPools(name)).toBe(tracked);
     await expect(readFile(evaluated)).rejects.toMatchObject({ code: "ENOENT" });
+
+    if (!ctx) throw new Error("The host must create a context for the archive");
+    const target = `${origin}/probe`;
+    const net = ctx.net;
+    expect(await (await net.fetch(target)).text()).toBe("configured endpoint");
+    const sha512 = createHash("sha512").update(bytes).digest("hex");
+    const revocations = app.get(ExtensionRevocations);
+    const identity = { plugin: name, version, sha512 };
+    await revocations.revokeKeys(identity, [key], { accountId: null });
+    await expect
+      .poll(
+        async () => {
+          try {
+            await net.fetch(target);
+            return undefined;
+          } catch (error) {
+            return error;
+          }
+        },
+        { timeout: 5_000 },
+      )
+      .toMatchObject({ name: "ExtensionPermissionError" });
   } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     if (app) await closeKernelApp(app);
     revision.mockReset();
     await Promise.all([postgres.stop(), redis.stop(), rm(root, { recursive: true, force: true })]);
