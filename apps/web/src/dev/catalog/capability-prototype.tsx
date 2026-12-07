@@ -108,10 +108,10 @@ const adminGroups: SidebarNavGroup[] = [
   },
 ];
 
-function orgFeatureNav(member: boolean): SettingsNavGroup[] {
+function orgPersonalizeNav(member: boolean): SettingsNavGroup[] {
   return [
     {
-      group: "功能",
+      group: "个性化",
       items: [
         ...(!member ? [{ id: "org-market", label: "市场", href: proto("org-market") }] : []),
         { id: "plugins", label: "插件", href: fixture(member ? "member-plugins" : "org-plugins") },
@@ -120,17 +120,10 @@ function orgFeatureNav(member: boolean): SettingsNavGroup[] {
           label: "扩展",
           href: proto(member ? "member-extensions" : "org-extensions"),
         },
-        { id: "agents", label: "智能体", href: fixture("member-agents") },
         { id: "skills", label: "技能", href: fixture("member-skills") },
         { id: "connectors", label: "连接器", href: fixture("member-connectors") },
-        { id: "capabilities", label: "能力", href: proto(member ? "member-channels" : "org") },
       ],
     },
-  ];
-}
-
-function orgCapabilityNav(member: boolean): SettingsNavGroup[] {
-  return [
     {
       group: "能力",
       items: [
@@ -251,7 +244,10 @@ function ExtensionList({ org = false, member = false }: { org?: boolean; member?
           ? {
               title: "扩展",
               description: "查看本组织可用的扩展。",
-              path: [{ label: "功能", href: proto(member ? "member" : "org") }, { label: "扩展" }],
+              path: [
+                { label: "个性化", href: proto(member ? "member" : "org") },
+                { label: "扩展" },
+              ],
             }
           : platformHead("扩展", "查看扩展的运行状态、能力与所属插件包。")),
         search: { label: "搜索扩展、插件包或能力", value: search, onChange: setSearch },
@@ -264,7 +260,7 @@ function ExtensionList({ org = false, member = false }: { org?: boolean; member?
             }),
       }}
       {...(org
-        ? { sectionNav: { nav: orgFeatureNav(member), active: "extensions" } }
+        ? { sectionNav: { nav: orgPersonalizeNav(member), active: "extensions" } }
         : {
             callout: {
               tone: "warn" as const,
@@ -451,7 +447,7 @@ function Market({ sources = false, org = false }: { sources?: boolean; org?: boo
             }),
         search: { label: sources ? "搜索来源" : "搜索插件", value: search, onChange: setSearch },
       }}
-      {...(org ? { sectionNav: { nav: orgFeatureNav(false), active: "org-market" } } : {})}
+      {...(org ? { sectionNav: { nav: orgPersonalizeNav(false), active: "org-market" } } : {})}
     >
       <DataTable columns={columns} rows={rows} rowKey={(row) => row.name} label={title} />
     </ListPage>
@@ -616,7 +612,7 @@ function OrgDirectory() {
     <DetailPage
       header={{
         title: "成员",
-        path: [{ label: "功能", href: proto("org") }, { label: "组织" }, { label: "成员" }],
+        path: [{ label: "个性化", href: proto("org") }, { label: "组织" }, { label: "成员" }],
         tabs: [
           { id: "members", label: "成员", href: fixture("org-members") },
           { id: "directory", label: "通讯录同步", href: proto("org-directory") },
@@ -636,13 +632,13 @@ function OrgCapability({ id, member = false }: { id: CapabilityId; member?: bool
     : id === "channels"
       ? "查看本组织已接入的消息渠道。"
       : PROVIDER_FIXTURES[id].description;
-  const nav = [...orgFeatureNav(member), ...orgCapabilityNav(member)];
+  const nav = orgPersonalizeNav(member);
   return (
     <SettingsPage
       header={{
-        title: "能力",
+        title: "个性化",
         description,
-        path: [{ label: "功能", href: proto(member ? "member" : "org-market") }, { label: "能力" }],
+        path: [{ label: "个性化" }],
         ...(web ? { tabs: webTabs(true), activeTab: id } : {}),
       }}
       nav={nav}
@@ -795,7 +791,7 @@ export function CapabilityPrototypeCatalog({ view }: { view: CapabilityPrototype
           primary: [
             navItem("agents", "智能体", "agent", fixture("member-agents")),
             navItem("automations", "自动化", "clock", fixture("member-automations")),
-            navItem("personalize", "功能", "sliders", proto(member ? "member" : "org")),
+            navItem("personalize", "个性化", "sliders", proto(member ? "member" : "org")),
           ],
         }
       : {
