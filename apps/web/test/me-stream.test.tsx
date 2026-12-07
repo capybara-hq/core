@@ -205,6 +205,8 @@ describe("hintKeys", () => {
         k.modelsCatalog(),
         k.agentTemplates(),
         k.orgExtensions(),
+        k.capabilityProviders(),
+        d.capabilityProviders(),
       ]),
     );
     expect(hintKeys("o1", "platform-inbox")).toEqual([
@@ -294,6 +296,8 @@ describe("useInvalidationStream", () => {
         k.modelsCatalog(),
         k.agentTemplates(),
         k.orgExtensions(),
+        k.capabilityProviders(),
+        keys.deployment().capabilityProviders(),
       ]
         .map((x) => JSON.stringify(x))
         .sort(),

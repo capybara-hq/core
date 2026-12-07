@@ -11,6 +11,7 @@ import {
   dayIn,
   rangeBounds,
 } from "../automation-calendar";
+import { canReadOrgSurface } from "../capability-routes";
 import {
   type CatalogItem,
   ownerOrgOf,
@@ -1368,7 +1369,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     // the marketplace entries (the Marketplace tab; a 404 when browsing is off) and the default
     // providers (a section). Guests read nothing here.
     queries: ({ orgId, me }) =>
-      orgId === null || !atLeast(me, "member")
+      !canReadOrgSurface(me, orgId, "member")
         ? []
         : !atLeast(me, "admin")
           ? [q(orgCatalogQuery(orgId)), q(orgExtensionsQuery(orgId))]
@@ -1387,7 +1388,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     // installs (the installed section; `org.extensions.manage`). The extension's own reads belong
     // to its page; Permissions reads the extensions, Versions the item.
     queries: ({ orgId, me, params }) =>
-      orgId === null || params.itemId === undefined || !atLeast(me, "member")
+      params.itemId === undefined || !canReadOrgSurface(me, orgId, "member")
         ? []
         : [
             q(orgCatalogItemQuery(orgId, params.itemId)),
@@ -1400,7 +1401,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     // details (this person's credential status; `connectors.use`)
     // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
     then: async ({ orgId, me, params }, qc) => {
-      if (orgId === null || params.itemId === undefined || !atLeast(me, "member")) return;
+      if (params.itemId === undefined || !canReadOrgSurface(me, orgId, "member")) return;
       const list = qc.getQueryData<{ connectors: ConnectorSummary[] }>(
         connectorsQuery(orgId).queryKey,
       );
@@ -1424,7 +1425,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     // page after the review) and the item's components (the descriptions of its skills and agent
     // templates).
     queries: ({ orgId, me, params }) =>
-      orgId === null || params.itemId === undefined || !atLeast(me, "admin")
+      params.itemId === undefined || !canReadOrgSurface(me, orgId, "admin")
         ? []
         : [
             q(orgCatalogItemQuery(orgId, params.itemId)),
@@ -1439,12 +1440,12 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     // and its capability sections' state; an org admin also its org configuration and the
     // directory sync state, which a member never reads (org admins' routes).
     queries: ({ orgId, me, params }) =>
-      orgId === null || params.name === undefined || !atLeast(me, "member")
+      params.name === undefined || !canReadOrgSurface(me, orgId, "member")
         ? []
         : [q(orgExtensionsQuery(orgId))],
     // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
     then: async ({ orgId, me, params }, qc) => {
-      if (orgId === null || params.name === undefined || !atLeast(me, "member")) return;
+      if (params.name === undefined || !canReadOrgSurface(me, orgId, "member")) return;
       const ext = qc
         .getQueryData<{ extensions: OrgExtension[] }>(orgExtensionsQuery(orgId).queryKey)
         ?.extensions.find((e) => e.plugin === params.name);
@@ -1495,7 +1496,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/settings/models",
     queries: ({ orgId, me }) =>
-      orgId === null || !atLeast(me, "admin")
+      !canReadOrgSurface(me, orgId, "admin")
         ? []
         : [
             q(orgPurposesQuery(orgId)),
@@ -1507,7 +1508,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/settings/models/[plugin]",
     queries: ({ orgId, me }) =>
-      orgId === null || !atLeast(me, "admin")
+      !canReadOrgSurface(me, orgId, "admin")
         ? []
         : [q(modelsCatalogQuery(orgId)), q(orgExtensionsQuery(orgId)), q(orgPurposesQuery(orgId))],
   },
@@ -1791,6 +1792,7 @@ const underPrefix = (pattern: string, prefix: string) =>
  */
 export const MEMBER_READABLE_ON_TOUCH = [
   "/plugins/[itemId]",
+  "/plugins/extensions",
   "/plugins/extensions/[name]",
 ] as const;
 
