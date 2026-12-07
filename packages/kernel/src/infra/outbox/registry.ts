@@ -36,12 +36,6 @@ const EXTERNAL_CALL_OPTS = {
  * name without one does not type-check as an `OutboxJobName` (`add` does not check it at runtime).
  */
 export const OUTBOX_JOBS = {
-  "capability-availability-invalidation": {
-    queue: "cap-kernel-maintenance",
-    processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    idempotent: "Publishes a content-free hint. Each receiver reads the latest committed policy.",
-    opts: { attempts: 10, backoff: { type: "exponential", delay: 2000 }, removeOnComplete: true },
-  },
   "extension-queue-effect": {
     queue: "cap-kernel-maintenance",
     processedIn: "packages/kernel/src/infra/outbox/outbox.dispatcher.ts",

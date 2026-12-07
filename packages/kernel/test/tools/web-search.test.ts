@@ -9,6 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { CapabilityAvailability } from "../../src/extensions/capability-availability.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { OrgOverrides } from "../../src/extensions/org-overrides.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
@@ -454,4 +455,19 @@ describe("WebSearch: availability", () => {
     expect(ra).toContain("fake-web result 1");
     expect(rb).toContain("fake-web-2 result 1");
   });
+});
+
+it("switches providers at search dispatch while preserving the saved org choice", async () => {
+  await enable(orgId, "fake-web");
+  await enable(orgId, "fake-web-2");
+  const points = k.app.get(ExtensionPointDefaults);
+  const policy = k.app.get(CapabilityAvailability);
+  await withOrgScope(orgId, () => points.setDefault(orgId, "web-search", "fake-web", ownerId));
+  await policy.setPlatform("web-search", "fake-web", false, ownerId);
+  try {
+    expect((await searchOnce("policy fallback")).content).toContain("fake-web-2 result 1");
+  } finally {
+    await policy.setPlatform("web-search", "fake-web", true, ownerId);
+  }
+  expect((await searchOnce("policy restored")).content).toContain("fake-web result 1");
 });

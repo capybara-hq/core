@@ -28,14 +28,15 @@ async function at(replica: 0 | 1, method: string, path: string, body?: Record<st
 beforeAll(async () => {
   harness = await createDualReplicaHarness({
     config: { db: { rls: "enforce" } },
-    roles: [["api"], ["api", "worker"]],
-    extensions: [fakeExtensionEntry("fake-context")],
+    roles: [["api"], ["api"]],
+    extensions: [fakeExtensionEntry("fake-web")],
   });
   raw = createDb(harness.dbUrl, 1);
   await accountsFor(kernelDb(raw)).createLocal({
     login: "policy-owner",
     password: PW,
     displayName: "Policy Owner",
+    superAdmin: true,
   });
   const login = await at(0, "POST", "/api/v1/auth/login", { login: "policy-owner", password: PW });
   expect(login.status).toBe(200);
@@ -50,18 +51,16 @@ afterAll(async () => {
   await harness?.stop();
 });
 
-it("refetches a committed change on replica B after the worker delivers the owed invalidation", async () => {
+it("refetches a committed change on replica B and receives the after-commit hint without a worker", async () => {
   const created = await at(0, "POST", "/api/v1/orgs", { name: "Policy Org" });
   expect(created.status).toBe(201);
   const { org } = (await created.json()) as { org: { id: string } };
   const prefix = `/api/v1/orgs/${org.id}`;
-  const enabled = await at(0, "PUT", `${prefix}/extensions/fake-context`, { enabled: true });
-  expect(enabled.status).toBe(200);
-  const path = `${prefix}/capability-availability/context`;
+  const path = "/api/v1/admin/capability-availability/web-search";
   const before = await at(1, "GET", path);
   expect(before.status).toBe(200);
   expect(await before.json()).toEqual({
-    providers: [{ point: "context", extension: "fake-context", enabled: true, effective: true }],
+    providers: [{ point: "web-search", extension: "fake-web", enabled: true, effective: true }],
   });
 
   const otherResponse = await at(0, "POST", "/api/v1/orgs", { name: "Other Policy Org" });
@@ -74,7 +73,7 @@ it("refetches a committed change on replica B after the worker delivers the owed
   try {
     expect(stream.status).toBe(200);
     const offset = stream.messages.length;
-    const changed = await at(0, "PUT", `${path}/fake-context`, { enabled: false });
+    const changed = await at(0, "PUT", `${path}/fake-web`, { enabled: false });
     expect(changed.status).toBe(200);
     await stream.until(
       (messages) =>
@@ -82,15 +81,17 @@ it("refetches a committed change on replica B after the worker delivers the owed
           .slice(offset)
           .some((m) => m.event === "hint" && m.data === '{"kind":"capabilities"}'),
       10_000,
-      "capability invalidation from the committed outbox job",
+      "after-commit capability hint across replicas",
     );
     const after = await at(1, "GET", path);
     expect(after.status).toBe(200);
     expect(await after.json()).toEqual({
-      providers: [
-        { point: "context", extension: "fake-context", enabled: false, effective: false },
-      ],
+      providers: [{ point: "web-search", extension: "fake-web", enabled: false, effective: false }],
     });
+    await kernelDb(raw)
+      .insertInto("org_capability_denials")
+      .values({ org_id: org.id, point: "context", extension: "test-context" })
+      .execute();
     await raw.transaction().execute(async (tx) => {
       await sql`SET LOCAL ROLE capybara_runtime`.execute(tx);
       await sql`SELECT set_config('capybara.rls', 'enforce', true),

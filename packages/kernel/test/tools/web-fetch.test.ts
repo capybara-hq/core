@@ -11,6 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { CapabilityAvailability } from "../../src/extensions/capability-availability.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { OrgOverrides } from "../../src/extensions/org-overrides.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
@@ -467,4 +468,26 @@ describe("WebFetch: approval", () => {
     expect(callsOf(url, "fake-web")).toBe(1);
     expect(callsOf(url, "fake-web-2")).toBe(1);
   });
+});
+
+it("switches providers before checking the page cache and restores the saved org choice", async () => {
+  await enable(orgId, "fake-web");
+  await enable(orgId, "fake-web-2");
+  const points = k.app.get(ExtensionPointDefaults);
+  const policy = k.app.get(CapabilityAvailability);
+  await withOrgScope(orgId, () => points.setDefault(orgId, "web-fetch", "fake-web", ownerId));
+  const pages: Extracted[] = [];
+  const builtin = tool(pages);
+  const input = { url: unique(), prompt: "Read" };
+  await builtin.run(input, callCtx());
+  await policy.setPlatform("web-fetch", "fake-web", false, ownerId);
+  try {
+    await builtin.run(input, callCtx());
+    expect(pages[1]?.page.markdown).toContain("# Page from fake-web-2");
+    expect(callsOf(input.url, "fake-web-2")).toBe(1);
+  } finally {
+    await policy.setPlatform("web-fetch", "fake-web", true, ownerId);
+  }
+  await builtin.run(input, callCtx());
+  expect(pages[2]?.page.markdown).toContain("# Page from fake-web\n");
 });

@@ -6,32 +6,17 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { currentScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import { OutboxService } from "../infra/outbox/outbox.service.js";
-import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
+import { orgCapsTopic, PLATFORM_CAPS_TOPIC } from "../invalidation/hints.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { enabledExtensionsQuery } from "./enabled.js";
 import { platformAllowsCapability } from "./platform-capability-policy.js";
 import { ExtensionPointServing, ExtensionPointServingModule } from "./point-serving.js";
 import { ExtensionRegistry, ExtensionRegistryModule } from "./registry.js";
 
-export const CAPABILITY_INVALIDATION_JOB = "capability-availability-invalidation";
-export type CapabilityInvalidationJobData = { orgId?: string };
-
-// Existing controls for login sources, org previewer IDs and org trigger sources are
-// independent already. Object storage, connector protocols and counters have no policy switch.
-const platformPoints = new Set([
-  "channel",
-  "context",
-  "conversation-target",
-  "device-provider",
-  "directory",
-  "file-preview",
-  "model-provider",
-  "trigger-source",
-  "web-fetch",
-  "web-search",
-  "push-provider",
-]);
-const orgPoints = new Set(["context"]);
+// Add points in the same change that enforces the switch at dispatch.
+const platformPoints = new Set(["push-provider", "web-fetch", "web-search"]);
+const orgPoints = new Set<string>();
 
 export interface CapabilityProviderView {
   point: string;
@@ -61,13 +46,15 @@ export class CapabilityAvailability {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
     @Inject(ExtensionPointServing) private readonly serving: ExtensionPointServing,
-    @Inject(OutboxService) private readonly outbox: OutboxService,
+    @Inject(InvalidationHints) private readonly hints: InvalidationHints,
   ) {}
 
+  /** Applies only the platform deny policy. Also require existing admission and eligibility. */
   platformAllows(point: string, extension: string): Promise<boolean> {
     return platformAllowsCapability(this.kdb.db, point, extension);
   }
 
+  /** Applies both deny policies. Also require existing admission and eligibility for the org. */
   async orgAllows(orgId: string, point: string, extension: string): Promise<boolean> {
     if (!canReadOrg(orgId)) return false;
     const row = await this.kdb.db
@@ -210,7 +197,7 @@ export class CapabilityAvailability {
     actorId: string,
   ): Promise<CapabilityProviderView> {
     if (!(await this.eligibleProviders(scope, point, extension)).includes(extension)) {
-      throw new ApiError("validation_failed", "No eligible provider for this point and extension");
+      await this.refuseIneligible(scope, point, extension);
     }
     const orgId = scope.kind === "org" ? scope.orgId : undefined;
     if (await this.writePreference(point, extension, enabled, orgId)) {
@@ -222,18 +209,10 @@ export class CapabilityAvailability {
         target: extension,
         detail: { point, extension, enabled },
       });
-      const { rows } = await sql<{
-        xact: string;
-      }>`SELECT pg_current_xact_id()::text AS xact`.execute(db);
-      const xact = rows[0]?.xact;
-      if (xact === undefined) throw new Error("No transaction ID for capability invalidation");
-      await this.outbox.add<CapabilityInvalidationJobData>({
-        queue: MAINTENANCE_QUEUE_NAME,
-        name: CAPABILITY_INVALIDATION_JOB,
-        jobId: `capability-availability-${orgId ?? "platform"}-${xact}`,
-        data: orgId === undefined ? {} : { orgId },
-        ...(orgId === undefined ? {} : { orgId }),
-      });
+      this.hints.publishAfterCommit(
+        [orgId === undefined ? PLATFORM_CAPS_TOPIC : orgCapsTopic(orgId)],
+        { kind: "capabilities" },
+      );
     }
     return {
       point,
@@ -241,6 +220,50 @@ export class CapabilityAvailability {
       enabled,
       effective: enabled && (orgId === undefined || (await this.platformAllows(point, extension))),
     };
+  }
+
+  private async refuseIneligible(
+    scope: PolicyScope,
+    point: string,
+    extension: string,
+  ): Promise<never> {
+    const current = this.registry.current(extension);
+    const installed = await this.kdb.db
+      .selectFrom("extension_installs")
+      .select("desired_state")
+      .where("name", "=", extension)
+      .executeTakeFirst();
+    if (!current && !installed && !this.registry.declared().has(extension)) {
+      throw new ApiError("extension.not_found", `Extension ${extension} is unknown`);
+    }
+    if (!current || (current.source !== "config" && installed?.desired_state !== "enabled")) {
+      throw new ApiError(
+        "validation_failed",
+        `Extension ${extension} is not registered on this deployment`,
+      );
+    }
+    if (!this.registry.list(point).some((entry) => entry.plugin === extension)) {
+      throw new ApiError("validation_failed", `Extension ${extension} does not provide ${point}`);
+    }
+    if (
+      scope.kind === "org" &&
+      !(await enabledExtensionsQuery(this.kdb.db, scope.orgId, extension).executeTakeFirst())
+    ) {
+      throw new ApiError(
+        "validation_failed",
+        `Extension ${extension} is not enabled in this organization`,
+      );
+    }
+    if (scope.kind === "org") {
+      throw new ApiError(
+        "validation_failed",
+        `Extension ${extension} has no valid configuration for this organization`,
+      );
+    }
+    throw new ApiError(
+      "validation_failed",
+      `Extension ${extension} is no longer registered on this deployment`,
+    );
   }
 
   private async writePreference(
@@ -286,7 +309,7 @@ export class CapabilityAvailability {
 }
 
 @Module({
-  imports: [ExtensionRegistryModule, ExtensionPointServingModule],
+  imports: [ExtensionRegistryModule, ExtensionPointServingModule, InvalidationHintsModule],
   providers: [CapabilityAvailability],
   exports: [CapabilityAvailability],
 })

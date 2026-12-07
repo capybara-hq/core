@@ -6,8 +6,11 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { orgCapsTopic, PLATFORM_CAPS_TOPIC } from "../invalidation/hints.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
-import { enabledExtensionsQuery, isExtensionEnabled } from "./enabled.js";
+import { CapabilityAvailability } from "./capability-availability.js";
+import { enabledExtensionsQuery } from "./enabled.js";
 import { OrgExtensionConfigs } from "./org-config.js";
 import { type Candidate, ExtensionPointServing, type PointProvider } from "./point-serving.js";
 import { ExtensionRegistry } from "./registry.js";
@@ -40,6 +43,8 @@ function selectionPoints(): string[] {
     .map(([name]) => name);
 }
 
+const isWebPoint = (point: string): boolean => point === "web-search" || point === "web-fetch";
+
 const hasSelection = (point: string): boolean =>
   EXTENSION_POINTS[point]?.selection === "org-default";
 
@@ -47,10 +52,9 @@ const hasSelection = (point: string): boolean =>
  * The org default provider of an `org-default` extension point (web tools spec §6). Per call,
  * never cached in process: the candidates are the providers loaded on this replica that are
  * enabled in the org, whose effective deployment config for the org (layering spec A §6) is valid,
- * and whose `configured(config)` (when present) does not return false with it. One candidate is
- * used as is; several need the org's stored default
- * (`capybara.org_extension_point_defaults`), else the choice is ambiguous. A stored default that
- * is not a candidate (disabled, uninstalled, unconfigured) stays and counts again once it is one.
+ * and whose `configured(config)` (when present) does not return false with it. Web points also
+ * require platform provider availability. An eligible org default wins, then an eligible
+ * platform default, then a sole candidate. A saved choice stays when its provider is unavailable.
  */
 @Injectable()
 export class ExtensionPointDefaults {
@@ -63,6 +67,8 @@ export class ExtensionPointDefaults {
     @Inject(ExtensionPointServing)
     private readonly serving: Pick<ExtensionPointServing, "evaluate" | "serves" | "providerOf">,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
+    @Inject(CapabilityAvailability) private readonly availability: CapabilityAvailability,
+    @Inject(InvalidationHints) private readonly hints: InvalidationHints,
   ) {}
 
   /**
@@ -75,7 +81,14 @@ export class ExtensionPointDefaults {
       throw new Error(`extension point ${point} has no org-default selection`);
     }
     const { candidates } = await this.candidates(orgId, point);
-    const chosen = await this.choose(orgId, point, candidates);
+    const chosen =
+      candidates.length <= 1
+        ? pick(candidates)
+        : pick(
+            candidates,
+            (await this.storedDefaults(orgId)).get(point),
+            isWebPoint(point) ? (await this.platformDefaults()).get(point) : undefined,
+          );
     if (!chosen.ok) return chosen;
     const c = chosen.candidate;
     return {
@@ -112,11 +125,14 @@ export class ExtensionPointDefaults {
 
   /** Every `org-default` point with its candidates, stored default and effective provider. */
   async list(orgId: string): Promise<OrgPointDefaultView[]> {
-    const stored = await this.storedDefaults(orgId);
+    const [stored, platform] = await Promise.all([
+      this.storedDefaults(orgId),
+      this.platformDefaults(),
+    ]);
     const out: OrgPointDefaultView[] = [];
     for (const point of selectionPoints()) {
       const { candidates } = await this.candidates(orgId, point);
-      const chosen = pick(candidates, stored.get(point));
+      const chosen = pick(candidates, stored.get(point), platform.get(point));
       out.push({
         point,
         candidates: candidates.map((c) => c.extension),
@@ -137,9 +153,8 @@ export class ExtensionPointDefaults {
   }
 
   /**
-   * Stores `extension` as the org's default provider of `point`. 400 `validation_failed` unless
-   * the point is an `org-default` one and the extension provides it (loaded here) and is enabled
-   * in the org. Audited as `extension_point.default_set`.
+   * Stores an eligible provider as the org's default. Previously saved values survive a pause
+   * or a failed configuration so they can be reused when the provider is available again.
    */
   @Transactional()
   async setDefault(
@@ -157,12 +172,8 @@ export class ExtensionPointDefaults {
         `${point} is not an extension point with an organization default`,
       );
     }
-    const provides = this.registry.list(point).some((e) => e.plugin === extension);
-    if (!provides || !(await isExtensionEnabled(db, orgId, extension))) {
-      throw new ApiError(
-        "validation_failed",
-        `Extension ${extension} does not provide ${point} or is not enabled in this organization`,
-      );
+    if (!(await this.candidates(orgId, point)).candidates.some((c) => c.extension === extension)) {
+      throw new ApiError("validation_failed", `Choose an available provider for ${point}`);
     }
     await db
       .insertInto("org_extension_point_defaults")
@@ -182,6 +193,73 @@ export class ExtensionPointDefaults {
       target: point,
       detail: { point, extension, ...auditDetail },
     });
+    this.hints.publishAfterCommit([orgCapsTopic(orgId)], { kind: "capabilities" });
+  }
+
+  /** Platform projection independent of any one org's config or grants. */
+  async listPlatform(exclude: ReadonlySet<string> = new Set()): Promise<OrgPointDefaultView[]> {
+    const stored = await this.platformDefaults();
+    return Promise.all(
+      selectionPoints()
+        .filter(isWebPoint)
+        .map(async (point) => {
+          const candidates = (await this.availability.listPlatform(point)).filter(
+            (provider) => provider.effective && !exclude.has(provider.extension),
+          );
+          const saved = stored.get(point);
+          const preferred = saved !== undefined && !exclude.has(saved) ? saved : undefined;
+          const chosen = pick(candidates, undefined, preferred);
+          return {
+            point,
+            candidates: candidates.map(({ extension }) => extension),
+            default: preferred ?? null,
+            effective: chosen.ok ? chosen.candidate.extension : null,
+          };
+        }),
+    );
+  }
+
+  @Transactional()
+  async setPlatformDefault(
+    point: string,
+    extension: string | null,
+    actorId: string,
+  ): Promise<void> {
+    if (!isWebPoint(point)) {
+      throw new ApiError("validation_failed", `${point} has no platform default`);
+    }
+    const db = this.kdb.db;
+    if (extension === null) {
+      await db.deleteFrom("platform_extension_point_defaults").where("point", "=", point).execute();
+    } else {
+      const rows = await this.availability.listPlatform(point);
+      if (!rows.some((r) => r.extension === extension && r.effective)) {
+        throw new ApiError(
+          "validation_failed",
+          `Choose an available platform provider for ${point}`,
+        );
+      }
+      await db
+        .insertInto("platform_extension_point_defaults")
+        .values({ point, extension })
+        .onConflict((oc) => oc.column("point").doUpdateSet({ extension }))
+        .execute();
+    }
+    await audit(db, {
+      actorAccountId: actorId,
+      action: "extension_point.default_set",
+      target: point,
+      detail: { point, extension },
+    });
+    this.hints.publishAfterCommit([PLATFORM_CAPS_TOPIC], { kind: "capabilities" });
+  }
+
+  private async platformDefaults(): Promise<Map<string, string>> {
+    const rows = await this.kdb.db
+      .selectFrom("platform_extension_point_defaults")
+      .select(["point", "extension"])
+      .execute();
+    return new Map(rows.map((r) => [r.point, r.extension]));
   }
 
   /**
@@ -202,9 +280,22 @@ export class ExtensionPointDefaults {
           .execute()
       ).map((r) => r.plugin),
     );
+    const platformWebProviders = isWebPoint(point)
+      ? new Set(
+          (await this.availability.listPlatform(point))
+            .filter((provider) => provider.effective)
+            .map(({ extension }) => extension),
+        )
+      : undefined;
     const providers = new Map<string, unknown>();
     for (const e of this.registry.list(point)) {
-      if (enabled.has(e.plugin) && !providers.has(e.plugin)) providers.set(e.plugin, e.impl);
+      if (
+        enabled.has(e.plugin) &&
+        (platformWebProviders === undefined || platformWebProviders.has(e.plugin)) &&
+        !providers.has(e.plugin)
+      ) {
+        providers.set(e.plugin, e.impl);
+      }
     }
     const out: Candidate[] = [];
     const failed = new Set<string>();
@@ -236,6 +327,11 @@ export class ExtensionPointDefaults {
    * ({@link ExtensionPointServing.serves}).
    */
   async serves(orgId: string, point: string, extension: string): Promise<boolean> {
+    if (isWebPoint(point)) {
+      return (await this.candidates(orgId, point)).candidates.some(
+        (c) => c.extension === extension,
+      );
+    }
     return this.serving.serves(orgId, point, extension, this.log);
   }
 
@@ -243,17 +339,18 @@ export class ExtensionPointDefaults {
    * The one provider `extension` of `point` when it {@link serves} `orgId` now (same criteria),
    * with its implementation and effective config for the org; null otherwise.
    */
-  providerOf<T>(orgId: string, point: string, extension: string): Promise<PointProvider<T> | null> {
-    return this.serving.providerOf<T>(orgId, point, extension, this.log);
-  }
-
-  private async choose(
+  async providerOf<T>(
     orgId: string,
     point: string,
-    candidates: Candidate[],
-  ): Promise<{ ok: true; candidate: Candidate } | { ok: false; reason: "none" | "ambiguous" }> {
-    if (candidates.length < 2) return pick(candidates, undefined);
-    return pick(candidates, (await this.storedDefaults(orgId)).get(point));
+    extension: string,
+  ): Promise<PointProvider<T> | null> {
+    if (isWebPoint(point)) {
+      const candidate = (await this.candidates(orgId, point)).candidates.find(
+        (c) => c.extension === extension,
+      );
+      return candidate ? { ...candidate, impl: candidate.impl as T } : null;
+    }
+    return this.serving.providerOf<T>(orgId, point, extension, this.log);
   }
 
   /** The org's stored defaults, point → extension. */
@@ -267,14 +364,17 @@ export class ExtensionPointDefaults {
   }
 }
 
-/** Rules 2-4 of spec §6: one candidate → it; several → the stored default if a candidate. */
-function pick(
-  candidates: Candidate[],
-  stored: string | undefined,
-): { ok: true; candidate: Candidate } | { ok: false; reason: "none" | "ambiguous" } {
+/** Among eligible providers, choose the org default, platform default, or a sole provider. */
+function pick<T extends { extension: string }>(
+  candidates: T[],
+  orgDefault?: string,
+  platformDefault?: string,
+): { ok: true; candidate: T } | { ok: false; reason: "none" | "ambiguous" } {
   const [only] = candidates;
   if (only === undefined) return { ok: false, reason: "none" };
   if (candidates.length === 1) return { ok: true, candidate: only };
-  const chosen = candidates.find((c) => c.extension === stored);
+  const chosen =
+    candidates.find((c) => c.extension === orgDefault) ??
+    candidates.find((c) => c.extension === platformDefault);
   return chosen ? { ok: true, candidate: chosen } : { ok: false, reason: "ambiguous" };
 }

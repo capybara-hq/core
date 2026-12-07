@@ -8,8 +8,10 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { CapabilityAvailability } from "../../src/extensions/capability-availability.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
-import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import {
@@ -24,8 +26,8 @@ import {
 
 const platform = "/api/v1/admin/capability-availability";
 const orgPolicy = (org: string) => `/api/v1/orgs/${org}/capability-availability`;
-const contextRow = (enabled: boolean, effective = enabled) => ({
-  providers: [{ point: "context", extension: "fake-context", enabled, effective }],
+const webRow = (enabled: boolean) => ({
+  providers: [{ point: "web-search", extension: "fake-web", enabled, effective: enabled }],
 });
 
 let pg: TestContainer;
@@ -38,6 +40,8 @@ let other: Req;
 let member: Req;
 let org: string;
 let otherOrg: string;
+let adminId: string;
+let ownerId: string;
 
 async function ok(req: Req, method: "GET" | "PUT", url: string, payload?: Record<string, unknown>) {
   const res = await req({ method, url, ...(payload === undefined ? {} : { payload }) });
@@ -63,7 +67,7 @@ beforeAll(async () => {
     ),
   );
   const accounts = accountsFor(db);
-  await accounts.createLocal({
+  const admin = await accounts.createLocal({
     login: "policy-admin",
     password: PW,
     displayName: "Platform",
@@ -75,6 +79,8 @@ beforeAll(async () => {
     displayName: "Owner",
   });
   await accounts.createLocal({ login: "policy-other", password: PW, displayName: "Other" });
+  adminId = admin.id;
+  ownerId = account.id;
   const reader = await accounts.createLocal({
     login: "policy-member",
     password: PW,
@@ -87,12 +93,6 @@ beforeAll(async () => {
   otherOrg = await createOrg(other, "Policy Two");
   await testMembers(db).add(org, reader.id, "member", account.id);
   member = await session(kernel, "policy-member");
-  for (const [req, id] of [
-    [owner, org],
-    [other, otherOrg],
-  ] as const) {
-    await ok(req, "PUT", `/api/v1/orgs/${id}/extensions/fake-context`, { enabled: true });
-  }
 });
 
 afterAll(async () => {
@@ -102,9 +102,11 @@ afterAll(async () => {
 });
 
 it("scopes reads and writes to the acting org and rejects member or platform scope escape", async () => {
-  await set(owner, orgPolicy(org), "context", "fake-context", false);
-  expect(await ok(owner, "GET", `${orgPolicy(org)}/context`)).toEqual(contextRow(false));
-  expect(await ok(other, "GET", `${orgPolicy(otherOrg)}/context`)).toEqual(contextRow(true));
+  // This point's consumer ships later. Seed only the stored preference through the DB.
+  await kernelDb(raw)
+    .insertInto("org_capability_denials")
+    .values({ org_id: org, point: "context", extension: "fake-context" })
+    .execute();
   const availability = kernel.app.get(CapabilityAvailability);
   expect(
     await withOrgScope(otherOrg, () => availability.orgAllows(org, "context", "fake-context")),
@@ -122,20 +124,25 @@ it("scopes reads and writes to the acting org and rejects member or platform sco
     });
     expect(res.statusCode).toBe(404);
   }
+  expect(
+    await withOrgScope(otherOrg, () => availability.orgAllows(otherOrg, "context", "fake-context")),
+  ).toBe(true);
   const denied = await member({
     method: "PUT",
     url: `${orgPolicy(org)}/context/fake-context`,
     payload: { enabled: true },
   });
   expect(denied.statusCode).toBe(403);
+  expect(
+    await withOrgScope(org, () => availability.orgAllows(org, "context", "fake-context")),
+  ).toBe(false);
   const elevate = await owner({
     method: "PUT",
-    url: `${platform}/context/fake-context`,
+    url: `${platform}/web-search/fake-web`,
     payload: { enabled: false },
   });
   expect(elevate.statusCode).toBe(403);
-  expect(await ok(superAdmin, "GET", `${platform}/context`)).toEqual(contextRow(true));
-  await set(owner, orgPolicy(org), "context", "fake-context", true);
+  expect(await ok(superAdmin, "GET", `${platform}/web-search`)).toEqual(webRow(true));
 });
 
 it("retains both writes when disabling different points on the same extension concurrently", async () => {
@@ -145,6 +152,7 @@ it("retains both writes when disabling different points on the same extension co
     expect(await ok(superAdmin, "GET", `${platform}/${point}`)).toEqual({
       providers: [{ point, extension: "fake-web", enabled: false, effective: false }],
     });
+    await set(superAdmin, platform, point, "fake-web", true);
   }
 });
 
@@ -164,19 +172,58 @@ it("rejects a point without an independent control, a missing registration and a
   }
 });
 
-it("hides a stopped parent and restores its saved provider preference", async () => {
-  const extensions = `/api/v1/orgs/${org}/extensions/fake-context`;
-  await set(owner, orgPolicy(org), "context", "fake-context", false);
-  await ok(owner, "PUT", extensions, { enabled: false });
-  expect(await ok(owner, "GET", `${orgPolicy(org)}/context`)).toEqual({ providers: [] });
-  await ok(owner, "PUT", extensions, { enabled: true });
-  expect(await ok(owner, "GET", `${orgPolicy(org)}/context`)).toEqual(contextRow(false));
-  await set(owner, orgPolicy(org), "context", "fake-context", true);
+it("rejects personal access tokens on both availability writes", async () => {
+  const tokens = kernel.app.get(ApiTokenService);
+  for (const [id, url] of [
+    [adminId, `${platform}/web-search/fake-web`],
+    [ownerId, `${orgPolicy(org)}/context/fake-context`],
+  ] as const) {
+    const { token } = await tokens.createPersonal(id, { name: "policy-cli" });
+    const res = await kernel.http.inject({
+      method: "PUT",
+      url,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { enabled: false },
+    });
+    expect(res.statusCode, res.body).toBe(403);
+    expect(res.json()).toMatchObject({ error: { code: "auth.session_required" } });
+  }
+});
 
-  await set(superAdmin, platform, "context", "fake-context", false);
-  expect(await ok(owner, "GET", `${orgPolicy(org)}/context`)).toEqual(contextRow(true, false));
-  await set(superAdmin, platform, "context", "fake-context", true);
-  expect(await ok(owner, "GET", `${orgPolicy(org)}/context`)).toEqual(contextRow(true));
+it("hides a stopped platform parent and restores its saved preference", async () => {
+  await set(superAdmin, platform, "web-search", "fake-web", false);
+  const registry = kernel.app.get(ExtensionRegistry);
+  const instance = registry.deactivate("fake-web");
+  if (instance === undefined) throw new Error("fake-web must be active");
+  try {
+    expect(await ok(superAdmin, "GET", `${platform}/web-search`)).toEqual({ providers: [] });
+    const stopped = await superAdmin({
+      method: "PUT",
+      url: `${platform}/web-search/fake-web`,
+      payload: { enabled: true },
+    });
+    expect(stopped.statusCode, stopped.body).toBe(400);
+    expect(stopped.json().error.message).toMatch(/not registered on this deployment/);
+  } finally {
+    registry.activate(instance);
+  }
+  expect(await ok(superAdmin, "GET", `${platform}/web-search`)).toEqual(webRow(false));
+  await set(superAdmin, platform, "web-search", "fake-web", true);
+});
+
+it("distinguishes an unknown extension from a provider of a different point", async () => {
+  const change = (ext: string) =>
+    superAdmin({
+      method: "PUT",
+      url: `${platform}/web-search/${ext}`,
+      payload: { enabled: false },
+    });
+  const unknown = await change("unknown-extension");
+  expect(unknown.statusCode, unknown.body).toBe(404);
+  expect(unknown.json()).toMatchObject({ error: { code: "extension.not_found" } });
+  const wrongPoint = await change("fake-context");
+  expect(wrongPoint.statusCode, wrongPoint.body).toBe(400);
+  expect(wrongPoint.json().error.message).toMatch(/does not provide web-search/);
 });
 
 it("preserves the existing child default when a platform provider preference changes", async () => {
@@ -198,40 +245,59 @@ it("preserves the existing child default when a platform provider preference cha
   });
 });
 
-it("rolls back the stored preference and audit when recording owed work fails", async () => {
-  expect(await ok(owner, "GET", `${orgPolicy(org)}/context`)).toEqual(contextRow(true));
+it("rolls back the stored preference and audit when queuing the after-commit hint fails", async () => {
+  expect(await ok(superAdmin, "GET", `${platform}/web-search`)).toEqual(webRow(true));
   const db = kernelDb(raw);
   const auditRows = () =>
-    db.selectFrom("audit_events").select("id").where("org_id", "=", org).execute();
+    db.selectFrom("audit_events").select("id").where("org_id", "is", null).execute();
   const before = await auditRows();
-  const outbox = kernel.app.get(OutboxService);
-  const writeOutbox = outbox.add.bind(outbox);
-  let jobId: string | undefined;
-  const add = vi.spyOn(outbox, "add").mockImplementationOnce(async (job) => {
-    jobId = job.jobId;
-    await writeOutbox(job);
-    throw new Error("Fail after recording work");
+  const hints = kernel.app.get(InvalidationHints);
+  const enqueue = hints.publishAfterCommit.bind(hints);
+  const publish = vi.spyOn(hints, "publish");
+  const add = vi.spyOn(hints, "publishAfterCommit").mockImplementationOnce((topics, hint) => {
+    enqueue(topics, hint);
+    throw new Error("Fail after queuing the hint");
   });
   try {
-    const res = await owner({
+    const res = await superAdmin({
       method: "PUT",
-      url: `${orgPolicy(org)}/context/fake-context`,
+      url: `${platform}/web-search/fake-web`,
       payload: { enabled: false },
     });
     expect(res.statusCode, res.body).toBe(500);
     expect(add).toHaveBeenCalledOnce();
+    expect(publish).not.toHaveBeenCalled();
   } finally {
     add.mockRestore();
+    publish.mockRestore();
   }
-  expect(await ok(owner, "GET", `${orgPolicy(org)}/context`)).toEqual(contextRow(true));
+  expect(await ok(superAdmin, "GET", `${platform}/web-search`)).toEqual(webRow(true));
   expect(await auditRows()).toEqual(before);
-  expect(jobId).toBeDefined();
-  expect(
-    await db
-      .selectFrom("outbox")
-      .select("id")
-      .where("org_id", "=", org)
-      .where("job_id", "=", jobId ?? "")
-      .execute(),
-  ).toEqual([]);
+});
+
+it("keeps paused platform defaults diagnostic only and restores them on re-enable", async () => {
+  const path = "/api/v1/admin/extension-points";
+  const save = (extension: string | null) =>
+    superAdmin({ method: "PUT", url: `${path}/web-search/default`, payload: { extension } });
+  expect((await save("fake-web")).statusCode).toBe(204);
+  try {
+    await set(superAdmin, platform, "web-search", "fake-web", false);
+    expect((await ok(superAdmin, "GET", path)).points).toContainEqual({
+      point: "web-search",
+      candidates: [],
+      default: "fake-web",
+      effective: null,
+    });
+    await set(superAdmin, platform, "web-search", "fake-web", true);
+    expect((await ok(superAdmin, "GET", path)).points).toContainEqual({
+      point: "web-search",
+      candidates: ["fake-web"],
+      default: "fake-web",
+      effective: "fake-web",
+    });
+    expect((await owner({ method: "GET", url: path })).statusCode).toBe(403);
+  } finally {
+    await set(superAdmin, platform, "web-search", "fake-web", true);
+    expect((await save(null)).statusCode).toBe(204);
+  }
 });

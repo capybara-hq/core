@@ -18,6 +18,7 @@ import { ExtensionAdminOps } from "./admin-ops.js";
 import { ExtensionAdmin } from "./admin-view.js";
 import { BootstrapService } from "./bootstrap.js";
 import { BootstrapReviewService } from "./bootstrap-review.js";
+import { CapabilityAvailabilityModule } from "./capability-availability.js";
 import { ExtensionDeploymentConfigService } from "./deployment-config.js";
 import { ExtensionDisplayNames } from "./display-name.js";
 import { ExtensionHost } from "./host.js";
@@ -48,6 +49,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
   imports: [
     // invalidation hints its writers publish after their commit
     InvalidationHintsModule,
+    CapabilityAvailabilityModule,
     ExtensionRegistryModule,
     // one provider's candidacy for a point, shared with the conversation access check
     ExtensionPointServingModule,

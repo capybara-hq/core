@@ -1,6 +1,12 @@
 import { Controller, Get, HttpCode, Inject, Put } from "@nestjs/common";
 import type { z } from "zod";
-import { CurrentPrincipal, type Principal, requireUser } from "../identity/principal.js";
+import {
+  CurrentPrincipal,
+  type Principal,
+  requireUser,
+  SessionOnly,
+  SuperAdmin,
+} from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
@@ -8,6 +14,7 @@ import { ExtensionPointDefaults, type OrgPointDefaultView } from "./point-defaul
 
 import {
   ExtensionPointDefaultBody as DefaultBody,
+  PlatformPointDefaultBody,
   ExtensionPointParams as PointParams,
 } from "./point-defaults.schemas.js";
 
@@ -52,5 +59,32 @@ export class ExtensionPointDefaultsController {
   ): Promise<void> {
     const p = requireUser(principal);
     await this.points.setDefault(org.orgId, point, body.extension, p.account.id);
+  }
+}
+
+class PlatformPointDefaultDto extends createZodDto(
+  PlatformPointDefaultBody,
+  "PlatformPointDefault",
+) {}
+
+@Controller("api/v1/admin/extension-points")
+@SuperAdmin()
+export class PlatformPointDefaultsController {
+  constructor(@Inject(ExtensionPointDefaults) private readonly points: ExtensionPointDefaults) {}
+
+  @Get()
+  async list(): Promise<{ points: OrgPointDefaultView[] }> {
+    return { points: await this.points.listPlatform() };
+  }
+
+  @Put(":point/default")
+  @SessionOnly()
+  @HttpCode(204)
+  async setDefault(
+    @CurrentPrincipal() principal: Principal,
+    @ZParam(ExtensionPointParamsDto) { point }: z.infer<typeof PointParams>,
+    @ZBody(PlatformPointDefaultDto) { extension }: z.infer<typeof PlatformPointDefaultBody>,
+  ): Promise<void> {
+    await this.points.setPlatformDefault(point, extension, requireUser(principal).account.id);
   }
 }

@@ -585,6 +585,12 @@ export interface OrgCapabilityDenialsTable extends PlatformCapabilityDenialsTabl
   org_id: string;
 }
 
+/** 0253: the deployment default for one web point. */
+export interface PlatformExtensionPointDefaultsTable {
+  point: string;
+  extension: string;
+}
+
 /** 0073: an org's default provider of an `org-default` extension point. */
 export interface OrgExtensionPointDefaultsTable {
   org_id: string;
@@ -2620,6 +2626,7 @@ export interface KernelDatabase {
   file_previewers: FilePreviewersTable;
   platform_capability_denials: PlatformCapabilityDenialsTable;
   org_capability_denials: OrgCapabilityDenialsTable;
+  platform_extension_point_defaults: PlatformExtensionPointDefaultsTable;
   org_extension_point_defaults: OrgExtensionPointDefaultsTable;
   runs: RunsTable;
   run_recovery_cursors: RunRecoveryCursorsTable;

@@ -1,4 +1,3 @@
-import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { OnWorkerEvent, WorkerHost } from "@nestjs/bullmq";
 import { Inject, Injectable, Module } from "@nestjs/common";
 import { DelayedError, type Job, type Worker } from "bullmq";
@@ -39,10 +38,6 @@ import { HostServiceAccess } from "../device-access/host-services.js";
 import { DATA_ERASURE_JOB } from "../erasure/jobs.js";
 import { ErasureWorker, ErasureWorkerModule } from "../erasure/worker.js";
 import {
-  CAPABILITY_INVALIDATION_JOB,
-  type CapabilityInvalidationJobData,
-} from "../extensions/capability-availability.js";
-import {
   BLOB_DELETE_JOB,
   type BlobDeleteData,
   BlobObjects,
@@ -68,8 +63,7 @@ import { QueueModule } from "../infra/queue/queue.module.js";
 import { runJob } from "../infra/queue/run-job.js";
 import { KernelScheduleModule } from "../infra/schedule/schedule.module.js";
 import { ScheduledRuns } from "../infra/schedule/scheduled-runs.js";
-import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
-import { orgCapsTopic, PLATFORM_CAPS_TOPIC } from "../invalidation/hints.js";
+import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { DIRECTORY_SYNC_JOB, DirectorySync, type SyncJobData } from "../orgs/directory-sync.js";
 import { Offboarding, RUN_STOP_JOB, type RunStopJobData } from "../orgs/offboarding.js";
@@ -197,7 +191,6 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(ErasureWorker) private readonly erasure: Pick<ErasureWorker, "run">,
     @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "writeFetchSummaries">,
     @Inject(ClientKillJob) private readonly clientKill: Pick<ClientKillJob, "run">,
-    @Inject(KERNEL_BUS) private readonly bus: Pick<ExtensionContext["bus"], "publish">,
   ) {
     super();
   }
@@ -242,14 +235,6 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
 
   private async dispatch(job: Job, token: string | undefined): Promise<void> {
     switch (job.name) {
-      case CAPABILITY_INVALIDATION_JOB: {
-        const { orgId } = job.data as CapabilityInvalidationJobData;
-        // Propagate a publish failure so the owed job retries on the maintenance queue.
-        await this.bus.publish(orgId === undefined ? PLATFORM_CAPS_TOPIC : orgCapsTopic(orgId), {
-          kind: "capabilities",
-        });
-        return;
-      }
       case DATA_ERASURE_JOB:
         await this.erasure.run(job.data.requestId, job.id);
         return;
