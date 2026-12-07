@@ -1,5 +1,23 @@
 # @capybara-hq/plugin-tools
 
+## 0.1.0-rc.38
+
+### Patch Changes
+
+- 2441f27: Show silent tool declarations and grant status in permission reviews. Treat silent invocation grants
+  as individually revocable capabilities and check plugin tool defaults against the static manifest.
+- Updated dependencies [7881bdf]
+- Updated dependencies [7f4b2a5]
+- Updated dependencies [d5ec9d5]
+- Updated dependencies [78e690f]
+- Updated dependencies [b79665a]
+- Updated dependencies [7bd5c30]
+- Updated dependencies [ae5580a]
+- Updated dependencies [a7bec5b]
+- Updated dependencies [2441f27]
+  - @capybara-hq/kernel@0.1.0-rc.156
+  - @capybara-hq/plugin-sdk@0.1.0-rc.108
+
 ## 0.1.0-rc.37
 
 ### Patch Changes

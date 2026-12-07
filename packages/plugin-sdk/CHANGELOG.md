@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.108
+
+### Minor Changes
+
+- a7bec5b: Add bilingual declarations and sensitive permission keys for tools that need to run without asking. Include those keys in the kernel revision review.
+
 ## 0.1.0-rc.107
 
 ### Patch Changes
