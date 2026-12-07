@@ -1938,22 +1938,14 @@ export class ToolPipeline {
         resolved.hidden?.find((u) => covers(u.ref));
       if (why) return fail(unavailableText(call.name, why.reason));
       const parsed = parseToolKey(call.name);
-      const replicas = this.replicas;
-      if (
-        parsed?.kind === "extension" &&
-        replicas &&
-        (await this.sentTools(ctx, true))?.has(call.name) &&
-        (await replicas
-          .isolationRefusesKey(parsed.plugin, `permissions.tools:${parsed.tool}`, ctx.orgId)
-          .catch(() => false))
-      ) {
-        this.deps.log.warn("Plugin tool refused on a replica without isolation", {
-          plugin: parsed.plugin,
-          replica: replicaReportId(replicas.replicaId),
-          reason: ISOLATION_UNAVAILABLE,
-          runId: ctx.runId,
-        });
-        return fail(unavailableText(call.name, ISOLATION_UNAVAILABLE_MESSAGE.toLowerCase()));
+      if (parsed?.kind === "extension" && (await this.sentTools(ctx, true))?.has(call.name)) {
+        const isolation = await this.isolatedToolUnavailable(
+          ctx,
+          call.name,
+          parsed.plugin,
+          parsed.tool,
+        );
+        if (isolation !== undefined) return fail(isolation);
       }
       let keys = resolved.tools.map((t) => t.key);
       // ToolSearch 模式：目录可能很大，只列内置工具与发出本次调用的请求里带了定义的工具
@@ -4705,6 +4697,29 @@ export class ToolPipeline {
       attachments.storeRead(ctx.orgId, ctx.conversationId, ctx.accountId || null, file);
   }
 
+  private async isolatedToolUnavailable(
+    ctx: ToolStepContext,
+    toolKey: string,
+    plugin: string,
+    name: string,
+  ): Promise<string | undefined> {
+    const replicas = this.replicas;
+    if (
+      !replicas ||
+      !(await replicas
+        .isolationRefusesKey(plugin, `permissions.tools:${name}`, ctx.orgId)
+        .catch(() => false))
+    )
+      return undefined;
+    this.deps.log.warn("Plugin tool refused on a replica without isolation", {
+      plugin,
+      replica: replicaReportId(replicas.replicaId),
+      reason: ISOLATION_UNAVAILABLE,
+      runId: ctx.runId,
+    });
+    return unavailableText(toolKey, ISOLATION_UNAVAILABLE_MESSAGE.toLowerCase());
+  }
+
   /**
    * 发出本步调用的请求里带了完整定义的工具 key：本步最后一次尝试的 `model_call.request.tools`
    * （`assistant_message` 来自最后一次尝试）。该请求不在 ToolSearch 模式（没有 `catalog`，工具全部发送）
@@ -4944,7 +4959,13 @@ export class ToolPipeline {
       return this.executeConnector(tool, tool.source, input, ctx, resume);
     }
     const handler = this.deps.registry.handler(tool.source);
-    if (!handler) return { kind: "error", message: `Tool ${tool.key} is no longer available.` };
+    if (!handler) {
+      const isolation =
+        tool.source.kind === "plugin"
+          ? await this.isolatedToolUnavailable(ctx, tool.key, tool.source.plugin, tool.source.name)
+          : undefined;
+      return { kind: "error", message: isolation ?? `Tool ${tool.key} is no longer available.` };
+    }
     if (
       siteAccess !== undefined &&
       (tool.source.kind !== "plugin" ||
@@ -5035,7 +5056,17 @@ export class ToolPipeline {
         const gate = await extensionCallGate(this.deps, ctx.orgId, tool.key, tool.source, {
           checkEnabled: (orgId, plugin) => isExtensionEnabled(this.deps.db, orgId, plugin),
         });
-        if (!gate.ok) return { kind: "error", message: gate.message };
+        if (!gate.ok) {
+          const isolation = gate.transient
+            ? await this.isolatedToolUnavailable(
+                ctx,
+                tool.key,
+                tool.source.plugin,
+                tool.source.name,
+              )
+            : undefined;
+          return { kind: "error", message: isolation ?? gate.message };
+        }
         config = { config: gate.config };
       }
       const r = await this.bounded(

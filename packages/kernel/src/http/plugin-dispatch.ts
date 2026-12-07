@@ -184,6 +184,33 @@ export async function registerPluginDispatch(
   /** What `onRequest` established for a request the handler stage may serve. */
   const resolved = new WeakMap<FastifyRequest, { route: Route; caller: RouteCaller }>();
 
+  const unavailable = async (
+    req: FastifyRequest,
+    reply: FastifyReply,
+    plugin: string,
+    fallback: string,
+  ) => {
+    const replica = await getTable()
+      ?.isolationBlock?.(plugin)
+      .catch(() => undefined);
+    if (replica !== undefined) {
+      log.info("Plugin route refused on a replica without isolation", {
+        plugin,
+        replica,
+        reason: ISOLATION_UNAVAILABLE,
+        requestId: req.id,
+      });
+    }
+    return reply
+      .code(503)
+      .send(
+        errorBody(
+          "extension.unavailable",
+          replica === undefined ? fallback : ISOLATION_UNAVAILABLE_MESSAGE,
+        ),
+      );
+  };
+
   const authorize = async (req: FastifyRequest, reply: FastifyReply) => {
     const path = req.url.split("?")[0] as string;
     // the router matches decoded paths (`/plugins/%70/x` is `/plugins/p/x`), so the gate and the
@@ -196,25 +223,7 @@ export async function registerPluginDispatch(
     }
     const table = getTable();
     if (table && plugin !== undefined && (await table.unavailable(plugin))) {
-      const replica = await table.isolationBlock?.(plugin).catch(() => undefined);
-      if (replica !== undefined) {
-        log.warn("Plugin route refused on a replica without isolation", {
-          plugin,
-          replica,
-          reason: ISOLATION_UNAVAILABLE,
-          requestId: req.id,
-        });
-      }
-      return reply
-        .code(503)
-        .send(
-          errorBody(
-            "extension.unavailable",
-            replica === undefined
-              ? `Extension ${plugin} is not available right now`
-              : ISOLATION_UNAVAILABLE_MESSAGE,
-          ),
-        );
+      return unavailable(req, reply, plugin, `Extension ${plugin} is not available right now`);
     }
     const match = table ? routerOf(table).find(req.method, path) : undefined;
     if (!match || catchesOrgMount(match.route, decoded)) {
@@ -241,11 +250,12 @@ export async function registerPluginDispatch(
     const { route, caller } = entry;
     // the route stopped being served while the body was read (onRequest matched it before)
     if (!servesNow(route)) {
-      return reply
-        .code(503)
-        .send(
-          errorBody("extension.unavailable", `Route ${req.method} ${path} is not available now`),
-        );
+      return unavailable(
+        req,
+        reply,
+        route.plugin,
+        `Route ${req.method} ${path} is not available now`,
+      );
     }
     // the org scope of everything the handler runs (RLS spec §5.1): its caller's org, platform
     // for a super admin's embed, none for a public route until the extension acts for an org

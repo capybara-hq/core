@@ -749,50 +749,62 @@ describe("refresh after an extension's routes change (plan task 1.5c)", () => {
     expect(r.json()).toEqual({ ok: true });
   });
 
-  it("a route withdrawn while the request body is uploading answers 503 and never runs", async () => {
-    let ran = false;
-    const upload = route("POST", "/plugins/p/upload", async () => {
-      ran = true;
-      return Response.json({ ok: true });
-    });
-    const t = mutableTable([upload]);
-    const matched = gate();
-    const a = await app(undefined, {
-      async resolve() {
-        matched.open();
-        return { access: "public" };
-      },
-    });
-    a.mountPlugins(t.table);
-    const port = await a.listen(0);
-    const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
-      const req = request(
-        {
-          host: "127.0.0.1",
-          port,
-          method: "POST",
-          path: "/plugins/p/upload",
-          headers: { "content-type": "application/octet-stream", "content-length": "10" },
-        },
-        (res) => {
-          let body = "";
-          res.on("data", (c: Buffer) => {
-            body += c.toString();
-          });
-          res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
-        },
-      );
-      req.on("error", reject);
-      req.write("12345");
-      // the access check ran (onRequest matched the route); the body is still uploading
-      void matched.opened.then(() => {
-        t.change([], "registrations");
-        req.end("67890");
+  it.each([false, true])(
+    "a route withdrawn while uploading answers 503 and never runs (isolation refusal: %s)",
+    async (isolation) => {
+      let ran = false;
+      const upload = route("POST", "/plugins/p/upload", async () => {
+        ran = true;
+        return Response.json({ ok: true });
       });
-    });
-    const res = await response;
-    expect(res.status).toBe(503);
-    expect(JSON.parse(res.body).error.code).toBe("extension.unavailable");
-    expect(ran).toBe(false);
-  });
+      const t = mutableTable([upload]);
+      const matched = gate();
+      const a = await app(undefined, {
+        async resolve() {
+          matched.open();
+          return { access: "public" };
+        },
+      });
+      a.mountPlugins({
+        ...t.table,
+        isolationBlock: async () => (isolation ? "replica-report-id" : undefined),
+      });
+      const port = await a.listen(0);
+      const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = request(
+          {
+            host: "127.0.0.1",
+            port,
+            method: "POST",
+            path: "/plugins/p/upload",
+            headers: { "content-type": "application/octet-stream", "content-length": "10" },
+          },
+          (res) => {
+            let body = "";
+            res.on("data", (c: Buffer) => {
+              body += c.toString();
+            });
+            res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+          },
+        );
+        req.on("error", reject);
+        req.write("12345");
+        // the access check ran (onRequest matched the route); the body is still uploading
+        void matched.opened.then(() => {
+          t.change([], "registrations");
+          req.end("67890");
+        });
+      });
+      const res = await response;
+      expect(res.status).toBe(503);
+      expect(JSON.parse(res.body).error).toMatchObject({
+        code: "extension.unavailable",
+        message: isolation
+          ? "This replica's isolation supervisor is unavailable"
+          : "Route POST /plugins/p/upload is not available now",
+      });
+      expect(res.body).not.toContain("replica-report-id");
+      expect(ran).toBe(false);
+    },
+  );
 });

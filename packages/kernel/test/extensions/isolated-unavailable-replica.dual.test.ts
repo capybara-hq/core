@@ -40,7 +40,7 @@ vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
 const supervisor = vi.hoisted(() => ({ ready: false, byEngine: new Map<string, boolean>() }));
 vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
   ...(await original<typeof import("../../src/extensions/isolated/sandbox.js")>()),
-  probeExtensionSandboxChecks: async ({ engineUrl }) =>
+  probeExtensionSandboxChecks: async ({ engineUrl }: { engineUrl: string }) =>
     (supervisor.byEngine.get(engineUrl) ?? supervisor.ready)
       ? { ok: true }
       : { ok: false, check: "engine_runtime", message: "the Engine does not answer" },
