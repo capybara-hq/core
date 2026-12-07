@@ -3855,6 +3855,15 @@
     "invalidHint": "Send the bot a new message in IM to get a fresh link.",
     "goHome": "Go to {product}"
   },
+  "reauthentication": {
+    "title": "Verify your identity again",
+    "description": "After verification, the action you started will continue.",
+    "password": "Password",
+    "verify": "Verify",
+    "continueSso": "Continue with {provider}",
+    "unavailable": "Sign in again to continue.",
+    "ssoFailed": "We couldn't verify your identity. Try again to continue."
+  },
   "appAuth": {
     "clients": {
       "desktop": {

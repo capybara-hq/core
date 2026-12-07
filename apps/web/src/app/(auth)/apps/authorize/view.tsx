@@ -3,8 +3,9 @@
 import { AuthPage, Button, KeyValue, Stack, versionLabel } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { FormError } from "../../../../components/form-error";
+import { ReauthenticateDialog } from "../../../../components/ReauthenticateDialog";
 import { useRouter } from "../../../../i18n/navigation";
 import { ApiClientError } from "../../../../lib/api";
 import {
@@ -20,6 +21,12 @@ import { platformMetaQuery } from "../../../../lib/query/app-auth";
 import { retryOnMountOf } from "../../../../lib/query/client";
 import { useAppMutation } from "../../../../lib/query/mutation";
 import { maybeMeQuery } from "../../../../lib/query/shell";
+import {
+  clearReauthContinuation,
+  reauthenticationMethods,
+  saveReauthContinuation,
+  takeReauthContinuation,
+} from "../../../../lib/reauthentication";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 
 type Query = Readonly<Record<string, string | undefined>>;
@@ -54,12 +61,27 @@ export default function AppAuthorizeView({ query }: { query: Query }) {
       />
     );
   }
-  return <Consent request={request} />;
+  return (
+    <Consent
+      request={request}
+      reauthAttempt={query.reauthAttempt}
+      reauthSucceeded={query.reauth === "ok" && query.error === undefined}
+    />
+  );
 }
 
-function Consent({ request }: { request: AuthorizeAppBody }) {
+function Consent({
+  request,
+  reauthAttempt,
+  reauthSucceeded,
+}: {
+  request: AuthorizeAppBody;
+  reauthAttempt: string | undefined;
+  reauthSucceeded: boolean;
+}) {
   const t = useTranslations("appAuth");
   const tc = useTranslations("common");
+  const tr = useTranslations("reauthentication");
   const router = useRouter();
   const errorMessage = useErrorMessage();
   const preferences = usePreferences();
@@ -69,6 +91,8 @@ function Consent({ request }: { request: AuthorizeAppBody }) {
   const meta = useQuery({ ...metaQ, retryOnMount: retryOnMountOf(metaQ.queryKey) });
   const [returned, setReturned] = useState(false);
   const [error, setError] = useState<string>();
+  const [reauthMethods, setReauthMethods] = useState<string[]>();
+  const handledReturn = useRef<string>(undefined);
   const here = `/apps/authorize?${new URLSearchParams({
     client: request.client,
     redirect_uri: request.redirectUri,
@@ -79,10 +103,49 @@ function Consent({ request }: { request: AuthorizeAppBody }) {
     app_version: request.appVersion,
   }).toString()}`;
 
-  const send = useAppMutation({
+  const { isPending, mutateAsync, variables } = useAppMutation({
     fn: (deny: boolean) => authorizeApp(deny ? { ...request, deny: true } : request),
     invalidates: () => [],
   });
+
+  const answer = useCallback(
+    async (deny: boolean, retry = false) => {
+      if (isPending) return;
+      setError(undefined);
+      try {
+        const r = await mutateAsync(deny);
+        setReturned(true);
+        navigateBrowser(r.redirect);
+      } catch (e) {
+        const methods = reauthenticationMethods(e);
+        if (!deny && !retry && methods !== undefined) {
+          setReauthMethods(methods);
+        } else if (needsLogin(e)) {
+          router.replace(loginPathFor(here));
+        } else {
+          const key = e instanceof ApiClientError ? CLIENT_ERRORS[e.code] : undefined;
+          setError(key === undefined ? errorMessage(e) : t(`clients.${request.client}.${key}`));
+        }
+      }
+    },
+    [errorMessage, here, isPending, mutateAsync, request.client, router, t],
+  );
+
+  const accountId = me.data?.account.id;
+  useEffect(() => {
+    if (
+      accountId === undefined ||
+      reauthAttempt === undefined ||
+      handledReturn.current === reauthAttempt
+    ) {
+      return;
+    }
+    handledReturn.current = reauthAttempt;
+    const pending = takeReauthContinuation(reauthAttempt, accountId, here);
+    router.replace(here);
+    if (pending && reauthSucceeded) void answer(false, true);
+    else if (pending) setError(tr("ssoFailed"));
+  }, [accountId, answer, here, reauthAttempt, reauthSucceeded, router, tr]);
 
   const signedOut = me.data === null;
   useEffect(() => {
@@ -126,22 +189,6 @@ function Consent({ request }: { request: AuthorizeAppBody }) {
     );
   }
 
-  const answer = async (deny: boolean) => {
-    if (send.isPending) return;
-    setError(undefined);
-    try {
-      const r = await send.mutateAsync(deny);
-      setReturned(true);
-      navigateBrowser(r.redirect);
-    } catch (e) {
-      if (needsLogin(e)) router.replace(loginPathFor(here));
-      else {
-        const key = e instanceof ApiClientError ? CLIENT_ERRORS[e.code] : undefined;
-        setError(key === undefined ? errorMessage(e) : t(`clients.${request.client}.${key}`));
-      }
-    }
-  };
-
   const platform = meta.data?.name ?? tc("appName");
   return (
     <AuthPage
@@ -163,22 +210,34 @@ function Consent({ request }: { request: AuthorizeAppBody }) {
           <Button
             variant="primary"
             density="prominent"
-            loading={send.isPending && send.variables === false}
-            disabled={send.isPending}
+            loading={isPending && variables === false}
+            disabled={isPending}
             onClick={() => void answer(false)}
           >
             {t("confirm")}
           </Button>
           <Button
             density="prominent"
-            loading={send.isPending && send.variables === true}
-            disabled={send.isPending}
+            loading={isPending && variables === true}
+            disabled={isPending}
             onClick={() => void answer(true)}
           >
             {t("cancel")}
           </Button>
         </Stack>
       </Stack>
+      {reauthMethods !== undefined && (
+        <ReauthenticateDialog
+          methods={reauthMethods}
+          onClose={() => setReauthMethods(undefined)}
+          onVerified={() => {
+            setReauthMethods(undefined);
+            void answer(false, true);
+          }}
+          prepareSsoReturn={() => saveReauthContinuation(account.id, here)}
+          onSsoFailure={clearReauthContinuation}
+        />
+      )}
     </AuthPage>
   );
 }

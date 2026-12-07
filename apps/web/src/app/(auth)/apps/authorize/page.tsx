@@ -23,6 +23,9 @@ export default async function AppAuthorizePage({
         state: first(query.state),
         name: first(query.name),
         app_version: first(query.app_version),
+        reauthAttempt: first(query.reauthAttempt),
+        reauth: first(query.reauth),
+        error: first(query.error),
       }}
     />
   );

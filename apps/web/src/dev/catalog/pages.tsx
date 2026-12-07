@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import ExtensionPermissionConfirmView from "../../app/(app)/admin/plugins/extensions/[name]/permissions/view";
 import AdminOverviewView from "../../app/(app)/admin/view";
+import AppAuthorizeView from "../../app/(auth)/apps/authorize/view";
 import { ADMIN_PAGES } from "../../components/admin-nav";
 import type {
   AdminAttention,
@@ -29,7 +30,9 @@ import {
   platformAuditFirstPage,
   platformAuditQuery,
 } from "../../lib/query/admin";
-import { meQuery } from "../../lib/query/shell";
+import { platformMetaQuery } from "../../lib/query/app-auth";
+import { authSourcesQuery } from "../../lib/query/auth";
+import { maybeMeQuery, meQuery } from "../../lib/query/shell";
 import type { Me } from "../../lib/session";
 import { COMMANDS } from "./fixtures";
 import { PERMISSION_REVIEW_FIXTURE, PermissionReviewCatalog } from "./permission-review";
@@ -367,6 +370,8 @@ export function PageCatalog({ route }: { route: PageRoute }) {
       return <AdminOverviewCatalog state="unknown" />;
     case "pages/plugin-permission-restore":
       return <PermissionRestoreCatalog />;
+    case "pages/app-reauthentication":
+      return <AppReauthenticationCatalog />;
     case "pages/plugin-permission-review":
       return <PermissionReviewCatalog />;
     case "pages/plugin-permission-endpoints-configured":
@@ -378,6 +383,35 @@ export function PageCatalog({ route }: { route: PageRoute }) {
     default:
       return null;
   }
+}
+
+function AppReauthenticationCatalog() {
+  const [client] = useState(() => {
+    const query = new QueryClient({
+      defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY, retry: false } },
+    });
+    query.setQueryData(maybeMeQuery().queryKey, ME);
+    query.setQueryData(platformMetaQuery().queryKey, { name: "Capybara" });
+    query.setQueryData(authSourcesQuery().queryKey, [
+      { plugin: "example-sso", label: { en: "Example SSO", zh: "示例单点登录" } },
+    ]);
+    return query;
+  });
+  return (
+    <QueryClientProvider client={client}>
+      <AppAuthorizeView
+        query={{
+          client: "desktop",
+          redirect_uri: "capybara://auth/callback",
+          code_challenge: "a".repeat(43),
+          code_challenge_method: "S256",
+          state: "preview",
+          name: "Lab desktop",
+          app_version: "1.0.0",
+        }}
+      />
+    </QueryClientProvider>
+  );
 }
 
 function AdminOverviewCatalog({ state }: { state: AdminIsolationStatus["state"] }) {
