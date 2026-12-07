@@ -1,5 +1,27 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.155
+
+### Patch Changes
+
+- 0e52dd3: Record platform audit events (`account.token_created` and `account.token_revoked`) in the same transaction when personal access tokens are created or revoked, with token metadata (`tokenId`, `name`, `scope`, `expiresAt`) and without token plaintext or hash, and add zh/en audit action labels in the web app.
+- 0e4e57d: Record the first delivery of each client build's entry to an account for browser
+  kill exposure reports. Account erasure and build deletion remove these records.
+- 4300dd1: Report an incomplete offline bootstrap review (listing unavailable pin names and the `capybara bootstrap review` command) in `BootstrapReviewService.atStart` instead of logging a misleading stale-preseed warning.
+- ebbf689: Isolated extensions whose tools ask to run without approval register again: such a tool gets the
+  default policy `ask` (logged at info) instead of refusing the plugin, and a refused registration
+  logs the descriptor and rule. Isolated tool schemas may use a nullable type, exclusive bounds and
+  `pattern`; the kernel validates their input like a connector tool's and never compiles a pattern.
+- 94cb9fb: Report isolation degradation by replica to super admins. A queued trigger event
+  can wait up to two minutes from ingestion for a worker with isolation and the
+  required grant without spending its retry budget on replica-local isolation
+  failures. Synchronous calls continue to return an unavailable response when
+  the receiving replica cannot provide isolation.
+- 43fa060: Derive a dedicated key for replica report IDs. Rotating the deployment's active
+  master key changes the replica IDs shown in status reports and isolation logs.
+- 21ca43e: Abort in-flight setup checks, UI callbacks, and device service event deliveries when their
+  registration is withdrawn. Other registrations on the same extension can continue serving.
+
 ## 0.1.0-rc.154
 
 ### Minor Changes
