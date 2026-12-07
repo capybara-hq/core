@@ -262,7 +262,7 @@ it("refuses a revoked private endpoint on the sibling without an invalidation hi
           },
           { timeout: 5_000, interval: 50 },
         )
-        .toMatchObject({ name: "ExtensionPermissionError" });
+        .toMatchObject({ name: "NetDeniedError", code: "net.private_address" });
       expect(performance.now() - revokedAt).toBeLessThan(5_000);
       await expect(r.siblingCtx.bus.publish("still-serving", {})).resolves.toBeUndefined();
       expect(r.dropped).toHaveBeenCalled();

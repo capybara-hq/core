@@ -121,9 +121,8 @@ export async function runExtensionsReview(
 ): Promise<number> {
   try {
     return await withCli(log, env, async (cli) => {
-      const pending = (await cli.declaredAdmission()).flatMap((d) =>
-        d.action === "pending" ? [d.pending] : [],
-      );
+      const { decisions } = await cli.declaredAdmission();
+      const pending = decisions.flatMap((d) => (d.action === "pending" ? [d.pending] : []));
       const out: string[] = [];
       for (const p of pending) out.push(...describePending(p));
       // install records: each revision without a serving grant, with its permission review as the

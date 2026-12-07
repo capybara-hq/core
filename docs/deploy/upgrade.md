@@ -165,7 +165,9 @@ key. Configure exactly the names in this table (env `…__OBJECT_STORE__…` is 
 the enforcing release: for example, move `net.privateEndpoints.minio` to
 `net.privateEndpoints.object-store`, keeping its origin and plugins. The Compose files already use
 `object-store`. The review (`capybara extensions review`) and the admin overview's private
-endpoint list name every alias that lists a plugin which does not declare it.
+endpoint list name every alias that lists a plugin which does not declare it. If aliases match
+a plugin's origin but it declares none of them, the request is refused even when the origin
+is public.
 
 A kernel released before plugins could declare aliases refuses a plugin version that declares one
 (unknown permissions key `net`; such versions require that SDK release). Upgrade the kernel first,

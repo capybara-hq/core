@@ -146,10 +146,10 @@ const hostManifest = defineExtension({
   setup() {},
 });
 
-function hostContext(o: { packaged: boolean; inProcess?: boolean }) {
+function hostContext(o: { packaged: boolean; inProcess?: boolean; keys?: string[] }) {
   let grant: GrantSurface = {
     generation: 1,
-    keys: [aliasKey, primaryKey],
+    keys: o.keys ?? [aliasKey, primaryKey],
     disabledKeys: [],
     retiredKeys: [],
     realms: {},
@@ -196,7 +196,10 @@ function makeNet(
     log: { warn: (_msg, fields) => warnings.push(fields ?? {}) },
     plugin,
     privateEndpointDeclared: () => true,
-    privateEndpointGranted: async (alias) => (await privateEndpointGranted(alias)) && {},
+    privateEndpointGranted: async (alias) =>
+      (await privateEndpointGranted(alias))
+        ? { allowed: true }
+        : { allowed: false, reason: "ungranted" },
     signal: new AbortController().signal,
   });
 }
@@ -302,10 +305,29 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
       await revoke(primaryKey);
       expect(await (await ctx.net.fetch(target)).text()).toBe("ok");
       await revoke(aliasKey);
-      await expect(ctx.net.fetch(target)).rejects.toMatchObject({
-        name: "ExtensionPermissionError",
+      const denial = await refused(ctx.net.fetch(target));
+      expect(denial.message).toContain("revoked");
+      expect(warnings.at(-1)).toMatchObject({
+        plugin: "anthropic",
+        host: "gw.internal",
+        code: "net.private_address",
+        privateEndpoint: "primary",
       });
       expect(seen).toHaveLength(1);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  it("refuses an undeclared alias even when the endpoint would be public", async () => {
+    const origin = `https://public.example:${tlsPort}`;
+    cfg.net.privateEndpoints = { undeclared: alias({ origin }) };
+    const { ctx } = hostContext({ packaged: true });
+    try {
+      const denial = await refused(ctx.net.fetch(origin));
+      expect(denial.message).toContain("does not declare the private endpoint alias undeclared");
+      expect(pinned).toEqual([]);
+      expect(seen).toEqual([]);
     } finally {
       await ctx.close();
     }
@@ -344,10 +366,20 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
   it("refuses a declared private endpoint when the context has no revision lease", async () => {
     const { ctx } = hostContext({ packaged: false });
     try {
-      await expect(ctx.net.fetch(`http://gw.internal:${httpPort}/v1`)).rejects.toMatchObject({
-        name: "ExtensionPermissionError",
-      });
+      const denial = await refused(ctx.net.fetch(`http://gw.internal:${httpPort}/v1`));
+      expect(denial.message).toContain("unavailable in this context");
       expect(pinned).toEqual([]);
+      expect(seen).toEqual([]);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  it("asks for approval when a declared alias has no key in the revision grant", async () => {
+    const { ctx } = hostContext({ packaged: true, keys: [primaryKey] });
+    try {
+      const denial = await refused(ctx.net.fetch(`http://gw.internal:${httpPort}/v1`));
+      expect(denial.message).toContain("ask a super admin to review and approve this revision");
       expect(seen).toEqual([]);
     } finally {
       await ctx.close();
@@ -402,7 +434,10 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
       await expect(probe()).rejects.toMatchObject({ code: "net.private_address" });
       cfg.net.privateEndpoints["llm-gateway"] = alias();
       await revoke();
-      await expect(probe()).rejects.toMatchObject({ name: "ExtensionPermissionError" });
+      await expect(probe()).rejects.toMatchObject({
+        name: "NetDeniedError",
+        code: "net.private_address",
+      });
       await expect(
         broker("broker.net.fetch", [target], { mode: "deployment" }, controller.signal),
       ).rejects.toMatchObject({ code: "refused" });
@@ -765,6 +800,19 @@ describe("the private endpoint preflight", () => {
     expect(
       await gaps({ ...input, privateEndpoints: { minio: store, "object-store": store } }),
     ).toEqual([]);
+  });
+
+  it("reports each undeclared alias of a brokered pin once", async () => {
+    const store = ep({ origin: "http://gw.internal:8333" });
+    const result = await gaps({
+      endpoint: store.origin,
+      version: "1.2.0",
+      privateEndpoints: { minio: store, s3: store },
+    });
+    expect(result.map(({ kind, alias }) => ({ kind, alias }))).toEqual([
+      { kind: "undeclared", alias: "minio" },
+      { kind: "undeclared", alias: "s3" },
+    ]);
   });
 
   it("blocks the object store build that uses ctx.net before declaring its alias", async () => {

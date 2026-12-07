@@ -42,6 +42,7 @@ import { createLogger, type KernelLogger } from "../../src/log.js";
 import {
   BROKERED_ENDPOINT_PINS_SEAM,
   PrivateEndpointMissingError,
+  readDeploymentPrivateEndpointGaps,
 } from "../../src/net/private-endpoint-preflight.js";
 import type { KernelOverride } from "../../src/overrides.js";
 import { StorageService } from "../../src/storage/storage.service.js";
@@ -976,6 +977,32 @@ describe("the private endpoint preflight (net.privateEndpoints, plan P1.2b)", ()
     expect(await installs()).toEqual([]);
   });
 
+  it("shows each undeclared alias once when both deployment scans report it", async () => {
+    const name = "object-store-s3";
+    const fx = await fixture([
+      { bytes: await lifePkg({ name, version: "0.1.0-rc.16" }), required: true },
+    ]);
+    await boot(fx);
+    const origin = "http://10.9.0.1:9000";
+    const endpoint = { origin, plugins: [name] };
+    const config = runConfig(
+      { pg: pgc.url, redis: rd.url },
+      {
+        extensionConfig: {
+          [name]: { endpoint: origin, bucket: "data", forcePathStyle: true },
+        },
+        net: { privateEndpoints: { minio: endpoint, "legacy-store": endpoint } },
+      },
+    );
+    const gaps = await readDeploymentPrivateEndpointGaps(db, config);
+    expect(
+      gaps.map(({ plugin, alias, kind, ctxNet }) => ({ plugin, alias, kind, ctxNet })),
+    ).toEqual([
+      { plugin: name, alias: "minio", kind: "undeclared", ctxNet: true },
+      { plugin: name, alias: "legacy-store", kind: "undeclared", ctxNet: true },
+    ]);
+  });
+
   it("uses a config-declared revision's grant on setup and reads it again on reload", async () => {
     const dir = await mkdtemp(join(tmpdir(), "kernel-alias-config-"));
     const entry = join(dir, "index.mjs");
@@ -1018,7 +1045,7 @@ describe("the private endpoint preflight (net.privateEndpoints, plan P1.2b)", ()
         .get(ExtensionRevocations)
         .revokeKeys(grant.revision, [`${PRIVATE_ENDPOINT_KEY_PREFIX}store`], { accountId: null });
       await expect(host.reload("config-store")).rejects.toMatchObject({
-        cause: { name: "ExtensionPermissionError" },
+        cause: { name: "NetDeniedError", code: "net.private_address" },
       });
       expect(requests).toBe(2);
       expect(await audits("extension.permission_denied")).toEqual([

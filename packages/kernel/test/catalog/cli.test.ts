@@ -1,19 +1,20 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { loadCliObjectStore } from "../../src/catalog/cli.js";
-import { type AdmissionGrant, planAdmission } from "../../src/extensions/approvals.js";
+import { admissionGrantOf, planAdmission } from "../../src/extensions/approvals.js";
 import type { ExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import type { DesiredExtension } from "../../src/extensions/installs.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
+import type { RevisionDecision, RevisionFacts } from "../../src/extensions/revision-approvals.js";
 import { fixturePublisherProof, pluginTgz } from "../helpers/plugin-packages.js";
 
 const fixture = (n: string) =>
@@ -104,26 +105,44 @@ async function cliOf(
         hostSdkVersion: SDK_VERSION,
       }),
     );
-  const grantOf = (plugin: string): AdmissionGrant =>
-    grantAll || granted.includes(plugin)
-      ? { status: "granted", wouldServe: true }
-      : { status: "missing_grant", wouldServe: false, detail: `${plugin} has no grant` };
-  return {
+  const cli: Parameters<typeof loadCliObjectStore>[0] = {
     inspected,
     deploymentConfigs: new Map(),
     deploymentConfigOf: async () => ({ ok: true, value: {} }),
     configIssues: new Map(),
-    declaredAdmission: async () =>
-      planAdmission(
-        inspected.map((p) => p.manifest),
-        new Map(inspected.map((p) => [p.manifest.name, grantOf(p.manifest.name)])),
-      ),
+    declaredAdmission: async () => {
+      const grants = new Map<string, RevisionDecision>();
+      for (const provider of inspected) {
+        grants.set(
+          provider.manifest.name,
+          await cli.revisionApprovals.decideRevision(provider.facts),
+        );
+      }
+      return {
+        decisions: planAdmission(
+          inspected.map((p) => p.manifest),
+          new Map([...grants].map(([name, grant]) => [name, admissionGrantOf(grant)])),
+        ),
+        grants,
+      };
+    },
     revisionApprovals: {
-      decideRevision: async (facts: { revision: { plugin: string } }) => ({
-        ...grantOf(facts.revision.plugin),
-        refusedKeys,
-        ungrantedKeys: [],
-      }),
+      async decideRevision(facts: RevisionFacts): Promise<RevisionDecision> {
+        const wouldServe = grantAll || granted.includes(facts.revision.plugin);
+        return {
+          revision: facts.revision,
+          required: facts.required,
+          missingPurposes: [],
+          status: wouldServe
+            ? refusedKeys.length
+              ? "partially_revoked"
+              : "granted"
+            : "missing_grant",
+          wouldServe,
+          refusedKeys,
+          ungrantedKeys: [],
+        };
+      },
     } as unknown as ExtensionCli["revisionApprovals"],
     config: {
       packages: { maxBytes: 16 * 1024 * 1024 },
@@ -135,6 +154,7 @@ async function cliOf(
     packageSet,
     readPackage: async (sha256) => packages.get(sha256) as Uint8Array,
   };
+  return cli;
 }
 
 describe("loadCliObjectStore", () => {
@@ -145,7 +165,9 @@ describe("loadCliObjectStore", () => {
     };
     await expect(loadCliObjectStore(cli, log, syncDir)).resolves.toMatchObject({
       store: undefined,
-      reason: expect.stringContaining("mem-store could not read its revision grant"),
+      reason: expect.stringContaining(
+        "the config-declared object stores' revision grants could not be read",
+      ),
     });
   });
 
@@ -201,6 +223,59 @@ describe("loadCliObjectStore", () => {
       name: "NetDeniedError",
       message: expect.stringMatching(/net\.privateEndpoints|private/),
     });
+  });
+
+  it("reads a config-declared provider once and uses the same grant for its alias", async () => {
+    const name = "declared-store";
+    const key = "permissions.net.privateendpoints:object-store";
+    const file = join(syncDir, `${name}.mjs`);
+    await writeFile(
+      file,
+      `export default {
+        name: "${name}", version: "1.0.0", sdk: "^0.1.0-rc.0",
+        provides: ["object-store@1"],
+        permissions: {
+          net: { privateEndpoints: [
+            { alias: "object-store", purpose: { en: "Reads objects", zh: "读取对象" } }
+          ] }
+        },
+        setup(ctx) {
+          ctx.provide("object-store@1", { probe: (url) => ctx.net.fetch(url) });
+        }
+      };`,
+    );
+    let requests = 0;
+    const server = createServer((_req, res) => {
+      requests++;
+      res.end("stored object");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      for (const refusedKeys of [[], [key]]) {
+        const cli = await cliOf([file], [name], false, [], refusedKeys);
+        const read = vi.spyOn(cli.revisionApprovals, "decideRevision");
+        cli.config.net.privateEndpoints = {
+          "object-store": { origin, pathPrefix: "/", plugins: [name], allowLoopback: true },
+        };
+        const { store } = await loadCliObjectStore(cli, log, syncDir);
+        expect(store).toBeDefined();
+        const probe = (store as unknown as { probe(url: string): Promise<Response> }).probe;
+        if (refusedKeys.length) {
+          await expect(probe(origin)).rejects.toMatchObject({
+            name: "NetDeniedError",
+            code: "net.private_address",
+          });
+        } else {
+          expect(await (await probe(origin)).text()).toBe("stored object");
+        }
+        expect(read).toHaveBeenCalledTimes(1);
+      }
+      expect(requests).toBe(1);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("checks the installed revision's object-store alias grant before making a request", async () => {
