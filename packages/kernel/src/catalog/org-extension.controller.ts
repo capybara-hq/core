@@ -65,7 +65,7 @@ export type OrgExtensionItem = OrgExtensionView & {
  */
 export type OrgExtensionMemberItem = Omit<
   OrgExtensionItem,
-  "permissions" | "suggestedAppearance" | "client"
+  "permissions" | "toolDefaults" | "suggestedAppearance" | "client"
 >;
 
 /**
@@ -111,7 +111,8 @@ export class OrgExtensionConfigsController {
     if (admin) return { extensions: items };
     return {
       extensions: items.map(
-        ({ permissions: _p, suggestedAppearance: _a, client: _cl, ...rest }) => rest,
+        ({ permissions: _p, toolDefaults: _t, suggestedAppearance: _a, client: _cl, ...rest }) =>
+          rest,
       ),
     };
   }

@@ -199,17 +199,41 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
   }
 
   const columns: Column<SecurityTool>[] = [
-    { key: "tool", header: t("tools"), compact: "title", cell: (row) => row.toolKey },
-    { key: "source", header: t("source"), compact: "meta", cell: (row) => t(row.source) },
+    {
+      key: "tool",
+      header: t("tools"),
+      compact: "title",
+      wrap: true,
+      cell: (row) =>
+        row.defaultPolicy === undefined ? (
+          <Text pre>{row.toolKey}</Text>
+        ) : (
+          <Stack gap={4}>
+            <Text pre>{row.toolKey}</Text>
+            <Text variant="small" tone="muted">
+              {t(row.defaultPolicy === "allow" ? "toolDefaultAllow" : "toolDefaultAsk")}
+            </Text>
+          </Stack>
+        ),
+    },
+    {
+      key: "source",
+      header: t("source"),
+      fit: true,
+      compact: "meta",
+      cell: (row) => t(row.source),
+    },
     {
       key: "policy",
       header: t("policy"),
+      width: 152,
       compact: "meta",
       cell: (row) => policyCell(row, "policy"),
     },
     {
       key: "unattendedPolicy",
       header: t("unattendedPolicy"),
+      width: 152,
       compact: "meta",
       cell: (row) => policyCell(row, "unattendedPolicy"),
     },

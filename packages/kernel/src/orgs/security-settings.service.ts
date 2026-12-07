@@ -111,10 +111,10 @@ export class OrgSecuritySettingsService {
   private async toolSources(orgId: string) {
     const catalog = await this.tools.securityCatalog(orgId);
     const operations = this.operations.all();
-    const sources = new Map<string, ToolSource>(
-      catalog.map(({ toolKey, source }) => [toolKey, source]),
+    const sources = new Map<string, { source: ToolSource; defaultPolicy?: "allow" | "ask" }>(
+      catalog.map(({ toolKey, ...tool }) => [toolKey, tool]),
     );
-    for (const { id } of operations) sources.set(`Platform:${id}`, "operation");
+    for (const { id } of operations) sources.set(`Platform:${id}`, { source: "operation" });
     return sources;
   }
 
@@ -125,7 +125,7 @@ export class OrgSecuritySettingsService {
     ]);
     const rows = new Map(policies.map((row) => [row.toolKey, row]));
     for (const { toolKey } of policies)
-      if (!sources.has(toolKey)) sources.set(toolKey, "unavailable");
+      if (!sources.has(toolKey)) sources.set(toolKey, { source: "unavailable" });
     assertReadablePage(query.page, query.size);
     // the list is built in memory (the registry's tools and the Platform operations), so it is
     // counted here, with the same cap as a counted query
@@ -137,7 +137,7 @@ export class OrgSecuritySettingsService {
       ...pageOf(
         page.map((toolKey) => ({
           toolKey,
-          source: sources.get(toolKey) ?? "unavailable",
+          ...(sources.get(toolKey) ?? { source: "unavailable" as const }),
           policy: rows.get(toolKey)?.policy ?? "allow",
           unattendedPolicy: rows.get(toolKey)?.unattendedPolicy ?? "allow",
         })),

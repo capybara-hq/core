@@ -5,7 +5,6 @@ import type {
   HookParentScope,
   InputRequired,
   NetworkBlockedHost,
-  ToolAnnotations,
   ToolCallContext,
   ToolResult,
   ToolSpec,
@@ -59,6 +58,7 @@ import { endCall, markCallLive } from "./call-scope.js";
 import { canonicalJson } from "./canonical-json.js";
 import { connectorSetups } from "./connector-setup.js";
 import { type ConnectorAuth, Credentials } from "./credentials.js";
+import { extensionToolPolicies } from "./default-policy.js";
 import { toolKeyIssue } from "./naming.js";
 import type { DenialHint } from "./network-asks.js";
 import { OrgToolSwitches, toolTurnedOffReason } from "./org-tool-switches.js";
@@ -390,10 +390,7 @@ export function pluginToolTimeout(spec: ToolSpec): Pick<ResolvedTool, "timeoutMs
   return ms === undefined ? {} : { timeoutMs: () => ms };
 }
 
-/** 由注解推导默认策略：只读 → allow；其余（破坏性 / 无注解）→ ask。 */
-export function policyFromAnnotations(a: ToolAnnotations | undefined): "allow" | "ask" {
-  return a?.readOnlyHint === true ? "allow" : "ask";
-}
+export { policyFromAnnotations } from "./default-policy.js";
 
 /** Why an extension tool limited by `spec.sources` is not offered in a `source` conversation. */
 export const sourceHiddenReason = (source: ConversationSource): string =>
@@ -603,8 +600,12 @@ export class ToolRegistry {
   }
 
   /** The loaded extensions' registered tool specs, with their extension's name. */
-  extensionToolSpecs(): { plugin: string; spec: ToolSpec }[] {
-    return this.host.tools().map((t) => ({ plugin: t.plugin, spec: t.spec }));
+  extensionToolSpecs(): { plugin: string; spec: ToolSpec; defaultPolicy: "allow" | "ask" }[] {
+    return this.host.tools().map((t) => ({
+      plugin: t.plugin,
+      spec: t.spec,
+      defaultPolicy: extensionToolPolicies(t.spec, t.silent).effective,
+    }));
   }
 
   /**
@@ -701,9 +702,13 @@ export class ToolRegistry {
   }
 
   /** Canonical keys for security settings, including tools that are currently unavailable. */
-  async securityCatalog(
-    orgId: string,
-  ): Promise<{ toolKey: string; source: "builtin" | "connector" | "extension" }[]> {
+  async securityCatalog(orgId: string): Promise<
+    {
+      toolKey: string;
+      source: "builtin" | "connector" | "extension";
+      defaultPolicy?: "allow" | "ask";
+    }[]
+  > {
     const tools = this.host.tools();
     const candidates = [...new Set(tools.map(({ plugin }) => plugin))];
     const [apps, eligibility] = await Promise.all([
@@ -724,6 +729,7 @@ export class ToolRegistry {
         .map((t) => ({
           toolKey: extensionToolKey(t.plugin, t.spec.name),
           source: "extension" as const,
+          defaultPolicy: extensionToolPolicies(t.spec, t.silent).effective,
         })),
     ];
   }
@@ -934,15 +940,14 @@ export class ToolRegistry {
           hidden.push({ ref: key, reason: issue });
           continue;
         }
-        const requested = t.spec.defaultPolicy ?? policyFromAnnotations(t.spec.annotations);
-        const silent = requested === "allow" && t.silent(t.spec.name);
+        const { requested, effective: defaultPolicy } = extensionToolPolicies(t.spec, t.silent);
         add({
           key,
           source: { kind: "plugin", plugin: t.plugin, name: t.spec.name },
           spec: t.spec,
           ...(t.isolated && { untrustedSchema: true as const }),
           specHash: specHash(t.spec),
-          defaultPolicy: silent ? "allow" : "ask",
+          defaultPolicy,
           ...(requested === "allow" && {
             silentDefault: { generation: t.generation, confirm: t.confirmSilent },
           }),

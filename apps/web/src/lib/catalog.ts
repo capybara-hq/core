@@ -122,6 +122,7 @@ export interface StaticExtensionManifest {
     /** `access`: `public` / `embed` / `member` / `admin` (SDK `HttpAccess`). */
     http?: { method: string; path: string; access: string }[];
     tools?: string[];
+    silentTools?: string[];
     hooks?: string[];
     policyHooks?: string[];
     models?: { purpose: string }[];
@@ -1915,6 +1916,7 @@ export function declaredPermissions(
     { category: "publicRoutes", items: http.filter((r) => r.access === "public").map(routeItem) },
     { category: "embedRoutes", items: http.filter((r) => r.access === "embed").map(routeItem) },
     { category: "tools", items: p.tools ?? [] },
+    { category: "silentTools", items: p.silentTools ?? [], sensitive: true },
     {
       category: "hooks",
       items: [...(p.hooks ?? []), ...(p.policyHooks ?? []).map((h) => `policy:${h}`)],

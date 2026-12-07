@@ -26,6 +26,7 @@ for (const [locale, messages] of [
       await expect(acknowledgement).not.toBeChecked();
       await expect(confirm).toBeDisabled();
       await expect(page.getByText("capybara doctor isolation")).toBeVisible();
+      await expect(page.getByRole("link", { name: "list_events", exact: true })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
         width,
       );

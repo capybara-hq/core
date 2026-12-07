@@ -503,6 +503,8 @@ export interface AdminExtensionView {
     heartbeatAt: string;
   }[];
   permissions: PermissionGroup[];
+  /** Reviewed tool defaults for the installed revision when it is loaded on this replica. */
+  toolDefaults?: Record<string, "allow" | "ask">;
   /** 相对已批准快照多出 / 少了的权限键（没有快照时全部算新增）。 */
   added: string[];
   /** `added` 逐项的敏感标记与原因。 */

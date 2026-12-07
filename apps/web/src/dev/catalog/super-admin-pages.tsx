@@ -18,6 +18,7 @@ import AdminSettingsView from "../../app/(app)/admin/settings/view";
 import { ADMIN_PAGES as NAV } from "../../components/admin-nav";
 import { LoginMethodSheet } from "../../components/LoginMethodSheet";
 import { pathLevel } from "../../components/shell/levels";
+import { useAdminGroups } from "../../components/shell/nav";
 import { type Session, SessionContext } from "../../components/shell/session";
 import { ADMIN_ORG_BLANK, type AdminOrg, type DeploymentSettings } from "../../lib/admin";
 import type { AdminExtension, DeploymentConfigView } from "../../lib/admin-extensions";
@@ -632,10 +633,76 @@ function seededSuper(page: SuperAdminPage): QueryClient {
   );
   qc.setQueryData(deploymentRequestsQuery().queryKey, { requests: [] });
   qc.setQueryData(marketplacesQuery().queryKey, { offline: false, items: [] });
-  qc.setQueryData(adminExtensionsQuery().queryKey, { extensions: EXTENSIONS, drainSeconds: 30 });
-  qc.setQueryData(catalogItemQuery(MODEL_ITEM).queryKey, MODEL_DETAIL);
-  // the package page's delete confirm reads whether its extension runs
-  qc.setQueryData(adminExtensionQuery(MODEL_EXT).queryKey, EXTENSIONS[0]);
+  const toolDefaults = {
+    list_models: "allow",
+    inspect_model: "ask",
+    refresh_models: "ask",
+  } as const;
+  const permissionTools = Object.keys(toolDefaults);
+  const modelDetail: CatalogItemDetail =
+    page === "plugin-permissions"
+      ? {
+          ...MODEL_DETAIL,
+          item: {
+            ...MODEL_DETAIL.item,
+            displayName: { en: "Polaris", zh: "北辰模型" },
+            newerInMarketplace: false,
+          },
+          versions: MODEL_DETAIL.versions.map((release) => {
+            const ext = release.manifest.extension;
+            if (!ext) return release;
+            return {
+              ...release,
+              manifest: {
+                ...release.manifest,
+                extension: {
+                  ...ext,
+                  manifest: {
+                    ...ext.manifest,
+                    permissions: {
+                      ...ext.manifest.permissions,
+                      tools: permissionTools,
+                      silentTools: permissionTools,
+                    },
+                  },
+                },
+              },
+            };
+          }),
+        }
+      : MODEL_DETAIL;
+  qc.setQueryData(catalogItemQuery(MODEL_ITEM).queryKey, modelDetail);
+  // The package page reads the extension's serving revision and its confirmed grants.
+  const modelExtension = EXTENSIONS[0];
+  const modelWithGrants =
+    page === "plugin-permissions" && modelExtension
+      ? {
+          ...modelExtension,
+          displayName: modelDetail.item.displayName,
+          toolDefaults,
+          permissions: [
+            ...modelExtension.permissions,
+            {
+              category: "silentTools",
+              sensitive: true,
+              items: permissionTools,
+              entries: permissionTools.map((value) => ({
+                value,
+                sensitive: true,
+                reason: "silent_tool" as const,
+                granted: value !== "refresh_models",
+              })),
+            },
+          ],
+        }
+      : modelExtension;
+  qc.setQueryData(adminExtensionsQuery().queryKey, {
+    extensions: EXTENSIONS.map((extension) =>
+      extension === modelExtension ? (modelWithGrants ?? extension) : extension,
+    ),
+    drainSeconds: 30,
+  });
+  qc.setQueryData(adminExtensionQuery(MODEL_EXT).queryKey, modelWithGrants);
   qc.setQueryData(adminComponentsQuery("skill").queryKey, { components: [] });
   qc.setQueryData(adminComponentsQuery("connector_template").queryKey, { components: [] });
   for (const name of [MODEL_EXT, DIRECTORY_EXT, SLACK]) {
@@ -719,6 +786,7 @@ function Page({ page }: { page: SuperAdminPage }) {
 /** A super admin page in the admin console's shell. */
 export function SuperAdminPageCatalog({ page }: { page: SuperAdminPage }) {
   const [client] = useState(() => seededSuper(page));
+  const adminGroups = useAdminGroups();
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
     {
       active:
@@ -737,7 +805,14 @@ export function SuperAdminPageCatalog({ page }: { page: SuperAdminPage }) {
   return (
     <QueryClientProvider client={client}>
       <SessionContext.Provider value={SESSION}>
-        <AppShell sidebar={sidebar} commands={COMMANDS}>
+        <AppShell
+          sidebar={
+            page === "plugin-permissions" && sidebar.context.kind === "admin"
+              ? { ...sidebar, context: { ...sidebar.context, groups: adminGroups } }
+              : sidebar
+          }
+          commands={COMMANDS}
+        >
           {/* the page's real route's navigation level, as the app frame sets it */}
           <PageLevelContext.Provider value={pathLevel(ROUTE[page])}>
             <Page page={page} />

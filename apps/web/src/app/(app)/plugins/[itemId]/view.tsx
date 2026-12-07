@@ -458,13 +458,16 @@ function OrgPackagePermissions({
       </FormSection>
     );
   }
-  const declared = declaredOfView(extension.permissions);
+  const declared = declaredOfView(extension.permissions).filter(
+    ({ category }) => category !== "silentTools",
+  );
   const disclosure = detail.fullAccessDisclosure ?? null;
   return (
     <>
       <PackagePermissions
         audience="org"
         version={extension.version}
+        toolDefaults={new Map(Object.entries(extension.toolDefaults ?? {}))}
         declared={declared}
         realms={realmsOfDisclosure(disclosure, declared)}
       />

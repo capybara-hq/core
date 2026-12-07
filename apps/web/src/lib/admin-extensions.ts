@@ -126,6 +126,8 @@ export interface AdminExtension {
   replicas: ExtensionReplica[];
   serving: "serving" | "none" | "unknown";
   permissions: PermissionGroup[];
+  /** Reviewed tool defaults for the installed revision when it is loaded on this replica. */
+  toolDefaults?: Record<string, "allow" | "ask">;
   added: string[];
   /** `added` 逐项的敏感标记与原因码（内核判定）。 */
   addedItems: PermissionItem[];

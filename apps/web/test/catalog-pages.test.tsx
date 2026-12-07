@@ -1543,13 +1543,27 @@ describe("/plugins/[itemId]: the package page's tabs (plugin package and extensi
             },
           }),
         ),
-      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, {
+          extensions: [
+            {
+              ...EXT,
+              permissions: [
+                ...EXT.permissions,
+                { category: "tools", items: ["read"], sensitive: false },
+              ],
+              toolDefaults: { read: "allow" },
+            },
+          ],
+        }),
     });
     await renderDetail({}, "permissions");
     const declared = await screen.findByRole("region", {
       name: en.packagePermissions.declared.title,
     });
     expect(within(declared).getByText("api.crm.example")).toBeTruthy();
+    await userEvent.click(within(declared).getByRole("button", { name: "1 other permission" }));
+    expect(within(declared).getByText(en.packagePermissions.toolSilent)).toBeTruthy();
     const realms = screen.getByRole("region", { name: en.packagePermissions.realms.title });
     expect(within(realms).getByText(en.packagePermissions.realms.mode["full-access"])).toBeTruthy();
     // the platform's approval: the version, who approved it and when
@@ -7122,4 +7136,16 @@ describe("dev catalog: the Plugins surface's detail pages draw from the seeded c
     expect(findMixedSections(document.body).map(describeMixedSection)).toEqual([]);
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
+});
+
+it("shows the reviewed platform default even when a tool registered ask with a silent grant", async () => {
+  renderPage(<SuperAdminPageCatalog page="plugin-permissions" />, { locale: "en" });
+  const group = await screen.findByRole("region", { name: en.packagePermissions.declared.title });
+  for (const [tool, status] of [
+    ["list_models", en.packagePermissions.toolSilent],
+    ["inspect_model", en.packagePermissions.toolAsksEachTime],
+    ["refresh_models", en.packagePermissions.toolAsksEachTime],
+  ] as const) {
+    expect(within(group).getByText(tool).parentElement?.textContent).toContain(status);
+  }
 });

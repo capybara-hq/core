@@ -324,7 +324,8 @@ export const extensionPermissionReviewQuery = (name: string, scope?: TargetAppro
  * model provider enabled or configured), what the extensions bring (UI, pages, file previewers),
  * the models they provide and the purposes that map to them, the connector kinds, and the default
  * providers of the `org-default` points (their candidates and whether a point has a provider now),
- * the extension tools an agent can select and the client code the org's pages load.
+ * the extension tools an agent can select, their defaults in org security settings and the client
+ * code the org's pages load.
  */
 export const orgExtensionChangeKeys = (orgId: string): (readonly unknown[])[] => {
   const k = keys.org(orgId);
@@ -338,6 +339,7 @@ export const orgExtensionChangeKeys = (orgId: string): (readonly unknown[])[] =>
     k.extensionPointDefaults(),
     k.extensionPointsAvailable(),
     k.extensionTools(),
+    k.orgSecurity(),
     k.models(),
     k.modelsCatalog(),
     k.orgPurposes(),

@@ -2,6 +2,7 @@
 
 import { AppShell, PageLevelContext } from "@capybara-hq/design";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useLocale } from "next-intl";
 import { useState } from "react";
 import EvalSetView from "../../app/(app)/evals/[setId]/view";
 import EvalRunView from "../../app/(app)/evals/runs/[runId]/view";
@@ -14,13 +15,15 @@ import AuditView from "../../app/(app)/settings/audit/view";
 import AutomationSettingsView from "../../app/(app)/settings/automations/view";
 import MembersView from "../../app/(app)/settings/members/view";
 import OrgModelsView from "../../app/(app)/settings/models/view";
+import SecuritySettingsView from "../../app/(app)/settings/security/view";
 import TokensView from "../../app/(app)/settings/tokens/view";
 import TrajectoriesView from "../../app/(app)/trajectories/view";
 import { pathLevel } from "../../components/shell/levels";
+import { useNav } from "../../components/shell/nav";
 import { type Session, SessionContext } from "../../components/shell/session";
 import type { AuditEvent, AuditPage } from "../../lib/admin";
 import { AUDIT_BLANK } from "../../lib/audit-filters";
-import type { OrgCatalogDetail, OrgCatalogItem } from "../../lib/catalog";
+import type { OrgCatalogDetail } from "../../lib/catalog";
 import type { ChannelConnection } from "../../lib/channels";
 import {
   EVAL_RUNS_PREFIX,
@@ -31,6 +34,7 @@ import {
 } from "../../lib/evals";
 import type { OrgExtension } from "../../lib/extensions";
 import { INVITES_PREFIX, type Invitation, MEMBER_BLANK, type Member } from "../../lib/members";
+import type { OrgSecurityView } from "../../lib/org-security";
 import type { ServiceToken } from "../../lib/orgs";
 import {
   NO_FILTERS,
@@ -70,6 +74,7 @@ import {
   orgAuditActorsQuery,
   orgAuditQuery,
   orgPurposesQuery,
+  orgSecurityQuery,
   pluginInstallsQuery,
   serviceTokensQuery,
 } from "../../lib/query/settings";
@@ -393,6 +398,36 @@ const RESULT_ROWS: EvalResultRow[] = (
 const FIRST = <F extends PagedFilters>(blank: F): PagedArgs<F> =>
   pagedArgsOf(pagedUrlOf({}, blank));
 
+const LARK_TOOL_DEFAULTS = { list_messages: "allow", send_message: "ask" } as const;
+const SECURITY: OrgSecurityView = {
+  revision: "1".repeat(64),
+  allowedProfiles: {
+    configured: null,
+    platform: ["request-approval"],
+    effective: ["request-approval"],
+    source: "db",
+  },
+  projectReach: {
+    configured: null,
+    platform: "paths",
+    effective: "paths",
+    source: "db",
+    limitingLayer: "platform",
+  },
+  gitPushDenials: [],
+  items: Object.entries(LARK_TOOL_DEFAULTS).map(([tool, defaultPolicy]) => ({
+    toolKey: `plugin__lark__${tool}`,
+    source: "extension",
+    defaultPolicy,
+    policy: tool === "list_messages" ? "allow" : "ask",
+    unattendedPolicy: tool === "list_messages" ? "allow" : "ask",
+  })),
+  page: 1,
+  size: 20,
+  total: Object.keys(LARK_TOOL_DEFAULTS).length,
+  totalCapped: false,
+};
+
 function seededAdmin(page: AdminPage): QueryClient {
   const qc = seeded();
   // the gate reads the session from the cache: an admin, not the member of the member pages
@@ -426,14 +461,40 @@ function seededAdmin(page: AdminPage): QueryClient {
     firstPage(AUTOMATIONS),
   );
   qc.setQueryData(orgExtensionsQuery(ORG).queryKey, {
-    extensions: [...EXTENSIONS, DEPLOYMENT_EXTENSION, SLACK_ORG_EXTENSION],
+    extensions: [
+      ...EXTENSIONS.map((extension) => {
+        if (page !== "plugin-permissions" || extension.plugin !== "lark") return extension;
+        const items = Object.keys(LARK_TOOL_DEFAULTS);
+        return {
+          ...extension,
+          toolDefaults: LARK_TOOL_DEFAULTS,
+          permissions: [
+            {
+              category: "tools",
+              sensitive: true,
+              items,
+              entries: items.map((value) => ({ value, sensitive: true, reason: "tools" as const })),
+            },
+          ],
+        };
+      }),
+      DEPLOYMENT_EXTENSION,
+      SLACK_ORG_EXTENSION,
+    ],
   });
+  qc.setQueryData(orgSecurityQuery(ORG, FIRST(NO_FILTERS)).queryKey, SECURITY);
   qc.setQueryData(orgExtensionOverridesQuery(ORG, SLACK).queryKey, SLACK_ORG_OVERRIDES);
   qc.setQueryData(directoryStateQuery(ORG, SLACK).queryKey, SLACK_ORG_SYNC);
   const lark = PLUGIN_CATALOG.find((i) => i.id === DETAIL_ITEM);
   if (lark !== undefined) {
     const detail: OrgCatalogDetail = {
-      item: { ...lark, description: "Chat with your agents in Lark groups and direct messages." },
+      item: {
+        ...lark,
+        description: "Chat with your agents in Lark groups and direct messages.",
+        ...(page === "plugin-permissions" && {
+          descriptionZh: "在群聊和私聊中与智能体对话。",
+        }),
+      },
       hasIcon: false,
       extension: "lark",
       templates: [],
@@ -488,6 +549,8 @@ const ROUTE: Record<AdminPage, string> = {
   appearance: "/settings/appearance",
   models: "/settings/models",
   plugin: `/plugins/${DETAIL_ITEM}`,
+  "plugin-permissions": `/plugins/${DETAIL_ITEM}`,
+  security: "/settings/security",
   extension: "/plugins/extensions/lark",
   "deployment-extension": "/plugins/extensions/directory-sso",
   "slack-extension": `/plugins/extensions/${SLACK}`,
@@ -520,6 +583,10 @@ function Page({ page }: { page: AdminPage }) {
       return <OrgModelsView />;
     case "plugin":
       return <PluginItemView itemId={DETAIL_ITEM} />;
+    case "plugin-permissions":
+      return <PluginItemView itemId={DETAIL_ITEM} tab="permissions" />;
+    case "security":
+      return <SecuritySettingsView initial={pagedUrlOf({}, NO_FILTERS)} />;
     case "extension":
       // the plugin's extension is configured on its own page (the plugin page has no extension tab)
       return <DeploymentExtensionView name="lark" />;
@@ -543,6 +610,9 @@ function Page({ page }: { page: AdminPage }) {
 /** An org admin page in the workspace shell. */
 export function AdminPageCatalog({ page }: { page: AdminPage }) {
   const [client] = useState(() => seededAdmin(page));
+  const zh = useLocale().startsWith("zh");
+  const { primary, more, inbox, commands } = useNav();
+  const localizeShell = page === "plugin-permissions" || page === "security";
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
     { active: "settings", level: "guest" },
     () => "#",
@@ -550,7 +620,32 @@ export function AdminPageCatalog({ page }: { page: AdminPage }) {
   return (
     <QueryClientProvider client={client}>
       <SessionContext.Provider value={SESSION}>
-        <AppShell sidebar={sidebar} commands={COMMANDS}>
+        <AppShell
+          sidebar={
+            localizeShell && sidebar.context.kind === "work"
+              ? {
+                  ...sidebar,
+                  context: {
+                    ...sidebar.context,
+                    primary,
+                    more,
+                    inbox,
+                    moreExtensions: [],
+                    org: sidebar.context.org && {
+                      ...sidebar.context.org,
+                      name: zh ? "示例组织" : "Example organization",
+                      initial: zh ? "示" : "E",
+                      role: zh ? "组织管理员" : "Organization admin",
+                    },
+                  },
+                  ...(sidebar.conversations && {
+                    conversations: { ...sidebar.conversations, groups: [] },
+                  }),
+                }
+              : sidebar
+          }
+          commands={localizeShell ? commands : COMMANDS}
+        >
           {/* the page's real route's navigation level, as the app frame sets it */}
           <PageLevelContext.Provider value={pathLevel(ROUTE[page])}>
             <Page page={page} />

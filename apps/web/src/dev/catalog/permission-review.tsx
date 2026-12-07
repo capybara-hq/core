@@ -113,6 +113,16 @@ const ENDPOINT_STATES = {
   undeclared: PRIVATE_ENDPOINTS,
 } as const;
 
+const SILENT_TOOL_ROW: RevisionPermissionReview["display"]["rows"][number] = {
+  key: "permissions.tools.silent:list_events",
+  family: "permissions.tools.silent",
+  en: "List upcoming events without interrupting a calendar search.",
+  zh: "查看即将开始的日程时无需确认，以便继续搜索日历。",
+  risk: "sensitive",
+  reason: "Lets the model run this tool without asking the person first.",
+  change: "added",
+};
+
 export function PermissionReviewCatalog({
   endpoints,
 }: {
@@ -122,7 +132,16 @@ export function PermissionReviewCatalog({
   const t = useTranslations("catalog.admin.review");
   const [checked, setChecked] = useState<FullAccessAcknowledgement>();
   const acknowledgeLabel = useAcknowledgeLabel();
-  const review = REVIEW_WITH_ENDPOINTS;
+  const review =
+    endpoints === undefined
+      ? {
+          ...REVIEW_WITH_ENDPOINTS,
+          display: {
+            ...REVIEW_WITH_ENDPOINTS.display,
+            rows: [SILENT_TOOL_ROW, ...REVIEW_WITH_ENDPOINTS.display.rows],
+          },
+        }
+      : REVIEW_WITH_ENDPOINTS;
   return (
     <WizardPage
       header={{ path: [{ label: t("title") }], title: t("title") }}

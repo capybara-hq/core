@@ -64,7 +64,7 @@ describe("organization security controls", () => {
     expect(screen.queryByText("Approve for me")).toBeNull();
 
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Bash — Policy" }), { key: "ArrowUp" });
-    fireEvent.click(screen.getByRole("option", { name: "Require one-time human approval" }));
+    fireEvent.click(screen.getByRole("option", { name: "Ask each time" }));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       const patch = calls.find((call) => call.method === "PATCH");
@@ -73,6 +73,29 @@ describe("organization security controls", () => {
         tools: [{ toolKey: "Bash", policy: "ask", unattendedPolicy: "deny" }],
       });
     });
+  });
+
+  it("shows the extension default beside the organization's policy without editing it", async () => {
+    stubApi({
+      [`GET ${PATH}`]: () =>
+        json(200, {
+          ...response,
+          total: 1,
+          items: [
+            {
+              toolKey: "plugin__calendar__lookup",
+              source: "extension",
+              defaultPolicy: "ask",
+              policy: "allow",
+              unattendedPolicy: "allow",
+            },
+          ],
+        }),
+    });
+    show("en");
+    const row = await screen.findByRole("row", { name: /plugin__calendar__lookup/ });
+    expect(within(row).getByText("Asks")).toBeTruthy();
+    expect(within(row).getAllByRole("combobox")).toHaveLength(2);
   });
 
   it("shows the current reach and unattended rules in Chinese", async () => {

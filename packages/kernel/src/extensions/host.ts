@@ -106,6 +106,7 @@ import { PLUGIN_READS_BACKEND } from "../plugin-reads/token.js";
 import { DeviceReports } from "../sandbox/device-reports.js";
 import { ShareLiveness } from "../shares/liveness.js";
 import { canonicalJson } from "../tools/canonical-json.js";
+import { extensionToolPolicies } from "../tools/default-policy.js";
 import { EmbedTokens } from "../ui/embed-token.js";
 import type { UiActionHandler, UiQueryHandler, UiRender } from "../ui/registry.js";
 import {
@@ -4384,6 +4385,18 @@ export class ExtensionHost {
           this.isCurrentToolGeneration(i, i.generation),
         isCurrent: (generation: number) => this.isCurrentToolGeneration(i, generation),
       })),
+    );
+  }
+
+  /** Reviewed defaults for the tools registered by this extension's active revision. */
+  toolDefaultPolicies(plugin: string, sha256?: string): Record<string, "allow" | "ask"> {
+    const instance = this.registry.current(plugin);
+    if (!instance || (sha256 !== undefined && instance.sha256 !== sha256)) return {};
+    return Object.fromEntries(
+      instance.tools.map(({ spec }) => [
+        spec.name,
+        extensionToolPolicies(spec, (name) => this.silentTool(instance, name)).effective,
+      ]),
     );
   }
 
