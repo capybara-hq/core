@@ -30,6 +30,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // The account and org batches redact report evidence and check that no subject references remain.
 // 0250 adds authentication time and source to sessions. Account erasure deletes the session row.
 // 0251 adds pending browser kill snapshots. Account and org erasure redact their evidence.
+// The notification targets have an org row rule and cascade with the organization.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -60,5 +61,5 @@ WITH catalog AS (
 )
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
-  return rows[0]?.fingerprint === "a2ddc4bacf01b131f424e41a23e098b5" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "3b8d2f4bd05e7a81d460d54d1c62e9b7" ? undefined : "schema-drift";
 }

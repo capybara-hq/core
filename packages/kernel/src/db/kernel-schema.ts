@@ -2726,6 +2726,7 @@ export interface KernelDatabase {
   extension_client_builds: ExtensionClientBuildsTable;
   client_build_loads: ClientBuildLoadsTable;
   extension_kill_exposures: ExtensionKillExposuresTable;
+  extension_kill_notification_orgs: ExtensionKillNotificationOrgsTable;
   extension_kill_snapshots: ExtensionKillSnapshotsTable;
   extension_client_reports: ExtensionClientReportsTable;
   outbox: OutboxTable;
@@ -2785,6 +2786,12 @@ export interface ClientBuildLoadsTable {
   /** The build: `extension_client_builds.package_sha256`. */
   build: string;
   first_loaded_at: Generated<Date>;
+}
+
+/** 0251: the organizations owed an in-page kill notification. */
+export interface ExtensionKillNotificationOrgsTable {
+  job_id: string;
+  org_id: string;
 }
 
 /** 0251: the erasable, deployment-wide input to a pending browser kill exposure report. */

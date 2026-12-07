@@ -189,7 +189,14 @@ export const OUTBOX_JOBS = {
   "client-kill-exposure-v1": {
     queue: "cap-client-kill-exposure",
     idempotent:
-      "Repeats the browser notification safely. The exact revision and generation identify one report, committed together with its audit.",
+      "The exact revision and generation identify one report, committed together with its audit.",
+    processedIn: "packages/kernel/src/client/kill-exposure.processor.ts",
+    opts: { attempts: 10, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
+  },
+  "client-kill-notify-v1": {
+    queue: "cap-client-kill-exposure",
+    idempotent:
+      "Repeats the browser notification safely. Delivery targets are deleted after publication.",
     processedIn: "packages/kernel/src/client/kill-exposure.processor.ts",
     opts: { attempts: 10, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
   },

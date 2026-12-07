@@ -5,12 +5,15 @@ import {
   BROWSER_FULL_ACCESS_KEY,
   browserKilledBy,
   type ClientKillExposureJobData,
+  type ClientKillNotificationJobData,
   clientKillJobId,
+  clientKillNotificationJobId,
   servesBrowser,
 } from "../client/browser-kill.js";
 import {
   CLIENT_KILL_EXPOSURE_JOB,
   CLIENT_KILL_EXPOSURE_QUEUE,
+  CLIENT_KILL_NOTIFICATION_JOB,
 } from "../client/kill-exposure-queue.js";
 import {
   type BrowserKillSnapshot,
@@ -20,6 +23,7 @@ import {
 import { audit } from "../identity/audit.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
@@ -298,6 +302,24 @@ export class ExtensionRevocations {
       },
       affectedOrgIds,
     );
+    if (snapshot.builds.length > 0) {
+      const jobId = clientKillNotificationJobId(detail);
+      if (affectedOrgIds.length > 0) {
+        // org-filter: deployment-wide targets for the notification of one revoked revision.
+        await asPlatform("Record the browser kill notification audience", () =>
+          this.kdb.db
+            .insertInto("extension_kill_notification_orgs")
+            .values(affectedOrgIds.map((org_id) => ({ job_id: jobId, org_id })))
+            .execute(),
+        );
+      }
+      await this.outbox.add<ClientKillNotificationJobData>({
+        queue: CLIENT_KILL_EXPOSURE_QUEUE,
+        name: CLIENT_KILL_NOTIFICATION_JOB,
+        jobId,
+        data: { plugin, version, sha512, generation: after.generation, builds: snapshot.builds },
+      });
+    }
     await this.outbox.add<ClientKillExposureJobData>({
       queue: CLIENT_KILL_EXPOSURE_QUEUE,
       name: CLIENT_KILL_EXPOSURE_JOB,

@@ -136,11 +136,12 @@ Auditing token creation and revocation is already done (#1632). Ending sessions 
 **Where it is computed.** Before revoking the grant, capture the exact build's load and session
 evidence and the organizations where the extension is enabled within that grant. Store this
 snapshot in a deployment PostgreSQL table in the revocation transaction. The outbox and queue
-payloads carry its opaque ID. The `client-kill-exposure-v1` worker publishes the kill and
-then gathers credential evidence and writes the report. It consumes a dedicated queue. Older
-relays leave the obligation in PostgreSQL, and only a worker that recognizes the versioned job
-can consume it. The maintenance queue's `client-kill` job handles notifications already queued by
-older replicas.
+payloads carry its opaque ID. The same transaction owes a separate `client-kill-notify-v1`
+job containing the killed revision and builds. Its organization audience lives in a scoped
+database table and erases with each organization. The notification publishes to the platform
+even when the report snapshot is absent. Both versioned jobs use a dedicated queue. Older
+relays leave the obligations in PostgreSQL. The maintenance queue's `client-kill` job handles
+notifications already queued by older replicas.
 
 **What it holds.** One row per kill in a new deployment table `extension_kill_exposures`. It has no
 `org_id` and is super admin only. Columns:

@@ -80,6 +80,7 @@ export const rowRules: OrgRule[] = [
   rule("directory_sync_state", "org_id, plugin"),
   rule("eval_results", "id"),
   rule("extension_client_reports", "plugin, build, org_id, contribution, kind"),
+  rule("extension_kill_notification_orgs", "org_id, job_id"),
   rule("extension_org_configs", "plugin, org_id"),
   rule("extension_org_overrides", "plugin, org_id"),
   rule("extension_revision_grant_orgs", "plugin, version, sha512, generation, org_id"),

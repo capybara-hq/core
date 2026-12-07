@@ -10,11 +10,13 @@ import {
   BROWSER_FULL_ACCESS_KEY,
   type ClientKillExposureJobData,
   ClientKillJob,
+  clientKillNotificationJobId,
 } from "../../src/client/browser-kill.js";
 import type { BrowserKillExposure } from "../../src/client/kill-exposure.js";
 import {
   CLIENT_KILL_EXPOSURE_JOB,
   CLIENT_KILL_EXPOSURE_QUEUE,
+  CLIENT_KILL_NOTIFICATION_JOB,
 } from "../../src/client/kill-exposure-queue.js";
 import { BrowserKillExposures } from "../../src/client/kill-exposures.service.js";
 import { accountErasureBatch, accountResidual } from "../../src/erasure/account-batches.js";
@@ -290,7 +292,7 @@ describe("browser kill switch across replicas", () => {
   });
 
   it("sends event: client-kill on the org streams of both replicas", async () => {
-    await drainOutbox(env.k.app, { jobName: CLIENT_KILL_EXPOSURE_JOB });
+    await drainOutbox(env.k.app, { jobName: CLIENT_KILL_NOTIFICATION_JOB });
     const expected = {
       plugin: KILL,
       sha512: revision.sha512,
@@ -661,7 +663,7 @@ describe("browser kill switch across replicas", () => {
     expect(JSON.stringify(projected)).not.toContain(env.memId);
   });
 
-  it("erases pending evidence before a queued worker reads it", async () => {
+  it("delivers a kill notification after erasure removes its queued report snapshot", async () => {
     const db = env.db;
     const accountId = randomUUID();
     const orgId = randomUUID();
@@ -689,6 +691,8 @@ describe("browser kill switch across replicas", () => {
       .returning("id")
       .executeTakeFirstOrThrow();
 
+    const notification = { ...revision, generation, builds: [build] };
+    const notificationId = clientKillNotificationJobId(notification);
     const jobId = `erase-pending-${snapshotId}`;
     const worker = env.k.app.get(ClientKillJob);
     const run = worker.runExposure.bind(worker);
@@ -706,6 +710,13 @@ describe("browser kill switch across replicas", () => {
       await run(data);
       completed = true;
     });
+    const notify = worker.runNotification.bind(worker);
+    const delayedNotification = vi
+      .spyOn(worker, "runNotification")
+      .mockImplementation(async (data) => {
+        if (clientKillNotificationJobId(data) === notificationId) await released;
+        await notify(data);
+      });
     try {
       await asPlatform("Queue and retain an opaque reference to the pending snapshot", () =>
         db
@@ -731,6 +742,29 @@ describe("browser kill switch across replicas", () => {
       await waitFor(async () => started);
       const queue = env.k.app.get<Queue>(getQueueToken(CLIENT_KILL_EXPOSURE_QUEUE));
       expect((await queue.getJob(jobId))?.data).toEqual({ snapshotId });
+      // Queue both obligations before erasing the evidence they might otherwise read.
+      await asPlatform("Queue the independent notification and record its audience", () =>
+        db.transaction().execute(async (tx) => {
+          await tx
+            .insertInto("extension_kill_notification_orgs")
+            .values([
+              { job_id: notificationId, org_id: orgId },
+              { job_id: notificationId, org_id: env.orgId },
+            ])
+            .execute();
+          await tx
+            .insertInto("outbox")
+            .values({
+              queue: CLIENT_KILL_EXPOSURE_QUEUE,
+              job_name: CLIENT_KILL_NOTIFICATION_JOB,
+              job_id: notificationId,
+              data: JSON.stringify(notification),
+            })
+            .execute();
+        }),
+      );
+      await drainOutbox(env.k.app, { jobId: notificationId });
+      expect((await queue.getJob(notificationId))?.data).toEqual(notification);
 
       await db
         .updateTable("accounts")
@@ -756,6 +790,10 @@ describe("browser kill switch across replicas", () => {
         expect(await db.transaction().execute((tx) => eraseOrgBatch(tx, orgId, "rows"))).toEqual({
           removed: 1,
         });
+        expect(await orgResidual(db, orgId)).toBe("extension_kill_notification_orgs");
+        expect(await db.transaction().execute((tx) => eraseOrgBatch(tx, orgId, "rows"))).toEqual({
+          removed: 1,
+        });
         expect(await orgResidual(db, orgId)).toBeUndefined();
       });
       expect(
@@ -778,6 +816,19 @@ describe("browser kill switch across replicas", () => {
       ).toEqual({ snapshotId });
       resume();
       await waitFor(async () => completed);
+      for (const stream of [platformStream, streams.b]) {
+        const matches = (frame: SseClient["messages"][number]) =>
+          frame.event === "client-kill" && JSON.parse(frame.data ?? "{}").generation === generation;
+        await stream.until((frames) => frames.some(matches), 10_000, "independent browser kill");
+        const frame = stream.messages.find(matches);
+        expect(JSON.parse(frame?.data ?? "{}")).toEqual({
+          plugin: KILL,
+          sha512: revision.sha512,
+          generation,
+          builds: [build],
+        });
+      }
+
       expect(
         await db
           .selectFrom("extension_kill_exposures")
@@ -789,6 +840,7 @@ describe("browser kill switch across replicas", () => {
     } finally {
       resume();
       paused.mockRestore();
+      delayedNotification.mockRestore();
     }
   });
 

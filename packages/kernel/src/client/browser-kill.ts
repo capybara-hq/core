@@ -5,6 +5,8 @@ import { enabledExtensionsByOrg } from "../extensions/enabled.js";
 import { effectiveKeys, fullAccessKey, type RevisionGrant } from "../extensions/revision-grants.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { orgUiTopic, PLATFORM_UI_TOPIC } from "../ui/registry.js";
@@ -50,6 +52,10 @@ export interface ClientKillJobData {
   generation: number;
 }
 
+export interface ClientKillNotificationJobData extends ClientKillJobData {
+  builds: string[];
+}
+
 export interface ClientKillExposureJobData {
   snapshotId: string;
 }
@@ -58,6 +64,10 @@ export interface ClientKillExposureJobData {
 export const clientKillJobId = (
   d: Pick<ClientKillJobData, "plugin" | "version" | "sha512" | "generation">,
 ): string => `client-kill-${d.plugin}-${d.sha512.slice(0, 32)}-${d.generation}`;
+
+/** The revision-bound id of a notification job and its stored organization audience. */
+export const clientKillNotificationJobId = (data: ClientKillJobData) =>
+  `notify-v1-${clientKillJobId(data)}`;
 
 /** The kill message on the UI bus topics (`org-ui.<orgId>`, `platform-ui`). */
 export interface ClientKillBusMessage {
@@ -142,6 +152,7 @@ export const killedBuildCondition = (p: string) => {
 export class ClientKillJob {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(KERNEL_BUS) private readonly bus: Pick<ExtensionContext["bus"], "publish">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "info">,
     @Inject(BrowserKillExposures) private readonly exposures: BrowserKillExposures,
@@ -168,6 +179,35 @@ export class ClientKillJob {
     );
   }
 
+  async runNotification(data: ClientKillNotificationJobData): Promise<void> {
+    const jobId = clientKillNotificationJobId(data);
+    // org-filter: deployment-wide audience captured while the grant still admitted these orgs.
+    await asPlatform("Send the browser kill notification", async () => {
+      const orgs = await this.db
+        .selectFrom("extension_kill_notification_orgs as target")
+        .innerJoin("orgs as o", "o.id", "target.org_id")
+        .select("target.org_id")
+        .where("target.job_id", "=", jobId)
+        .where("o.deleted_at", "is", null)
+        .orderBy("target.org_id")
+        .execute();
+      await this.publish(
+        data,
+        data.builds,
+        orgs.map(({ org_id }) => org_id),
+      );
+      await this.removeNotificationTargets(jobId);
+    });
+  }
+
+  @Transactional()
+  private async removeNotificationTargets(jobId: string): Promise<void> {
+    // org-filter: deployment-wide delete of delivery targets for this completed notification.
+    await asPlatform("Remove delivered browser kill targets", () =>
+      this.db.deleteFrom("extension_kill_notification_orgs").where("job_id", "=", jobId).execute(),
+    );
+  }
+
   async runExposure({ snapshotId }: ClientKillExposureJobData): Promise<void> {
     // org-filter: deployment-wide lookup of a pending exposure by its opaque snapshot id.
     await asPlatform("Consume a browser kill snapshot", async () => {
@@ -177,20 +217,7 @@ export class ClientKillJob {
         .where("id", "=", snapshotId)
         .executeTakeFirst();
       if (row === undefined) return;
-      const data = row.evidence;
-      const orgs = await this.db
-        .selectFrom("orgs")
-        .select("id")
-        .where(sql<boolean>`id = ANY(${data.affectedOrgIds}::text[])`)
-        .where("deleted_at", "is", null)
-        .orderBy("id")
-        .execute();
-      await this.publish(
-        data,
-        data.builds,
-        orgs.map(({ id }) => id),
-      );
-      await this.exposures.record(data, snapshotId);
+      await this.exposures.record(row.evidence, snapshotId);
     });
   }
 
