@@ -4272,10 +4272,13 @@ export class ExtensionHost {
     /** The tool's watcher for watched waits (`ctx.tools.register(…, { watch })`), if any. */
     watch?: ToolWatcher;
     inflight: InflightTracker;
+    /** Registered by an isolated instance: its input schema came from an untrusted child. */
+    isolated?: true;
   }[] {
     return this.registry.all().flatMap((i) =>
       i.tools.map((t) => ({
         plugin: i.name,
+        ...(i.isolated && { isolated: true as const }),
         spec: t.spec,
         handler: t.handler,
         ...(t.watch !== undefined && { watch: t.watch }),

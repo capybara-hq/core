@@ -93,6 +93,8 @@ export async function importExtensionModule(
 /** Constructor parameters of {@link ExtensionInstance} (kernel internal). */
 export interface ExtensionInstanceInit {
   manifest: ExtensionManifest;
+  /** The instance's code runs in isolated lanes: its tool schemas come from an untrusted child. */
+  isolated?: boolean;
   source: ExtensionSource;
   sha256: string | null;
   generation: number;
@@ -122,6 +124,8 @@ export class ExtensionInstance {
   readonly generation: number;
   readonly manifest: ExtensionManifest;
   readonly permissions: PermissionSet;
+  /** The instance's code runs in isolated lanes (its registrations come from a child process). */
+  readonly isolated: boolean;
   /** The manifest's UI contributions whose slot the catalog knows (UI slots spec §3.2), in manifest order. */
   readonly ui: ResolvedUiContribution[];
   /** The manifest's UI contributions left out at load (unknown slot or slot version). */
@@ -146,6 +150,7 @@ export class ExtensionInstance {
     this.source = init.source;
     this.generation = init.generation;
     this.permissions = init.permissions;
+    this.isolated = init.isolated === true;
     const ui = init.ctx.uiResolution;
     this.ui = ui.resolved;
     this.uiDropped = ui.dropped;
@@ -465,6 +470,7 @@ export async function setupInstance(
   }
   return new ExtensionInstance({
     manifest,
+    ...(input.inProcess === false && { isolated: true }),
     source: input.source,
     sha256: input.sha256,
     generation: deps.nextGeneration(manifest.name),
