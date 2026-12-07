@@ -1,5 +1,11 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.183
+
+### Patch Changes
+
+- 0e52dd3: Record platform audit events (`account.token_created` and `account.token_revoked`) in the same transaction when personal access tokens are created or revoked, with token metadata (`tokenId`, `name`, `scope`, `expiresAt`) and without token plaintext or hash, and add zh/en audit action labels in the web app.
+
 ## 0.1.0-rc.182
 
 ### Minor Changes
