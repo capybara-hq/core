@@ -556,7 +556,8 @@
                         "type": "object",
                         "properties": {
                           "value": {
-                            "type": "string"
+                            "type": "string",
+                            "pattern": "^[a-zA-Z0-9_-]{1,40}$"
                           },
                           "purpose": {
                             "type": "object",
@@ -594,7 +595,8 @@
                             "minItems": 1,
                             "type": "array",
                             "items": {
-                              "type": "string"
+                              "type": "string",
+                              "pattern": "^[a-zA-Z0-9_-]{1,40}$"
                             }
                           },
                           "purpose": {

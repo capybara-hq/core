@@ -8,6 +8,7 @@ import {
   validPermissionPurpose,
 } from "./permission-declarations.js";
 import { SETUP_CHECK_ID_RE, SETUP_CHECK_LIMITS } from "./setup-check.js";
+import { EXTENSION_TOOL_NAME } from "./tool.js";
 import { TRIGGER_MAX_TYPES, TRIGGER_TYPE_RE } from "./triggers.js";
 import { UI_ICONS, UI_PAGE_FRAMES, UI_PAGE_NAVS, type UiContribution } from "./ui.js";
 import { isCompactForm, parseSlotRef, uiSlot } from "./ui-slots.js";
@@ -358,6 +359,9 @@ function validateNormalizedPermissions(
   const tools = p.tools === undefined ? [] : strList("permissions.tools", p.tools, errs);
   if (p.silentTools !== undefined) {
     for (const name of strList("permissions.silentTools", p.silentTools, errs)) {
+      if (!EXTENSION_TOOL_NAME.test(name)) {
+        errs.push(`permissions.silentTools name must match ${EXTENSION_TOOL_NAME}: "${name}"`);
+      }
       if (!tools.includes(name)) {
         errs.push(`permissions.silentTools names tool "${name}" missing from permissions.tools`);
       }

@@ -628,6 +628,7 @@ describe("versioned permission catalog", () => {
       outbox: true,
       http: HTTP_ACCESS.map((access) => ({ method: "GET", path: `/${access}`, access })),
       tools: ["read"],
+      silentTools: ["read"],
       hooks: [...HOOK_MOUNT_POINTS],
       policyHooks: ["model.request", "tool.preExecute"],
       models: [{ purpose: "perm-demo.summary", kind: "chat", label: purpose }],

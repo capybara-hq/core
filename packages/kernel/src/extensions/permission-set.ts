@@ -60,6 +60,8 @@ export interface PermissionSet {
     outbox?: true;
     http: { method: string; path: string; access: HttpAccess }[];
     tools: string[];
+    /** Tools with a separate permission for invocation without asking. */
+    silentTools?: string[];
     hooks: string[];
     /**
      * Mount points with `policy` hooks (`permissions.policyHooks`, M-1). Deployment state reads it from
@@ -272,6 +274,7 @@ export function buildPermissionSet(input: {
         .map((r) => ({ method: r.method, path: r.path, access: r.access }))
         .sort((a, b) => cmp(`${a.method} ${a.path}`, `${b.method} ${b.path}`)),
       tools: sortedUnique(p.tools),
+      ...(p.silentTools?.length && { silentTools: sortedUnique(p.silentTools) }),
       hooks: sortedUnique(p.hooks),
       // only when declared: sets of plugins without policy hooks stay as they were
       ...(p.policyHooks && p.policyHooks.length > 0

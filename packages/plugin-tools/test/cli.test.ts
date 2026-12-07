@@ -201,6 +201,16 @@ describe("capybara-plugin check outside this repository", () => {
     expect(r.code).toBe(0);
   }, 120_000);
 
+  it("checks a plugin with a valid silent tool declaration", async () => {
+    const dir = mkdtempSync(join(work, "silent-tool-check-"));
+    const source = CLEAN_TOOL.replace(
+      `permissions: { tools: [${GREET_PERMISSION}] },`,
+      `permissions: { tools: [${GREET_PERMISSION}], silentTools: [${GREET_PERMISSION}] },`,
+    ).replace('        name: "greet",', '        name: "greet",\n        defaultPolicy: "allow",');
+    writePlugin(dir, source);
+    expect(await checkCommand([], dir)).toBe(0);
+  });
+
   it.each([
     {
       name: "direct server egress",

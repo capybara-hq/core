@@ -16,6 +16,7 @@ import {
   secret,
   staticManifestOf,
   staticPermissionDeclarations,
+  validatePermissions,
   validatePluginPackageJsonFor,
 } from "../src/index.js";
 
@@ -102,6 +103,31 @@ describe("silent tool permissions", () => {
     ).toThrow(/read.*permissions\.tools/);
   });
 
+  it("rejects names that cannot register and keeps valid names case-sensitive", () => {
+    for (const name of ["Read:Item", "read.item", "x".repeat(41)]) {
+      const permissions = { tools: [name], silentTools: [{ value: name, purpose }] };
+      expect(validatePermissions("demo-plugin", permissions).join("\n")).toMatch(
+        /permissions\.silentTools.*name must match/,
+      );
+      expect(() => extensionPlugin({ ...demo(), permissions })).toThrow(/permissions\.silentTools/);
+    }
+    const declared = {
+      tools: ["ReadItem"],
+      silentTools: [{ value: "ReadItem", purpose }],
+    };
+    const packed = extensionPlugin({ ...demo(), permissions: declared });
+    if (!packed.extension) throw new Error("Expected an extension in the packed manifest");
+    expect(permissionKeys(staticPermissionDeclarations(packed.extension.manifest))).toContain(
+      "permissions.tools.silent:ReadItem",
+    );
+    expect(
+      validatePermissions("demo-plugin", {
+        ...declared,
+        silentTools: [{ value: "readitem", purpose }],
+      }).join("\n"),
+    ).toMatch(/readitem.*missing from permissions\.tools/);
+  });
+
   it.each(["write", { value: "write" }, { value: "write", purpose: { zh: "", en: "Read" } }])(
     "rejects silent declarations without a bilingual purpose",
     (row) => {
@@ -118,7 +144,13 @@ describe("silent tool permissions", () => {
         },
       });
       expect(result).toHaveProperty("errors");
-      if ("errors" in result) expect(result.errors.join("\n")).toContain("permissions.silentTools");
+      if ("errors" in result) {
+        const error = result.errors.join("\n");
+        expect(error).toContain("permissions.silentTools");
+        expect(error).toMatch(
+          /value or covers.*nonempty purpose\.zh and purpose\.en|purpose\.zh:.*must not be blank/,
+        );
+      }
     },
   );
 });

@@ -25,6 +25,7 @@ import {
 import { hasUpperBound } from "./semver-range.js";
 import { type PluginSetupGuide, SETUP_GUIDE_LIMITS, SETUP_GUIDE_PLACES } from "./setup-guide.js";
 import { type PluginThemeRef, THEME_LIMITS, themeIdOf } from "./theme.js";
+import { EXTENSION_TOOL_NAME } from "./tool.js";
 import { parseSlotRef, uiSlot } from "./ui-slots.js";
 
 /**
@@ -253,11 +254,15 @@ const configFields = z
   )
   .max(1000);
 
-const purposeString = z.union([
-  z.strictObject({ value: z.string(), purpose: permissionPurpose }),
-  z.strictObject({ covers: z.array(z.string()).min(1), purpose: permissionPurpose }),
-]);
-const inlineString = z.union([z.string(), ...purposeString.options]);
+const purposeStringRows = (name: z.ZodString) =>
+  [
+    z.strictObject({ value: name, purpose: permissionPurpose }),
+    z.strictObject({ covers: z.array(name).min(1), purpose: permissionPurpose }),
+  ] as const;
+const inlineString = z.union([z.string(), ...purposeStringRows(z.string())]);
+const silentTool = z.union(purposeStringRows(z.string().regex(EXTENSION_TOOL_NAME)), {
+  error: `Use value or covers with tool names matching ${EXTENSION_TOOL_NAME} and nonempty purpose.zh and purpose.en`,
+});
 
 const configSchemaJson = z
   .record(z.string(), z.unknown())
@@ -276,7 +281,7 @@ const staticExtensionManifest = z.strictObject({
   requires: z.array(inlineString),
   optional: z.array(inlineString),
   permissions: z.looseObject({
-    silentTools: z.array(purposeString).optional(),
+    silentTools: z.array(silentTool).optional(),
     fullAccess: z
       .strictObject({ rawEgress: z.strictObject({ purpose: permissionPurpose }).optional() })
       .optional(),
