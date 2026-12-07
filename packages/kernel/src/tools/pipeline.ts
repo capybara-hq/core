@@ -1938,7 +1938,11 @@ export class ToolPipeline {
         resolved.hidden?.find((u) => covers(u.ref));
       if (why) return fail(unavailableText(call.name, why.reason));
       const parsed = parseToolKey(call.name);
-      if (parsed?.kind === "extension" && (await this.sentTools(ctx, true))?.has(call.name)) {
+      if (
+        this.replicas &&
+        parsed?.kind === "extension" &&
+        (await this.sentTools(ctx, true))?.has(call.name)
+      ) {
         const isolation = await this.isolatedToolUnavailable(
           ctx,
           call.name,
@@ -4721,9 +4725,10 @@ export class ToolPipeline {
   }
 
   /**
-   * 发出本步调用的请求里带了完整定义的工具 key：本步最后一次尝试的 `model_call.request.tools`
-   * （`assistant_message` 来自最后一次尝试）。该请求不在 ToolSearch 模式（没有 `catalog`，工具全部发送）
-   * 或找不到 model_call 时返回 null（不做加载检查）。已加载集合由此从日志得出，不放进程内存。
+   * Tool keys with full definitions in the final model request for this step. A missing request
+   * returns null. ToolSearch callers normally skip the load check for a full request (one without
+   * a catalog). Dispatch diagnostics can request the recorded keys in that case as well. The
+   * event log is the source of the recorded keys.
    */
   private async sentTools(
     ctx: ToolStepContext,
