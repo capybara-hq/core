@@ -16,6 +16,8 @@ import { ExtensionRegistry } from "./registry.js";
  * - `dependency`: an extension point it requires has no loaded provider;
  * - `conflict`: it provides a single-provider extension point another loaded extension provides;
  * - `failed`: it failed to load (or its package cannot be read);
+ * - `isolation_unavailable`: it runs isolated and this replica's isolation supervisor fails (the
+ *   replicas whose supervisor is ready serve it);
  * - `deployment_disabled`: the super admin disabled it on the platform.
  * State only: never a config value or field name.
  */
@@ -28,6 +30,7 @@ export type ExtensionUnavailableReason =
   | "dependency"
   | "conflict"
   | "failed"
+  | "isolation_unavailable"
   | "deployment_disabled";
 
 /** The deployment status of an extension that is not loaded, and the reason it shows for it. */
@@ -52,6 +55,8 @@ export function unavailableReason(status: DeploymentExtensionStatus): ExtensionU
       return "conflict";
     case "failed":
       return "failed";
+    case "degraded":
+      return "isolation_unavailable";
     case "disabled":
       return "deployment_disabled";
     // loaded on another replica, or not yet on this one

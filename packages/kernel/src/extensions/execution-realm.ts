@@ -1,5 +1,6 @@
 import {
   CLIENT_KEY,
+  DEVICE_HOST_KEY_PREFIX,
   ISOLATED_CLIENT_REALM_AVAILABLE,
   ISOLATED_EXTENSION_POINTS,
   PERMISSION_REALM_FIT,
@@ -137,6 +138,13 @@ export function executionDecision(input: ExecutionInput): ExecutionDecision {
     } else if (forced) {
       forcing[forced.realm].push(forced.forcingKey);
     }
+  }
+  // A host service is served through ctx.deviceAccess, which the isolated runtime does not offer:
+  // a server nothing else forces would be placed isolated and could never register it, so its
+  // host-service keys force the server too (only then: a server already forced keeps its keys)
+  const hostServices = forcing.device.filter((key) => key.startsWith(DEVICE_HOST_KEY_PREFIX));
+  if (input.host !== "not_configured" && forcing.server.length === 0 && hostServices.length > 0) {
+    forcing.server.push(...hostServices);
   }
   if (!input.server && input.client === undefined) {
     return {

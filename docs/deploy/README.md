@@ -897,8 +897,12 @@ access, in the kernel process only under a grant that covers every full-access r
 forces (`host.no-isolation` on a host without isolation, a provider contract without an isolated
 form, ...); a revision whose grant does not cover them waits for a new review. A revision that
 runs isolated is not served by a replica whose isolation supervisor fails (that replica reports it
-unavailable and logs an error naming it; the replicas whose supervisor is ready keep serving it),
-never in the kernel process instead. An extension uses only the capabilities
+unavailable and logs an error naming it; a call that replica takes gets a clear unavailable error,
+work is not routed around it; the replicas whose supervisor is ready keep serving it, and the admin
+console shows the extension as degraded),
+never in the kernel process instead. A config-declared extension without an isolated archive always
+runs in the kernel process: the operator chose that module in the deployment config, and its grant
+must still cover what it declares. An extension uses only the capabilities
 it declares (`ctx.kv`, `ctx.lock`, `ctx.bus`, `ctx.queue`, `ctx.outbox` included): an undeclared
 one is refused. A required bootstrap pin or config-declared extension without a serving grant
 stops the kernel from starting, naming the revisions, the batch hash and the command to run.

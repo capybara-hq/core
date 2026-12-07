@@ -551,11 +551,18 @@ describe("inventory and revocation", () => {
       revision: { version: "1.0.0", sha512: digest },
       grant: { state: "approved", realms: { server: ["host.no-isolation"] }, withdrawn: [] },
     });
-    // each replica records where it would run it after its convergence (1.3b's shadow placements)
+    // the replica converged on the approved revision (it reports its load result: this fixture's
+    // module is no extension, so it records no placement, only that it tried)
     await waitFor(
-      async () => ((await entryOf())?.executions ?? []).length > 0,
+      async () =>
+        (await db
+          .selectFrom("extension_replica_status")
+          .select("state")
+          .where("plugin", "=", "pr-revoke")
+          .where("sha256", "is not", null)
+          .executeTakeFirst()) !== undefined,
       20_000,
-      "the replica's shadow placement",
+      "the replica's report on the approved revision",
     );
     const revoke = (payload: Record<string, unknown>) =>
       admin({

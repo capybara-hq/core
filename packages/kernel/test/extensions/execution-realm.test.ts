@@ -168,25 +168,34 @@ describe("executionDecision: spec rows", () => {
   it.each([
     ["permissions.deviceaccess.loopbackports", "server"],
     ["permissions.deviceaccess.siteaccess", "server"],
-    ["permissions.deviceaccess.host:proxy", "device"],
     ["permissions.deviceaccess:proxy", "server"],
   ] as const)("%s alone forces the %s realm", (key, realm) => {
     const d = executionDecision({ keys: [key], server: true, host: "available" });
     expect(d.fullAccess).toEqual({ [realm]: [key] });
   });
 
-  it("a service outside the device sandbox forces device full access", () => {
+  it("a service outside the device sandbox forces device full access, and the server it registers in", () => {
+    const host = "permissions.deviceaccess.host:proxy";
     const d = executionDecision({
-      keys: [...ISOLATED_KEYS, "permissions.deviceaccess.host:proxy"],
+      keys: [...ISOLATED_KEYS, host],
       server: true,
       host: "available",
     });
-    expect(d.server).toEqual({ mode: "isolated" });
-    expect(d.device).toEqual({
-      mode: "full-access",
-      forcingKeys: ["permissions.deviceaccess.host:proxy"],
+    expect(d.device).toEqual({ mode: "full-access", forcingKeys: [host] });
+    // the isolated runtime has no ctx.deviceAccess: a server nothing else forces would run where
+    // it could never serve the host service, so the host-service key forces it too
+    expect(d.server).toEqual({ mode: "full-access", forcingKeys: [host] });
+    expect(fullAccessKeys(d)).toEqual([
+      "execution.full-access:device",
+      "execution.full-access:server",
+    ]);
+    // a server another key already forces keeps its own forcing keys (no new review)
+    const forced = executionDecision({
+      keys: ["permissions.secrets", host],
+      server: true,
+      host: "available",
     });
-    expect(fullAccessKeys(d)).toEqual(["execution.full-access:device"]);
+    expect(forced.server).toEqual({ mode: "full-access", forcingKeys: ["permissions.secrets"] });
   });
 
   it("an unknown key is reported and fails closed into server full access", () => {

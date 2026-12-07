@@ -58,6 +58,7 @@ export type ExtensionUnavailableReason =
   | "dependency"
   | "conflict"
   | "failed"
+  | "isolation_unavailable"
   | "deployment_disabled";
 
 /** One extension from the org's view (kernel `OrgExtensionView`). */

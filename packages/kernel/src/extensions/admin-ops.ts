@@ -53,6 +53,7 @@ import {
   publisherProofRefusal,
   REVIEWED_GRANTS,
   type ReviewedGrants,
+  shadowExecutionOf,
 } from "./isolated/tier.js";
 import { ExtensionLifecycle, PLUGINS_CHANGED_TOPIC } from "./lifecycle.js";
 import { PluginInstallLock } from "./locks.js";
@@ -1172,6 +1173,14 @@ export class ExtensionAdminOps {
       if (isVerifiedExtraBootstrapPin) return;
     }
     const grant = (await readGrantSurfaceBySha256(db, sha256)) ?? pendingGrant;
+    // Placement follows the execution decision (plan task 1.5a), on the host profile the review
+    // binds: without a live grant the revision waits for its review (nothing to check yet), and
+    // one the decision runs in the kernel process under a grant covering every forcing key needs
+    // no isolated section
+    if (!grant || (grant.state !== "approved" && grant.state !== "partially_revoked")) return;
+    const host = this.config.get().extensionHost.isolation ? "available" : "not_configured";
+    const placement = shadowExecutionOf(candidate, tier, host, grant);
+    if (placement.would === "in_process") return;
     try {
       assertIsolatedSection(candidate.section, isolatedSectionGrant(candidate, grant));
     } catch (err) {

@@ -29,6 +29,7 @@ export const EXTENSION_STATUSES = [
   "pending_config",
   "pending_migration",
   "converging",
+  "degraded",
   "failed",
   "dependency",
   "conflict",

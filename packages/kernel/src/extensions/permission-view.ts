@@ -439,6 +439,8 @@ export type DeploymentExtensionStatus =
   | "pending_config"
   | "pending_migration"
   | "converging"
+  /** Some replica's isolation supervisor fails: that replica does not serve it (the others do). */
+  | "degraded"
   | "failed"
   | "dependency"
   | "conflict";
@@ -648,6 +650,9 @@ export function deriveExtensionStatus(i: StatusInput): DeploymentExtensionStatus
   if (i.desired !== null && i.migratedSha !== i.desired.sha256) return "pending_migration";
   if (rows.some((r) => r.state === "pending" && r.reason === "migration"))
     return "pending_migration";
+  // a replica whose supervisor fails does not serve a revision that runs isolated (1.5a)
+  if (rows.some((r) => r.state === "pending" && r.reason === "isolation_unavailable"))
+    return "degraded";
   const done =
     i.replicas.length > 0 &&
     i.replicas.every((r) => r.state === "loaded" && (target === null || r.sha256 === target));

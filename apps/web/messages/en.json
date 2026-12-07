@@ -3534,6 +3534,7 @@
       "dependency": "a required extension is missing",
       "conflict": "conflicts with another extension",
       "failed": "failed to load",
+      "isolation_unavailable": "isolation failing on a platform replica",
       "deployment_disabled": "disabled on the platform"
     },
     "unavailableNext": {
@@ -4595,7 +4596,8 @@
           "approval": "Permissions to approve",
           "dependency": "Dependency missing",
           "conflict": "Conflict",
-          "converging": "Converging"
+          "converging": "Converging",
+          "isolation": "Isolation failing on a replica"
         },
         "problems": {
           "list_failed": "Model list failed",
@@ -5446,6 +5448,7 @@
         "pending_config": "Needs config",
         "pending_migration": "Awaiting migration",
         "converging": "Taking effect",
+        "degraded": "Unavailable on some replicas",
         "failed": "Failed",
         "dependency": "Missing dependency",
         "conflict": "Conflict",

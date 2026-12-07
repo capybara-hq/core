@@ -185,35 +185,52 @@ it("runs new jobs again after permissions.queue is revoked and restored", async 
   await events.waitUntilReady();
   try {
     const { account, request } = await r.adminSession();
-    const leases = (
-      r.sibling as unknown as { revisionLeases: { fence: (plugin?: string) => Promise<void> } }
-    ).revisionLeases;
-    /** The sibling sees the grant now (as its hint or epoch would) and finishes what it started. */
-    const settleSibling = async () => {
-      await leases.fence(REVOCATION_FIXTURE);
-      // a reload a restore starts runs in the host's serial queue, before this convergence
-      await r.sibling.converge();
+    const leasesOf = (host: unknown) =>
+      (host as { revisionLeases: { fence: (plugin?: string) => Promise<void> } }).revisionLeases;
+    /** Both replicas see the grant now (as the hint or the epoch would) and finish what they started. */
+    const settle = async () => {
+      for (const host of [r.primary, r.sibling]) {
+        await leasesOf(host).fence(REVOCATION_FIXTURE);
+        // a reload a restore starts runs in the host's serial queue, before this convergence
+        await host.converge();
+      }
     };
+    /** The indexes in `__revocationCtxs` of the instances the replicas serve now. */
+    const current = () =>
+      [r.primary, r.sibling].map((host) =>
+        (globalThis.__revocationCtxs ?? []).indexOf(
+          (host.current(REVOCATION_FIXTURE) as unknown as { ctx: never } | undefined)?.ctx as never,
+        ),
+      );
+    /** Adds a job through the sibling's current instance and waits for a worker to finish it. */
     const runJob = async (n: number, jobId: string) => {
       await r.siblingCurrentCtx().queue.add(REVOCATION_QUEUE, { n }, { jobId });
       const job = await queue.getJob(jobId);
       if (!job) throw new Error(`Job ${jobId} was not queued`);
-      await job.waitUntilFinished(events);
-      expect(globalThis.__revocationJobs).toContainEqual({ n });
+      await job.waitUntilFinished(events, 30_000);
+      const ran = globalThis.__revocationJobs?.find((j) => (j as { n?: number }).n === n) as
+        | { by: number }
+        | undefined;
+      // run by a replica's current instance (its ctx), never by one a revocation stopped
+      expect(current()).toContain(ran?.by);
     };
     await runJob(1, "before");
+    const generation = r.sibling.current(REVOCATION_FIXTURE)?.generation;
 
     await r.revocations.revokeKeys(r.revision, ["permissions.queue"], { accountId: account.id });
-    await settleSibling();
-    // revoked: refused, and the workers its setup started were stopped
+    await settle();
+    // revoked: refused, and the workers their setups started are stopped on both replicas
     await expect(r.siblingCurrentCtx().queue.add(REVOCATION_QUEUE, { n: 0 })).rejects.toMatchObject(
       { name: "ExtensionPermissionError" },
     );
+    await expect.poll(() => queue.getWorkers(), { timeout: 10_000 }).toHaveLength(0);
 
     const restored = await restoreReviewedKeys(request);
     expect(restored.statusCode, restored.body).toBe(200);
-    await settleSibling();
-    // restored: the instance reloaded, its setup defined the worker again, a new job runs
+    await settle();
+    // restored: the sibling reloaded (a new generation), its setup defined the worker again, a
+    // new job runs on a current instance
+    expect(r.sibling.current(REVOCATION_FIXTURE)?.generation).toBe((generation ?? 0) + 1);
     await runJob(2, "after");
   } finally {
     await events.close();

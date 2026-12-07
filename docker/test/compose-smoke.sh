@@ -11,8 +11,9 @@
 #   2. `up` again with the password file: init creates the super admin (bootstrap is already
 #      done and does nothing); log in through web;
 #   3. model-fake imported from a local tgz through the web API (upload, review, confirm) gets
-#      its database login ready from the worker with no manual step and no init rerun; both
-#      workers then refuse it as a model provider from a local tgz. The shipped bootstrap
+#      its database login ready from the worker with no manual step and no init rerun; nothing
+#      loads it before the confirm, and both workers serve it in process once its server full
+#      access is acknowledged (placement follows the grant, plan task 1.5a). The shipped bootstrap
 #      provider openai-compatible completes conversation turns against a local echo service;
 #   4. the upgrade order (`run --rm init`, then `up -d`): a failing one-off init exits with its
 #      code and leaves api running untouched, a passing one skips the done bootstrap; then a third
@@ -496,7 +497,7 @@ out="$(api POST /api/v1/auth/login "{\"login\":\"$ADMIN\",\"password\":\"$PW\"}"
 [ "${out%% *}" = "200" ] || fail "admin login through web: $out"
 echo "    admin login through web: 200"
 
-echo "==> model-fake imported through the web: its login gets ready with no init rerun; both workers refuse it"
+echo "==> model-fake imported through the web: its login gets ready with no init rerun; both workers serve it once its full access is acknowledged"
 mkdir -p "$TMP/pkg"
 if [ -n "${MODEL_FAKE_TGZ:-}" ]; then
   [ -f "$MODEL_FAKE_TGZ" ] || fail "MODEL_FAKE_TGZ=$MODEL_FAKE_TGZ does not exist"
@@ -516,6 +517,9 @@ st="$(curl -sS -o "$TMP/body" -w '%{http_code}' -X POST -b "$JAR" -c "$JAR" \
   --data-binary "@$TMP/pkg/${TGZ#./}" "$WEB/api/v1/admin/catalog/import/file")" || st=0
 [ "$st" = "200" ] || fail "upload model-fake through web: $st $(cat "$TMP/body")"
 STAGING="$(json_get stagingId)"
+# Nothing loads it before the review is confirmed (no grant: no replica serves it)
+[ "$(psql_q "SELECT count(*) FROM capybara.extension_replica_status WHERE plugin = 'model-fake' AND state = 'loaded'")" = "0" ] \
+  || fail "model-fake loaded before its review was confirmed"
 CONFIRM_BODY="$(node -e '
 const { review } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
 const revision = review.extension.revision;
@@ -540,17 +544,21 @@ relay_kept plugin_model_fake dc || fail "the relay cannot read model-fake's effe
 [ "$(docker inspect -f '{{.State.StartedAt}}' "$(dc ps -a -q init)")" = "$INIT_RUN" ] || fail "init ran again"
 echo "    model-fake imported from the web: its own login ready, provisioned by the worker (no init rerun)"
 [ "$(dc ps -q worker | sort | tr '\n' ' ')" = "$WORKERS_BEFORE" ] || fail "worker containers changed"
-# Each worker replica reports its load result in extension_replica_status (replica id = <hostname>-...).
+# A model provider needs server full access (its contract has no isolated form). The super admin
+# acknowledged it in the confirm above, so its grant covers the forcing keys and each worker runs
+# it in the kernel process (plan task 1.5a: placement follows the execution decision and the
+# grant, not where the package came from). Each worker replica reports its load result in
+# extension_replica_status (replica id = <hostname>-...).
 for id in $WORKERS_BEFORE; do
   host="$(docker inspect -f '{{.Config.Hostname}}' "$id")"
   ok=""
   for _ in $(seq 1 90); do
-    st="$(psql_q "SELECT state FROM capybara.extension_replica_status WHERE plugin = 'model-fake' AND reason = 'import_failed' AND serving_sha256 IS NULL AND replica_id LIKE '$host-%' ORDER BY heartbeat_at DESC LIMIT 1")"
-    [ "$st" = "failed" ] && ok=1 && break
+    st="$(psql_q "SELECT state FROM capybara.extension_replica_status WHERE plugin = 'model-fake' AND serving_sha256 IS NOT NULL AND replica_id LIKE '$host-%' ORDER BY heartbeat_at DESC LIMIT 1")"
+    [ "$st" = "loaded" ] && ok=1 && break
     sleep 1
   done
-  [ -n "$ok" ] || fail "worker $host did not refuse the local model provider"
-  echo "    worker $host: local model provider refused"
+  [ -n "$ok" ] || fail "worker $host does not serve model-fake after its full access was acknowledged"
+  echo "    worker $host: model-fake served in process under its full-access grant"
 done
 
 echo "==> conversations through the shipped openai-compatible bootstrap pin"

@@ -38,7 +38,7 @@ export interface AdminOverview {
 
 /**
  * Why an extension needs a look: `config` (missing deployment config while `pending_config`, else
- * invalid), `load_failed`, `approval`, `dependency`, `conflict`, `converging`.
+ * invalid), `load_failed`, `approval`, `dependency`, `conflict`, `converging`, `isolation`.
  */
 export type AttentionExtensionReason =
   | "config"
@@ -46,7 +46,8 @@ export type AttentionExtensionReason =
   | "approval"
   | "dependency"
   | "conflict"
-  | "converging";
+  | "converging"
+  | "isolation";
 
 /** What is wrong with a model provider: its model list failed, or no usable chat model. */
 export type AttentionProviderProblem = "list_failed" | "no_chat_model";
