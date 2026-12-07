@@ -144,6 +144,9 @@
       "refresh_invalid": "登录已失效，请重新登录。",
       "refresh_race": "登录状态刚刚更新，请重试。",
       "csrf": "请求被拒绝，请刷新页面后重试。",
+      "reauth_required": "请重新验证身份后继续。",
+      "reauth_browser_required": "请通过浏览器重新登录后继续。",
+      "reauth_password_unavailable": "请使用单点登录验证身份。",
       "session_required": "这个操作需要网页登录会话。",
       "password_change_required": "请先设置新密码：你是用初始密码登录的。"
     },
