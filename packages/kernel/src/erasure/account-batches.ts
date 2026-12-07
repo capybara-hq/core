@@ -122,6 +122,7 @@ const rules: Rule[] = [
   rule("push_registrations", match("account_id"), undefined, deployment, "id"),
   rule("push_preferences", match("account_id"), undefined, deployment, "account_id,category"),
   rule("sessions", match("account_id"), undefined, deployment, "id"),
+  rule("client_build_loads", match("account_id"), undefined, deployment, "account_id,build"),
   rule("local_passwords", match("account_id"), undefined, deployment, "account_id"),
   clear("agent_versions", "created_by"),
   clear("automations", "paused_by"),

@@ -25,6 +25,9 @@ const IMMUTABLE_PRIVATE = "private, max-age=31536000, immutable";
  * `Cross-Origin-Resource-Policy: same-origin`, the content type of the file's kind
  * (`text/javascript`, `text/css; charset=utf-8`, the asset type), and for an SVG asset
  * `Content-Security-Policy: default-src 'none'; sandbox`.
+ *
+ * Serving a build's entry records the account's first load of that build
+ * ({@link ClientAccess.recordEntryLoad}; browser kill containment design §5.1).
  */
 @Controller("api/v1/client")
 export class ClientDeliveryController {
@@ -53,6 +56,7 @@ export class ClientDeliveryController {
     if (f.contentType === "image/svg+xml") {
       reply.header("content-security-policy", "default-src 'none'; sandbox");
     }
+    if (f.entryBuild !== null) await this.access.recordEntryLoad(p.account.id, f.entryBuild);
     await reply.send(Buffer.from(f.data.buffer, f.data.byteOffset, f.data.byteLength));
   }
 }
