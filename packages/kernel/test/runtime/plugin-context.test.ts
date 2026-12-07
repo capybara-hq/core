@@ -427,6 +427,14 @@ it("composes platform and org context pauses and leaves a sibling point serving"
   expect(calls()).toHaveLength(1);
   try {
     await set(orgPath, false);
+    const orgPolicy = await owner({ method: "GET", url: orgPath });
+    expect(orgPolicy.statusCode, orgPolicy.body).toBe(200);
+    expect(orgPolicy.json().providers).toContainEqual({
+      point: "context",
+      extension: PLUGIN,
+      enabled: false,
+      effective: false,
+    });
     const registry = k.app.get(ExtensionRegistry);
     const active = registry.deactivate(PLUGIN);
     if (!active) throw new Error("Expected the context extension to be registered");
@@ -438,6 +446,14 @@ it("composes platform and org context pauses and leaves a sibling point serving"
       registry.activate(active);
     }
     await set(path, false);
+    const platformPolicy = await owner({ method: "GET", url: path });
+    expect(platformPolicy.statusCode, platformPolicy.body).toBe(200);
+    expect(platformPolicy.json().providers).toContainEqual({
+      point: "context",
+      extension: PLUGIN,
+      enabled: false,
+      effective: false,
+    });
     await set(orgPath, true);
     await run(owner, conv, 3);
     expect(calls()).toHaveLength(1);

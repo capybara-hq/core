@@ -1179,6 +1179,17 @@ it("skips queued events while a platform source is paused and restores the subsc
   const queued = await emit();
   await setAvailable(false);
   try {
+    const policy = await admin({
+      method: "GET",
+      url: "/api/v1/admin/capability-availability/trigger-source",
+    });
+    expect(policy.statusCode, policy.body).toBe(200);
+    expect(policy.json().providers).toContainEqual({
+      point: "trigger-source",
+      extension: PLUGIN,
+      enabled: false,
+      effective: false,
+    });
     const authored = await owner({
       method: "POST",
       url: `/api/v1/orgs/${orgId}/automations`,

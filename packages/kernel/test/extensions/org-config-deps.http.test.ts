@@ -283,12 +283,14 @@ describe("org extension point defaults over HTTP", () => {
           candidates: ["fake-web", "fake-web-2"],
           default: null,
           effective: null,
+          effectiveSource: null,
         },
         {
           point: "web-fetch",
           candidates: ["fake-web", "fake-web-2"],
           default: null,
           effective: null,
+          effectiveSource: null,
         },
       ],
     });
@@ -306,6 +308,7 @@ describe("org extension point defaults over HTTP", () => {
       candidates: ["fake-web", "fake-web-2"],
       default: "fake-web-2",
       effective: "fake-web-2",
+      effectiveSource: "org_default",
     });
   });
 
@@ -316,7 +319,12 @@ describe("org extension point defaults over HTTP", () => {
       payload: { extension: "fake-web" },
     });
     expect(notEnabled.statusCode).toBe(400);
-    expect(errCode(notEnabled)).toBe("validation_failed");
+    expect(notEnabled.json()).toMatchObject({
+      error: {
+        code: "validation_failed",
+        message: expect.stringContaining("not enabled in this organization"),
+      },
+    });
     const badBody = await owner({
       method: "PUT",
       url: `/api/v1/orgs/${orgId}/extension-points/web-search/default`,

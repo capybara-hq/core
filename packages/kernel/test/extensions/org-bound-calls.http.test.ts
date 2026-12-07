@@ -46,7 +46,7 @@ const fixture = (name: string) =>
 const PLATFORM_URL = "https://platform.example";
 const PK = "pk-Zx81platform";
 const NONE_REASON =
-  "No web search provider is enabled in this organization; ask an org admin to enable one.";
+  "No web search provider is available in this organization. Ask an org admin or a super admin to check provider availability.";
 
 let pgc: TestContainer;
 let rd: TestContainer;

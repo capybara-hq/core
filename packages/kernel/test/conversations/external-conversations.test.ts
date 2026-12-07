@@ -1164,6 +1164,17 @@ it("pauses new local-agent bindings and lets the owner's existing conversation c
   const path = `/api/v1/orgs/${orgId}/conversation-targets`;
   await setAvailable(false);
   try {
+    const policy = await admin({
+      method: "GET",
+      url: "/api/v1/admin/capability-availability/conversation-target",
+    });
+    expect(policy.statusCode, policy.body).toBe(200);
+    expect(policy.json().providers).toContainEqual({
+      point: "conversation-target",
+      extension: EXT,
+      enabled: false,
+      effective: false,
+    });
     const targets = await owner({ method: "GET", url: path });
     expect(targets.json()).toEqual({ targets: [] });
     expect(errCode(await firstMessage("new binding"))).toBe("conversation.target_unavailable");

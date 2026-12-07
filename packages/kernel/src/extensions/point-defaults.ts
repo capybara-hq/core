@@ -10,7 +10,7 @@ import { orgCapsTopic, PLATFORM_CAPS_TOPIC } from "../invalidation/hints.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { CapabilityAvailability } from "./capability-availability.js";
-import { enabledExtensionsQuery } from "./enabled.js";
+import { enabledExtensionsQuery, isExtensionEnabled } from "./enabled.js";
 import { OrgExtensionConfigs } from "./org-config.js";
 import { type Candidate, ExtensionPointServing, type PointProvider } from "./point-serving.js";
 import { ExtensionRegistry } from "./registry.js";
@@ -25,8 +25,8 @@ export type PointResolution<T> =
 
 export type { PointProvider } from "./point-serving.js";
 
-/** One `org-default` extension point of an org (the admin view). */
-export interface OrgPointDefaultView {
+/** Available providers and defaults for one point. */
+export interface PointDefaultView {
   point: string;
   /** The extensions that could serve the org now, by name. */
   candidates: string[];
@@ -34,6 +34,13 @@ export interface OrgPointDefaultView {
   default: string | null;
   /** The extension a call would use now; null when there is none or the choice is ambiguous. */
   effective: string | null;
+}
+
+type PointDefaultSource = "org_default" | "platform_default" | "sole_candidate";
+
+export interface OrgPointDefaultView extends PointDefaultView {
+  /** The first applicable choice in the org, platform, then sole-provider order. */
+  effectiveSource: PointDefaultSource | null;
 }
 
 /** The extension points whose provider each org chooses (`selection: "org-default"`). */
@@ -141,6 +148,7 @@ export class ExtensionPointDefaults {
         candidates: candidates.map((c) => c.extension),
         default: stored.get(point) ?? null,
         effective: chosen.ok ? chosen.candidate.extension : null,
+        effectiveSource: chosen.ok ? chosen.source : null,
       });
     }
     return out;
@@ -169,15 +177,8 @@ export class ExtensionPointDefaults {
     auditDetail?: Record<string, unknown>,
   ): Promise<void> {
     const db = this.kdb.db;
-    if (!hasSelection(point)) {
-      throw new ApiError(
-        "validation_failed",
-        `${point} is not an extension point with an organization default`,
-      );
-    }
-    if (!(await this.candidates(orgId, point)).candidates.some((c) => c.extension === extension)) {
-      throw new ApiError("validation_failed", `Choose an available provider for ${point}`);
-    }
+    const problem = await this.defaultSelectionProblem(orgId, point, extension);
+    if (problem !== null) throw new ApiError("validation_failed", problem);
     await db
       .insertInto("org_extension_point_defaults")
       .values({ org_id: orgId, point, extension, updated_by: actorId })
@@ -199,8 +200,42 @@ export class ExtensionPointDefaults {
     this.hints.publishAfterCommit([orgCapsTopic(orgId)], { kind: "capabilities" });
   }
 
+  /** Why the requested org default cannot be saved, shared by the route and operation precheck. */
+  async defaultSelectionProblem(
+    orgId: string,
+    point: string,
+    extension: string,
+  ): Promise<string | null> {
+    if (!hasSelection(point))
+      return `${point} is not an extension point with an organization default`;
+    const { candidates } = await this.candidates(orgId, point);
+    if (candidates.some((c) => c.extension === extension)) return null;
+    const reason = await this.ineligibleDefaultReason(orgId, point, extension);
+    return `Provider ${extension} for ${point} ${reason}`;
+  }
+
+  private async ineligibleDefaultReason(
+    orgId: string,
+    point: string,
+    extension: string,
+  ): Promise<string> {
+    if (isWebPoint(point)) {
+      const row = (await this.availability.listPlatform(point)).find(
+        (provider) => provider.extension === extension,
+      );
+      if (!row) return "is not registered on this deployment";
+      if (!row.effective) return "is paused by the platform";
+    } else if (!this.registry.list(point).some((entry) => entry.plugin === extension)) {
+      return "is not registered on this deployment";
+    }
+    if (!(await isExtensionEnabled(this.kdb.db, orgId, extension))) {
+      return "is not enabled in this organization";
+    }
+    return "has no valid configuration for this organization";
+  }
+
   /** Platform projection independent of any one org's config or grants. */
-  async listPlatform(exclude: ReadonlySet<string> = new Set()): Promise<OrgPointDefaultView[]> {
+  async listPlatform(exclude: ReadonlySet<string> = new Set()): Promise<PointDefaultView[]> {
     const stored = await this.platformDefaults();
     return Promise.all(
       selectionPoints()
@@ -378,12 +413,15 @@ function pick<T extends { extension: string }>(
   candidates: T[],
   orgDefault?: string,
   platformDefault?: string,
-): { ok: true; candidate: T } | { ok: false; reason: "none" | "ambiguous" } {
+):
+  | { ok: true; candidate: T; source: PointDefaultSource }
+  | { ok: false; reason: "none" | "ambiguous" } {
   const [only] = candidates;
   if (only === undefined) return { ok: false, reason: "none" };
-  if (candidates.length === 1) return { ok: true, candidate: only };
-  const chosen =
-    candidates.find((c) => c.extension === orgDefault) ??
-    candidates.find((c) => c.extension === platformDefault);
-  return chosen ? { ok: true, candidate: chosen } : { ok: false, reason: "ambiguous" };
+  const org = candidates.find((c) => c.extension === orgDefault);
+  if (org) return { ok: true, candidate: org, source: "org_default" };
+  const platform = candidates.find((c) => c.extension === platformDefault);
+  if (platform) return { ok: true, candidate: platform, source: "platform_default" };
+  if (candidates.length === 1) return { ok: true, candidate: only, source: "sole_candidate" };
+  return { ok: false, reason: "ambiguous" };
 }
