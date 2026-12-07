@@ -291,13 +291,19 @@ it("contains only the selected incident evidence and signs out the account on bo
   const selected = await personalToken(mem, "Exposed credential");
   const unrelated = await personalToken(mem, "Unrelated credential");
   const adminToken = await personalToken(root, "Containment must refuse this token");
-  const shareId = randomUUID();
-  await withOrgScope(orgB, async () => {
-    await sql`INSERT INTO capybara.file_shares
+  const [shareId, secondShareId] = [randomUUID(), randomUUID()].sort() as [string, string];
+  const outsideShareId = randomUUID();
+  const seedShare = (id: string, orgId: string) =>
+    withOrgScope(orgId, async () => {
+      await sql`INSERT INTO capybara.file_shares
       (id, org_id, code, file_id, created_by, audience, name, content_type, size)
-      VALUES (${shareId}, ${orgB}, ${shareId}, ${randomUUID()}, ${env.rootId},
+      VALUES (${id}, ${orgId}, ${id}, ${randomUUID()}, ${env.rootId},
               'internal', 'sample.txt', 'text/plain', 1)`.execute(env.db);
-  });
+    });
+
+  await seedShare(shareId, orgB);
+  await seedShare(secondShareId, orgB);
+  await seedShare(outsideShareId, env.orgId);
 
   const report: BrowserKillExposure = {
     affectedOrgIds: [env.orgId, orgB],
@@ -307,7 +313,7 @@ it("contains only the selected incident evidence and signs out the account on bo
     ],
     tokens: [{ id: selected.id, accountId: env.memId }],
     appSessions: [],
-    shares: [{ id: shareId, accountId: env.rootId, orgId: orgB }],
+    shares: [shareId, secondShareId].map((id) => ({ id, accountId: env.rootId, orgId: orgB })),
     auditEvents: [],
   };
   const reportId = randomUUID();
@@ -317,7 +323,7 @@ it("contains only the selected incident evidence and signs out the account on bo
     reportId,
     accounts: [env.memId],
     tokens: [selected.id],
-    shares: [shareId],
+    shares: [shareId, secondShareId],
     embedNotBefore: true,
   };
   const contain = (url: string, body = payload) => root.req({ method: "POST", url, payload: body });
@@ -341,10 +347,34 @@ it("contains only the selected incident evidence and signs out the account on bo
       headers: { authorization: `Bearer ${token}` },
     });
   const me = (req: Req) => req({ method: "GET", url: "/api/v1/me" });
+  const shareRow = (id: string, orgId: string) =>
+    withOrgScope(orgId, () =>
+      env.db
+        .selectFrom("file_shares")
+        .select(["revoked_at", "revoked_by", "revoke_reason"])
+        .where("org_id", "=", orgId)
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow(),
+    );
+  const shareAudits = () =>
+    withOrgScope(orgB, () =>
+      env.db
+        .selectFrom("audit_events")
+        .select("target")
+        .where("org_id", "=", orgB)
+        .where("action", "=", "share.revoked")
+        .where("target", "in", [shareId, secondShareId])
+        .orderBy("target")
+        .execute(),
+    );
   const live = async () => {
     expect((await me(onB)).statusCode).toBe(200);
     expect((await tokenOnSibling(selected.token)).statusCode).toBe(200);
     expect(await audits()).toEqual([]);
+    expect(await shareAudits()).toEqual([]);
+    for (const id of [shareId, secondShareId]) {
+      expect((await shareRow(id, orgB)).revoked_at).toBeNull();
+    }
     const row = await env.db
       .selectFrom("accounts")
       .select("credentials_not_before")
@@ -354,26 +384,35 @@ it("contains only the selected incident evidence and signs out the account on bo
   };
   await refuse(await contain(path()));
   const now = new Date();
+  const otherReportId = randomUUID();
+  const evidence = {
+    plugin: KILL,
+    version: revision.version,
+    sha512: revision.sha512,
+    generation: outcome.grant.generation,
+    builds: [build],
+    window_start: now,
+    window_end: now,
+  };
   await env.db
     .insertInto("extension_kill_exposures")
-    .values({
-      id: reportId,
-      plugin: KILL,
-      version: revision.version,
-      sha512: revision.sha512,
-      generation: outcome.grant.generation,
-      builds: [build],
-      window_start: now,
-      window_end: now,
-      report: JSON.stringify(report),
-    })
+    .values([
+      { ...evidence, id: reportId, report: JSON.stringify(report) },
+      {
+        ...evidence,
+        id: otherReportId,
+        generation: evidence.generation + 1,
+        report: JSON.stringify({ ...report, tokens: [] }),
+      },
+    ])
     .execute();
 
   await refuse(await contain(path(WHOLE)));
-  await refuse(await contain(path(KILL, randomUUID())));
+  await refuse(await contain(path(KILL, otherReportId)));
+  await refuse(await contain(path(KILL, otherReportId), { ...payload, reportId: otherReportId }));
   await refuse(await contain(path(), { ...payload, accounts: [env.memId, env.bossId] }));
   await refuse(await contain(path(), { ...payload, tokens: [selected.id, unrelated.id] }));
-  await refuse(await contain(path(), { ...payload, shares: [shareId, randomUUID()] }));
+  await refuse(await contain(path(), { ...payload, shares: [shareId, outsideShareId] }));
   const pat = await env.k.http.inject({
     method: "POST",
     url: path(),
@@ -383,15 +422,25 @@ it("contains only the selected incident evidence and signs out the account on bo
   expect(pat.statusCode, pat.body).toBe(403);
   expect(errorCode(pat)).toBe("auth.session_required");
   expect((await mem.req({ method: "POST", url: path(), payload })).statusCode).toBe(403);
+  expect((await env.boss({ method: "POST", url: path(), payload })).statusCode).toBe(403);
   await live();
 
+  const sharesService = env.k.app.get(SharesService);
+  const revoke = sharesService.revokeForContainment.bind(sharesService);
   const failShare = vi
-    .spyOn(env.k.app.get(SharesService), "revokeForContainment")
-    .mockRejectedValueOnce(new Error("Containment share write failed"));
+    .spyOn(sharesService, "revokeForContainment")
+    .mockImplementation(async (...args) => {
+      if (args[2] === secondShareId) throw new Error("Second containment share write failed");
+      return revoke(...args);
+    });
   try {
     const failed = await contain(path());
     expect(failed.statusCode, failed.body).toBe(500);
-    expect(failShare).toHaveBeenCalledWith(orgB, env.rootId, shareId);
+    expect(failShare.mock.calls).toEqual([
+      [orgB, env.rootId, shareId],
+      [orgB, env.rootId, secondShareId],
+    ]);
+    await expect(failShare.mock.results[0]?.value).resolves.toBe(true);
     await live();
   } finally {
     failShare.mockRestore();
@@ -412,19 +461,15 @@ it("contains only the selected incident evidence and signs out the account on bo
       .where("id", "=", env.memId)
       .executeTakeFirstOrThrow(),
   ).toEqual({ credentials_not_before: expect.any(Date) });
-  const share = await withOrgScope(orgB, () =>
-    env.db
-      .selectFrom("file_shares")
-      .select(["revoked_at", "revoked_by", "revoke_reason"])
-      .where("org_id", "=", orgB)
-      .where("id", "=", shareId)
-      .executeTakeFirstOrThrow(),
-  );
-  expect(share).toEqual({
-    revoked_at: expect.any(Date),
-    revoked_by: env.rootId,
-    revoke_reason: "admin",
-  });
+  for (const id of [shareId, secondShareId]) {
+    expect(await shareRow(id, orgB)).toEqual({
+      revoked_at: expect.any(Date),
+      revoked_by: env.rootId,
+      revoke_reason: "admin",
+    });
+  }
+  expect(await shareAudits()).toEqual([{ target: shareId }, { target: secondShareId }]);
+  expect((await shareRow(outsideShareId, env.orgId)).revoked_at).toBeNull();
   const rows = await audits();
   expect(rows).toHaveLength(3);
   expect(rows.find((row) => row.org_id === null)).toMatchObject({
@@ -433,7 +478,7 @@ it("contains only the selected incident evidence and signs out the account on bo
       reportId,
       accountIds: [env.memId],
       tokenIds: [selected.id],
-      shareIds: [shareId],
+      shareIds: [shareId, secondShareId],
       revokedSessions: 2,
       embedNotBefore: true,
     },
@@ -452,8 +497,8 @@ it("contains only the selected incident evidence and signs out the account on bo
     deploymentEventId: expect.any(String),
     accountIds: [],
     accountCount: 0,
-    shareIds: [shareId],
-    shareCount: 1,
+    shareIds: [shareId, secondShareId],
+    shareCount: 2,
     embedNotBefore: false,
   });
 });

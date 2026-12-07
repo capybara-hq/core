@@ -78,7 +78,7 @@ import {
   WEB_SEARCH_EXTENSION_POINT,
 } from "@capybara-hq/plugin-sdk";
 import type { Redis } from "ioredis";
-import type { Kysely } from "kysely";
+import { type Kysely, sql } from "kysely";
 import type { TriggerEventsService } from "../automations/events/trigger-events.service.js";
 import { conversationTopic } from "../conversations/event-log.js";
 import { checkExternalText } from "../conversations/external/external-calls.js";
@@ -455,6 +455,10 @@ export async function queryEnabledPlugins(db: Kysely<any>, orgId: string): Promi
   return new Set(rows.map((r) => r.plugin));
 }
 
+// The signed expiry identifies the issue second. A token and a cutoff in the same second
+// compare equal because the token cannot distinguish which happened first.
+const embedCutoffSecond = sql<Date>`date_trunc('second', accounts.credentials_not_before)`;
+
 /**
  * One query for a person's live org role on behalf of an extension: the extension enabled in the
  * org, the org not deleted, the account active and still a member; returns the role now, or
@@ -484,7 +488,7 @@ export async function currentOrgRole(
     query = query.where((eb) =>
       eb.or([
         eb("accounts.credentials_not_before", "is", null),
-        eb("accounts.credentials_not_before", "<=", embedIssuedAt),
+        eb(embedCutoffSecond, "<=", embedIssuedAt),
       ]),
     );
   }
@@ -511,7 +515,7 @@ export async function currentPlatformAccount(
     query = query.where((eb) =>
       eb.or([
         eb("accounts.credentials_not_before", "is", null),
-        eb("accounts.credentials_not_before", "<=", embedIssuedAt),
+        eb(embedCutoffSecond, "<=", embedIssuedAt),
       ]),
     );
   }
