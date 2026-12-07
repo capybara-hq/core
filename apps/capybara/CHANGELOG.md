@@ -1,5 +1,22 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.182
+
+### Minor Changes
+
+- 25c0a6b: Surface invalid kernel config values that fell back to their preset or default beyond the log warning: `capybara config check` loads the config read-only and exits 1 listing each path (or when the config is invalid), and the admin overview health section (`configFallbacks`) lists this replica's fallbacks.
+
+### Patch Changes
+
+- 0297077: Update the official marketplace and bootstrap pins to releases that read extension
+  database and KV capabilities when they are used. Regenerate the Compose bootstrap
+  review preseeds for both isolation profiles.
+- Updated dependencies [25c0a6b]
+- Updated dependencies [70efe6a]
+- Updated dependencies [a9b8a54]
+- Updated dependencies [7ab50c7]
+  - @capybara-hq/kernel@0.1.0-rc.154
+
 ## 0.1.0-rc.181
 
 ### Minor Changes
