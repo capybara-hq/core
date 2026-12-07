@@ -40,8 +40,10 @@ import { ReauthenticateDialog } from "../ReauthenticateDialog";
 
 const ns = "admin.extensions.browserKills";
 
-export const browserKillExtensionPath = (plugin: string): `/admin/plugins/extensions/${string}` =>
-  `/admin/plugins/extensions/${encodeURIComponent(plugin)}`;
+export function browserKillContinuationScope(plugin: string, accountId: string) {
+  const path: `/admin/plugins/extensions/${string}` = `/admin/plugins/extensions/${encodeURIComponent(plugin)}`;
+  return { accountId, path, operation: "contain-browser-kill" };
+}
 
 function ReportPerson({ report, accountId }: { report: BrowserKillReport; accountId: string }) {
   const t = useTranslations(ns);
@@ -314,10 +316,10 @@ function ContainmentDialog({
           void submit(challenge.input, "password");
         }}
         prepareSsoReturn={() =>
-          saveReauthContinuation(
-            { accountId, path: browserKillExtensionPath(report.plugin) },
-            { search: "", draft: challenge.input },
-          )
+          saveReauthContinuation(browserKillContinuationScope(report.plugin, accountId), {
+            search: "",
+            draft: challenge.input,
+          })
         }
       />
     );

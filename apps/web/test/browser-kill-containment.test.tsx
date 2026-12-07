@@ -7,8 +7,9 @@ import type { BrowserKillReport } from "../src/lib/browser-kill";
 import { browserKillQuery, browserKillsQuery } from "../src/lib/query/admin";
 import { keys } from "../src/lib/query/keys";
 import { meQuery } from "../src/lib/query/shell";
-import { saveReauthContinuation } from "../src/lib/reauthentication";
+import { saveReauthContinuation, takeReauthContinuation } from "../src/lib/reauthentication";
 import { bodyOf, json, noContent, stubApi } from "./support/api";
+import { resetNavigation, router } from "./support/navigation";
 import { ME, renderPage, testQueryClient } from "./support/render";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -16,6 +17,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   sessionStorage.clear();
+  resetNavigation();
   window.history.replaceState(null, "", "/");
 });
 
@@ -41,6 +43,7 @@ const report: BrowserKillReport = {
   auditEvents: [{ id: "42", accountId: "person-a", orgId: null }],
 };
 const containPath = `${root}/kills/${report.id}/contain`;
+const extensionPath = "/admin/plugins/extensions/atlas";
 const revision = { version: report.version, sha512: report.sha512 };
 
 function mount(
@@ -131,11 +134,32 @@ describe("Browser kill containment", () => {
     embedNotBefore: boolean;
   }) {
     const { returnTo } = saveReauthContinuation(
-      { accountId: ME.account.id, path: "/admin/plugins/extensions/atlas" },
+      {
+        accountId: ME.account.id,
+        path: extensionPath,
+        operation: "contain-browser-kill",
+      },
       { search: "", draft: { ...confirmed, reportId: report.id } },
     );
     window.history.replaceState(null, "", `${returnTo}&reauth=ok`);
   }
+
+  it("leaves a different extension action's SSO callback for that action", async () => {
+    const scope = {
+      accountId: ME.account.id,
+      path: extensionPath,
+      operation: "delete-extension-data",
+    };
+    const continuation = { search: "", draft: "database" };
+    const { returnTo } = saveReauthContinuation(scope, continuation);
+    window.history.replaceState(null, "", `${returnTo}&reauth=ok`);
+    const calls = mount(false);
+    await screen.findByRole("table", { name: ui.title });
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(calls.filter((call) => call.method === "POST")).toEqual([]);
+    const attempt = new URLSearchParams(window.location.search).get("reauthAttempt");
+    expect(takeReauthContinuation(attempt ?? "", scope)).toEqual(continuation);
+  });
 
   it("reads the current report after SSO and submits only surviving selected IDs", async () => {
     resume({
@@ -146,6 +170,7 @@ describe("Browser kill containment", () => {
     });
     const calls = mount(false, { people: [], shares: [] });
     await screen.findByText(ui.contained);
+    expect(router.replace).toHaveBeenCalledWith(extensionPath);
     expect(calls.filter((call) => call.url === containPath).map(bodyOf)).toEqual([
       { reportId: report.id, accounts: [], tokens: ["token-a"], shares: [], embedNotBefore: false },
     ]);

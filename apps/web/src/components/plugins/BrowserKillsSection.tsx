@@ -35,7 +35,7 @@ import { useAdmin } from "../../lib/query/workspace";
 import { takeReauthContinuation } from "../../lib/reauthentication";
 import { useErrorMessage } from "../../lib/use-error-message";
 import { FormError } from "../form-error";
-import { BrowserKillReportSheet, browserKillExtensionPath } from "./BrowserKillReport";
+import { BrowserKillReportSheet, browserKillContinuationScope } from "./BrowserKillReport";
 
 const ns = "admin.extensions.browserKills";
 
@@ -155,10 +155,10 @@ function BrowserKills({
   useEffect(() => {
     if (!attempt || handled.current === attempt) return;
     handled.current = attempt;
-    const path = browserKillExtensionPath(plugin);
-    const saved = takeReauthContinuation(attempt, { accountId, path });
-    router.replace(path);
+    const scope = browserKillContinuationScope(plugin, accountId);
+    const saved = takeReauthContinuation(attempt, scope);
     if (saved === undefined) return;
+    router.replace(scope.path);
     const draft = readContainmentDraft(saved.draft);
     if (verified && draft !== undefined) setOpened({ id: draft.reportId, resume: draft });
     else setReauthFailed(true);
