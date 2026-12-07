@@ -25,6 +25,7 @@ import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { executionDecision } from "../../src/extensions/execution-realm.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { IsolationStatusReader } from "../../src/extensions/isolated/status.js";
 import { PluginInstallLock } from "../../src/extensions/locks.js";
@@ -938,6 +939,21 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     const itemId = await catalogOnly(plugin, "1.0.0");
     const preview = await previewTo(itemId, "1.0.0");
 
+    const host = k.app.get(ExtensionHost);
+    // Drain any converge from `prepareAndGrant` and suppress background `autoGrantInstall` for
+    // this plugin while the test explicitly drives `autoPromoteInstalledUpdate` ->
+    // `grants.promote(third)` -> `commit()`; otherwise the replica's async converge from
+    // `ops.install` can re-promote 1.0.0 after `grants.promote(third)` and before `commit()`.
+    await host.converge();
+    const autoGrantInstall = (
+      host as unknown as { autoGrantInstall(name: string): Promise<void> }
+    ).autoGrantInstall.bind(host);
+    const suppressAutoGrant = vi
+      .spyOn(
+        host as unknown as { autoGrantInstall(name: string): Promise<void> },
+        "autoGrantInstall",
+      )
+      .mockImplementation((name) => (name === plugin ? Promise.resolve() : autoGrantInstall(name)));
     const permissions = k.app.get(ExtensionPermissions);
     const prepareApproval = permissions.prepareApproval.bind(permissions);
     const spy = vi.spyOn(permissions, "prepareApproval").mockImplementationOnce(async (...args) => {
@@ -963,6 +979,7 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
       });
     } finally {
       spy.mockRestore();
+      suppressAutoGrant.mockRestore();
     }
     expect(await installRow(plugin)).toMatchObject({ version: "1.1.0" });
     expect((await grantRows(plugin)).filter((grant) => grant.version === "1.0.0")).toMatchObject([
