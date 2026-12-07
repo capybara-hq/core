@@ -103,12 +103,12 @@ describe("插件生命周期双副本验收", () => {
     expect(r.status, `${method} ${path}: ${JSON.stringify(r.json)}`).toBeLessThan(300);
     return r.json;
   };
-  const view = async (i: 0 | 1 = 0) => {
-    const reported = (await ok(i, "GET", "/api/v1/admin/extensions/life")) as unknown as View;
+  const view = async (i: 0 | 1 = 0, name = "life") => {
+    const reported = (await ok(i, "GET", `/api/v1/admin/extensions/${name}`)) as unknown as View;
     const rows = await db
       .selectFrom("extension_replica_status")
       .select("replica_id")
-      .where("plugin", "=", "life")
+      .where("plugin", "=", name)
       .execute();
     const localIds = new Map(rows.map((r) => [replicaReportId(r.replica_id), r.replica_id]));
     return {
@@ -212,7 +212,7 @@ describe("插件生命周期双副本验收", () => {
     await approveConfiguredFixture(db, h.redisUrl, MODEL_FAKE);
     await waitFor(
       async () => {
-        const v = (await ok(1, "GET", "/api/v1/admin/extensions/model-fake")) as unknown as View;
+        const v = await view(1, "model-fake");
         return (
           v.status === "enabled" &&
           rowOf(v, 0)?.state === "loaded" &&
