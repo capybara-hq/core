@@ -403,11 +403,22 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
    */
   async decideRevision(
     facts: RevisionFacts,
+    install?: {
+      catalogItemId?: string | null;
+      approved?: { version: string; sha512: string } | null;
+    },
+  ): Promise<RevisionDecision> {
+    return (await this.decideRevisionWithGrant(facts, install)).decision;
+  }
+
+  /** The admission decision and the exact revision grant it read, for seeding an instance lease. */
+  async decideRevisionWithGrant(
+    facts: RevisionFacts,
     install: {
       catalogItemId?: string | null;
       approved?: { version: string; sha512: string } | null;
     } = {},
-  ): Promise<RevisionDecision> {
+  ): Promise<{ decision: RevisionDecision; grant: RevisionGrant | undefined }> {
     const { revision } = facts;
     const own =
       revision.sha512 === null
@@ -419,12 +430,13 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
         ? await this.grants.live({ plugin: revision.plugin, ...install.approved })
         : undefined;
     const itemScope = own ? await this.itemScope(install.catalogItemId ?? null) : undefined;
-    return revisionDecision(
+    const decision = revisionDecision(
       facts,
       { own, approved, itemScope },
       await this.host(),
       autoGrantRefusal(),
     );
+    return { decision, grant: own };
   }
 
   /** Decisions in subject order, with a bounded set of grant, scope, and host-profile reads. */

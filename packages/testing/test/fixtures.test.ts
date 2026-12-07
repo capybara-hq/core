@@ -909,9 +909,8 @@ describe("loaded by path in a kernel", () => {
 
   describe("fake-dep-provider / fake-dep-requirer", () => {
     it("the requirer loads on the provider's point", async () => {
-      expect(provider<{ ping(): string }>("counter", "fake-dep-provider").ping()).toBe(
-        "pong from fake-dep-provider",
-      );
+      const counter = provider<{ ping(): string }>("counter", "fake-dep-provider");
+      expect(counter.ping()).toBe("pong from fake-dep-provider");
       expect(k.app.get(ExtensionHost).current("fake-dep-requirer")).toBeDefined();
       const r = await k.http.inject({ method: "GET", url: "/plugins/fake-dep-requirer/ping" });
       expect(r.statusCode, r.body).toBe(200);

@@ -278,6 +278,25 @@ describe("org plugin install", () => {
     expect(ok.statusCode, ok.body).toBe(201);
   });
 
+  it("serves a synchronous extension-defined method from its admission while the lease confirms", async () => {
+    const release = gate();
+    const readOne = RevisionLeases.prototype.readOne;
+    vi.spyOn(RevisionLeases.prototype, "readOne").mockImplementation(async function (
+      this: RevisionLeases,
+      key,
+    ) {
+      if (key.startsWith("rev:fake-dep-provider@")) await release.promise;
+      return readOne.call(this, key);
+    });
+    try {
+      const instance = await env.k.app.get(ExtensionHost).reload("fake-dep-provider");
+      const counter = instance.provided.get("counter@1") as { ping(): string };
+      expect(counter.ping()).toBe("pong from fake-dep-provider");
+    } finally {
+      release.open();
+    }
+  });
+
   it("lists connector tools on the first attempt while the new provider lease is confirming", async () => {
     const itemId = await seedPlugin(env, { name: "connector-template" });
     const installed = await install(env.boss, env, itemId);

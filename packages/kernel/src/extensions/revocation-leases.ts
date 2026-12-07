@@ -404,6 +404,13 @@ function restoreNeedsSetup(key: string): boolean {
 /** Why a lease refuses a key ({@link PermissionLease.refusalOf}). */
 export type LeaseRefusal = "revoked" | "undeclared" | "unconfirmed";
 
+/** A grant read for this exact lease key during admission. It does not confirm a grant epoch. */
+export interface AdmissionLeaseState {
+  key: string;
+  state: LeaseState;
+  checkedAt: number;
+}
+
 export interface LeaseOptions {
   plugin: string;
   /** The package of the instance; null for a config-declared extension. */
@@ -413,6 +420,7 @@ export interface LeaseOptions {
    * never by its archive's digest (a configured archive is no stored package).
    */
   revision?: { version: string; sha512: string } | undefined;
+  admission?: AdmissionLeaseState | undefined;
   /** The instance runs in the kernel process (full access for the server realm, today's trusted tier). */
   inProcess: boolean;
 }
@@ -462,7 +470,13 @@ export class PermissionLease {
     readonly plugin: string,
     readonly sha256: string,
     readonly inProcess: boolean,
-  ) {}
+    admission?: AdmissionLeaseState,
+  ) {
+    if (admission?.key === sha256) {
+      this.state = admission.state;
+      this.checkedAt = admission.checkedAt;
+    }
+  }
 
   /**
    * Whether `key` may be used now: {@link wouldAllow} after one coalesced revalidation when the
@@ -709,6 +723,7 @@ export class RevisionLeases {
     plugin,
     sha256: packageSha,
     revision,
+    admission,
     inProcess,
   }: LeaseOptions): PermissionLease | undefined {
     // a config-declared revision's key (its archive is no stored package, whatever its digest),
@@ -716,7 +731,7 @@ export class RevisionLeases {
     const sha256 = revision !== undefined ? revisionLeaseKey(plugin, revision) : packageSha;
     if (sha256 === null) return undefined;
     this.epochs.start();
-    const lease = new PermissionLease(this, plugin, sha256, inProcess);
+    const lease = new PermissionLease(this, plugin, sha256, inProcess, admission);
     this.leases.add(lease);
     void this.inOwnContext(() => lease.revalidate());
     return lease;

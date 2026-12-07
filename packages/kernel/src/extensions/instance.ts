@@ -28,6 +28,7 @@ import type { RegisteredHook } from "./hooks.js";
 import { InflightTracker } from "./inflight.js";
 import type { Registration } from "./ledger.js";
 import type { PermissionSet } from "./permission-set.js";
+import type { AdmissionLeaseState } from "./revocation-leases.js";
 import type { ExtensionSource } from "./sources.js";
 
 export type { Registration, RegistrationKind } from "./ledger.js";
@@ -428,6 +429,7 @@ export async function setupInstance(
     inProcess?: boolean;
     /** A config-declared extension's revision (no package): its permission lease's key. */
     revision?: { version: string; sha512: string } | undefined;
+    admission?: AdmissionLeaseState | undefined;
   },
 ): Promise<ExtensionInstance> {
   const live = new LiveConfig(input.config);
@@ -435,6 +437,7 @@ export async function setupInstance(
   const inflight = new InflightTracker(manifest.name);
   const ctx = createExtensionContext(deps.kernel, manifest, live, deps.objectStore, {
     sha256: input.sha256,
+    admission: input.admission,
     ...(input.revision !== undefined && { revision: input.revision }),
     inflight,
     ...(input.extensionDb && { db: input.extensionDb }),

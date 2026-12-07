@@ -877,6 +877,50 @@ describe("ctx 按权限清单构造", () => {
       await ctx.close();
     });
 
+    it.each([
+      { now: 0, admissionKey: "a".repeat(64), allows: true },
+      { now: 4_999, admissionKey: "a".repeat(64), allows: true },
+      { now: 5_000, admissionKey: "a".repeat(64), allows: false },
+      { now: 0, admissionKey: "b".repeat(64), allows: false },
+    ])(
+      "checks a custom synchronous contract against its own recent admission (%j)",
+      async ({ now, admissionKey, allows }) => {
+        const { leases, world } = setup();
+        world.hang = true;
+        const ctx = createExtensionContext(
+          { ...deps, leases },
+          mf({ provides: ["counter@1"] }),
+          {},
+          undefined,
+          {
+            sha256: "a".repeat(64),
+            admission: {
+              key: admissionKey,
+              state: { ...granted, serving: new Set(["provides:counter@1"]) },
+              checkedAt: 0,
+            },
+          },
+        );
+        const ping = vi.fn(() => "pong");
+        ctx.provide("counter@1", { ping });
+        const served = (ctx as unknown as { provided: Map<string, unknown> }).provided.get(
+          "counter@1",
+        ) as { ping: typeof ping };
+        world.now = now;
+        try {
+          if (allows) {
+            expect(served.ping()).toBe("pong");
+            expect(ping).toHaveBeenCalledOnce();
+          } else {
+            expect(() => served.ping()).toThrow(ExtensionPermissionError);
+            expect(ping).not.toHaveBeenCalled();
+          }
+        } finally {
+          await ctx.close();
+        }
+      },
+    );
+
     it("refuses a closed provider even when its initial lease read is still pending", async () => {
       const { world, leases } = setup();
       world.hang = true;

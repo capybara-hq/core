@@ -8,6 +8,8 @@ import {
   type AgentsCtx,
   type AvailableHook,
   CHANNEL_EXTENSION_POINT,
+  CONNECTOR_EXTENSION_POINT,
+  CONTEXT_EXTENSION_POINT,
   CONVERSATION_TARGET_EXTENSION_POINT,
   CONVERSATIONS_KEY,
   type ConversationsCtx,
@@ -92,6 +94,7 @@ import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.
 import { InflightTracker } from "../extensions/inflight.js";
 import { RegistrationLedger } from "../extensions/ledger.js";
 import type {
+  AdmissionLeaseState,
   LeaseOptions,
   LeaseRefusal,
   PermissionLease,
@@ -312,7 +315,25 @@ const SYNC_PROVIDER_METHODS: Readonly<Record<string, readonly PropertyKey[]>> = 
   [WEB_SEARCH_EXTENSION_POINT]: ["configured"],
 };
 
-type DispatchMode = "promise" | "sync" | "stream";
+/** The provider contracts defined by the SDK. Other points have extension-defined contracts. */
+const SDK_PROVIDER_POINTS = new Set<string>([
+  CHANNEL_EXTENSION_POINT,
+  CONNECTOR_EXTENSION_POINT,
+  CONTEXT_EXTENSION_POINT,
+  CONVERSATION_TARGET_EXTENSION_POINT,
+  DEVICE_PROVIDER_EXTENSION_POINT,
+  DIRECTORY_EXTENSION_POINT,
+  FILE_PREVIEW_EXTENSION_POINT,
+  IDENTITY_SOURCE_EXTENSION_POINT,
+  MODEL_PROVIDER_EXTENSION_POINT_V2,
+  OBJECT_STORE_EXTENSION_POINT,
+  PUSH_PROVIDER_EXTENSION_POINT,
+  TRIGGER_SOURCE_EXTENSION_POINT,
+  WEB_FETCH_EXTENSION_POINT,
+  WEB_SEARCH_EXTENSION_POINT,
+]);
+
+type DispatchMode = "promise" | "sync" | "stream" | "infer";
 
 /** How the manifest declares a permission key, for an error the author can act on. */
 function declarationOf(key: string): string {
@@ -653,6 +674,7 @@ export function createExtensionContext(
     sha256: string | null;
     /** A config-declared extension's revision (no package): its lease is keyed by it. */
     revision?: { version: string; sha512: string } | undefined;
+    admission?: AdmissionLeaseState | undefined;
     // biome-ignore lint/suspicious/noExplicitAny: The extension supplies its own schema types.
     db?: Kysely<any>;
     /** The instance runs in the kernel process (default); false for an isolated instance. */
@@ -716,6 +738,7 @@ export function createExtensionContext(
     plugin: name,
     sha256: identity.sha256,
     revision: identity.revision,
+    admission: identity.admission,
     inProcess: identity.inProcess ?? true,
   });
   /**
@@ -788,6 +811,16 @@ export function createExtensionContext(
   ): F => {
     const l = lease;
     if (!l) return fn;
+    const infer = mode === "infer";
+    if (infer) {
+      const kind = fn.constructor?.name;
+      mode =
+        kind === "AsyncFunction"
+          ? "promise"
+          : kind === "AsyncGeneratorFunction"
+            ? "stream"
+            : "sync";
+    }
     if (mode === "stream") {
       return async function* (this: unknown, ...args: Parameters<F>) {
         if (!(await l.check(key)) || l.closed) return refused(key);
@@ -795,11 +828,20 @@ export function createExtensionContext(
       } as F;
     }
     if (mode === "sync") {
+      let returnsPromise = false;
       return function (this: unknown, ...args: Parameters<F>): ReturnType<F> {
         const answer = l.check(key);
         const allowed =
           typeof answer === "boolean" ? answer : l.recentlyConfirmed() && l.wouldAllow(key);
-        return allowed ? fn.apply(this, args) : refused(key);
+        if (!allowed) {
+          if (!returnsPromise) return refused(key);
+          return Promise.resolve().then(() => refused(key)) as ReturnType<F>;
+        }
+        const result = fn.apply(this, args);
+        if (infer && typeof (result as { then?: unknown } | null)?.then === "function") {
+          returnsPromise = true;
+        }
+        return result;
       } as F;
     }
     return async function (this: unknown, ...args: Parameters<F>) {
@@ -840,18 +882,23 @@ export function createExtensionContext(
     // the members a contract defines as objects of methods, wrapped whatever their class
     const members = memberPath === undefined ? (PROVIDER_OBJECT_MEMBERS[ref] ?? []) : [];
     const syncMethods = SYNC_PROVIDER_METHODS[memberPath ?? ref];
+    const sdkPoint = SDK_PROVIDER_POINTS.has(ref);
     const bound = new Map<
       DispatchMode,
       WeakMap<object, WeakMap<object, (...args: unknown[]) => unknown>>
     >();
     const wrap = (v: unknown, self: object, prop?: PropertyKey): unknown => {
       if (typeof v === "function") {
-        const mode: DispatchMode =
-          memberPath === undefined && prop === "stream" && ref === MODEL_PROVIDER_EXTENSION_POINT_V2
-            ? "stream"
-            : prop !== undefined && syncMethods?.includes(prop)
-              ? "sync"
-              : "promise";
+        let mode: DispatchMode = sdkPoint ? "promise" : "infer";
+        if (
+          memberPath === undefined &&
+          prop === "stream" &&
+          ref === MODEL_PROVIDER_EXTENSION_POINT_V2
+        ) {
+          mode = "stream";
+        } else if (prop !== undefined && syncMethods?.includes(prop)) {
+          mode = "sync";
+        }
         let receivers = bound.get(mode);
         if (!receivers) {
           receivers = new WeakMap();
