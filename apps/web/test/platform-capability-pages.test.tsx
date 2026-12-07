@@ -146,7 +146,7 @@ describe("platform capability pages", () => {
     stubApi({
       [`GET ${API}`]: () => json(200, { extensions: [], drainSeconds: 30 }),
       "GET /api/v1/admin/overview/storage": () =>
-        json(503, { code: "storage.unavailable", message: "No store" }),
+        json(503, { error: { code: "storage.unavailable", message: "No store" } }),
     });
     await open(STORAGE);
     expect(await screen.findByText(copy.storage.unregistered)).not.toBeNull();
