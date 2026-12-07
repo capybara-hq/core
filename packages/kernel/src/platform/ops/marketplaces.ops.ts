@@ -450,6 +450,10 @@ export class MarketplacesOperations implements OnModuleInit {
             next: "This version is in the catalog already: update the plugin to it with plugins.update-preview.",
           },
           {
+            code: "catalog.marketplace_item",
+            next: "This plugin already belongs to another marketplace; import the new version from that marketplace instead.",
+          },
+          {
             code: "marketplace.path_unsupported",
             next: "The entry is a path inside a marketplace fetched over http, which cannot be read; the marketplace must be added as a git source (marketplaces.add with its repository URL).",
           },

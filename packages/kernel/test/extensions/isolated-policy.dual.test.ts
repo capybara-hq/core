@@ -148,7 +148,20 @@ it("both replicas enforce an approved policy through startup, reclassification a
     for (const result of await outcomes()) {
       expect(result).toMatchObject({ allowed: false, plugin: name, cause: "deny" });
     }
-    await install(isolated);
+    const isolatedSha = createHash("sha256").update(isolated).digest("hex");
+    // Advancing a serving policy extension to a revision the host refuses in the isolated tier is
+    // refused at install time (#1504); update the install row directly to simulate live
+    // reclassification of the serving revision so both replicas converge and fail closed.
+    await expect(
+      asPlatform("refuse advancing serving policy to isolated revision", () =>
+        cli.ops.install(name, isolatedSha, null),
+      ),
+    ).rejects.toMatchObject({ code: "extension.admission_refused", status: 409 });
+    await db
+      .updateTable("extension_installs")
+      .set({ sha256: isolatedSha, version: "2.0.0" })
+      .where("name", "=", name)
+      .execute();
     await converge();
     await assertUnavailable();
 

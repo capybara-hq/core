@@ -4,7 +4,7 @@ import { sql } from "kysely";
 import type { z } from "zod";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
-import { ExtensionAdminOps } from "../extensions/admin-ops.js";
+import { ExtensionAdminOps, pendingGrantFromReview } from "../extensions/admin-ops.js";
 import { approvedGrant } from "../extensions/full-access-disclosure.js";
 import { PluginInstallLock } from "../extensions/locks.js";
 import type { PermissionConfirmBody } from "../extensions/permissions.schemas.js";
@@ -281,6 +281,7 @@ export class CatalogScopeService {
       sha256,
       catalogItemId: itemId,
     });
+    let checkedReview: Awaited<ReturnType<typeof rebuild>> | undefined;
     const checkTargetConsent = async () => {
       const review = await rebuild();
       if (
@@ -296,6 +297,7 @@ export class CatalogScopeService {
       }
       assertReviewConfirmable(review);
       checkAcknowledgement(review, body.fullAccessAcknowledgement);
+      checkedReview = review;
     };
     await checkTargetConsent();
     if (current?.sha256 !== sha256 || current.catalog_item_id !== itemId) {
@@ -303,6 +305,10 @@ export class CatalogScopeService {
         catalogItemId: itemId,
         liveItem: true,
         checkTargetConsent,
+        verifiedEvidence: {
+          reviewedGrant: () =>
+            checkedReview !== undefined ? pendingGrantFromReview(checkedReview) : undefined,
+        },
       });
     }
     await this.permissions.approve(actor, name, body);

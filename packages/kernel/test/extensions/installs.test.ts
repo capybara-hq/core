@@ -21,13 +21,15 @@ import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { blobKey, ExtensionBlobIntegrityError } from "../../src/extensions/blobs.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
 import { readExtensionPackage } from "../../src/extensions/package.js";
 import { ReplicaStatusStore } from "../../src/extensions/sources.js";
 import { EXTENSION_EFFECT_HANDOFF } from "../../src/infra/database/extension-handoff.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { StorageService } from "../../src/storage/storage.service.js";
@@ -1000,5 +1002,32 @@ describe("引导插件（取代内置插件）", () => {
     const res = await upload(admin, toolsUi);
     expect(res.statusCode, res.body).toBe(200);
     expect(res.json()).toMatchObject({ sha256: toolsUiSha, added: [] });
+
+    // A bootstrap install whose version does not match the manifest pin is refused before touching
+    // extension_installs, keeping the serving bootstrap revision intact (#1504).
+    const bogusBytes = await pluginTgz({
+      packageName: "@capybara-hq/test-plugin-fake-tools-ui",
+      manifest: { name: "fake-tools-ui", version: "9.9.9" },
+      extension: { manifest: { provides: [] } },
+    });
+    const bogus = await asPlatform("ingest mismatched bootstrap revision", () =>
+      k.app.get(ExtensionInstalls).ingest(null, bogusBytes, {
+        source: "bootstrap",
+        ref: "bootstrap:fake-tools-ui@9.9.9",
+      }),
+    );
+    await expect(
+      asPlatform("refuse mismatched bootstrap install", () =>
+        k.app.get(ExtensionAdminOps).install("fake-tools-ui", bogus.sha256, null, undefined, {
+          bootstrap: true,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "extension.admission_refused", status: 409 });
+    const kept = await db
+      .selectFrom("extension_installs")
+      .select(["version", "source"])
+      .where("name", "=", "fake-tools-ui")
+      .executeTakeFirstOrThrow();
+    expect(kept).toEqual({ version: "0.1.0", source: "bootstrap" });
   });
 });

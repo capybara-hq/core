@@ -1,7 +1,7 @@
 import { type PluginManifest, SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import semver from "semver";
 import { describe, expect, it } from "vitest";
-import { recordedVersion } from "../../src/catalog/catalog-items.js";
+import { assertMarketplaceSource, recordedVersion } from "../../src/catalog/catalog-items.js";
 import {
   archiveFallbackVersion,
   contentDigest,
@@ -258,5 +258,77 @@ describe("recorded version (Decision 6)", () => {
         integrity: "sha512-y",
       }),
     ).toBe(`1.0.0+sha256.${D1.slice(0, 12)}`);
+  });
+});
+
+describe("assertMarketplaceSource", () => {
+  const errOf = (fn: () => void) => {
+    try {
+      fn();
+      return undefined;
+    } catch (e) {
+      return e instanceof ApiError
+        ? { code: e.code, status: e.status, message: e.message, details: e.details }
+        : e;
+    }
+  };
+
+  it("allows any import when the item is not owned by a marketplace", () => {
+    expect(
+      errOf(() => assertMarketplaceSource({ marketplace_id: null }, "demo", "npm", undefined)),
+    ).toBeUndefined();
+    expect(
+      errOf(() => assertMarketplaceSource({ marketplace_id: null }, "demo", "file", undefined)),
+    ).toBeUndefined();
+    expect(
+      errOf(() => assertMarketplaceSource({ marketplace_id: null }, "demo", "git", undefined)),
+    ).toBeUndefined();
+    expect(
+      errOf(() =>
+        assertMarketplaceSource({ marketplace_id: null }, "demo", "marketplace", "official"),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("allows matching marketplace imports (marketplace or git) and bootstrap on marketplace-owned items", () => {
+    expect(
+      errOf(() =>
+        assertMarketplaceSource({ marketplace_id: "official" }, "demo", "marketplace", "official"),
+      ),
+    ).toBeUndefined();
+    expect(
+      errOf(() => assertMarketplaceSource({ marketplace_id: "mkt-1" }, "demo", "git", "mkt-1")),
+    ).toBeUndefined();
+    expect(
+      errOf(() =>
+        assertMarketplaceSource({ marketplace_id: "official" }, "demo", "bootstrap", undefined),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("refuses direct npm, file, git, and cross-marketplace imports onto a marketplace-owned item", () => {
+    for (const kind of ["npm", "file", "git"] as const) {
+      expect(
+        errOf(() =>
+          assertMarketplaceSource({ marketplace_id: "official" }, "demo", kind, undefined),
+        ),
+      ).toEqual({
+        code: "catalog.marketplace_item",
+        status: 409,
+        message: `Catalog item demo belongs to marketplace official; import it from that marketplace instead of a direct ${kind} import (deleting the marketplace detaches ownership of its items)`,
+        details: [{ marketplaceId: "official" }],
+      });
+    }
+    expect(
+      errOf(() =>
+        assertMarketplaceSource({ marketplace_id: "official" }, "demo", "marketplace", "other-mkt"),
+      ),
+    ).toEqual({
+      code: "catalog.marketplace_item",
+      status: 409,
+      message:
+        "Catalog item demo belongs to marketplace official; import it from that marketplace instead of marketplace other-mkt (deleting the marketplace detaches ownership of its items)",
+      details: [{ marketplaceId: "official" }],
+    });
   });
 });

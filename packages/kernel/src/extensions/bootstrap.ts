@@ -728,7 +728,7 @@ export class BootstrapService {
           return { name: e.name, action: "kept", version: live.version };
         }
         await this.importOnly(e, bytes, source, imports, git, true);
-        await this.applyPlatform(updater, live.itemId, e.version);
+        await this.applyPlatform(updater, live.itemId, e.version, at.manifest);
         return { name: e.name, action: "upgraded", version: e.version };
       }
       // A builtin entry a super admin removed is put back; an optional one stays out (Ruling 5)
@@ -758,7 +758,7 @@ export class BootstrapService {
     let result: BootstrapEntryResult;
     let leftDisabled: SingleProviderNote | undefined;
     if (!row) {
-      leftDisabled = await this.deploy(e, bytes, source, true, imports, git);
+      leftDisabled = await this.deploy(e, bytes, source, true, imports, git, at.manifest);
       result = { name: e.name, action: "installed", version: e.version };
     } else if (row.source === "bootstrap" && isLower(row.version, e.version)) {
       // The desired state the admin chose is kept; a required plugin is enabled below anyway
@@ -769,6 +769,7 @@ export class BootstrapService {
         row.desired_state === "enabled",
         imports,
         git,
+        at.manifest,
       );
       result = { name: e.name, action: "upgraded", version: e.version };
     } else {
@@ -800,7 +801,7 @@ export class BootstrapService {
     await this.markBuiltin(e.name, builtin);
     // The catalog version of the pin is imported now; the platform (its skills, templates, themes
     // and org installs) follows the extension the same way a declarative entry does (core#727)
-    if (await this.raisePlatform(e, updater)) {
+    if (await this.raisePlatform(e, updater, at.manifest)) {
       result = { name: e.name, action: "upgraded", version: e.version };
     }
     return leftDisabled === undefined ? result : { ...result, leftDisabled };
@@ -817,6 +818,7 @@ export class BootstrapService {
   private async raisePlatform(
     e: MergedBootstrapEntry,
     updater: BootstrapUpdater,
+    manifest: MergedBootstrapManifest,
   ): Promise<boolean> {
     const row = await this.db
       .selectFrom("extension_installs")
@@ -830,7 +832,7 @@ export class BootstrapService {
       this.logDisabled(e, live.version);
       return false;
     }
-    await this.applyPlatform(updater, live.itemId, e.version);
+    await this.applyPlatform(updater, live.itemId, e.version, manifest);
     return true;
   }
 
@@ -844,11 +846,12 @@ export class BootstrapService {
     updater: BootstrapUpdater,
     itemId: string,
     version: string,
+    manifest: MergedBootstrapManifest,
   ): Promise<void> {
     for (let attempt = 1; ; attempt++) {
       const preview = await updater.preview(itemId, version);
       try {
-        await updater.updateBootstrap(itemId, { version, diffHash: preview.diffHash });
+        await updater.updateBootstrap(itemId, { version, diffHash: preview.diffHash }, manifest);
         return;
       } catch (err) {
         if (attempt >= 3 || !(err instanceof ApiError) || err.code !== "plugin.upgrade_stale") {
@@ -1061,6 +1064,7 @@ export class BootstrapService {
     enable: boolean,
     imports: BootstrapImports,
     git: GitEntryImport | undefined,
+    manifest: MergedBootstrapManifest,
   ): Promise<SingleProviderNote | undefined> {
     let staged: Awaited<ReturnType<BootstrapImports["prepare"]>>;
     try {
@@ -1071,7 +1075,7 @@ export class BootstrapService {
           : await imports.prepare(null, bytes, source);
     } catch (err) {
       if (err instanceof ApiError && err.code === "catalog.version_exists") {
-        return this.deployFromStore(e, bytes, source.ref, enable);
+        return this.deployFromStore(e, bytes, source.ref, enable, manifest);
       }
       throw err;
     }
@@ -1079,6 +1083,7 @@ export class BootstrapService {
       reviewHash: staged.review.reviewHash,
       enable,
       scope: e.scope ?? "optional",
+      bootstrapManifest: manifest,
     });
     if (r.deploy?.result === "failed") {
       throw new ApiError(
@@ -1102,6 +1107,7 @@ export class BootstrapService {
     bytes: Uint8Array,
     ref: string,
     enable: boolean,
+    manifest: MergedBootstrapManifest,
   ): Promise<SingleProviderNote | undefined> {
     const review = await this.installs.ingest(
       null,
@@ -1130,6 +1136,7 @@ export class BootstrapService {
       .executeTakeFirst();
     const installed = await this.ops.install(e.name, review.sha256, null, undefined, {
       bootstrap: true,
+      bootstrapManifest: manifest,
       ...(item && { catalogItemId: item.id }),
     });
     // An upgrade newly providing a held single-provider point is left disabled by the install

@@ -29,6 +29,7 @@ import {
 } from "@capybara-hq/testing/fixture-purposes";
 import { pack as tarPack } from "tar-stream";
 import { readPluginPackage } from "../../src/catalog/plugin-package.js";
+import type { OfficialPublisherProof } from "../../src/packages/official-publisher.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 
@@ -37,12 +38,13 @@ export function fixturePublisherProof(revision: {
   name: string;
   version: string;
   integrity: string;
-}) {
+}): OfficialPublisherProof {
   return {
     checked: true,
     policyVersion: 1,
     repository: "https://github.com/capybara-hq/plugins",
     workflow: ".github/workflows/release.yml",
+    buildType: "https://slsa-framework.github.io/github-actions-buildtypes/workflow/v1",
     commit: "1".repeat(40),
     evidenceDigest: "2".repeat(64),
     revision,

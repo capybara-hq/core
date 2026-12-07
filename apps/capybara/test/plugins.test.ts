@@ -629,4 +629,150 @@ describe("capybara plugins import git:", () => {
     expect(r.stderr).toMatch(/^capybara: plugins import failed: /);
     expect(r.stderr).not.toContain("    at ");
   }, 90_000);
+
+  it("refuses direct file import onto an item owned by a marketplace (#1504)", async () => {
+    const itemId = "00000000-0000-4000-8000-000000001504";
+    await query(async (db) => {
+      await db
+        .insertInto("marketplaces")
+        .values({
+          id: "official",
+          name: "Official",
+          url: "https://github.com/capybara-hq/plugins.git",
+          form: "git",
+          builtin: true,
+          enabled: true,
+        })
+        .onConflict((oc) => oc.column("id").doNothing())
+        .execute();
+      await db
+        .insertInto("catalog_items")
+        .values({
+          id: itemId,
+          name: "cli-official",
+          package_name: "@acme/cli-official",
+          publisher: "Capybara",
+          description: "Official item",
+          latest_version: "1.0.0",
+          marketplace_id: "official",
+        })
+        .execute();
+      await db
+        .insertInto("catalog_item_versions")
+        .values({
+          item_id: itemId,
+          version: "1.0.0",
+          manifest: JSON.stringify({ name: "cli-official", version: "1.0.0" }),
+          source: "marketplace",
+          source_ref: "official:@acme/cli-official@1.0.0",
+          object_prefix: null,
+          extension_sha256: null,
+          files: JSON.stringify([]),
+          size: 1,
+          imported_by: null,
+        })
+        .execute();
+    });
+    const v2 = await pluginTgz({
+      packageName: "@acme/cli-official",
+      manifest: { name: "cli-official", version: "2.0.0" },
+      files: { "skills/cli-official/SKILL.md": SKILL_MD("cli-official") },
+    });
+    const tgzPath = join(work, "cli-official-2.0.0.tgz");
+    await writeFile(tgzPath, v2);
+    try {
+      const r = await run(["plugins", "import", tgzPath, "--yes"]);
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain("belongs to marketplace official");
+      expect(r.stderr).toContain("import it from that marketplace instead of a direct file import");
+      const versions = await query((db) =>
+        db
+          .selectFrom("catalog_item_versions")
+          .select("version")
+          .where("item_id", "=", itemId)
+          .execute(),
+      );
+      expect(versions).toEqual([{ version: "1.0.0" }]);
+    } finally {
+      await query((db) => db.deleteFrom("catalog_items").where("id", "=", itemId).execute());
+    }
+  }, 90_000);
+
+  it("refuses extensions install of a non-isolatable package and preserves the serving revision (#1504)", async () => {
+    const v1 = await pluginTgz({
+      packageName: "@acme/iso-gate",
+      manifest: { name: "iso-gate", version: "1.0.0" },
+      extension: { manifest: { provides: [] } },
+    });
+    const v2 = await pluginTgz({
+      packageName: "@acme/iso-gate",
+      manifest: { name: "iso-gate", version: "2.0.0" },
+      extension: {
+        manifest: {
+          provides: [],
+          permissions: { secrets: true },
+        },
+      },
+    });
+    const v1Path = join(work, "iso-gate-1.0.0.tgz");
+    const v2Path = join(work, "iso-gate-2.0.0.tgz");
+    await writeFile(v1Path, v1);
+    await writeFile(v2Path, v2);
+    try {
+      const ok = await run(["extensions", "install", v1Path, "--yes"]);
+      expect(ok.code, ok.stderr).toBe(0);
+      const enabled = await run(["extensions", "enable", "iso-gate"]);
+      expect(enabled.code, enabled.stderr).toBe(0);
+
+      const refused = await run(["extensions", "install", v2Path, "--yes"]);
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain("cannot run in the isolated tier");
+      expect(refused.stderr).toContain("requires trusted execution");
+
+      const installed = await query((db) =>
+        db
+          .selectFrom("extension_installs")
+          .select(["version", "source"])
+          .where("name", "=", "iso-gate")
+          .executeTakeFirst(),
+      );
+      expect(installed).toEqual({ version: "1.0.0", source: "file" });
+    } finally {
+      await query(async (db) => {
+        await db.deleteFrom("extension_installs").where("name", "=", "iso-gate").execute();
+        await db.deleteFrom("extension_name_owners").where("name", "=", "iso-gate").execute();
+      });
+    }
+  }, 90_000);
+
+  it("installs a file extension even when bootstrap.extraManifest is invalid (#1504)", async () => {
+    const tgz = await pluginTgz({
+      packageName: "@acme/no-extra-boot",
+      manifest: { name: "no-extra-boot", version: "1.0.0" },
+      extension: { manifest: { provides: [] } },
+    });
+    const pkgPath = join(work, "no-extra-boot-1.0.0.tgz");
+    const badExtra = join(work, "missing-bootstrap-extra.json");
+    await writeFile(pkgPath, tgz);
+    try {
+      const installed = await runCliInProcess(["extensions", "install", pkgPath, "--yes"], {
+        ...testEnv(true, []),
+        CAPYBARA_BOOTSTRAP__EXTRA_MANIFEST: badExtra,
+      });
+      expect(installed.code, installed.stderr).toBe(0);
+      const row = await query((db) =>
+        db
+          .selectFrom("extension_installs")
+          .select(["version", "source"])
+          .where("name", "=", "no-extra-boot")
+          .executeTakeFirst(),
+      );
+      expect(row).toEqual({ version: "1.0.0", source: "file" });
+    } finally {
+      await query(async (db) => {
+        await db.deleteFrom("extension_installs").where("name", "=", "no-extra-boot").execute();
+        await db.deleteFrom("extension_name_owners").where("name", "=", "no-extra-boot").execute();
+      });
+    }
+  });
 });
