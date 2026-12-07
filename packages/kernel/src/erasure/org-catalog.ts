@@ -27,7 +27,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // 0248 adds client_build_loads, removed by the deployment account erasure batch and by the
 // cascading foreign keys to the account and client build.
 // 0249 adds the account's embed credential cutoff and the deployment exposure table.
-// Report generation owns cleanup of the account references recorded in the payload.
+// The account and org batches redact report evidence and check that no subject references remain.
 // 0250 adds authentication time and source to sessions. Account erasure deletes the session row.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.

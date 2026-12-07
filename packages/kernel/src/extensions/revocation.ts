@@ -1,12 +1,13 @@
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
-import { BROWSER_KILLED_ACTION } from "../audit/full-access.js";
+import { affectedOrgs, auditBrowserKilled } from "../audit/full-access.js";
 import {
   BROWSER_FULL_ACCESS_KEY,
   browserKilledBy,
   CLIENT_KILL_JOB,
   type ClientKillJobData,
   clientKillJobId,
+  servesBrowser,
 } from "../client/browser-kill.js";
 import { audit } from "../identity/audit.js";
 import { afterCommit } from "../infra/database/after-commit.js";
@@ -142,16 +143,20 @@ export class ExtensionRevocations {
       );
     }
     const before = await this.lockLive(revision);
+    const killOrgs = keys.includes(BROWSER_FULL_ACCESS_KEY)
+      ? await this.browserKillOrgs(before)
+      : [];
     const after = await this.grants.revokeKeys(revision, keys, by.accountId);
-    return this.record(before, after, by);
+    return this.record(before, after, by, killOrgs);
   }
 
   /** Revokes a revision's live grant entirely: the revision is unloaded and waits for a new review. */
   @Transactional()
   async revoke(revision: RevisionIdentity, by: RevocationActor): Promise<RevocationOutcome> {
     const before = await this.lockLive(revision);
+    const killOrgs = await this.browserKillOrgs(before);
     const after = await this.grants.revoke(revision, by.accountId);
-    return this.record(before, after, by);
+    return this.record(before, after, by, killOrgs);
   }
 
   /** The newest grant of a revision with its withdrawn keys and serving surface. */
@@ -182,10 +187,20 @@ export class ExtensionRevocations {
       : new RevisionGrantError("not_found", `${revision.plugin}@${revision.version} has no grant`);
   }
 
+  /** Capture the kill's reach while the revision's grant can still admit its orgs. */
+  private async browserKillOrgs(grant: RevisionGrant): Promise<string[]> {
+    if (!servesBrowser(grant)) return [];
+    return affectedOrgs(this.kdb.db, grant.revision.plugin, {
+      ...grant.revision,
+      generation: grant.generation,
+    });
+  }
+
   private async record(
     before: RevisionGrant,
     after: RevisionGrant,
     by: RevocationActor,
+    affectedOrgIds: string[],
   ): Promise<RevocationOutcome> {
     const was = new Set(revocationView(before).withdrawn);
     const view = revocationView(after);
@@ -225,7 +240,7 @@ export class ExtensionRevocations {
     if (after.state === "revoked") {
       await this.dbLogins.desire(plugin, "disabled");
     }
-    if (browserKilledBy(before, after)) await this.killBrowser(after, by);
+    if (browserKilledBy(before, after)) await this.killBrowser(after, by, affectedOrgIds);
     afterCommit(async () => {
       // The local fence first: this replica revalidates its leases of the plugin at once.
       await this.host
@@ -249,27 +264,43 @@ export class ExtensionRevocations {
    * audit, copied into each affected org) and the fan-out job to open pages, both in this
    * transaction.
    */
-  private async killBrowser(after: RevisionGrant, by: RevocationActor): Promise<void> {
+  private async killBrowser(
+    after: RevisionGrant,
+    by: RevocationActor,
+    affectedOrgIds: string[],
+  ): Promise<void> {
     const { plugin, version, sha512 } = after.revision;
-    const data: ClientKillJobData = {
+    const detail = {
       plugin,
       version,
       sha512,
       generation: after.generation,
       ...(by.suspectedCompromise !== undefined && { suspectedCompromise: by.suspectedCompromise }),
     };
-    await audit(this.kdb.db, {
-      actorAccountId: by.accountId,
-      ...(by.tokenId !== undefined && { actorTokenId: by.tokenId }),
-      action: BROWSER_KILLED_ACTION,
-      target: plugin,
-      detail: {
-        ...data,
-        state: after.state,
-        keys: [BROWSER_FULL_ACCESS_KEY],
-        realms: after.realms,
+    const auditId = await auditBrowserKilled(
+      this.kdb.db,
+      {
+        actorAccountId: by.accountId,
+        ...(by.tokenId !== undefined && { actorTokenId: by.tokenId }),
+        target: plugin,
+        detail: {
+          ...detail,
+          state: after.state,
+          keys: [BROWSER_FULL_ACCESS_KEY],
+          realms: after.realms,
+        },
       },
-    });
+      affectedOrgIds,
+    );
+    const data: ClientKillJobData = {
+      ...detail,
+      auditId,
+      killedAt: (
+        await this.kdb.db
+          .selectNoFrom((eb) => eb.fn<Date>("clock_timestamp", []).as("now"))
+          .executeTakeFirstOrThrow()
+      ).now.toISOString(),
+    };
     await this.outbox.add({
       queue: MAINTENANCE_QUEUE_NAME,
       name: CLIENT_KILL_JOB,

@@ -2,6 +2,7 @@ import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
+import { redactBrowserKillAccount } from "./browser-kill-reports.js";
 import { orgCatalogDrift } from "./org-catalog.js";
 import {
   childReferences,
@@ -661,6 +662,10 @@ export async function accountErasureBatch(
   if (orgId !== null) {
     const inbox = await redactInbox(db, accountId, orgId);
     if (inbox.removed) return inbox;
+  }
+  if (orgId === null) {
+    const removed = await redactBrowserKillAccount(db, accountId);
+    if (removed > 0) return { removed };
   }
   const subject = sql`subject AS (SELECT ${accountId}::text AS account, ${orgId}::text AS id)`;
   const tests = rules.map(

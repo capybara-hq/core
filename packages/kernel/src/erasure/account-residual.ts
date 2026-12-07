@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { asPlatform, currentScope } from "../infra/database/org-scope.js";
+import { browserKillAccountReference } from "./browser-kill-reports.js";
 import { orgCatalogDrift } from "./org-catalog.js";
 import type { OrgTable } from "./org-rules.js";
 
@@ -100,6 +101,9 @@ export async function accountResidual(
   if (currentScope()?.kind !== "platform") return "account-scope";
   const drift = await orgCatalogDrift(db);
   if (drift) return drift;
+  if (await browserKillAccountReference(db, accountId)) {
+    return "account-reference-extension_kill_exposures";
+  }
   for (const [table, fields] of direct) {
     const comparisons = fields.split(" ").map((field) => sql`${sql.id(field)} = ${accountId}`);
     const otherAnonymousOrg =

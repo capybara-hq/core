@@ -95,6 +95,63 @@ it("recognizes the migrated erasure catalog after adding browser kill containmen
   expect(await orgCatalogDrift(kernelDb(pool))).toBeUndefined();
 });
 
+it("removes all of an erased account's browser kill evidence", async () => {
+  const db = kernelDb(pool);
+  const accountId = "incident-erasure-subject";
+  const remaining = { accountId: "incident-other", evidence: "loaded" as const };
+  await db
+    .insertInto("accounts")
+    .values({
+      id: accountId,
+      display_name: "Erased",
+      erasure_requested: true,
+      status: "disabled",
+    })
+    .execute();
+  const at = new Date();
+  const { id } = await db
+    .insertInto("extension_kill_exposures")
+    .values({
+      plugin: "incident-account-erasure",
+      version: "1.0.0",
+      sha512: "e".repeat(128),
+      generation: 1,
+      builds: [],
+      window_start: at,
+      window_end: at,
+      report: JSON.stringify({
+        affectedOrgIds: ["incident-org"],
+        people: [{ accountId, evidence: "active" }, remaining],
+        tokens: [{ id: "token", accountId }],
+        appSessions: [{ id: "session", accountId }],
+        shares: [{ id: "share", accountId, orgId: "incident-org" }],
+        auditEvents: [{ id: "1", accountId, orgId: null }],
+      }),
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  await asPlatform("Erase deployment incident evidence", async () => {
+    expect(await accountResidual(db, accountId)).toBe("account-reference-extension_kill_exposures");
+    expect(
+      await db.transaction().execute((tx) => accountErasureBatch(tx, accountId, null)),
+    ).toEqual({ removed: 1 });
+    expect(await accountResidual(db, accountId)).toBeUndefined();
+  });
+  const { report } = await db
+    .selectFrom("extension_kill_exposures")
+    .select("report")
+    .where("id", "=", id)
+    .executeTakeFirstOrThrow();
+  expect(report).toEqual({
+    affectedOrgIds: ["incident-org"],
+    people: [remaining],
+    tokens: [],
+    appSessions: [],
+    shares: [],
+    auditEvents: [],
+  });
+});
+
 it("erases nested audit attribution and exact connector credentials in a former org", async () => {
   const db = kernelDb(pool);
   await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES('former','former','Former')`.execute(db);

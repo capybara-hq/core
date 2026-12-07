@@ -1,13 +1,14 @@
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import { enabledExtensionsByOrg } from "../extensions/enabled.js";
+import { BROWSER_KILLED_ACTION } from "../audit/full-access.js";
 import { effectiveKeys, fullAccessKey, type RevisionGrant } from "../extensions/revision-grants.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { orgUiTopic, PLATFORM_UI_TOPIC } from "../ui/registry.js";
+import { BrowserKillExposures } from "./kill-exposures.service.js";
 
 /**
  * The browser kill switch (extension permission model spec 2026-12-04, "Revocation, audit and
@@ -46,12 +47,15 @@ export interface ClientKillJobData {
   version: string;
   sha512: string;
   generation: number;
+  auditId: string;
+  killedAt: string;
   suspectedCompromise?: boolean;
 }
 
 /** The deterministic job id (no `:`): one fan-out per killed grant generation. */
-export const clientKillJobId = (d: ClientKillJobData): string =>
-  `client-kill-${d.plugin}-${d.sha512.slice(0, 32)}-${d.generation}`;
+export const clientKillJobId = (
+  d: Pick<ClientKillJobData, "plugin" | "version" | "sha512" | "generation">,
+): string => `client-kill-${d.plugin}-${d.sha512.slice(0, 32)}-${d.generation}`;
 
 /** The kill message on the UI bus topics (`org-ui.<orgId>`, `platform-ui`). */
 export interface ClientKillBusMessage {
@@ -87,7 +91,9 @@ export const clientKillFrame = (m: ClientKillBusMessage): string =>
   })}\n\n`;
 
 /** Whether a grant (its newest generation) still lets the revision's client code run. */
-const servesBrowser = (g: Pick<RevisionGrant, "state" | "keys" | "disabledKeys" | "retiredKeys">) =>
+export const servesBrowser = (
+  g: Pick<RevisionGrant, "state" | "keys" | "disabledKeys" | "retiredKeys">,
+) =>
   (g.state === "approved" || g.state === "partially_revoked") &&
   effectiveKeys(g).includes(BROWSER_FULL_ACCESS_KEY);
 
@@ -137,41 +143,50 @@ export class ClientKillJob {
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(KERNEL_BUS) private readonly bus: Pick<ExtensionContext["bus"], "publish">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "info">,
+    @Inject(BrowserKillExposures) private readonly exposures: BrowserKillExposures,
   ) {}
 
   async run(data: ClientKillJobData): Promise<void> {
-    const db = this.db.db;
-    // org-filter: deployment-wide: a revision's builds and the orgs running the plugin span orgs.
-    const { builds, orgs } = await asPlatform("Fan a browser kill out to open pages", async () => ({
-      builds: await db
-        .selectFrom("extension_packages as p")
-        .innerJoin("extension_client_builds as b", "b.package_sha256", "p.sha256")
-        .select("b.package_sha256 as build")
-        .where("p.name", "=", data.plugin)
-        .where("p.version", "=", data.version)
-        .where("p.sha512", "=", data.sha512)
-        .orderBy("b.package_sha256")
+    const builds = await this.db
+      .selectFrom("extension_packages as p")
+      .innerJoin("extension_client_builds as b", "b.package_sha256", "p.sha256")
+      .select(["b.package_sha256 as id", "b.created_at as createdAt", "b.entry", "p.section"])
+      .where("p.name", "=", data.plugin)
+      .where("p.version", "=", data.version)
+      .where("p.sha512", "=", data.sha512)
+      .orderBy("b.package_sha256")
+      .execute();
+    // org-filter: deployment-wide lookup of the kill's org copies captured before revocation.
+    const orgs = await asPlatform("Find the organizations affected by the browser kill", () =>
+      this.db
+        .selectFrom("audit_events")
+        .select("org_id")
+        .where("org_id", "is not", null)
+        .where("action", "=", BROWSER_KILLED_ACTION)
+        .where("target", "=", data.plugin)
+        .where(sql<string>`detail->>'deploymentEventId'`, "=", data.auditId)
+        .distinct()
+        .$narrowType<{ org_id: string }>()
+        .orderBy("org_id")
         .execute(),
-      orgs: await db
-        .selectFrom(enabledExtensionsByOrg(db, [data.plugin]).as("en"))
-        .select("en.org_id")
-        .orderBy("en.org_id")
-        .execute(),
-    }));
-    if (builds.length === 0) return;
-    const message: ClientKillBusMessage = {
-      kind: "client-kill",
-      plugin: data.plugin,
-      sha512: data.sha512,
-      generation: data.generation,
-      builds: builds.map((b) => b.build),
-    };
-    for (const { org_id } of orgs) await this.bus.publish(orgUiTopic(org_id), message);
-    await this.bus.publish(PLATFORM_UI_TOPIC, message);
-    this.log.info("browser kill published", {
-      plugin: data.plugin,
-      generation: data.generation,
-      orgs: orgs.length,
-    });
+    );
+    const affectedOrgIds = orgs.map(({ org_id }) => org_id);
+    if (builds.length > 0) {
+      const message: ClientKillBusMessage = {
+        kind: "client-kill",
+        plugin: data.plugin,
+        sha512: data.sha512,
+        generation: data.generation,
+        builds: builds.map(({ id }) => id),
+      };
+      for (const orgId of affectedOrgIds) await this.bus.publish(orgUiTopic(orgId), message);
+      await this.bus.publish(PLATFORM_UI_TOPIC, message);
+      this.log.info("browser kill published", {
+        plugin: data.plugin,
+        generation: data.generation,
+        orgs: affectedOrgIds.length,
+      });
+    }
+    await this.exposures.record({ ...data, affectedOrgIds }, builds);
   }
 }

@@ -1,3 +1,5 @@
+import { sql } from "kysely";
+import type { BrowserKillExposure } from "../client/kill-exposure.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import {
   alwaysOnExtensions,
@@ -19,6 +21,7 @@ import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
  * | `extension.grant_revoked` | the revoked grant had a full-access realm | the grant's |
  * | `extension.full_access_retired` | always | the grant's |
  * | `extension.browser_killed` | always (emitted by plan task 1.5b) | the grant's |
+ * | `extension.browser_kill_exposure` | the worker records the exposure | the report's |
  * | `extension.browser_kill_contained` | an admin acts on the report | the report's |
  * | `extension.permission_keys_restored` | a restored key is a realm's full access | the grant's |
  * | `extension.full_access_enabled` | an org enables an optional plugin whose revision has full access | that org |
@@ -54,6 +57,7 @@ export interface AuditEventInput {
 export const FULL_ACCESS_ENABLED_ACTION = "extension.full_access_enabled";
 /** Plan task 1.5b's browser kill switch (a scoped, revision-bound event); its audit action. */
 export const BROWSER_KILLED_ACTION = "extension.browser_killed";
+export const BROWSER_KILL_EXPOSURE_ACTION = "extension.browser_kill_exposure";
 export const BROWSER_KILL_CONTAINED_ACTION = "extension.browser_kill_contained";
 
 /** The revision event actions surfaced in the affected orgs, and when each is a full-access one. */
@@ -73,6 +77,7 @@ export const FULL_ACCESS_ORG_ACTIONS: readonly string[] = [
   ...Object.keys(REVISION_EVENTS),
   FULL_ACCESS_ENABLED_ACTION,
   BROWSER_KILL_CONTAINED_ACTION,
+  BROWSER_KILL_EXPOSURE_ACTION,
 ];
 
 const hasRealms = (realms: unknown): boolean =>
@@ -193,6 +198,90 @@ export async function writeAuditEvent(db: KernelSchemaDb, e: AuditEventInput): P
   if (e.orgId !== undefined) await deriveEnablement(db, e, detail);
 }
 
+/** Uses the reach captured before the kill changed the grant and returns the deployment event id. */
+export async function auditBrowserKilled(
+  db: KernelSchemaDb,
+  e: Omit<AuditEventInput, "orgId" | "action">,
+  affectedOrgIds: string[],
+): Promise<string> {
+  const event = { ...e, action: BROWSER_KILLED_ACTION };
+  const deploymentEventId = await insertRow(db, event, "caller");
+  await copyToAffectedOrgs(db, event, event.detail ?? {}, deploymentEventId, affectedOrgIds);
+  return deploymentEventId;
+}
+
+/** Scope a deployment kill's people and shares to the receiving org. */
+export async function scopedBrowserKillIds(
+  db: KernelSchemaDb,
+  orgId: string,
+  accountIds: string[],
+  shares: { id: string; orgId: string }[],
+) {
+  const members = accountIds.length
+    ? await withOrgScope(orgId, () =>
+        db
+          .selectFrom("memberships")
+          .select("account_id")
+          .where("org_id", "=", orgId)
+          .where(sql<boolean>`account_id = ANY(${accountIds}::text[])`)
+          .orderBy("account_id")
+          .execute(),
+      )
+    : [];
+  return {
+    accountIds: members.map(({ account_id }) => account_id),
+    shareIds: shares.filter((share) => share.orgId === orgId).map(({ id }) => id),
+  };
+}
+
+/** The report and these copies commit together. Only the deployment audit gets global counts. */
+export async function auditBrowserKillExposure(
+  db: KernelSchemaDb,
+  plugin: string,
+  reportId: string,
+  report: BrowserKillExposure,
+): Promise<void> {
+  const event = { action: BROWSER_KILL_EXPOSURE_ACTION, target: plugin };
+  const deploymentEventId = await insertRow(
+    db,
+    {
+      ...event,
+      detail: {
+        reportId,
+        accountCount: report.people.length,
+        tokenCount: report.tokens.length,
+        appSessionCount: report.appSessions.length,
+        shareCount: report.shares.length,
+        auditEventCount: report.auditEvents.length,
+      },
+    },
+    "caller",
+  );
+  const people = report.people.map(({ accountId }) => accountId);
+  for (const orgId of new Set([
+    ...report.affectedOrgIds,
+    ...report.shares.map(({ orgId }) => orgId),
+  ])) {
+    const { accountIds, shareIds } = await scopedBrowserKillIds(db, orgId, people, report.shares);
+    await insertRow(
+      db,
+      {
+        ...event,
+        orgId,
+        detail: {
+          via: "platform",
+          deploymentEventId,
+          accountIds,
+          accountCount: accountIds.length,
+          shareIds,
+          shareCount: shareIds.length,
+        },
+      },
+      "copy",
+    );
+  }
+}
+
 /**
  * Records containment in the same transaction as the revocations. Each org receives only people
  * who are still its members and shares revoked in that org.
@@ -232,17 +321,7 @@ export async function auditBrowserKillContainment(
     "caller",
   );
   for (const orgId of new Set([...e.affectedOrgIds, ...e.shares.map((share) => share.orgId)])) {
-    const accounts = e.accountIds.length
-      ? await withOrgScope(orgId, () =>
-          db
-            .selectFrom("memberships")
-            .select("account_id")
-            .where("org_id", "=", orgId)
-            .where("account_id", "in", e.accountIds)
-            .execute(),
-        )
-      : [];
-    const shareIds = e.shares.filter((share) => share.orgId === orgId).map(({ id }) => id);
+    const { accountIds, shareIds } = await scopedBrowserKillIds(db, orgId, e.accountIds, e.shares);
     await insertRow(
       db,
       {
@@ -251,11 +330,11 @@ export async function auditBrowserKillContainment(
         detail: {
           via: "platform",
           deploymentEventId,
-          accountIds: accounts.map(({ account_id }) => account_id),
-          accountCount: accounts.length,
+          accountIds,
+          accountCount: accountIds.length,
           shareIds,
           shareCount: shareIds.length,
-          embedNotBefore: e.embedNotBefore && accounts.length > 0,
+          embedNotBefore: e.embedNotBefore && accountIds.length > 0,
         },
       },
       "copy",
@@ -269,10 +348,11 @@ async function copyToAffectedOrgs(
   e: AuditEventInput,
   detail: Record<string, unknown>,
   deploymentEventId: string,
+  affectedOrgIds?: string[],
 ): Promise<void> {
   const plugin = typeof detail.plugin === "string" ? detail.plugin : e.target;
   if (plugin === undefined) return;
-  const orgs = await affectedOrgs(db, plugin, detail);
+  const orgs = affectedOrgIds ?? (await affectedOrgs(db, plugin, detail));
   if (orgs.length === 0) return;
   const copy = orgDetail(detail, deploymentEventId);
   // one insert per org, each in that org's own scope: a copy is admitted for exactly its org

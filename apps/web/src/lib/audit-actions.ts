@@ -56,6 +56,7 @@ export const AUDIT_ACTION_KEYS: Readonly<Record<string, string>> = {
   "extension.full_access_enabled": "extensionFullAccessEnabled",
   "extension.browser_killed": "extensionBrowserKilled",
   "extension.browser_kill_contained": "extensionBrowserKillContained",
+  "extension.browser_kill_exposure": "extensionBrowserKillExposure",
   "extension.permissions_restored": "extensionPermissionsRestored",
   "extension.permission_keys_restored": "extensionPermissionKeysRestored",
   "extension.db_login.provisioned": "extensionDbLoginProvisioned",
@@ -303,6 +304,7 @@ export const AUDIT_ACTION_SCOPES: Readonly<Record<string, AuditActionScope>> = {
   "extension.full_access_enabled": "both",
   "extension.browser_killed": "both",
   "extension.browser_kill_contained": "both",
+  "extension.browser_kill_exposure": "both",
   "extension.permissions_restored": "platform",
   "extension.permission_keys_restored": "both",
   // the deployment's extension database logins (split mode): deployment-wide

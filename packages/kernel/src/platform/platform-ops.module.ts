@@ -6,6 +6,7 @@ import { BackgroundModule } from "../background/background.module.js";
 import { AppearanceModule } from "../catalog/appearance.service.js";
 import { CatalogModule } from "../catalog/catalog.module.js";
 import { ChannelsModule } from "../channels/channels.module.js";
+import { ClientModule } from "../client/client.module.js";
 import { ConversationsModule } from "../conversations/conversations.module.js";
 import { DevicesModule } from "../devices/devices.module.js";
 import { EvalsModule } from "../evals/evals.module.js";
@@ -136,6 +137,7 @@ export const PLATFORM_OPERATION_PROVIDERS = [
     CatalogModule,
     AppearanceModule,
     ExtensionsModule,
+    ClientModule,
     ToolsModule,
     ConversationsModule,
     IdentityModule,

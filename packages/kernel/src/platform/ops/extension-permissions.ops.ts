@@ -1,6 +1,8 @@
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 import { z } from "zod";
+import { BrowserKillExposures } from "../../client/kill-exposures.service.js";
 import {
+  BrowserKillReportPathParams,
   PermissionNamePathParams,
   type PermissionReviewView,
   PermissionRevokeBody,
@@ -29,6 +31,7 @@ export class ExtensionPermissionOperations implements OnModuleInit {
     @Inject(PlatformOperations) private readonly registry: PlatformOperations,
     @Inject(ExtensionPermissions) private readonly permissions: ExtensionPermissions,
     @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(BrowserKillExposures) private readonly exposures: BrowserKillExposures,
   ) {}
 
   onModuleInit(): void {
@@ -126,6 +129,40 @@ export class ExtensionPermissionOperations implements OnModuleInit {
         run: async ({ name, ...body }, ctx) => {
           await assertExtensionNotOtherOrgs(this.kdb.db, name, ctx.orgId);
           return this.permissions.revoke(ctx.actorAccountId, name, body);
+        },
+      }),
+      defineOperation({
+        id: "extensions.kill-exposures",
+        description:
+          "List browser kill exposure reports for an extension that reached this org. The full deployment report is in the super admin console.",
+        input: NameInput,
+        example: EXAMPLE,
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/extension-permissions/:name/kills"],
+        confirm: "read",
+        run: async ({ name }, ctx) => {
+          await assertExtensionNotOtherOrgs(this.kdb.db, name, ctx.orgId);
+          return this.exposures.list(name, { orgId: ctx.orgId });
+        },
+      }),
+      defineOperation({
+        id: "extensions.kill-exposure",
+        description:
+          "Read a browser kill report's exposure evidence for this org. Returns the org's affected members and shares. Use the super admin console for the full deployment report and any containment decision.",
+        input: BrowserKillReportPathParams.strict(),
+        example: { ...EXAMPLE, killId: "00000000-0000-4000-8000-000000000001" },
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/extension-permissions/:name/kills/:killId"],
+        confirm: "read",
+        errors: [
+          {
+            code: "extension.not_found",
+            next: "List visible reports with extensions.kill-exposures.",
+          },
+        ],
+        run: async ({ name, killId }, ctx) => {
+          await assertExtensionNotOtherOrgs(this.kdb.db, name, ctx.orgId);
+          return this.exposures.detail(name, killId, { orgId: ctx.orgId });
         },
       }),
       defineOperation({

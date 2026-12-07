@@ -6,12 +6,14 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, type MockInstance, vi } from "vitest";
 import { BROWSER_FULL_ACCESS_KEY, CLIENT_KILL_JOB } from "../../src/client/browser-kill.js";
 import type { BrowserKillExposure } from "../../src/client/kill-exposure.js";
+import { BrowserKillExposures } from "../../src/client/kill-exposures.service.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import type { PermissionRevokeResult } from "../../src/extensions/permissions.schemas.js";
 import type { RevisionIdentity } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { PlatformOperations } from "../../src/platform/registry.js";
 import { SharesService } from "../../src/shares/shares.service.js";
 import { type OrgEnv, startOrgEnv } from "../catalog/org-env.js";
 import { asUser, cookieJar } from "../helpers/http.js";
@@ -49,6 +51,10 @@ let entry: string;
 let streams: { a: SseClient; b: SseClient };
 let dropped: MockInstance;
 let outcome: PermissionRevokeResult;
+let incidentToken: { id: string; token: string };
+let incidentShareId: string;
+let incidentAuditId: string;
+let incidentAppSessionId: string;
 let revokedAt: number;
 let root: Person;
 let platformStream: SseClient;
@@ -56,6 +62,31 @@ let orgBStream: SseClient;
 
 const WHOLE = "cx-kill-whole";
 const UP = "cx-kill-up";
+
+const killReportsUrl = (name: string) => `/api/v1/admin/extension-permissions/${name}/kills`;
+
+const personalToken = async (person: Person, name: string) => {
+  const r = await person.req({
+    method: "POST",
+    url: "/api/v1/me/tokens",
+    payload: { name },
+  });
+  expect([200, 201], r.body).toContain(r.statusCode);
+  const { record, token } = r.json<{ record: { id: string }; token: string }>();
+  return { id: record.id, token };
+};
+
+async function waitForKillReport(plugin: string) {
+  await drainOutbox(env.k.app, { jobName: CLIENT_KILL_JOB });
+  await waitFor(
+    async () =>
+      (await env.db
+        .selectFrom("extension_kill_exposures")
+        .select("id")
+        .where("plugin", "=", plugin)
+        .executeTakeFirst()) !== undefined,
+  );
+}
 
 const shellRead = async (req: Req) => {
   const r = await req({ method: "GET", url: `/api/v1/orgs/${env.orgId}/ui/client` });
@@ -164,6 +195,49 @@ describe("browser kill switch across replicas", () => {
     dropped = vi
       .spyOn(sibling.app.get(ExtensionHost), "fenceRevocation")
       .mockResolvedValue(undefined);
+    incidentToken = await personalToken(mem, "Incident fixture");
+    incidentShareId = randomUUID();
+    const session = await env.db
+      .selectFrom("sessions")
+      .select("id")
+      .where("account_id", "=", env.memId)
+      .orderBy("created_at", "desc")
+      .executeTakeFirstOrThrow();
+    incidentAppSessionId = session.id;
+    await env.db
+      .insertInto("audit_events")
+      .values({
+        actor_account_id: env.memId,
+        action: "auth.app_signed_in",
+        detail: JSON.stringify({ sessionId: session.id, name: "fixture app" }),
+      })
+      .execute();
+    await withOrgScope(env.orgId, async () => {
+      await sql`INSERT INTO capybara.file_shares
+        (id, org_id, code, file_id, created_by, audience, name, content_type, size)
+        VALUES (${incidentShareId}, ${env.orgId}, ${incidentShareId}, ${randomUUID()}, ${env.memId},
+                'internal', 'incident.txt', 'text/plain', 1)`.execute(env.db);
+      await env.db
+        .insertInto("audit_events")
+        .values({
+          org_id: env.orgId,
+          actor_account_id: env.memId,
+          action: "share.created",
+          target: incidentShareId,
+        })
+        .execute();
+      const event = await env.db
+        .insertInto("audit_events")
+        .values({
+          org_id: env.orgId,
+          actor_account_id: env.memId,
+          action: "org.settings_updated",
+          detail: JSON.stringify({ privateValue: "Not incident evidence" }),
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      incidentAuditId = String(event.id);
+    });
     const response = await root.req({
       method: "POST",
       url: `/api/v1/admin/extension-permissions/${KILL}/revoke`,
@@ -241,6 +315,117 @@ describe("browser kill switch across replicas", () => {
     });
   });
 
+  it("records exact build evidence once and projects it to the receiving org", async () => {
+    await waitForKillReport(KILL);
+    const list = await root.req({ method: "GET", url: killReportsUrl(KILL) });
+    expect(list.statusCode, list.body).toBe(200);
+    const { kills } = list.json<{ kills: { id: string }[] }>();
+    expect(kills).toEqual([
+      expect.objectContaining({
+        plugin: KILL,
+        sha512: revision.sha512,
+        generation: outcome.grant.generation,
+        suspectedCompromise: true,
+        builds: [build],
+      }),
+    ]);
+    const killId = kills[0]?.id;
+    if (killId === undefined) throw new Error("No browser kill report was recorded");
+    const url = `${killReportsUrl(KILL)}/${killId}`;
+    const detail = await root.req({ method: "GET", url });
+    expect(detail.statusCode, detail.body).toBe(200);
+    expect(detail.json()).toMatchObject({
+      id: killId,
+      affectedOrgIds: [env.orgId],
+      people: [{ accountId: env.memId, evidence: "loaded", name: expect.any(String) }],
+      tokens: [{ id: incidentToken.id, accountId: env.memId }],
+      appSessions: [{ id: incidentAppSessionId, accountId: env.memId }],
+      shares: [
+        { id: incidentShareId, accountId: env.memId, orgId: env.orgId, name: "incident.txt" },
+      ],
+      auditEvents: [{ id: incidentAuditId, accountId: env.memId, orgId: env.orgId }],
+    });
+    expect(detail.body).not.toContain(incidentToken.token);
+    expect(detail.body).not.toContain("Not incident evidence");
+    expect((await env.boss({ method: "GET", url })).statusCode).toBe(403);
+    const adminToken = await personalToken(root, "Read-only incident access");
+    expect(
+      (
+        await env.k.http.inject({
+          method: "GET",
+          url,
+          headers: { authorization: `Bearer ${adminToken.token}` },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await root.req({
+          method: "GET",
+          url: `${killReportsUrl(WHOLE)}/${killId}`,
+        })
+      ).statusCode,
+    ).toBe(404);
+    const tool = env.k.app.get(PlatformOperations).get("extensions.kill-exposure");
+    if (tool === null) throw new Error("No Platform kill report operation was registered");
+    const ctx = {
+      actorAccountId: env.rootId,
+      orgId: env.orgId,
+      agentId: "agent",
+      conversationId: "conversation",
+      runId: null,
+      signal: new AbortController().signal,
+    };
+    expect(tool.authz).toEqual({ superAdmin: true });
+    const projected = await tool.run({ name: KILL, killId }, ctx);
+    expect(projected).toMatchObject({
+      people: [{ accountId: env.memId, evidence: "loaded" }],
+      shares: [{ id: incidentShareId, orgId: env.orgId }],
+    });
+    expect(projected).not.toHaveProperty("tokens");
+    expect(projected).not.toHaveProperty("appSessions");
+    expect(projected).not.toHaveProperty("auditEvents");
+    await expect(tool.run({ name: KILL, killId }, { ...ctx, orgId: orgB })).rejects.toMatchObject({
+      code: "extension.not_found",
+    });
+
+    const exposures = env.k.app.get(BrowserKillExposures);
+    await exposures.record(
+      {
+        ...revision,
+        generation: outcome.grant.generation,
+        affectedOrgIds: [],
+        killedAt: new Date().toISOString(),
+      },
+      [],
+    );
+    expect((await root.req({ method: "GET", url: killReportsUrl(KILL) })).json()).toEqual({
+      kills,
+    });
+    const audit = await asPlatform("Verify report audit projections", () =>
+      env.db
+        .selectFrom("audit_events")
+        .select(["org_id", "detail"])
+        .where("action", "=", "extension.browser_kill_exposure")
+        .where("target", "=", KILL)
+        .execute(),
+    );
+    expect(audit).toHaveLength(2);
+    expect(audit.find(({ org_id }) => org_id === null)?.detail).toMatchObject({
+      reportId: killId,
+      accountCount: 1,
+      tokenCount: 1,
+    });
+    expect(audit.find(({ org_id }) => org_id === env.orgId)?.detail).toEqual({
+      via: "platform",
+      deploymentEventId: expect.any(String),
+      accountIds: [env.memId],
+      accountCount: 1,
+      shareIds: [incidentShareId],
+      shareCount: 1,
+    });
+  });
+
   it("revoking the whole grant refuses the bridge within 5 s and stops serving the build", async () => {
     const whole = await importGrantedClientPlugin(env, WHOLE);
     await waitFor(
@@ -249,6 +434,16 @@ describe("browser kill switch across replicas", () => {
       `${WHOLE} loaded on replica B`,
     );
     expect((await query(onB, WHOLE)).statusCode).toBe(200);
+    for (const [accountId, orgId] of [
+      [env.memId, env.orgId],
+      [env.rootId, orgB],
+    ] as const) {
+      await env.db
+        .updateTable("sessions")
+        .set({ current_org_id: orgId, last_used_at: sql<Date>`now()` })
+        .where("account_id", "=", accountId)
+        .execute();
+    }
     await env.k.app.get(ExtensionRevocations).revoke(whole.revision, { accountId: env.rootId });
     const startedAt = performance.now();
     expect((await shell(onB)).map((i) => i.plugin)).not.toContain(WHOLE);
@@ -256,6 +451,66 @@ describe("browser kill switch across replicas", () => {
       .poll(async () => (await query(onB, WHOLE)).statusCode, { timeout: 5_000, interval: 50 })
       .toBe(404);
     expect(performance.now() - startedAt).toBeLessThan(5_000);
+    await waitForKillReport(WHOLE);
+    const row = await env.db
+      .selectFrom("extension_kill_exposures")
+      .select("report")
+      .where("plugin", "=", WHOLE)
+      .executeTakeFirstOrThrow();
+    expect(row.report.affectedOrgIds).toEqual([env.orgId]);
+    expect(row.report.people).toEqual([{ accountId: env.memId, evidence: "active" }]);
+  });
+
+  it("combines recorded loads with platform activity for a build that predates tracking", async () => {
+    const earliest = new Date(0);
+    const db = env.db;
+    await db
+      .updateTable("sessions")
+      .set({ current_org_id: orgB, last_used_at: sql<Date>`now()` })
+      .where("account_id", "in", [env.rootId, env.bossId])
+      .execute();
+    const generation = outcome.grant.generation + 50;
+    await env.k.app.get(BrowserKillExposures).record(
+      {
+        ...revision,
+        generation,
+        affectedOrgIds: [env.orgId],
+        killedAt: new Date().toISOString(),
+      },
+      [
+        {
+          id: build,
+          createdAt: earliest,
+          entry: "./dist/client/client.mjs",
+          section: {
+            manifest: {
+              permissions: { client: true, ui: { components: ["board"] } },
+              ui: [
+                {
+                  id: "board",
+                  kind: "component",
+                  slot: "platform.page",
+                  title: { en: "Board", zh: "面板" },
+                },
+              ],
+            },
+          },
+        },
+      ],
+    );
+    const row = await db
+      .selectFrom("extension_kill_exposures")
+      .select(["report", "window_start"])
+      .where("plugin", "=", KILL)
+      .where("generation", "=", generation)
+      .executeTakeFirstOrThrow();
+    expect(row.window_start).toEqual(earliest);
+    expect(row.report.people).toEqual(
+      [
+        { accountId: env.memId, evidence: "loaded" },
+        { accountId: env.rootId, evidence: "active" },
+      ].sort((a, b) => a.accountId.localeCompare(b.accountId)),
+    );
   });
 
   it("refuses a killed build's calls while another build of the plugin serves", async () => {
@@ -278,16 +533,6 @@ describe("browser kill switch across replicas", () => {
 });
 
 it("contains only the selected incident evidence and signs out the account on both replicas", async () => {
-  const personalToken = async (person: Person, name: string) => {
-    const r = await person.req({
-      method: "POST",
-      url: "/api/v1/me/tokens",
-      payload: { name },
-    });
-    expect([200, 201], r.body).toContain(r.statusCode);
-    const { record, token } = r.json<{ record: { id: string }; token: string }>();
-    return { id: record.id, token };
-  };
   const selected = await personalToken(mem, "Exposed credential");
   const unrelated = await personalToken(mem, "Unrelated credential");
   const adminToken = await personalToken(root, "Containment must refuse this token");
@@ -389,7 +634,7 @@ it("contains only the selected incident evidence and signs out the account on bo
     plugin: KILL,
     version: revision.version,
     sha512: revision.sha512,
-    generation: outcome.grant.generation,
+    generation: outcome.grant.generation + 10,
     builds: [build],
     window_start: now,
     window_end: now,

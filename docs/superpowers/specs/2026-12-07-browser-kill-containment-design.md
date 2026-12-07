@@ -135,8 +135,9 @@ Auditing token creation and revocation is already done (#1632). Ending sessions 
 
 **Where it is computed.** In the existing `client-kill` outbox job (`client/browser-kill.ts`), on
 the worker, after the kill committed. It does not run in the revocation's transaction: it reads
-several tables, and the kill must not wait for it. The job is already owed in that transaction, so
-the report cannot be lost.
+several tables, and the kill must not wait for it. The transaction captures the prior grant's
+reach in the kill audit copies and timestamps the outbox job with the database clock. The worker
+uses the copies to recover that scope even after a whole-grant revocation.
 
 **What it holds.** One row per kill in a new deployment table `extension_kill_exposures`. It has no
 `org_id` and is super admin only. Columns:
@@ -144,8 +145,8 @@ the report cannot be lost.
 - `suspected_compromise` (§5.4);
 - `window_start`, `window_end`, `computed_at`;
 - `report`, as JSON:
-  - **window:** from the earliest of the build's creation and its first load (§5.1), to the kill
-    commit;
+  - **window:** from the earliest of the build's creation and its first load (§5.1) to the
+    database timestamp recorded when the revocation enqueued the job;
   - **people:** accounts with a recorded first load of one of the killed builds. If that is
     empty, or the build predates §5.1, the fallback is accounts with a session whose
     `last_used_at` falls in the window and whose `current_org_id` is an affected org. For a
@@ -158,7 +159,9 @@ the report cannot be lost.
   - **other actions to review** in the window by those people: invites, plugin uploads, settings
     changes, from the audit, listed with their audit ids and not acted on.
 
-Ids and timestamps only: no token values, share URLs, payloads or free text.
+The report stores identifiers and timestamps. Account erasure removes the subject's entries and
+org erasure removes the org's share, action and scope references. The rest of the report remains
+available.
 
 **Audit.**
 - **Deployment:** an `extension.browser_kill_exposure` event in the deployment audit carries the
@@ -173,8 +176,9 @@ Ids and timestamps only: no token values, share URLs, payloads or free text.
   counts, which keeps it cross-tenant safe.
 
 **Read.** `GET /api/v1/admin/extension-permissions/:name/kills` (the list) and `…/kills/:killId`
-(the report, resolving account and share ids to names for the super admin). The Platform operation
-`extensions.kill-exposure` reads them. Reading is narrowing, so it is allowed to tokens.
+(the report, resolving account and share ids to names for the super admin). A super admin may read these routes with a personal access token. The Platform operations
+`extensions.kill-exposures` and `extensions.kill-exposure` expose only the current conversation
+org's reports and its members and shares. The deployment report stays in the admin console.
 
 ### 5.3 Step-up for durable credentials
 
