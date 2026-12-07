@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
+import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -141,6 +142,33 @@ describe("authorize", () => {
     expect(stored).not.toContain(code);
   });
 
+  it("requires step-up for consent while stale sessions can still deny", async () => {
+    const { id, browser } = await person();
+    await db
+      .updateTable("sessions")
+      .set({ authenticated_at: sql<Date>`now() - interval '10 minutes'` })
+      .where("account_id", "=", id)
+      .execute();
+    const payload = authorizeBody(pkce());
+    const stale = await authorize(browser, payload);
+    expect(stale.statusCode).toBe(403);
+    expect(errCode(stale)).toBe("auth.reauth_required");
+    expect(await auditOf(id, "auth.app_authorized")).toHaveLength(0);
+    const deny = await authorize(browser, { ...payload, deny: true });
+    expect(deny.statusCode).toBe(200);
+    expect(new URL(deny.json().redirect).searchParams.get("error")).toBe("access_denied");
+    expect(
+      (
+        await browser({
+          method: "POST",
+          url: "/api/v1/auth/reauth",
+          payload: { password: PW },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect((await authorize(browser, payload)).statusCode).toBe(200);
+  });
+
   it("authorize refuses an unlisted redirect uri", async () => {
     const { browser } = await person();
     const before = await redis.keys("capk:app-auth-code:*");
@@ -268,6 +296,42 @@ describe("token", () => {
     expect(audit).toHaveLength(1);
     expect(audit[0]?.detail).toEqual({ client: "desktop", name: NAME, sessionId: rows[0]?.id });
     expect(await redis.exists(codeKey(code))).toBe(0);
+  });
+
+  it("creates a fresh app session that cannot reauthenticate", async () => {
+    const { id, browser } = await person();
+    const { code, p } = await consent(browser);
+    const { res, app } = await exchange({ code, codeVerifier: p.verifier, redirectUri: REDIRECT });
+    expect(res.statusCode).toBe(200);
+    const native = await db
+      .selectFrom("sessions")
+      .selectAll()
+      .where("account_id", "=", id)
+      .where("source", "=", "app")
+      .executeTakeFirstOrThrow();
+    expect(native.authenticated_at).toEqual(native.created_at);
+    const issue = () =>
+      app({ method: "POST", url: "/api/v1/me/tokens", payload: { name: "Fresh app session" } });
+    expect((await issue()).statusCode).toBe(201);
+    await db
+      .updateTable("sessions")
+      .set({ authenticated_at: sql<Date>`now() - interval '10 minutes'` })
+      .where("id", "=", native.id)
+      .execute();
+    expect((await issue()).json().error).toMatchObject({
+      code: "auth.reauth_required",
+      details: [{ methods: [] }],
+    });
+
+    for (const [url, payload] of [
+      ["/api/v1/auth/reauth", { password: PW }],
+      ["/api/v1/auth/sso/fake-idp/start", { intent: "reauth" }],
+    ] as const) {
+      const denied = await app({ method: "POST", url, payload });
+      expect(denied.statusCode, denied.body).toBe(403);
+      expect(errCode(denied)).toBe("auth.reauth_browser_required");
+    }
+    expect(errCode(await issue())).toBe("auth.reauth_required");
   });
 
   it("the mobile app signs in with its own user agent and audit client", async () => {

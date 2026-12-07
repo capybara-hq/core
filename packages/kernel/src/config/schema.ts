@@ -4,6 +4,7 @@ import {
   DOCUMENT_MEDIA_TYPES,
   EXTENSION_NAME_RE,
   IMAGE_MEDIA_TYPES,
+  platformOnly,
   TOOL_TIMEOUT_MAX_MS,
   validateAllowHost,
 } from "@capybara-hq/plugin-sdk";
@@ -1230,6 +1231,20 @@ export const KernelConfigSchema = z.strictObject({
         .max(ACCESS_TOKEN_TTL_MAX_SECONDS)
         .default(900)
         .meta(meta({ description: "Lifetime of web session access tokens in seconds" })),
+      stepUpMaxAgeSeconds: platformOnly(
+        z
+          .number()
+          .int()
+          .positive()
+          .default(300)
+          .meta(
+            meta({
+              hot: true,
+              description:
+                "Maximum age of session authentication in seconds when issuing personal tokens or app sign-in codes",
+            }),
+          ),
+      ),
       refreshTokenTtlDays: z
         .number()
         .int()
@@ -1284,6 +1299,7 @@ export const KernelConfigSchema = z.strictObject({
     })
     .default({
       accessTokenTtlSeconds: 900,
+      stepUpMaxAgeSeconds: 300,
       refreshTokenTtlDays: 30,
       cookieSecure: true,
       appRedirectUris: ["capybara://auth/callback"],

@@ -312,7 +312,7 @@ describe("SessionService 其他", () => {
     expect(await left()).toEqual([]);
   });
 
-  it("setCurrentOrg 写入并可清空", async () => {
+  it("sets and clears the current org without renewing authentication", async () => {
     const acc = await account();
     const orgId = randomUUID();
     await db
@@ -321,11 +321,23 @@ describe("SessionService 其他", () => {
       .execute();
     const svc = replica();
     const s = await svc.create(acc, {});
+    const old = await db
+      .updateTable("sessions")
+      .set({ authenticated_at: sql<Date>`now() - interval '10 minutes'` })
+      .where("id", "=", s.sessionId)
+      .returning("authenticated_at")
+      .executeTakeFirstOrThrow();
     await svc.setCurrentOrg(s.sessionId, orgId);
     expect((await svc.get(s.sessionId))?.currentOrgId).toBe(orgId);
     await svc.setCurrentOrg(s.sessionId, null);
     expect((await svc.get(s.sessionId))?.currentOrgId).toBeNull();
     expect(await svc.get(randomUUID())).toBeUndefined();
+    const stored = await db
+      .selectFrom("sessions")
+      .select("authenticated_at")
+      .where("id", "=", s.sessionId)
+      .executeTakeFirstOrThrow();
+    expect(stored.authenticated_at).toEqual(old.authenticated_at);
   });
 
   it("get() 不返回已过期（未吊销）的会话", async () => {

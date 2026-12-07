@@ -16,6 +16,8 @@ import { KERNEL_CONFIG_INPUT, KERNEL_LOGGER } from "../tokens.js";
 const HOT_APPLIERS: Record<string, (k: { log: KernelLogger }, value: unknown) => void> = {
   // The platform name is read at every use (productName(): meta, IM phrases, git gateway, …).
   "platform.name": () => {},
+  // The credential issuer reads the session age limit for each request.
+  "auth.stepUpMaxAgeSeconds": () => {},
   "log.level": (k, v) => k.log.setLevel(String(v)),
   // The runtime reads the concurrency cap through the config service on every quota request.
   "runtime.orgConcurrency": () => {},

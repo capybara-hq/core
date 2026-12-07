@@ -14,6 +14,7 @@ import type { AppAuthorizeBody, AppClient, AppTokenBody } from "./app-auth.schem
 import { audit } from "./audit.js";
 import { sha256Hex } from "./hash.js";
 import type { UserPrincipal } from "./principal.js";
+import { SessionStepUp } from "./session-step-up.js";
 import { type IssuedSession, SessionService } from "./sessions.js";
 
 /** How long a sign-in code lives, seconds (one use within this window). */
@@ -92,6 +93,7 @@ export class AppAuthService {
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(SessionService) private readonly sessions: Pick<SessionService, "create">,
     @Inject(AccountsService) private readonly accounts: Pick<AccountsService, "get">,
+    @Inject(SessionStepUp) private readonly stepUp: SessionStepUp,
   ) {}
 
   /**
@@ -119,6 +121,7 @@ export class AppAuthService {
         }),
       };
     }
+    await this.stepUp.requireRecent(principal);
     const code = CODE_PREFIX + randomBytes(32).toString("base64url");
     const grant: CodeGrant = {
       accountId: principal.account.id,
@@ -192,10 +195,11 @@ export class AppAuthService {
     if (!consenting) throw codeInvalid();
     const account = await this.accounts.get(grant.accountId);
     if (!account) throw codeInvalid();
-    const session = await this.sessions.create(grant.accountId, {
-      userAgent: appUserAgent(grant, productName(this.config.get())),
-      ip,
-    });
+    const session = await this.sessions.create(
+      grant.accountId,
+      { userAgent: appUserAgent(grant, productName(this.config.get())), ip },
+      "app",
+    );
     await audit(this.db.db, {
       actorAccountId: grant.accountId,
       action: "auth.app_signed_in",

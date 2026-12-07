@@ -189,8 +189,11 @@ Ids and timestamps only: no token values, share URLs, payloads or free text.
 - **How to re-authenticate:**
   - **Password:** `POST /api/v1/auth/reauth` (`@SessionOnly`; the password-change throttlers)
     checks the password and sets `authenticated_at` on the **current** session.
-  - **SSO:** the existing SSO start takes `intent: "reauth"`. Its return updates `authenticated_at`
-    of the session that started it (bound in the state) instead of signing in anew.
+  - **SSO:** the existing SSO start takes `intent: "reauth"`. A new round trip with the same linked
+    identity proves control of the identity provider session. Its return updates
+    `authenticated_at` of the same browser session (bound in the state). The strength of that proof
+    depends on the identity provider's session policy. The provider may reuse its own session.
+    Requiring the provider to authenticate the person again would extend `identity-source@1`.
 - **Not covered:** personal access tokens and app sessions are not sessions of the browser, so they
   cannot step up. Token callers cannot create tokens today anyway (`@SessionOnly`).
 - **Migration:** `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS authenticated_at timestamptz`,
@@ -243,9 +246,10 @@ as ids and counts. Org copies are filtered to that org, as in §5.2.
   - a typed confirmation for ending sessions;
   - it submits the selected ids.
 - **Revoke:** the confirm gains a "Suspected compromise" switch.
-- **Step-up:** `/me/tokens` and the `/apps/authorize` consent page catch `auth.reauth_required` and
-  show a re-authentication dialog: a password field, or "Continue with <SSO>". On success they retry
-  the request.
+- **Step-up:** the `/apps/authorize` consent page catches `auth.reauth_required` and shows a
+  re-authentication dialog with a password field or "Continue with <SSO>". On success it retries the
+  consent request. Personal token creation is an API operation. After a step-up response the API
+  caller can use `POST /api/v1/auth/reauth` when it has a password or sign in again.
 - **Size classes:** pages use design templates only.
 
   | Size class | Kills table | Report sheet | Contain dialog |
@@ -274,7 +278,7 @@ Each implementation PR is reviewed separately: they touch sessions, tokens, audi
    - **3a, kernel:** migration `sessions.authenticated_at`, the config field, the error code,
      `POST /auth/reauth`, SSO `intent: "reauth"`, the checks on `/me/tokens` and
      `/app-auth/authorize`;
-   - **3b, web:** the re-auth dialog on the token page and the app consent page.
+   - **3b, web:** the re-auth dialog on the app consent page.
 4. **Containment** (kernel):
    - the contain route and its exclusion, `suspectedCompromise` on revoke;
    - migration `accounts.credentials_not_before` and the not-before check in embed token

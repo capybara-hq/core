@@ -324,6 +324,8 @@ export interface SessionsTable {
   user_agent: string | null;
   ip: string | null;
   created_at: Ts;
+  authenticated_at: Ts;
+  source: Generated<"browser" | "app">;
   last_used_at: Ts;
   expires_at: ColumnType<Date, Date | string, Date | string>;
   revoked_at: TsNullable;

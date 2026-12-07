@@ -3,7 +3,10 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
-import { CredentialThrottler } from "../infra/throttler/credential-throttler.js";
+import {
+  CHANGE_PASSWORD_THROTTLERS,
+  CredentialThrottler,
+} from "../infra/throttler/credential-throttler.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody } from "../infra/validation/zod-params.js";
 import { type Account, AccountsService } from "./accounts.js";
@@ -13,11 +16,16 @@ import {
   REFRESH_COOKIE,
   setSessionCookies,
 } from "./cookies.js";
-import { Public } from "./principal.js";
+import { MAX_PASSWORD_LENGTH } from "./login.js";
+import { CurrentPrincipal, type Principal, Public, requireUser, SessionOnly } from "./principal.js";
+import { SessionStepUp } from "./session-step-up.js";
 import { SessionService } from "./sessions.js";
 
 const LoginBodySchema = z.object({ login: z.string().max(256), password: z.string() });
 class LoginBody extends createZodDto(LoginBodySchema, "LoginBody") {}
+
+const ReauthBodySchema = z.object({ password: z.string().min(1).max(MAX_PASSWORD_LENGTH) });
+class ReauthBody extends createZodDto(ReauthBodySchema, "ReauthBody") {}
 
 /** The credential throttlers of a login attempt (R25: per (login, IP), per IP, per login). */
 export const LOGIN_THROTTLERS = ["login", "login-ip", "login-account"] as const;
@@ -34,6 +42,7 @@ export class AuthController {
   constructor(
     @Inject(AccountsService) private readonly accounts: AccountsService,
     @Inject(SessionService) private readonly sessions: SessionService,
+    @Inject(SessionStepUp) private readonly stepUp: SessionStepUp,
     @Inject(CredentialThrottler) private readonly throttler: CredentialThrottler,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
   ) {}
@@ -70,6 +79,27 @@ export class AuthController {
     const session = await this.sessions.create(account.id, meta);
     setSessionCookies(reply, session, this.config.get());
     return { account };
+  }
+
+  @Post("reauth")
+  @SessionOnly()
+  @HttpCode(200)
+  async reauth(
+    @CurrentPrincipal() principal: Principal,
+    @ZBody(ReauthBody) body: z.infer<typeof ReauthBodySchema>,
+    @Req() req: FastifyRequest,
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ): Promise<{ ok: true }> {
+    const user = requireUser(principal);
+    try {
+      await this.throttler.reserve(CHANGE_PASSWORD_THROTTLERS, req, reply);
+      await this.stepUp.verifyPassword(user, body.password);
+    } catch (error) {
+      await this.stepUp.record(user.account.id, "password", false);
+      throw error;
+    }
+    await this.throttler.succeeded(CHANGE_PASSWORD_THROTTLERS, req);
+    return { ok: true };
   }
 
   /**

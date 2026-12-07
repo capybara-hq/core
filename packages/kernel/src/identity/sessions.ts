@@ -72,6 +72,7 @@ export class SessionService {
   async create(
     accountId: string,
     meta: { userAgent?: string; ip?: string },
+    source: "browser" | "app" = "browser",
   ): Promise<IssuedSession> {
     await lockAccountForAdmission(this.db, accountId);
     const id = randomUUID();
@@ -82,6 +83,8 @@ export class SessionService {
       .values({
         id,
         account_id: accountId,
+        source,
+        authenticated_at: sql<Date>`now()`,
         refresh_hash: sha256Hex(refreshToken),
         user_agent: meta.userAgent ?? null,
         ip: meta.ip ?? null,

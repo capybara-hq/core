@@ -85,6 +85,77 @@ async function login(jar: CookieJar, loginName = "alice", password = PW) {
   });
 }
 
+describe("Browser session step-up", () => {
+  it("requires fresh authentication for PAT creation and refresh preserves the old timestamp", async () => {
+    const jar = cookieJar();
+    expect((await login(jar)).statusCode).toBe(200);
+    const request = asUser(k.http, jar);
+    const issue = () =>
+      request({ method: "POST", url: "/api/v1/me/tokens", payload: { name: "Deployment" } });
+    const before = await db
+      .updateTable("sessions")
+      .set({ authenticated_at: sql<Date>`now() - interval '10 minutes'` })
+      .where("account_id", "=", alice.id)
+      .returning(["id", "authenticated_at"])
+      .executeTakeFirstOrThrow();
+    const stale = await issue();
+    expect(stale.statusCode).toBe(403);
+    expect(stale.json().error).toMatchObject({
+      code: "auth.reauth_required",
+      details: [{ methods: ["password"] }],
+    });
+
+    expect((await request({ method: "POST", url: "/api/v1/auth/refresh" })).statusCode).toBe(200);
+    const refreshed = await db
+      .selectFrom("sessions")
+      .select("authenticated_at")
+      .where("id", "=", before.id)
+      .executeTakeFirstOrThrow();
+    expect(refreshed.authenticated_at).toEqual(before.authenticated_at);
+    expect(errCode(await issue())).toBe("auth.reauth_required");
+
+    const reauth = (password: string, csrf = true) =>
+      request({ method: "POST", url: "/api/v1/auth/reauth", payload: { password }, csrf });
+    expect(errCode(await reauth(PW, false))).toBe("auth.csrf");
+    expect(errCode(await reauth("wrong password"))).toBe("auth.invalid_credentials");
+    expect(errCode(await issue())).toBe("auth.reauth_required");
+
+    const proof = await reauth(PW);
+    expect(proof.statusCode, proof.body).toBe(200);
+    expect(setCookies(proof)).toEqual([]);
+    const after = await db
+      .selectFrom("sessions")
+      .select(["id", "authenticated_at"])
+      .where("account_id", "=", alice.id)
+      .executeTakeFirstOrThrow();
+    expect(after.id).toBe(before.id);
+    expect(after.authenticated_at.getTime()).toBeGreaterThan(before.authenticated_at.getTime());
+    const issued = await issue();
+    expect(issued.statusCode).toBe(201);
+    const token = issued.json().token;
+    const pat = await k.http.inject({
+      method: "POST",
+      url: "/api/v1/auth/reauth",
+      payload: { password: PW },
+      headers: { authorization: `Bearer ${token}`, "x-capybara-csrf": "1" },
+    });
+    expect(errCode(pat)).toBe("auth.session_required");
+    const events = await db
+      .selectFrom("audit_events")
+      .select("detail")
+      .where("actor_account_id", "=", alice.id)
+      .where("action", "=", "account.reauthenticated")
+      .execute();
+    expect(events).toEqual(
+      expect.arrayContaining([
+        { detail: { method: "password", succeeded: false } },
+        { detail: { method: "password", succeeded: true } },
+      ]),
+    );
+    expect(events).toHaveLength(2);
+  });
+});
+
 describe("POST /api/v1/auth/login", () => {
   it("成功：200，设 cap_at 与 cap_rt；无 Domain；cap_rt Path=/ and SameSite=Lax; both HttpOnly", async () => {
     const jar = cookieJar();

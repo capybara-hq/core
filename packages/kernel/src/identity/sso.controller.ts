@@ -30,6 +30,7 @@ import {
   LinkedAccountsService,
 } from "./linked-accounts.js";
 import { CurrentPrincipal, type Principal, Public, requireUser, SessionOnly } from "./principal.js";
+import { SessionStepUp } from "./session-step-up.js";
 import { SessionService } from "./sessions.js";
 import {
   SSO_BINDING_COOKIE,
@@ -55,15 +56,20 @@ const LinkBodySchema = z.object({
 class LinkBody extends createZodDto(LinkBodySchema, "SsoLinkBody") {}
 
 /**
- * `POST /auth/sso/:plugin/start`: a link intent and the page to come back to. `handoff` (a native
- * shell): finish the link in the system browser through a handoff ticket instead.
+ * `POST /auth/sso/:plugin/start` starts an account link or reauthentication.
+ * Native shells can finish account linking in the system browser through a handoff ticket.
  */
-const StartLinkBodySchema = z.object({
-  intent: z.literal("link"),
-  returnTo: z.string().max(2000).optional(),
-  handoff: HandoffRequestSchema.optional(),
-});
-class StartLinkBody extends createZodDto(StartLinkBodySchema, "SsoStartLinkBody") {}
+const StartSessionSsoBodySchema = z
+  .object({
+    intent: z.enum(["link", "reauth"]),
+    returnTo: z.string().max(2000).optional(),
+    handoff: HandoffRequestSchema.optional(),
+  })
+  .refine((body) => body.intent === "link" || body.handoff === undefined, {
+    path: ["handoff"],
+    message: "Only account linking supports app handoff",
+  });
+class StartSessionSsoBody extends createZodDto(StartSessionSsoBodySchema, "SsoStartSessionBody") {}
 
 /**
  * The link start's answer: where the browser goes next (the source's authorize URL, or the page
@@ -123,6 +129,7 @@ export class SsoController {
   constructor(
     @Inject(SsoFlow) private readonly flow: SsoFlow,
     @Inject(SessionService) private readonly sessions: SessionService,
+    @Inject(SessionStepUp) private readonly stepUp: SessionStepUp,
     @Inject(AccountsService) private readonly accounts: AccountsService,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(SsoLinkTickets) private readonly linkTickets: SsoLinkTickets,
@@ -154,7 +161,7 @@ export class SsoController {
     @Req() req: FastifyRequest,
     @Res() reply: FastifyReply,
   ): Promise<void> {
-    if (intent === "link") {
+    if (intent === "link" || intent === "reauth") {
       await reply
         .header("cache-control", "no-store")
         .redirect(this.flow.loginError("sso.session_mismatch"), 302);
@@ -171,7 +178,7 @@ export class SsoController {
   }
 
   /**
-   * Starts a link intent (the linked accounts page, spec §4): web session only, and as an unsafe
+   * Starts a link or reauthentication intent from a web session. As an unsafe
    * method it needs the CSRF header (global guard), so no other site can start it. The state
    * records the session's account; the callback must carry the same session. Writes the binding
    * cookie as the GET start does and returns where the browser goes next: the source's authorize
@@ -183,16 +190,27 @@ export class SsoController {
   @Post("sso/:plugin/start")
   @SessionOnly()
   @HttpCode(200)
-  async startLink(
+  async startSessionSso(
     @Param("plugin") plugin: string,
-    @ZBody(StartLinkBody) body: z.infer<typeof StartLinkBodySchema>,
+    @ZBody(StartSessionSsoBody) body: z.infer<typeof StartSessionSsoBodySchema>,
     @CurrentPrincipal() principal: Principal,
     @Req() req: FastifyRequest,
     @Res({ passthrough: true }) reply: FastifyReply,
   ): Promise<SsoStartLinkResponse> {
     const p = requireUser(principal);
     reply.header("cache-control", "no-store");
-    if (body.handoff !== undefined) {
+    if (p.via !== "session") {
+      throw new ApiError("auth.session_required", "This endpoint requires a web session");
+    }
+    if (body.intent === "reauth") {
+      try {
+        await this.stepUp.requireSso(p, plugin);
+      } catch (error) {
+        await this.stepUp.record(p.account.id, "sso", false);
+        throw error;
+      }
+    }
+    if (body.intent === "link" && body.handoff !== undefined) {
       const returnScheme = body.handoff.returnScheme;
       assertReturnSchemeAllowed(this.config.get(), returnScheme);
       const returnTo = safeReturnTo(body.returnTo);
@@ -215,6 +233,8 @@ export class SsoController {
       binding,
       p.account.id,
       body.intent,
+      undefined,
+      body.intent === "reauth" ? p.sessionId : undefined,
     );
     setSsoBindingCookie(reply, binding, this.flow.cookieSecure());
     return { location };
@@ -239,7 +259,13 @@ export class SsoController {
     @Res() reply: FastifyReply,
   ): Promise<void> {
     const binding = req.cookies[SSO_BINDING_COOKIE];
-    const r = await this.flow.callback(plugin, stringQuery(q), binding, sessionAccount(principal));
+    const r = await this.flow.callback(
+      plugin,
+      stringQuery(q),
+      binding,
+      sessionAccount(principal),
+      principal?.kind === "user" && principal.via === "session" ? principal.sessionId : undefined,
+    );
     let location: string;
     if (!r.ok) {
       location =
@@ -254,7 +280,7 @@ export class SsoController {
       );
       await reply.header("cache-control", "no-store").redirect(target, 302);
       return;
-    } else if (r.kind === "linked") {
+    } else if (r.kind === "linked" || r.kind === "reauthenticated") {
       location = this.flow.webUrl(r.returnTo);
     } else {
       const account = await this.accounts.get(r.accountId);

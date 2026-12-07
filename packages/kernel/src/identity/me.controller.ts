@@ -16,7 +16,10 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
-import { CredentialThrottler } from "../infra/throttler/credential-throttler.js";
+import {
+  CHANGE_PASSWORD_THROTTLERS,
+  CredentialThrottler,
+} from "../infra/throttler/credential-throttler.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody } from "../infra/validation/zod-params.js";
@@ -44,11 +47,9 @@ import {
   requireUser,
   SessionOnly,
 } from "./principal.js";
+import { SessionStepUp } from "./session-step-up.js";
 import { SessionService } from "./sessions.js";
 import { SettingsService } from "./settings.js";
-
-/** The credential throttlers of a password change (per account, per client IP). */
-const CHANGE_PASSWORD_THROTTLERS = ["change-password", "change-password-ip"] as const;
 
 const ChangePasswordSchema = z.object({
   currentPassword: z.string().min(1),
@@ -73,6 +74,7 @@ export class MeController {
   constructor(
     @Inject(AccountsService) private readonly accounts: AccountsService,
     @Inject(SessionService) private readonly sessions: SessionService,
+    @Inject(SessionStepUp) private readonly stepUp: SessionStepUp,
     @Inject(OrgsService) private readonly orgs: OrgsService,
     @Inject(ApiTokenService) private readonly tokens: ApiTokenService,
     @Inject(CredentialThrottler) private readonly throttler: CredentialThrottler,
@@ -245,6 +247,7 @@ export class MeController {
     @ZBody(PersonalTokenBody) body: z.infer<typeof TokenSchema>,
   ): Promise<{ token: string; record: ApiTokenRecord }> {
     const p = requireUser(principal);
+    await this.stepUp.requireRecent(p);
     return this.tokens.createPersonal(p.account.id, body);
   }
 
