@@ -389,6 +389,16 @@ export type LeaseRefusalListener = (keys: string[], state: LeaseState) => void;
  */
 export const SYNC_CONFIRMATION_MS = 5_000;
 
+/** Restoring `key` needs a new setup: its refusal disposed what setup made. */
+function restoreNeedsSetup(key: string): boolean {
+  return (
+    classifyKey(key).kind !== "capability" ||
+    key === "permissions.bus" ||
+    key === "permissions.queue" ||
+    key.startsWith(DEVICE_HOST_KEY_PREFIX)
+  );
+}
+
 /** Why a lease refuses a key ({@link PermissionLease.refusalOf}). */
 export type LeaseRefusal = "revoked" | "undeclared" | "unconfirmed";
 
@@ -650,9 +660,11 @@ export class PermissionLease {
     }
     if (this.detached) return;
     if (lostServer || revokedWhole) this.owner.mustUnload(this);
-    // a capability key serves again in place (its fresh controller above); a registration
-    // comes back only with a new setup, so a restored one reloads the instance
-    else if (regainedServer || restored.some((key) => classifyKey(key).kind !== "capability")) {
+    // a key whose refusal only refused calls serves again in place (its fresh controller above);
+    // one whose refusal disposed what setup made (a registration, server full access, bus
+    // subscriptions, queue workers, host-service event handlers) comes back only with a new
+    // setup, so restoring it reloads the instance
+    else if (regainedServer || restored.some(restoreNeedsSetup)) {
       this.owner.restored(this);
     }
   }

@@ -1,7 +1,12 @@
 import { Redis } from "ioredis";
 import { expect, it, vi } from "vitest";
 import type { PermissionReviewView } from "../../src/extensions/permissions.schemas.js";
-import { REVOCATION_FIXTURE, startRevocationReplicas } from "../helpers/revocation-replicas.js";
+import {
+  REVOCATION_FIXTURE,
+  REVOCATION_QUEUE,
+  REVOCATION_TOPIC,
+  startRevocationReplicas,
+} from "../helpers/revocation-replicas.js";
 import type { Req } from "../helpers/runs.js";
 
 /**
@@ -120,9 +125,11 @@ it("restores a partially revoked key on the sibling within five seconds using on
     const { account, request } = await r.adminSession();
     const key = "permissions.bus";
     await r.revocations.revokeKeys(r.revision, [key], { accountId: account.id });
+    // the instance the sibling serves at each call (restoring bus reloads it: the revocation
+    // disposed the subscription its setup made)
     const useBus = async () => {
       try {
-        await r.siblingCtx.bus.publish("restore-check", {});
+        await r.siblingCurrentCtx().bus.publish(REVOCATION_TOPIC, { probe: true });
         return "available";
       } catch (err) {
         return (err as Error).name;
@@ -144,6 +151,55 @@ it("restores a partially revoked key on the sibling within five seconds using on
     expect(performance.now() - start).toBeLessThan(5_000);
     await expect.poll(() => reconcile.mock.calls).toContainEqual([reason]);
     expect(r.dropped).not.toHaveBeenCalled();
+    // the subscription its setup makes receives messages again
+    const marker = { restored: performance.now() };
+    await expect
+      .poll(async () => {
+        await r.siblingCurrentCtx().bus.publish(REVOCATION_TOPIC, marker);
+        return globalThis.__revocationBus?.some(
+          (m) => (m as { restored?: number }).restored === marker.restored,
+        );
+      })
+      .toBe(true);
+  } finally {
+    await r.close();
+  }
+});
+
+it("runs new jobs again after permissions.queue is revoked and restored", async () => {
+  const r = await startRevocationReplicas({ worker: true });
+  try {
+    const { account, request } = await r.adminSession();
+    const ran = (n: number) =>
+      globalThis.__revocationJobs?.some((d) => (d as { n?: number }).n === n);
+    await r.siblingCurrentCtx().queue.add(REVOCATION_QUEUE, { n: 1 });
+    await expect.poll(() => ran(1)).toBe(true);
+    await r.revocations.revokeKeys(r.revision, ["permissions.queue"], { accountId: account.id });
+    // revoked: the workers its setup started were stopped on both replicas
+    await expect
+      .poll(async () => {
+        try {
+          await r.siblingCurrentCtx().queue.add(REVOCATION_QUEUE, { n: 0 });
+          return "available";
+        } catch (err) {
+          return (err as Error).name;
+        }
+      })
+      .toBe("ExtensionPermissionError");
+    const restored = await restoreReviewedKeys(request);
+    expect(restored.statusCode, restored.body).toBe(200);
+    // restored: the instances reload, their setup defines the worker again, a new job runs
+    await expect
+      .poll(async () => {
+        try {
+          await r.siblingCurrentCtx().queue.add(REVOCATION_QUEUE, { n: 2 }, { jobId: "after" });
+          return true;
+        } catch {
+          return false;
+        }
+      })
+      .toBe(true);
+    await expect.poll(() => ran(2), { timeout: 10_000 }).toBe(true);
   } finally {
     await r.close();
   }
