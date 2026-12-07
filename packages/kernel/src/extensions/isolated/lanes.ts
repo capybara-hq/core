@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { Readable } from "node:stream";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-presets.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
@@ -34,6 +33,7 @@ import {
   ExtensionSandboxUnconfirmedCleanupError,
   startExtensionSandbox,
 } from "./sandbox.js";
+import { readSandboxCheck, type SandboxCheck } from "./sandbox-diagnostic.js";
 
 /**
  * The limits below the `extensionHost.capacity` config (task 1.2c) are read from
@@ -89,16 +89,16 @@ export interface IsolatedLaneOptions {
   onCrash?: ((retryAfterMs: number, cause: "exited" | "start_failed") => void) | undefined;
   cleanupFault: () => void;
   /**
-   * A lane failed to start (not for capacity or cancellation). `stderr` is the bounded tail the
-   * child wrote before it was ready, decoded and stripped of control characters: no call has run
-   * in it yet, so it holds no org data.
+   * A lane failed to start outside capacity or cancellation. Diagnostics carry a fixed RPC
+   * category or allowlisted PID 1 observations.
    */
   onStartFailure?:
     | ((report: {
         mode: LaneMode;
         orgId?: string;
         failure: LaneStartFailure;
-        stderr: string;
+        category?: "initialization_failed" | "setup_failed";
+        isolationCheck?: SandboxCheck;
       }) => void)
     | undefined;
   /** The lane's gate refused an upstream login (host warning log; the reason only). */
@@ -386,36 +386,6 @@ interface ControlAdmission {
   resolve(lane: Lane | Promise<Lane>): void;
   reject(error: IsolatedRpcError): void;
   cleanup(): void;
-}
-
-/** The most stderr bytes a starting lane keeps for its failure report. */
-const START_STDERR_BYTES = 4096;
-
-type StartErrTail = { text(): string };
-
-/**
- * Keeps the last bytes the child writes to stderr until it is ready, then drains the rest unread:
- * once calls run, stderr may carry org data, so nothing after the start is retained.
- */
-function startErrTail(stream: Readable, ready: () => boolean): StartErrTail {
-  let tail = Buffer.alloc(0);
-  stream.on("data", (chunk: Buffer) => {
-    if (ready()) {
-      tail = Buffer.alloc(0);
-      return;
-    }
-    const joined = Buffer.concat([tail, chunk]);
-    tail = joined.subarray(Math.max(0, joined.length - START_STDERR_BYTES));
-  });
-  stream.on("error", () => {});
-  return {
-    text: () =>
-      tail
-        .toString("utf8")
-        // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is removed
-        .replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, " ")
-        .trim(),
-  };
 }
 
 /**
@@ -981,7 +951,7 @@ export class IsolatedLanes {
     const nonce = randomUUID();
     const invocations = new Map<string, Invocation>();
     let close: ((reason?: LaneExitReason) => Promise<void>) | undefined;
-    let startErr: StartErrTail | undefined;
+    let sandboxCheck: ReturnType<typeof readSandboxCheck> | undefined;
     let gate: PostgresGate | undefined;
     let closing: Promise<void> | undefined;
     let exitReason: LaneExitReason | undefined;
@@ -1122,7 +1092,7 @@ export class IsolatedLanes {
         return closing;
       };
       end.addEventListener("abort", tearDown, { once: true });
-      startErr = startErrTail(sandbox.stderr, () => initialized);
+      sandboxCheck = readSandboxCheck(sandbox.stderr);
       void sandbox.exited.then(unexpectedExit, unexpectedExit);
       const response = envelope(
         await rpc.call(
@@ -1164,12 +1134,17 @@ export class IsolatedLanes {
       this.options.observer?.laneStartFailed(labels, failure);
       const report = () => {
         if (failure === "engine_capacity" || failure === "cancelled") return;
+        const code = error instanceof IsolatedRpcError ? error.code : undefined;
+        const isolationCheck = sandboxCheck?.();
         try {
           this.options.onStartFailure?.({
             mode,
             ...(orgId !== undefined && { orgId }),
             failure,
-            stderr: startErr?.text() ?? "",
+            ...((code === "initialization_failed" || code === "setup_failed") && {
+              category: code,
+            }),
+            ...(isolationCheck !== undefined && { isolationCheck }),
           });
         } catch {
           // Diagnostics must leave lane teardown and backoff intact.
@@ -1189,7 +1164,7 @@ export class IsolatedLanes {
         }
         removed();
       }
-      // After the close: the sandbox's stderr has ended, so the tail is complete.
+      // After closing the sandbox, PID 1 has finished writing its diagnostic.
       report();
       throw error;
     }

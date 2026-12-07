@@ -1,7 +1,10 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createRpcBudget, IsolatedRpcPeer } from "../../kernel/src/extensions/isolated/rpc.js";
 import {
@@ -11,18 +14,68 @@ import {
 import { dockerUnavailable, probeIsolationProfile } from "../src/isolation-load/environment.js";
 import { type Infra, startInfra } from "../src/isolation-load/infra.js";
 
-// The sandbox entry (docker/extension-sandbox-entry.mjs) on the real isolation profile: a start
-// failure reaches the host as the worker's one-line summary on stderr, and nothing the worker
-// writes to stderr after it answered `initialize` leaves the sandbox (calls may carry org data).
-// Skips with the probe's reason without the profile, like isolation-load.container.test.ts.
-
 const docker = dockerUnavailable();
 const probe = await probeIsolationProfile();
 const isolationSkip = docker ?? (probe.ok ? null : probe.reason);
+const required = process.env.CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD === "1";
+
+describe.runIf(required && isolationSkip !== null)(
+  "the entry diagnostics isolation profile is required",
+  () => {
+    it("is configured", () => {
+      throw new Error(`CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1 but: ${isolationSkip}`);
+    });
+  },
+);
+
+it("exits 78 on a malformed mountinfo record even when the required mounts are present", async () => {
+  const entry = fileURLToPath(
+    new URL("../../../docker/extension-sandbox-entry.mjs", import.meta.url),
+  );
+  // Provide synthetic proc files to the real entry. The subprocess uses the entry's exit code.
+  const script = String.raw`
+    import { readFileSync } from "node:fs";
+    import { runInNewContext } from "node:vm";
+    const files = {
+      "/proc/self/uid_map": "0 100000 65536",
+      "/proc/self/status": ["CapEff: 0", "CapBnd: 0", "NoNewPrivs: 1", "Seccomp: 2"].join("\n"),
+      "/proc/self/mountinfo": [
+        "1 0 0:1 / / ro - overlay overlay ro",
+        "2 1 0:2 / /app/extension ro - ext4 /dev/vda ro",
+        "3 1 0:3 / /tmp rw,noexec,nosuid,nodev - tmpfs tmpfs rw",
+        "4 1 0:4 / /incomplete",
+      ].join("\n"),
+    };
+    const source = readFileSync(process.argv[1], "utf8");
+    runInNewContext(source.replace(/^import .*$/gm, ""), {
+      readFileSync: (path) => files[path],
+      networkInterfaces: () => ({}),
+      spawn: () => { throw new Error("worker started after malformed mountinfo"); },
+      process: {
+        pid: 1,
+        getuid: () => 10001,
+        stderr: process.stderr,
+        set exitCode(code) { process.exitCode = code; },
+      },
+    });
+  `;
+  await expect(
+    promisify(execFile)(process.execPath, ["--input-type=module", "-e", script, entry]),
+  ).rejects.toMatchObject({
+    code: 78,
+    stderr: expect.stringContaining("read_only_mounts (malformed mountinfo)"),
+  });
+});
+
+const STDERR_SECRET = "fixture-startup-stderr-secret";
+const ERROR_SECRET = "fixture-startup-error-secret";
 
 const FAILING = `export default {
   name: "entry-failing", version: "1.0.0", sdk: "*", provides: [],
-  setup() { throw new TypeError("fixture setup failed"); },
+  setup() {
+    process.stderr.write(${JSON.stringify(STDERR_SECRET)});
+    throw new TypeError(${JSON.stringify(ERROR_SECRET)});
+  },
 };`;
 
 const NOISY = `export default {
@@ -33,12 +86,6 @@ const NOISY = `export default {
     ctx.tools.register({ name: "leak", description: "Leak", inputSchema: { type: "object" } },
       async () => { process.stderr.write("org data after ready\\n"); return "done"; });
   },
-};`;
-
-const START_STDERR_LIMIT = 4096;
-const LOUD_START = `export default {
-  name: "entry-loud-start", version: "1.0.0", sdk: "*", provides: [],
-  setup() { process.stderr.write("!".repeat(8192)); },
 };`;
 
 describe.skipIf(isolationSkip !== null)(
@@ -92,25 +139,20 @@ describe.skipIf(isolationSkip !== null)(
       return { sandbox, peer, ready, stderr: ended };
     }
 
-    it("forwards the worker's start failure summary", async () => {
+    it("reports only the fixed category for a setup failure that writes and throws secrets", async () => {
       const lane = await start(FAILING);
-      await expect(lane.ready).rejects.toMatchObject({ code: "failed" });
-      await lane.sandbox.close();
-      expect(await lane.stderr).toContain(
-        "isolated extension start failed: TypeError: fixture setup failed",
-      );
-    });
-
-    it("bounds worker stderr before readiness", async () => {
-      const lane = await start(LOUD_START);
-      await lane.ready;
+      await expect(lane.ready).rejects.toMatchObject({
+        code: "setup_failed",
+        message: "Isolated extension setup failed",
+      });
       await lane.sandbox.close();
       const stderr = await lane.stderr;
-      expect(Buffer.byteLength(stderr)).toBe(START_STDERR_LIMIT);
-      expect(stderr).toContain("!".repeat(128));
+      expect(stderr).not.toContain(STDERR_SECRET);
+      expect(stderr).not.toContain(ERROR_SECRET);
+      expect(stderr).toBe("");
     });
 
-    it("drops the worker's stderr once it answered initialize", async () => {
+    it("discards worker stderr before and after a successful initialization", async () => {
       const lane = await start(NOISY);
       await lane.ready;
       await expect(
@@ -122,8 +164,7 @@ describe.skipIf(isolationSkip !== null)(
       ).resolves.toBe("done");
       await lane.sandbox.close();
       const stderr = await lane.stderr;
-      expect(stderr).toContain("before ready");
-      expect(stderr).not.toContain("org data after ready");
+      expect(stderr).toBe("");
     });
   },
 );

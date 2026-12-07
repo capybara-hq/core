@@ -6,19 +6,23 @@ const USER = 10001;
 const MEMORY = 192 * 1024 * 1024;
 const SCRATCH = 16 * 1024 * 1024;
 const WORKER = "/app/dist/extensions/isolated/child.js";
-/** The most worker stderr forwarded while it starts: its start failure summary fits easily. */
-const START_STDERR_BYTES = 4096;
 /** The most characters of observed values a failed check reports. */
 const OBSERVED_CHARS = 240;
 
 const read = (path) => readFileSync(path, "utf8").trim();
+const READ_FAILURES = new Set(["ENOENT", "EACCES", "EPERM", "EIO"]);
+const readFailure = (error) =>
+  `read failed: ${READ_FAILURES.has(error?.code) ? error.code : "unavailable"}`;
+const scalar = (value, pattern) =>
+  value === undefined ? "absent" : pattern.test(value) ? value : "invalid";
+const count = (value) => scalar(value, /^(?:[0-9]{1,20}|max|unlimited)$/);
 
 /** A file several checks share, read under the name of the first check that needs it. */
 function readFor(name, path) {
   try {
     return read(path);
   } catch (error) {
-    throw new IsolationCheckError(name, `read failed: ${error?.code ?? "error"}`);
+    throw new IsolationCheckError(name, readFailure(error));
   }
 }
 
@@ -41,15 +45,33 @@ function check(name, verify) {
     result = verify();
   } catch (error) {
     if (error instanceof IsolationCheckError) throw error;
-    throw new IsolationCheckError(name, `read failed: ${error?.code ?? "error"}`);
+    throw new IsolationCheckError(name, readFailure(error));
   }
   if (!result.ok) throw new IsolationCheckError(name, result.observed);
 }
 
 const statusLine = (status, field) =>
-  new RegExp(`^${field}:\\s+(.*)$`, "m").exec(status)?.[1]?.trim() ?? "absent";
-const limitLine = (limits, name) =>
-  new RegExp(`^${name}\\s+(\\S+)\\s+(\\S+)`, "m").exec(limits)?.slice(1).join("/") ?? "absent";
+  scalar(
+    new RegExp(`^${field}:[ \t]+([^\n]*)$`, "m").exec(status)?.[1]?.trim(),
+    /^[0-9a-f]{1,16}$/,
+  );
+const limitLine = (limits, name) => {
+  const values = new RegExp(`^${name}s+(S+)s+(S+)`, "m").exec(limits);
+  return values === null ? "absent" : `${count(values[1])}/${count(values[2])}`;
+};
+
+function mountOptionsOf(mountinfo) {
+  return new Map(
+    mountinfo.split("\n").map((line) => {
+      const fields = line.split(" ");
+      const separator = fields.indexOf("-", 6);
+      if (!fields[4] || !fields[5] || separator < 6 || fields.length < separator + 4) {
+        throw new IsolationCheckError("read_only_mounts", "malformed mountinfo");
+      }
+      return [fields[4], fields[5].split(",")];
+    }),
+  );
+}
 
 function verifySandbox() {
   check("user_namespace", () => {
@@ -79,27 +101,27 @@ function verifySandbox() {
     return { ok: external.length === 0, observed: `external addresses=${external.length}` };
   });
 
-  const mountOptions = new Map(
-    readFor("read_only_mounts", "/proc/self/mountinfo")
-      .split("\n")
-      .map((line) => {
-        const fields = line.split(" ");
-        return [fields[4], fields[5]?.split(",") ?? []];
-      }),
-  );
-  const flags = (point) => mountOptions.get(point)?.join(",") ?? "absent";
+  const mountOptions = mountOptionsOf(readFor("read_only_mounts", "/proc/self/mountinfo"));
+  const mode = (point) => {
+    const flags = mountOptions.get(point);
+    return flags === undefined ? "absent" : flags.includes("ro") ? "ro" : "not-ro";
+  };
   check("read_only_mounts", () => ({
     ok: mountOptions.get("/")?.includes("ro") && mountOptions.get("/app/extension")?.includes("ro"),
-    observed: `/=${flags("/")} /app/extension=${flags("/app/extension")}`,
+    observed: `/=${mode("/")} /app/extension=${mode("/app/extension")}`,
   }));
   check("tmp_mount", () => {
     const fs = statfsSync("/tmp");
+    const flags = mountOptions.get("/tmp") ?? [];
+    const required = ["noexec", "nosuid", "nodev"];
     return {
       ok:
-        ["noexec", "nosuid", "nodev"].every((flag) => mountOptions.get("/tmp")?.includes(flag)) &&
+        required.every((flag) => flags.includes(flag)) &&
         fs.type === 0x01021994 &&
         fs.bsize * fs.blocks <= SCRATCH,
-      observed: `flags=${flags("/tmp")} type=0x${fs.type.toString(16)} bytes=${fs.bsize * fs.blocks}`,
+      observed:
+        `${required.map((flag) => `${flag}=${flags.includes(flag)}`).join(" ")} ` +
+        `tmpfs=${fs.type === 0x01021994} bytes=${count(String(fs.bsize * fs.blocks))}`,
     };
   });
 
@@ -109,18 +131,23 @@ function verifySandbox() {
     const bytes = Number(max);
     return {
       ok: bytes > 0 && bytes <= MEMORY && swap === "0",
-      observed: `memory.max=${max} memory.swap.max=${swap}`,
+      observed: `memory.max=${count(max)} memory.swap.max=${count(swap)}`,
     };
   });
   check("process_limit", () => {
     const max = read("/sys/fs/cgroup/pids.max");
     const processes = Number(max);
-    return { ok: processes > 1 && processes <= 32, observed: `pids.max=${max}` };
+    return { ok: processes > 1 && processes <= 32, observed: `pids.max=${count(max)}` };
   });
   check("cpu_limit", () => {
     const raw = read("/sys/fs/cgroup/cpu.max");
-    const [quota, period] = raw.split(/\s+/).map(Number);
-    return { ok: quota > 0 && period > 0 && quota * 2 <= period, observed: `cpu.max=${raw}` };
+    const [rawQuota, rawPeriod] = raw.split(/\s+/);
+    const quota = Number(rawQuota);
+    const period = Number(rawPeriod);
+    return {
+      ok: quota > 0 && period > 0 && quota * 2 <= period,
+      observed: `cpu.max=${count(rawQuota)} ${count(rawPeriod)}`,
+    };
   });
   const limits = readFor("open_files", "/proc/self/limits");
   check("open_files", () => ({
@@ -133,36 +160,13 @@ function verifySandbox() {
   }));
 }
 
-/**
- * Forwards the worker's stderr until it is ready, bounded: the worker writes its start failure
- * summary there before it answers. Its first protocol output (the answer to `initialize`) ends
- * forwarding after the current poll phase, so stderr written before that answer still passes;
- * everything later, when calls may carry org data, is drained unread.
- */
-function forwardStartErr(child) {
-  let left = START_STDERR_BYTES;
-  let open = true;
-  child.stderr.on("data", (chunk) => {
-    if (!open || left <= 0) return;
-    const part = chunk.subarray(0, left);
-    left -= part.length;
-    process.stderr.write(part);
-  });
-  // Observe only. The original pipe forwards every byte of the first chunk and later chunks.
-  child.stdout.once("data", () => {
-    setImmediate(() => {
-      open = false;
-    });
-  });
-}
-
 function supervise() {
   verifySandbox();
   const child = spawn(process.execPath, [WORKER], {
     env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/tmp", TMPDIR: "/tmp" },
-    stdio: ["pipe", "pipe", "pipe"],
+    // A worker can access startup config and connection data before it answers initialize.
+    stdio: ["pipe", "pipe", "ignore"],
   });
-  forwardStartErr(child);
   // PID 1 exits on transport loss, so a child cannot keep its namespace alive by ignoring EOF.
   const stop = (code) => {
     child.kill("SIGKILL");
@@ -187,7 +191,7 @@ try {
   const detail =
     error instanceof IsolationCheckError
       ? `: ${error.check}${error.observed ? ` (${String(error.observed).slice(0, OBSERVED_CHARS)})` : ""}`
-      : `: ${error?.name ?? "error"} before the worker started`;
+      : ": startup_check (unavailable)";
   process.stderr.write(
     `The extension sandbox failed its mandatory Linux isolation check${detail}.\n`,
   );

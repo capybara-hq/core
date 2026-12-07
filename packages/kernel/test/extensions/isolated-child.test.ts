@@ -4,10 +4,7 @@ import { join } from "node:path";
 import { Kysely } from "kysely";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChildBrokerCall } from "../../src/extensions/isolated/child-protocol.js";
-import {
-  createChildSession,
-  startFailureSummary,
-} from "../../src/extensions/isolated/child-session.js";
+import { createChildSession } from "../../src/extensions/isolated/child-session.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 
 let root: string | undefined;
@@ -98,7 +95,7 @@ it("keeps bootstrap separate from invocation and rejects writable setup capabili
   `);
   await expect(
     handle("initialize", { ...initialize, mode: "registration" }, signal),
-  ).rejects.toThrow("outside an invocation");
+  ).rejects.toMatchObject({ code: "setup_failed" });
   expect(broker).not.toHaveBeenCalled();
   await expect(handle("initialize", initialize, signal)).rejects.toThrow("already");
 });
@@ -112,7 +109,9 @@ it("refuses policy hook registration and a database endpoint outside an org lane
     }
   `);
   try {
-    await expect(first.handle("initialize", initialize, signal)).rejects.toThrow("Policy hooks");
+    await expect(first.handle("initialize", initialize, signal)).rejects.toMatchObject({
+      code: "initialization_failed",
+    });
   } finally {
     if (root) await rm(root, { recursive: true, force: true });
   }
@@ -126,7 +125,7 @@ it("refuses policy hook registration and a database endpoint outside an org lane
       },
       signal,
     ),
-  ).rejects.toThrow("organization lane");
+  ).rejects.toMatchObject({ code: "initialization_failed" });
   if (root) await rm(root, { recursive: true, force: true });
   // the gate authenticates upstream: an endpoint carrying a password is refused outright
   const third = await fixture("export default {}");
@@ -141,7 +140,7 @@ it("refuses policy hook registration and a database endpoint outside an org lane
       },
       signal,
     ),
-  ).rejects.toThrow(/invalid input|Invalid input/);
+  ).rejects.toMatchObject({ code: "initialization_failed" });
 });
 
 it("expires broker authority when the callback returns", async () => {
@@ -393,32 +392,18 @@ it("refuses ctx.db in a call that runs without an organization", async () => {
   ).toMatchObject({ sql: expect.stringContaining("runs without an organization") });
 });
 
-it("reports why a start failed in one bounded line", async () => {
-  const report = vi.fn();
-  const { handle } = await fixture(
-    `export default {
+it("returns a fixed category when extension setup throws a secret", async () => {
+  const secret = "fixture-setup-secret";
+  const { handle } = await fixture(`
+    export default {
       name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
-      setup() { throw new TypeError("bad\\u0007setup " + "x".repeat(400)); }
-    };`,
-    undefined,
-    { report },
-  );
-  await expect(handle("initialize", initialize, signal)).rejects.toThrow(TypeError);
-  expect(report).toHaveBeenCalledOnce();
-  const line = report.mock.calls[0]?.[0] as string;
-  expect(line).toMatch(/^isolated extension start failed: TypeError: bad setup x+…\n$/);
-  expect(line.length).toBeLessThan(400);
-  expect(startFailureSummary("plain\nvalue")).toBe(
-    "isolated extension start failed: thrown string: plain value\n",
-  );
-  expect(startFailureSummary({ message: "shaped" })).toBe(
-    "isolated extension start failed: thrown Object: shaped\n",
-  );
-  expect(startFailureSummary(Object.create(null))).toBe(
-    "isolated extension start failed: thrown object\n",
-  );
-  expect(startFailureSummary(42)).toBe("isolated extension start failed: thrown number: 42\n");
-  expect(startFailureSummary(null)).toBe("isolated extension start failed: null\n");
+      setup() { throw new TypeError(${JSON.stringify(secret)}); }
+    };
+  `);
+  await expect(handle("initialize", initialize, signal)).rejects.toMatchObject({
+    code: "setup_failed",
+    message: "Isolated extension setup failed",
+  });
 });
 
 it("keeps the setup handle inspectable and a Kysely instance outside a call", async () => {
