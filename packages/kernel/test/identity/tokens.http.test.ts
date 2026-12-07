@@ -7,6 +7,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import type { ApiTokenService } from "../../src/identity/api-tokens.js";
+import { sha256Hex } from "../../src/identity/hash.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
 import type { OrgRole } from "../../src/orgs/roles.js";
@@ -194,6 +195,76 @@ describe("个人访问令牌", () => {
       payload: { name: "x", expiresAt: future() },
     });
     expect(ok.statusCode).toBe(201);
+  });
+
+  it("audits personal token creation and revocation without leaking token plaintext or hash", async () => {
+    const req = await session("owner");
+    const expiresAt = "2099-01-01T00:00:00.000Z";
+    const res = await req({
+      method: "POST",
+      url: "/api/v1/me/tokens",
+      payload: { name: "deploy-cli", expiresAt },
+    });
+    expect(res.statusCode).toBe(201);
+    const { token, record } = res.json() as { token: string; record: { id: string } };
+    const tokenHash = sha256Hex(token);
+
+    // Revoking by another account fails and writes no audit event.
+    const otherReq = await session("other");
+    expect(
+      (await otherReq({ method: "DELETE", url: `/api/v1/me/tokens/${record.id}` })).statusCode,
+    ).toBe(404);
+
+    // Revoking by the owner succeeds and writes account.token_revoked; a second revoke writes none.
+    expect(
+      (await req({ method: "DELETE", url: `/api/v1/me/tokens/${record.id}` })).statusCode,
+    ).toBe(204);
+    expect(
+      (await req({ method: "DELETE", url: `/api/v1/me/tokens/${record.id}` })).statusCode,
+    ).toBe(404);
+
+    const rows = await sql<{
+      actor_account_id: string | null;
+      org_id: string | null;
+      action: string;
+      target: string | null;
+      detail: unknown;
+    }>`
+      SELECT actor_account_id, org_id, action, target, detail
+      FROM capybara.audit_events
+      WHERE target = ${record.id}
+      ORDER BY id`.execute(raw);
+
+    expect(rows.rows).toEqual([
+      {
+        actor_account_id: owner.id,
+        org_id: null,
+        action: "account.token_created",
+        target: record.id,
+        detail: {
+          tokenId: record.id,
+          name: "deploy-cli",
+          scope: "personal",
+          expiresAt,
+        },
+      },
+      {
+        actor_account_id: owner.id,
+        org_id: null,
+        action: "account.token_revoked",
+        target: record.id,
+        detail: {
+          tokenId: record.id,
+          name: "deploy-cli",
+          scope: "personal",
+          expiresAt,
+        },
+      },
+    ]);
+    const serialized = JSON.stringify(rows.rows);
+    expect(serialized).not.toContain(token);
+    expect(serialized).not.toContain(token.slice("cap_pat_".length));
+    expect(serialized).not.toContain(tokenHash);
   });
 });
 

@@ -80,16 +80,28 @@ export class ApiTokenService {
     await lockAccountForAdmission(this.db, accountId);
     validate(input);
     // org-filter: deployment-wide account token write with a null org_id.
-    return asPlatform("Create the account's personal token without an org", () =>
-      this.insertToken("personal", {
+    return asPlatform("Create the account's personal token without an org", async () => {
+      const created = await this.insertToken("personal", {
         account_id: accountId,
         org_id: null,
         role: null,
         name: input.name,
         created_by: accountId,
         expires_at: input.expiresAt ?? null,
-      }),
-    );
+      });
+      await audit(this.db.db, {
+        actorAccountId: accountId,
+        action: "account.token_created",
+        target: created.record.id,
+        detail: {
+          tokenId: created.record.id,
+          name: created.record.name,
+          scope: "personal",
+          expiresAt: created.record.expiresAt ? created.record.expiresAt.toISOString() : null,
+        },
+      });
+      return created;
+    });
   }
 
   async createService(
@@ -225,18 +237,35 @@ export class ApiTokenService {
   /** Revokes a token (in the context's transaction when there is one); missing, revoked or out of scope → `token.not_found`. */
   // org-filter: scoped() filters a service token by org_id and a personal one (org_id null) by
   // account_id
+  @Transactional()
   async revoke(id: string, scope: Scope): Promise<void> {
     const write = () =>
       this.scoped(this.db.updateTable("api_tokens").set({ revoked_at: sql<Date>`now()` }), scope)
         .where("id", "=", id)
         .where("revoked_at", "is", null)
+        .returning(["id", "name", "expires_at"])
         .executeTakeFirst();
-    // org-filter: deployment-wide account token revocation for personal tokens.
-    const r =
-      "accountId" in scope
-        ? await asPlatform("Revoke an account's personal token", write)
-        : await write();
-    if (r.numUpdatedRows === 0n) throw new ApiError("token.not_found", "Token not found");
+    if ("accountId" in scope) {
+      // org-filter: deployment-wide account token revocation for personal tokens.
+      await asPlatform("Revoke an account's personal token", async () => {
+        const revoked = await write();
+        if (!revoked) throw new ApiError("token.not_found", "Token not found");
+        await audit(this.db.db, {
+          actorAccountId: scope.accountId,
+          action: "account.token_revoked",
+          target: revoked.id,
+          detail: {
+            tokenId: revoked.id,
+            name: revoked.name,
+            scope: "personal",
+            expiresAt: revoked.expires_at ? revoked.expires_at.toISOString() : null,
+          },
+        });
+      });
+      return;
+    }
+    const revoked = await write();
+    if (!revoked) throw new ApiError("token.not_found", "Token not found");
   }
 
   /** Revokes the org's service tokens (in the context's transaction when there is one). */

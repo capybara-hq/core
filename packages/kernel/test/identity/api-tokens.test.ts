@@ -7,6 +7,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import type { ApiError } from "../../src/errors.js";
 import type { ApiTokenService } from "../../src/identity/api-tokens.js";
+import { sha256Hex } from "../../src/identity/hash.js";
 import { truncateTables } from "../helpers/db.js";
 import { apiTokensFor, inTransaction } from "../helpers/identity.js";
 
@@ -153,6 +154,48 @@ describe("ApiTokenService personal", () => {
     await svc.revokeAllPersonal(acc);
     expect(await svc.authenticate(t1.token)).toBeNull();
     expect(await svc.authenticate(t2.token)).toBeNull();
+  });
+
+  it("writes platform audit events on createPersonal and personal revoke without token plaintext or hash", async () => {
+    const acc = await account();
+    const { token, record } = await svc.createPersonal(acc, { name: "laptop" });
+    await svc.revoke(record.id, { accountId: acc });
+    const rows = await db
+      .selectFrom("audit_events")
+      .select(["actor_account_id", "org_id", "action", "target", "detail"])
+      .where("target", "=", record.id)
+      .orderBy("id")
+      .execute();
+    expect(rows).toEqual([
+      {
+        actor_account_id: acc,
+        org_id: null,
+        action: "account.token_created",
+        target: record.id,
+        detail: {
+          tokenId: record.id,
+          name: "laptop",
+          scope: "personal",
+          expiresAt: null,
+        },
+      },
+      {
+        actor_account_id: acc,
+        org_id: null,
+        action: "account.token_revoked",
+        target: record.id,
+        detail: {
+          tokenId: record.id,
+          name: "laptop",
+          scope: "personal",
+          expiresAt: null,
+        },
+      },
+    ]);
+    const serialized = JSON.stringify(rows);
+    expect(serialized).not.toContain(token);
+    expect(serialized).not.toContain(token.slice("cap_pat_".length));
+    expect(serialized).not.toContain(sha256Hex(token));
   });
 });
 
