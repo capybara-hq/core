@@ -275,8 +275,10 @@ export class PreviewerRegistry {
   /**
    * Sets the org's order: `items` first in the given order (with their `disabled`), the rest after
    * them in provider order. An item naming no previewer of an enabled extension, or named twice →
-   * 400 `validation_failed`. Only rows of previewers this replica knows are replaced: rows of an
-   * extension that is disabled now (or not loaded here yet) keep their order and `disabled`.
+   * 400 `validation_failed`. Only rows of previewers currently available here are replaced. Rows of a
+   * paused, disabled or unloaded extension retain their positions and `disabled` flags. If a
+   * retained position ties with a newly assigned one when the provider returns, the order in
+   * which the providers registered their previewers breaks the tie.
    * Audited as `org.file_previewers.updated`.
    */
   async put(

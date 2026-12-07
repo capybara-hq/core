@@ -35,9 +35,14 @@ export function useModelProblem(r: OrgReadiness | null | undefined): string | nu
   if (r?.modelProvider !== "no_models" || r.unusableProviders.length === 0) return null;
   const parts = r.unusableProviders.map((p) => {
     const provider = extensionLabel({ name: p.provider, displayName: p.displayName }, lang);
-    return p.reason === "list_failed"
-      ? t("listFailed", { provider, cause: t(`cause.${CAUSE[p.errorKind] ?? "failed"}`) })
-      : t("noChatModels", { provider });
+    switch (p.reason) {
+      case "list_failed":
+        return t("listFailed", { provider, cause: t(`cause.${CAUSE[p.errorKind] ?? "failed"}`) });
+      case "platform_paused":
+        return t("platformPaused", { provider });
+      default:
+        return t("noChatModels", { provider });
+    }
   });
   return parts.join(t("separator"));
 }

@@ -4418,6 +4418,7 @@
       "purposes": "Purpose defaults"
     },
     "serviceStatus": {
+      "platformPaused": "Paused by the platform",
       "modelCount": "{count, plural, one {# model} other {# models}}",
       "orgConfigured": "Orgs configure their own",
       "connectionFailed": "Connection failed"
@@ -7075,6 +7076,7 @@
       "waitingForOrgAdmin": "Waiting for an org admin to set up a model service",
       "problem": {
         "listFailed": "{provider} could not list its models ({cause})",
+        "platformPaused": "{provider} is paused by the platform",
         "noChatModels": "{provider} has no chat model available",
         "separator": "; ",
         "cause": {

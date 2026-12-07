@@ -426,6 +426,8 @@ export interface ProviderStatus<
   provider: string;
   plugin: string;
   status: State;
+  /** In the platform inventory, false when this provider is paused for runtime use. */
+  available?: false;
   /** The kernel's diagnostic for a failed list. */
   error?: string;
   errorKind?: ListErrorKind;
@@ -555,16 +557,26 @@ export class ProviderRegistry {
 
   /**
    * Whether a model provider is usable in `orgId` (org readiness, web-order spec §3.8,
-   * `ReadinessService`), from extension state, the org's switches and its config only: never calls
+   * `ReadinessService`), from extension state, platform policy, org switches and config: never calls
    * a vendor, so a provider whose vendor is down still counts. True when a provider loaded on this
    * replica is enabled in `orgId` with a valid effective config there.
    */
   async hasProvider(orgId: string): Promise<boolean> {
     const on = await this.enablement.enabledIn(orgId);
     for (const p of this.providers()) {
-      if (on.has(p.plugin) && (await this.target(p, orgId, on)).ok) return true;
+      if (
+        on.has(p.plugin) &&
+        (await this.platformAllows(p.plugin)) &&
+        (await this.target(p, orgId, on)).ok
+      )
+        return true;
     }
     return false;
+  }
+
+  /** Platform item policy only. Callers also check extension admission and org eligibility. */
+  platformAllows(provider: string): Promise<boolean> {
+    return this.availability.allows("model-provider", provider);
   }
 
   /** One implementation per plugin, in the order plugins first appear; another major is ignored. */
@@ -801,52 +813,61 @@ export class ProviderRegistry {
    * model listing fails (including passing `models.listTimeoutMs`) gets `error` with empty
    * `models` without affecting the others, and is not asked again for
    * {@link LIST_FAILURE_TTL_SECONDS} seconds. For an org only the providers it enabled are
-   * listed (one it did not enable is absent); one that needs configuration there gets `needs_config`. The
+   * listed, subject to platform policy; one that needs configuration there gets `needs_config`. The
    * platform view of a provider whose platform config leaves a required overridable field empty
    * gets `org_configured`. `error` is only the kernel's own English message (the upstream error
-   * text is never exposed; it goes to a warn log). No disabled list applied.
+   * text is never exposed; it goes to a warn log). The platform inventory still lists a paused
+   * provider's models for administration. No disabled list applied.
    */
   private statuses(orgId: string): Promise<ProviderStatus<OrgProviderState>[]>;
   private statuses(orgId: string | undefined): Promise<ProviderStatus[]>;
   private async statuses(orgId: string | undefined): Promise<ProviderStatus[]> {
     const on = orgId === undefined ? new Set<string>() : await this.enablement.enabledIn(orgId);
-    const registered = this.providers().filter((p) => orgId === undefined || on.has(p.plugin));
-    const available = await Promise.all(
-      registered.map((p) => this.availability.allows("model-provider", p.plugin)),
+    const eligible = this.providers().filter((p) => orgId === undefined || on.has(p.plugin));
+    const registered = await Promise.all(
+      eligible.map(async (p) => ({ p, available: await this.platformAllows(p.plugin) })),
     );
-    const providers = registered.filter((_, i) => available[i]);
+    const providers = registered.filter(({ available }) => orgId === undefined || available);
     const settled = await Promise.allSettled(
-      providers.map(async (p): Promise<KernelModelInfo[] | "org_configured" | "needs_config"> => {
-        const t = await this.target(p, orgId, on);
-        if (!t.ok) {
-          // an org's providers are filtered to the enabled ones above
-          if (t.reason === "not_enabled") throw new Error(`${p.plugin} is not enabled here`);
-          return t.reason;
-        }
-        const failed = listFailedKey(p, t.hash);
-        // a provider that failed just now: mark it error for a while without waiting on it (each
-        // provider has its own time limit too)
-        // the marker holds the failure's kind, so the views report it while they skip the call
-        const recent = await this.kv.get(failed);
-        if (recent !== null) throw new ProviderListError(p.plugin, listErrorKindOf(recent));
-        try {
-          return await this.models(p, t);
-        } catch (err) {
-          if (err instanceof ProviderListError) {
-            const kind = listErrorKindOf(err.cause);
-            await this.kv.set(failed, kind, "EX", LIST_FAILURE_TTL_SECONDS);
+      providers.map(
+        async ({ p }): Promise<KernelModelInfo[] | "org_configured" | "needs_config"> => {
+          const t = await this.target(p, orgId, on);
+          if (!t.ok) {
+            // an org's providers are filtered to the enabled ones above
+            if (t.reason === "not_enabled") throw new Error(`${p.plugin} is not enabled here`);
+            return t.reason;
           }
-          throw err;
-        }
-      }),
+          const failed = listFailedKey(p, t.hash);
+          // a provider that failed just now: mark it error for a while without waiting on it (each
+          // provider has its own time limit too)
+          // the marker holds the failure's kind, so the views report it while they skip the call
+          const recent = await this.kv.get(failed);
+          if (recent !== null) throw new ProviderListError(p.plugin, listErrorKindOf(recent));
+          try {
+            return await this.models(p, t);
+          } catch (err) {
+            if (err instanceof ProviderListError) {
+              const kind = listErrorKindOf(err.cause);
+              await this.kv.set(failed, kind, "EX", LIST_FAILURE_TTL_SECONDS);
+            }
+            throw err;
+          }
+        },
+      ),
     );
     return settled.map((r, i): ProviderStatus => {
-      const provider = (providers[i] as { plugin: string }).plugin;
+      const { p, available } = providers[i] as (typeof providers)[number];
+      const provider = p.plugin;
+      const base = {
+        provider,
+        plugin: provider,
+        ...(available ? {} : { available: false as const }),
+      };
       if (r.status === "fulfilled") {
         if (typeof r.value === "string") {
-          return { provider, plugin: provider, status: r.value, models: [] };
+          return { ...base, status: r.value, models: [] };
         }
-        return { provider, plugin: provider, status: "ok", models: r.value };
+        return { ...base, status: "ok", models: r.value };
       }
       this.log?.warn("model provider listModels failed; skipped", { provider, err: r.reason });
       const error =
@@ -856,7 +877,7 @@ export class ProviderRegistry {
       const errorKind = listErrorKindOf(
         r.reason instanceof ProviderListError ? r.reason.cause : r.reason,
       );
-      return { provider, plugin: provider, status: "error", error, errorKind, models: [] };
+      return { ...base, status: "error", error, errorKind, models: [] };
     });
   }
 
@@ -879,6 +900,8 @@ export class ProviderRegistry {
         t.call,
         budgets && ((site) => budgets.check(orgId, site)),
         async (model) => {
+          // Lookup keeps paused providers out of selection and lets the runtime pick its fallback.
+          // A bound provider can outlive that lookup, so check again before each invocation.
           await this.assertProviderAvailable(ref.provider);
           await this.assertModelEnabled(orgId, ref.provider, model);
         },
@@ -953,8 +976,11 @@ export class ProviderRegistry {
   }
 
   private async assertProviderAvailable(provider: string): Promise<void> {
-    if (!(await this.availability.allows("model-provider", provider))) {
-      throw new ApiError("agent.model_unavailable", `Model provider ${provider} is unavailable`);
+    if (!(await this.platformAllows(provider))) {
+      throw new ApiError(
+        "agent.model_unavailable",
+        `The platform administrator turned off model provider ${provider}`,
+      );
     }
   }
 

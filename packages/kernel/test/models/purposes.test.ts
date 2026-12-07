@@ -751,9 +751,11 @@ describe("purpose availability for a member", () => {
       });
       expect(r.statusCode, r.body).toBe(200);
     };
+    expect(find(await list(ent, adminUrl()), "image")?.unsetWarning).not.toBeNull();
     await setAvailable(false);
     try {
       expect(await imageAvailable(alice)).toBe(false);
+      expect(find(await list(ent, adminUrl()), "image")?.unsetWarning).toBeNull();
       await expect(
         withOrgScope(orgId, () =>
           generate(

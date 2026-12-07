@@ -521,13 +521,36 @@ it("hides a paused platform provider from list and dispatch and restores saved p
     url,
     payload: {
       items: [
-        { plugin: "preview-fake", id: "docx-page", disabled: true },
+        { plugin: "preview-fake", id: "docx-page", disabled: false },
+        { plugin: "preview-fake", id: "html-page", disabled: true },
         { plugin: "preview-fake", id: "docx", disabled: false },
       ],
     },
   });
   expect(put.statusCode, put.body).toBe(200);
   expect((await preview(docx, "docx")).statusCode).toBe(200);
+
+  const libraryId = await seedLibraryFile(
+    k.app,
+    orgId,
+    ownerId,
+    { name: "paused.docx", bytes: Buffer.from("PK"), contentType: DOCX },
+    { status: "ready" },
+  );
+  const minted = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/ui/embeds/preview-fake/docx-embed/token`,
+    payload: { fileId: libraryId },
+  });
+  expect(minted.statusCode, minted.body).toBe(200);
+  const { token } = minted.json() as { token: string };
+  const embedClaims = () =>
+    k.http.inject({
+      method: "GET",
+      url: "/plugins/preview-fake/ui/claims",
+      headers: { authorization: `Bearer ${token}` },
+    });
+  expect((await embedClaims()).statusCode).toBe(200);
 
   await setAvailable(false);
   try {
@@ -536,13 +559,11 @@ it("hides a paused platform provider from list and dispatch and restores saved p
     expect(read.json()).toEqual({ items: [] });
     expect((await previewers(docx)).body.previewers).toEqual([]);
     expect(errCode(await preview(docx, "docx"))).toBe("ui.not_found");
-    const libraryId = await seedLibraryFile(
-      k.app,
-      orgId,
-      ownerId,
-      { name: "paused.docx", bytes: Buffer.from("PK"), contentType: DOCX },
-      { status: "ready" },
-    );
+    const saved = await owner({ method: "PUT", url, payload: { items: [] } });
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(saved.json()).toEqual({ items: [] });
+    const revoked = await embedClaims();
+    expect(revoked.statusCode, revoked.body).toBe(401);
     const prefix = `/api/v1/orgs/${orgId}/files/${libraryId}`;
     const listed = await owner({ method: "GET", url: `${prefix}/previewers` });
     expect(listed.json()).toEqual({ previewers: [] });
@@ -556,6 +577,7 @@ it("hides a paused platform provider from list and dispatch and restores saved p
   }
   const restored = await other({ method: "GET", url });
   expect(restored.json()).toEqual(put.json());
-  expect((await previewers(docx)).body.previewers.map((p) => p.id)).toEqual(["docx"]);
+  expect((await previewers(docx)).body.previewers.map((p) => p.id)).toEqual(["docx-page", "docx"]);
+  expect((await embedClaims()).statusCode).toBe(200);
   expect((await preview(docx, "docx")).statusCode).toBe(200);
 });

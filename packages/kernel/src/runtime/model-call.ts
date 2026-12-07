@@ -2710,6 +2710,8 @@ async function ladder(
           retryable: f.retryable,
           error: f.message,
         });
+        // Only resolution failures can skip to the fallback here. If the provider was paused
+        // after resolution, the invocation guard refuses the selected attempt without a fallback.
         if (
           !resolved &&
           !rung.fallback &&

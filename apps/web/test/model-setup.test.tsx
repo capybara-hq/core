@@ -398,6 +398,26 @@ describe("setup steps while providers are on but give no model (no_models)", () 
     );
   });
 
+  it("a provider paused by the platform explains the pause to an org admin", () => {
+    renderFrame(
+      shellOf(orgAdmin, {
+        readiness: {
+          ...NO_CHAT,
+          unusableProviders: [
+            { provider: "model-x", displayName: null, orgCanFix: false, reason: "platform_paused" },
+          ],
+        },
+      }),
+    );
+    const step = modelStep();
+    expect(within(step).queryByRole("link")).toBeNull();
+    expect(within(step).getByText(zh.setupLayout.model.needsDeploymentAdmin)).toBeTruthy();
+    const reason = zh.setupLayout.model.problem.platformPaused.replace("{provider}", "model-x");
+    expect(
+      within(step).getByText(zh.chat.setup.model.noModelsAskAdmin.replace("{problem}", reason)),
+    ).toBeTruthy();
+  });
+
   it("no chat model on in the org: a member waits for an org admin; English names the provider by id without a display name", () => {
     renderFrame(shellOf(member, { readiness: NO_CHAT }));
     const step = modelStep();

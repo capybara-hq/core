@@ -690,6 +690,43 @@ describe("org config copies", () => {
   });
 });
 
+it("explains why a paused provider is unavailable and keeps its model inventory visible to the super admin", async () => {
+  for (const provider of ["model-fake-b", "model-copy-fail", "model-org-key"]) {
+    await ok(owner, "PUT", `/api/v1/orgs/${org1}/extensions/${provider}`, { enabled: false });
+  }
+  expect((await platformDisable("model-fake", { disable: ["fake-2"] })).statusCode).toBe(200);
+  const path = "/api/v1/admin/capability-availability/model-provider/model-fake";
+  await ok(ent, "PUT", path, { enabled: false });
+  try {
+    const [readiness, inventory] = await Promise.all([
+      admin({ method: "GET", url: `/api/v1/orgs/${org1}/readiness` }),
+      ent({ method: "GET", url: "/api/v1/admin/models" }),
+    ]);
+    expect(readiness.statusCode, readiness.body).toBe(200);
+    expect(inventory.statusCode, inventory.body).toBe(200);
+    expect
+      .soft(await withOrgScope(org1, () => k.app.get(ProviderRegistry).hasProvider(org1)))
+      .toBe(false);
+    expect.soft(readiness.json()).toMatchObject({
+      modelProvider: "no_models",
+      unusableProviders: [{ provider: "model-fake", reason: "platform_paused", orgCanFix: false }],
+    });
+    expect((inventory.json() as { providers: ProviderView[] }).providers).toContainEqual(
+      expect.objectContaining({
+        provider: "model-fake",
+        status: "ok",
+        available: false,
+        models: expect.arrayContaining([
+          expect.objectContaining({ id: "fake-1", disabled: false }),
+          expect.objectContaining({ id: "fake-2", disabled: true }),
+        ]),
+      }),
+    );
+  } finally {
+    await ok(ent, "PUT", path, { enabled: true });
+  }
+});
+
 it("enforces a paused provider at purpose resolution and model invocation and keeps child choices", async () => {
   const registry = k.app.get(ProviderRegistry);
   const purposes = k.app.get(ModelPurposesService);
@@ -701,6 +738,16 @@ it("enforces a paused provider at purpose resolution and model invocation and ke
   if (!bound.provider.embed) throw new Error("Expected the fake embedding implementation");
   const embed = bound.provider.embed;
   const id = await agentId(owner, org1, "Uses paused provider", FAKE_1);
+  const conv = await createConv(owner, org1, id);
+  const message = `/api/v1/orgs/${org1}/conversations/${conv}/messages`;
+  await ok(owner, "POST", message, { text: "echo:before pause" });
+  await waitForTerminal(db, conv, 1, 20_000);
+  const before = await eventsOf(db, conv);
+  expect(ofType(before, "run_finished")).toHaveLength(1);
+  const fallback = await agentId(owner, org1, "Uses fallback", FAKE_1, {
+    provider: "model-copy-fail",
+    model: "cf-1",
+  });
   await ok(admin, "PUT", `/api/v1/orgs/${org1}/model-purposes/title`, {
     target: { model: FAKE_1 },
   });
@@ -729,10 +776,17 @@ it("enforces a paused provider at purpose resolution and model invocation and ke
         ),
       ),
     ).rejects.toMatchObject({ code: "agent.model_unavailable" });
-    const events = await runOnce(org1, id);
+    await ok(owner, "POST", message, { text: "echo:after pause" });
+    await waitForTerminal(db, conv, 2, 20_000);
+    const events = (await eventsOf(db, conv)).slice(before.length);
     expect(ofType(events, "model_call")).toEqual([]);
     expect(ofType(events, "run_failed")).toMatchObject([
       { payload: { error: { code: "run.model_unavailable" } } },
+    ]);
+    const fallbackEvents = await runOnce(org1, fallback);
+    expect(ofType(fallbackEvents, "run_finished")).toHaveLength(1);
+    expect(ofType(fallbackEvents, "model_call")).toMatchObject([
+      { payload: { provider: "model-copy-fail", model: "cf-1", fallback: true } },
     ]);
   } finally {
     await setAvailable(true);

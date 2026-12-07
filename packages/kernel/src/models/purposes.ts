@@ -408,7 +408,7 @@ export class ModelPurposesService {
         ? await this.providers.listWithStatus()
         : await this.providers.listWithStatus(orgId);
     return statuses.flatMap((p) =>
-      p.status === "ok" ? p.models.filter((m) => m.disabled !== true) : [],
+      p.status === "ok" && p.available !== false ? p.models.filter((m) => m.disabled !== true) : [],
     );
   }
 

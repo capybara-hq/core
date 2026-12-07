@@ -8,6 +8,7 @@ export function useModelServiceStatus() {
   const t = useTranslations("models.serviceStatus");
   const te = useTranslations("extensions");
   return (provider: AdminProvider | OrgModelProvider): NonNullable<ItemListRow["status"]> => {
+    if (provider.available === false) return { label: t("platformPaused"), tone: "accent" };
     switch (provider.status) {
       case "ok":
         return { label: t("modelCount", { count: provider.models.length }) };

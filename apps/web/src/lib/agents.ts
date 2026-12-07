@@ -519,7 +519,7 @@ export type ModelListErrorKind =
 
 /**
  * A model provider that is on in the org but gives an agent no model to pick (readiness
- * `no_models`): its list failed (`errorKind`), or it lists no chat model that is on in the org.
+ * `no_models`): its list failed (`errorKind`), it lists no enabled chat model, or it is paused.
  * `orgCanFix`: an org admin can fix it on `/settings/models` (the org's own key, or switching a
  * chat model on), else only a super admin can on `/admin/models`.
  */
@@ -527,7 +527,10 @@ export type UnusableProvider = {
   provider: string;
   displayName: LocalizedName | null;
   orgCanFix: boolean;
-} & ({ reason: "list_failed"; errorKind: ModelListErrorKind } | { reason: "no_chat_models" });
+} & (
+  | { reason: "list_failed"; errorKind: ModelListErrorKind }
+  | { reason: "no_chat_models" | "platform_paused" }
+);
 
 export const OPTIONAL_STEP_IDS = [
   "members",
