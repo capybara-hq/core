@@ -11,6 +11,7 @@ import {
   SessionOnly,
   SuperAdmin,
 } from "../identity/principal.js";
+import { SessionStepUp } from "../identity/session-step-up.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import {
@@ -86,6 +87,7 @@ export class ExtensionPermissionsController {
     @Inject(ExtensionPermissions) private readonly permissions: ExtensionPermissions,
     @Inject(BrowserKillContainment) private readonly containment: BrowserKillContainment,
     @Inject(BrowserKillExposures) private readonly exposures: BrowserKillExposures,
+    @Inject(SessionStepUp) private readonly stepUp: SessionStepUp,
   ) {}
 
   /** Every install record with its admission decision, grants and placements. */
@@ -163,13 +165,15 @@ export class ExtensionPermissionsController {
   @Post("extension-permissions/:name/kills/:killId/contain")
   @SessionOnly()
   @HttpCode(204)
-  contain(
+  async contain(
     @CurrentPrincipal() principal: Principal,
     @Param("name") name: string,
     @Param("killId") killId: string,
     @ZBody(BrowserKillContainmentBodyDto) input: BrowserKillContainmentInput,
   ): Promise<void> {
-    return this.containment.contain(requireUser(principal).account.id, name, killId, input);
+    const actor = requireUser(principal);
+    await this.stepUp.requireRecent(actor, { browserOnly: true });
+    await this.containment.contain(actor.account.id, name, killId, input);
   }
 
   /** Restores selected keys from the installed grant in a super admin's web session. */
