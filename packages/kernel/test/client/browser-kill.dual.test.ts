@@ -4,8 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, type MockInstance, vi } from "vitest";
-import { BROWSER_FULL_ACCESS_KEY, CLIENT_KILL_JOB } from "../../src/client/browser-kill.js";
+import {
+  BROWSER_FULL_ACCESS_KEY,
+  type ClientKillExposureJobData,
+  ClientKillJob,
+} from "../../src/client/browser-kill.js";
 import type { BrowserKillExposure } from "../../src/client/kill-exposure.js";
+import { CLIENT_KILL_EXPOSURE_JOB } from "../../src/client/kill-exposure-queue.js";
 import { BrowserKillExposures } from "../../src/client/kill-exposures.service.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import type { PermissionRevokeResult } from "../../src/extensions/permissions.schemas.js";
@@ -17,6 +22,7 @@ import { PlatformOperations } from "../../src/platform/registry.js";
 import { SharesService } from "../../src/shares/shares.service.js";
 import { type OrgEnv, startOrgEnv } from "../catalog/org-env.js";
 import { asUser, cookieJar } from "../helpers/http.js";
+import { seedLibraryFile } from "../helpers/library-files.js";
 import { drainOutbox } from "../helpers/outbox.js";
 import { createOrg, type Req, startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
 import { openSse, type SseClient } from "../helpers/sse.js";
@@ -77,7 +83,7 @@ const personalToken = async (person: Person, name: string) => {
 };
 
 async function waitForKillReport(plugin: string) {
-  await drainOutbox(env.k.app, { jobName: CLIENT_KILL_JOB });
+  await drainOutbox(env.k.app, { jobName: CLIENT_KILL_EXPOSURE_JOB });
   await waitFor(
     async () =>
       (await env.db
@@ -196,7 +202,24 @@ describe("browser kill switch across replicas", () => {
       .spyOn(sibling.app.get(ExtensionHost), "fenceRevocation")
       .mockResolvedValue(undefined);
     incidentToken = await personalToken(mem, "Incident fixture");
-    incidentShareId = randomUUID();
+    const fileId = await seedLibraryFile(
+      env.k.app,
+      env.orgId,
+      env.memId,
+      {
+        name: "incident.txt",
+        contentType: "text/plain",
+        bytes: Buffer.from("incident fixture"),
+      },
+      { status: "ready" },
+    );
+    const shared = await mem.req({
+      method: "POST",
+      url: `/api/v1/orgs/${env.orgId}/files/${fileId}/shares`,
+      payload: { audience: "internal", expiresInDays: null },
+    });
+    expect(shared.statusCode, shared.body).toBe(201);
+    incidentShareId = shared.json<{ share: { id: string } }>().share.id;
     const session = await env.db
       .selectFrom("sessions")
       .select("id")
@@ -213,19 +236,6 @@ describe("browser kill switch across replicas", () => {
       })
       .execute();
     await withOrgScope(env.orgId, async () => {
-      await sql`INSERT INTO capybara.file_shares
-        (id, org_id, code, file_id, created_by, audience, name, content_type, size)
-        VALUES (${incidentShareId}, ${env.orgId}, ${incidentShareId}, ${randomUUID()}, ${env.memId},
-                'internal', 'incident.txt', 'text/plain', 1)`.execute(env.db);
-      await env.db
-        .insertInto("audit_events")
-        .values({
-          org_id: env.orgId,
-          actor_account_id: env.memId,
-          action: "share.created",
-          target: incidentShareId,
-        })
-        .execute();
       const event = await env.db
         .insertInto("audit_events")
         .values({
@@ -273,7 +283,7 @@ describe("browser kill switch across replicas", () => {
   });
 
   it("sends event: client-kill on the org streams of both replicas", async () => {
-    await drainOutbox(env.k.app, { jobName: CLIENT_KILL_JOB });
+    await drainOutbox(env.k.app, { jobName: CLIENT_KILL_EXPOSURE_JOB });
     const expected = {
       plugin: KILL,
       sha512: revision.sha512,
@@ -390,15 +400,16 @@ describe("browser kill switch across replicas", () => {
     });
 
     const exposures = env.k.app.get(BrowserKillExposures);
-    await exposures.record(
-      {
-        ...revision,
-        generation: outcome.grant.generation,
-        affectedOrgIds: [],
-        killedAt: new Date().toISOString(),
-      },
-      [],
-    );
+    await exposures.record({
+      ...revision,
+      generation: outcome.grant.generation,
+      affectedOrgIds: [],
+      windowStart: new Date().toISOString(),
+      windowEnd: new Date().toISOString(),
+      builds: [],
+      loadedAccountIds: [],
+      activity: [],
+    });
     expect((await root.req({ method: "GET", url: killReportsUrl(KILL) })).json()).toEqual({
       kills,
     });
@@ -444,13 +455,90 @@ describe("browser kill switch across replicas", () => {
         .where("account_id", "=", accountId)
         .execute();
     }
-    await env.k.app.get(ExtensionRevocations).revoke(whole.revision, { accountId: env.rootId });
-    const startedAt = performance.now();
-    expect((await shell(onB)).map((i) => i.plugin)).not.toContain(WHOLE);
-    await expect
-      .poll(async () => (await query(onB, WHOLE)).statusCode, { timeout: 5_000, interval: 50 })
-      .toBe(404);
-    expect(performance.now() - startedAt).toBeLessThan(5_000);
+    const grants = await env.db
+      .selectFrom("extension_revision_grants")
+      .select("generation")
+      .where("plugin", "=", WHOLE)
+      .executeTakeFirstOrThrow();
+    await asPlatform("Set up a named grant covering one switched-off org", async () => {
+      await env.db.transaction().execute(async (tx) => {
+        await tx
+          .updateTable("extension_revision_grants")
+          .set({ approval_scope: "named" })
+          .where("plugin", "=", WHOLE)
+          .where("generation", "=", grants.generation)
+          .execute();
+        await tx
+          .insertInto("extension_revision_grant_orgs")
+          .values(
+            [env.orgId, orgB].map((orgId) => ({
+              plugin: WHOLE,
+              version: whole.revision.version,
+              sha512: whole.revision.sha512,
+              generation: grants.generation,
+              org_id: orgId,
+            })),
+          )
+          .execute();
+      });
+    });
+    const exposedToken = await personalToken(mem, "In the activity window");
+    await env.db
+      .updateTable("api_tokens")
+      .set({ created_at: new Date(0) })
+      .where("id", "=", incidentToken.id)
+      .execute();
+    const worker = env.k.app.get(ClientKillJob);
+    const run = worker.runExposure.bind(worker);
+    let captured: ClientKillExposureJobData | undefined;
+    let resume!: () => void;
+    const released = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const paused = vi.spyOn(worker, "runExposure").mockImplementation(async (data) => {
+      if (data.plugin === WHOLE) {
+        captured = data;
+        await released;
+      }
+      await run(data);
+    });
+    try {
+      await env.k.app.get(ExtensionRevocations).revoke(whole.revision, { accountId: env.rootId });
+      const startedAt = performance.now();
+      expect((await shell(onB)).map((i) => i.plugin)).not.toContain(WHOLE);
+      await expect
+        .poll(async () => (await query(onB, WHOLE)).statusCode, { timeout: 5_000, interval: 50 })
+        .toBe(404);
+      expect(performance.now() - startedAt).toBeLessThan(5_000);
+      await drainOutbox(env.k.app, { jobName: CLIENT_KILL_EXPOSURE_JOB });
+      const snapshot = await waitFor(async () => captured ?? false);
+      expect(snapshot.affectedOrgIds).toEqual([env.orgId]);
+      expect(snapshot.activity).toEqual([{ accountId: env.memId, orgId: env.orgId }]);
+      const afterKill = await personalToken(mem, "After the kill");
+      await env.db
+        .updateTable("api_tokens")
+        .set({ created_at: new Date(Date.parse(snapshot.windowEnd) + 1_000) })
+        .where("id", "=", afterKill.id)
+        .execute();
+      await env.db
+        .updateTable("sessions")
+        .set({
+          current_org_id: orgB,
+          last_used_at: new Date(Date.parse(snapshot.windowEnd) + 1_000),
+        })
+        .where("account_id", "=", env.memId)
+        .execute();
+      await asPlatform("Simulate audit expiration before the exposure job runs", () =>
+        env.db
+          .deleteFrom("audit_events")
+          .where("action", "=", "extension.browser_killed")
+          .where("target", "=", WHOLE)
+          .execute(),
+      );
+    } finally {
+      resume();
+      paused.mockRestore();
+    }
     await waitForKillReport(WHOLE);
     const row = await env.db
       .selectFrom("extension_kill_exposures")
@@ -459,9 +547,10 @@ describe("browser kill switch across replicas", () => {
       .executeTakeFirstOrThrow();
     expect(row.report.affectedOrgIds).toEqual([env.orgId]);
     expect(row.report.people).toEqual([{ accountId: env.memId, evidence: "active" }]);
+    expect(row.report.tokens).toEqual([{ id: exposedToken.id, accountId: env.memId }]);
   });
 
-  it("combines recorded loads with platform activity for a build that predates tracking", async () => {
+  it("combines frozen load and platform activity evidence across concurrent consumers", async () => {
     const earliest = new Date(0);
     const db = env.db;
     await db
@@ -470,34 +559,18 @@ describe("browser kill switch across replicas", () => {
       .where("account_id", "in", [env.rootId, env.bossId])
       .execute();
     const generation = outcome.grant.generation + 50;
-    await env.k.app.get(BrowserKillExposures).record(
-      {
-        ...revision,
-        generation,
-        affectedOrgIds: [env.orgId],
-        killedAt: new Date().toISOString(),
-      },
-      [
-        {
-          id: build,
-          createdAt: earliest,
-          entry: "./dist/client/client.mjs",
-          section: {
-            manifest: {
-              permissions: { client: true, ui: { components: ["board"] } },
-              ui: [
-                {
-                  id: "board",
-                  kind: "component",
-                  slot: "platform.page",
-                  title: { en: "Board", zh: "面板" },
-                },
-              ],
-            },
-          },
-        },
-      ],
-    );
+    const captured = {
+      ...revision,
+      generation,
+      affectedOrgIds: [env.orgId],
+      windowStart: earliest.toISOString(),
+      windowEnd: new Date().toISOString(),
+      builds: [build],
+      loadedAccountIds: [env.memId],
+      activity: [{ accountId: env.rootId, orgId: null }],
+    };
+    const exposures = env.k.app.get(BrowserKillExposures);
+    await Promise.all([exposures.record(captured), exposures.record(captured)]);
     const row = await db
       .selectFrom("extension_kill_exposures")
       .select(["report", "window_start"])
@@ -505,12 +578,58 @@ describe("browser kill switch across replicas", () => {
       .where("generation", "=", generation)
       .executeTakeFirstOrThrow();
     expect(row.window_start).toEqual(earliest);
+    const audits = await asPlatform("Verify only one report's deployment audit was inserted", () =>
+      db
+        .selectFrom("audit_events")
+        .select("id")
+        .where("org_id", "is", null)
+        .where("action", "=", "extension.browser_kill_exposure")
+        .where("target", "=", KILL)
+        .execute(),
+    );
+    expect(audits).toHaveLength(2);
     expect(row.report.people).toEqual(
       [
         { accountId: env.memId, evidence: "loaded" },
         { accountId: env.rootId, evidence: "active" },
       ].sort((a, b) => a.accountId.localeCompare(b.accountId)),
     );
+  });
+
+  it("projects shares without exposing former authors to either receiving org", async () => {
+    const date = new Date();
+    const shareForB = randomUUID();
+    const { id } = await env.db
+      .insertInto("extension_kill_exposures")
+      .values({
+        ...revision,
+        generation: outcome.grant.generation + 60,
+        builds: [build],
+        window_start: date,
+        window_end: date,
+        report: JSON.stringify({
+          affectedOrgIds: [env.orgId, orgB],
+          people: [{ accountId: env.memId, evidence: "loaded" }],
+          tokens: [],
+          appSessions: [],
+          auditEvents: [],
+          shares: [
+            { id: incidentShareId, orgId: env.orgId, accountId: env.memId },
+            { id: shareForB, orgId: orgB, accountId: env.memId },
+          ],
+        }),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const exposures = env.k.app.get(BrowserKillExposures);
+    expect(await exposures.detail(KILL, id, { orgId: env.orgId })).toMatchObject({
+      people: [{ accountId: env.memId, evidence: "loaded" }],
+      shares: [{ id: incidentShareId, orgId: env.orgId }],
+    });
+    const projected = await exposures.detail(KILL, id, { orgId: orgB });
+    expect(projected.people).toEqual([]);
+    expect(projected.shares).toEqual([{ id: shareForB, orgId: orgB }]);
+    expect(JSON.stringify(projected)).not.toContain(env.memId);
   });
 
   it("refuses a killed build's calls while another build of the plugin serves", async () => {

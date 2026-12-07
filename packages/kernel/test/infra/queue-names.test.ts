@@ -30,6 +30,7 @@ const ALL: Record<KernelQueueName, true> = {
   "cap-device-service-events": true,
   "cap-external-calls": true,
   "cap-extension-db-reconcile": true,
+  "cap-client-kill-exposure": true,
 };
 
 describe("KernelQueueName", () => {

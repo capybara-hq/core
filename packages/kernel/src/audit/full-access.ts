@@ -198,16 +198,15 @@ export async function writeAuditEvent(db: KernelSchemaDb, e: AuditEventInput): P
   if (e.orgId !== undefined) await deriveEnablement(db, e, detail);
 }
 
-/** Uses the reach captured before the kill changed the grant and returns the deployment event id. */
+/** Uses the reach captured before the kill changed the grant. */
 export async function auditBrowserKilled(
   db: KernelSchemaDb,
   e: Omit<AuditEventInput, "orgId" | "action">,
   affectedOrgIds: string[],
-): Promise<string> {
+): Promise<void> {
   const event = { ...e, action: BROWSER_KILLED_ACTION };
   const deploymentEventId = await insertRow(db, event, "caller");
   await copyToAffectedOrgs(db, event, event.detail ?? {}, deploymentEventId, affectedOrgIds);
-  return deploymentEventId;
 }
 
 /** Scope a deployment kill's people and shares to the receiving org. */

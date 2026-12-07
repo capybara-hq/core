@@ -133,11 +133,13 @@ Auditing token creation and revocation is already done (#1632). Ending sessions 
 
 ### 5.2 Exposure report on every kill
 
-**Where it is computed.** In the existing `client-kill` outbox job (`client/browser-kill.ts`), on
-the worker, after the kill committed. It does not run in the revocation's transaction: it reads
-several tables, and the kill must not wait for it. The transaction captures the prior grant's
-reach in the kill audit copies and timestamps the outbox job with the database clock. The worker
-uses the copies to recover that scope even after a whole-grant revocation.
+**Where it is computed.** Before revoking the grant, capture the exact build's load and session
+evidence and the organizations where the extension is enabled within that grant. Store this
+snapshot in the revocation's outbox row. The `client-kill-exposure-v1` worker publishes the kill and
+then gathers credential evidence and writes the report. It consumes a dedicated queue. Older
+relays leave the obligation in PostgreSQL, and only a worker that recognizes the versioned job
+can consume it. The maintenance queue's `client-kill` job handles notifications already queued by
+older replicas.
 
 **What it holds.** One row per kill in a new deployment table `extension_kill_exposures`. It has no
 `org_id` and is super admin only. Columns:
@@ -146,7 +148,7 @@ uses the copies to recover that scope even after a whole-grant revocation.
 - `window_start`, `window_end`, `computed_at`;
 - `report`, as JSON:
   - **window:** from the earliest of the build's creation and its first load (§5.1) to the
-    database timestamp recorded when the revocation enqueued the job;
+    database timestamp of the activity snapshot taken before the grant is withdrawn;
   - **people:** accounts with a recorded first load of one of the killed builds. If that is
     empty, or the build predates §5.1, the fallback is accounts with a session whose
     `last_used_at` falls in the window and whose `current_org_id` is an affected org. For a
@@ -178,7 +180,7 @@ available.
 **Read.** `GET /api/v1/admin/extension-permissions/:name/kills` (the list) and `…/kills/:killId`
 (the report, resolving account and share ids to names for the super admin). A super admin may read these routes with a personal access token. The Platform operations
 `extensions.kill-exposures` and `extensions.kill-exposure` expose only the current conversation
-org's reports and its members and shares. The deployment report stays in the admin console.
+org's reports, its current members and share IDs. The deployment report stays in the admin console.
 
 ### 5.3 Step-up for durable credentials
 

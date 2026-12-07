@@ -22,6 +22,7 @@ export const KERNEL_QUEUES = [
   "cap-device-service-events",
   "cap-external-calls",
   "cap-extension-db-reconcile",
+  "cap-client-kill-exposure",
 ] as const;
 
 export type KernelQueueName = (typeof KERNEL_QUEUES)[number];

@@ -11,6 +11,7 @@ import { ChannelsModule, ChannelWorkersModule } from "../channels/channels.modul
 import { GatewayCheckJob } from "../channels/supervisor.js";
 import { ClientModule } from "../client/client.module.js";
 import { ClientReportsCron } from "../client/client-reports.cron.js";
+import { ClientKillExposureWorkersModule } from "../client/kill-exposure.processor.js";
 import type { KernelConfig } from "../config/schema.js";
 import { AttachmentsModule } from "../conversations/attachments.module.js";
 import { AttachmentCleanupJob } from "../conversations/attachments.service.js";
@@ -99,6 +100,7 @@ export class WorkerModule {
         EvalWorkersModule.forRoot(config),
         ChannelWorkersModule.forRoot(config),
         MaintenanceModule,
+        ClientKillExposureWorkersModule,
         ErasureModule,
         BlobSweepModule,
         PluginScopeWorkersModule,

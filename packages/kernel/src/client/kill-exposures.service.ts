@@ -7,18 +7,9 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import type { ClientKillJobData } from "./browser-kill.js";
-import { componentsOf } from "./client-manifest.js";
+import type { ClientKillExposureJobData } from "./browser-kill.js";
 import { type BrowserKillExposure, ExposureReport } from "./kill-exposure.js";
 
-export interface KilledBuild {
-  id: string;
-  createdAt: Date;
-  entry: string | null;
-  section: unknown;
-}
-
-type ExposureInput = Omit<ClientKillJobData, "auditId"> & { affectedOrgIds: string[] };
 type ExposureRow = Selectable<ExtensionKillExposuresTable>;
 type ExposureReader = { orgId: string } | undefined;
 
@@ -57,13 +48,13 @@ export class BrowserKillExposures {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
   ) {}
 
-  async record(data: ExposureInput, builds: KilledBuild[]): Promise<void> {
+  async record(data: ClientKillExposureJobData): Promise<void> {
     // org-filter: deployment-wide browser kill evidence is gathered after the kill commits.
-    await asPlatform("Record the exposure of a browser kill", () => this.recordIn(data, builds));
+    await asPlatform("Record the exposure of a browser kill", () => this.recordIn(data));
   }
 
   @Transactional()
-  private async recordIn(data: ExposureInput, builds: KilledBuild[]): Promise<void> {
+  private async recordIn(data: ClientKillExposureJobData): Promise<void> {
     const db = this.kdb.db;
     const revision = {
       plugin: data.plugin,
@@ -78,68 +69,11 @@ export class BrowserKillExposures {
       .executeTakeFirst();
     if (existing) return;
 
-    const windowEnd = new Date(data.killedAt);
-    const entries = builds.filter(({ entry }) => entry !== null);
-    const entryIds = entries.map(({ id }) => id);
-    const loads = entryIds.length
-      ? await db
-          .selectFrom("client_build_loads as l")
-          .innerJoin("extension_client_builds as b", "b.package_sha256", "l.build")
-          .select("l.account_id")
-          .select((eb) => eb.fn.min("l.first_loaded_at").as("firstLoadedAt"))
-          .where("b.plugin", "=", data.plugin)
-          .where("b.package_sha256", "in", entryIds)
-          .where("l.first_loaded_at", "<=", windowEnd)
-          .groupBy("l.account_id")
-          .execute()
-      : [];
-    const firstBuild = builds.reduce(
-      (start, { createdAt }) => Math.min(start, createdAt.getTime()),
-      windowEnd.getTime(),
-    );
-    const windowStart = new Date(
-      loads.reduce(
-        (start, { firstLoadedAt }) => Math.min(start, firstLoadedAt.getTime()),
-        firstBuild,
-      ),
-    );
-    const cutover =
-      entries.length > 0
-        ? await db
-            .selectFrom("_migrations")
-            .select("applied_at")
-            .where("name", "=", "0248_client_build_loads.sql")
-            .executeTakeFirstOrThrow()
-        : null;
-    const needsActivity =
-      cutover !== null &&
-      (loads.length === 0 || entries.some(({ createdAt }) => createdAt < cutover.applied_at));
-    const platformPage = entries.some(({ section }) =>
-      componentsOf(section).some(({ slot }) => slot.id === "platform.page"),
-    );
+    const windowStart = new Date(data.windowStart);
+    const windowEnd = new Date(data.windowEnd);
     const people = new Map<string, "loaded" | "active">();
-    if (needsActivity && (data.affectedOrgIds.length > 0 || platformPage)) {
-      const activity = await db
-        .selectFrom("sessions as s")
-        .innerJoin("accounts as a", "a.id", "s.account_id")
-        .select("s.account_id")
-        .distinct()
-        .where("s.last_used_at", ">=", windowStart)
-        .where("s.last_used_at", "<=", windowEnd)
-        .where((eb) =>
-          eb.or([
-            ...(data.affectedOrgIds.length > 0
-              ? [sql<boolean>`s.current_org_id = ANY(${data.affectedOrgIds}::text[])`]
-              : []),
-            ...(platformPage
-              ? [eb.and([eb("a.is_super_admin", "=", true), eb("a.status", "=", "active")])]
-              : []),
-          ]),
-        )
-        .execute();
-      for (const { account_id } of activity) people.set(account_id, "active");
-    }
-    for (const { account_id } of loads) people.set(account_id, "loaded");
+    for (const { accountId } of data.activity) people.set(accountId, "active");
+    for (const accountId of data.loadedAccountIds) people.set(accountId, "loaded");
 
     // Hold the erasure fences through insert. A cleanup can only pass its fence after we commit.
     const accounts =
@@ -232,17 +166,26 @@ export class BrowserKillExposures {
             .execute()
         : [];
     const liveOrgs = new Set(orgs.map(({ id }) => id));
+    const eligible = new Set(data.loadedAccountIds);
+    for (const { accountId, orgId } of data.activity) {
+      if (orgId === null || liveOrgs.has(orgId)) eligible.add(accountId);
+    }
     report.affectedOrgIds = data.affectedOrgIds.filter((id) => liveOrgs.has(id));
-    report.shares = report.shares.filter(({ orgId }) => liveOrgs.has(orgId));
+    report.people = report.people.filter(({ accountId }) => eligible.has(accountId));
+    report.tokens = report.tokens.filter(({ accountId }) => eligible.has(accountId));
+    report.appSessions = report.appSessions.filter(({ accountId }) => eligible.has(accountId));
+    report.shares = report.shares.filter(
+      ({ accountId, orgId }) => eligible.has(accountId) && liveOrgs.has(orgId),
+    );
     report.auditEvents = report.auditEvents.filter(
-      ({ orgId }) => orgId === null || liveOrgs.has(orgId),
+      ({ accountId, orgId }) => eligible.has(accountId) && (orgId === null || liveOrgs.has(orgId)),
     );
 
     const stored = await db
       .insertInto("extension_kill_exposures")
       .values({
         ...revision,
-        builds: builds.map(({ id }) => id),
+        builds: data.builds,
         suspected_compromise: data.suspectedCompromise ?? false,
         window_start: windowStart,
         window_end: windowEnd,
@@ -293,7 +236,9 @@ export class BrowserKillExposures {
       return {
         ...summary(row),
         people: report.people.filter(({ accountId }) => accounts.has(accountId)),
-        shares: report.shares.filter(({ id }) => shares.has(id)),
+        shares: report.shares
+          .filter(({ id }) => shares.has(id))
+          .map(({ id, orgId }) => ({ id, orgId })),
       };
     }
 
