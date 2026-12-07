@@ -277,7 +277,6 @@ describe("MaintenanceProcessor (the one consumer)", () => {
           void calls.push(["git-fetch-audit", runId, currentScope()]),
       },
       { run: async (data) => void calls.push(["client-kill", data]) },
-      { publish: async () => {} },
     );
     const job = (name: string, data: unknown) => ({ name, data, id: `${name}-1` }) as never;
     await processor.process(job("retention-batch", { workId: "row" }));

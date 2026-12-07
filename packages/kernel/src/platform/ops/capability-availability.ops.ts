@@ -1,6 +1,8 @@
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
+import { z } from "zod";
 import { CapabilityAvailability } from "../../extensions/capability-availability.js";
 import { CapabilityPointParams } from "../../extensions/capability-availability.schemas.js";
+import { ExtensionPointDefaults } from "../../extensions/point-defaults.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { defineOperation } from "../operation.js";
 import { PlatformOperations } from "../registry.js";
@@ -12,6 +14,7 @@ export class CapabilityAvailabilityOperations implements OnModuleInit {
     @Inject(PlatformOperations) private readonly registry: PlatformOperations,
     @Inject(CapabilityAvailability) private readonly availability: CapabilityAvailability,
     @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(ExtensionPointDefaults) private readonly defaults: ExtensionPointDefaults,
   ) {}
 
   onModuleInit(): void {
@@ -32,9 +35,24 @@ export class CapabilityAvailabilityOperations implements OnModuleInit {
         },
       }),
       defineOperation({
+        id: "extensions.platform-point-defaults",
+        description:
+          "Read the platform's default and currently eligible providers for each web point (super admin).",
+        input: z.object({}).strict(),
+        example: {},
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/extension-points"],
+        confirm: "read",
+        run: async (_input, ctx) => ({
+          points: await this.defaults.listPlatform(
+            await otherOrgExtensions(this.kdb.db, ctx.orgId),
+          ),
+        }),
+      }),
+      defineOperation({
         id: "extensions.org-provider-availability",
         description:
-          "Read the org's context provider switches (org admins). Enabled is the org choice; effective also accounts for the platform provider switch.",
+          "Read provider switches for points that support an org-level switch (org admins). Enabled is the org choice; effective also accounts for the platform provider switch.",
         input: CapabilityPointParams.strict(),
         example: { point: "context" },
         authz: { orgAction: "org.extensions.manage" },

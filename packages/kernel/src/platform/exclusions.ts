@@ -12,6 +12,11 @@ export const PLATFORM_EXCLUSIONS: readonly {
   reason: string;
 }[] = [
   {
+    route: "PUT /api/v1/admin/extension-points/:point/default",
+    category: "human-only",
+    reason: "Changing the fallback provider for every organization requires a super admin session",
+  },
+  {
     route: "PUT /api/v1/admin/capability-availability/:point/:extension",
     category: "human-only",
     reason:

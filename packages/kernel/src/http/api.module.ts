@@ -74,7 +74,10 @@ import {
 import { CapabilityAvailabilityModule } from "../extensions/capability-availability.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { ExtensionPermissionsController } from "../extensions/permissions.controller.js";
-import { ExtensionPointDefaultsController } from "../extensions/point-defaults.controller.js";
+import {
+  ExtensionPointDefaultsController,
+  PlatformPointDefaultsController,
+} from "../extensions/point-defaults.controller.js";
 import { FilesModule } from "../files/files.module.js";
 import { LibraryFilesController } from "../files/library.controller.js";
 import { LibraryReadModule } from "../files/library-read.module.js";
@@ -240,6 +243,7 @@ const CONTROLLERS: Type[] = [
   SharePreviewsController,
   HtmlDocumentController,
   ExtensionPointDefaultsController,
+  PlatformPointDefaultsController,
   OrgCapabilityAvailabilityController,
   PlatformCapabilityAvailabilityController,
   TrajectoryController,

@@ -325,6 +325,7 @@ export const AUDIT_ACTION_SCOPES: Readonly<Record<string, AuditActionScope>> = {
   "extension.org_override_taken": "org",
   "extension.tool_switched": "org",
   "extension_point.availability_set": "both",
+  "extension_point.default_set": "both",
   "model.disabled_set": "platform",
   "plugin.platform_updated": "platform",
   "plugin.platform_update_failed": "platform",
