@@ -2373,6 +2373,7 @@
       "webOnly": "需要在网页填写 {count} 项"
     },
     "initialPassword": {
+      "title": "初始密码",
       "show": "显示初始密码",
       "label": "{login} 的初始密码",
       "hint": "平台为新账号生成了这个密码。它只显示这一次；账号首次登录时必须修改。"

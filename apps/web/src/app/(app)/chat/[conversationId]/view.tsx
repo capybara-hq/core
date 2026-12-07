@@ -3,6 +3,7 @@
 import { ConversationPage } from "@capybara-hq/design";
 import { useConversationPage } from "../../../../components/conversation/ConversationView";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
+import { InitialPasswordContinuation } from "../../../../components/InitialPasswordReveal";
 import { NoAccess } from "../../../../components/NoAccess";
 import { conversationQuery } from "../../../../lib/query/conversation";
 import { usePageQuery } from "../../../../lib/query/page-query";
@@ -19,14 +20,27 @@ export default function ChatView({ conversationId }: { conversationId: string })
   const ws = useWorkspace();
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <Conversation key={conversationId} orgId={ws.orgId} conversationId={conversationId} />;
+  return (
+    <Conversation
+      key={`${ws.me.account.id}:${ws.orgId}:${conversationId}`}
+      orgId={ws.orgId}
+      conversationId={conversationId}
+    />
+  );
 }
 
 function Conversation({ orgId, conversationId }: { orgId: string; conversationId: string }) {
   const row = usePageQuery(conversationQuery(orgId, conversationId));
   if (row.kind === "notFound") return <NotFound />;
   if (row.kind === "error") return <ErrorFrame reset={row.retry} />;
-  return <Loaded orgId={orgId} conversationId={conversationId} />;
+  return (
+    <>
+      <Loaded orgId={orgId} conversationId={conversationId} />
+      {row.kind === "ready" && (
+        <InitialPasswordContinuation orgId={orgId} conversationId={conversationId} />
+      )}
+    </>
+  );
 }
 
 function Loaded({ orgId, conversationId }: { orgId: string; conversationId: string }) {

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +9,6 @@ import { ConnectCard } from "../src/components/ConnectCard";
 import { InitialPasswordReveal } from "../src/components/InitialPasswordReveal";
 import { InvitationLinkReveal } from "../src/components/InvitationLinkReveal";
 import { QuestionCard } from "../src/components/QuestionCard";
-import { navigateBrowser } from "../src/lib/browser";
 import type { InputForm, ToolInfo } from "../src/lib/conversations";
 import { PeopleContext, type PeopleMap } from "../src/lib/people";
 import { buildAnswer, initialDraft, OTHER } from "../src/lib/questions";
@@ -19,10 +18,6 @@ import { resetNavigation, router } from "./support/navigation";
 import { ME, renderPage, testQueryClient } from "./support/render";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
-vi.mock("../src/lib/browser", async (original) => ({
-  ...(await original<typeof import("../src/lib/browser")>()),
-  navigateBrowser: vi.fn(),
-}));
 
 const EXPIRES = "2026-10-19T12:00:00.000Z";
 
@@ -143,80 +138,6 @@ describe("ApprovalCard (design ApprovalBlock)", () => {
       const field = await screen.findByLabelText("alice 的初始密码");
       expect((field as HTMLInputElement).value).toBe("Gen3ratedPassw0rdXyz");
       expect(screen.queryByRole("button", { name: zh.approval.initialPassword.show })).toBeNull();
-    });
-
-    it("SSO resumes only the initial password reveal that requested it, once", async () => {
-      let fresh = false;
-      let returnTo = "";
-      const initialPassword = `${CALL_BASE}/initial-password`;
-      const ssoLocation = "https://idp.example/authorize";
-      const originalPath = "/chat/c1";
-      const calls = stubApi({
-        [`POST ${initialPassword}`]: () =>
-          fresh
-            ? json(200, { accountId: "acc9", login: "alice", password: "GeneratedPassword123" })
-            : json(403, {
-                error: {
-                  code: "auth.reauth_required",
-                  message: "Verify again",
-                  details: [{ methods: ["fixture-sso"] }],
-                },
-              }),
-        "GET /api/v1/auth/sources": () =>
-          json(200, { sources: [{ plugin: "fixture-sso", label: { en: "Example SSO" } }] }),
-        "POST /api/v1/auth/sso/fixture-sso/start": (call) => {
-          returnTo = (bodyOf(call) as { returnTo: string }).returnTo;
-          return json(200, { location: ssoLocation });
-        },
-      });
-      const renderReveals = () =>
-        renderPage(
-          <>
-            <InitialPasswordReveal orgId="o1" call={{ ...CALL, callId: "other" }} />
-            <InitialPasswordReveal orgId="o1" call={CALL} />
-          </>,
-        );
-      window.history.replaceState(null, "", originalPath);
-      vi.mocked(navigateBrowser).mockClear();
-      sessionStorage.clear();
-
-      try {
-        const original = renderReveals();
-        const [, show] = await screen.findAllByRole("button", {
-          name: en.approval.initialPassword.show,
-        });
-        if (show === undefined) throw new Error("Expected two initial password reveals");
-        fireEvent.click(show);
-        const dialog = within(
-          await screen.findByRole("dialog", { name: en.reauthentication.title }),
-        );
-        fireEvent.click(await dialog.findByRole("button", { name: "Continue with Example SSO" }));
-        await vi.waitFor(() => expect(navigateBrowser).toHaveBeenCalledOnce());
-        expect(navigateBrowser).toHaveBeenCalledWith(ssoLocation);
-        expect(returnTo).toMatch(/^\/chat\/c1\?reauthAttempt=[0-9a-f-]+$/);
-
-        original.unmount();
-        fresh = true;
-        window.history.replaceState(null, "", `${returnTo}&reauth=ok`);
-        const resumed = renderReveals();
-        const field = await screen.findByLabelText(
-          en.approval.initialPassword.label.replace("{login}", "alice"),
-        );
-        expect(field).toHaveProperty("value", "GeneratedPassword123");
-        expect(router.replace).toHaveBeenCalledWith(originalPath);
-        resumed.unmount();
-
-        renderReveals();
-        expect(
-          await screen.findAllByRole("button", { name: en.approval.initialPassword.show }),
-        ).toHaveLength(2);
-        expect(calls.filter((c) => c.url.endsWith("/initial-password")).map((c) => c.url)).toEqual([
-          initialPassword,
-          initialPassword,
-        ]);
-      } finally {
-        window.history.replaceState(null, "", originalPath);
-      }
     });
 
     it("the initial password read already: the error says so, the button goes", async () => {

@@ -17,6 +17,7 @@ export function useDestructiveStepUp({
   operation,
   orgId,
   searchKeys = [],
+  resume = true,
   run,
   onError,
 }: {
@@ -24,6 +25,7 @@ export function useDestructiveStepUp({
   operation: string;
   orgId?: string;
   searchKeys?: readonly string[];
+  resume?: boolean;
   run(target: string): Promise<void>;
   onError(message: string, cause?: unknown): void;
 }) {
@@ -70,7 +72,7 @@ export function useDestructiveStepUp({
   );
 
   useEffect(() => {
-    if (attempt === null || handled.current === attempt) return;
+    if (!resume || attempt === null || handled.current === attempt) return;
     handled.current = attempt;
     const scope = { accountId, path, operation, ...(orgId !== undefined && { orgId }) };
     const saved = takeReauthContinuation(attempt, scope);
@@ -78,7 +80,7 @@ export function useDestructiveStepUp({
     router.replace(saved.search === "" ? path : `${path}?${saved.search}`);
     if (verified && typeof saved.draft === "string") void submit(saved.draft, true);
     else onError(t("ssoFailed"));
-  }, [accountId, attempt, onError, operation, orgId, path, router, submit, t, verified]);
+  }, [accountId, attempt, onError, operation, orgId, path, resume, router, submit, t, verified]);
 
   const active = pending?.scopeKey === scopeKey ? pending : undefined;
   const dialog =
