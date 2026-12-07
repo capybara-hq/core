@@ -33,6 +33,7 @@ import type {
   TaskRunStatus,
 } from "../automations/types.js";
 import type { BrowserKillExposure } from "../client/kill-exposure.js";
+import type { BrowserKillEvidence } from "../client/kill-snapshot.js";
 import type { AccountAvatar } from "../identity/account-avatar.js";
 import type { StartingExecutionGrants } from "../sandbox/operation-authority-types.js";
 import type { AuthorityEpochVector } from "../sandbox/permission-authority-epochs.js";
@@ -2725,6 +2726,7 @@ export interface KernelDatabase {
   extension_client_builds: ExtensionClientBuildsTable;
   client_build_loads: ClientBuildLoadsTable;
   extension_kill_exposures: ExtensionKillExposuresTable;
+  extension_kill_snapshots: ExtensionKillSnapshotsTable;
   extension_client_reports: ExtensionClientReportsTable;
   outbox: OutboxTable;
 }
@@ -2783,6 +2785,12 @@ export interface ClientBuildLoadsTable {
   /** The build: `extension_client_builds.package_sha256`. */
   build: string;
   first_loaded_at: Generated<Date>;
+}
+
+/** 0251: the erasable, deployment-wide input to a pending browser kill exposure report. */
+export interface ExtensionKillSnapshotsTable {
+  id: Generated<string>;
+  evidence: Json<BrowserKillEvidence>;
 }
 
 /** 0249: the immutable identifiers and time window of a browser kill's exposure. */

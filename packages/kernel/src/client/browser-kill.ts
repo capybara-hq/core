@@ -9,7 +9,7 @@ import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { orgUiTopic, PLATFORM_UI_TOPIC } from "../ui/registry.js";
 import { BrowserKillExposures } from "./kill-exposures.service.js";
-import { type BrowserKillSnapshot, clientBuildsForRevision } from "./kill-snapshot.js";
+import { clientBuildsForRevision } from "./kill-snapshot.js";
 
 /**
  * The browser kill switch (extension permission model spec 2026-12-04, "Revocation, audit and
@@ -50,8 +50,8 @@ export interface ClientKillJobData {
   generation: number;
 }
 
-export interface ClientKillExposureJobData extends ClientKillJobData, BrowserKillSnapshot {
-  suspectedCompromise?: boolean;
+export interface ClientKillExposureJobData {
+  snapshotId: string;
 }
 
 /** The deterministic job id (no `:`): one fan-out per killed grant generation. */
@@ -168,20 +168,30 @@ export class ClientKillJob {
     );
   }
 
-  async runExposure(data: ClientKillExposureJobData): Promise<void> {
-    const orgs = await this.db
-      .selectFrom("orgs")
-      .select("id")
-      .where(sql<boolean>`id = ANY(${data.affectedOrgIds}::text[])`)
-      .where("deleted_at", "is", null)
-      .orderBy("id")
-      .execute();
-    await this.publish(
-      data,
-      data.builds,
-      orgs.map(({ id }) => id),
-    );
-    await this.exposures.record(data);
+  async runExposure({ snapshotId }: ClientKillExposureJobData): Promise<void> {
+    // org-filter: deployment-wide lookup of a pending exposure by its opaque snapshot id.
+    await asPlatform("Consume a browser kill snapshot", async () => {
+      const row = await this.db
+        .selectFrom("extension_kill_snapshots")
+        .select("evidence")
+        .where("id", "=", snapshotId)
+        .executeTakeFirst();
+      if (row === undefined) return;
+      const data = row.evidence;
+      const orgs = await this.db
+        .selectFrom("orgs")
+        .select("id")
+        .where(sql<boolean>`id = ANY(${data.affectedOrgIds}::text[])`)
+        .where("deleted_at", "is", null)
+        .orderBy("id")
+        .execute();
+      await this.publish(
+        data,
+        data.builds,
+        orgs.map(({ id }) => id),
+      );
+      await this.exposures.record(data, snapshotId);
+    });
   }
 
   private async publish(

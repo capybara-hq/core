@@ -12,7 +12,11 @@ import {
   CLIENT_KILL_EXPOSURE_JOB,
   CLIENT_KILL_EXPOSURE_QUEUE,
 } from "../client/kill-exposure-queue.js";
-import { type BrowserKillSnapshot, captureBrowserKill } from "../client/kill-snapshot.js";
+import {
+  type BrowserKillSnapshot,
+  captureBrowserKill,
+  storeBrowserKillSnapshot,
+} from "../client/kill-snapshot.js";
 import { audit } from "../identity/audit.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -275,6 +279,10 @@ export class ExtensionRevocations {
       generation: after.generation,
       ...(by.suspectedCompromise !== undefined && { suspectedCompromise: by.suspectedCompromise }),
     };
+    const { id: snapshotId, affectedOrgIds } = await storeBrowserKillSnapshot(this.kdb.db, {
+      ...detail,
+      ...snapshot,
+    });
     await auditBrowserKilled(
       this.kdb.db,
       {
@@ -288,14 +296,13 @@ export class ExtensionRevocations {
           realms: after.realms,
         },
       },
-      snapshot.affectedOrgIds,
+      affectedOrgIds,
     );
-    const data: ClientKillExposureJobData = { ...detail, ...snapshot };
-    await this.outbox.add({
+    await this.outbox.add<ClientKillExposureJobData>({
       queue: CLIENT_KILL_EXPOSURE_QUEUE,
       name: CLIENT_KILL_EXPOSURE_JOB,
-      jobId: `exposure-v1-${clientKillJobId(data)}`,
-      data,
+      jobId: `exposure-v1-${clientKillJobId(detail)}`,
+      data: { snapshotId },
     });
   }
 

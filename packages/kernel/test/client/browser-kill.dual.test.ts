@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getQueueToken } from "@nestjs/bullmq";
+import type { Queue } from "bullmq";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, type MockInstance, vi } from "vitest";
 import {
@@ -10,8 +12,13 @@ import {
   ClientKillJob,
 } from "../../src/client/browser-kill.js";
 import type { BrowserKillExposure } from "../../src/client/kill-exposure.js";
-import { CLIENT_KILL_EXPOSURE_JOB } from "../../src/client/kill-exposure-queue.js";
+import {
+  CLIENT_KILL_EXPOSURE_JOB,
+  CLIENT_KILL_EXPOSURE_QUEUE,
+} from "../../src/client/kill-exposure-queue.js";
 import { BrowserKillExposures } from "../../src/client/kill-exposures.service.js";
+import { accountErasureBatch, accountResidual } from "../../src/erasure/account-batches.js";
+import { eraseOrgBatch, orgResidual } from "../../src/erasure/org-batches.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import type { PermissionRevokeResult } from "../../src/extensions/permissions.schemas.js";
 import type { RevisionIdentity } from "../../src/extensions/revision-grants.js";
@@ -488,6 +495,7 @@ describe("browser kill switch across replicas", () => {
       .set({ created_at: new Date(0) })
       .where("id", "=", incidentToken.id)
       .execute();
+    const exposureJobId = `exposure-v1-client-kill-${WHOLE}-${whole.revision.sha512.slice(0, 32)}-${grants.generation}`;
     const worker = env.k.app.get(ClientKillJob);
     const run = worker.runExposure.bind(worker);
     let captured: ClientKillExposureJobData | undefined;
@@ -496,7 +504,12 @@ describe("browser kill switch across replicas", () => {
       resume = resolve;
     });
     const paused = vi.spyOn(worker, "runExposure").mockImplementation(async (data) => {
-      if (data.plugin === WHOLE) {
+      const row = await env.db
+        .selectFrom("extension_kill_snapshots")
+        .select("evidence")
+        .where("id", "=", data.snapshotId)
+        .executeTakeFirst();
+      if (row?.evidence.plugin === WHOLE && captured === undefined) {
         captured = data;
         await released;
       }
@@ -511,7 +524,15 @@ describe("browser kill switch across replicas", () => {
         .toBe(404);
       expect(performance.now() - startedAt).toBeLessThan(5_000);
       await drainOutbox(env.k.app, { jobName: CLIENT_KILL_EXPOSURE_JOB });
-      const snapshot = await waitFor(async () => captured ?? false);
+      const job = await waitFor(async () => captured ?? false);
+      const queue = env.k.app.get<Queue>(getQueueToken(CLIENT_KILL_EXPOSURE_QUEUE));
+      expect((await queue.getJob(exposureJobId))?.data).toEqual(job);
+      expect(Object.keys(job)).toEqual(["snapshotId"]);
+      const { evidence: snapshot } = await env.db
+        .selectFrom("extension_kill_snapshots")
+        .select("evidence")
+        .where("id", "=", job.snapshotId)
+        .executeTakeFirstOrThrow();
       expect(snapshot.affectedOrgIds).toEqual([env.orgId]);
       expect(snapshot.activity).toEqual([{ accountId: env.memId, orgId: env.orgId }]);
       const afterKill = await personalToken(mem, "After the kill");
@@ -548,6 +569,14 @@ describe("browser kill switch across replicas", () => {
     expect(row.report.affectedOrgIds).toEqual([env.orgId]);
     expect(row.report.people).toEqual([{ accountId: env.memId, evidence: "active" }]);
     expect(row.report.tokens).toEqual([{ id: exposedToken.id, accountId: env.memId }]);
+    await waitFor(async () => {
+      const pending = await env.db
+        .selectFrom("extension_kill_snapshots")
+        .select("id")
+        .where(sql<boolean>`evidence->>'plugin' = ${WHOLE}`)
+        .executeTakeFirst();
+      return pending === undefined;
+    });
   });
 
   it("combines frozen load and platform activity evidence across concurrent consumers", async () => {
@@ -630,6 +659,137 @@ describe("browser kill switch across replicas", () => {
     expect(projected.people).toEqual([]);
     expect(projected.shares).toEqual([{ id: shareForB, orgId: orgB }]);
     expect(JSON.stringify(projected)).not.toContain(env.memId);
+  });
+
+  it("erases pending evidence before a queued worker reads it", async () => {
+    const db = env.db;
+    const accountId = randomUUID();
+    const orgId = randomUUID();
+    await db
+      .insertInto("accounts")
+      .values({ id: accountId, display_name: "Erase pending" })
+      .execute();
+    await db.insertInto("orgs").values({ id: orgId, slug: orgId, name: "Erase pending" }).execute();
+    const at = new Date().toISOString();
+    const generation = outcome.grant.generation + 70;
+    const { id: snapshotId } = await db
+      .insertInto("extension_kill_snapshots")
+      .values({
+        evidence: JSON.stringify({
+          ...revision,
+          generation,
+          affectedOrgIds: [orgId],
+          builds: [build],
+          windowStart: at,
+          windowEnd: at,
+          loadedAccountIds: [accountId],
+          activity: [{ accountId, orgId }],
+        }),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+
+    const jobId = `erase-pending-${snapshotId}`;
+    const worker = env.k.app.get(ClientKillJob);
+    const run = worker.runExposure.bind(worker);
+    let started = false;
+    let completed = false;
+    let resume!: () => void;
+    const released = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const paused = vi.spyOn(worker, "runExposure").mockImplementation(async (data) => {
+      if (data.snapshotId !== snapshotId) return run(data);
+      expect(data).toEqual({ snapshotId });
+      started = true;
+      await released;
+      await run(data);
+      completed = true;
+    });
+    try {
+      await asPlatform("Queue and retain an opaque reference to the pending snapshot", () =>
+        db
+          .insertInto("outbox")
+          .values([
+            {
+              queue: CLIENT_KILL_EXPOSURE_QUEUE,
+              job_name: CLIENT_KILL_EXPOSURE_JOB,
+              job_id: jobId,
+              data: JSON.stringify({ snapshotId }),
+            },
+            {
+              queue: CLIENT_KILL_EXPOSURE_QUEUE,
+              job_name: CLIENT_KILL_EXPOSURE_JOB,
+              job_id: `${jobId}-dead`,
+              data: JSON.stringify({ snapshotId }),
+              dead_at: new Date(),
+            },
+          ])
+          .execute(),
+      );
+      await drainOutbox(env.k.app, { jobId });
+      await waitFor(async () => started);
+      const queue = env.k.app.get<Queue>(getQueueToken(CLIENT_KILL_EXPOSURE_QUEUE));
+      expect((await queue.getJob(jobId))?.data).toEqual({ snapshotId });
+
+      await db
+        .updateTable("accounts")
+        .set({ erasure_requested: true, status: "disabled" })
+        .where("id", "=", accountId)
+        .execute();
+      await db
+        .updateTable("orgs")
+        .set({ deleted_at: new Date() })
+        .where("id", "=", orgId)
+        .execute();
+      await asPlatform("Erase pending report evidence for the account", async () => {
+        expect(await accountResidual(db, accountId)).toBe(
+          "account-reference-extension_kill_exposures",
+        );
+        expect(
+          await db.transaction().execute((tx) => accountErasureBatch(tx, accountId, null)),
+        ).toEqual({ removed: 1 });
+        expect(await accountResidual(db, accountId)).toBeUndefined();
+      });
+      await withOrgScope(orgId, async () => {
+        expect(await orgResidual(db, orgId)).toBe("extension_kill_exposures");
+        expect(await db.transaction().execute((tx) => eraseOrgBatch(tx, orgId, "rows"))).toEqual({
+          removed: 1,
+        });
+        expect(await orgResidual(db, orgId)).toBeUndefined();
+      });
+      expect(
+        await db
+          .selectFrom("extension_kill_snapshots")
+          .select("id")
+          .where("id", "=", snapshotId)
+          .executeTakeFirst(),
+      ).toBeUndefined();
+      expect(
+        (
+          await asPlatform("Read the retained outbox job payload", () =>
+            db
+              .selectFrom("outbox")
+              .select("data")
+              .where("job_id", "=", `${jobId}-dead`)
+              .executeTakeFirstOrThrow(),
+          )
+        ).data,
+      ).toEqual({ snapshotId });
+      resume();
+      await waitFor(async () => completed);
+      expect(
+        await db
+          .selectFrom("extension_kill_exposures")
+          .select("id")
+          .where("plugin", "=", KILL)
+          .where("generation", "=", generation)
+          .executeTakeFirst(),
+      ).toBeUndefined();
+    } finally {
+      resume();
+      paused.mockRestore();
+    }
   });
 
   it("refuses a killed build's calls while another build of the plugin serves", async () => {

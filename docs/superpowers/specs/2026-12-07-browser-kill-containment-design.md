@@ -135,7 +135,8 @@ Auditing token creation and revocation is already done (#1632). Ending sessions 
 
 **Where it is computed.** Before revoking the grant, capture the exact build's load and session
 evidence and the organizations where the extension is enabled within that grant. Store this
-snapshot in the revocation's outbox row. The `client-kill-exposure-v1` worker publishes the kill and
+snapshot in a deployment PostgreSQL table in the revocation transaction. The outbox and queue
+payloads carry its opaque ID. The `client-kill-exposure-v1` worker publishes the kill and
 then gathers credential evidence and writes the report. It consumes a dedicated queue. Older
 relays leave the obligation in PostgreSQL, and only a worker that recognizes the versioned job
 can consume it. The maintenance queue's `client-kill` job handles notifications already queued by
@@ -162,8 +163,9 @@ older replicas.
     changes, from the audit, listed with their audit ids and not acted on.
 
 The report stores identifiers and timestamps. Account erasure removes the subject's entries and
-org erasure removes the org's share, action and scope references. The rest of the report remains
-available.
+org erasure removes the org's share, action and scope references. Both erasure flows also redact
+pending snapshots, including snapshots left by jobs that fail. A worker skips an erased snapshot
+and removes its snapshot in the transaction that commits the report. The remaining report evidence stays available.
 
 **Audit.**
 - **Deployment:** an `extension.browser_kill_exposure` event in the deployment audit carries the

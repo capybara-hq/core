@@ -14,6 +14,61 @@ export interface BrowserKillSnapshot {
   activity: { accountId: string; orgId: string | null }[];
 }
 
+export interface BrowserKillEvidence extends RevisionIdentity, BrowserKillSnapshot {
+  generation: number;
+  suspectedCompromise?: boolean;
+}
+
+/** Store the snapshot in the revocation transaction, behind the same erasure fences as reports. */
+export function storeBrowserKillSnapshot(db: KernelSchemaDb, evidence: BrowserKillEvidence) {
+  // org-filter: deployment-wide snapshot ownership follows its account and organization references.
+  return asPlatform("Store browser kill evidence", async () => {
+    const accountIds = [
+      ...new Set([
+        ...evidence.loadedAccountIds,
+        ...evidence.activity.map(({ accountId }) => accountId),
+      ]),
+    ].sort();
+    const accounts = await db
+      .selectFrom("accounts")
+      .select("id")
+      .where(sql<boolean>`id = ANY(${accountIds}::text[])`)
+      .where("erasure_requested", "=", false)
+      .orderBy("id")
+      .forShare()
+      .execute();
+    const orgs = await db
+      .selectFrom("orgs")
+      .select("id")
+      .where(sql<boolean>`id = ANY(${evidence.affectedOrgIds}::text[])`)
+      .where("deleted_at", "is", null)
+      .orderBy("id")
+      .forShare()
+      .execute();
+    const activeAccounts = new Set(accounts.map(({ id }) => id));
+    const activeOrgs = new Set(orgs.map(({ id }) => id));
+    const affectedOrgIds = evidence.affectedOrgIds.filter((orgId) => activeOrgs.has(orgId));
+    const { id } = await db
+      .insertInto("extension_kill_snapshots")
+      .values({
+        evidence: JSON.stringify({
+          ...evidence,
+          affectedOrgIds,
+          loadedAccountIds: evidence.loadedAccountIds.filter((accountId) =>
+            activeAccounts.has(accountId),
+          ),
+          activity: evidence.activity.filter(
+            ({ accountId, orgId }) =>
+              activeAccounts.has(accountId) && (orgId === null || activeOrgs.has(orgId)),
+          ),
+        }),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    return { id, affectedOrgIds };
+  });
+}
+
 export function clientBuildsForRevision(db: KernelSchemaDb, revision: RevisionIdentity) {
   return db
     .selectFrom("extension_packages as p")

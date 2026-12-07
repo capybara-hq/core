@@ -7,8 +7,8 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import type { ClientKillExposureJobData } from "./browser-kill.js";
 import { type BrowserKillExposure, ExposureReport } from "./kill-exposure.js";
+import type { BrowserKillEvidence } from "./kill-snapshot.js";
 
 type ExposureRow = Selectable<ExtensionKillExposuresTable>;
 type ExposureReader = { orgId: string } | undefined;
@@ -48,13 +48,25 @@ export class BrowserKillExposures {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
   ) {}
 
-  async record(data: ClientKillExposureJobData): Promise<void> {
+  async record(data: BrowserKillEvidence, snapshotId?: string): Promise<void> {
     // org-filter: deployment-wide browser kill evidence is gathered after the kill commits.
-    await asPlatform("Record the exposure of a browser kill", () => this.recordIn(data));
+    await asPlatform("Record the exposure of a browser kill", () =>
+      this.recordAndConsume(data, snapshotId),
+    );
   }
 
   @Transactional()
-  private async recordIn(data: ClientKillExposureJobData): Promise<void> {
+  private async recordAndConsume(data: BrowserKillEvidence, snapshotId?: string): Promise<void> {
+    await this.recordIn(data);
+    if (snapshotId !== undefined) {
+      await this.kdb.db
+        .deleteFrom("extension_kill_snapshots")
+        .where("id", "=", snapshotId)
+        .execute();
+    }
+  }
+
+  private async recordIn(data: BrowserKillEvidence): Promise<void> {
     const db = this.kdb.db;
     const revision = {
       plugin: data.plugin,
