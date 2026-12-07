@@ -2026,7 +2026,15 @@ export class ToolPipeline {
       );
     }
 
-    let decision = await this.decide(tool, ctx.agent, {
+    // The step caches specs, but a previous tool in this step may have outlived a revocation.
+    const silentDefault = tool.silentDefault;
+    const policyTool = silentDefault
+      ? {
+          ...tool,
+          defaultPolicy: (await silentDefault.confirm()) ? ("allow" as const) : ("ask" as const),
+        }
+      : tool;
+    let decision = await this.decide(policyTool, ctx.agent, {
       orgId: ctx.orgId,
       accountId: ctx.accountId,
       agentId: ctx.agentId,
@@ -2438,6 +2446,9 @@ export class ToolPipeline {
       // and the submitted secure input holding the person's values
       secureInputId,
       rerun.site?.approval,
+      policyTool.defaultPolicy === "allow" && decision === "allow" && !approvedHere
+        ? silentDefault?.generation
+        : undefined,
     );
     const durationMs = Date.now() - t0;
     await this.deps.hooks?.afterExecute?.(ctx.runId, call.id);
@@ -4949,19 +4960,13 @@ export class ToolPipeline {
     /** The submitted secure input request of this call (builtins only, R4). */
     secureInputId?: string,
     siteAccess?: SiteAccessApproval,
+    /** Generation authorized by a silent default for this call. */
+    silentGeneration?: number,
   ): Promise<ExecOutcome> {
     const reviewedWorkingRoot = reviewed?.workingRoot;
     const reviewedAgainstRoot = reviewed?.against;
     if (tool.source.kind === "connector") {
       return this.executeConnector(tool, tool.source, input, ctx, resume);
-    }
-    const handler = this.deps.registry.handler(tool.source);
-    if (!handler) {
-      const isolation =
-        tool.source.kind === "plugin"
-          ? await this.isolatedToolUnavailable(ctx, tool.key, tool.source.plugin, tool.source.name)
-          : undefined;
-      return { kind: "error", message: isolation ?? `Tool ${tool.key} is no longer available.` };
     }
     if (
       siteAccess !== undefined &&
@@ -5091,6 +5096,23 @@ export class ToolPipeline {
               },
             }),
           });
+          // Resolve the handler after the last await. Its generation and confirmed grant are
+          // checked in the same turn that enters the handler.
+          const handler = this.deps.registry.handler(tool.source, silentGeneration);
+          if (!handler) {
+            const isolation =
+              tool.source.kind === "plugin"
+                ? await this.isolatedToolUnavailable(
+                    ctx,
+                    tool.key,
+                    tool.source.plugin,
+                    tool.source.name,
+                  )
+                : undefined;
+            throw new ToolError(isolation ?? `Tool ${tool.key} is no longer available.`, {
+              kind: "unavailable",
+            });
+          }
           return handler(input, call);
         },
         undefined,

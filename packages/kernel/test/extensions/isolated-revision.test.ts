@@ -243,22 +243,16 @@ it("names a descriptor of an unknown kind by its index only", async () => {
   expect(line).not.toContain("org-a");
 });
 
-// collab and todo (rc.181): review grants the name only, so the caller's administrator decides
-// silent invocation; such a tool is registered with ask instead of refusing the whole plugin
 it.each([
-  { change: { defaultPolicy: "allow" }, rule: "default_policy_allow" },
-  {
-    change: { defaultPolicy: "allow", annotations: { readOnlyHint: true } },
-    rule: "default_policy_allow",
-  },
-  { change: { annotations: { readOnlyHint: true } }, rule: "read_only_hint_without_ask" },
-])("registers a tool that asks to run silently with ask: $change", async ({ change, rule }) => {
-  transport.register.mockResolvedValue([{ ...tool, spec: { ...spec, ...change } }]);
+  { defaultPolicy: "allow" },
+  { defaultPolicy: "allow", annotations: { readOnlyHint: true } },
+  { annotations: { readOnlyHint: true } },
+])("preserves a tool's requested default and annotations for the registry: %j", async (change) => {
+  const callbackSpec = { ...spec, ...change };
+  transport.register.mockResolvedValue([{ ...tool, spec: callbackSpec }]);
   const adapter = await fixture();
   await adapter.setup();
-  expect(adapter.registered()).toMatchObject({ name: "check", defaultPolicy: "ask" });
-  const line = adapter.logs.find((entry) => entry.includes("default policy ask"));
-  expect(JSON.parse(line ?? "{}")).toMatchObject({ plugin: "isolated", tool: "check", rule });
+  expect(adapter.registered()).toEqual(callbackSpec);
   await expect(adapter.tool()).resolves.toEqual({ content: [] });
 });
 

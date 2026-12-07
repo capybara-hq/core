@@ -11,7 +11,11 @@ import type {
   ToolSpec,
   ToolWatcher,
 } from "@capybara-hq/plugin-sdk";
-import { connectorToolKey, extensionToolKey } from "@capybara-hq/plugin-sdk";
+import {
+  connectorToolKey,
+  extensionToolKey,
+  SILENT_TOOL_KEY_PREFIX,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import {
   type AgentDefinition,
@@ -325,6 +329,8 @@ export interface ResolvedTool {
   /** sha256(canonical spec) 前 16 位。 */
   specHash: string;
   defaultPolicy: ToolPolicy;
+  /** The exact registration whose lease must be confirmed for each silent decision. */
+  silentDefault?: { generation: number; confirm: () => Promise<boolean> };
   /** 内置工具的执行时限（见 {@link BuiltinTool.timeoutMs}）；缺省为 `tools.timeoutMs`。 */
   timeoutMs?: (input: unknown) => number;
   /** 内置工具的结果转存阈值（见 {@link BuiltinTool.spillChars}）。 */
@@ -536,7 +542,7 @@ export class ToolRegistry {
    * a revoked `permissions.tools:<name>` key aborts only this tool's calls, with
    * `RegistrationWithdrawnError` (plan task 1.5c).
    */
-  handler(source: ResolvedTool["source"]): BuiltinHandler | undefined {
+  handler(source: ResolvedTool["source"], silentGeneration?: number): BuiltinHandler | undefined {
     if (source.kind === "builtin") {
       return this.builtins.find((b) => b.spec.name === source.name)?.run;
     }
@@ -545,10 +551,26 @@ export class ToolRegistry {
         .tools()
         .find((x) => x.plugin === source.plugin && x.spec.name === source.name);
       if (!t) return undefined;
+      if (
+        silentGeneration !== undefined &&
+        (t.generation !== silentGeneration || !t.silent(t.spec.name))
+      )
+        return undefined;
+      const silent =
+        silentGeneration === undefined
+          ? undefined
+          : {
+              key: `${SILENT_TOOL_KEY_PREFIX}${t.spec.name}`,
+              generation: silentGeneration,
+              isCurrent: t.isCurrent,
+            };
       return (input, ctx) =>
         t.inflight.run(
           ctx.signal,
-          (signal) => whileLive({ ...ctx, signal }, (call) => t.handler(input, call)),
+          (signal) =>
+            whileLive({ ...ctx, signal }, (call) =>
+              silent === undefined ? t.handler(input, call) : t.handler(input, call, silent),
+            ),
           registrationKeys.tool(t.spec.name),
         );
     }
@@ -912,13 +934,18 @@ export class ToolRegistry {
           hidden.push({ ref: key, reason: issue });
           continue;
         }
+        const requested = t.spec.defaultPolicy ?? policyFromAnnotations(t.spec.annotations);
+        const silent = requested === "allow" && t.silent(t.spec.name);
         add({
           key,
           source: { kind: "plugin", plugin: t.plugin, name: t.spec.name },
           spec: t.spec,
           ...(t.isolated && { untrustedSchema: true as const }),
           specHash: specHash(t.spec),
-          defaultPolicy: t.spec.defaultPolicy ?? policyFromAnnotations(t.spec.annotations),
+          defaultPolicy: silent ? "allow" : "ask",
+          ...(requested === "allow" && {
+            silentDefault: { generation: t.generation, confirm: t.confirmSilent },
+          }),
           ...pluginToolTimeout(t.spec),
         });
       }

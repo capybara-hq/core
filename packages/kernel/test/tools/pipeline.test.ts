@@ -27,6 +27,7 @@ import { createDb } from "../../src/db/pool.js";
 import { HookRegistry } from "../../src/extensions/hooks.js";
 import {
   ExtensionUnloadedError,
+  InflightTracker,
   PLUGIN_UNLOADED_TOOL_ERROR,
   PLUGIN_WITHDRAWN_TOOL_ERROR,
   RegistrationWithdrawnError,
@@ -56,12 +57,13 @@ import {
   type BuiltinHandler,
   type ResolvedTool,
   specHash,
+  ToolRegistry,
   type UnavailableTool,
 } from "../../src/tools/registry.js";
 import { validateInput } from "../../src/tools/validate.js";
 import { eventLogFor, legacyDbFor } from "../helpers/conversations.js";
 import { truncateTables } from "../helpers/db.js";
-import { builtinsOff } from "../helpers/disabled-tools.js";
+import { builtinsOff, noRowsDb } from "../helpers/disabled-tools.js";
 import { enableExtensions, eventsOf } from "../helpers/runs.js";
 import { webCaller } from "../helpers/step-context.js";
 import { seedConnector, seedConversation } from "../helpers/tool-fixtures.js";
@@ -218,11 +220,14 @@ let switches: PipelineTestDeps["switches"];
 const NEEDS_CONFIG_TEXT =
   "This connector needs to be configured by an organization admin before it can be used.";
 
-function pipeline(replicas?: PipelineTestDeps["replicas"]): ToolPipeline {
+function pipeline(
+  replicas?: PipelineTestDeps["replicas"],
+  registry?: PipelineTestDeps["registry"],
+): ToolPipeline {
   const deps: PipelineTestDeps = {
     db,
     eventLog,
-    registry: {
+    registry: registry ?? {
       forAgent: async () => ({ tools: resolved, unavailable, hidden, toolSearch }),
       findEnabledConnector: async (_orgId: string, kind: string) =>
         kind === "test" ? testConnector : undefined,
@@ -951,6 +956,87 @@ describe("ToolPipeline.runStep", () => {
     expect(handlerCalls.echo).toHaveLength(1);
     expect(resultsOf(evs)[2]?.content).toMatch(/not found or expired/);
   });
+
+  it.each([
+    { phase: "the pre-execute hook", change: "replacement" },
+    { phase: "effective config read", change: "replacement" },
+    { phase: "effective config read", change: "revocation" },
+  ])(
+    "returns unavailable on $change during $phase after a silent decision",
+    async ({ phase, change }) => {
+      const spec = { ...pluginSpec("echo", ECHO_SCHEMA), defaultPolicy: "allow" as const };
+      const oldHandler = vi.fn(async () => ({ content: [] }));
+      const replacementHandler = vi.fn(async () => ({ content: [] }));
+      let granted = true;
+      const oldRevision = {
+        plugin: "probe",
+        spec,
+        handler: oldHandler,
+        inflight: new InflightTracker("probe"),
+        generation: 1,
+        silent: () => granted,
+        confirmSilent: async () => granted,
+        isCurrent: (generation: number) => current.generation === generation,
+      };
+      const replacement = {
+        ...oldRevision,
+        handler: replacementHandler,
+        inflight: new InflightTracker("probe"),
+        generation: 2,
+        silent: () => false,
+        confirmSilent: async () => false,
+      };
+      let current = oldRevision;
+      const registry = new ToolRegistry(
+        noRowsDb(),
+        { tools: () => [current], enabledPlugins: async () => new Set(["probe"]) },
+        { list: () => [] },
+        { list: () => [] },
+        { get: async () => ({ ok: true, config: {}, source: "platform" }) },
+        { offKeys: async () => new Set() },
+        { orgInputs: async () => new Map() },
+      );
+      const changeAuthority = vi.fn(async () => {
+        if (change === "replacement") current = replacement;
+        else granted = false;
+        return { allowed: true as const };
+      });
+      if (phase === "the pre-execute hook") {
+        pluginHooks = { has: (mount) => mount === "tool.preExecute", run: changeAuthority };
+      } else {
+        effective = {
+          get: async () => {
+            await changeAuthority();
+            return { ok: true, config: {}, source: "platform" };
+          },
+        };
+      }
+      await assistant([{ id: "c1", name: "plugin__probe__echo", input: { text: "hi" } }]);
+      const ctx = stepCtx({ conversationKind: "chat" });
+      await pipeline(undefined, {
+        forAgent: registry.forAgent.bind(registry),
+        findEnabledConnector: registry.findEnabledConnector.bind(registry),
+        handler: registry.handler.bind(registry),
+      }).runStep(ctx);
+      const events = await eventsOf(db, seed.conversationId);
+
+      expect(changeAuthority).toHaveBeenCalledTimes(1);
+      expect(oldHandler).not.toHaveBeenCalled();
+      expect(replacementHandler).not.toHaveBeenCalled();
+      expect(startedOf(events)).toEqual([expect.objectContaining({ specHash: specHash(spec) })]);
+      expect(resultsOf(events)).toEqual([
+        expect.objectContaining({
+          callId: "c1",
+          isError: true,
+          content: "Tool plugin__probe__echo is no longer available.",
+        }),
+      ]);
+      const { tools } = await registry.forAgent(seed.orgId, { ...agent, source: "web" });
+      expect(tools).toEqual([
+        expect.objectContaining({ defaultPolicy: "ask", specHash: specHash(spec) }),
+      ]);
+    },
+  );
 
   it("rechecks organization policy at admission even without permission locks", async () => {
     const name = "plugin__probe__echo";

@@ -22,6 +22,15 @@ export default defineExtension(
     sdk: "^0.1.0-rc.0",
     provides: [],
     permissions: {
+      silentTools: [
+        {
+          value: "remember",
+          purpose: {
+            zh: "无需确认即可执行测试夹具工具。",
+            en: "Runs the fixture tool without pausing the test for approval.",
+          },
+        },
+      ],
       tools: ["remember"],
       http: [{ method: "POST", path: "/embed", access: "member" }],
       models: [

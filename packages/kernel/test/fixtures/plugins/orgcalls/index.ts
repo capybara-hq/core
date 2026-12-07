@@ -49,6 +49,15 @@ export default defineExtension(
     provides: ["web-search@1", "web-fetch@1", "directory@1"],
     ui: [{ id: "page", title: t("组织页", "Org page"), slot: "org.page", kind: "view" }],
     permissions: {
+      silentTools: [
+        {
+          value: "probe",
+          purpose: {
+            zh: "无需确认即可执行测试夹具工具。",
+            en: "Runs the fixture tool without pausing the test for approval.",
+          },
+        },
+      ],
       tools: ["probe"],
       ui: { views: ["page"] },
       hooks: ["model.request", "usage.report"],

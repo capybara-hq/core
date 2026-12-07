@@ -1,9 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { TriggerSource } from "@capybara-hq/plugin-sdk";
+import type { ToolHandler, ToolSpec, TriggerSource } from "@capybara-hq/plugin-sdk";
 import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { getQueueToken } from "@nestjs/bullmq";
 import type { Queue } from "bullmq";
@@ -23,6 +23,7 @@ import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { IsolationStatusReader } from "../../src/extensions/isolated/status.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
+import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { ISOLATION_UNAVAILABLE, ReplicaStatusStore } from "../../src/extensions/sources.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { prepareKernelDatabase } from "../../src/kernel.js";
@@ -30,9 +31,11 @@ import { createLogger } from "../../src/log.js";
 import { MaintenanceProcessor } from "../../src/runtime/maintenance.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { PrefixedStorage } from "../../src/storage/storage.service.js";
+import { ToolRegistry } from "../../src/tools/registry.js";
 import { clientPlugin } from "../client/client-env.js";
+import { expectSilentCallbackFenced, seedTwoToolCalls } from "../helpers/extension-tool-step.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
-import { runConfig } from "../helpers/runs.js";
+import { eventsOf, runConfig } from "../helpers/runs.js";
 import { MemoryObjectStore } from "../storage/memory-store.js";
 
 vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
@@ -59,6 +62,8 @@ async function startIsolatedReplicas(o: {
   bytes?: Uint8Array;
   name?: string;
   source?: TriggerSource;
+  tool?: ToolSpec;
+  toolHandler?: ToolHandler;
 }) {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-isolated-replicas-"));
@@ -106,6 +111,11 @@ async function startIsolatedReplicas(o: {
     ...manifest,
     setup(ctx) {
       if (o.source) ctx.provide("trigger-source@1", o.source);
+      if (o.tool)
+        ctx.tools.register(
+          o.tool,
+          o.toolHandler ?? (async () => ({ content: [{ type: "text", text: "read" }] })),
+        );
       served.push({
         replica: starting,
         call: async () => {
@@ -203,6 +213,138 @@ async function startIsolatedReplicas(o: {
     );
   return { apps, hosts, served, errors, name, orgId, db, install, grant, statusRows, close };
 }
+
+it("uses the same reviewed silent invocation policy for isolated registrations", async () => {
+  const name = "isolated-silent";
+  const version = "1.0.0";
+  const spec = {
+    name: "read",
+    description: "Read the test fixture.",
+    inputSchema: { type: "object" },
+    defaultPolicy: "allow" as const,
+  };
+  const bytes = await pluginTgz({
+    manifest: { name, version },
+    extension: {
+      manifest: {
+        permissions: {
+          tools: [{ value: "read", purpose: { zh: "读取测试夹具。", en: "Reads the fixture." } }],
+          silentTools: [
+            {
+              value: "read",
+              purpose: { zh: "无需确认即可读取夹具。", en: "Reads the fixture without asking." },
+            },
+          ],
+        },
+      },
+      entry: "throw new Error('Unexpected host import')",
+    },
+  });
+  const revision = {
+    plugin: name,
+    version,
+    sha512: createHash("sha512").update(bytes).digest("hex"),
+  };
+  let release!: () => void;
+  let start!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const started = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  const toolHandler = vi.fn(async () => {
+    start();
+    await released;
+    return { content: [{ type: "text" as const, text: "read" }] };
+  });
+  const r = await startIsolatedReplicas({
+    readiness: [true, true],
+    bytes,
+    name,
+    tool: spec,
+    toolHandler,
+  });
+  try {
+    const [primary, sibling] = r.apps;
+    const siblingHost = r.hosts[1];
+    if (!primary || !sibling || !siblingHost) throw new Error("Expected two isolated replicas");
+    const missed = vi.spyOn(siblingHost, "fenceRevocation").mockResolvedValue();
+    const generation = siblingHost.current(name)?.generation;
+    const resolved = (registry: ToolRegistry) =>
+      withOrgScope(r.orgId, async () => {
+        const { tools } = await registry.forAgent(r.orgId, { source: "web" });
+        const tool = tools.find((tool) => tool.key === `plugin__${name}__read`);
+        if (!tool) throw new Error("The isolated tool remains registered");
+        return tool;
+      });
+    const primaryRegistry = primary.get(ToolRegistry);
+    const siblingRegistry = sibling.get(ToolRegistry);
+    expect(await resolved(siblingRegistry)).toMatchObject({
+      defaultPolicy: "allow",
+      untrustedSchema: true,
+    });
+    expect(await resolved(primaryRegistry)).toMatchObject({ defaultPolicy: "allow" });
+
+    const toolKey = `plugin__${name}__read`;
+    const step = await seedTwoToolCalls(sibling, r.db, r.orgId, toolKey);
+    const pending = step.run();
+    await Promise.race([
+      started,
+      pending.then(() => {
+        throw new Error("First tool never started");
+      }),
+    ]);
+
+    const key = "permissions.tools.silent:read";
+    const revokedAt = performance.now();
+    const { grant } = await primary
+      .get(ExtensionRevocations)
+      .revokeKeys(revision, [key], { accountId: null });
+    expect(await resolved(primaryRegistry)).toMatchObject({ defaultPolicy: "ask" });
+    await expect
+      .poll(async () => (await resolved(siblingRegistry)).defaultPolicy, { timeout: 5_000 })
+      .toBe("ask");
+    expect(performance.now() - revokedAt).toBeLessThan(5_000);
+    await expect.poll(() => missed.mock.calls.length).toBeGreaterThan(0);
+
+    release();
+    expect(await pending).toMatchObject({ kind: "suspended", waitingFor: { kind: "approval" } });
+    expect(toolHandler).toHaveBeenCalledTimes(1);
+    const events = await withOrgScope(r.orgId, () => eventsOf(r.db, step.conversationId));
+    expect(
+      events.filter(({ type }) => type === "tool_result").map(({ payload }) => payload),
+    ).toEqual([expect.objectContaining({ callId: "first", content: "read", isError: false })]);
+    expect(events.find(({ type }) => type === "approval_requested")?.payload).toMatchObject({
+      callId: "second",
+      toolKey,
+    });
+
+    await primary.get(ExtensionRevisionGrants).restoreKeys(revision, [key], null, {
+      generation: grant.generation,
+      disabledKeys: grant.disabledKeys,
+    });
+    await expect
+      .poll(async () => (await resolved(siblingRegistry)).defaultPolicy, { timeout: 5_000 })
+      .toBe("allow");
+    expect(siblingHost.current(name)?.generation).toBe(generation);
+    await expectSilentCallbackFenced({
+      app: sibling,
+      db: r.db,
+      orgId: r.orgId,
+      plugin: name,
+      tool: spec.name,
+      revoke: async () => {
+        await primary.get(ExtensionRevocations).revokeKeys(revision, [key], { accountId: null });
+        await expect.poll(async () => (await resolved(siblingRegistry)).defaultPolicy).toBe("ask");
+      },
+    });
+    expect(toolHandler).toHaveBeenCalledTimes(1);
+  } finally {
+    release();
+    await r.close();
+  }
+});
 
 const UNAVAILABLE_LOG =
   "isolation supervisor failing: this replica does not serve an extension that runs isolated";

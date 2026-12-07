@@ -56,6 +56,15 @@ export default defineExtension(
       },
     ],
     permissions: {
+      silentTools: [
+        {
+          value: "probe",
+          purpose: {
+            zh: "无需确认即可执行测试夹具工具。",
+            en: "Runs the fixture tool without pausing the test for approval.",
+          },
+        },
+      ],
       http: [
         { method: "GET", path: "/ui/board", access: "public" },
         { method: "POST", path: "/invalidate", access: "public" },

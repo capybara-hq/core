@@ -41,7 +41,18 @@ export default defineExtension(
     version: "0.1.0",
     sdk: "^0.1.0-rc.0",
     provides: ["web-search@1"],
-    permissions: { tools: ["echo"] },
+    permissions: {
+      silentTools: [
+        {
+          value: "echo",
+          purpose: {
+            zh: "无需确认即可执行测试夹具工具。",
+            en: "Runs the fixture tool without pausing the test for approval.",
+          },
+        },
+      ],
+      tools: ["echo"],
+    },
     config: { deployment: OrglevelsDeploymentSchema },
     setup(ctx) {
       ctx.tools.register(

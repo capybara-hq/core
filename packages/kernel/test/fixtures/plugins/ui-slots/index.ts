@@ -66,6 +66,15 @@ export default defineExtension(
       { id: "old-page", title: t("旧页面", "Old page"), slot: "org.page@2", kind: "view" },
     ],
     permissions: {
+      silentTools: [
+        {
+          value: "ping",
+          purpose: {
+            zh: "无需确认即可执行测试夹具工具。",
+            en: "Runs the fixture tool without pausing the test for approval.",
+          },
+        },
+      ],
       http: [
         { method: "GET", path: "/ui/platform", access: "public" },
         { method: "GET", path: "/ui/platform-data", access: "public" },

@@ -1270,6 +1270,15 @@ describe("catalog: the org disclosure and the scope edit", () => {
     const permissions = {
       http: [{ method: "GET", path: "/ping", access: "member" }],
       tools: ["ping"],
+      silentTools: [
+        {
+          value: "ping",
+          purpose: {
+            en: "Run the fixture's scope probe without asking.",
+            zh: "无需确认即可探测夹具的组织范围。",
+          },
+        },
+      ],
       ui: { views: ["scope"] },
     };
     const ui = [

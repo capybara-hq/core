@@ -16,7 +16,7 @@ import {
   ManifestMismatchError,
   UPGRADE_WARN_THRESHOLD,
 } from "../../src/extensions/instance.js";
-import type { PermissionSet } from "../../src/extensions/permission-set.js";
+import { buildPermissionSet } from "../../src/extensions/permission-set.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
@@ -339,8 +339,8 @@ describe("插件撤销：每一种登记", () => {
       sha256: "0".repeat(64),
       config: { failAfterRegister: false },
       configHash: "0".repeat(16),
-      // 只测核对与 setup：权限集合不参与（宿主在此之前过闸门）
-      permissions: {} as PermissionSet,
+      // This test covers manifest matching and setup after the host's permission gate.
+      permissions: buildPermissionSet({ provides: [], config: { deployment: [] }, tables: [] }),
     };
     const reviewed = staticManifestOf(everythingModule);
     await expect(

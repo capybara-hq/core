@@ -1,16 +1,23 @@
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Queue, QueueEvents } from "bullmq";
 import { Redis } from "ioredis";
 import { expect, it, vi } from "vitest";
+import { AgentDefinitionSchema } from "../../src/agents/definition.js";
+import { UNATTENDED_ASK_ERROR } from "../../src/automations/unattended.js";
 import type { PermissionReviewView } from "../../src/extensions/permissions.schemas.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { createDecidePolicy } from "../../src/tools/policy.js";
+import type { ToolRegistry } from "../../src/tools/registry.js";
+import { expectSilentCallbackFenced, seedTwoToolCalls } from "../helpers/extension-tool-step.js";
 import {
   REVOCATION_FIXTURE,
   REVOCATION_QUEUE,
   REVOCATION_TOPIC,
   startRevocationReplicas,
 } from "../helpers/revocation-replicas.js";
-import type { Req } from "../helpers/runs.js";
+import { eventsOf, type Req } from "../helpers/runs.js";
 
 /**
  * Revocation is enforced (plan task 1.5a): on a sibling that dropped every hint, each revocation
@@ -121,6 +128,147 @@ async function restoreReviewedKeys(request: Req) {
     },
   });
 }
+
+it("revokes silent invocation on both replicas without interrupting the admitted call", async () => {
+  const r = await startRevocationReplicas({ silentTool: true });
+  const name = "blocked_kept";
+  const key = `plugin__${REVOCATION_FIXTURE}__${name}`;
+  const permission = `permissions.tools.silent:${name}`;
+  let release!: () => void;
+  let start!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const started = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  const startedTools: string[] = [];
+  globalThis.__revocationInflight = {
+    release,
+    released,
+    started: (tool) => {
+      startedTools.push(tool);
+      start();
+    },
+    streaming() {},
+  };
+  const tool = async (registry: ToolRegistry, toolName = key) => {
+    const result = await withOrgScope(r.orgId, () => registry.forAgent(r.orgId, { source: "web" }));
+    const tool = result.tools.find(({ key }) => key === toolName);
+    if (!tool) throw new Error(`The replica serves ${toolName}`);
+    return tool;
+  };
+  try {
+    const { account, request } = await r.adminSession();
+    const generation = r.sibling.current(REVOCATION_FIXTURE)?.generation;
+    const before = await tool(r.siblingTools);
+    expect(before.defaultPolicy).toBe("allow");
+    expect((await tool(r.primaryTools)).defaultPolicy).toBe("allow");
+    const ctx = {
+      orgId: r.orgId,
+      accountId: account.id,
+      agentId: randomUUID(),
+      conversationId: randomUUID(),
+      runId: randomUUID(),
+    };
+    const def = AgentDefinitionSchema.parse({
+      name: "Fixture",
+      model: { provider: "stub", model: "test" },
+    });
+    const decide = createDecidePolicy(r.db);
+    await withOrgScope(r.orgId, async () => {
+      await r.db
+        .insertInto("org_tool_policies")
+        .values({
+          org_id: r.orgId,
+          tool_key: key,
+          policy: "ask",
+          unattended_policy: "allow",
+        })
+        .execute();
+      expect(await decide(before, def, ctx)).toMatchObject({ ask: { policy: "org" } });
+      await r.db
+        .deleteFrom("org_tool_policies")
+        .where("org_id", "=", r.orgId)
+        .where("tool_key", "=", key)
+        .execute();
+    });
+    const undeclared = `plugin__${REVOCATION_FIXTURE}__echo`;
+    expect((await tool(r.siblingTools, undeclared)).defaultPolicy).toBe("ask");
+    expect((await tool(r.siblingTools, undeclared)).defaultPolicy).toBe("ask");
+    expect(r.warnings).toEqual([
+      { plugin: REVOCATION_FIXTURE, tool: "echo" },
+      { plugin: REVOCATION_FIXTURE, tool: "echo" },
+    ]);
+
+    const step = await seedTwoToolCalls(r.siblingApp, r.db, r.orgId, key);
+    const pending = step.run();
+    await Promise.race([
+      started,
+      pending.then(() => {
+        throw new Error("First tool never started");
+      }),
+    ]);
+
+    const revokedAt = performance.now();
+    await r.revocations.revokeKeys(r.revision, [permission], { accountId: account.id });
+    expect((await tool(r.primaryTools)).defaultPolicy).toBe("ask");
+    await expect
+      .poll(async () => (await tool(r.siblingTools)).defaultPolicy, { timeout: 5_000 })
+      .toBe("ask");
+    expect(performance.now() - revokedAt).toBeLessThan(5_000);
+    await expect.poll(() => r.dropped.mock.calls.length).toBeGreaterThan(0);
+    const after = await tool(r.siblingTools);
+    expect(after.specHash).toBe(before.specHash);
+    await withOrgScope(r.orgId, async () => {
+      expect(
+        await decide(after, def, {
+          ...ctx,
+          unattended: {
+            taskId: randomUUID(),
+            taskRunId: randomUUID(),
+            trial: false,
+            unattendedAsk: "fail",
+          },
+        }),
+      ).toEqual({ refused: UNATTENDED_ASK_ERROR(key), missingGrant: key });
+    });
+    release();
+    expect(await pending).toMatchObject({ kind: "suspended", waitingFor: { kind: "approval" } });
+    expect(startedTools).toEqual([name]);
+    const events = await withOrgScope(r.orgId, () => eventsOf(r.db, step.conversationId));
+    expect(
+      events.filter(({ type }) => type === "tool_result").map(({ payload }) => payload),
+    ).toEqual([expect.objectContaining({ callId: "first", content: name, isError: false })]);
+    expect(events.find(({ type }) => type === "approval_requested")?.payload).toMatchObject({
+      callId: "second",
+      toolKey: key,
+    });
+
+    const restored = await restoreReviewedKeys(request);
+    expect(restored.statusCode, restored.body).toBe(200);
+    await expect
+      .poll(async () => (await tool(r.siblingTools)).defaultPolicy, { timeout: 5_000 })
+      .toBe("allow");
+    expect(r.sibling.current(REVOCATION_FIXTURE)?.generation).toBe(generation);
+    await expectSilentCallbackFenced({
+      app: r.siblingApp,
+      db: r.db,
+      orgId: r.orgId,
+      plugin: REVOCATION_FIXTURE,
+      tool: name,
+      revoke: async () => {
+        await r.revocations.revokeKeys(r.revision, [permission], { accountId: account.id });
+        await expect.poll(async () => (await tool(r.siblingTools)).defaultPolicy).toBe("ask");
+      },
+    });
+    expect(startedTools).toEqual([name]);
+  } finally {
+    release();
+    globalThis.__revocationInflight = undefined;
+    await r.close();
+  }
+});
 
 it("restores a partially revoked key on the sibling within five seconds using only the epoch", async () => {
   const r = await startRevocationReplicas();

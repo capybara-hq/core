@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { SDK_VERSION, staticPermissionDeclarations } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PACKAGES_MAX_BYTES_DEFAULT } from "../../src/config/schema.js";
+import type { ChildCallback } from "../../src/extensions/isolated/child-protocol.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
 import { registeredCallbacks } from "../../src/extensions/isolated/revision.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
@@ -47,27 +48,6 @@ afterAll(async () => {
 });
 
 const signal = new AbortController().signal;
-
-/** The tools each pinned package asks to run silently: registered with ask instead (rc.182). */
-const SILENT: Record<string, string[]> = {
-  collab: [
-    "project_list",
-    "watch_item",
-    "item_search",
-    "item_get",
-    "item_create",
-    "item_update",
-    "item_transition",
-    "item_assign",
-    "item_comment",
-    "item_link",
-    "artifact_attach",
-    "decision_ask",
-    "decision_list",
-  ],
-  "theme-cyberpunk": [],
-  todo: ["write"],
-};
 
 describe.each(pins.plugins)("$name $version in the isolated runtime", (pin) => {
   it("is placed in isolated lanes and completes setup in registration and org lanes", async () => {
@@ -124,13 +104,11 @@ describe.each(pins.plugins)("$name $version in the isolated runtime", (pin) => {
         expect(canonicalJson(manifest)).toBe(canonicalJson(pkg.section.manifest));
         expect(canonicalJson(configSchemas)).toBe(canonicalJson(pkg.section.configSchemas));
         const refused: string[] = [];
-        const silent: string[] = [];
         const register = () =>
           registeredCallbacks(
             callbacks,
             staticPermissionDeclarations(pkg.section.manifest).permissions?.tools ?? [],
             {
-              downgraded: (tool) => silent.push(tool),
               refused: (descriptor, rule) => refused.push(`${descriptor}: ${rule}`),
             },
           );
@@ -144,7 +122,9 @@ describe.each(pins.plugins)("$name $version in the isolated runtime", (pin) => {
           }
         })();
         expect(refused).toEqual([]);
-        expect(silent).toEqual(SILENT[pin.name]);
+        const specs = (entries: ChildCallback[]) =>
+          entries.flatMap((entry) => (entry.kind === "tool" ? [entry.spec] : []));
+        expect(specs(descriptors)).toEqual(specs(callbacks as ChildCallback[]));
         expect(descriptors.length).toBeGreaterThan(0);
       } finally {
         await session.close();

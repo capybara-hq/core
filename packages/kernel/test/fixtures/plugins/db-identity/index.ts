@@ -9,6 +9,15 @@ export default defineExtension(
     sdk: "^0.1.0-rc.0",
     provides: ["context@1"],
     permissions: {
+      silentTools: [
+        {
+          value: "scope_probe",
+          purpose: {
+            zh: "无需确认即可执行测试夹具工具。",
+            en: "Runs the fixture tool without pausing the test for approval.",
+          },
+        },
+      ],
       queue: true,
       outbox: true,
       http: [{ method: "GET", path: "/scope", access: "member" }],

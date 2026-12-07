@@ -89,6 +89,10 @@ describe("extension tools of an isolated instance", () => {
       spec: { name: "run", description: "Run it.", inputSchema: { type: "object" } },
       handler: async () => ({ content: [] }),
       inflight: {} as never,
+      generation: 1,
+      silent: () => false,
+      confirmSilent: async () => false,
+      isCurrent: () => true,
       ...(isolated && { isolated: true as const }),
     });
     const registry = new ToolRegistry(
@@ -111,4 +115,65 @@ describe("extension tools of an isolated instance", () => {
       local: expect.not.objectContaining({ untrustedSchema: true }),
     });
   });
+});
+
+describe.each([false, true])("extension tool default policy with isolated=%s", (isolated) => {
+  it.each([
+    { requested: "ask", granted: true, expected: "ask" },
+    { requested: "allow", granted: false, expected: "ask" },
+    { requested: "allow", granted: true, expected: "allow" },
+    { requested: undefined, granted: false, expected: "ask" },
+    { requested: undefined, granted: true, expected: "allow" },
+  ] as const)(
+    "uses the current grant for $requested (granted=$granted)",
+    async ({ requested, granted, expected }) => {
+      const spec = {
+        name: "read",
+        description: "Reads an item.",
+        inputSchema: { type: "object" },
+        annotations: { readOnlyHint: true },
+        ...(requested !== undefined && { defaultPolicy: requested }),
+      };
+      const silent = vi.fn(() => granted);
+      let generation = 1;
+      const registry = new ToolRegistry(
+        noRowsDb(),
+        {
+          tools: () => [
+            {
+              plugin: "probe",
+              spec,
+              handler: async () => ({ content: [] }),
+              inflight: {} as never,
+              generation,
+              silent,
+              confirmSilent: async () => granted,
+              isCurrent: (expected: number) => expected === generation,
+              ...(isolated && { isolated: true as const }),
+            },
+          ],
+          enabledPlugins: async () => new Set(["probe"]),
+        },
+        { list: () => [] },
+        { list: () => [] },
+        { get: async () => ({ ok: true, config: {}, source: "platform" }) },
+        { offKeys: async () => new Set() },
+        { orgInputs: async () => new Map() },
+      );
+      const { tools } = await registry.forAgent(ORG_A, { ...def, source: "web" });
+      expect(tools[0]).toMatchObject({ defaultPolicy: expected, spec, specHash: specHash(spec) });
+      if (requested === "ask") expect(silent).not.toHaveBeenCalled();
+      else expect(silent).toHaveBeenCalledWith("read");
+
+      const [resolved] = tools;
+      if (expected === "allow" && resolved) {
+        expect(resolved.silentDefault?.generation).toBe(generation);
+        expect(registry.handler(resolved.source, resolved.silentDefault?.generation)).toBeDefined();
+        generation += 1;
+        expect(
+          registry.handler(resolved.source, resolved.silentDefault?.generation),
+        ).toBeUndefined();
+      }
+    },
+  );
 });

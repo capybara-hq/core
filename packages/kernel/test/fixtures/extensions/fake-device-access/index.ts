@@ -158,6 +158,15 @@ export default defineExtension(
     provides: [],
     permissions: {
       tools: ["navigate", "echo", "handoff", "grant", "site", "host_echo"],
+      silentTools: [
+        {
+          covers: ["navigate", "echo", "handoff", "grant", "site", "host_echo"],
+          purpose: {
+            en: "Reach the fixture device operations without a separate tool invocation prompt.",
+            zh: "无需额外确认即可调用夹具的设备操作。",
+          },
+        },
+      ],
       deviceAccess: {
         services: ["echo", "echo-host"],
         loopbackPorts: true,

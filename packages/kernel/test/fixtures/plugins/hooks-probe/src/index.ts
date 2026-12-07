@@ -43,6 +43,7 @@ export default defineExtension({
   sdk: "^0.1.0-rc.0",
   provides: [],
   permissions: {
+    silentTools: [{ value: "probe_echo", purpose: fixturePurpose }],
     kv: {
       purpose: {
         en: "Test fixture: keeps its state in ctx.kv",
