@@ -60,6 +60,7 @@ function RevokeDialog({
     invalidates: () => [
       ...extensionChangeKeys(orgId),
       keys.deployment().extension(plugin),
+      keys.deployment().extensions(),
       keys.deployment().browserKills(plugin),
     ],
     onSuccess: () => {
@@ -212,7 +213,7 @@ function BrowserKills({
               compact: "meta",
               cell: (row) => row.generation,
             },
-            { key: "builds", header: t("builds"), cell: (row) => row.builds },
+            { key: "builds", header: t("builds"), cell: (row) => row.builds.length },
             {
               key: "report",
               header: t("report"),
