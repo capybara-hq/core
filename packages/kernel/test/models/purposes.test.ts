@@ -730,6 +730,44 @@ describe("purpose availability for a member", () => {
     expect(await imageAvailable(alice)).toBe(false);
   });
 
+  it("a platform pause takes effect for a resolved image provider and its purpose", async () => {
+    withStorage();
+    await put(admin, orgUrl("image"), FAKE_IMAGE);
+    const registry = k.app.get(ProviderRegistry);
+    const image = await withOrgScope(orgId, () =>
+      registry.resolve(orgId, FAKE_IMAGE.model, { kind: "image_generation" }),
+    );
+    if (!image.provider.generateImage || !image.info.imageGeneration) {
+      throw new Error("Expected the fake image implementation");
+    }
+    const generate = image.provider.generateImage;
+    const size = image.info.imageGeneration.sizes[0];
+    if (!size) throw new Error("Expected a supported image size");
+    const setAvailable = async (enabled: boolean) => {
+      const r = await ent({
+        method: "PUT",
+        url: "/api/v1/admin/capability-availability/model-provider/model-fake",
+        payload: { enabled },
+      });
+      expect(r.statusCode, r.body).toBe(200);
+    };
+    await setAvailable(false);
+    try {
+      expect(await imageAvailable(alice)).toBe(false);
+      await expect(
+        withOrgScope(orgId, () =>
+          generate(
+            { model: FAKE_IMAGE.model.model, prompt: "paused", n: 1, params: {}, size },
+            { signal: new AbortController().signal },
+          ),
+        ),
+      ).rejects.toMatchObject({ code: "agent.model_unavailable" });
+    } finally {
+      await setAvailable(true);
+    }
+    expect(await imageAvailable(alice)).toBe(true);
+  });
+
   it("image reads false without object storage, as GenerateImage is unavailable then", async () => {
     await put(admin, orgUrl("image"), FAKE_IMAGE);
     withStorage(true);

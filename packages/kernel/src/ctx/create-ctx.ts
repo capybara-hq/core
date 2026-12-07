@@ -95,6 +95,7 @@ import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.js";
 import { InflightTracker } from "../extensions/inflight.js";
 import { RegistrationLedger } from "../extensions/ledger.js";
+import { platformAllowsCapability } from "../extensions/platform-capability-policy.js";
 import type {
   AdmissionLeaseState,
   LeaseOptions,
@@ -1680,6 +1681,7 @@ export function createExtensionContext(
   // refused (A38, UI slots spec §7), and a skill file's token also once the current role may no
   // longer read skills (`skills.read`; the skill's visibility itself is not re-checked). A platform
   // token: the contribution is a `platform.page` and the account is still an active super admin.
+  // A file preview token also requires the platform provider to remain available.
   // A share token (file sharing spec §7): the contribution is a `file.preview` and the share is
   // live at the token's generation in its org with this extension enabled there
   // (`ShareLiveness.embedLive`); returned as is (no account, no role). A token of one scope never
@@ -1688,6 +1690,12 @@ export function createExtensionContext(
     const claims = embedTokens.verify(token, name);
     if (claims === null) return null;
     const slot = uiSlots.get(claims.contribution);
+    if (
+      slot?.id === "file.preview" &&
+      !(await platformAllowsCapability(kernelDb(deps.db), "file-preview", name))
+    ) {
+      return null;
+    }
     const issuedAt = new Date((claims.exp - EMBED_TOKEN_TTL_SECONDS) * 1000);
     if (claims.scope === "platform") {
       if (slot?.id !== "platform.page") return null;

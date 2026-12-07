@@ -18,6 +18,7 @@ import { ApiError } from "../errors.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { ExtensionHost } from "../extensions/host.js";
 import type { KeyedInflight } from "../extensions/inflight.js";
+import { PlatformCapabilityPolicy } from "../extensions/platform-capability-policy.js";
 import { isHtmlType, isSvgType } from "../html/html-type.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -191,6 +192,8 @@ export class PreviewerRegistry {
     @Inject(EffectiveConfigs) effective: Pick<EffectiveConfigs, "get">,
     @Inject(KERNEL_LOGGER) log: Pick<Logger, "warn">,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(PlatformCapabilityPolicy)
+    private readonly availability: Pick<PlatformCapabilityPolicy, "allows">,
     @Optional()
     @Inject(FILE_PREVIEW_TIMEOUT)
     private readonly timeoutMs: number = FILE_PREVIEW_TIMEOUT_MS,
@@ -228,7 +231,17 @@ export class PreviewerRegistry {
   /** The org's previewers (enabled extensions only) in its order, disabled ones included. */
   private async ordered(orgId: string): Promise<(Loaded & { disabled: boolean })[]> {
     const enabled = await this.d.enabledPlugins(orgId);
-    const loaded = this.loaded().filter((l) => enabled.has(l.plugin));
+    const registered = this.loaded().filter((l) => enabled.has(l.plugin));
+    const providers = new Set(registered.map((l) => l.plugin));
+    const permitted = new Map(
+      await Promise.all(
+        [...providers].map(
+          async (plugin) =>
+            [plugin, await this.availability.allows("file-preview", plugin)] as const,
+        ),
+      ),
+    );
+    const loaded = registered.filter((l) => permitted.get(l.plugin));
     if (loaded.length === 0) return [];
     const rows = await this.d.db
       .selectFrom("file_previewers")

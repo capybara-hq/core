@@ -87,6 +87,7 @@ function setup(
     { get: effective },
     { warn: () => {} },
     undefined as never,
+    { allows: async () => true },
     timeoutMs,
   );
   const call = (orgId = "o") =>

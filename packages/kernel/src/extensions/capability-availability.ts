@@ -15,7 +15,13 @@ import { ExtensionPointServing, ExtensionPointServingModule } from "./point-serv
 import { ExtensionRegistry, ExtensionRegistryModule } from "./registry.js";
 
 // Add points in the same change that enforces the switch at dispatch.
-const platformPoints = new Set(["push-provider", "web-fetch", "web-search"]);
+const platformPoints = new Set([
+  "file-preview",
+  "model-provider",
+  "push-provider",
+  "web-fetch",
+  "web-search",
+]);
 const orgPoints = new Set<string>();
 
 export interface CapabilityProviderView {

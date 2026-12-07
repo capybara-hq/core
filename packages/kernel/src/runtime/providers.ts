@@ -35,6 +35,10 @@ import { ApiError } from "../errors.js";
 import { deploymentConfigHash } from "../extensions/config-hash.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { missingOverridable } from "../extensions/org-levels.js";
+import {
+  PlatformCapabilityPolicy,
+  PlatformCapabilityPolicyModule,
+} from "../extensions/platform-capability-policy.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { ISOLATION_UNAVAILABLE_MESSAGE, ReplicaStatusStore } from "../extensions/sources.js";
 import { ExtensionStateModule } from "../extensions/state.module.js";
@@ -206,21 +210,32 @@ function bindProvider(
   impl: ModelProvider,
   call: ModelCallOptions,
   checkBudget: BoundProvider["checkBudget"],
+  assertCallable: (model: string) => Promise<void>,
 ): BoundProvider {
   const bound: BoundProvider = {
     ...(checkBudget && { checkBudget }),
-    stream: (req, opts) => impl.stream(req, { signal: opts.signal, ...call }),
+    async *stream(req, opts) {
+      await assertCallable(req.model);
+      yield* impl.stream(req, { signal: opts.signal, ...call });
+    },
   };
   if (typeof impl.embed === "function") {
-    bound.embed = (req, opts) =>
-      (impl.embed as NonNullable<ModelProvider["embed"]>)(req, { signal: opts.signal, ...call });
-  }
-  if (typeof impl.generateImage === "function") {
-    bound.generateImage = (req, opts) =>
-      (impl.generateImage as NonNullable<ModelProvider["generateImage"]>)(req, {
+    bound.embed = async (req, opts) => {
+      await assertCallable(req.model);
+      return (impl.embed as NonNullable<ModelProvider["embed"]>)(req, {
         signal: opts.signal,
         ...call,
       });
+    };
+  }
+  if (typeof impl.generateImage === "function") {
+    bound.generateImage = async (req, opts) => {
+      await assertCallable(req.model);
+      return (impl.generateImage as NonNullable<ModelProvider["generateImage"]>)(req, {
+        signal: opts.signal,
+        ...call,
+      });
+    };
   }
   return bound;
 }
@@ -499,6 +514,8 @@ export class ProviderRegistry {
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(ModelEnablement)
     private readonly enablement: Pick<ModelEnablement, "disabled" | "enabledIn">,
+    @Inject(PlatformCapabilityPolicy)
+    private readonly availability: Pick<PlatformCapabilityPolicy, "allows">,
     @Inject(KERNEL_LOGGER) private readonly log?: Pick<Logger, "warn">,
     /** Overrides `models.listTimeoutMs` (tests). */
     @Optional()
@@ -793,7 +810,11 @@ export class ProviderRegistry {
   private statuses(orgId: string | undefined): Promise<ProviderStatus[]>;
   private async statuses(orgId: string | undefined): Promise<ProviderStatus[]> {
     const on = orgId === undefined ? new Set<string>() : await this.enablement.enabledIn(orgId);
-    const providers = this.providers().filter((p) => orgId === undefined || on.has(p.plugin));
+    const registered = this.providers().filter((p) => orgId === undefined || on.has(p.plugin));
+    const available = await Promise.all(
+      registered.map((p) => this.availability.allows("model-provider", p.plugin)),
+    );
+    const providers = registered.filter((_, i) => available[i]);
     const settled = await Promise.allSettled(
       providers.map(async (p): Promise<KernelModelInfo[] | "org_configured" | "needs_config"> => {
         const t = await this.target(p, orgId, on);
@@ -853,7 +874,15 @@ export class ProviderRegistry {
     const { p, t, info } = await this.lookup(orgId, ref, opts.kind ?? "chat");
     const budgets = this.budgets;
     return {
-      provider: bindProvider(p.impl, t.call, budgets && ((site) => budgets.check(orgId, site))),
+      provider: bindProvider(
+        p.impl,
+        t.call,
+        budgets && ((site) => budgets.check(orgId, site)),
+        async (model) => {
+          await this.assertProviderAvailable(ref.provider);
+          await this.assertModelEnabled(orgId, ref.provider, model);
+        },
+      ),
       info,
     };
   }
@@ -906,6 +935,7 @@ export class ProviderRegistry {
             : `Model provider ${ref.provider} needs configuration in this organization`,
       );
     }
+    await this.assertProviderAvailable(ref.provider);
     const info = (await this.models(p, t)).find((m) => m.id === ref.model);
     if (!info) throw unavailable();
     if (info.kind === "image_generation") {
@@ -918,24 +948,35 @@ export class ProviderRegistry {
         `Model ${ref.provider}/${ref.model} is not ${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind} model`,
       );
     }
-    const key = modelKey(ref.provider, ref.model);
+    await this.assertModelEnabled(orgId, ref.provider, ref.model);
+    return { p, t, info: info as ResolvedModelInfo };
+  }
+
+  private async assertProviderAvailable(provider: string): Promise<void> {
+    if (!(await this.availability.allows("model-provider", provider))) {
+      throw new ApiError("agent.model_unavailable", `Model provider ${provider} is unavailable`);
+    }
+  }
+
+  private async assertModelEnabled(
+    orgId: string | undefined,
+    provider: string,
+    model: string,
+  ): Promise<void> {
+    const key = modelKey(provider, model);
     const [platform, org] = await Promise.all([
       this.enablement.disabled(null),
       orgId === undefined ? Promise.resolve(new Set<string>()) : this.enablement.disabled(orgId),
     ]);
     if (platform.has(key) || org.has(key)) {
-      throw new ApiError(
-        "agent.model_unavailable",
-        `Model ${ref.provider}/${ref.model} is disabled`,
-      );
+      throw new ApiError("agent.model_unavailable", `Model ${provider}/${model} is disabled`);
     }
-    return { p, t, info: info as ResolvedModelInfo };
   }
 }
 
 /** The model provider registry (one instance; the models and agents domains read it). */
 @Module({
-  imports: [ExtensionStateModule, ModelEnablementModule],
+  imports: [ExtensionStateModule, ModelEnablementModule, PlatformCapabilityPolicyModule],
   providers: [ProviderRegistry, ModelBudgetAdmission],
   exports: [ProviderRegistry],
 })

@@ -77,6 +77,7 @@ export function providerRegistryFor(
       disabled: async () => new Set<string>(),
       enabledIn: async () => new Set(host.list("model-provider").map((p) => p.plugin)),
     },
+    { allows: async () => true },
     log,
     opts.listTimeoutMs,
     undefined,
