@@ -29,13 +29,6 @@ for (const [locale, messages] of [
             })
           : route.continue(),
       );
-      await page.route("**/api/v1/auth/sources", (route) =>
-        route.fulfill({
-          json: {
-            sources: [{ plugin: "example-sso", label: { en: "Example SSO", zh: "示例单点登录" } }],
-          },
-        }),
-      );
       await openInteractive(page, "/dev/ui/pages/org-tokens");
       await page.getByRole("button", { name: messages.tokens.create, exact: true }).click();
       const create = page.getByRole("dialog", { name: messages.tokens.createTitle });
