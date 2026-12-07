@@ -168,10 +168,7 @@ export class AcceptanceService {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(ExtensionPointDefaults)
-    private readonly points: Pick<
-      ExtensionPointDefaults,
-      "providersFor" | "triggerSourceIsolationReason"
-    >,
+    private readonly points: Pick<ExtensionPointDefaults, "providersFor">,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "info" | "warn">,
     @Inject(InboxItemsService) private readonly inbox: Pick<InboxItemsService, "post" | "close">,
@@ -568,12 +565,8 @@ export class AcceptanceService {
       const known = new Set((await this.directedSources(orgId, settings)).map((s) => s.source));
       const unknown = setting.find((r) => !known.has(r.source));
       if (unknown !== undefined) {
-        const isolation = settings.eventSourcesOff.includes(unknown.source)
-          ? undefined
-          : await this.points.triggerSourceIsolationReason(orgId, unknown.source);
         throw eventSourceUnavailable(
-          isolation ??
-            `${unknown.source} is not an event source of this organization that assigns work (it must be an enabled extension with directed event types, not switched off in the automation settings)`,
+          `${unknown.source} is not an event source of this organization that assigns work (it must be an enabled extension with directed event types, not switched off in the automation settings)`,
         );
       }
     }

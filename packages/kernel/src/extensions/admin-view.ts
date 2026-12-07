@@ -476,7 +476,7 @@ export class ExtensionAdmin {
             sha256: install.sha256,
             state: install.desiredState,
           },
-          replicas: replicas.map(replicaView),
+          replicas: replicas.map((r) => replicaView(r, this.config.get().masterKey)),
           serving: replicaServing(replicas),
           permissions: [],
           added: [],
@@ -531,7 +531,7 @@ export class ExtensionAdmin {
           sha256: install.sha256,
           state: install.desiredState,
         },
-        replicas: replicas.map(replicaView),
+        replicas: replicas.map((r) => replicaView(r, this.config.get().masterKey)),
         serving: replicaServing(replicas),
         permissions,
         added,
@@ -731,8 +731,8 @@ type ReplicaRow = {
   heartbeat_at: Date;
 };
 
-const replicaView = (r: ReplicaRow): AdminExtensionView["replicas"][number] => ({
-  replicaId: replicaReportId(r.replica_id),
+const replicaView = (r: ReplicaRow, masterKey: string): AdminExtensionView["replicas"][number] => ({
+  replicaId: replicaReportId(r.replica_id, masterKey),
   version: r.version,
   state: r.state,
   reason: r.reason,

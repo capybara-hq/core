@@ -7,6 +7,7 @@ import {
   fakeExtensionDir,
   type Harness,
   replicaOf,
+  TEST_MASTER_KEY,
 } from "@capybara-hq/testing";
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
@@ -129,7 +130,9 @@ describe("M7 segment 2: plugin hooks and usage.report (dual replica)", () => {
       .select("replica_id")
       .where("plugin", "=", name)
       .execute();
-    const localIds = new Map(rows.map((r) => [replicaReportId(r.replica_id), r.replica_id]));
+    const localIds = new Map(
+      rows.map((r) => [replicaReportId(r.replica_id, TEST_MASTER_KEY), r.replica_id]),
+    );
     return {
       ...reported,
       replicas: reported.replicas.map((r) => ({
@@ -200,6 +203,7 @@ describe("M7 segment 2: plugin hooks and usage.report (dual replica)", () => {
       extensions: [],
       extensionConfig: { "model-fake": { models: [{ id: "fake-1" }] } },
       config: {
+        masterKey: TEST_MASTER_KEY,
         auth: { cookieSecure: false },
         extensionPermissions: { autoApprove: false },
         extensionHost: { dir: pluginsDir, reconcileIntervalSeconds: 2 },

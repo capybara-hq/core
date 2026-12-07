@@ -118,7 +118,13 @@ export function IsolationSection({ poll }: { poll: boolean }) {
                           replicas: plugin.replicas.join(", "),
                         })}
                       </Text>
-                      {plugin.serving !== "serving" && (
+                      {plugin.serving === "serving" ? (
+                        <Text tone="muted">
+                          {t("servingVersions", {
+                            versions: plugin.servingVersions.map(versionLabel).join(", "),
+                          })}
+                        </Text>
+                      ) : (
                         <Text tone="warn">{t(`serving.${plugin.serving}`)}</Text>
                       )}
                     </Stack>

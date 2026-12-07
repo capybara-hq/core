@@ -33,7 +33,7 @@ import { TriggerEventSweepJob } from "./sweep.job.js";
 
 export { TriggerSourceTimeout } from "./deadline.js";
 
-const ISOLATION_WAIT_MS = 120_000;
+const ISOLATION_DEADLINE = sql<Date>`created_at + interval '2 minutes'`;
 
 /** One active event automation of the org that the event's source and type select. */
 interface Candidate {
@@ -105,11 +105,11 @@ export class TriggerDispatcher {
       .executeTakeFirst();
     if (ev === undefined || ev.state !== "pending") return;
     const ctx = { orgId, eventId, plugin: ev.plugin, type: ev.type };
-    const expiresAt = ev.created_at.getTime() + ISOLATION_WAIT_MS;
-    if (data.waitingForIsolation === true && Date.now() >= expiresAt) {
-      await this.expireIsolationWait(ctx);
+    if (
+      data.waitingForIsolation === true &&
+      (await this.isolationBudget(orgId, eventId)) === undefined
+    )
       return;
-    }
     const settings = await readAutomationSettings(db, this.config, orgId);
     if (depthExceeded(ev.depth, settings.maxEventDepth)) {
       this.log.warn("trigger event past the org's chain depth; not dispatched", {
@@ -142,21 +142,20 @@ export class TriggerDispatcher {
           orgId,
         )
       ) {
-        const now = Date.now();
-        if (now >= expiresAt) {
-          await this.expireIsolationWait(ctx);
-          return;
-        }
-        return { deferUntil: Math.min(expiresAt, now + 2_000 + Math.floor(Math.random() * 3_000)) };
+        const budget = await this.isolationBudget(orgId, eventId);
+        if (budget === undefined) return;
+        const delay = Math.min(budget, 2_000 + Math.floor(Math.random() * 3_000));
+        return { deferUntil: Date.now() + delay };
       }
       this.log.info("trigger event of a source that does not serve the org; undelivered", ctx);
       await this.setState(orgId, eventId, "undelivered");
       return;
     }
-    if (data.waitingForIsolation === true && Date.now() >= expiresAt) {
-      await this.expireIsolationWait(ctx);
+    if (
+      data.waitingForIsolation === true &&
+      (await this.isolationBudget(orgId, eventId)) === undefined
+    )
       return;
-    }
     const ms = this.config.get().tools.timeoutMs;
     const ask = async <T>(what: string, call: () => T | Promise<T>): Promise<T | undefined> => {
       try {
@@ -225,14 +224,31 @@ export class TriggerDispatcher {
     );
   }
 
-  private async expireIsolationWait(ctx: {
-    orgId: string;
-    eventId: string;
-    plugin: string;
-    type: string;
-  }) {
-    this.log.info("trigger event wait for a replica with isolation expired; undelivered", ctx);
-    await this.setState(ctx.orgId, ctx.eventId, "undelivered");
+  /** Use the database clock for events that can move between replicas. */
+  private async isolationBudget(orgId: string, eventId: string): Promise<number | undefined> {
+    const row = await this.kdb.db
+      .selectFrom("trigger_events")
+      .select([
+        sql<boolean>`now() >= ${ISOLATION_DEADLINE}`.as("expired"),
+        sql<number>`ceil(extract(epoch from (${ISOLATION_DEADLINE} - now())) * 1000)::double precision`.as(
+          "remaining",
+        ),
+      ])
+      .select(({ exists, selectFrom }) =>
+        exists(
+          selectFrom("extension_installs")
+            .select("name")
+            .whereRef("name", "=", "trigger_events.plugin")
+            .where("desired_state", "=", "enabled"),
+        ).as("installEnabled"),
+      )
+      .where("org_id", "=", orgId)
+      .where("id", "=", eventId)
+      .where("state", "=", "pending")
+      .executeTakeFirst();
+    if (!row) return;
+    if (!row.expired && row.installEnabled) return row.remaining;
+    await this.setState(orgId, eventId, "undelivered");
   }
 
   /**

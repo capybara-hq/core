@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
@@ -6,7 +6,7 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { approvedInstallServesKey, freshReplica } from "./approved-permissions.js";
+import { approvedInstallForDiagnostic, freshReplica } from "./approved-permissions.js";
 
 /**
  * Where an extension comes from (C15 / C13):
@@ -26,8 +26,12 @@ export function newReplicaId(): string {
 }
 
 /** A report identifier shared by the status and placement views, without the host or process ID. */
-export function replicaReportId(replicaId: string): string {
-  return createHash("sha256").update(replicaId).digest("hex").slice(0, 16);
+export function replicaReportId(replicaId: string, masterKey: string): string {
+  return createHmac("sha256", Buffer.from(masterKey, "base64"))
+    .update("capybara:replica-report-id:")
+    .update(replicaId)
+    .digest("hex")
+    .slice(0, 16);
 }
 
 export const ISOLATION_UNAVAILABLE = "isolation_unavailable";
@@ -132,7 +136,7 @@ export class ReplicaStatusStore {
     const refusal = await this.isolationRefusal(plugin);
     return (
       refusal !== undefined &&
-      approvedInstallServesKey(
+      approvedInstallForDiagnostic(
         this.db.db,
         {
           ...refusal,

@@ -1,7 +1,12 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import {
+  startTestPostgres,
+  startTestRedis,
+  TEST_MASTER_KEY,
+  type TestContainer,
+} from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PluginImport } from "../../src/catalog/plugin-import.js";
@@ -302,7 +307,7 @@ describe("single-provider extension points: one enabled provider", () => {
         return ids.every((id) =>
           v.replicas.some(
             (r) =>
-              r.replicaId === replicaReportId(id) &&
+              r.replicaId === replicaReportId(id, TEST_MASTER_KEY) &&
               r.state === "pending" &&
               r.reason === "conflict",
           ),

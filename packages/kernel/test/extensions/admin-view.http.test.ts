@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
-import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import {
+  startTestPostgres,
+  startTestRedis,
+  TEST_MASTER_KEY,
+  type TestContainer,
+} from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -285,7 +290,7 @@ describe("Deployment extension views", () => {
     });
     expect(d.replicas).toEqual([
       expect.objectContaining({
-        replicaId: replicaReportId(k.app.get(ReplicaStatusStore).replicaId),
+        replicaId: replicaReportId(k.app.get(ReplicaStatusStore).replicaId, TEST_MASTER_KEY),
         state: "pending",
         reason: "approval",
       }),

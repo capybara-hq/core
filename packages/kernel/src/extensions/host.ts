@@ -116,7 +116,12 @@ import {
   planAdmission,
   SERVING,
 } from "./admission.js";
-import { revisionKey, revisionsLiveReplicasServe, servingKeysOf } from "./approved-permissions.js";
+import {
+  approvedInstallForDiagnostic,
+  revisionKey,
+  revisionsLiveReplicasServe,
+  servingKeysOf,
+} from "./approved-permissions.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionBlobIntegrityError } from "./blobs.js";
 import { deploymentConfigHash } from "./config-hash.js";
@@ -251,6 +256,7 @@ const CLOSED_DURING_LOAD = "plugin host closed during load";
 const CLOSE_LIFECYCLE_WAIT_MS = 2_000;
 /** 部署已知插件名（配置声明 / 安装记录）缓存的有效期：路由闸门 503 / 404 用，跨副本靠它收敛。 */
 const KNOWN_NAMES_TTL_MS = 5_000;
+const ISOLATION_DIAGNOSTIC_TTL_MS = 2_000;
 
 type HostAdmission = AdmissionGrant & {
   unavailable?: true;
@@ -1814,7 +1820,12 @@ export class ExtensionHost {
       if (this.unavailableLogged.has(name)) continue;
       this.log.error(
         "isolation supervisor failing: this replica does not serve an extension that runs isolated",
-        { plugin: name, host, replica: replicaReportId(this.status.replicaId) },
+        {
+          plugin: name,
+          host,
+          reason: ISOLATION_UNAVAILABLE,
+          replica: replicaReportId(this.status.replicaId, this.config.get().masterKey),
+        },
       );
     }
     this.unavailableLogged = new Set(unavailable.keys());
@@ -1891,6 +1902,13 @@ export class ExtensionHost {
       });
     }
     this.placements = recorded;
+    this.routeIsolationTargets = new Map(
+      recorded.flatMap((p) => {
+        const target = byName.get(p.plugin);
+        return p.placement === "unavailable" && target ? [[p.plugin, target] as const] : [];
+      }),
+    );
+    this.routeIsolationChecks.clear();
   }
 
   /**
@@ -4251,12 +4269,46 @@ export class ExtensionHost {
       routes: () => this.routes(),
       revision: () => this.registry.revision(),
       unavailable: (plugin) => this.unavailable(plugin),
-      isolationBlock: async (plugin) =>
-        (await this.status.isolationRefusal(plugin))
-          ? replicaReportId(this.status.replicaId)
-          : undefined,
+      isolationBlock: (plugin) => this.routeIsolationBlock(plugin),
       onChange: (listener) => this.registry.onChange(listener),
     };
+  }
+
+  private routeIsolationTargets = new Map<string, Pick<DesiredExtension, "sha256" | "version">>();
+  private readonly routeIsolationChecks = new Map<
+    string,
+    { expiresAt: number; authorized: Promise<boolean> }
+  >();
+
+  /**
+   * Only a locally refused revision can reach the grant read. A short single-flight cache keeps
+   * repeated unauthenticated requests off the database. The answer controls error text only.
+   */
+  private async routeIsolationBlock(plugin: string): Promise<boolean> {
+    const target = this.routeIsolationTargets.get(plugin);
+    if (!target || this.registry.current(plugin) || this.hostIsolation() !== "failing") {
+      return false;
+    }
+    const now = performance.now();
+    let check = this.routeIsolationChecks.get(plugin);
+    if (!check || check.expiresAt <= now) {
+      check = {
+        expiresAt: now + ISOLATION_DIAGNOSTIC_TTL_MS,
+        authorized: approvedInstallForDiagnostic(kernelDb(this.deps.db), {
+          plugin,
+          sha256: target.sha256,
+          version: target.version,
+        }).catch(() => false),
+      };
+      this.routeIsolationChecks.set(plugin, check);
+    }
+    return (
+      (await check.authorized) &&
+      check.expiresAt > performance.now() &&
+      this.routeIsolationTargets.get(plugin) === target &&
+      this.hostIsolation() === "failing" &&
+      !this.registry.current(plugin)
+    );
   }
 
   /** 所有插件注册的 HTTP 路由（路径已带 `/plugins/<name>` 前缀）。 */

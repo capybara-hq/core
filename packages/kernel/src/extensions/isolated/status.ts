@@ -192,13 +192,14 @@ export class IsolationStatusReader {
     if (!this.deploymentConfigured(rows)) {
       return { state: "not_configured", replicas: [], paused: [] };
     }
-    const paused = new Map<string, Omit<IsolationPausedPlugin, "serving">>();
+    const paused = new Map<string, Omit<IsolationPausedPlugin, "serving" | "servingVersions">>();
+    const masterKey = this.config.get().masterKey;
     for (const row of rows) {
       for (const e of placementsOf(row.placement)) {
         if (e.placement !== "unavailable") continue;
         const key = `${e.plugin}@${e.version}`;
         const entry = paused.get(key) ?? { plugin: e.plugin, version: e.version, replicas: [] };
-        entry.replicas.push(replicaReportId(row.replica_id));
+        entry.replicas.push(replicaReportId(row.replica_id, masterKey));
         paused.set(key, entry);
       }
     }
@@ -208,23 +209,34 @@ export class IsolationStatusReader {
         ? []
         : await this.kdb.db
             .selectFrom("extension_replica_status as r")
-            .select(["r.plugin", "r.state", "r.serving_sha512"])
+            .select(["r.plugin", "r.state", "r.serving_sha512", "r.version", "r.serving_version"])
             .where("r.plugin", "in", plugins)
             .where((eb) => freshReplica(eb, "r", replicaStaleSeconds(this.config.get())))
             .execute();
     return {
       state: deploymentOf(rows),
       replicas: rows.map((row) => ({
-        replicaId: replicaReportId(row.replica_id),
+        replicaId: replicaReportId(row.replica_id, masterKey),
         state: row.state,
         failedCheck: row.failed_check,
         probedAt: row.probed_at?.toISOString() ?? null,
       })),
       paused: [...paused.values()]
-        .map((p) => ({
-          ...p,
-          serving: replicaServing(reports.filter((r) => r.plugin === p.plugin)),
-        }))
+        .map((p) => {
+          const rows = reports.filter((r) => r.plugin === p.plugin);
+          const servingVersions = new Set(
+            rows.flatMap((r) =>
+              r.state !== "unloaded" && r.serving_sha512 !== null
+                ? [r.serving_version ?? r.version]
+                : [],
+            ),
+          );
+          return {
+            ...p,
+            serving: replicaServing(rows),
+            servingVersions: [...servingVersions].sort(),
+          };
+        })
         .sort((a, b) =>
           a.plugin === b.plugin ? (a.version < b.version ? -1 : 1) : a.plugin < b.plugin ? -1 : 1,
         ),
@@ -236,11 +248,12 @@ export class IsolationStatusReader {
    */
   async replicaPlacements(): Promise<Map<string, PermissionReplicaPlacement[]>> {
     const out = new Map<string, PermissionReplicaPlacement[]>();
+    const masterKey = this.config.get().masterKey;
     for (const row of await this.rows()) {
       for (const e of placementsOf(row.placement)) {
         const { plugin, ...placement } = e;
         const list = out.get(plugin) ?? [];
-        list.push({ replicaId: replicaReportId(row.replica_id), ...placement });
+        list.push({ replicaId: replicaReportId(row.replica_id, masterKey), ...placement });
         out.set(plugin, list);
       }
     }

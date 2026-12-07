@@ -12,6 +12,7 @@ import type { EventLog } from "../../src/conversations/event-log.js";
 import { type TitleDeps, TitleGenerator } from "../../src/conversations/titles.js";
 import type { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import type { HookRegistry } from "../../src/extensions/hooks.js";
+import type { ReplicaStatusStore } from "../../src/extensions/sources.js";
 import { CacheService } from "../../src/infra/cache/cache.service.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { OUTBOX_JOBS } from "../../src/infra/outbox/registry.js";
@@ -55,6 +56,7 @@ export function providerRegistryFor(
   log?: Pick<Logger, "warn">,
   opts: {
     listTimeoutMs?: number;
+    replicas?: Pick<ReplicaStatusStore, "isolationRefusesKey">;
     effective?: Pick<EffectiveConfigs, "get">;
     /** The kernel config's `models.listTimeoutMs` (10 s by default; `listTimeoutMs` wins). */
     configListTimeoutMs?: number;
@@ -77,6 +79,8 @@ export function providerRegistryFor(
     },
     log,
     opts.listTimeoutMs,
+    undefined,
+    opts.replicas,
   );
 }
 

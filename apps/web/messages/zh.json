@@ -4628,7 +4628,8 @@
         "replicaNotConfigured": "副本 {replica} 未配置隔离守护进程",
         "lastChecked": "最近检查",
         "replicaFailure": "副本 {replica} · {check}",
-        "paused": "已暂停的插件",
+        "paused": "扩展无法运行的副本",
+        "servingVersions": "正在运行的版本：{versions}",
         "serving": {
           "none": "当前没有副本在运行此扩展。",
           "unknown": "目前没有近期的副本报告可确认扩展正在运行。"

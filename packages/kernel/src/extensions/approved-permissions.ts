@@ -414,14 +414,14 @@ export async function admittedApprovalCovers(
 }
 
 /**
- * Whether the exact enabled install serves a key in its current grant. The install must still
+ * Whether the exact enabled install has a live grant and serves the requested key, if specified. The install must still
  * point at the package this replica tried to load. With an org, require its current intent and
  * membership of the grant generation as well.
  */
-export async function approvedInstallServesKey(
+export async function approvedInstallForDiagnostic(
   db: KernelSchemaDb,
   target: { plugin: string; sha256: string; version: string; orgId?: string },
-  key: string,
+  key?: string,
 ): Promise<boolean> {
   const { plugin, sha256, version, orgId } = target;
   let query = grants(db)
@@ -439,8 +439,8 @@ export async function approvedInstallServesKey(
     .where("g.version", "=", version)
     .where("p.sha256", "=", sha256)
     .where("i.desired_state", "=", "enabled")
-    .where((eb) => liveGrant(eb as unknown as ExpressionBuilder<GrantsDb, "g">))
-    .where(servesKey(key));
+    .where((eb) => liveGrant(eb as unknown as ExpressionBuilder<GrantsDb, "g">));
+  if (key !== undefined) query = query.where(servesKey(key));
   if (orgId !== undefined) {
     query = query
       .where((eb) => grantReachesOrg(eb as unknown as ExpressionBuilder<GrantsDb, "g">, orgId))

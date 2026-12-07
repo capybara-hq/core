@@ -329,6 +329,7 @@ export interface ReplicaIsolation {
 /** A plugin a failing supervisor keeps from running (it would run isolated). */
 export interface IsolationPausedPlugin {
   serving: import("./sources.js").ReplicaServing;
+  servingVersions: string[];
   plugin: string;
   version: string;
   /** The replicas where it is paused. */

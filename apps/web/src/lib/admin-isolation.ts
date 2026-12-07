@@ -15,6 +15,7 @@ interface PausedPlugin {
   plugin: string;
   version: string;
   replicas: string[];
+  servingVersions: string[];
   serving: "serving" | "none" | "unknown";
 }
 

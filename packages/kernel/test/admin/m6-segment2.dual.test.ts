@@ -10,6 +10,7 @@ import {
   startTestPostgres,
   startTestRedis,
   startTestS3,
+  TEST_MASTER_KEY,
   type TestContainer,
   type TestS3,
 } from "@capybara-hq/testing";
@@ -160,8 +161,8 @@ describe("M6 第二段双副本验收（管理后台与免重启插件生命周�
     );
     const ids = new Set(rows.map((r) => r.replicaId));
     return (
-      ids.has(replicaReportId(bootIds.get(0) ?? "")) &&
-      ids.has(replicaReportId(bootIds.get(1) ?? ""))
+      ids.has(replicaReportId(bootIds.get(0) ?? "", TEST_MASTER_KEY)) &&
+      ids.has(replicaReportId(bootIds.get(1) ?? "", TEST_MASTER_KEY))
     );
   };
   /** 两个启动时的副本都把 `pending` 版本记为待批准（approval），同时仍在服务 `serving` 版本。 */
@@ -169,7 +170,7 @@ describe("M6 第二段双副本验收（管理后台与免重启插件生命周�
     [0, 1].every((i) =>
       v.replicas.some(
         (r) =>
-          r.replicaId === replicaReportId(bootIds.get(i as 0 | 1) ?? "") &&
+          r.replicaId === replicaReportId(bootIds.get(i as 0 | 1) ?? "", TEST_MASTER_KEY) &&
           r.state === "pending" &&
           r.reason === "approval" &&
           r.version === pending &&
@@ -188,7 +189,7 @@ describe("M6 第二段双副本验收（管理后台与免重启插件生命周�
       [0, 1].every((i) =>
         v.replicas.some(
           (r) =>
-            r.replicaId === replicaReportId(bootIds.get(i as 0 | 1) ?? "") &&
+            r.replicaId === replicaReportId(bootIds.get(i as 0 | 1) ?? "", TEST_MASTER_KEY) &&
             r.state === "unloaded",
         ),
       )
@@ -238,6 +239,7 @@ describe("M6 第二段双副本验收（管理后台与免重启插件生命周�
         deploycfg: { endpoint: "https://file.example", region: "eu" },
       },
       config: {
+        masterKey: TEST_MASTER_KEY,
         auth: { cookieSecure: false },
         extensionPermissions: { autoApprove: false },
         bootstrap: { approvedReviews: [await bootstrapPreseed(bootstrap)] },

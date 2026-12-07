@@ -3,7 +3,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ExtensionContext, SDK_VERSION, type ToolHandler } from "@capybara-hq/plugin-sdk";
-import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import {
+  startTestPostgres,
+  startTestRedis,
+  TEST_MASTER_KEY,
+  type TestContainer,
+} from "@capybara-hq/testing";
 import { sql } from "kysely";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -1141,8 +1146,8 @@ describe("停机：本副本的状态行删除（I6）", () => {
     );
     const a = await startKernel(cfg);
     let b: TestKernel | undefined = await startKernel(cfg);
-    const aId = replicaReportId(a.app.get(ReplicaStatusStore).replicaId);
-    const bId = replicaReportId(b.app.get(ReplicaStatusStore).replicaId);
+    const aId = replicaReportId(a.app.get(ReplicaStatusStore).replicaId, TEST_MASTER_KEY);
+    const bId = replicaReportId(b.app.get(ReplicaStatusStore).replicaId, TEST_MASTER_KEY);
     try {
       const root = await session(a, "root");
       const status = async () => {

@@ -36,12 +36,7 @@ import { deploymentConfigHash } from "../extensions/config-hash.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { missingOverridable } from "../extensions/org-levels.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
-import {
-  ISOLATION_UNAVAILABLE,
-  ISOLATION_UNAVAILABLE_MESSAGE,
-  ReplicaStatusStore,
-  replicaReportId,
-} from "../extensions/sources.js";
+import { ISOLATION_UNAVAILABLE_MESSAGE, ReplicaStatusStore } from "../extensions/sources.js";
 import { ExtensionStateModule } from "../extensions/state.module.js";
 import { CacheService } from "../infra/cache/cache.service.js";
 import { Cacheable } from "../infra/cache/cacheable.decorator.js";
@@ -510,7 +505,8 @@ export class ProviderRegistry {
     @Inject(LIST_MODELS_TIMEOUT)
     private readonly listTimeoutOverride?: number,
     @Inject(ModelBudgetAdmission) private readonly budgets?: ModelBudgetAdmission,
-    @Inject(ReplicaStatusStore) private readonly replicas?: ReplicaStatusStore,
+    @Inject(ReplicaStatusStore)
+    private readonly replicas?: Pick<ReplicaStatusStore, "isolationRefusesKey">,
   ) {}
 
   /**
@@ -894,11 +890,6 @@ export class ProviderRegistry {
           .isolationRefusesKey(ref.provider, "provides:model-provider@2", orgId)
           .catch(() => false))
       ) {
-        this.log?.warn("Model provider unavailable on a replica without isolation", {
-          plugin: ref.provider,
-          replica: replicaReportId(replicas.replicaId),
-          reason: ISOLATION_UNAVAILABLE,
-        });
         throw new ApiError("agent.model_unavailable", ISOLATION_UNAVAILABLE_MESSAGE);
       }
       throw unavailable();

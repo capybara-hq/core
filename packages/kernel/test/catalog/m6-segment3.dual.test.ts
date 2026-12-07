@@ -16,6 +16,7 @@ import {
   startTestPostgres,
   startTestRedis,
   startTestS3,
+  TEST_MASTER_KEY,
   type TestContainer,
   type TestS3,
 } from "@capybara-hq/testing";
@@ -246,8 +247,8 @@ describe("M6 第三段双副本验收（平台目录）", () => {
         .filter((r) => r.state === "loaded" && (version === undefined || r.version === version))
         .map((r) => r.replicaId),
     );
-    return loaded.has(replicaReportId(bootIds.get(0) ?? "")) &&
-      loaded.has(replicaReportId(bootIds.get(1) ?? ""))
+    return loaded.has(replicaReportId(bootIds.get(0) ?? "", TEST_MASTER_KEY)) &&
+      loaded.has(replicaReportId(bootIds.get(1) ?? "", TEST_MASTER_KEY))
       ? v
       : undefined;
   };
@@ -329,6 +330,7 @@ describe("M6 第三段双副本验收（平台目录）", () => {
         "fake-connector": {},
       },
       config: {
+        masterKey: TEST_MASTER_KEY,
         auth: { cookieSecure: false },
         extensionPermissions: { autoApprove: false },
         bootstrap: { approvedReviews: [await bootstrapPreseed(bootstrap)] },

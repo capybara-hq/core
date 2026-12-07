@@ -16,14 +16,14 @@ import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdmin } from "../../src/extensions/admin-view.js";
+import { approvedInstallForDiagnostic } from "../../src/extensions/approved-permissions.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { IsolationStatusReader } from "../../src/extensions/isolated/status.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
-import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
-import { ISOLATION_UNAVAILABLE } from "../../src/extensions/sources.js";
+import { ISOLATION_UNAVAILABLE, ReplicaStatusStore } from "../../src/extensions/sources.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
@@ -36,6 +36,7 @@ import { runConfig } from "../helpers/runs.js";
 import { MemoryObjectStore } from "../storage/memory-store.js";
 
 vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
+vi.mock("../../src/extensions/approved-permissions.js", { spy: true });
 /** Whether the next supervisor probe sees a ready supervisor. */
 const supervisor = vi.hoisted(() => ({ ready: false, byEngine: new Map<string, boolean>() }));
 vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
@@ -243,13 +244,18 @@ it("fails closed only on the replica whose supervisor fails; the other one serve
     const status = await asPlatform("read the deployment extension status", () =>
       r.apps[1]?.get(ExtensionAdmin).get(r.name),
     );
-    const unavailable = await r.apps[0]
-      ?.getHttpAdapter()
-      .getInstance()
-      .inject({
-        method: "GET",
-        url: `/plugins/${r.name}/test`,
-      });
+    const request = () =>
+      r.apps[0]
+        ?.getHttpAdapter()
+        .getInstance()
+        .inject({
+          method: "GET",
+          url: `/plugins/${r.name}/test`,
+        });
+    const checks = vi.mocked(approvedInstallForDiagnostic);
+    checks.mockClear();
+    const [unavailable] = await Promise.all([request(), request(), request()]);
+    expect(checks).toHaveBeenCalledTimes(1);
     expect(unavailable?.statusCode).toBe(503);
     expect(unavailable?.json().error).toMatchObject({
       code: "extension.unavailable",
@@ -267,6 +273,61 @@ it("fails closed only on the replica whose supervisor fails; the other one serve
     expect(hostB.replicaPlacements().map((e) => [e.plugin, e.placement])).toEqual([
       [r.name, "isolated"],
     ]);
+    const appA = r.apps[0];
+    const appB = r.apps[1];
+    if (!appA || !appB) throw new Error("Both replicas are required");
+    const localA = appA.get(ReplicaStatusStore).replicaId;
+    const localB = appB.get(ReplicaStatusStore).replicaId;
+    await r.db
+      .updateTable("extension_replica_status")
+      .set({ version: "2.0.0", serving_version: "1.0.0", state: "pending", reason: "approval" })
+      .where("replica_id", "=", localB)
+      .where("plugin", "=", r.name)
+      .execute();
+    await r.db
+      .updateTable("extension_replica_isolation")
+      .set({
+        placement: JSON.stringify([{ plugin: r.name, version: "2.0.0", placement: "unavailable" }]),
+      })
+      .where("replica_id", "=", localA)
+      .execute();
+    const report = () =>
+      asPlatform("read replica isolation status", () => appB.get(IsolationStatusReader).replicas());
+    const adminStatus = () =>
+      asPlatform("read extension loading status", () => appB.get(ExtensionAdmin).get(r.name));
+    expect((await report()).paused).toMatchObject([
+      { version: "2.0.0", serving: "serving", servingVersions: ["1.0.0"] },
+    ]);
+    expect((await adminStatus()).replicas).toContainEqual(
+      expect.objectContaining({
+        version: "2.0.0",
+        servingVersion: "1.0.0",
+      }),
+    );
+    await r.db
+      .updateTable("extension_replica_status")
+      .set({ heartbeat_at: new Date(0) })
+      .where("plugin", "=", r.name)
+      .execute();
+    expect((await adminStatus()).serving).toBe("unknown");
+    expect((await report()).paused).toMatchObject([{ serving: "unknown", servingVersions: [] }]);
+
+    const revision = await r.db
+      .selectFrom("extension_packages")
+      .select(["version", "sha512"])
+      .where("name", "=", r.name)
+      .executeTakeFirstOrThrow();
+    if (!revision.sha512) throw new Error("The archive digest must be recorded");
+    const sha512 = revision.sha512;
+    await asPlatform("revoke the degraded plugin's grant", () =>
+      appA
+        .get(ExtensionRevisionGrants)
+        .revoke({ plugin: r.name, version: revision.version, sha512 }, null),
+    );
+    await hostA.converge();
+    const refused = await request();
+    expect(refused?.statusCode).toBe(503);
+    expect(refused?.json().error.message).toBe(`Extension ${r.name} is not available right now`);
   } finally {
     await r.close();
   }
@@ -471,14 +532,6 @@ it("delays a trigger event only for a confirmed isolation refusal of an authoriz
       return { eventId, jobId: triggerDispatchJobId(eventId) };
     };
 
-    const localSourceReason = () =>
-      withOrgScope(r.orgId, () =>
-        appA.get(ExtensionPointDefaults).triggerSourceIsolationReason(r.orgId, name),
-      );
-    await expect(localSourceReason()).resolves.toBe(
-      "This replica's isolation supervisor is unavailable",
-    );
-
     const claimOnce = async (jobId: string) => {
       const onActive = (job: { id?: string }) => {
         if (job.id === jobId) void degraded.pause(true);
@@ -526,12 +579,61 @@ it("delays a trigger event only for a confirmed isolation refusal of an authoriz
     );
     await ready.pause();
 
+    const settleDelayedOnB = async (jobId: string, eventId: string) => {
+      const job = await queue.getJob(jobId);
+      if (!job) throw new Error("The delayed job must still exist");
+      await job.promote();
+      ready.resume();
+      await vi.waitFor(async () => expect(await stateOf(eventId)).toBe("undelivered"));
+      await ready.pause();
+    };
+    const setOrgEnabled = (enabled: boolean) =>
+      r.db
+        .updateTable("component_org_switches")
+        .set({ enabled })
+        .where("kind", "=", "extension")
+        .where("component_id", "=", name)
+        .where("org_id", "=", r.orgId)
+        .execute();
+    const orgOff = await enqueue();
+    await claimOnce(orgOff.jobId);
+    await setOrgEnabled(false);
+    await settleDelayedOnB(orgOff.jobId, orgOff.eventId);
+    await setOrgEnabled(true);
+
+    const pluginOff = await enqueue();
+    await claimOnce(pluginOff.jobId);
+    const setInstallEnabled = (enabled: boolean) =>
+      r.db
+        .updateTable("extension_installs")
+        .set({ desired_state: enabled ? "enabled" : "disabled" })
+        .where("name", "=", name)
+        .execute();
+    await setInstallEnabled(false);
+    await settleDelayedOnB(pluginOff.jobId, pluginOff.eventId);
+    await setInstallEnabled(true);
+
+    supervisor.byEngine.set("http://127.0.0.1:2", false);
+    await appB.get(ExtensionLifecycle).reconcile("periodic");
+    expect(r.hosts.every((host) => host.current(name) === undefined)).toBe(true);
+    const allDegraded = await enqueue();
+    await claimOnce(allDegraded.jobId);
+    expect((await queue.getJob(allDegraded.jobId))?.attemptsMade).toBe(0);
+    expect(await stateOf(allDegraded.eventId)).toBe("pending");
+    await r.db
+      .updateTable("trigger_events")
+      .set({ created_at: sql<Date>`now() - interval '2 minutes'` })
+      .where("id", "=", allDegraded.eventId)
+      .execute();
+    await settleDelayedOnB(allDegraded.jobId, allDegraded.eventId);
+
     const local = (
       await r.db
         .selectFrom("extension_replica_status")
         .select("replica_id")
         .where("plugin", "=", name)
         .where("reason", "=", ISOLATION_UNAVAILABLE)
+        .where("replica_id", "=", appA.get(ReplicaStatusStore).replicaId)
         .executeTakeFirstOrThrow()
     ).replica_id;
     const setLocalReason = (reason: string) =>
@@ -541,14 +643,45 @@ it("delays a trigger event only for a confirmed isolation refusal of an authoriz
         .where("plugin", "=", name)
         .where("replica_id", "=", local)
         .execute();
+    const settleWithoutDelay = async () => {
+      const event = await enqueue();
+      degraded.resume();
+      await vi.waitFor(async () => expect(await stateOf(event.eventId)).toBe("undelivered"));
+      await degraded.pause();
+    };
     await setLocalReason("config");
-    await expect(localSourceReason()).resolves.toBeUndefined();
-    const ordinary = await enqueue();
-    degraded.resume();
-    await vi.waitFor(async () => expect(await stateOf(ordinary.eventId)).toBe("undelivered"));
-    await degraded.pause();
-
+    await settleWithoutDelay();
     await setLocalReason(ISOLATION_UNAVAILABLE);
+
+    const install = await r.db
+      .selectFrom("extension_installs")
+      .select("sha256")
+      .where("name", "=", name)
+      .executeTakeFirstOrThrow();
+    const localStatus = () =>
+      r.db
+        .updateTable("extension_replica_status")
+        .where("replica_id", "=", local)
+        .where("plugin", "=", name);
+    // The refusal is from another package with the same advertised version.
+    await localStatus()
+      .set({ sha256: "0".repeat(64) })
+      .execute();
+    await settleWithoutDelay();
+    await localStatus()
+      .set({ sha256: install.sha256, heartbeat_at: new Date(0) })
+      .execute();
+    await settleWithoutDelay();
+    await localStatus().set({ heartbeat_at: sql<Date>`now()` }).execute();
+
+    const localIsolation = () =>
+      r.db.updateTable("extension_replica_isolation").where("replica_id", "=", local);
+    await localIsolation()
+      .set({ heartbeat_at: new Date(0) })
+      .execute();
+    await settleWithoutDelay();
+    await localIsolation().set({ heartbeat_at: sql<Date>`now()` }).execute();
+
     const revision = await r.db
       .selectFrom("extension_packages")
       .select(["version", "sha512"])
@@ -559,10 +692,7 @@ it("delays a trigger event only for a confirmed isolation refusal of an authoriz
     await asPlatform("revoke the isolated source's grant", () =>
       appA.get(ExtensionRevisionGrants).revoke({ plugin: name, version, sha512 }, null),
     );
-    await expect(localSourceReason()).resolves.toBeUndefined();
-    const revoked = await enqueue();
-    degraded.resume();
-    await vi.waitFor(async () => expect(await stateOf(revoked.eventId)).toBe("undelivered"));
+    await settleWithoutDelay();
     expect(events).toHaveBeenCalledTimes(1);
   } finally {
     await r.close();

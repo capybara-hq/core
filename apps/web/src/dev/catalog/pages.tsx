@@ -320,7 +320,15 @@ const ISOLATION: Record<AdminIsolationStatus["state"], AdminIsolationStatus> = {
         probedAt: null,
       },
     ],
-    paused: [{ plugin: "team-reports", version: "1.2.0", replicas: ["api-2"], serving: "none" }],
+    paused: [
+      {
+        plugin: "team-reports",
+        version: "1.2.0",
+        replicas: ["api-2"],
+        serving: "none",
+        servingVersions: [],
+      },
+    ],
     privateEndpointGaps: [],
   },
 };

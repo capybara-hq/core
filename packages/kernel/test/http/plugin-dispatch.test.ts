@@ -767,7 +767,7 @@ describe("refresh after an extension's routes change (plan task 1.5c)", () => {
       });
       a.mountPlugins({
         ...t.table,
-        isolationBlock: async () => (isolation ? "replica-report-id" : undefined),
+        isolationBlock: async () => isolation,
       });
       const port = await a.listen(0);
       const response = new Promise<{ status: number; body: string }>((resolve, reject) => {

@@ -9,6 +9,7 @@ import {
   replicaOf,
   startTestPostgres,
   startTestRedis,
+  TEST_MASTER_KEY,
   type TestContainer,
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
@@ -110,7 +111,9 @@ describe("插件生命周期双副本验收", () => {
       .select("replica_id")
       .where("plugin", "=", name)
       .execute();
-    const localIds = new Map(rows.map((r) => [replicaReportId(r.replica_id), r.replica_id]));
+    const localIds = new Map(
+      rows.map((r) => [replicaReportId(r.replica_id, TEST_MASTER_KEY), r.replica_id]),
+    );
     return {
       ...reported,
       replicas: reported.replicas.map((r) => ({
@@ -151,6 +154,7 @@ describe("插件生命周期双副本验收", () => {
       redisUrl: rdc.url,
       extensionConfig: { life: { dir: gateDir }, "model-fake": { models: [{ id: "fake-1" }] } },
       config: {
+        masterKey: TEST_MASTER_KEY,
         auth: { cookieSecure: false },
         extensionPermissions: { autoApprove: false },
         extensionHost: { dir: pluginsDir, reconcileIntervalSeconds: 2, drainSeconds: 30 },

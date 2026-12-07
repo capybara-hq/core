@@ -14,7 +14,7 @@ import {
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { AgentDefinition } from "../../src/agents/definition.js";
 import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.js";
@@ -218,7 +218,7 @@ let switches: PipelineTestDeps["switches"];
 const NEEDS_CONFIG_TEXT =
   "This connector needs to be configured by an organization admin before it can be used.";
 
-function pipeline(): ToolPipeline {
+function pipeline(replicas?: PipelineTestDeps["replicas"]): ToolPipeline {
   const deps: PipelineTestDeps = {
     db,
     eventLog,
@@ -255,6 +255,7 @@ function pipeline(): ToolPipeline {
     ...(pluginHooks !== undefined && { pluginHooks }),
     ...(effective !== undefined && { effective }),
     ...(switches !== undefined && { switches }),
+    ...(replicas !== undefined && { replicas }),
   };
   return pipelineFor(deps);
 }
@@ -1876,6 +1877,32 @@ describe("ToolSearch 模式", () => {
     resolved = [...resolved, searchTool];
     builtinHandlers = { ToolSearch: search.run };
   });
+
+  it.each([true, false])(
+    "reports isolation only for a recorded missing plugin tool (recorded: %s)",
+    async (recorded) => {
+      const key = "plugin__probe__echo";
+      await modelCall(recorded ? [key] : ["ToolSearch"], true);
+      resolved = [searchTool];
+      const isolationRefusesKey = vi.fn(async () => true);
+      await assistant([{ id: "iso", name: key, input: { text: "x" } }]);
+      await pipeline({ isolationRefusesKey }).runStep(stepCtx());
+      const [result] = resultsOf(await eventsOf(db, seed.conversationId));
+      expect(result?.isError).toBe(true);
+      if (recorded) {
+        expect(result?.content).toContain("this replica's isolation supervisor is unavailable");
+        expect(isolationRefusesKey).toHaveBeenCalledWith(
+          "probe",
+          "permissions.tools:echo",
+          seed.orgId,
+        );
+      } else {
+        expect(result?.content).toContain("Unknown tool");
+        expect(isolationRefusesKey).not.toHaveBeenCalled();
+      }
+      expect(handlerCalls.echo).toBeUndefined();
+    },
+  );
 
   it("目录里有、但本步请求没加载的工具 → 明确错误（不自动加载），处理函数不被调用", async () => {
     await modelCall(["ToolSearch"], true);

@@ -349,10 +349,7 @@ export class AutomationsService {
     private readonly sandbox: Pick<SandboxService, "ceilingLimits" | "devicePolicy">,
     /** Event automations: the trigger sources that serve an org (`trigger-source@1`). */
     @Inject(ExtensionPointDefaults)
-    private readonly points: Pick<
-      ExtensionPointDefaults,
-      "providersFor" | "triggerSourceIsolationReason"
-    >,
+    private readonly points: Pick<ExtensionPointDefaults, "providersFor">,
     @Inject(ExtensionDisplayNames)
     private readonly displayNames: Pick<ExtensionDisplayNames, "many">,
   ) {}
@@ -932,14 +929,9 @@ export class AutomationsService {
     const source = input.source.trim();
     const { providers } = await this.points.providersFor<TriggerSource>(orgId, "trigger-source");
     const provider = providers.find((p) => p.extension === source);
-    const off = settings.eventSourcesOff.includes(source);
-    if (provider === undefined || off) {
-      const isolation = off
-        ? undefined
-        : await this.points.triggerSourceIsolationReason(orgId, source);
+    if (provider === undefined || settings.eventSourcesOff.includes(source)) {
       throw eventSourceUnavailable(
-        isolation ??
-          `${source} is not an event source of this organization (it must be an enabled extension that provides trigger events, and not switched off in the automation settings)`,
+        `${source} is not an event source of this organization (it must be an enabled extension that provides trigger events, and not switched off in the automation settings)`,
       );
     }
     let declared: TriggerEventDeclaration[];

@@ -68,12 +68,7 @@ import {
   RegistrationWithdrawnError,
 } from "../extensions/inflight.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
-import {
-  ISOLATION_UNAVAILABLE,
-  ISOLATION_UNAVAILABLE_MESSAGE,
-  ReplicaStatusStore,
-  replicaReportId,
-} from "../extensions/sources.js";
+import { ISOLATION_UNAVAILABLE_MESSAGE, ReplicaStatusStore } from "../extensions/sources.js";
 import { audit } from "../identity/audit.js";
 import { sha256Hex } from "../identity/hash.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -1566,7 +1561,9 @@ export class ToolPipeline {
     @Optional()
     @Inject(ExtensionRegistry)
     private readonly extensions?: Pick<ExtensionRegistry, "current">,
-    @Optional() @Inject(ReplicaStatusStore) private readonly replicas?: ReplicaStatusStore,
+    @Optional()
+    @Inject(ReplicaStatusStore)
+    private readonly replicas?: Pick<ReplicaStatusStore, "isolationRefusesKey">,
   ) {
     this.deps = {
       // the builtins that enter a device on the managed operation route (common.ts
@@ -4715,12 +4712,6 @@ export class ToolPipeline {
         .catch(() => false))
     )
       return undefined;
-    this.deps.log.warn("Plugin tool refused on a replica without isolation", {
-      plugin,
-      replica: replicaReportId(replicas.replicaId),
-      reason: ISOLATION_UNAVAILABLE,
-      runId: ctx.runId,
-    });
     return unavailableText(toolKey, ISOLATION_UNAVAILABLE_MESSAGE.toLowerCase());
   }
 

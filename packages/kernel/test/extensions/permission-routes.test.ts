@@ -7,6 +7,7 @@ import {
   grantPackageRevision,
   startTestPostgres,
   startTestRedis,
+  TEST_MASTER_KEY,
   type TestContainer,
 } from "@capybara-hq/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -1130,27 +1131,33 @@ describe("isolation status", () => {
     expect(status.replicas).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          replicaId: replicaReportId(a),
+          replicaId: replicaReportId(a, TEST_MASTER_KEY),
           state: "available",
           failedCheck: null,
         }),
         expect.objectContaining({
-          replicaId: replicaReportId(b),
+          replicaId: replicaReportId(b, TEST_MASTER_KEY),
           state: "failing",
           failedCheck: "image",
         }),
       ]),
     );
     expect(status.replicas).toHaveLength(2);
-    expect(status.replicas.find((r) => r.replicaId === replicaReportId(b))).not.toHaveProperty(
-      "message",
-    );
+    expect(
+      status.replicas.find((r) => r.replicaId === replicaReportId(b, TEST_MASTER_KEY)),
+    ).not.toHaveProperty("message");
     expect(status.paused).toEqual([
-      { plugin: "iso-p", version: "1.0.0", replicas: [replicaReportId(b)], serving: "unknown" },
+      {
+        plugin: "iso-p",
+        version: "1.0.0",
+        replicas: [replicaReportId(b, TEST_MASTER_KEY)],
+        serving: "unknown",
+        servingVersions: [],
+      },
     ]);
     expect((await reader.replicaPlacements()).get("iso-p")).toEqual([
       {
-        replicaId: replicaReportId(b),
+        replicaId: replicaReportId(b, TEST_MASTER_KEY),
         version: "1.0.0",
         placement: "unavailable",
         host: "failing",
