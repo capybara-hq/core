@@ -890,7 +890,7 @@ describe("/admin/models: 模型服务", () => {
     warnings: [],
     reviewHash: "0123",
     sensitive: false,
-    snapshot: null,
+
     configurable: true,
     configValid: false,
     removable: true,

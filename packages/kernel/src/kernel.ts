@@ -14,7 +14,7 @@ import { extensionDbIdentity, extensionDbLoginReader } from "./db/extension-db.j
 import type { SplitConversionReport } from "./db/extension-login-conversion.js";
 import { canMigrateKernel, migrate, verifyMigrations } from "./db/migrator.js";
 import { createDb } from "./db/pool.js";
-import type { PendingExtension } from "./extensions/approvals.js";
+import type { PendingExtension } from "./extensions/admission.js";
 import { ExtensionHost } from "./extensions/host.js";
 import { runMigrationBackfill } from "./infra/database/kernel-db.js";
 import { KERNEL_FIXTURE_TRUST, type KernelFixtureTrust } from "./lifecycle/tokens.js";

@@ -5,12 +5,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { reviewHash } from "../../src/extensions/permission-view.js";
+import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import { ReplicaStatusStore } from "../../src/extensions/sources.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { truncateTables } from "../helpers/db.js";
@@ -55,12 +56,6 @@ interface View {
   removed: string[];
   reviewHash: string;
   sensitive: boolean;
-  snapshot: {
-    version: string;
-    approvedAt: string;
-    approvedBy: string | null;
-    source: string;
-  } | null;
   configurable: boolean;
   configValid: boolean;
   removable: boolean;
@@ -102,7 +97,7 @@ beforeAll(async () => {
   bootstrap = await bootstrapFixture([{ bytes: await packFake("fake-bootstrap-b") }]);
   await truncateTables(
     db,
-    "capybara.extension_replica_status, capybara.extension_installs, capybara.extension_blobs, capybara.extension_packages, capybara.extension_permission_snapshots, capybara.audit_events, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
+    "capybara.extension_replica_status, capybara.extension_installs, capybara.extension_blobs, capybara.extension_packages, capybara.audit_events, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
   );
   // An enabled install record waits for a person: automatic approval (on in this test deployment,
   // which grants the config-declared extensions and the required pin) refuses a revision with a
@@ -190,7 +185,13 @@ describe("Deployment extension views", () => {
   });
 
   it("list: config declarations / install records / bootstrap installs; providers of device-provider@1 / object-store@1 marked sensitive", async () => {
-    const all = await list();
+    const decisions = vi.spyOn(k.app.get(ExtensionRevisionApprovals), "decideRevisions");
+    const all = await list()
+      .then((result) => {
+        expect(decisions).toHaveBeenCalledTimes(1);
+        return result;
+      })
+      .finally(() => decisions.mockRestore());
     expect([...all.keys()].sort()).toEqual(
       [
         "demo-device",
@@ -217,7 +218,6 @@ describe("Deployment extension views", () => {
       desired: { version: "0.1.0", state: "enabled" },
       status: "pending_config",
       sensitive: true,
-      snapshot: { version: "0.1.0", source: "bootstrap", approvedBy: null },
       added: [],
       removed: [],
       configurable: true,
@@ -278,7 +278,6 @@ describe("Deployment extension views", () => {
       desired: { version: "1.0.0", sha256: demoHash, state: "enabled" },
       status: "pending_approval",
       sensitive: false,
-      snapshot: null,
       reviewHash: reviewHash(permissionSetOfPackage(pkg)),
       configurable: false,
       configValid: true,

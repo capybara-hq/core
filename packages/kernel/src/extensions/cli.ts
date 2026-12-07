@@ -13,9 +13,8 @@ import {
   type AdmissionGrant,
   type ApprovalDecision,
   admissionGrantOf,
-  ExtensionApprovals,
   planAdmission,
-} from "./approvals.js";
+} from "./admission.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { BootstrapService } from "./bootstrap.js";
 import { BootstrapReviewService } from "./bootstrap-review.js";
@@ -70,8 +69,6 @@ export interface ExtensionCli {
   installs: ExtensionInstalls;
   admin: ExtensionAdmin;
   ops: ExtensionAdminOps;
-  /** The legacy permission snapshots (read only; their display goes with plan task 1.5a's PR6). */
-  approvals: ExtensionApprovals;
   /** Each revision's decision against its own grant (the one admission rule). */
   revisionApprovals: ExtensionRevisionApprovals;
   /**
@@ -196,7 +193,6 @@ export async function openExtensionCli(
     installs: app.get(ExtensionInstalls),
     admin: app.get(ExtensionAdmin),
     ops: app.get(ExtensionAdminOps),
-    approvals: app.get(ExtensionApprovals),
     revisionApprovals,
     async declaredAdmission() {
       const grants = new Map<string, RevisionDecision>();

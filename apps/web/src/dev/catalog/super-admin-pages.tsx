@@ -280,7 +280,7 @@ const plugin = (
     shownToOthers: true,
     enabledOrgs: 1,
     pending: false,
-    permissionsHash: null,
+
     latestVersion: "1.2.0",
     versions: ["1.2.0"],
     installs: 1,
@@ -367,7 +367,7 @@ const extension = (name: string, label: string, over: Partial<AdminExtension>): 
     reviewHash: "0123456789abcdef",
     sensitive: false,
     warnings: [],
-    snapshot: { version: "1.2.0", approvedAt: T, approvedBy: "a1", source: "web" },
+
     configurable: true,
     configValid: true,
     removable: true,

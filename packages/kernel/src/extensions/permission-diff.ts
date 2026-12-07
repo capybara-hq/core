@@ -29,25 +29,20 @@ export function diffPermissions(
   prev: PermissionSet | undefined,
   next: PermissionSet,
 ): { added: string[]; removed: string[] } {
-  const a = new Set(prev ? catalogPermissionKeys(prev) : []);
+  return diffGrantedPermissions(prev ? catalogPermissionKeys(prev) : [], next);
+}
+
+/** Compares a manifest with granted keys. Full-access realm consent is reviewed separately. */
+export function diffGrantedPermissions(
+  prev: readonly string[],
+  next: PermissionSet,
+): { added: string[]; removed: string[] } {
+  const a = new Set(prev.filter((key) => !key.startsWith("execution.full-access:")));
   const b = new Set(catalogPermissionKeys(next));
   return {
     added: [...b].filter((k) => !a.has(k)),
     removed: [...a].filter((k) => !b.has(k)),
   };
-}
-
-/**
- * Whether an approved permission set covers `set`: it adds nothing that needs approval (pending
- * approval depends on this alone, whatever the desired state).
- */
-export function snapshotCovers(
-  snap: { permissions: PermissionSet } | undefined,
-  set: PermissionSet,
-): boolean {
-  return (
-    snap !== undefined && blockingKeys(diffPermissions(snap.permissions, set).added).length === 0
-  );
 }
 
 /** The canonical permission keys of a set (`permissionKeys`, free of kernel imports). */

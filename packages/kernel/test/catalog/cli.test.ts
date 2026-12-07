@@ -9,7 +9,7 @@ import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { loadCliObjectStore } from "../../src/catalog/cli.js";
-import { admissionGrantOf, planAdmission } from "../../src/extensions/approvals.js";
+import { admissionGrantOf, planAdmission } from "../../src/extensions/admission.js";
 import type { ExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import type { DesiredExtension } from "../../src/extensions/installs.js";

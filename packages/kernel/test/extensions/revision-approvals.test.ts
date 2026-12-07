@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
@@ -6,7 +6,6 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
-import { writeSnapshot } from "../../src/extensions/approvals.js";
 import { ExtensionBlobs, packageSha512 } from "../../src/extensions/blobs.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
@@ -27,9 +26,7 @@ import { pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig, startKernel, type TestKernel } from "../helpers/runs.js";
 
 /**
- * Shadow revision approvals (plan task 1.2b): package sha512 at ingest and its backfill, the
- * per-revision decisions next to the legacy approval, the start gate facts, and promotion with
- * continuity. Nothing refuses: the legacy snapshots keep governing admission.
+ * Revision approvals by exact package digest, including the start gate and continuity promotion.
  */
 
 let pgc: TestContainer;
@@ -182,6 +179,88 @@ describe("package sha512 backfill cursor", () => {
 });
 
 describe("revision decisions", () => {
+  it("matches individual decisions for multiple subjects and exact named grants", async () => {
+    const plugin = "batch-review";
+    const first = await stored(plugin, "1.0.0");
+    const second = { ...first.revision, sha512: "a".repeat(128) };
+    const revoked = { ...first.revision, sha512: "b".repeat(128) };
+    const itemId = randomUUID();
+    const orgA = randomUUID();
+    const orgB = randomUUID();
+    await sql`INSERT INTO capybara.orgs (id, slug, name)
+      VALUES (${orgA}, 'batch-grant-a', 'Batch A'), (${orgB}, 'batch-grant-b', 'Batch B')`.execute(
+      raw,
+    );
+    await db
+      .insertInto("catalog_items")
+      .values({
+        id: itemId,
+        name: plugin,
+        package_name: null,
+        publisher: "fixture",
+        description: "",
+        latest_version: "1.0.0",
+        created_by: null,
+        scope: "named",
+      })
+      .execute();
+    await asPlatform("seed a named catalog scope", () =>
+      db.insertInto("catalog_item_scope_orgs").values({ item_id: itemId, org_id: orgA }).execute(),
+    );
+    for (const [revision, orgId] of [
+      [first.revision, orgA],
+      [second, orgB],
+      [revoked, orgA],
+    ] as const) {
+      await grants.record({
+        revision,
+        purposes: [
+          { key: "execution.full-access:server", zh: "完全访问", en: "Full access" },
+          { key: "permissions.network:api.example.com", ...purpose },
+        ],
+        realms: { server: ["host.no-isolation"] },
+        approvalScope: { mode: "named", orgs: [orgId] },
+        reviewHash: `batch:${revision.sha512}`,
+        source: "review",
+        publisher,
+        approvedBy: null,
+      });
+    }
+    await grants.revokeKeys(first.revision, ["permissions.network:api.example.com"], null);
+    await grants.revoke(revoked, null);
+    const pkg = await readExtensionPackage(first.bytes, {
+      maxBytes: 64 * 1024 * 1024,
+      hostSdkVersion: SDK_VERSION,
+    });
+    const set = permissionSetOfPackage(pkg);
+    const facts = (
+      revision: RevisionIdentity | (Omit<RevisionIdentity, "sha512"> & { sha512: null }),
+    ) => ({ revision, set, section: pkg.section, required: false });
+    const subjects = [
+      { facts: facts(first.revision), catalogItemId: itemId },
+      { facts: facts(second), catalogItemId: itemId },
+      { facts: facts(revoked), approved: first.revision, catalogItemId: itemId },
+      { facts: { ...facts({ ...second, plugin: "batch-config", sha512: null }), required: true } },
+    ];
+    const individually = await Promise.all(
+      subjects.map((subject) => approvals.decideRevision(subject.facts, subject)),
+    );
+    const batch = vi.spyOn(grants, "liveMany");
+    try {
+      const decisions = await approvals.decideRevisions(subjects);
+      expect(decisions).toEqual(individually);
+      expect(decisions.map((decision) => decision.status)).toEqual([
+        "partially_revoked",
+        "scope_exceeds_grant",
+        expect.any(String),
+        "unknown_digest",
+      ]);
+      expect(batch).toHaveBeenCalledTimes(1);
+    } finally {
+      batch.mockRestore();
+    }
+  });
+
   it("resolves each install against its own grant and reports the start gate", async () => {
     const { revision, sha256 } = await stored("shadow-p", "1.0.0");
     await asPlatform("install the fixture", () =>
@@ -318,18 +397,11 @@ describe("revision decisions", () => {
 });
 
 describe("enforcing decisions", () => {
-  it("does not admit a revision by a legacy snapshot: only its own grant counts", async () => {
-    const { sha256, bytes } = await stored("legacy-gov", "1.0.0");
+  it("refuses to admit a revision with no live grant of its own", async () => {
+    const { sha256 } = await stored("legacy-gov", "1.0.0");
     await asPlatform("install the fixture", () =>
       k.app.get(ExtensionAdminOps).install("legacy-gov", sha256, null),
     );
-    const set = permissionSetOfPackage(
-      await readExtensionPackage(bytes, {
-        maxBytes: 64 * 1024 * 1024,
-        hostSdkVersion: SDK_VERSION,
-      }),
-    );
-    await writeSnapshot(db, "legacy-gov", "1.0.0", set, { source: "cli" });
     expect(await decisionOf("legacy-gov")).toMatchObject({
       status: "awaiting_acknowledgement",
       wouldServe: false,

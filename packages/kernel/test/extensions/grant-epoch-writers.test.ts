@@ -19,7 +19,6 @@ import { killedBuildCondition } from "../../src/client/browser-kill.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
-import { writeSnapshot } from "../../src/extensions/approvals.js";
 import {
   approvedClientBuild,
   deployedPluginsDeclaringHook,
@@ -473,20 +472,7 @@ describe("existing revoking writers", () => {
       });
       const review = await installs.ingest(null, bytes, { source: "file", ref: "epoch" });
       await ops.install(name, review.sha256, null);
-      await writeSnapshot(db, name, "1.0.0", ["kv"] as unknown as PermissionSet, {
-        source: "auto",
-      });
     });
-    expect(
-      // the legacy relation's trigger, until it is dropped (plan task 1.5a, PR6)
-      await moved(() =>
-        db
-          .updateTable("extension_permission_snapshots")
-          .set({ permissions: JSON.stringify([]) })
-          .where("plugin", "=", name)
-          .execute(),
-      ),
-    ).toBe(1n);
     expect(
       await moved(() => asPlatform("uninstall the fixture", () => ops.uninstall(name, null))),
     ).toBe(1n);

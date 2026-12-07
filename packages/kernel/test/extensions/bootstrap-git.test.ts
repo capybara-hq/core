@@ -283,14 +283,6 @@ describe("git entries of the extra bootstrap manifest", () => {
         .select(["name", "version", "source", "desired_state"])
         .execute(),
     ).toEqual([{ name: "ext-x", version: "1.0.0", source: "bootstrap", desired_state: "enabled" }]);
-    // pre-approved by the bootstrap, like a built-in entry
-    expect(
-      await db
-        .selectFrom("extension_permission_snapshots")
-        .select(["plugin", "source"])
-        .where("plugin", "=", "ext-x")
-        .execute(),
-    ).toEqual([{ plugin: "ext-x", source: "bootstrap" }]);
     // the extension package is the verified pack, kept in PG
     const pkg = await db
       .selectFrom("extension_packages")

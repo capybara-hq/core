@@ -11,7 +11,6 @@ import type { core } from "zod";
 import { ClientBuilds } from "../../src/client/client-builds.service.js";
 import { PACKAGES_MAX_BYTES_DEFAULT } from "../../src/config/schema.js";
 import type { KernelDeps } from "../../src/ctx/create-ctx.js";
-import { ExtensionApprovals } from "../../src/extensions/approvals.js";
 import { ExtensionBlobs } from "../../src/extensions/blobs.js";
 import type { EffectiveConfig, EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
@@ -183,9 +182,6 @@ export function testHost(
 }
 
 /** The legacy permission snapshots over `db` (read only). */
-export function approvalsFor(db: Kysely<any>): ExtensionApprovals {
-  return new ExtensionApprovals(handlesFor(db).db);
-}
 
 /** The package store over `db` (object storage only when `storage` is given). */
 export function blobsFor(

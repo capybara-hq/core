@@ -140,7 +140,7 @@ async function reset(): Promise<void> {
   await stopAll();
   await truncateTables(
     db,
-    "capybara.extension_revision_grant_orgs, capybara.extension_revision_grants, capybara.bootstrap_runs, capybara.catalog_files, capybara.extension_replica_status, capybara.extension_installs, capybara.extension_blobs, capybara.extension_packages, capybara.extension_permission_snapshots, capybara.extension_name_owners, capybara.component_org_switches, capybara.extension_catalog_sources, capybara.catalog_item_versions, capybara.catalog_items, capybara.plugin_import_staging, capybara.audit_events, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
+    "capybara.extension_revision_grant_orgs, capybara.extension_revision_grants, capybara.bootstrap_runs, capybara.catalog_files, capybara.extension_replica_status, capybara.extension_installs, capybara.extension_blobs, capybara.extension_packages, capybara.extension_name_owners, capybara.component_org_switches, capybara.extension_catalog_sources, capybara.catalog_item_versions, capybara.catalog_items, capybara.plugin_import_staging, capybara.audit_events, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
   );
 }
 
@@ -166,18 +166,6 @@ const liveGrants = (plugin: string) =>
     .where("state", "in", ["approved", "partially_revoked"])
     .orderBy("approved_at")
     .execute();
-/** The bootstrap step's own permission audits (the batch grant writes its own, source `auto`). */
-const bootstrapApprovals = async () =>
-  (await audits("extension.permissions_approved")).filter(
-    (a) => (a.detail as { source?: string } | null)?.source === "bootstrap",
-  );
-const snapshot = (plugin: string) =>
-  db
-    .selectFrom("extension_permission_snapshots")
-    .select(["version", "source"])
-    .where("plugin", "=", plugin)
-    .executeTakeFirst();
-
 const catalogItems = async (req: Req) =>
   (await req({ method: "GET", url: "/api/v1/admin/catalog/items" })).json().items as {
     id: string;
@@ -186,7 +174,6 @@ const catalogItems = async (req: Req) =>
     scope: string;
     disabled: boolean;
     pending: boolean;
-    permissionsHash: string | null;
   }[];
 
 let admin: Req;
@@ -258,9 +245,6 @@ describe("a fresh deployment", () => {
     expect(k.app.get(ExtensionHost).current("beta")?.manifest.version).toBe("1.0.0");
     expect(await liveGrants("alpha")).toEqual([{ version: "1.0.0", authority: "auto" }]);
     expect(await liveGrants("beta")).toEqual([{ version: "1.0.0", authority: "auto" }]);
-    expect(await snapshot("alpha")).toEqual({ version: "1.0.0", source: "bootstrap" });
-    const approved = await bootstrapApprovals();
-    expect(approved.map((a) => a.target).sort()).toEqual(["alpha", "beta"]);
     // The packages are kept in PG (the object store may be a bootstrap plugin itself)
     const pkgs = await db
       .selectFrom("extension_packages")
@@ -321,7 +305,7 @@ describe("a fresh deployment", () => {
         (i) => i.type === "permission_confirmation",
       ),
     ).toEqual([]);
-    // nothing to confirm: the bootstrap step's snapshot stands, with its audit as the trail
+    // nothing to confirm: the bootstrap batch grant stands
     const ext = await admin({
       method: "GET",
       url: `/api/v1/admin/catalog/items/${alpha?.id}/permission-review`,
@@ -334,10 +318,6 @@ describe("a fresh deployment", () => {
     });
     expect(again.statusCode, again.body).toBe(409);
     expect(again.json().error.code).toBe("extension.not_pending");
-    expect(await snapshot("alpha")).toEqual({ version: "1.0.0", source: "bootstrap" });
-    expect(
-      (await bootstrapApprovals()).filter((a) => a.target === "alpha").map((a) => a.detail),
-    ).toEqual([expect.objectContaining({ version: "1.0.0", source: "bootstrap" })]);
     expect(await liveGrants("alpha")).toEqual([{ version: "1.0.0", authority: "auto" }]);
   });
 
@@ -579,13 +559,6 @@ describe("a core upgrade (Review Focus 3)", () => {
     ]);
     expect(k.app.get(ExtensionHost).current("delta")).toBeUndefined();
     expect(k.app.get(ExtensionHost).current("epsilon")).toBeUndefined();
-    expect(await snapshot("alpha")).toEqual({ version: "1.1.0", source: "bootstrap" });
-    const approved = (await bootstrapApprovals()).filter((a) => a.target === "alpha");
-    expect(approved.at(-1)?.detail).toMatchObject({
-      version: "1.1.0",
-      source: "bootstrap",
-      added: expect.arrayContaining([expect.stringContaining("tool.preExecute")]),
-    });
     // the raised version is granted with the new batch and loads with the added permission
     expect(k.app.get(ExtensionHost).current("alpha")?.manifest.version).toBe("1.1.0");
     expect(k.app.get(ExtensionHost).current("beta")?.manifest.version).toBe("1.2.0");
@@ -628,7 +601,6 @@ describe("a builtin plugin moved off its pin (core#1226)", () => {
     expect(inst.statusCode, inst.body).toBe(200);
     const alpha = (await catalogItems(admin)).find((i) => i.name === "alpha");
     expect(alpha).toMatchObject({ builtin: true, pending: true });
-    expect(alpha?.permissionsHash).toEqual(expect.any(String));
     const reviewed = await admin({
       method: "GET",
       url: `/api/v1/admin/catalog/items/${alpha?.id}/permission-review`,

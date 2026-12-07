@@ -920,11 +920,6 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
                         {result.deploy.message}
                       </Text>
                     )}
-                    {result.deploy.note !== undefined && (
-                      <Text variant="small" tone="warn">
-                        {result.deploy.note}
-                      </Text>
-                    )}
                     <Text>
                       <Link href={`/admin/plugins/${result.item.id}`}>{t("openItem")}</Link>
                     </Text>

@@ -277,7 +277,7 @@ async function importAndConfirm(id: string, name: string, version?: string) {
 async function resetAll(): Promise<void> {
   await truncateTables(
     db,
-    "capybara.plugin_import_staging, capybara.catalog_item_versions, capybara.catalog_items, capybara.extension_installs, capybara.extension_blobs, capybara.extension_packages, capybara.extension_name_owners, capybara.extension_permission_snapshots, capybara.audit_events",
+    "capybara.plugin_import_staging, capybara.catalog_item_versions, capybara.catalog_items, capybara.extension_installs, capybara.extension_blobs, capybara.extension_packages, capybara.extension_name_owners, capybara.audit_events",
   );
   await db.deleteFrom("marketplaces").where("id", "<>", "official").execute();
   await db.deleteFrom("secrets").where("key", "like", "catalog-token:%").execute();

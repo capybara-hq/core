@@ -314,13 +314,6 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
         .where("name", "=", "rr-noack")
         .execute(),
     ).toEqual([]);
-    expect(
-      await db
-        .selectFrom("extension_permission_snapshots")
-        .select("plugin")
-        .where("plugin", "=", "rr-noack")
-        .execute(),
-    ).toEqual([]);
 
     const retried = await confirm(stagingId, {
       reviewHash: review.reviewHash,
@@ -1334,13 +1327,6 @@ describe("grants as recorded through the catalog", () => {
       expect(refused.statusCode, refused.body).toBe(409);
       expect(refused.json()).toMatchObject({ error: { code: "plugin.review_stale" } });
       expect(await installRow("rr-http")).toMatchObject({ approved_version: "1.0.0" });
-      expect(
-        await db
-          .selectFrom("extension_permission_snapshots")
-          .select("version")
-          .where("plugin", "=", "rr-http")
-          .executeTakeFirst(),
-      ).toEqual({ version: "1.0.0" });
       expect((await grantRows("rr-http")).map((grant) => grant.version)).toEqual(["1.0.0"]);
       expect(
         await db
@@ -1534,6 +1520,9 @@ describe("continuity and pin-only evidence", () => {
       publisher: { evidence: "pin_only" },
     });
     expect(prepared.consent.kind).toBe("review");
+    await asPlatform("install 1.0.0", () =>
+      k.app.get(ExtensionAdminOps).install("rr-pin", pin.sha256, null),
+    );
     const outcome = await asPlatform("confirm the pin-only revision", () =>
       k.app.get(TransactionHost).run(() =>
         reviews.confirm({
@@ -1554,9 +1543,9 @@ describe("continuity and pin-only evidence", () => {
     });
     // a pin-only grant never continues: the next revision needs its own review
     const next = await storedRevision("rr-pin", "1.0.1");
-    await asPlatform("install and approve 1.0.0", async () => {
-      await k.app.get(ExtensionAdminOps).install("rr-pin", pin.sha256, null);
-    });
+    await asPlatform("promote 1.0.0", () =>
+      k.app.get(ExtensionRevisionGrants).promote(pin.revision),
+    );
     const after = await reviews.prepare({
       revision: next.revision,
       pkg: next.pkg,
@@ -1643,14 +1632,13 @@ describe("continuity and pin-only evidence", () => {
           }),
         ),
       );
-    // 1.0.0 is reviewed, installed and the install's approved revision
+    await asPlatform("install 1.0.0", () =>
+      k.app.get(ExtensionAdminOps).install("rr-auto-race", one.sha256, null),
+    );
     expect(await confirm(one, await reviews.prepare(inputOf(one)))).toMatchObject({
       status: "granted",
     });
-    await asPlatform("install and approve 1.0.0", async () => {
-      await k.app.get(ExtensionAdminOps).install("rr-auto-race", one.sha256, null);
-      await store.promote(one.revision);
-    });
+    await asPlatform("promote 1.0.0", () => store.promote(one.revision));
     const prepared = await reviews.prepare(inputOf(two));
     expect(prepared.display.previous?.revision).toEqual(one.revision);
     // a replica loads 1.0.1 under autoApprove before the confirm: granted and promoted

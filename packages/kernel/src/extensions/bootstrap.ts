@@ -39,7 +39,6 @@ import {
 } from "../net/private-endpoint-preflight.js";
 import { PackageTgzError, unpackPackageTgz } from "../packages/tgz.js";
 import { ExtensionAdminOps } from "./admin-ops.js";
-import { writeSnapshot } from "./approvals.js";
 import {
   BootstrapExtraMismatchError,
   type BootstrapGitRunEntry,
@@ -56,11 +55,7 @@ import {
   readBootstrapGitPlugin,
   resolveBootstrapPackages,
 } from "./bootstrap-packages.js";
-import { ExtensionDbLogins } from "./db-logins.js";
 import { ExtensionInstalls } from "./installs.js";
-import { PluginApproveLock } from "./locks.js";
-import { ExtensionPackageError, permissionSetOfPackage, readExtensionPackage } from "./package.js";
-import { diffPermissions, type PermissionSet } from "./permission-set.js";
 import { ExtensionRegistry } from "./registry.js";
 import type { SingleProviderNote } from "./single-provider.js";
 
@@ -116,11 +111,8 @@ import type { SingleProviderNote } from "./single-provider.js";
  *     `bootstrap:<name>@<version>`, like a marketplace import; a git entry is recorded as the
  *     managed marketplace `config:<marketplace>` it names, with the git location an admin import of
  *     that marketplace's `path` entry records, so later imports from it are the same source),
- *     installed, approved (snapshot
- *     source `bootstrap`, audited `extension.permissions_approved` with `source: "bootstrap"`)
- *     and enabled -> `installed`;
- *   - installed from `bootstrap` at a lower version: upgraded the same way (core's release vouched
- *     for the version, so new permissions are pre-approved and audited), keeping the desired state
+ *     installed and enabled -> `installed`. Its revision grant comes from the bootstrap approval.
+ *   - installed from `bootstrap` at a lower version: upgraded the same way, keeping the desired state
  *     a super admin chose (a disabled optional plugin stays disabled) -> `upgraded`;
  *   - installed at a higher version, or from another source (a super admin upgraded it), or
  *     the name is config-declared (`declared`: config wins, no install record is created):
@@ -252,11 +244,8 @@ export class BootstrapService {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(LockService) private readonly locks: LockService,
-    @Inject(PluginApproveLock) private readonly approveLock: PluginApproveLock,
     @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
     @Inject(ExtensionAdminOps) private readonly ops: ExtensionAdminOps,
-    /** A bootstrap approve wants the extension's login active (split mode). */
-    @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desireOnGrant">,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
     /**
      * Config-declared extension names (an entry of the same name is kept, config wins, and no
@@ -1107,7 +1096,7 @@ export class BootstrapService {
     return undefined;
   }
 
-  /** The extension of a catalog version already imported: ingest, approve, install (, enable). */
+  /** The extension of a catalog version already imported: ingest, install, and optionally enable. */
   private async deployFromStore(
     e: MergedBootstrapEntry,
     bytes: Uint8Array,
@@ -1121,18 +1110,6 @@ export class BootstrapService {
       { source: "bootstrap", ref },
       { store: "pg" },
     );
-    let set: PermissionSet;
-    try {
-      set = permissionSetOfPackage(
-        await readExtensionPackage(bytes, {
-          maxBytes: this.config().packages.maxBytes,
-          hostSdkVersion: SDK_VERSION,
-        }),
-      );
-    } catch (err) {
-      throw err instanceof ExtensionPackageError ? catalogPackageError(err) : err;
-    }
-    await this.approveStored(e, set, review.sha256);
     const item = await this.db
       .selectFrom("catalog_items")
       .select("id")
@@ -1200,29 +1177,6 @@ export class BootstrapService {
       required: e.required,
     });
     return note;
-  }
-
-  /** The permission snapshot of a stored package (source `bootstrap`), under the approve lock. */
-  @Transactional()
-  private async approveStored(
-    e: MergedBootstrapEntry,
-    set: PermissionSet,
-    sha256: string,
-  ): Promise<void> {
-    await this.approveLock.lock(e.name);
-    const snap = await this.db
-      .selectFrom("extension_permission_snapshots")
-      .select("permissions")
-      .where("plugin", "=", e.name)
-      .forUpdate()
-      .executeTakeFirst();
-    const { added, removed } = diffPermissions(snap?.permissions as PermissionSet | undefined, set);
-    await writeSnapshot(this.db, e.name, e.version, set, {
-      source: "bootstrap",
-      audit: { added, removed, sha256 },
-    });
-    // the bootstrap approve wants its database login active (split mode)
-    await this.dbLogins.desireOnGrant(e.name);
   }
 
   /**

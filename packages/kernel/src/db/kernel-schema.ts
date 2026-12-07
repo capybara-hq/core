@@ -407,18 +407,6 @@ export interface AuditEventsTable {
   detail: Json;
 }
 
-/** 0016, renamed in 0041: the approved permission snapshot of an extension. */
-export interface ExtensionPermissionSnapshotsTable {
-  plugin: string;
-  version: string;
-  /** The normalized permission set (see extensions/permission-set.ts). */
-  permissions: Json<unknown>;
-  approved_by: string | null;
-  approved_at: Ts;
-  /** `bootstrap` (0050): approved by the bootstrap step (core's release vouched for it). */
-  source: "cli" | "auto" | "web" | "bootstrap";
-}
-
 /** 0002_secrets.sql：加密值（读写走 `createSecrets`，这里只供按键查询是否存在）。 */
 export interface SecretsTable {
   namespace: string;
@@ -2628,7 +2616,6 @@ export interface KernelDatabase {
   questions: QuestionsTable;
   tool_outputs: ToolOutputsTable;
   tool_specs: ToolSpecsTable;
-  extension_permission_snapshots: ExtensionPermissionSnapshotsTable;
   channel_connections: ChannelConnectionsTable;
   channel_threads: ChannelThreadsTable;
   channel_deliveries: ChannelDeliveriesTable;

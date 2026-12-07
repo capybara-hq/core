@@ -834,6 +834,45 @@ describe("databases", () => {
     }
   });
 
+  it("drops snapshots without rewriting the live grant and approved install pointer", async () => {
+    const pg = await startTestPostgres();
+    const db = createDb(pg.url, 2);
+    const dir = await mkdtemp(join(tmpdir(), "cap-drop-permission-snapshots-"));
+    try {
+      for (const file of await readdir(KERNEL_MIGRATIONS_DIR)) {
+        if (/^\d{4}_.*\.sql$/.test(file) && file < "0246_") {
+          await cp(join(KERNEL_MIGRATIONS_DIR, file), join(dir, file));
+        }
+      }
+      await migrate(pg.url, { schema: "capybara", dir });
+      await seedInstall(db, "cutover", "1.0.0");
+      await sql`INSERT INTO capybara.extension_permission_snapshots (plugin, version, permissions, source)
+        VALUES ('cutover', '0.9.0', '{}', 'bootstrap')`.execute(db);
+      const handles = databaseHandles(db, createLogger("error"));
+      const store = new ExtensionRevisionGrants(handles.db, handles.txHost);
+      const rev = revision("cutover", "1.0.0");
+      const recorded = await store.record(grant(rev, { approvedBy: null }));
+      await store.promote(rev);
+
+      await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+      expect(await store.live(rev)).toEqual(recorded);
+      expect((await store.installRevisions("cutover")).approved).toEqual({
+        ...rev,
+        generation: recorded.generation,
+      });
+      expect(
+        (
+          await sql<{ relation: string | null }>`SELECT to_regclass(
+          'capybara.extension_permission_snapshots')::text AS relation`.execute(db)
+        ).rows,
+      ).toEqual([{ relation: null }]);
+    } finally {
+      await db.destroy();
+      await pg.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("inherited: an install from before 0235 has no revisions and gains a grant later", async () => {
     const pg = await startTestPostgres();
     const db = createDb(pg.url, 2);
@@ -858,10 +897,12 @@ describe("databases", () => {
       const packages = await sql<{ sha512: string | null }>`
         SELECT sha512 FROM capybara.extension_packages`.execute(db);
       expect(packages.rows).toEqual([{ sha512: null }]);
-      // The legacy snapshot stays usable (shadow mode until 1.5a).
-      const snapshots = await sql<{ plugin: string }>`
-        SELECT plugin FROM capybara.extension_permission_snapshots`.execute(db);
-      expect(snapshots.rows).toEqual([{ plugin: "legacy" }]);
+      expect(
+        (
+          await sql<{ relation: string | null }>`SELECT to_regclass(
+        'capybara.extension_permission_snapshots')::text AS relation`.execute(db)
+        ).rows,
+      ).toEqual([{ relation: null }]);
       const rev = revision("legacy", "1.0.0");
       await store.record(grant(rev, { approvedBy: null, source: "operator_config" }));
       await store.promote(rev);

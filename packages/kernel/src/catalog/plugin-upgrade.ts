@@ -4,7 +4,6 @@
 // F2).
 import { createHash } from "node:crypto";
 import type { ConnectorTemplateFile, ParsedTheme, PluginManifest } from "@capybara-hq/plugin-sdk";
-import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { KernelSchemaDb, SkillManifest } from "../db/kernel-schema.js";
@@ -13,9 +12,6 @@ import { ExtensionAdminOps, pendingGrantFromReview } from "../extensions/admin-o
 import { ExtensionBlobs } from "../extensions/blobs.js";
 import type { LoadedBootstrapManifest } from "../extensions/bootstrap-extra.js";
 import { PluginInstallLock } from "../extensions/locks.js";
-import { permissionSetOfPackage, readExtensionPackage } from "../extensions/package.js";
-import type { PermissionSet } from "../extensions/permission-set.js";
-import { blockingKeys, diffPermissions } from "../extensions/permission-set.js";
 import type { PackageWarning } from "../extensions/permission-view.js";
 import type { PermissionApproveResult } from "../extensions/permissions.schemas.js";
 import { ExtensionPermissions, type PreparedApproval } from "../extensions/permissions.service.js";
@@ -204,7 +200,7 @@ export interface PlatformUpdatePreview {
   /**
    * The deployment's extension moves (`from` null: installed by the update); null: unchanged.
    * `orgs`: the orgs using it (where the plugin is on; spec §7.4, one version for all of them);
-   * `needsApproval`: the new version asks for permissions the approved snapshot does not cover,
+   * `needsApproval`: the target extension revision needs a new review,
    * so it waits as `pending_approval` until the super admin approves them.
    */
   extension: {
@@ -487,7 +483,6 @@ export class PlatformPluginUpdater {
     @Inject(StorageService) private readonly storage: StorageService,
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
     @Inject(ExtensionAdminOps) private readonly ops: ExtensionAdminOps,
-    /** Reads the target's extension package (its permissions, for `needsApproval`). */
     @Inject(ExtensionBlobs) private readonly blobs: ExtensionBlobs,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(PlatformComponents) private readonly platform: PlatformComponents,
@@ -522,9 +517,15 @@ export class PlatformPluginUpdater {
     const d = await this.diff(itemId, version);
     const preview = await this.withGuideChanges(d);
     const review = await this.targetReview(itemId, d, await this.expectedPublisher(d.to));
-    return review === undefined
-      ? preview
-      : { ...preview, extension: preview.extension && { ...preview.extension, review } };
+    if (review === undefined || preview.extension === null) return preview;
+    return {
+      ...preview,
+      extension: {
+        ...preview.extension,
+        needsApproval: review.blocked !== undefined || review.consent.kind === "review",
+        review,
+      },
+    };
   }
 
   /**
@@ -888,6 +889,7 @@ export class PlatformPluginUpdater {
           );
         }
         if (ack !== undefined) acknowledgedReview = review;
+        if (ext !== null) ext.needsApproval = review.consent.kind === "review";
       });
     await checkTargetConsent?.();
     const prepared = await this.platform.prepareSync(itemId, input.version);
@@ -997,7 +999,7 @@ export class PlatformPluginUpdater {
         name: diff.name,
         version: diff.to.version,
         components: diff.components,
-        extension: extensionView(diff.extension),
+        extension: extensionView(diff.extension, grant === undefined),
         connectorOrgs: diff.connectorOrgs,
         ...(leftDisabled !== undefined && { extensionLeftDisabled: leftDisabled }),
         ...(grant !== undefined && { grant }),
@@ -1345,7 +1347,9 @@ export class PlatformPluginUpdater {
           ...(c.kept !== undefined && { kept: true }),
           ...(c.pinnedOrgs.length > 0 && c.change !== "removed" && { unpinned: c.pinnedOrgs }),
         })),
-        ...(diff.extension && { extension: extensionView(diff.extension) }),
+        ...(diff.extension && {
+          extension: extensionView(diff.extension, pre.approval === undefined),
+        }),
         connectors: diff.connectors.map((c) => ({
           orgId: c.orgId,
           id: c.id,
@@ -1532,7 +1536,7 @@ export class PlatformPluginUpdater {
     } else {
       extension = target && {
         ...target,
-        needsApproval: target.sha256 !== null && (await this.needsApproval(name, target.sha256)),
+        needsApproval: false,
         orgs: [],
       };
     }
@@ -2099,29 +2103,6 @@ export class PlatformPluginUpdater {
   }
 
   /**
-   * Whether the target's extension package asks for permissions the approved snapshot does not
-   * cover (no snapshot, or a blocking addition): it then loads only once approved (§7.4).
-   */
-  private async needsApproval(name: string, sha: string): Promise<boolean> {
-    if (this.config.get().extensionPermissions.autoApprove) return false;
-    const pkg = await readExtensionPackage(await this.blobs.get(sha), {
-      maxBytes: this.config.get().packages.maxBytes,
-      hostSdkVersion: SDK_VERSION,
-    });
-    const snap = await this.db
-      .selectFrom("extension_permission_snapshots")
-      .select("permissions")
-      .where("plugin", "=", name)
-      .executeTakeFirst();
-    if (!snap) return true;
-    const { added } = diffPermissions(
-      snap.permissions as PermissionSet,
-      permissionSetOfPackage(pkg),
-    );
-    return blockingKeys(added).length > 0;
-  }
-
-  /**
    * The deployment's extension step: none when the target carries the extension the deployment
    * runs; a version without the extension the deployment runs for the plugin is refused, except
    * for an owner update (`allowRemove`, ruling P3-12': removing code runs none), which removes an
@@ -2437,6 +2418,11 @@ function previewOf(d: UpdateDiff): Omit<PlatformUpdatePreview, "guideChanges"> {
 }
 
 /** The extension step as the preview and the result show it. */
-function extensionView(e: ExtensionStep | null): PlatformUpdatePreview["extension"] {
-  return e && { from: e.from, to: e.to, orgs: e.orgs, needsApproval: e.needsApproval };
+function extensionView(
+  e: ExtensionStep | null,
+  canNeedApproval = true,
+): PlatformUpdatePreview["extension"] {
+  return (
+    e && { from: e.from, to: e.to, orgs: e.orgs, needsApproval: canNeedApproval && e.needsApproval }
+  );
 }

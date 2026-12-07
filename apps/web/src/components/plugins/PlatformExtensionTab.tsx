@@ -199,8 +199,7 @@ export function PlatformExtensionTab({
   const counts = useQuery({ ...cq, retry: false, retryOnMount: retryOnMountOf(cq.queryKey) });
   const orgsNeedingConfig = counts.data?.counts.find((c) => c.name === p.name)?.orgsNeedingConfig;
   const capabilities = capabilitiesIn(p.permissions, "all").map(capabilityLabel);
-  // A revision the grant model holds back (even while the legacy approval is fine): the callout
-  // leads to its confirm page (#1512). A section: a failed read shows nothing
+  // A revision held back by the grant check links to its permission confirmation.
   const iq = permissionInventoryQuery();
   const inventory = useQuery({ ...iq, retry: false, retryOnMount: retryOnMountOf(iq.queryKey) });
   const entry = inventory.data?.entries.find((e) => e.plugin === p.name);
@@ -224,8 +223,7 @@ export function PlatformExtensionTab({
     retryOnMount: retryOnMountOf(rq.queryKey),
   });
   const undeclared = pendingReview.data?.privateEndpoints.undeclared.length ?? 0;
-  // An approval waits: the status says so, or the permissions grew past the approved snapshot
-  const approval = p.status === "pending_approval" || p.added.length > 0;
+  const approval = p.status === "pending_approval" || pending !== undefined;
   // The sections: the config form's top-level fields grouped by their capability hint
   const fq = extensionConfigQuery(p.name);
   const configRead = useQuery({
@@ -782,7 +780,7 @@ function useReasonText(): (code: string | null) => string | null {
 /**
  * The permissions fact. An extension with a plugin package says the grant it runs under and links
  * to the package's 权限 tab (spec §4: the declared permissions belong to the package revision); a
- * deployment extension without one says when they were approved, then the folded review.
+ * deployment extension without one shows its serving grant and the folded review.
  * english-comments-ok: quotes the zh UI label.
  */
 function PermissionsFact({
@@ -804,7 +802,6 @@ function PermissionsFact({
   const tx = useTranslations("extensionPage");
   const t = useTranslations("admin.extensions.approve");
   const te = useTranslations("plugins.extensionTab.details");
-  const timeZone = useTimeZone();
   if (packageId !== null) {
     return (
       <Stack gap={4}>
@@ -827,17 +824,15 @@ function PermissionsFact({
   }
   return (
     <Stack gap={4}>
-      <Text tone={approval ? "warn" : "muted"}>
-        {approval
-          ? t("pendingShort")
-          : p.snapshot !== null
-            ? t("approved", {
-                version: versionLabel(p.snapshot.version),
-                at: formatDateTime(p.snapshot.approvedAt, "full", timeZone),
-                source: t(`via.${p.snapshot.source}`),
-              })
-            : t("notApproved")}
-      </Text>
+      {(approval || grant !== null) && (
+        <Text tone={approval ? "warn" : "muted"}>
+          {approval
+            ? t("pendingShort")
+            : grant !== null && grant !== "waiting"
+              ? tx("runsUnder", { version: versionLabel(grant.version) })
+              : t("notApproved")}
+        </Text>
+      )}
       {p.permissions.length === 0 ? (
         <Text tone="muted">{te("permissionsNone")}</Text>
       ) : (

@@ -79,7 +79,7 @@ const extension = (name: string, over: Record<string, unknown> = {}) => ({
   removed: [],
   reviewHash: "0123456789abcdef",
   sensitive: false,
-  snapshot: { version: "1.0.0", approvedAt: "2026-10-21T00:00:00.000Z", approvedBy: "a1" },
+
   configurable: true,
   configValid: true,
   removable: true,

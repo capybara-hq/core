@@ -446,13 +446,6 @@ describe("review and approve", () => {
     });
     expect(first.statusCode, first.body).toBe(409);
     expect(first.json()).toMatchObject({ error: { code: "plugin.full_access_ack_invalid" } });
-    expect(
-      await db
-        .selectFrom("extension_permission_snapshots")
-        .select("plugin")
-        .where("plugin", "=", "pr-approve")
-        .execute(),
-    ).toEqual([]);
     const second = await admin({
       method: "POST",
       url: approveUrl("pr-approve"),

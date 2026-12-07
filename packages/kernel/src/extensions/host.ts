@@ -115,7 +115,7 @@ import {
   type PendingExtension,
   planAdmission,
   SERVING,
-} from "./approvals.js";
+} from "./admission.js";
 import { revisionKey, revisionsLiveReplicasServe, servingKeysOf } from "./approved-permissions.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionBlobIntegrityError } from "./blobs.js";

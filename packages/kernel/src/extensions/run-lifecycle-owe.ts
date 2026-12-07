@@ -19,7 +19,7 @@ export interface RunLifecycleJob {
 type Phase = RunLifecyclePayload["phase"];
 
 /**
- * Whether `plugin` is to be told about runs of `orgId`: its approved, deployed permission snapshot
+ * Whether `plugin` is to be told about runs of `orgId`: its deployed revision's live grant
  * declares `run.lifecycle` in `permissions.hooks`, and the org has it enabled.
  */
 export async function subscribesToRunLifecycle(

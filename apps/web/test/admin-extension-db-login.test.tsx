@@ -59,7 +59,7 @@ function plugin(over: View = {}): View {
     removed: [],
     reviewHash: "0123456789abcdef",
     sensitive: false,
-    snapshot: null,
+
     configurable: false,
     configValid: true,
     removable: true,
@@ -476,7 +476,7 @@ describe("an uninstalled extension whose data is kept", () => {
               shownToOthers: true,
               enabledOrgs: 0,
               pending: false,
-              permissionsHash: null,
+
               latestVersion: "1.0.0",
               versions: ["1.0.0"],
               installs: 0,

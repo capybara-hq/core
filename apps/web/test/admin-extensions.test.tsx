@@ -146,12 +146,6 @@ function plugin(over: View = {}): View {
     removed: [],
     reviewHash: "0123456789abcdef",
     sensitive: true,
-    snapshot: {
-      version: "1.0.0",
-      approvedAt: "2026-10-21T00:00:00.000Z",
-      approvedBy: "a1",
-      source: "web",
-    },
     configurable: true,
     configValid: true,
     removable: true,
@@ -171,12 +165,6 @@ const S3 = plugin({
   desired: { version: "0.1.0", sha256: SHA, state: "enabled" },
   status: "pending_config",
   permissions: [group("provides", ["object-store@1"], { "object-store@1": "object_store" })],
-  snapshot: {
-    version: "0.1.0",
-    approvedAt: "2026-10-21T00:00:00.000Z",
-    approvedBy: null,
-    source: "bootstrap",
-  },
   removable: false,
 });
 
@@ -256,7 +244,7 @@ const catalogItem = (over: View = {}): View => ({
   shownToOthers: true,
   enabledOrgs: 0,
   pending: false,
-  permissionsHash: null,
+
   latestVersion: "1.0.0",
   versions: ["1.0.0"],
   installs: 2,
@@ -578,7 +566,7 @@ describe("/admin/plugins/extensions/[name]: the extension page's content", () =>
       const p = msgs[locale].admin.extensions;
       const tt = p.tab;
       const m = msgs[locale].extensions;
-      detailRoutes(plugin());
+      detailRoutes(plugin(), servingGrantRoute("demo", "1.0.0", "file"));
       await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale });
       expect(template("DetailPage")).not.toBeNull();
       // no tab row for one view, no package or plugin switch of its own
@@ -601,10 +589,10 @@ describe("/admin/plugins/extensions/[name]: the extension page's content", () =>
         screen.getByRole("button", { name: p.detail.replicasTitle, expanded: false }),
       ).toBeTruthy();
       expect(screen.queryByRole("list", { name: p.detail.replicasTitle })).toBeNull();
-      // permissions folded into one line, approved when; the review opens from it
-      expect(screen.getAllByText(new RegExp(escapeRe(p.approve.via.web))).length).toBeGreaterThan(
-        0,
-      );
+      // The permissions are folded, with the running revision's grant identified above them.
+      expect(
+        await screen.findByText(fill(msgs[locale].extensionPage.runsUnder, { version: "v1.0.0" })),
+      ).toBeTruthy();
       const summary = screen.getByRole("button", {
         expanded: false,
         name: new RegExp(m.category.tools),
@@ -1033,13 +1021,12 @@ describe("/admin/plugins/extensions/[name]: the extension page's content", () =>
     const tt = en.admin.extensions.tab;
     const pending = plugin({
       status: "pending_approval",
-      snapshot: null,
+
       ...addedOf(["echo"], { echo: "tools" }),
     });
     detailRoutes(pending);
     await renderRouteWithCache(detailPage(), lastStubRoutes());
     expect(await screen.findByRole("heading", { name: tt.permissions.title })).toBeTruthy();
-    expect(screen.getByText(en.admin.extensions.approve.notApproved)).toBeTruthy();
     expect(screen.getByText(en.admin.extensions.approve.pendingShort)).toBeTruthy();
     expect(
       screen.getByRole("link", { name: en.admin.extensions.approve.title }).getAttribute("href"),
@@ -1048,9 +1035,9 @@ describe("/admin/plugins/extensions/[name]: the extension page's content", () =>
   });
 
   it("shows the operator command when a startup-config extension needs approval", async () => {
-    detailRoutes(plugin({ source: "config", status: "pending_approval", snapshot: null }));
+    detailRoutes(plugin({ source: "config", status: "pending_approval" }));
     await renderRouteWithCache(detailPage(), lastStubRoutes());
-    expect(await screen.findByText("capybara extensions approve demo")).toBeTruthy();
+    expect(await screen.findByText("capybara extensions review")).toBeTruthy();
     expect(screen.queryByRole("link", { name: en.admin.extensions.approve.title })).toBeNull();
   });
 
@@ -1522,7 +1509,6 @@ describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own
         extensions: [
           {
             ...own,
-            snapshot: { version: "0.9.0", approvedAt: T, approvedBy: "a1", source: "web" },
           },
         ],
       },
@@ -1554,6 +1540,31 @@ describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own
     expect(screen.queryByText(/An extension in the plugin package/)).toBeNull();
   });
 });
+
+function servingGrantRoute(plugin: string, version: string, source: "file" | "bootstrap") {
+  const revision = { version, sha512: "a".repeat(128) };
+  return {
+    "GET /api/v1/admin/extension-permissions": () =>
+      json(200, {
+        missingRequired: [],
+        entries: [
+          {
+            plugin,
+            revision,
+            source,
+            catalogItemId: null,
+            required: source === "bootstrap",
+            status: "granted",
+            decision: { status: "granted", wouldServe: true, missingPurposes: [] },
+            grant: null,
+            approved: { ...revision, generation: 1 },
+            candidate: null,
+            executions: [],
+          },
+        ],
+      }),
+  };
+}
 
 /** The routes of an extension's page: the list (the page reads it from there, with drainSeconds) and its config. */
 function detailRoutes(
@@ -1679,11 +1690,11 @@ describe("plugin icons on the admin extension pages (maintainer decision 2026-11
 describe("/admin/plugins/extensions/[name]: deployment state, permissions and configuration", () => {
   beforeAll(() => preloadRoute(APPROVE_PAGE));
   it.each(LOCALES)(
-    "a required bootstrap plugin: a locked switch that says why, no uninstall, no upgrade here; approved via bootstrap (%s)",
+    "a required bootstrap plugin: a locked switch, no uninstall or upgrade, and its running grant (%s)",
     async (locale) => {
       const p = msgs[locale].admin.extensions;
       params.current = { name: "object-store-s3" };
-      detailRoutes(S3);
+      detailRoutes(S3, servingGrantRoute("object-store-s3", "0.1.0", "bootstrap"));
       await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale });
       expect(template("DetailPage")).not.toBeNull();
       await screen.findByText(p.tab.locked.required);
@@ -1698,7 +1709,9 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
       // the version follows the package: no upgrade on the extension page (spec §2)
       expect(screen.queryByRole("link", { name: /^(Upgrade|升级)$/ })).toBeNull();
       expect(screen.queryByRole("button", { name: msgs[locale].common.moreActions })).toBeNull();
-      expect(await screen.findByText(new RegExp(escapeRe(p.approve.via.bootstrap)))).toBeTruthy();
+      expect(
+        await screen.findByText(fill(msgs[locale].extensionPage.runsUnder, { version: "v0.1.0" })),
+      ).toBeTruthy();
       expect(screen.queryByRole("button", { name: p.approve.submit })).toBeNull();
     },
   );
@@ -2195,7 +2208,7 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
   });
 
   it("a stale approval refreshes the review and clears its acknowledgement", async () => {
-    const pending = plugin({ status: "pending_approval", snapshot: null });
+    const pending = plugin({ status: "pending_approval" });
     const calls = detailRoutes(pending, {
       "GET /api/v1/admin/extensions/demo": () => json(200, pending),
       [`GET ${PERMISSION_API}/review`]: () => json(200, permissionReview(["server"])),

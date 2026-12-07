@@ -230,7 +230,7 @@ describe("UI left out, on the extension page", () => {
     removed: [],
     reviewHash: "0123456789abcdef",
     sensitive: false,
-    snapshot: null,
+
     configurable: false,
     configValid: true,
     removable: true,

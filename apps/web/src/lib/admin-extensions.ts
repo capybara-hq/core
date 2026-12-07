@@ -133,12 +133,6 @@ export interface AdminExtension {
   sensitive: boolean;
   /** 安装记录包里迁移 SQL 的审阅警告（批准前同样要确认）。 */
   warnings: PackageWarning[];
-  snapshot: {
-    version: string;
-    approvedAt: string;
-    approvedBy: string | null;
-    source: "cli" | "auto" | "web" | "bootstrap";
-  } | null;
   /** The extension points the manifest provides, in declared order (`channel@1`); empty when unreadable. */
   provides: string[];
   configurable: boolean;

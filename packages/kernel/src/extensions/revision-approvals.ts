@@ -7,6 +7,7 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { canonicalJson } from "../tools/canonical-json.js";
+import { revisionKey } from "./approved-permissions.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { executionDecision, type HostIsolation } from "./execution-realm.js";
@@ -426,6 +427,53 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     );
   }
 
+  /** Decisions in subject order, with a bounded set of grant, scope, and host-profile reads. */
+  async decideRevisions(
+    subjects: readonly {
+      facts: RevisionFacts;
+      catalogItemId?: string | null;
+      approved?: { version: string; sha512: string } | null;
+    }[],
+  ): Promise<RevisionDecision[]> {
+    if (subjects.length === 0) return [];
+    const inputs = subjects.map(({ facts, catalogItemId, approved }) => ({
+      facts,
+      catalogItemId,
+      own:
+        facts.revision.sha512 === null
+          ? undefined
+          : {
+              ...facts.revision,
+              sha512: facts.revision.sha512,
+            },
+      approved:
+        approved != null && approved.sha512 !== facts.revision.sha512
+          ? { ...approved, plugin: facts.revision.plugin }
+          : undefined,
+    }));
+    const revisions = inputs.flatMap(({ own, approved }) =>
+      [own, approved].filter((revision): revision is RevisionIdentity => revision !== undefined),
+    );
+    const itemIds = [
+      ...new Set(
+        inputs.flatMap(({ catalogItemId }) => (catalogItemId == null ? [] : [catalogItemId])),
+      ),
+    ];
+    const [live, scopes, host] = await Promise.all([
+      this.grants.liveMany(revisions),
+      this.itemScopes(itemIds),
+      this.host(),
+    ]);
+    const autoRefused = autoGrantRefusal();
+    return inputs.map((input) => {
+      const own = input.own && live.get(revisionKey(input.own));
+      const approved = !own && input.approved ? live.get(revisionKey(input.approved)) : undefined;
+      const itemScope =
+        own && input.catalogItemId != null ? scopes.get(input.catalogItemId) : undefined;
+      return revisionDecision(input.facts, { own, approved, itemScope }, host, autoRefused);
+    });
+  }
+
   /**
    * The decision of every install record. A package that cannot be read is reported as
    * `unreadable` and never hides the others.
@@ -742,23 +790,37 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
 
   /** The current org scope of the catalog item an install comes from, if any. */
   private async itemScope(itemId: string | null): Promise<ApprovalScope | undefined> {
-    if (itemId === null) return undefined;
-    const item = await this.kdb.db
+    return itemId === null ? undefined : (await this.itemScopes([itemId])).get(itemId);
+  }
+
+  private async itemScopes(itemIds: readonly string[]): Promise<Map<string, ApprovalScope>> {
+    const scopes = new Map<string, ApprovalScope>();
+    if (itemIds.length === 0) return scopes;
+    const items = await this.kdb.db
       .selectFrom("catalog_items")
-      .select("scope")
-      .where("id", "=", itemId)
-      .executeTakeFirst();
-    if (item === undefined) return undefined;
-    if (item.scope !== "named") return { mode: item.scope };
-    // org-filter: deployment-wide: the item's whole named list (spans orgs), keyed by its item id
-    const orgs = await asPlatform("read the named scope of the catalog item of an install", () =>
-      this.kdb.db
-        .selectFrom("catalog_item_scope_orgs")
-        .select("org_id")
-        .where("item_id", "=", itemId)
-        .execute(),
-    );
-    return { mode: "named", orgs: orgs.map((r) => r.org_id) };
+      .select(["id", "scope"])
+      .where("id", "in", itemIds)
+      .execute();
+    const named = new Map<string, string[]>();
+    for (const item of items) {
+      if (item.scope === "named") {
+        const orgs: string[] = [];
+        named.set(item.id, orgs);
+        scopes.set(item.id, { mode: "named", orgs });
+      } else scopes.set(item.id, { mode: item.scope });
+    }
+    if (named.size > 0) {
+      // org-filter: deployment-wide: each item's named scope spans organizations.
+      const orgs = await asPlatform("read the named scopes of catalog items", () =>
+        this.kdb.db
+          .selectFrom("catalog_item_scope_orgs")
+          .select(["item_id", "org_id"])
+          .where("item_id", "in", [...named.keys()])
+          .execute(),
+      );
+      for (const org of orgs) named.get(org.item_id)?.push(org.org_id);
+    }
+    return scopes;
   }
 }
 

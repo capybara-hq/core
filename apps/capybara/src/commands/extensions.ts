@@ -280,7 +280,7 @@ const statusText = (v: AdminExtensionView): string =>
 
 /**
  * `capybara extensions install <file.tgz | npm:<name>[@<ver>]> [--yes]`: validates and stores the package
- * (always in PG, F-Q), shows the review first (permission changes against the approved snapshot and
+ * (always in PG, F-Q), shows the review first (permission changes against the approved revision and
  * migration warnings), and after a terminal confirmation (`--yes` skips it) installs it or changes the
  * version (desired state unchanged: a new install is disabled), audits `extension.installed`, then
  * publishes `kernel.plugins.changed`. Without confirmation only the package is stored, not installed.
@@ -311,12 +311,12 @@ export async function runExtensionsInstall(
       const pre = [`${review.name} ${review.version} (package ${review.sha256.slice(0, 16)})`];
       if (review.added.length > 0 || review.removed.length > 0) {
         pre.push(
-          "Permissions changed since the approved snapshot (all are new when nothing was approved):",
+          "Permissions changed since the approved revision (all are new when nothing was approved):",
           ...review.added.map((k) => `  + ${mark(k)}`),
           ...review.removed.map((k) => `  - ${k}`),
         );
       } else {
-        pre.push("No permission changes since the approved snapshot.");
+        pre.push("No permission changes since the approved revision.");
       }
       if (review.warnings.length > 0) {
         pre.push(

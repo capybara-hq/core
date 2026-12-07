@@ -22,12 +22,7 @@ import { ExtensionDeploymentConfigService } from "./deployment-config.js";
 import { ExtensionDisplayNames } from "./display-name.js";
 import { ExtensionHost } from "./host.js";
 import { ExtensionLifecycle } from "./lifecycle.js";
-import {
-  PluginApproveLock,
-  PluginDeploymentConfigLock,
-  PluginInstallLock,
-  SingleProviderLock,
-} from "./locks.js";
+import { PluginDeploymentConfigLock, PluginInstallLock, SingleProviderLock } from "./locks.js";
 import { OrgExtensionConfigs } from "./org-config.js";
 import { OrgOverrides } from "./org-overrides.js";
 import { ExtensionPermissions } from "./permissions.service.js";
@@ -80,7 +75,6 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
   ],
   providers: [
     PluginInstallLock,
-    PluginApproveLock,
     PluginDeploymentConfigLock,
     SingleProviderLock,
     SingleProviderGuard,
@@ -110,7 +104,6 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ExtensionRegistryModule,
     ExtensionStateModule,
     PluginInstallLock,
-    PluginApproveLock,
     ReplicaStatusStore,
     ConfiguredExtensionDbIdentity,
     ExtensionHost,

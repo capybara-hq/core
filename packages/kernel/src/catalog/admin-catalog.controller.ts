@@ -263,7 +263,7 @@ export class AdminCatalogController {
 
   /**
    * Confirms a staged import: approves the plugin's extension when this import installs or upgrades
-   * it (writes its snapshot), creates the item (with `scope`, default `optional`; `orgs` only with
+   * its revision grant, creates the item (with `scope`, default `optional`; `orgs` only with
    * `named`, each an existing org, else 400 `validation_failed`) or adds the version, installs and
    * enables the plugin's own extension after the commit and enqueues the item's scope sync; returns
    * `{ item, deploy }`, where `deploy` says enabled / failed (+ code), null without an extension to

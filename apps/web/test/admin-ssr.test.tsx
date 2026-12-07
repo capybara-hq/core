@@ -75,7 +75,7 @@ const ext = (over: Record<string, unknown> = {}) => ({
   removed: [],
   reviewHash: "0123456789abcdef",
   sensitive: false,
-  snapshot: { version: "1.0.0", approvedAt: T, approvedBy: "a1", source: "web" },
+
   configurable: true,
   configValid: true,
   removable: true,
@@ -110,7 +110,7 @@ const catalogItem = (over: Record<string, unknown> = {}) => ({
   shownToOthers: true,
   enabledOrgs: 0,
   pending: false,
-  permissionsHash: null,
+
   latestVersion: "1.0.0",
   versions: ["1.0.0"],
   installs: 2,
