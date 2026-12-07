@@ -10,7 +10,7 @@ import {
   Switch,
 } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import type { AdminExtension } from "../../../../lib/admin-extensions";
 import {
   type CapabilityProviderView,
@@ -73,7 +73,7 @@ export function ProvidersSection({
   extensions: readonly Pick<AdminExtension, "name" | "displayName" | "icon">[];
   orgId: string | null;
   details?(provider: CapabilityProviderView, label: string): ReactNode;
-  emptyAction?: ReactNode;
+  emptyAction?: ReactElement;
   disabled?: boolean;
 }) {
   const t = useTranslations("platformCapability");

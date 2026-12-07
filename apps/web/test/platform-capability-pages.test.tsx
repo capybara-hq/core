@@ -72,13 +72,16 @@ async function open(path: string, me = ME) {
 describe("platform capability pages", () => {
   it("refreshes the saved default and the provider row after a pause", async () => {
     let enabled = true;
-    const pause = Promise.withResolvers<void>();
+    let finishPause!: () => void;
+    const pause = new Promise<void>((resolve) => {
+      finishPause = resolve;
+    });
     const row = () => ({ point: "web-search", extension: "slack", enabled, effective: enabled });
     const calls = stubApi({
       [`GET ${API}`]: () => json(200, { extensions: [extension], drainSeconds: 30 }),
       [`GET ${AVAILABILITY}`]: () => json(200, { providers: [row()] }),
       [`PUT ${AVAILABILITY}/slack`]: async () => {
-        await pause.promise;
+        await pause;
         enabled = false;
         return json(200, row());
       },
@@ -102,7 +105,7 @@ describe("platform capability pages", () => {
     expect(findNestedBoxes(container)).toEqual([]);
     await userEvent.click(toggle);
     await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(true));
-    pause.resolve();
+    finishPause();
     expect(
       await screen.findByText(copy.web.unavailableDefault.replace("{name}", "Slack")),
     ).not.toBeNull();
