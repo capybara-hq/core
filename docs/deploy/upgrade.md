@@ -88,6 +88,12 @@ revision; upgrade it from the official marketplace"*.
   records none"*). Switch the official publisher proof setting back to `require` to let the kernel
   verify them.
 
+**Isolated runtime verification (`0.1.0-rc.181` and later).** Before marking a plugin to run in the
+isolated tier, run its `setup` once in the isolated runtime rather than relying only on the computed
+placement result. To disable or re-enable a plugin during rollout or troubleshooting, use
+`POST /api/v1/admin/extensions/:name/disable` or `POST /api/v1/admin/extensions/:name/enable`
+(requires a super admin session).
+
 ### device-docker defaults to gVisor (`runsc`)
 
 The device-docker plugin now runs device containers under gVisor (`runtime: "runsc"`) by default.
