@@ -46,6 +46,7 @@ import type { RevisionReview } from "./revision-review.js";
 
 /** An extension name as the routes take it (`@Param`). */
 export const PermissionNamePathParams = z.object({ name: z.string().min(1).max(64) });
+export const BrowserKillReportPathParams = PermissionNamePathParams.extend({ killId: z.uuid() });
 
 const ScopeMode = z.enum(["all", "optional", "named"]);
 const ScopeOrgIds = z.array(z.uuid()).min(1).max(2000);
@@ -176,6 +177,14 @@ export const PERMISSION_ROUTES: readonly RouteSchemas[] = [
     route: "POST /api/v1/admin/extension-permissions/:name/restore",
     params: PermissionNamePathParams,
     body: PermissionRestoreBody,
+  },
+  {
+    route: "GET /api/v1/admin/extension-permissions/:name/kills",
+    params: PermissionNamePathParams,
+  },
+  {
+    route: "GET /api/v1/admin/extension-permissions/:name/kills/:killId",
+    params: BrowserKillReportPathParams,
   },
   { route: "GET /api/v1/admin/extension-isolation" },
 ];

@@ -5,14 +5,14 @@ import { ApiError } from "../errors.js";
 const id = z.string().min(1);
 const Minted = z.object({ id, accountId: id }).strict();
 
-const ExposureReport = z
+export const ExposureReport = z
   .object({
     affectedOrgIds: z.array(id),
     people: z.array(z.object({ accountId: id, evidence: z.enum(["loaded", "active"]) }).strict()),
     tokens: z.array(Minted),
     appSessions: z.array(Minted),
     shares: z.array(Minted.extend({ orgId: id })),
-    auditEvents: z.array(Minted),
+    auditEvents: z.array(Minted.extend({ orgId: id.nullable() })),
   })
   .strict();
 

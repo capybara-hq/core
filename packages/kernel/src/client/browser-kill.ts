@@ -5,9 +5,13 @@ import { enabledExtensionsByOrg } from "../extensions/enabled.js";
 import { effectiveKeys, fullAccessKey, type RevisionGrant } from "../extensions/revision-grants.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { orgUiTopic, PLATFORM_UI_TOPIC } from "../ui/registry.js";
+import { BrowserKillExposures } from "./kill-exposures.service.js";
+import { clientBuildsForRevision } from "./kill-snapshot.js";
 
 /**
  * The browser kill switch (extension permission model spec 2026-12-04, "Revocation, audit and
@@ -18,7 +22,7 @@ import { orgUiTopic, PLATFORM_UI_TOPIC } from "../ui/registry.js";
  * whole grant revoked, or the key revoked alone) **kills** the revision's client code:
  *
  * - the revocation's transaction writes the `extension.browser_killed` audit event (surfaced in
- *   every affected org by `audit/full-access.ts`) and owes the {@link CLIENT_KILL_JOB} outbox job;
+ *   every affected org by `audit/full-access.ts`) and owes a versioned exposure job;
  * - the job publishes a {@link ClientKillBusMessage} on `org-ui.<orgId>` for every org where the
  *   plugin is on and on `platform-ui`; each replica's UI streams turn it into the SSE frame
  *   `event: client-kill` ({@link clientKillFrame}), bound to the plugin, the revision digest
@@ -46,12 +50,24 @@ export interface ClientKillJobData {
   version: string;
   sha512: string;
   generation: number;
-  suspectedCompromise?: boolean;
+}
+
+export interface ClientKillNotificationJobData extends ClientKillJobData {
+  builds: string[];
+}
+
+export interface ClientKillExposureJobData {
+  snapshotId: string;
 }
 
 /** The deterministic job id (no `:`): one fan-out per killed grant generation. */
-export const clientKillJobId = (d: ClientKillJobData): string =>
-  `client-kill-${d.plugin}-${d.sha512.slice(0, 32)}-${d.generation}`;
+export const clientKillJobId = (
+  d: Pick<ClientKillJobData, "plugin" | "version" | "sha512" | "generation">,
+): string => `client-kill-${d.plugin}-${d.sha512.slice(0, 32)}-${d.generation}`;
+
+/** The revision-bound id of a notification job and its stored organization audience. */
+export const clientKillNotificationJobId = (data: ClientKillJobData) =>
+  `notify-v1-${clientKillJobId(data)}`;
 
 /** The kill message on the UI bus topics (`org-ui.<orgId>`, `platform-ui`). */
 export interface ClientKillBusMessage {
@@ -87,7 +103,9 @@ export const clientKillFrame = (m: ClientKillBusMessage): string =>
   })}\n\n`;
 
 /** Whether a grant (its newest generation) still lets the revision's client code run. */
-const servesBrowser = (g: Pick<RevisionGrant, "state" | "keys" | "disabledKeys" | "retiredKeys">) =>
+export const servesBrowser = (
+  g: Pick<RevisionGrant, "state" | "keys" | "disabledKeys" | "retiredKeys">,
+) =>
   (g.state === "approved" || g.state === "partially_revoked") &&
   effectiveKeys(g).includes(BROWSER_FULL_ACCESS_KEY);
 
@@ -126,8 +144,7 @@ export const killedBuildCondition = (p: string) => {
 };
 
 /**
- * The {@link CLIENT_KILL_JOB} consumer (the maintenance processor calls it): publishes the kill to
- * the UI streams of every org where the plugin is on and to the platform stream. Publishing twice
+ * Publishes legacy notification jobs and versioned browser kill exposure jobs to the UI streams of every org where the plugin is on and to the platform stream. Publishing twice
  * is harmless: a page reloads at most once per kill, and a page already reloaded no longer runs
  * the build.
  */
@@ -135,43 +152,94 @@ export const killedBuildCondition = (p: string) => {
 export class ClientKillJob {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(KERNEL_BUS) private readonly bus: Pick<ExtensionContext["bus"], "publish">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "info">,
+    @Inject(BrowserKillExposures) private readonly exposures: BrowserKillExposures,
   ) {}
 
   async run(data: ClientKillJobData): Promise<void> {
     const db = this.db.db;
-    // org-filter: deployment-wide: a revision's builds and the orgs running the plugin span orgs.
-    const { builds, orgs } = await asPlatform("Fan a browser kill out to open pages", async () => ({
-      builds: await db
-        .selectFrom("extension_packages as p")
-        .innerJoin("extension_client_builds as b", "b.package_sha256", "p.sha256")
-        .select("b.package_sha256 as build")
-        .where("p.name", "=", data.plugin)
-        .where("p.version", "=", data.version)
-        .where("p.sha512", "=", data.sha512)
-        .orderBy("b.package_sha256")
-        .execute(),
-      orgs: await db
+    const builds = await clientBuildsForRevision(db, data)
+      .select("b.package_sha256 as id")
+      .orderBy("b.package_sha256")
+      .execute();
+    // org-filter: deployment-wide reach for notification jobs from before exposure reports.
+    const orgs = await asPlatform("Fan out a notification-only browser kill", () =>
+      db
         .selectFrom(enabledExtensionsByOrg(db, [data.plugin]).as("en"))
         .select("en.org_id")
         .orderBy("en.org_id")
         .execute(),
-    }));
+    );
+    await this.publish(
+      data,
+      builds.map(({ id }) => id),
+      orgs.map(({ org_id }) => org_id),
+    );
+  }
+
+  async runNotification(data: ClientKillNotificationJobData): Promise<void> {
+    const jobId = clientKillNotificationJobId(data);
+    // org-filter: deployment-wide audience captured while the grant still admitted these orgs.
+    await asPlatform("Send the browser kill notification", async () => {
+      const orgs = await this.db
+        .selectFrom("extension_kill_notification_orgs as target")
+        .innerJoin("orgs as o", "o.id", "target.org_id")
+        .select("target.org_id")
+        .where("target.job_id", "=", jobId)
+        .where("o.deleted_at", "is", null)
+        .orderBy("target.org_id")
+        .execute();
+      await this.publish(
+        data,
+        data.builds,
+        orgs.map(({ org_id }) => org_id),
+      );
+      await this.removeNotificationTargets(jobId);
+    });
+  }
+
+  @Transactional()
+  private async removeNotificationTargets(jobId: string): Promise<void> {
+    // org-filter: deployment-wide delete of delivery targets for this completed notification.
+    await asPlatform("Remove delivered browser kill targets", () =>
+      this.db.deleteFrom("extension_kill_notification_orgs").where("job_id", "=", jobId).execute(),
+    );
+  }
+
+  async runExposure({ snapshotId }: ClientKillExposureJobData): Promise<void> {
+    // org-filter: deployment-wide lookup of a pending exposure by its opaque snapshot id.
+    await asPlatform("Consume a browser kill snapshot", async () => {
+      const row = await this.db
+        .selectFrom("extension_kill_snapshots")
+        .select("evidence")
+        .where("id", "=", snapshotId)
+        .executeTakeFirst();
+      if (row === undefined) return;
+      await this.exposures.record(row.evidence, snapshotId);
+    });
+  }
+
+  private async publish(
+    data: ClientKillJobData,
+    builds: string[],
+    orgIds: string[],
+  ): Promise<void> {
     if (builds.length === 0) return;
     const message: ClientKillBusMessage = {
       kind: "client-kill",
       plugin: data.plugin,
       sha512: data.sha512,
       generation: data.generation,
-      builds: builds.map((b) => b.build),
+      builds,
     };
-    for (const { org_id } of orgs) await this.bus.publish(orgUiTopic(org_id), message);
+    for (const orgId of orgIds) await this.bus.publish(orgUiTopic(orgId), message);
     await this.bus.publish(PLATFORM_UI_TOPIC, message);
     this.log.info("browser kill published", {
       plugin: data.plugin,
       generation: data.generation,
-      orgs: orgs.length,
+      orgs: orgIds.length,
     });
   }
 }

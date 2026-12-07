@@ -300,10 +300,25 @@ it("kills the browser code: the audit and the fan-out job in the revocation", as
     },
   ]);
   expect(owe).toHaveBeenCalledWith({
-    queue: "cap-kernel-maintenance",
-    name: "client-kill",
-    jobId: `client-kill-${rev.plugin}-${rev.sha512.slice(0, 32)}-${outcome.grant.generation}`,
-    data,
+    queue: "cap-client-kill-exposure",
+    name: "client-kill-exposure-v1",
+    jobId: `exposure-v1-client-kill-${rev.plugin}-${rev.sha512.slice(0, 32)}-${outcome.grant.generation}`,
+    data: { snapshotId: expect.any(String) },
+  });
+
+  const row = await kernelDb(raw)
+    .selectFrom("extension_kill_snapshots")
+    .select("evidence")
+    .where(sql<boolean>`evidence->>'plugin' = ${rev.plugin}`)
+    .executeTakeFirstOrThrow();
+  expect(row.evidence).toMatchObject({
+    ...data,
+    affectedOrgIds: [],
+    builds: [],
+    loadedAccountIds: [],
+    activity: [],
+    windowStart: expect.any(String),
+    windowEnd: expect.any(String),
   });
 
   // a revocation that leaves browser full access serving kills nothing

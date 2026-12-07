@@ -1,11 +1,4 @@
-import {
-  CLIENT_API_VERSION,
-  EXTENSION_NAME_RE,
-  resolveUiSlots,
-  type UiContribution,
-  type UiSlotSpec,
-  validateUiContributions,
-} from "@capybara-hq/plugin-sdk";
+import { CLIENT_API_VERSION, EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
@@ -34,6 +27,7 @@ import type {
   ClientFileRef,
 } from "./client.schemas.js";
 import { CLIENT_DIR, clientContentType, clientRelPath } from "./client-files.js";
+import { componentsOf } from "./client-manifest.js";
 
 /** A client build the caller may fetch files of (the row the delivery route serves from). */
 export interface FetchableBuild {
@@ -59,30 +53,6 @@ interface RunningBuild {
   assets: string[];
   integrity: Record<string, string>;
   object_prefix: string;
-}
-
-/** The component the manifest of a stored extension section declares, with its resolved slot. */
-interface ManifestComponent {
-  id: string;
-  slot: UiSlotSpec;
-}
-
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
-/**
- * The `component` contributions of a stored extension section (`extension_packages.section`), each
- * with the catalog slot it resolves to (`resolveUiSlots`: an unknown slot or version is left out,
- * as the host drops it). The section was validated when the package was imported; an invalid one
- * (an old format) yields none.
- */
-function componentsOf(section: unknown): ManifestComponent[] {
-  const manifest = isObj(section) ? section.manifest : undefined;
-  if (!isObj(manifest) || !Array.isArray(manifest.ui)) return [];
-  if (validateUiContributions(manifest.ui, manifest.permissions).length > 0) return [];
-  return resolveUiSlots(manifest.ui as UiContribution[])
-    .resolved.filter((r) => r.contribution.kind === "component")
-    .map((r) => ({ id: r.contribution.id, slot: r.slot }));
 }
 
 /** `/api/v1/client/<plugin>/<build>/<path inside dist/client/>` of a manifest key. */

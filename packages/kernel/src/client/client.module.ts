@@ -5,6 +5,7 @@ import { ClientAccess } from "./client-access.service.js";
 import { ClientBuilds } from "./client-builds.service.js";
 import { ClientReports } from "./client-reports.service.js";
 import { ClientSignIn } from "./client-sign-in.service.js";
+import { BrowserKillExposures } from "./kill-exposures.service.js";
 
 /**
  * Client extensions (spec 2026-11-09-client-extensions-design.md): the client builds stored with
@@ -14,7 +15,21 @@ import { ClientSignIn } from "./client-sign-in.service.js";
  */
 @Module({
   imports: [StorageModule],
-  providers: [ClientBuilds, ClientAccess, ClientReports, ClientSignIn, ClientKillJob],
-  exports: [ClientBuilds, ClientAccess, ClientReports, ClientSignIn, ClientKillJob],
+  providers: [
+    ClientBuilds,
+    ClientAccess,
+    ClientReports,
+    ClientSignIn,
+    ClientKillJob,
+    BrowserKillExposures,
+  ],
+  exports: [
+    ClientBuilds,
+    ClientAccess,
+    ClientReports,
+    ClientSignIn,
+    ClientKillJob,
+    BrowserKillExposures,
+  ],
 })
 export class ClientModule {}

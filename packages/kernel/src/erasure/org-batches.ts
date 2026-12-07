@@ -2,6 +2,7 @@ import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
+import { browserKillOrgReference, redactBrowserKillOrg } from "./browser-kill-reports.js";
 import { orgDeviceBlocker } from "./device-cleanup.js";
 import { orgCatalogDrift } from "./org-catalog.js";
 import {
@@ -158,6 +159,10 @@ export async function eraseOrgBatch(
     ...(phase === "late" ? rowRules : []),
   ]);
   if (pending) return { removed: 0, blocked: pending.table };
+  if (phase === "rows") {
+    const removed = await redactBrowserKillOrg(db, orgId);
+    if (removed > 0) return { removed };
+  }
   const next = await firstRemaining(db, orgId, phase === "rows" ? rowRules : lateRules);
   return next ? mutate(db, orgId, next) : done;
 }
@@ -168,6 +173,7 @@ export async function orgResidual(db: KernelSchemaDb, orgId: string): Promise<st
   if (blocked) return blocked;
   const global = await globalBlocker(db, orgId);
   if (global) return global.table;
+  if (await browserKillOrgReference(db, orgId)) return "extension_kill_exposures";
   return (
     await firstRemaining(db, orgId, [
       anonymousAccountRule,

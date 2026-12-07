@@ -12,6 +12,7 @@ import {
 } from "@capybara-hq/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CatalogScopeService } from "../../src/catalog/catalog-scope.service.js";
+import { BrowserKillExposures } from "../../src/client/kill-exposures.service.js";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -1924,6 +1925,7 @@ describe("catalog: the org disclosure and the scope edit", () => {
         }),
       } as never,
       { db } as never,
+      k.app.get(BrowserKillExposures),
     );
     operations.onModuleInit();
     const op = ops.find((o) => o.id === "extensions.isolation-status");

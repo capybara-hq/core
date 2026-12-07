@@ -6,6 +6,7 @@ import { sql } from "kysely";
 import { PLUGIN_EFFECT_QUEUE } from "../catalog/scope-sync.js";
 import { TEMPLATE_CONNECTORS_QUEUE } from "../catalog/template-connector-jobs.js";
 import { CHANNEL_QUEUE_NAME } from "../channels/jobs.js";
+import { CLIENT_KILL_EXPOSURE_QUEUE } from "../client/kill-exposure-queue.js";
 import { EXTERNAL_CALLS_QUEUE } from "../conversations/external/external-calls.js";
 import { PROMPT_SUGGESTION_QUEUE } from "../conversations/prompt-suggestions.js";
 import { TITLE_QUEUE } from "../conversations/titles.js";
@@ -48,6 +49,7 @@ export const KERNEL_QUEUE_NAMES = [
   SERVICE_EVENTS_QUEUE,
   EXTERNAL_CALLS_QUEUE,
   EXTENSION_DB_RECONCILE_QUEUE,
+  CLIENT_KILL_EXPOSURE_QUEUE,
 ] as const;
 
 /** How long each source's reads may take before the answer marks it unavailable. */
@@ -214,6 +216,7 @@ export class AdminHealthService {
     @Inject(getQueueToken(SERVICE_EVENTS_QUEUE)) serviceEvents: Queue,
     @Inject(getQueueToken(EXTERNAL_CALLS_QUEUE)) externalCalls: Queue,
     @Inject(getQueueToken(EXTENSION_DB_RECONCILE_QUEUE)) extensionDbReconcile: Queue,
+    @Inject(getQueueToken(CLIENT_KILL_EXPOSURE_QUEUE)) clientKillExposure: Queue,
   ) {
     // the order of KERNEL_QUEUE_NAMES
     this.queues = [
@@ -234,6 +237,7 @@ export class AdminHealthService {
       serviceEvents,
       externalCalls,
       extensionDbReconcile,
+      clientKillExposure,
     ];
   }
 

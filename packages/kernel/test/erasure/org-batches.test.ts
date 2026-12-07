@@ -21,6 +21,60 @@ afterAll(async () => {
   await server?.stop();
 });
 
+it("removes an erased org's scope and shares from browser kill reports", async () => {
+  const db = kernelDb(pool);
+  const orgId = "incident-org-erasure";
+  await db
+    .insertInto("orgs")
+    .values({ id: orgId, slug: orgId, name: orgId, deleted_at: new Date() })
+    .execute();
+  const otherOrgId = "incident-other-org";
+  const otherShare = { id: "other-share", orgId: otherOrgId, accountId: "shared-member" };
+  const person = { accountId: otherShare.accountId, evidence: "loaded" as const };
+  const at = new Date();
+  const { id } = await db
+    .insertInto("extension_kill_exposures")
+    .values({
+      plugin: "incident-org-erasure",
+      version: "1.0.0",
+      sha512: "f".repeat(128),
+      generation: 1,
+      builds: [],
+      window_start: at,
+      window_end: at,
+      report: JSON.stringify({
+        affectedOrgIds: [orgId, otherOrgId],
+        people: [person],
+        tokens: [],
+        appSessions: [],
+        shares: [{ id: "share", orgId, accountId: person.accountId }, otherShare],
+        auditEvents: [{ id: "1", orgId, accountId: person.accountId }],
+      }),
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  await withOrgScope(orgId, async () => {
+    expect(await orgResidual(db, orgId)).toBe("extension_kill_exposures");
+    expect(await db.transaction().execute((tx) => eraseOrgBatch(tx, orgId, "rows"))).toEqual({
+      removed: 1,
+    });
+    expect(await orgResidual(db, orgId)).toBeUndefined();
+  });
+  const { report } = await db
+    .selectFrom("extension_kill_exposures")
+    .select("report")
+    .where("id", "=", id)
+    .executeTakeFirstOrThrow();
+  expect(report).toEqual({
+    affectedOrgIds: [otherOrgId],
+    people: [person],
+    tokens: [],
+    appSessions: [],
+    shares: [otherShare],
+    auditEvents: [],
+  });
+});
+
 it("bounds late audit cleanup, retains deployment audit, and blocks on live outbox work", async () => {
   const db = kernelDb(pool);
   await sql`insert into capybara.orgs (id,slug,name,deleted_at) values ('target','target','Target',now())`.execute(

@@ -3,6 +3,7 @@ import { PluginScopeSyncProcessor } from "../catalog/scope-sync-workers.js";
 import { TemplateConnectorsProcessor } from "../catalog/template-connectors.processor.js";
 import { ChannelsProcessor } from "../channels/channels.module.js";
 import { ChannelOutbound } from "../channels/outbound.js";
+import { ClientKillExposureProcessor } from "../client/kill-exposure.processor.js";
 import type { KernelConfig } from "../config/schema.js";
 import { ExternalCallsProcessor } from "../conversations/external/external-calls.processor.js";
 import { PromptSuggestionQueue } from "../conversations/prompt-suggestions.js";
@@ -67,6 +68,7 @@ export class WorkerRole {
     @Inject(ChannelsProcessor) private readonly channelsProcessor: ChannelsProcessor,
     @Inject(EvalsProcessor) private readonly evalsProcessor: EvalsProcessor,
     @Inject(MaintenanceProcessor) private readonly maintenanceProcessor: MaintenanceProcessor,
+    @Inject(ClientKillExposureProcessor) private readonly killExposure: ClientKillExposureProcessor,
     @Inject(PluginScopeSyncProcessor) private readonly scopeProcessor: PluginScopeSyncProcessor,
     @Inject(LifecycleHooksProcessor) private readonly lifecycleProcessor: LifecycleHooksProcessor,
     @Inject(PushProcessor) private readonly pushProcessor: PushProcessor,
@@ -97,6 +99,7 @@ export class WorkerRole {
     this.evalsStarted = true;
     // the maintenance queue's one consumer
     this.maintenanceProcessor.start();
+    this.killExposure.start();
     this.scopeProcessor.start();
     this.lifecycleProcessor.start();
     this.pushProcessor.start();
@@ -152,6 +155,7 @@ export class WorkerRole {
   async closeMaintenance(): Promise<void> {
     await Promise.all([
       this.maintenanceProcessor.worker.close(),
+      this.killExposure.worker.close(),
       this.scopeProcessor.close(),
       this.lifecycleProcessor.close(),
       this.pushProcessor.close(),

@@ -56,7 +56,9 @@ export class ClientDeliveryController {
     if (f.contentType === "image/svg+xml") {
       reply.header("content-security-policy", "default-src 'none'; sandbox");
     }
-    if (f.entryBuild !== null) await this.access.recordEntryLoad(p.account.id, f.entryBuild);
+    if (req.method === "GET" && f.entryBuild !== null) {
+      await this.access.recordEntryLoad(p.account.id, f.entryBuild);
+    }
     await reply.send(Buffer.from(f.data.buffer, f.data.byteOffset, f.data.byteLength));
   }
 }

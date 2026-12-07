@@ -115,11 +115,11 @@ Auditing token creation and revocation is already done (#1632). Ending sessions 
 
 ### 5.1 Build loads
 
-- **Table:** a new deployment table `client_build_loads (account_id, plugin, build,
-  first_loaded_at)`, primary key `(account_id, build)`. It has no `org_id`: a build is
-  deployment-wide, and the account's org memberships give the org view.
+- **Table:** a deployment table `client_build_loads (account_id, build, first_loaded_at)` with
+  primary key `(account_id, build)`. The build references `extension_client_builds.package_sha256`,
+  which gives its plugin. The account's memberships give the org view.
 - **Write:** the delivery route (`client/client-delivery.controller.ts`), when it serves a build's
-  **entry** file to an authenticated account, does
+  **entry** file to an authenticated account on a GET request, does
   `INSERT … ON CONFLICT (account_id, build) DO NOTHING`.
   - Files are `Cache-Control: private, immutable`, so a browser fetches an entry once per build and
     this is about one write per account per build.
@@ -128,16 +128,20 @@ Auditing token creation and revocation is already done (#1632). Ending sessions 
 - **Limit:** two accounts sharing one browser profile share its cache, so the second is not recorded.
   The report therefore still lists the active-session superset for builds that were loaded before
   this table existed, or when a person's first load is missing.
-- **Erasure:** an account's erasure deletes its rows (the erasure worker's account step). Rows of a
-  build whose package is gone are swept by a periodic cleanup: the existing extension package
-  sweep, or a `@LockedCron` if there is none.
+- **Erasure:** the erasure worker deletes an account's loads in its account step. Foreign keys also
+  cascade deletion when the account or client build is removed.
 
 ### 5.2 Exposure report on every kill
 
-**Where it is computed.** In the existing `client-kill` outbox job (`client/browser-kill.ts`), on
-the worker, after the kill committed. It does not run in the revocation's transaction: it reads
-several tables, and the kill must not wait for it. The job is already owed in that transaction, so
-the report cannot be lost.
+**Where it is computed.** Before revoking the grant, capture the exact build's load and session
+evidence and the organizations where the extension is enabled within that grant. Store this
+snapshot in a deployment PostgreSQL table in the revocation transaction. The outbox and queue
+payloads carry its opaque ID. The same transaction owes a separate `client-kill-notify-v1`
+job containing the killed revision and builds. Its organization audience lives in a scoped
+database table and erases with each organization. The notification publishes to the platform
+even when the report snapshot is absent. Both versioned jobs use a dedicated queue. Older
+relays leave the obligations in PostgreSQL. The maintenance queue's `client-kill` job handles
+notifications already queued by older replicas.
 
 **What it holds.** One row per kill in a new deployment table `extension_kill_exposures`. It has no
 `org_id` and is super admin only. Columns:
@@ -145,8 +149,8 @@ the report cannot be lost.
 - `suspected_compromise` (§5.4);
 - `window_start`, `window_end`, `computed_at`;
 - `report`, as JSON:
-  - **window:** from the earliest of the build's creation and its first load (§5.1), to the kill
-    commit;
+  - **window:** from the earliest of the build's creation and its first load (§5.1) to the
+    database timestamp of the activity snapshot taken before the grant is withdrawn;
   - **people:** accounts with a recorded first load of one of the killed builds. If that is
     empty, or the build predates §5.1, the fallback is accounts with a session whose
     `last_used_at` falls in the window and whose `current_org_id` is an affected org. For a
@@ -159,7 +163,10 @@ the report cannot be lost.
   - **other actions to review** in the window by those people: invites, plugin uploads, settings
     changes, from the audit, listed with their audit ids and not acted on.
 
-Ids and timestamps only: no token values, share URLs, payloads or free text.
+The report stores identifiers and timestamps. Account erasure removes the subject's entries and
+org erasure removes the org's share, action and scope references. Both erasure flows also redact
+pending snapshots, including snapshots left by jobs that fail. A worker skips an erased snapshot
+and removes its snapshot in the transaction that commits the report. The remaining report evidence stays available.
 
 **Audit.**
 - **Deployment:** an `extension.browser_kill_exposure` event in the deployment audit carries the
@@ -174,8 +181,9 @@ Ids and timestamps only: no token values, share URLs, payloads or free text.
   counts, which keeps it cross-tenant safe.
 
 **Read.** `GET /api/v1/admin/extension-permissions/:name/kills` (the list) and `…/kills/:killId`
-(the report, resolving account and share ids to names for the super admin). The Platform operation
-`extensions.kill-exposure` reads them. Reading is narrowing, so it is allowed to tokens.
+(the report, resolving account and share ids to names for the super admin). A super admin may read these routes with a personal access token. The Platform operations
+`extensions.kill-exposures` and `extensions.kill-exposure` expose only the current conversation
+org's reports, its current members and share IDs. The deployment report stays in the admin console.
 
 ### 5.3 Step-up for durable credentials
 

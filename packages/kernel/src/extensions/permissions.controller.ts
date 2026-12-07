@@ -1,6 +1,7 @@
 import { Controller, Get, HttpCode, Inject, Param, Post } from "@nestjs/common";
 import type { z } from "zod";
 import { BrowserKillContainment } from "../client/kill-containment.js";
+import { BrowserKillExposures } from "../client/kill-exposures.service.js";
 import { ApiError } from "../errors.js";
 import {
   CurrentPrincipal,
@@ -11,15 +12,17 @@ import {
   SuperAdmin,
 } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
-import { ZBody, ZQuery } from "../infra/validation/zod-params.js";
+import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import {
   BrowserKillContainmentBody,
   type BrowserKillContainmentInput,
+  BrowserKillReportPathParams,
   type IsolationStatus,
   PermissionApprovalScope,
   PermissionApproveBody,
   type PermissionApproveResult,
   type PermissionInventory,
+  PermissionNamePathParams,
   PermissionRestoreBody,
   type PermissionRestoreInput,
   type PermissionRestoreResult,
@@ -42,6 +45,9 @@ class PermissionRevokeBodyDto extends createZodDto(
   PermissionRevokeBody,
   "ExtensionPermissionRevokeBody",
 ) {}
+
+class BrowserKillListPathDto extends createZodDto(PermissionNamePathParams) {}
+class BrowserKillReportPathDto extends createZodDto(BrowserKillReportPathParams) {}
 
 class BrowserKillContainmentBodyDto extends createZodDto(
   BrowserKillContainmentBody,
@@ -79,6 +85,7 @@ export class ExtensionPermissionsController {
   constructor(
     @Inject(ExtensionPermissions) private readonly permissions: ExtensionPermissions,
     @Inject(BrowserKillContainment) private readonly containment: BrowserKillContainment,
+    @Inject(BrowserKillExposures) private readonly exposures: BrowserKillExposures,
   ) {}
 
   /** Every install record with its admission decision, grants and placements. */
@@ -139,6 +146,18 @@ export class ExtensionPermissionsController {
   ): Promise<PermissionRevokeResult> {
     const actor = requireUser(principal);
     return this.permissions.revoke(actor.account.id, name, body, actorOpts(actor));
+  }
+
+  @Get("extension-permissions/:name/kills")
+  kills(@ZParam(BrowserKillListPathDto) { name }: z.infer<typeof PermissionNamePathParams>) {
+    return this.exposures.list(name);
+  }
+
+  @Get("extension-permissions/:name/kills/:killId")
+  kill(
+    @ZParam(BrowserKillReportPathDto) { name, killId }: z.infer<typeof BrowserKillReportPathParams>,
+  ) {
+    return this.exposures.detail(name, killId);
   }
 
   @Post("extension-permissions/:name/kills/:killId/contain")

@@ -175,6 +175,13 @@ describe("client delivery", () => {
     ]);
   });
 
+  it("does not record a HEAD request as an entry load", async () => {
+    const response = await rawGet(env, url(PAGE, pageSha, "client.mjs"), mem.cookie(), "HEAD");
+    expect(response.status).toBe(200);
+    expect(response.body.byteLength).toBe(0);
+    expect(await loads()).toEqual([]);
+  });
+
   it("records neither assets nor refused entry requests", async () => {
     for (const file of ["styles/a.css", "assets/logo.svg"]) {
       expect((await rawGet(env, url(PAGE, pageSha, file), mem.cookie())).status).toBe(200);

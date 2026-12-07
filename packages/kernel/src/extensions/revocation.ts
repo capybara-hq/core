@@ -1,22 +1,34 @@
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
-import { BROWSER_KILLED_ACTION } from "../audit/full-access.js";
+import { auditBrowserKilled } from "../audit/full-access.js";
 import {
   BROWSER_FULL_ACCESS_KEY,
   browserKilledBy,
-  CLIENT_KILL_JOB,
-  type ClientKillJobData,
+  type ClientKillExposureJobData,
+  type ClientKillNotificationJobData,
   clientKillJobId,
+  clientKillNotificationJobId,
+  servesBrowser,
 } from "../client/browser-kill.js";
+import {
+  CLIENT_KILL_EXPOSURE_JOB,
+  CLIENT_KILL_EXPOSURE_QUEUE,
+  CLIENT_KILL_NOTIFICATION_JOB,
+} from "../client/kill-exposure-queue.js";
+import {
+  type BrowserKillSnapshot,
+  captureBrowserKill,
+  storeBrowserKillSnapshot,
+} from "../client/kill-snapshot.js";
 import { audit } from "../identity/audit.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import { ExtensionHost } from "./host.js";
 import {
@@ -142,16 +154,21 @@ export class ExtensionRevocations {
       );
     }
     const before = await this.lockLive(revision);
+    const kill =
+      keys.includes(BROWSER_FULL_ACCESS_KEY) && servesBrowser(before)
+        ? await captureBrowserKill(this.kdb.db, before)
+        : undefined;
     const after = await this.grants.revokeKeys(revision, keys, by.accountId);
-    return this.record(before, after, by);
+    return this.record(before, after, by, kill);
   }
 
   /** Revokes a revision's live grant entirely: the revision is unloaded and waits for a new review. */
   @Transactional()
   async revoke(revision: RevisionIdentity, by: RevocationActor): Promise<RevocationOutcome> {
     const before = await this.lockLive(revision);
+    const kill = servesBrowser(before) ? await captureBrowserKill(this.kdb.db, before) : undefined;
     const after = await this.grants.revoke(revision, by.accountId);
-    return this.record(before, after, by);
+    return this.record(before, after, by, kill);
   }
 
   /** The newest grant of a revision with its withdrawn keys and serving surface. */
@@ -186,6 +203,7 @@ export class ExtensionRevocations {
     before: RevisionGrant,
     after: RevisionGrant,
     by: RevocationActor,
+    kill: BrowserKillSnapshot | undefined,
   ): Promise<RevocationOutcome> {
     const was = new Set(revocationView(before).withdrawn);
     const view = revocationView(after);
@@ -225,7 +243,10 @@ export class ExtensionRevocations {
     if (after.state === "revoked") {
       await this.dbLogins.desire(plugin, "disabled");
     }
-    if (browserKilledBy(before, after)) await this.killBrowser(after, by);
+    if (browserKilledBy(before, after)) {
+      if (kill === undefined) throw new Error("Browser kill snapshot missing for a serving grant");
+      await this.killBrowser(after, by, kill);
+    }
     afterCommit(async () => {
       // The local fence first: this replica revalidates its leases of the plugin at once.
       await this.host
@@ -249,32 +270,61 @@ export class ExtensionRevocations {
    * audit, copied into each affected org) and the fan-out job to open pages, both in this
    * transaction.
    */
-  private async killBrowser(after: RevisionGrant, by: RevocationActor): Promise<void> {
+  private async killBrowser(
+    after: RevisionGrant,
+    by: RevocationActor,
+    snapshot: BrowserKillSnapshot,
+  ): Promise<void> {
     const { plugin, version, sha512 } = after.revision;
-    const data: ClientKillJobData = {
+    const detail = {
       plugin,
       version,
       sha512,
       generation: after.generation,
       ...(by.suspectedCompromise !== undefined && { suspectedCompromise: by.suspectedCompromise }),
     };
-    await audit(this.kdb.db, {
-      actorAccountId: by.accountId,
-      ...(by.tokenId !== undefined && { actorTokenId: by.tokenId }),
-      action: BROWSER_KILLED_ACTION,
-      target: plugin,
-      detail: {
-        ...data,
-        state: after.state,
-        keys: [BROWSER_FULL_ACCESS_KEY],
-        realms: after.realms,
-      },
+    const { id: snapshotId, affectedOrgIds } = await storeBrowserKillSnapshot(this.kdb.db, {
+      ...detail,
+      ...snapshot,
     });
-    await this.outbox.add({
-      queue: MAINTENANCE_QUEUE_NAME,
-      name: CLIENT_KILL_JOB,
-      jobId: clientKillJobId(data),
-      data,
+    await auditBrowserKilled(
+      this.kdb.db,
+      {
+        actorAccountId: by.accountId,
+        ...(by.tokenId !== undefined && { actorTokenId: by.tokenId }),
+        target: plugin,
+        detail: {
+          ...detail,
+          state: after.state,
+          keys: [BROWSER_FULL_ACCESS_KEY],
+          realms: after.realms,
+        },
+      },
+      affectedOrgIds,
+    );
+    if (snapshot.builds.length > 0) {
+      const jobId = clientKillNotificationJobId(detail);
+      if (affectedOrgIds.length > 0) {
+        // org-filter: deployment-wide targets for the notification of one revoked revision.
+        await asPlatform("Record the browser kill notification audience", () =>
+          this.kdb.db
+            .insertInto("extension_kill_notification_orgs")
+            .values(affectedOrgIds.map((org_id) => ({ job_id: jobId, org_id })))
+            .execute(),
+        );
+      }
+      await this.outbox.add<ClientKillNotificationJobData>({
+        queue: CLIENT_KILL_EXPOSURE_QUEUE,
+        name: CLIENT_KILL_NOTIFICATION_JOB,
+        jobId,
+        data: { plugin, version, sha512, generation: after.generation, builds: snapshot.builds },
+      });
+    }
+    await this.outbox.add<ClientKillExposureJobData>({
+      queue: CLIENT_KILL_EXPOSURE_QUEUE,
+      name: CLIENT_KILL_EXPOSURE_JOB,
+      jobId: `exposure-v1-${clientKillJobId(detail)}`,
+      data: { snapshotId },
     });
   }
 

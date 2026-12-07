@@ -20,6 +20,7 @@ import { TEMPLATE_CONNECTORS_QUEUE } from "../../src/catalog/template-connector-
 import { GATEWAY_CHECK_JOB } from "../../src/channels/job-ids.js";
 import { CHANNEL_QUEUE_NAME } from "../../src/channels/jobs.js";
 import { ChannelSupervisor } from "../../src/channels/supervisor.js";
+import { CLIENT_KILL_EXPOSURE_QUEUE } from "../../src/client/kill-exposure-queue.js";
 import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.js";
 import { EXTERNAL_CALLS_QUEUE } from "../../src/conversations/external/external-calls.js";
 import { PROMPT_SUGGESTION_QUEUE } from "../../src/conversations/prompt-suggestions.js";
@@ -81,6 +82,28 @@ const KERNEL_QUEUES = [
   SERVICE_EVENTS_QUEUE,
   EXTERNAL_CALLS_QUEUE,
   EXTENSION_DB_RECONCILE_QUEUE,
+  CLIENT_KILL_EXPOSURE_QUEUE,
+];
+
+const WORKER_PROCESSORS = [
+  "ChannelsProcessor",
+  "ClientKillExposureProcessor",
+  "ConnectorToolsProcessor",
+  "EvalsProcessor",
+  "ExtensionDbReconcileProcessor",
+  "ExternalCallsProcessor",
+  "LifecycleHooksProcessor",
+  "MaintenanceProcessor",
+  "PluginScopeSyncProcessor",
+  "PromptSuggestionProcessor",
+  "PushProcessor",
+  "RunsProcessor",
+  "ServiceEventProcessor",
+  "SubagentRunsProcessor",
+  "TemplateConnectorsProcessor",
+  "TitleProcessor",
+  "ToolWatchProcessor",
+  "UsageReportProcessor",
 ];
 
 let pgc: TestContainer;
@@ -295,7 +318,7 @@ describe("role modules", () => {
       "ToolJobs",
       "TriggerEventSweepJob",
     ]);
-    expect(processors).toHaveLength(KERNEL_QUEUES.length);
+    expect(processors).toEqual(WORKER_PROCESSORS);
     for (const q of queues) expect(await q.getWorkersCount(), q.name).toBeGreaterThan(0);
   });
 
@@ -307,7 +330,7 @@ describe("role modules", () => {
     expect(workerSchedules).toBeDefined();
     expect(schedulesOf(a)).toEqual(workerSchedules);
     expect(a.get(SchedulerRegistry).getCronJobs().size).toBe(workerSchedules?.crons.length);
-    expect(processors).toHaveLength(KERNEL_QUEUES.length);
+    expect(processors).toEqual(WORKER_PROCESSORS);
     for (const q of queues) expect(await q.getWorkersCount(), q.name).toBe(1);
     expect(routes(a)).toContain("GET /api/v1/setup");
     expect(routes(a)).toContain("POST /channels/webhook/:connectionId");
