@@ -6,6 +6,7 @@ import {
 import { z } from "zod";
 import { unreachableSecrets } from "../../config/fields.js";
 import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
+import { UNTRUSTED_SCHEMA_MAX_BYTES } from "../../tools/validate.js";
 
 const publisherProof = z.object({
   checked: z.literal(true),
@@ -221,6 +222,10 @@ function boundedSchema(input: unknown, subset: Subset): z.ZodType {
  */
 export function assertIsolatedToolSchema(input: unknown): void {
   try {
+    // Over the untrusted validation size the pipeline would skip validating the input: refuse
+    // the registration instead (the subset's 12 schema levels stay under its depth bound).
+    const bytes = Buffer.byteLength(JSON.stringify(input) ?? "", "utf8");
+    if (bytes > UNTRUSTED_SCHEMA_MAX_BYTES) unsupported();
     boundedSchema(input, { tool: true });
   } catch {
     throw new Error("Unsupported isolated extension tool schema");

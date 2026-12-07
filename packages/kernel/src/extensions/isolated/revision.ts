@@ -116,14 +116,29 @@ const endpoints = z.discriminatedUnion("kind", [
 export interface RegistrationReport {
   /** A tool asked to run without approval: it gets the org's default policy (`ask`) instead. */
   downgraded(tool: string, rule: "default_policy_allow" | "read_only_hint_without_ask"): void;
-  /** The list was refused: the offending descriptor (its callback id or index) and the rule. */
+  /** The list was refused: the offending descriptor (`#index kind`) and the rule. */
   refused(descriptor: string, rule: string): void;
 }
 
-/** The callback id the child gave a descriptor (`tool:NAME`, …), bounded; else its index. */
+const KINDS = new Set([
+  "tool",
+  "ui.view",
+  "ui.action",
+  "ui.query",
+  "setup.check",
+  "queue",
+  "hook.observe",
+  "trigger-source",
+  "bus",
+]);
+
+/**
+ * A descriptor as the refusal log names it: its index and kind. Nothing the child chose (ids,
+ * names, other strings) is logged; an unknown kind is logged as `unknown`.
+ */
 function descriptorLabel(value: unknown, index: number): string {
-  const id = typeof value === "object" && value !== null && (value as { id?: unknown }).id;
-  return typeof id === "string" ? id.slice(0, 128) : `#${index}`;
+  const kind = typeof value === "object" && value !== null && (value as { kind?: unknown }).kind;
+  return `#${index} ${typeof kind === "string" && KINDS.has(kind) ? kind : "unknown"}`;
 }
 
 /**
@@ -162,8 +177,8 @@ export function registeredCallbacks(
   if (checked.data.filter((endpoint) => endpoint.kind === "bus").length > 16)
     throw refuse("list", "more than 16 bus subscriptions", "overloaded");
   const ids = new Set<string>();
-  for (const endpoint of checked.data) {
-    const label = descriptorLabel(endpoint, 0);
+  for (const [index, endpoint] of checked.data.entries()) {
+    const label = descriptorLabel(endpoint, index);
     if (endpoint.kind === "tool") {
       if (!tools.includes(endpoint.spec.name)) throw refuse(label, "tool not in permissions.tools");
       try {
@@ -186,7 +201,7 @@ export function registeredCallbacks(
           : [];
     for (const id of [endpoint.id, ...additional]) {
       if (id === undefined) continue;
-      if (ids.has(id)) throw refuse(label, `duplicate callback id ${id.slice(0, 128)}`);
+      if (ids.has(id)) throw refuse(label, "duplicate callback id");
       ids.add(id);
     }
   }

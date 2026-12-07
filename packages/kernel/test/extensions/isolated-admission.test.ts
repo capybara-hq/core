@@ -118,6 +118,23 @@ it("accepts numeric exclusive bounds in a tool schema", () => {
   ).toThrow("Unsupported isolated extension config schema");
 });
 
+it("refuses a tool schema over the untrusted validation size instead of skipping validation", () => {
+  const properties = (count: number, size: number) =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, i) => [
+        `field${i}`,
+        { type: "string", description: "d".repeat(size) },
+      ]),
+    );
+  // 100 fields is the subset's own limit: make each one large instead
+  expect(() =>
+    assertIsolatedToolSchema({ type: "object", properties: properties(100, 500) }),
+  ).not.toThrow();
+  expect(() =>
+    assertIsolatedToolSchema({ type: "object", properties: properties(100, 700) }),
+  ).toThrow("Unsupported isolated extension tool schema");
+});
+
 it("takes a tool schema pattern as bounded data and never compiles it", () => {
   // an invalid expression and a catastrophic one: compiling would throw or hang
   for (const pattern of ["(", "^(a+)+$", "^[A-Z][A-Z0-9]{1,9}$", "x".repeat(1024)]) {

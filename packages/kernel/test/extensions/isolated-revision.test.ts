@@ -226,11 +226,22 @@ it.each([
     const line = adapter.logs.find((entry) => entry.includes("registration refused"));
     expect(JSON.parse(line ?? "{}")).toMatchObject({
       plugin: "isolated",
-      descriptor: "tool:check",
+      descriptor: "#0 tool",
       rule: expect.stringContaining(rule),
     });
+    // nothing the child chose is logged: not the tool name, not the callback id
+    expect(line).not.toContain("tool:check");
   },
 );
+
+it("names a descriptor of an unknown kind by its index only", async () => {
+  transport.register.mockResolvedValue([tool, { kind: "secret-kind-org-a", id: "org-a-data" }]);
+  const adapter = await fixture();
+  await expect(adapter.setup()).rejects.toMatchObject({ code: "refused" });
+  const line = adapter.logs.find((entry) => entry.includes("registration refused")) ?? "";
+  expect(JSON.parse(line)).toMatchObject({ descriptor: "#1 unknown" });
+  expect(line).not.toContain("org-a");
+});
 
 // collab and todo (rc.181): review grants the name only, so the caller's administrator decides
 // silent invocation; such a tool is registered with ask instead of refusing the whole plugin
