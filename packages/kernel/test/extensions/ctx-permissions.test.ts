@@ -15,6 +15,8 @@ import { createKeyring } from "../../src/ctx/secrets.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { setupInstance } from "../../src/extensions/instance.js";
+import { computePermissionSet } from "../../src/extensions/permission-set.js";
 import { type LeaseState, RevisionLeases } from "../../src/extensions/revocation-leases.js";
 import { currentScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
@@ -616,6 +618,7 @@ describe("ctx 按权限清单构造", () => {
       serving: new Set([
         "provides:web-search@1",
         "provides:connector@1",
+        "provides:counter@1",
         "provides:identity-source@1",
         "provides:model-provider@2",
       ]),
@@ -920,6 +923,99 @@ describe("ctx 按权限清单构造", () => {
         }
       },
     );
+
+    it("refuses the withdrawn key in a partially revoked admission before revalidation", async () => {
+      const { leases, world } = setup();
+      world.hang = true;
+      const ctx = createExtensionContext(
+        { ...deps, leases },
+        mf({ provides: ["counter@1", "identity-source@1"] }),
+        {},
+        undefined,
+        {
+          sha256: "a".repeat(64),
+          admission: {
+            key: "a".repeat(64),
+            state: {
+              ...granted,
+              status: "partially_revoked",
+              refused: new Set(["provides:counter@1"]),
+              serving: new Set(["provides:identity-source@1"]),
+            },
+            checkedAt: world.now,
+          },
+        },
+      );
+      const ping = vi.fn(() => "pong");
+      ctx.provide("counter@1", { ping });
+      ctx.provide("identity-source@1", { authorizeUrl: () => "https://example.com" });
+      try {
+        const counter = ctx.provided.get("counter@1") as { ping: typeof ping };
+        const identity = ctx.provided.get("identity-source@1") as { authorizeUrl(): string };
+        expect(() => counter.ping()).toThrow(/not served by this revision's grant/);
+        expect(ping).not.toHaveBeenCalled();
+        expect(identity.authorizeUrl()).toBe("https://example.com");
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    it.each([
+      { stage: "migration", fails: false },
+      { stage: "setup", fails: false },
+      { stage: "setup", fails: true },
+    ])("refreshes an aged lease before exposing a provider (%j)", async ({ stage, fails }) => {
+      const started = gate();
+      const release = gate();
+      let reads = 0;
+      const { leases, world } = setup(async () => {
+        reads += 1;
+        if (reads === 1) {
+          started.open();
+          await release.promise;
+        }
+      });
+      if (stage === "migration") world.now = 5_001;
+      const ping = vi.fn(() => "pong");
+      const manifest = mf({
+        provides: ["counter@1"],
+        async setup(ctx) {
+          ctx.provide("counter@1", { ping });
+          await started.promise;
+          world.now = 5_001;
+          world.fail = fails;
+        },
+      });
+      try {
+        const instance = await setupInstance(
+          { kernel: { ...deps, leases }, objectStore: () => undefined, nextGeneration: () => 1 },
+          manifest,
+          {
+            entryUrl: "file:///test-extension.mjs",
+            source: "install",
+            sha256: "a".repeat(64),
+            config: {},
+            configHash: "",
+            permissions: await computePermissionSet(manifest, "."),
+            admission: { key: "a".repeat(64), state: granted, checkedAt: 0 },
+          },
+        );
+        try {
+          const counter = instance.provided.get("counter@1") as { ping(): string };
+          if (fails) {
+            expect(() => counter.ping()).toThrow(ExtensionPermissionError);
+            expect(ping).not.toHaveBeenCalled();
+          } else {
+            expect(counter.ping()).toBe("pong");
+          }
+          expect(reads).toBe(2);
+        } finally {
+          await instance.dispose({ drainMs: 0 });
+        }
+      } finally {
+        release.open();
+      }
+    });
 
     it("refuses a closed provider even when its initial lease read is still pending", async () => {
       const { world, leases } = setup();

@@ -603,6 +603,7 @@ export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
    * setup 结束后调用：此后 `tools.register`、`ui.view`、`ui.action`、`hooks.on`、`setup.check` 抛错。
    */
   sealTools(): void;
+  refreshLeaseAfterSetup(): Promise<void>;
   /** 中止 signal、封账并逐项撤销仍在账上的登记、关闭队列连接（幂等）。 */
   close(): Promise<void>;
 };
@@ -2193,6 +2194,9 @@ export function createExtensionContext(
       toolsSealed = true;
       uiReg.seal();
       if (lease) withdraw(lease.refusedKeys());
+    },
+    async refreshLeaseAfterSetup() {
+      await lease?.refreshAfterSetup();
     },
     /** 幂等：重复 / 并发调用共享同一次关闭。 */
     close() {

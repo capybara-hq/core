@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   type ConnectorTemplateSpec,
   connectorToolKey,
@@ -24,12 +24,14 @@ import { Credentials } from "../../src/tools/credentials.js";
 import { ToolDrift } from "../../src/tools/drift.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
+import { pluginTgz } from "../helpers/plugin-packages.js";
 import { gate, waitFor } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
 import {
   auditActions,
   configureConnector,
   effectFailure,
+  importPlugin,
   install,
   installConfigured,
   legacyCopies,
@@ -292,6 +294,52 @@ describe("org plugin install", () => {
       const instance = await env.k.app.get(ExtensionHost).reload("fake-dep-provider");
       const counter = instance.provided.get("counter@1") as { ping(): string };
       expect(counter.ping()).toBe("pong from fake-dep-provider");
+    } finally {
+      release.open();
+    }
+  });
+
+  it("seeds an installed extension with its package digest at activation and reload", async () => {
+    const name = "installed-lease-counter";
+    const bytes = await pluginTgz({
+      manifest: { name },
+      extension: {
+        manifest: { provides: ["counter@1"] },
+        entry: [
+          'import { defineExtension } from "@capybara-hq/plugin-sdk";',
+          `export default defineExtension({
+            name: "${name}", version: "1.0.0", sdk: "^0.1.0-rc.0", provides: ["counter@1"],
+            setup(ctx) { ctx.provide("counter@1", { ping: () => "pong" }); }
+          });`,
+        ].join("\n"),
+      },
+    });
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const release = gate();
+    const readOne = RevisionLeases.prototype.readOne;
+    const admissions = vi.spyOn(RevisionLeases.prototype, "open");
+    vi.spyOn(RevisionLeases.prototype, "readOne").mockImplementation(async function (
+      this: RevisionLeases,
+      key,
+    ) {
+      if (key === sha256) await release.promise;
+      return readOne.call(this, key);
+    });
+    try {
+      await importPlugin(env, bytes);
+      const host = env.k.app.get(ExtensionHost);
+      const first = await waitFor(async () => host.current(name));
+      const counter = first.provided.get("counter@1") as { ping(): string };
+      expect(counter.ping()).toBe("pong");
+      const reloaded = await host.reload(name);
+      expect(reloaded).not.toBe(first);
+      const reloadedCounter = reloaded.provided.get("counter@1") as { ping(): string };
+      expect(reloadedCounter.ping()).toBe("pong");
+      const installed = admissions.mock.calls.filter(([options]) => options.plugin === name);
+      expect(installed).toHaveLength(2);
+      for (const [options] of installed) {
+        expect(options).toMatchObject({ sha256, admission: { key: sha256 } });
+      }
     } finally {
       release.open();
     }
