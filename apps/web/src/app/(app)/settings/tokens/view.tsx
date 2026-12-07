@@ -18,12 +18,14 @@ import {
   useToast,
 } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
+import { ReauthenticateDialog } from "../../../../components/ReauthenticateDialog";
 import { useOrgSettingsNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
+import { useRouter, useSearchParams } from "../../../../i18n/navigation";
 import { useClientPaging } from "../../../../lib/client-paging";
 import { type OrgRole, roleAtLeast } from "../../../../lib/members";
 import {
@@ -38,6 +40,11 @@ import { useAppMutation } from "../../../../lib/query/mutation";
 import { usePageQuery } from "../../../../lib/query/page-query";
 import { serviceTokensQuery } from "../../../../lib/query/settings";
 import { useWorkspace } from "../../../../lib/query/workspace";
+import {
+  reauthenticationMethods,
+  saveReauthContinuation,
+  takeReauthContinuation,
+} from "../../../../lib/reauthentication";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 import NotFound from "../../not-found";
 
@@ -49,15 +56,48 @@ import NotFound from "../../not-found";
  */
 const EXPIRY_DAYS = ["never", "30", "90", "365"] as const;
 type Expiry = (typeof EXPIRY_DAYS)[number];
+type TokenRequest = Parameters<typeof createServiceToken>[1];
+type TokenDraft = { request: TokenRequest; expiry: Expiry };
+const TOKENS_PATH = "/settings/tokens";
+
+function readTokenDraft(value: unknown): TokenDraft | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { request, expiry } = value as Partial<TokenDraft>;
+  if (
+    !request ||
+    typeof request.name !== "string" ||
+    !SERVICE_TOKEN_ROLES.includes(request.role) ||
+    (request.expiresAt !== undefined && typeof request.expiresAt !== "string") ||
+    expiry === undefined ||
+    !EXPIRY_DAYS.includes(expiry)
+  ) {
+    return undefined;
+  }
+  return {
+    request: {
+      name: request.name,
+      role: request.role,
+      ...(request.expiresAt !== undefined && { expiresAt: request.expiresAt }),
+    },
+    expiry,
+  };
+}
 
 export default function TokensView() {
   const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <Tokens orgId={ws.orgId} actor={ws.role} />;
+  return (
+    <Tokens
+      key={`${ws.me.account.id}:${ws.orgId}`}
+      orgId={ws.orgId}
+      actor={ws.role}
+      accountId={ws.me.account.id}
+    />
+  );
 }
 
-function Tokens({ orgId, actor }: { orgId: string; actor: OrgRole }) {
+function Tokens({ orgId, actor, accountId }: { orgId: string; actor: OrgRole; accountId: string }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("tokens");
@@ -65,7 +105,28 @@ function Tokens({ orgId, actor }: { orgId: string; actor: OrgRole }) {
   const nav = useOrgSettingsNav();
   const read = usePageQuery(serviceTokensQuery(orgId));
   const paged = useClientPaging(read.kind === "ready" ? read.data.tokens : []);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<{ draft?: TokenDraft }>();
+  const [reauthFailed, setReauthFailed] = useState(false);
+  const r = useTranslations("reauthentication");
+  const router = useRouter();
+  const handled = useRef<string>(undefined);
+  const params = useSearchParams();
+  const reauthAttempt = params.get("reauthAttempt");
+  const reauthSucceeded = params.get("reauth") === "ok" && !params.has("error");
+  const search = params.toString();
+  useEffect(() => {
+    if (reauthAttempt === null || handled.current === reauthAttempt) return;
+    handled.current = reauthAttempt;
+    const saved = takeReauthContinuation(reauthAttempt, { accountId, orgId, path: TOKENS_PATH });
+    const restored = new URLSearchParams(saved?.search);
+    for (const key of ["reauthAttempt", "reauth", "error"]) restored.delete(key);
+    const query = restored.toString();
+    router.replace(query === "" ? TOKENS_PATH : `${TOKENS_PATH}?${query}`);
+    if (saved === undefined) return;
+    const draft = readTokenDraft(saved.draft);
+    if (reauthSucceeded && draft !== undefined) setCreating({ draft });
+    else setReauthFailed(true);
+  }, [accountId, orgId, reauthAttempt, reauthSucceeded, router]);
   const [revoking, setRevoking] = useState<ServiceToken | null>(null);
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
@@ -115,7 +176,16 @@ function Tokens({ orgId, actor }: { orgId: string; actor: OrgRole }) {
         path: [...scope, pw("settings", "/settings/organization"), pw("tokens")],
         title: t("title"),
         description: t("description"),
-        actions: [{ label: t("create"), variant: "primary", onSelect: () => setCreating(true) }],
+        actions: [
+          {
+            label: t("create"),
+            variant: "primary",
+            onSelect: () => {
+              setReauthFailed(false);
+              setCreating({});
+            },
+          },
+        ],
       }}
       nav={nav}
       activeNav="tokens"
@@ -131,9 +201,17 @@ function Tokens({ orgId, actor }: { orgId: string; actor: OrgRole }) {
         empty={{ title: t("empty"), hint: t("emptyHint") }}
         rowMenu={menu}
       />
-      {creating ? (
-        <CreateDialog orgId={orgId} actor={actor} onClose={() => setCreating(false)} />
-      ) : null}
+      {reauthFailed && <FormError message={r("ssoFailed")} />}
+      {creating !== undefined && (
+        <CreateDialog
+          orgId={orgId}
+          actor={actor}
+          accountId={accountId}
+          search={search}
+          resumedDraft={creating.draft}
+          onClose={() => setCreating(undefined)}
+        />
+      )}
       {revoking !== null ? (
         <RevokeDialog
           orgId={orgId}
@@ -149,64 +227,97 @@ function Tokens({ orgId, actor }: { orgId: string; actor: OrgRole }) {
 function CreateDialog({
   orgId,
   actor,
+  accountId,
+  search,
+  resumedDraft,
   onClose,
 }: {
   orgId: string;
   actor: OrgRole;
+  accountId: string;
+  search: string;
+  resumedDraft: TokenDraft | undefined;
   onClose(): void;
 }) {
   const t = useTranslations("tokens");
   const tr = useTranslations("members.roles");
   const tc = useTranslations("common");
   const errorMessage = useErrorMessage();
-  const [name, setName] = useState("");
-  const [role, setRole] = useState<ServiceTokenRole>("member");
-  const [expiry, setExpiry] = useState<Expiry>("never");
-  const [busy, setBusy] = useState(false);
+  const [name, setName] = useState(resumedDraft?.request.name ?? "");
+  const [role, setRole] = useState<ServiceTokenRole>(resumedDraft?.request.role ?? "member");
+  const [expiry, setExpiry] = useState<Expiry>(resumedDraft?.expiry ?? "never");
+  const [reauth, setReauth] = useState<{ draft: TokenDraft; methods: string[] }>();
   const [error, setError] = useState<string | null>(null);
   const [token, setToken] = useState<string | null>(null);
-  const createToken = useAppMutation({
-    fn: (v: Parameters<typeof createServiceToken>[1]) => createServiceToken(orgId, v),
+  const resumed = useRef(false);
+  const { mutateAsync, isPending } = useAppMutation({
+    fn: (request: TokenRequest) => createServiceToken(orgId, request),
     invalidates: () => [keys.org(orgId).serviceTokens()],
   });
-  const create = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const expiresAt =
-        expiry === "never"
-          ? undefined
-          : new Date(Date.now() + Number(expiry) * 86_400_000).toISOString();
-      const res = await createToken.mutateAsync({
-        name: name.trim(),
-        role,
-        ...(expiresAt === undefined ? {} : { expiresAt }),
-      });
-      setToken(res.token);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
+  const create = useCallback(
+    async (draft: TokenDraft, attempt: "initial" | "verified") => {
+      setError(null);
+      try {
+        const res = await mutateAsync(draft.request);
+        setToken(res.token);
+      } catch (e) {
+        const methods = reauthenticationMethods(e);
+        if (attempt === "initial" && methods !== undefined) setReauth({ draft, methods });
+        else setError(errorMessage(e));
+      }
+    },
+    [mutateAsync, errorMessage],
+  );
+  useEffect(() => {
+    if (resumedDraft === undefined || resumed.current) return;
+    resumed.current = true;
+    void create(resumedDraft, "verified");
+  }, [resumedDraft, create]);
+
+  if (reauth !== undefined) {
+    return (
+      <ReauthenticateDialog
+        methods={reauth.methods}
+        onClose={() => setReauth(undefined)}
+        onVerified={() => {
+          setReauth(undefined);
+          void create(reauth.draft, "verified");
+        }}
+        prepareSsoReturn={() =>
+          saveReauthContinuation(
+            { accountId, orgId, path: TOKENS_PATH },
+            { search, draft: reauth.draft },
+          )
+        }
+      />
+    );
+  }
+
+  function submit() {
+    const request: TokenRequest = { name: name.trim(), role };
+    if (expiry !== "never") {
+      request.expiresAt = new Date(Date.now() + Number(expiry) * 86_400_000).toISOString();
     }
-  };
+    void create({ request, expiry }, "initial");
+  }
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open && !isPending) onClose();
       }}
       title={t("createTitle")}
       footer={
         token === null ? (
           <>
-            <Button variant="ghost" onClick={onClose}>
+            <Button variant="ghost" onClick={onClose} disabled={isPending}>
               {tc("cancel")}
             </Button>
             <Button
               variant="primary"
-              loading={busy}
+              loading={isPending}
               disabled={name.trim() === ""}
-              onClick={() => void create()}
+              onClick={submit}
             >
               {t("createSubmit")}
             </Button>

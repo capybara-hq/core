@@ -40,6 +40,7 @@ import {
   pagedUrlOf,
 } from "../../lib/paged-url";
 import { agentQuery } from "../../lib/query/agents";
+import { authSourcesQuery } from "../../lib/query/auth";
 import { automationsPageQuery } from "../../lib/query/automations";
 import {
   orgCatalogItemQuery,
@@ -392,7 +393,7 @@ const RESULT_ROWS: EvalResultRow[] = (
 const FIRST = <F extends PagedFilters>(blank: F): PagedArgs<F> =>
   pagedArgsOf(pagedUrlOf({}, blank));
 
-function seededAdmin(): QueryClient {
+function seededAdmin(page: AdminPage): QueryClient {
   const qc = seeded();
   // the gate reads the session from the cache: an admin, not the member of the member pages
   qc.setQueryData(meQuery().queryKey, ADMIN_ME);
@@ -409,6 +410,11 @@ function seededAdmin(): QueryClient {
   qc.setQueryData(membersPageQuery(ORG, FIRST(MEMBER_BLANK)).queryKey, firstPage(MEMBERS));
   qc.setQueryData(invitationsQuery(ORG, FIRST(NO_FILTERS)).queryKey, firstPage(INVITATIONS));
   qc.setQueryData(serviceTokensQuery(ORG).queryKey, { tokens: TOKENS });
+  if (page === "tokens") {
+    qc.setQueryData(authSourcesQuery().queryKey, [
+      { plugin: "example-sso", label: { en: "Example SSO", zh: "示例单点登录" } },
+    ]);
+  }
   qc.setQueryData(orgAuditQuery(ORG, pagedArgsOf(pagedUrlOf({}, AUDIT_BLANK))).queryKey, AUDIT);
   qc.setQueryData(orgAuditActorsQuery(ORG).queryKey, {
     accounts: [{ id: "a1", name: "Grant", email: "grant@example.com", avatarUrl: null }],
@@ -536,7 +542,7 @@ function Page({ page }: { page: AdminPage }) {
 
 /** An org admin page in the workspace shell. */
 export function AdminPageCatalog({ page }: { page: AdminPage }) {
-  const [client] = useState(seededAdmin);
+  const [client] = useState(() => seededAdmin(page));
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
     { active: "settings", level: "guest" },
     () => "#",

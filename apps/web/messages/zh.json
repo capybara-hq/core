@@ -3843,6 +3843,15 @@
     "invalidHint": "在 IM 里给机器人重新发一条消息，获取新的绑定链接。",
     "goHome": "进入 {product}"
   },
+  "reauthentication": {
+    "title": "重新验证身份",
+    "description": "验证后将继续刚才的操作。",
+    "password": "密码",
+    "verify": "验证",
+    "continueSso": "继续使用 {provider}",
+    "unavailable": "请重新登录后继续。",
+    "ssoFailed": "未能验证身份，请重试后继续。"
+  },
   "appAuth": {
     "clients": {
       "desktop": {

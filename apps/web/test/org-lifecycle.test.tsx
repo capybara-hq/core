@@ -1,5 +1,5 @@
 // Role pass item 9: leave an organization, delete it, service tokens.
-import { cleanup, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import zh from "../messages/zh.json";
@@ -35,6 +35,7 @@ const member = (id: string, role: OrgRole) => ({
 beforeEach(() => {
   resetNavigation("/");
   vi.mocked(navigateBrowser).mockReset();
+  sessionStorage.clear();
 });
 afterEach(() => {
   cleanup();
@@ -303,6 +304,128 @@ describe("服务令牌", () => {
     });
     const table = await screen.findByRole("table", { name: zh.tokens.title });
     expect(within(table).getByText(zh.tokens.expired)).toBeTruthy();
+  });
+
+  it("repeats the service token request after password verification", async () => {
+    let fresh = false;
+    const calls = stubApi({
+      [`GET ${O}/service-tokens`]: () => json(200, { tokens: [] }),
+      [`POST ${O}/service-tokens`]: () =>
+        fresh
+          ? json(201, { token: "cap_svc_secret", record: TOKEN })
+          : json(403, {
+              error: {
+                code: "auth.reauth_required",
+                message: "Verify again",
+                details: [{ methods: ["password"] }],
+              },
+            }),
+      "POST /api/v1/auth/reauth": () => {
+        fresh = true;
+        return json(200, { ok: true });
+      },
+    });
+    resetNavigation("/settings/tokens");
+    await renderRouteWithCache("/settings/tokens", lastStubRoutes(), {
+      locale: "zh",
+      me: meAs("owner"),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: zh.tokens.create }));
+    const create = within(await screen.findByRole("dialog", { name: zh.tokens.createTitle }));
+    fireEvent.change(create.getByRole("textbox", { name: zh.tokens.name }), {
+      target: { value: "Backup" },
+    });
+    const submit = create.getByRole("button", { name: zh.tokens.createSubmit });
+    expect(submit).toHaveProperty("disabled", false);
+    fireEvent.click(submit);
+    const dialog = within(await screen.findByRole("dialog", { name: zh.reauthentication.title }));
+    fireEvent.change(dialog.getByLabelText(zh.reauthentication.password), {
+      target: { value: "password" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: zh.reauthentication.verify }));
+    const reveal = await screen.findByRole("textbox", { name: zh.tokens.value });
+    expect(reveal).toHaveProperty("value", "cap_svc_secret");
+    const posted = calls.filter((call) => call.method === "POST");
+    expect(posted.map((call) => call.url)).toEqual([
+      `${O}/service-tokens`,
+      "/api/v1/auth/reauth",
+      `${O}/service-tokens`,
+    ]);
+    expect(bodyOf(posted[2])).toEqual(bodyOf(posted[0]));
+  });
+
+  it("resumes an SSO verification once and reveals the service token in the dialog", async () => {
+    const tokenPath = "/settings/tokens";
+    const originalPath = `${tokenPath}?filter=${"s".repeat(550)}`;
+    let fresh = false;
+    let returnTo = "";
+    const calls = stubApi({
+      [`GET ${O}/service-tokens`]: () => json(200, { tokens: [] }),
+      [`POST ${O}/service-tokens`]: () =>
+        fresh
+          ? json(201, { token: "cap_svc_retried", record: TOKEN })
+          : json(403, {
+              error: {
+                code: "auth.reauth_required",
+                message: "Verify again",
+                details: [{ methods: ["sample-sso"] }],
+              },
+            }),
+      "GET /api/v1/auth/sources": () =>
+        json(200, { sources: [{ plugin: "sample-sso", label: { zh: "示例", en: "Example" } }] }),
+      "POST /api/v1/auth/sso/sample-sso/start": (call) => {
+        returnTo = (bodyOf(call) as { returnTo: string }).returnTo;
+        return json(200, { location: "https://idp.example/authorize" });
+      },
+    });
+    const renderTokens = (path: string) =>
+      renderRouteWithCache(path, lastStubRoutes(), { locale: "zh", me: meAs("owner") });
+    resetNavigation(tokenPath);
+    window.history.replaceState(null, "", originalPath);
+    const original = await renderTokens(originalPath);
+    fireEvent.click(await screen.findByRole("button", { name: zh.tokens.create }));
+    const create = within(await screen.findByRole("dialog", { name: zh.tokens.createTitle }));
+    fireEvent.change(create.getByRole("textbox", { name: zh.tokens.name }), {
+      target: { value: "Backup" },
+    });
+    const submit = create.getByRole("button", { name: zh.tokens.createSubmit });
+    expect(submit).toHaveProperty("disabled", false);
+    await userEvent.setup().click(submit);
+    await vi.waitFor(() =>
+      expect(
+        calls.filter((call) => call.method === "POST" && call.url === `${O}/service-tokens`),
+      ).toHaveLength(1),
+    );
+    const dialog = within(await screen.findByRole("dialog", { name: zh.reauthentication.title }));
+    fireEvent.click(await dialog.findByRole("button", { name: "继续使用 示例" }));
+    await vi.waitFor(() =>
+      expect(navigateBrowser).toHaveBeenCalledWith("https://idp.example/authorize"),
+    );
+    expect(returnTo).toMatch(/^\/settings\/tokens\?reauthAttempt=[0-9a-f-]+$/);
+    original.unmount();
+    fresh = true;
+    const returned = `${returnTo}&reauth=ok`;
+    try {
+      window.history.replaceState(null, "", returned);
+      const result = await renderTokens(returned);
+      expect(await screen.findByRole("textbox", { name: zh.tokens.value })).toHaveProperty(
+        "value",
+        "cap_svc_retried",
+      );
+      expect(router.replace).toHaveBeenCalledWith(originalPath);
+      result.unmount();
+      await renderTokens(returned);
+      expect(await screen.findByRole("button", { name: zh.tokens.create })).toBeTruthy();
+      const created = calls.filter(
+        (call) => call.method === "POST" && call.url === `${O}/service-tokens`,
+      );
+      expect(created.map(bodyOf)).toEqual([
+        { name: "Backup", role: "member" },
+        { name: "Backup", role: "member" },
+      ]);
+    } finally {
+      window.history.replaceState(null, "", tokenPath);
+    }
   });
 
   for (const role of ["admin", "owner"] as const) {
