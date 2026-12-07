@@ -45,7 +45,9 @@ describe("pack builds client code", () => {
     expect(client?.styles).toEqual(["./dist/client/styles/theme.css"]);
     expect(client?.assets).toEqual(["./dist/client/assets/click.ogg"]);
     expect(client?.apiVersion).toBe(CLIENT_API_VERSION);
-    expect(r.manifest.extension?.manifest.permissions.client).toBe(true);
+    expect(r.manifest.extension?.manifest.permissions.client).toEqual({
+      purpose: { en: "Loads the status panel", zh: "加载状态面板" },
+    });
     const paths = [
       "./dist/client/client.mjs",
       ...(client?.styles ?? []),
