@@ -260,11 +260,14 @@ export type DeviceAccessBackend = Pick<
 
 /**
  * Whether a function is reachable in `v`: itself, or a value of a plain object or array in it
- * (cycles and depth bounded). Class instances count only when a contract names them.
+ * (cycles bounded; deeper than the scan goes counts as reachable). Class instances count only
+ * when a contract names them. Not cached: an object may gain a function later.
  */
 function reachesCallable(v: unknown, depth = 0, seen = new Set<unknown>()): boolean {
   if (typeof v === "function") return true;
-  if (typeof v !== "object" || v === null || seen.has(v) || depth > 4) return false;
+  if (typeof v !== "object" || v === null || seen.has(v)) return false;
+  // too deep to scan: wrapped rather than let through
+  if (depth > 4) return true;
   const proto = Object.getPrototypeOf(v);
   if (!Array.isArray(v) && proto !== Object.prototype && proto !== null) return false;
   seen.add(v);
@@ -834,10 +837,22 @@ export function createExtensionContext(
     };
     // the members a contract defines as objects of methods, wrapped whatever their class
     const members = top ? (PROVIDER_OBJECT_MEMBERS[ref] ?? []) : [];
+    const bound = new WeakMap<object, WeakMap<object, (...args: unknown[]) => unknown>>();
     const wrap = (v: unknown, self: object, prop?: PropertyKey): unknown => {
       if (typeof v === "function") {
+        // one wrapper per function and receiver: a getter or an array read again returns the
+        // same one, which keeps what the gate learned about it (a thenable answer)
+        let byFn = bound.get(self);
+        if (!byFn) {
+          byFn = new WeakMap();
+          bound.set(self, byFn);
+        }
+        const known = byFn.get(v);
+        if (known) return known;
         const gated = gate(v as (...args: unknown[]) => unknown, [key]);
-        return (...args: unknown[]) => gated.apply(self, args);
+        const wrapped = (...args: unknown[]) => gated.apply(self, args);
+        byFn.set(v, wrapped);
+        return wrapped;
       }
       const member = prop !== undefined && members.includes(prop);
       // pure data (no function reachable in it) is no way into the extension: returned as is, so
