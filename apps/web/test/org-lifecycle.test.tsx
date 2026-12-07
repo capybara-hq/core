@@ -356,7 +356,8 @@ describe("服务令牌", () => {
 
   it("resumes an SSO verification once and reveals the service token in the dialog", async () => {
     const tokenPath = "/settings/tokens";
-    const originalPath = `${tokenPath}?filter=${"s".repeat(550)}`;
+    const originalPath = `${tokenPath}?page=2&size=50&filter=${"s".repeat(550)}`;
+    const restoredPath = `${tokenPath}?page=2&size=50`;
     let fresh = false;
     let returnTo = "";
     const calls = stubApi({
@@ -412,7 +413,7 @@ describe("服务令牌", () => {
         "value",
         "cap_svc_retried",
       );
-      expect(router.replace).toHaveBeenCalledWith(originalPath);
+      expect(router.replace).toHaveBeenCalledWith(restoredPath);
       result.unmount();
       await renderTokens(returned);
       expect(await screen.findByRole("button", { name: zh.tokens.create })).toBeTruthy();

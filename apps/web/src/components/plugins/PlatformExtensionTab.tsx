@@ -67,6 +67,7 @@ import { FormError } from "../form-error";
 import { PermissionReview } from "../PermissionReview";
 import { PermissionSummary } from "../PermissionSummary";
 import { SetupGuideSection } from "../SetupGuideSection";
+import { BrowserKillsSection } from "./BrowserKillsSection";
 import { useDirtySections } from "./capability-frame";
 import { DirectoryOrgsSection } from "./DirectoryOrgs";
 import { ExtensionCapabilitySection } from "./ExtensionCapabilitySection";
@@ -284,6 +285,14 @@ export function PlatformExtensionTab({
         runMode={runMode}
         pkg={pkg}
         {...changed}
+      />
+      <BrowserKillsSection
+        plugin={p.name}
+        orgId={orgId}
+        {...(entry?.revision.sha512 &&
+        entry.grant?.serving.includes("execution.full-access:browser")
+          ? { revocable: { version: entry.revision.version, sha512: entry.revision.sha512 } }
+          : {})}
       />
       {approval && (
         <ExtensionConfigSection

@@ -25,6 +25,7 @@ import type { AdminExtension, DeploymentConfigView } from "../../lib/admin-exten
 import type { AdminAgentDetail } from "../../lib/admin-items";
 import type { PermissionInventory, PermissionStatus } from "../../lib/admin-permission-inventory";
 import { PLATFORM_AUDIT_BLANK } from "../../lib/audit-filters";
+import type { BrowserKillReport } from "../../lib/browser-kill";
 import type { CatalogItem, CatalogItemDetail } from "../../lib/catalog";
 import type { ComponentVersion, PlatformComponent } from "../../lib/components";
 import type { LoginSource } from "../../lib/login-sources";
@@ -35,6 +36,8 @@ import {
   adminExtensionsQuery,
   adminOrgsPageQuery,
   adminOrgsQuery,
+  browserKillQuery,
+  browserKillsQuery,
   catalogItemQuery,
   catalogItemsQuery,
   channelSummaryQuery,
@@ -575,6 +578,34 @@ const MODEL_INVENTORY_ENTRY = {
   })),
 } as PermissionInventory["entries"][number];
 
+const browserKillSummary = {
+  id: "307e6395-11ec-4a54-9cd5-16f1180d0fe4",
+  plugin: MODEL_EXT,
+  version: "1.2.0",
+  sha512: "a".repeat(128),
+  generation: 4,
+  builds: ["d".repeat(64)],
+  suspectedCompromise: true,
+  windowStart: "2026-12-08T01:15:00Z",
+  windowEnd: "2026-12-08T02:42:00Z",
+  computedAt: "2026-12-08T02:43:00Z",
+};
+
+const browserKillReport: BrowserKillReport = {
+  ...browserKillSummary,
+  affectedOrgIds: [ORG],
+  people: [
+    { accountId: "loaded-person", name: "Ada Lin", evidence: "loaded" },
+    { accountId: "active-person", name: "Ken Chen", evidence: "active" },
+  ],
+  tokens: [{ id: "token-073fc08d", accountId: "loaded-person" }],
+  appSessions: [{ id: "session-184b722f", accountId: "active-person" }],
+  shares: [
+    { id: "share-36b70d21", accountId: "loaded-person", orgId: ORG, name: "Q4 design notes" },
+  ],
+  auditEvents: [{ id: "4821", accountId: "active-person", orgId: ORG }],
+};
+
 /** The pages that show the model package's grant. */
 const MODEL_PAGES: readonly SuperAdminPage[] = ["plugin", "plugin-permissions", "extension"];
 
@@ -613,18 +644,25 @@ function seededSuper(page: SuperAdminPage): QueryClient {
   // the Plugins surface: the installed plugins, the deployment's extensions, one plugin's detail
   qc.setQueryData(catalogItemsQuery().queryKey, { items: PLUGINS, nextOffset: null });
   qc.setQueryData(pendingPluginsQuery().queryKey, { items: [], nextOffset: null });
-  const inventoryEntry = MODEL_PAGES.includes(page)
-    ? MODEL_INVENTORY_ENTRY
-    : page === "deployment-extension"
+  const inventoryEntry =
+    page === "browser-kills"
       ? {
-          ...inventoryBase,
-          plugin: DIRECTORY_EXT,
-          source: "config",
-          status: "granted" as const,
-          decision: decision("granted", true),
-          grant: { serving: ["provides:identity-source@1"], withdrawn: [] },
+          ...MODEL_INVENTORY_ENTRY,
+          revision: { version: "1.2.0", sha512: browserKillSummary.sha512 },
+          grant: { withdrawn: [], serving: ["execution.full-access:browser"] },
         }
-      : undefined;
+      : MODEL_PAGES.includes(page)
+        ? MODEL_INVENTORY_ENTRY
+        : page === "deployment-extension"
+          ? {
+              ...inventoryBase,
+              plugin: DIRECTORY_EXT,
+              source: "config",
+              status: "granted" as const,
+              decision: decision("granted", true),
+              grant: { serving: ["provides:identity-source@1"], withdrawn: [] },
+            }
+          : undefined;
   qc.setQueryData(
     permissionInventoryQuery().queryKey,
     inventoryEntry === undefined
@@ -706,6 +744,9 @@ function seededSuper(page: SuperAdminPage): QueryClient {
   qc.setQueryData(adminComponentsQuery("skill").queryKey, { components: [] });
   qc.setQueryData(adminComponentsQuery("connector_template").queryKey, { components: [] });
   for (const name of [MODEL_EXT, DIRECTORY_EXT, SLACK]) {
+    qc.setQueryData(browserKillsQuery(name).queryKey, {
+      kills: page === "browser-kills" && name === MODEL_EXT ? [browserKillSummary] : [],
+    });
     qc.setQueryData(
       extensionConfigQuery(name).queryKey,
       name === SLACK ? SLACK_CONFIG : config(name),
@@ -717,6 +758,7 @@ function seededSuper(page: SuperAdminPage): QueryClient {
     for (const locale of ["zh", "en"] as const)
       qc.setQueryData(deploymentGuidesQuery(name, locale).queryKey, []);
   }
+  qc.setQueryData(browserKillQuery(MODEL_EXT, browserKillReport.id).queryKey, browserKillReport);
   qc.setQueryData(channelSummaryQuery(SLACK).queryKey, SLACK_CHANNEL_SUMMARY);
   qc.setQueryData(platformDirectoryOrgsQuery(SLACK).queryKey, SLACK_DIRECTORY_ORGS);
   return qc;
@@ -734,6 +776,7 @@ const ROUTE: Record<SuperAdminPage, string> = {
   plugin: `/admin/plugins/${MODEL_ITEM}`,
   "plugin-permissions": `/admin/plugins/${MODEL_ITEM}`,
   extension: `/admin/plugins/extensions/${MODEL_EXT}`,
+  "browser-kills": `/admin/plugins/extensions/${MODEL_EXT}`,
   "deployment-extension": `/admin/plugins/extensions/${DIRECTORY_EXT}`,
   "slack-extension": `/admin/plugins/extensions/${SLACK}`,
   "slack-login-sheet": "/admin/settings",
@@ -761,6 +804,7 @@ function Page({ page }: { page: SuperAdminPage }) {
       return <PluginDetailView itemId={MODEL_ITEM} />;
     case "plugin-permissions":
       return <PluginDetailView itemId={MODEL_ITEM} tab="permissions" />;
+    case "browser-kills":
     case "extension":
       // the plugin's extension is configured on its own page (the plugin page has no extension tab)
       return <AdminDeploymentExtensionView name={MODEL_EXT} />;

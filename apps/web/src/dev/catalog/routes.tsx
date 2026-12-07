@@ -24,6 +24,7 @@ export const TEMPLATE_ROUTES = [
 
 export const OVERLAY_ROUTES = [
   "overlays/dialog",
+  "overlays/dialog-fullscreen",
   "overlays/danger",
   "overlays/sheet",
   "overlays/menu",
@@ -104,6 +105,7 @@ export const PAGE_ROUTES = [
   "pages/platform-plugin",
   "pages/platform-plugin-permissions",
   "pages/platform-extension",
+  "pages/platform-browser-kills",
   "pages/platform-deployment-extension",
   // Slack's capability sections (multi-capability extension pages spec §1) and its 登录 Sheet (english-comments-ok: zh UI label)
   "pages/platform-slack-extension",

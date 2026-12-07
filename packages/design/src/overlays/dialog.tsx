@@ -4,6 +4,7 @@ import {
   Fragment,
   isValidElement,
   type ReactNode,
+  type Ref,
   useEffect,
   useId,
   useRef,
@@ -19,6 +20,7 @@ import { useDesignT } from "../provider";
 import { ClassForms } from "../shell/class-forms";
 import { BottomSheet } from "./bottom-sheet";
 import { useFocusReturn } from "./focus-return";
+import { useOverlayHistory } from "./use-overlay-history";
 
 export type DialogProps = {
   open: boolean;
@@ -26,6 +28,8 @@ export type DialogProps = {
   title: string;
   /** 480 / 640 for ordinary dialogs; 760 / 1060 wide ones (§6.7). */
   size?: 480 | 640 | 760 | 1060;
+  /** Below 600, fill the viewport with the modal Dialog instead of a bottom sheet (§6.7). */
+  compactForm?: "fullscreen";
   footer: ReactNode;
   /**
    * Where focus starts: from 600 up by default the first field of the body when the dialog asks
@@ -94,10 +98,21 @@ function focusTarget(
  * after hydration, by which time only the matching copy is left (one dialog, one focus trap).
  */
 export function Dialog(props: DialogProps) {
-  return <ClassForms compact={<DialogSheet {...props} />} wide={<CentredDialog {...props} />} />;
+  return (
+    <ClassForms
+      compact={
+        props.compactForm === "fullscreen" ? (
+          <ModalDialog {...props} fullscreen />
+        ) : (
+          <DialogSheet {...props} />
+        )
+      }
+      wide={<ModalDialog {...props} />}
+    />
+  );
 }
 
-function CentredDialog({
+function ModalDialog({
   open,
   onOpenChange,
   title,
@@ -107,8 +122,10 @@ function CentredDialog({
   danger,
   describedBy,
   children,
-}: DialogProps) {
+  fullscreen = false,
+}: DialogProps & { fullscreen?: boolean }) {
   const t = useDesignT();
+  useOverlayHistory(fullscreen && open, () => onOpenChange(false));
   const footerRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const focusReturn = useFocusReturn();
@@ -119,7 +136,9 @@ function CentredDialog({
         <RD.Content
           className="cb-dialog"
           data-cap-part="dialog"
-          data-size={size}
+          data-size={fullscreen ? undefined : size}
+          data-compact-form={fullscreen ? "fullscreen" : undefined}
+          data-part="dialog"
           data-danger={danger ? "true" : undefined}
           aria-describedby={describedBy}
           onCloseAutoFocus={focusReturn.restore}
@@ -132,27 +151,85 @@ function CentredDialog({
             }
           }}
         >
-          <div className="cb-dialog-head">
-            <RD.Title className="cb-dialog-title">{title}</RD.Title>
-            <RD.Close asChild>
-              <IconButton
-                label={t("overlay.close")}
-                icon={<Icon name="x" size={14} />}
-                density="dense"
-              />
-            </RD.Close>
-          </div>
-          <BoxScope kind="dialog">
-            <div className="cb-dialog-body" ref={bodyRef}>
-              {children}
-            </div>
-            <div className="cb-dialog-foot" ref={footerRef}>
-              {footer}
-            </div>
-          </BoxScope>
+          <DialogFrame
+            title={<RD.Title className="cb-dialog-title">{title}</RD.Title>}
+            close={
+              <RD.Close asChild>
+                <IconButton
+                  label={t("overlay.close")}
+                  icon={<Icon name="x" size={14} />}
+                  density="dense"
+                />
+              </RD.Close>
+            }
+            footer={footer}
+            bodyRef={bodyRef}
+            footerRef={footerRef}
+          >
+            {children}
+          </DialogFrame>
         </RD.Content>
       </RD.Portal>
     </RD.Root>
+  );
+}
+
+function DialogFrame({
+  title,
+  close,
+  bodyRef,
+  footerRef,
+  footer,
+  children,
+}: {
+  title: ReactNode;
+  close: ReactNode;
+  bodyRef?: Ref<HTMLDivElement>;
+  footerRef?: Ref<HTMLDivElement>;
+  footer: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <div className="cb-dialog-head" data-part="dialog-head">
+        {title}
+        {close}
+      </div>
+      <BoxScope kind="dialog">
+        <div className="cb-dialog-body" data-part="dialog-body" ref={bodyRef}>
+          {children}
+        </div>
+        <div className="cb-dialog-foot" data-part="dialog-footer" ref={footerRef}>
+          {footer}
+        </div>
+      </BoxScope>
+    </>
+  );
+}
+
+/** Static compact Dialog inside a reference block. The live form is modal and uses a portal. */
+export function FullscreenDialogReference({
+  title,
+  footer,
+  children,
+}: Pick<DialogProps, "title" | "footer" | "children">) {
+  const t = useDesignT();
+  return (
+    <div className="cb-dialog" data-part="dialog" data-compact-form="fullscreen" data-reference>
+      <DialogFrame
+        title={<h2 className="cb-dialog-title">{title}</h2>}
+        close={
+          <IconButton
+            label={t("overlay.close")}
+            icon={<Icon name="x" size={14} />}
+            density="dense"
+          />
+        }
+        footer={footer}
+      >
+        {children}
+      </DialogFrame>
+    </div>
   );
 }
 

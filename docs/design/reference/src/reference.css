@@ -9322,3 +9322,55 @@ span.r-scal-daynum {
   flex-wrap: nowrap;
   max-width: none;
 }
+
+/* Full-screen compact Dialog (§6.7). */
+.r-fullscreen-dialog {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--cb-raised);
+  color: var(--cb-ink);
+}
+.r-fullscreen-dialog-head {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: var(--cb-space-2);
+  padding: var(--cb-space-2) var(--cb-space-4);
+  border-bottom: 1px solid var(--cb-line-soft);
+}
+.r-fullscreen-dialog-head h2 {
+  flex: 1;
+  margin: 0;
+  font-size: var(--cb-type-h2-size);
+  font-weight: 500;
+}
+.r-fullscreen-dialog-body {
+  flex: 1;
+  overflow: auto;
+  padding: var(--cb-space-4);
+}
+.r-fullscreen-dialog-body p {
+  margin: 0;
+}
+.r-fullscreen-dialog-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--cb-space-2);
+  padding: var(--cb-space-3) var(--cb-space-4);
+  padding-block-end: calc(var(--cb-space-3) + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--cb-line-soft);
+}
+.r-fullscreen-dialog .r-btn,
+.r-fullscreen-dialog .r-icon-btn {
+  height: var(--cb-touch-hit);
+  border-radius: var(--cb-radius-md);
+}
+.r-fullscreen-dialog .r-icon-btn {
+  width: var(--cb-touch-hit);
+}
+.r-fullscreen-dialog .r-btn[data-variant="danger-solid"] {
+  background: var(--cb-fail);
+  color: var(--cb-on-accent);
+}
