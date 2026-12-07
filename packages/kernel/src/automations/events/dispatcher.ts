@@ -9,6 +9,10 @@ import {
 import { Inject, Injectable, Module } from "@nestjs/common";
 import { sql } from "kysely";
 import { conversationAncestors } from "../../conversations/tree.js";
+import {
+  CapabilityAvailability,
+  CapabilityAvailabilityModule,
+} from "../../extensions/capability-availability.js";
 import { ExtensionsModule } from "../../extensions/extensions.module.js";
 import { ExtensionPointDefaults } from "../../extensions/point-defaults.js";
 import { ReplicaStatusStore } from "../../extensions/sources.js";
@@ -50,7 +54,7 @@ interface Candidate {
  * - past the org's `maxEventDepth` the event is `depth_stopped`, and the owner of the chain's last
  *   automation (the one whose run caused the event) gets a kernel inbox item
  *   `automation_depth_stopped` linking to it, one open item per automation;
- * - a source the org switched off (`eventSourcesOff`), or one that does not serve the org now (its
+ * - a source paused on the platform or switched off in the org (`eventSourcesOff`), or one that does not serve the org now (its
  *   extension disabled, unloaded, its config invalid) or no longer declares the type, leaves the
  *   event `undelivered`: no run, no retry. A provider whose status could not be read (a transient
  *   error) fails the job, so BullMQ retries it;
@@ -78,6 +82,8 @@ export class TriggerDispatcher {
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(ExtensionPointDefaults)
     private readonly points: Pick<ExtensionPointDefaults, "providersFor">,
+    @Inject(CapabilityAvailability)
+    private readonly availability: Pick<CapabilityAvailability, "platformAllows">,
     @Inject(ReplicaStatusStore) private readonly replicas: ReplicaStatusStore,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "info" | "warn">,
@@ -122,6 +128,11 @@ export class TriggerDispatcher {
     }
     if (settings.eventSourcesOff.includes(ev.plugin)) {
       this.log.info("trigger event of a source the org switched off; not dispatched", ctx);
+      await this.setState(orgId, eventId, "undelivered");
+      return;
+    }
+    if (!(await this.availability.platformAllows("trigger-source", ev.plugin))) {
+      this.log.info("trigger event of a source paused on the platform; not dispatched", ctx);
       await this.setState(orgId, eventId, "undelivered");
       return;
     }
@@ -410,7 +421,13 @@ export class TriggerDispatcher {
  * event sweep (`@LockedCron`): worker only (imported by `MaintenanceModule` alone).
  */
 @Module({
-  imports: [ExtensionsModule, AutomationStoreModule, InboxItemsModule, AcceptanceModule],
+  imports: [
+    ExtensionsModule,
+    AutomationStoreModule,
+    InboxItemsModule,
+    AcceptanceModule,
+    CapabilityAvailabilityModule,
+  ],
   providers: [TriggerDispatcher, EventCoalescer, TriggerEventSweepJob],
   exports: [TriggerDispatcher, EventCoalescer],
 })

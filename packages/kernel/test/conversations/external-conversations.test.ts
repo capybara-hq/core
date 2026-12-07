@@ -1141,3 +1141,48 @@ describe("the mirror", () => {
     }
   });
 });
+
+it("pauses new local-agent bindings and lets the owner's existing conversation continue and mirror", async () => {
+  await accountsFor(db).createLocal({
+    login: "target-platform-admin",
+    password: PW,
+    displayName: "Platform Admin",
+    superAdmin: true,
+  });
+  const admin = await session(k, "target-platform-admin");
+  const setAvailable = async (enabled: boolean) => {
+    const res = await admin({
+      method: "PUT",
+      url: `/api/v1/admin/capability-availability/conversation-target/${EXT}`,
+      payload: { enabled },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+  };
+  const id = await startConversation();
+  hold = true;
+  const waiting = await startConversation("bound before the pause");
+  const path = `/api/v1/orgs/${orgId}/conversation-targets`;
+  await setAvailable(false);
+  try {
+    const targets = await owner({ method: "GET", url: path });
+    expect(targets.json()).toEqual({ targets: [] });
+    expect(errCode(await firstMessage("new binding"))).toBe("conversation.target_unavailable");
+    await release();
+    await waitFor(
+      async () => (await echoes(waiting)).includes("echo: bound before the pause"),
+      30_000,
+      "the pending start of an existing binding is delivered",
+    );
+    const existing = await send(id, { text: "finish from this binding" });
+    expect(existing.statusCode, existing.body).toBe(202);
+    await waitFor(
+      async () => (await echoes(id)).includes("echo: finish from this binding"),
+      30_000,
+      "a bound target echoes while new bindings are paused",
+    );
+  } finally {
+    await setAvailable(true);
+  }
+  const restored = await owner({ method: "GET", url: path });
+  expect(restored.json()).toMatchObject({ targets: [expect.objectContaining({ extension: EXT })] });
+});

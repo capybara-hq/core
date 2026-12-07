@@ -16,13 +16,16 @@ import { ExtensionRegistry, ExtensionRegistryModule } from "./registry.js";
 
 // Add points in the same change that enforces the switch at dispatch.
 const platformPoints = new Set([
+  "context",
+  "conversation-target",
   "file-preview",
   "model-provider",
   "push-provider",
+  "trigger-source",
   "web-fetch",
   "web-search",
 ]);
-const orgPoints = new Set<string>();
+const orgPoints = new Set(["context"]);
 
 export interface CapabilityProviderView {
   point: string;
@@ -85,6 +88,25 @@ export class CapabilityAvailability {
       )
       .executeTakeFirstOrThrow();
     return row.enabled === true;
+  }
+
+  /** Durable deny intent for one org and point, including providers absent on this replica. */
+  async orgDenials(orgId: string, point: string): Promise<Set<string>> {
+    if (!canReadOrg(orgId)) throw new ApiError("org.not_found", "Organization not found");
+    const db = this.kdb.db;
+    const rows = await db
+      .selectFrom("platform_capability_denials")
+      .select("extension")
+      .where("point", "=", point)
+      .union(
+        db
+          .selectFrom("org_capability_denials")
+          .select("extension")
+          .where("org_id", "=", orgId)
+          .where("point", "=", point),
+      )
+      .execute();
+    return new Set(rows.map((row) => row.extension));
   }
 
   listPlatform(point: string): Promise<CapabilityProviderView[]> {

@@ -300,6 +300,12 @@ export class ExtensionPointDefaults {
     const out: Candidate[] = [];
     const failed = new Set<string>();
     for (const [extension, impl] of providers) {
+      if (
+        point === "trigger-source" &&
+        !(await this.availability.platformAllows(point, extension))
+      ) {
+        continue;
+      }
       let cfg: { enabled: boolean } | undefined;
       try {
         cfg = await this.orgConfigs.get(orgId, extension);

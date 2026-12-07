@@ -20,6 +20,10 @@ import { ConversationDevices } from "../../devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../devices/device-projects.service.js";
 import { DevicesModule } from "../../devices/devices.module.js";
 import { ApiError } from "../../errors.js";
+import {
+  CapabilityAvailability,
+  CapabilityAvailabilityModule,
+} from "../../extensions/capability-availability.js";
 import { ExtensionDisplayNames } from "../../extensions/display-name.js";
 import { ExtensionsModule } from "../../extensions/extensions.module.js";
 import { ExtensionPointDefaults, type PointProvider } from "../../extensions/point-defaults.js";
@@ -298,6 +302,8 @@ export class ExternalConversationsService {
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     @Inject(ExtensionPointDefaults)
     private readonly points: Pick<ExtensionPointDefaults, "providersFor" | "providerOf" | "serves">,
+    @Inject(CapabilityAvailability)
+    private readonly availability: Pick<CapabilityAvailability, "platformAllows">,
     @Inject(ExtensionDisplayNames)
     private readonly displayNames: Pick<ExtensionDisplayNames, "many">,
     @Inject(ConversationDevices)
@@ -322,7 +328,14 @@ export class ExternalConversationsService {
    * nothing usable is left out (logged), a target that does not parse too.
    */
   async targets(orgId: string, accountId: string): Promise<ConversationTargetItem[]> {
-    const { providers } = await this.points.providersFor<ConversationTarget>(orgId, TARGET_POINT);
+    const { providers: serving } = await this.points.providersFor<ConversationTarget>(
+      orgId,
+      TARGET_POINT,
+    );
+    const allowed = await Promise.all(
+      serving.map((p) => this.availability.platformAllows(TARGET_POINT, p.extension)),
+    );
+    const providers = serving.filter((_, index) => allowed[index]);
     const names = await this.displayNames.many(providers.map((p) => p.extension));
     const lists = await Promise.all(
       providers.map(async (p) => {
@@ -424,6 +437,9 @@ export class ExternalConversationsService {
     assertTextFits(req.text);
     const prior = await this.findCreated(orgId, accountId, req);
     if (prior) return prior;
+    // This switch applies to new bindings. Delivery and mirroring of an existing binding still
+    // require the extension to serve the org and keep their owner and device checks.
+    await this.assertCanBind(req.extension);
     const provider = await this.points.providerOf<ConversationTarget>(
       orgId,
       TARGET_POINT,
@@ -510,6 +526,12 @@ export class ExternalConversationsService {
     return id;
   }
 
+  private async assertCanBind(extension: string): Promise<void> {
+    if (!(await this.availability.platformAllows(TARGET_POINT, extension))) {
+      throw targetUnavailable("its provider is paused for new conversations");
+    }
+  }
+
   /** The row, its first message and the owed `start` (undefined: a concurrent retry was first). */
   @Transactional({ propagation: "requires_new" })
   private async createIn(
@@ -521,6 +543,7 @@ export class ExternalConversationsService {
     if (req.project !== undefined) {
       project = await this.projects.resolveForBinding(orgId, deviceId, accountId, req.project);
     }
+    await this.assertCanBind(req.extension);
     const title = titleOf(req.text);
     // kept with the target: every delivery of the start (a retry, the stall sweep's) reads them
     const options = {
@@ -1379,6 +1402,7 @@ const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(EXTERNAL_CALLS_QUE
 @Module({
   imports: [
     ExtensionsModule,
+    CapabilityAvailabilityModule,
     EventLogModule,
     DevicesModule,
     InboxItemsModule,

@@ -609,7 +609,7 @@ export class AcceptanceService {
     });
   }
 
-  /** The trigger sources that serve the org, are not switched off and declare a directed type. */
+  /** Eligible trigger sources allowed by both scopes that declare a directed type. */
   private async directedSources(
     orgId: string,
     settings: EffectiveAutomationSettings,

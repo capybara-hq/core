@@ -1158,3 +1158,49 @@ describe("event automations end to end", () => {
     expect(linked.map((r) => r.automation_run_id)).toEqual(runs.map((r) => r.id));
   });
 });
+
+it("skips queued events while a platform source is paused and restores the subscription", async () => {
+  await accountsFor(db).createLocal({
+    login: "trigger-platform-admin",
+    password: PW,
+    displayName: "Platform Admin",
+    superAdmin: true,
+  });
+  const admin = await session(k, "trigger-platform-admin");
+  const setAvailable = async (enabled: boolean) => {
+    const res = await admin({
+      method: "PUT",
+      url: `/api/v1/admin/capability-availability/trigger-source/${PLUGIN}`,
+      payload: { enabled },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+  };
+  const task = await automation();
+  const queued = await emit();
+  await setAvailable(false);
+  try {
+    const authored = await owner({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/automations`,
+      payload: {
+        agentId,
+        name: "Follow more items",
+        prompt: "Review changes.",
+        mode: "new",
+        trigger: { kind: "event", source: PLUGIN, types: ["item.updated"] },
+      },
+    });
+    expect(authored.json()).toMatchObject({
+      error: { code: "automation.event_source_unavailable" },
+    });
+    await dispatch(queued);
+    expect(await stateOf(queued)).toBe("undelivered");
+    expect(await deliveriesOf(task.id)).toEqual([]);
+  } finally {
+    await setAvailable(true);
+  }
+  const next = await emit();
+  await dispatch(next);
+  expect(await deliveriesOf(task.id)).toHaveLength(1);
+  expect(await stateOf(queued)).toBe("undelivered");
+});

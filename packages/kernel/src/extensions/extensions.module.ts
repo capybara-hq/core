@@ -101,6 +101,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ExtensionAvailability,
   ],
   exports: [
+    CapabilityAvailabilityModule,
     ExtensionRegistryModule,
     ExtensionStateModule,
     PluginInstallLock,

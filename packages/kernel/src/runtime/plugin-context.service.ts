@@ -8,6 +8,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { EventLog } from "../conversations/event-log.js";
 import type { ConversationEvent } from "../conversations/events.js";
+import { CapabilityAvailability } from "../extensions/capability-availability.js";
 import { ExtensionPointDefaults, type PointProvider } from "../extensions/point-defaults.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -54,7 +55,7 @@ const sha256 = (text: string): string => createHash("sha256").update(text).diges
 
 /**
  * Run start's plugin context (memory plugin spec §6.1): asks every `context@1` provider enabled in
- * the org (valid config) for its text, in parallel and outside any transaction, each under the
+ * the org (valid config and policy at both scopes) for its text, in parallel and outside any transaction, each under the
  * run's signal and {@link CONTEXT_LIMITS}.timeoutMs; then appends a `plugin_context` event for each
  * plugin whose text differs from the latest one it recorded in the conversation. Fail open: a
  * provider that throws, times out or returns too much is skipped for this run (its earlier text
@@ -62,8 +63,8 @@ const sha256 = (text: string): string => createHash("sha256").update(text).diges
  * org (switched off, its stored org config or its effective config invalid) gets an empty event,
  * so its text stops following summaries; a plugin not loaded on this replica is left alone
  * (another replica may still load it during a rollout, and blanking it here would make its text
- * flap), and so is one whose status could not be read (a transient read error must not flip the
- * model's context). Chat runs only: an
+ * flap) unless durable policy explicitly denies it. A transient state read error must not flip the
+ * model's context. Chat runs only: an
  * eval replay reads the recorded events, and a sub-agent gets no plugin context (spec §5.4).
  */
 @Injectable()
@@ -74,6 +75,8 @@ export class PluginContextService {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(ExtensionPointDefaults)
     private readonly points: Pick<ExtensionPointDefaults, "providersFor">,
+    @Inject(CapabilityAvailability)
+    private readonly availability: Pick<CapabilityAvailability, "orgDenials">,
     @Inject(ExtensionRegistry) private readonly registry: Pick<ExtensionRegistry, "list">,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
   ) {}
@@ -85,9 +88,16 @@ export class PluginContextService {
    */
   async record(input: PluginContextInput): Promise<boolean> {
     if (input.kind !== "chat") return true;
+    const registered = this.registry.list("context");
     let found: { providers: PointProvider<ContextProvider>[]; failed: Set<string> };
+    let denied: Set<string>;
     try {
-      found = await this.points.providersFor<ContextProvider>(input.orgId, "context");
+      [found, denied] = await Promise.all([
+        registered.length === 0
+          ? { providers: [], failed: new Set<string>() }
+          : this.points.providersFor<ContextProvider>(input.orgId, "context"),
+        this.availability.orgDenials(input.orgId, "context"),
+      ]);
     } catch (err) {
       // fail open: without the org's providers nothing is asked and nothing is switched off
       this.log.warn("context providers could not be listed; plugin context left as recorded", {
@@ -98,7 +108,7 @@ export class PluginContextService {
       });
       return true;
     }
-    const { providers } = found;
+    const providers = found.providers.filter((p) => !denied.has(p.extension));
     const tools = providers.length > 0 ? await input.toolKeysByPlugin() : new Map();
     const answers = await Promise.all(
       providers.map(async (p) => {
@@ -118,13 +128,13 @@ export class PluginContextService {
     const texts = new Map<string, string>();
     for (const [plugin, answer] of answers) if (answer.ok) texts.set(plugin, answer.text);
     const serving = new Set(providers.map((p) => p.extension));
-    const off = new Set(
-      this.registry
-        .list("context")
+    const off = new Set([
+      ...denied,
+      ...registered
         .map((e) => e.plugin)
-        // a provider whose status could not be read (a transient error) keeps its recorded text
+        // A transient provider read error preserves its recorded text unless policy denies it.
         .filter((plugin) => !serving.has(plugin) && !found.failed.has(plugin)),
-    );
+    ]);
     // nothing answered and nothing to switch off: no transaction, no row lock
     if (texts.size === 0 && off.size === 0) return true;
     const seq = await this.append(input, texts, off);

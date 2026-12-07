@@ -1,10 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  fakeExtensionEntry,
-  startTestPostgres,
-  startTestRedis,
-  type TestContainer,
-} from "@capybara-hq/testing";
+import { fileURLToPath } from "node:url";
+import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { getQueueToken } from "@nestjs/bullmq";
 import type { Queue } from "bullmq";
 import { sql } from "kysely";
@@ -15,6 +11,8 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionDeploymentConfigService } from "../../src/extensions/deployment-config.js";
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
+import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { PluginContextService } from "../../src/runtime/plugin-context.service.js";
@@ -83,7 +81,15 @@ beforeAll(async () => {
   k = await startKernel(
     runConfig(
       { pg: pgc.url, redis: rd.url },
-      { roles: ["api", "worker"], extensions: [MODEL_FAKE, fakeExtensionEntry(PLUGIN)] },
+      {
+        roles: ["api", "worker"],
+        extensions: [
+          MODEL_FAKE,
+          fileURLToPath(
+            new URL("../fixtures/plugins/context-capabilities/index.ts", import.meta.url),
+          ),
+        ],
+      },
     ),
     { logger: createLogger("warn", { write: (l) => lines.push(JSON.parse(l) as Line) }) },
   );
@@ -406,4 +412,45 @@ describe("context@1 providers at run start", () => {
     expect(calls()).toEqual([]);
     expect(await contexts(conv)).toEqual([]);
   });
+});
+
+it("composes platform and org context pauses and leaves a sibling point serving", async () => {
+  const path = "/api/v1/admin/capability-availability/context";
+  const orgPath = `/api/v1/orgs/${orgId}/capability-availability/context`;
+  const set = async (prefix: string, enabled: boolean) => {
+    const res = await owner({ method: "PUT", url: `${prefix}/${PLUGIN}`, payload: { enabled } });
+    expect(res.statusCode, res.body).toBe(200);
+  };
+  const conv = await createConv(owner, orgId, agentId);
+  await run(owner, conv, 1);
+  expect((await contexts(conv)).map((event) => event.payload.text)).toEqual(["fake context"]);
+  expect(calls()).toHaveLength(1);
+  try {
+    await set(orgPath, false);
+    const registry = k.app.get(ExtensionRegistry);
+    const active = registry.deactivate(PLUGIN);
+    if (!active) throw new Error("Expected the context extension to be registered");
+    try {
+      await run(owner, conv, 2);
+      expect(calls()).toHaveLength(1);
+      expect((await contexts(conv)).at(-1)?.payload.text).toBe("");
+    } finally {
+      registry.activate(active);
+    }
+    await set(path, false);
+    await set(orgPath, true);
+    await run(owner, conv, 3);
+    expect(calls()).toHaveLength(1);
+    const sibling = await withOrgScope(orgId, () =>
+      k.app.get(ExtensionPointDefaults).resolve(orgId, "web-search"),
+    );
+    expect(sibling).toMatchObject({ ok: true, extension: PLUGIN });
+    await set(path, true);
+    await run(owner, conv, 4);
+    expect(calls()).toHaveLength(2);
+    expect((await contexts(conv)).at(-1)?.payload.text).toBe("fake context");
+  } finally {
+    await set(path, true);
+    await set(orgPath, true);
+  }
 });

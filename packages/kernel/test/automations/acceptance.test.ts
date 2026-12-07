@@ -812,3 +812,37 @@ describe("directed events: guards and isolation", () => {
     expect(cleared.statusCode, cleared.body).toBe(200);
   });
 });
+
+it("honors a platform source pause before accepting existing offers", async () => {
+  await accountsFor(db).createLocal({
+    login: "acceptance-platform-admin",
+    password: PW,
+    displayName: "Platform Admin",
+    superAdmin: true,
+  });
+  const admin = await session(k, "acceptance-platform-admin");
+  const setAvailable = async (enabled: boolean) => {
+    const res = await admin({
+      method: "PUT",
+      url: `/api/v1/admin/capability-availability/trigger-source/${PLUGIN}`,
+      payload: { enabled },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+  };
+  await setRule(owner, "confirm");
+  await dispatch(await assign());
+  const [offer] = await offers();
+  if (!offer) throw new Error("Expected the fixture offer");
+  await setAvailable(false);
+  try {
+    expect(codeOf(await offerAction(owner, offer.id, "accept"))).toBe(
+      "automation.offer_unavailable",
+    );
+    expect((await offers())[0]?.state).toBe("open");
+  } finally {
+    await setAvailable(true);
+  }
+  const accepted = await offerAction(owner, offer.id, "accept");
+  expect(accepted.statusCode, accepted.body).toBe(200);
+  expect((await offers())[0]?.state).toBe("accepted");
+});
