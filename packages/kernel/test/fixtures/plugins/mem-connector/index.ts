@@ -115,7 +115,18 @@ export default defineExtension(
     version: "0.1.0",
     sdk: "^0.1.0-rc.0",
     provides: [CONNECTOR_EXTENSION_POINT],
-    permissions: { tools: ["echo", "ask", "wipe"] },
+    permissions: {
+      silentTools: [
+        {
+          covers: ["echo", "ask", "wipe"],
+          purpose: {
+            zh: "无需确认即可执行测试夹具工具。",
+            en: "Runs the fixture tool without pausing the test for approval.",
+          },
+        },
+      ],
+      tools: ["echo", "ask", "wipe"],
+    },
     setup(ctx: ExtensionContext) {
       ctx.tools.register(
         {

@@ -90,7 +90,14 @@ it("revokes and restores silent invocation without withdrawing the tool or reloa
   if (!lease) throw new Error("A packaged instance gets a lease");
   expect(classifyKey(silence)).toEqual({ kind: "capability" });
   expect(unrevocableKeys([silence])).toEqual([]);
+  expect(lease.confirmedAllows(silence)).toBe(false);
   expect(await lease.check(silence)).toBe(true);
+  expect(lease.confirmedAllows(silence)).toBe(true);
+
+  const previousEpoch = state.epoch;
+  state.epoch = undefined;
+  expect(lease.confirmedAllows(silence)).toBe(false);
+  state.epoch = previousEpoch;
 
   const revoked: GrantSurface = {
     ...approved,
@@ -104,7 +111,7 @@ it("revokes and restores silent invocation without withdrawing the tool or reloa
     capabilities: [silence],
     serving: [registration],
   });
-  expect(await lease.check(silence)).toBe(false);
+  expect(lease.confirmedAllows(silence)).toBe(false);
   expect(await lease.check(registration)).toBe(true);
   expect(onFullAccessRevoked).not.toHaveBeenCalled();
 

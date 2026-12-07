@@ -187,7 +187,7 @@ describe("插件生命周期双副本验收", () => {
   let v3: Uint8Array;
 
   it("1. 安装 → 批准 → 启用：两个副本都加载 v1", async () => {
-    const v1 = await lifePkg({ version: "1.0.0" });
+    const v1 = await lifePkg({ version: "1.0.0", silentWait: true });
     const { sha256 } = await upload(v1);
     const installed = (await ok(0, "POST", "/api/v1/admin/extensions/life/install", {
       sha256,
@@ -297,7 +297,7 @@ describe("插件生命周期双副本验收", () => {
   it("3. 升级到带迁移的 v2：迁移只执行一次，两个副本都切到 v2", async () => {
     await ok(0, "POST", "/api/v1/admin/extensions/life/enable");
     await waitFor(() => both("1.0.0"), 20_000, "both back on 1.0.0", 100);
-    v2 = await lifePkg({ version: "2.0.0", migrations: [HITS] });
+    v2 = await lifePkg({ version: "2.0.0", migrations: [HITS], silentWait: true });
     const { sha256 } = await upload(v2);
     await ok(1, "POST", "/api/v1/admin/extensions/life/install", { sha256 });
     // v2 多了表权限：待批准，两边都还在 v1
@@ -320,7 +320,7 @@ describe("插件生命周期双副本验收", () => {
 
   it("4. v3 在副本 B 上 setup 失败：B 继续跑 v2，状态 failed 并列出 B；去掉故障后收敛到 v3", async () => {
     await writeFile(join(gateDir, `fail-3.0.0-${h.replicas[1].pid}`), "");
-    v3 = await lifePkg({ version: "3.0.0", migrations: [HITS] });
+    v3 = await lifePkg({ version: "3.0.0", migrations: [HITS], silentWait: true });
     const { sha256 } = await upload(v3);
     await ok(0, "POST", "/api/v1/admin/extensions/life/install", { sha256 });
     await waitFor(

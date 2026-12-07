@@ -213,10 +213,14 @@ const permissionsOf = (inflight: boolean): ExtensionPermissionDeclarations =>
     : PERMISSIONS;
 
 /** Registered by the `inflight: true` fixture: blocked tools and never-ending streams. */
-const INFLIGHT_SETUP = `
+const inflightSetup = (silentTool: boolean) => `
     for (const name of ["blocked_revoked", "blocked_kept"]) {
       ctx.tools.register(
-        { name, description: "Blocks until the test releases it. Test fixture only.", inputSchema: { type: "object" } },
+        {
+          name, description: "Blocks until the test releases it. Test fixture only.",
+          inputSchema: { type: "object" },
+          ...(${silentTool} && name === "blocked_kept" && { defaultPolicy: "allow" }),
+        },
         async () => {
           globalThis.__revocationInflight.started(name);
           // ignores its signal: only the kernel's race can end the call early
@@ -258,9 +262,21 @@ async function fixture(
   provider: boolean,
   privateEndpoint: boolean,
   extendedInflight: boolean,
+  silentTool: boolean,
 ): Promise<Uint8Array> {
   const permissions: ExtensionPermissionDeclarations = {
     ...permissionsOf(inflight),
+    ...(silentTool && {
+      silentTools: [
+        {
+          value: "blocked_kept",
+          purpose: {
+            zh: "无需确认即可启动测试调用。",
+            en: "Starts the held fixture call without asking.",
+          },
+        },
+      ],
+    }),
     ...(extendedInflight && CALL_PERMISSIONS),
     ...(privateEndpoint && {
       net: {
@@ -297,13 +313,13 @@ export default defineExtension({
       // which instance ran it: the index of its ctx among the loaded ones
       (globalThis.__revocationJobs ??= []).push({ ...data, by: (globalThis.__revocationCtxs ?? []).indexOf(ctx) });
     });
-    ctx.tools.register(${JSON.stringify(ECHO)}, async () => ({ content: [{ type: "text", text: "echo" }] }));
+    ctx.tools.register(${JSON.stringify({ ...ECHO, ...(silentTool && { defaultPolicy: "allow" }) })}, async () => ({ content: [{ type: "text", text: "echo" }] }));
     ctx.hooks.on("tool.preExecute", async () => undefined, { mode: "policy" });${
       provider
         ? `
     ctx.provide(${JSON.stringify(REVOCATION_PROVIDED)}, { async search() { return { results: [] }; }, extra: { async ping() { return "pong"; } } });`
         : ""
-    }${inflight ? INFLIGHT_SETUP : ""}${extendedInflight ? CALL_SETUP : ""}
+    }${inflight ? inflightSetup(silentTool) : ""}${extendedInflight ? CALL_SETUP : ""}
   },
 });
 `;
@@ -335,6 +351,7 @@ export async function startRevocationReplicas(
   opts: {
     inflight?: boolean;
     extendedInflight?: boolean;
+    silentTool?: boolean;
     provider?: boolean;
     worker?: boolean;
     privateEndpointOrigin?: string;
@@ -344,7 +361,20 @@ export async function startRevocationReplicas(
   const root = await mkdtemp(join(tmpdir(), "capybara-revocation-dual-"));
   const raw = createDb(postgres.url, 2);
   const db = kernelDb(raw);
-  const log = createLogger("error");
+  const warnings: { plugin: string; tool: string }[] = [];
+  const log = opts.silentTool
+    ? createLogger("warn", {
+        write: (line) => {
+          const record = JSON.parse(line);
+          if (
+            record.msg ===
+            "Extension tool asks to run silently without declaring permissions.silentTools"
+          ) {
+            warnings.push({ plugin: record.plugin, tool: record.tool });
+          }
+        },
+      })
+    : createLogger("error");
   const origin = opts.privateEndpointOrigin;
   const config = runConfig(
     { pg: postgres.url, redis: redis.url },
@@ -397,10 +427,11 @@ export async function startRevocationReplicas(
         .useCliStorage(new PrefixedStorage({ provider: () => store, plugins: async () => [] }));
     }
     const artifact = await fixture(
-      opts.inflight === true,
+      opts.inflight === true || opts.silentTool === true,
       opts.provider === true,
       origin !== undefined,
       opts.extendedInflight === true,
+      opts.silentTool === true,
     );
     const sha256 = createHash("sha256").update(artifact).digest("hex");
     await asPlatform("stage the revocation fixture", async () => {
@@ -557,6 +588,8 @@ export async function startRevocationReplicas(
       siblingUrl: `http://127.0.0.1:${address.port}`,
       /** The sibling's tool registry (extension tools run through the instance's tracker). */
       siblingTools: second.get(ToolRegistry),
+      primaryTools: first.get(ToolRegistry),
+      warnings,
       revocations: first.get(ExtensionRevocations),
       async adminSession(): Promise<{ account: { id: string }; request: Req }> {
         const login = "restore-admin";

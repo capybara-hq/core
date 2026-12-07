@@ -480,6 +480,12 @@ export class PermissionLease {
     }
   }
 
+  /** A decision without I/O. An expired or unconfirmed lease confers no authority. */
+  confirmedAllows(key: string): boolean {
+    const epoch = this.owner.epochs.fresh();
+    return !this.closed && epoch !== undefined && this.valid(epoch) && this.wouldAllow(key);
+  }
+
   /**
    * Whether `key` may be used now: {@link wouldAllow} after one coalesced revalidation when the
    * state is not confirmed.

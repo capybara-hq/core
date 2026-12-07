@@ -4955,7 +4955,7 @@ export class ToolPipeline {
     if (tool.source.kind === "connector") {
       return this.executeConnector(tool, tool.source, input, ctx, resume);
     }
-    const handler = this.deps.registry.handler(tool.source);
+    const handler = this.deps.registry.handler(tool.source, tool.silentGeneration);
     if (!handler) {
       const isolation =
         tool.source.kind === "plugin"

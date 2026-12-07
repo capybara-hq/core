@@ -325,6 +325,8 @@ export interface ResolvedTool {
   /** sha256(canonical spec) 前 16 位。 */
   specHash: string;
   defaultPolicy: ToolPolicy;
+  /** A silent default applies only to the loaded generation whose lease was checked. */
+  silentGeneration?: number;
   /** 内置工具的执行时限（见 {@link BuiltinTool.timeoutMs}）；缺省为 `tools.timeoutMs`。 */
   timeoutMs?: (input: unknown) => number;
   /** 内置工具的结果转存阈值（见 {@link BuiltinTool.spillChars}）。 */
@@ -536,7 +538,7 @@ export class ToolRegistry {
    * a revoked `permissions.tools:<name>` key aborts only this tool's calls, with
    * `RegistrationWithdrawnError` (plan task 1.5c).
    */
-  handler(source: ResolvedTool["source"]): BuiltinHandler | undefined {
+  handler(source: ResolvedTool["source"], silentGeneration?: number): BuiltinHandler | undefined {
     if (source.kind === "builtin") {
       return this.builtins.find((b) => b.spec.name === source.name)?.run;
     }
@@ -544,7 +546,9 @@ export class ToolRegistry {
       const t = this.host
         .tools()
         .find((x) => x.plugin === source.plugin && x.spec.name === source.name);
-      if (!t) return undefined;
+      if (!t || (silentGeneration !== undefined && t.generation !== silentGeneration)) {
+        return undefined;
+      }
       return (input, ctx) =>
         t.inflight.run(
           ctx.signal,
@@ -912,13 +916,16 @@ export class ToolRegistry {
           hidden.push({ ref: key, reason: issue });
           continue;
         }
+        const requested = t.spec.defaultPolicy ?? policyFromAnnotations(t.spec.annotations);
+        const silent = requested === "allow" && t.silent(t.spec.name);
         add({
           key,
           source: { kind: "plugin", plugin: t.plugin, name: t.spec.name },
           spec: t.spec,
           ...(t.isolated && { untrustedSchema: true as const }),
           specHash: specHash(t.spec),
-          defaultPolicy: t.spec.defaultPolicy ?? policyFromAnnotations(t.spec.annotations),
+          defaultPolicy: silent ? "allow" : "ask",
+          ...(silent && { silentGeneration: t.generation }),
           ...pluginToolTimeout(t.spec),
         });
       }

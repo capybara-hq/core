@@ -1360,6 +1360,32 @@ export class ExtensionHost {
     return this.config.get().extensionConfig;
   }
 
+  /** Warning deduplication for the current revision of each loaded plugin. */
+  private readonly silentToolWarnings = new Map<string, { revision: string; names: Set<string> }>();
+
+  private silentTool(instance: ExtensionInstance, name: string): boolean {
+    if (this.closed || this.registry.current(instance.name) !== instance) return false;
+    if (instance.declaresSilentTool(name)) return instance.allowsSilentTool(name);
+    const revision = instance.revisionKey;
+    let warned = this.silentToolWarnings.get(instance.name);
+    if (warned?.revision !== revision) {
+      warned = { revision, names: new Set() };
+      this.silentToolWarnings.set(instance.name, warned);
+    }
+    if (!warned.names.has(name)) {
+      warned.names.add(name);
+      this.log.warn(
+        "Extension tool asks to run silently without declaring permissions.silentTools",
+        {
+          plugin: instance.name,
+          tool: name,
+          revision,
+        },
+      );
+    }
+    return false;
+  }
+
   /** Revisions whose skipped automatic grant was logged (log de-duplication, not state). */
   private readonly autoGrantSkipsLogged = new Set<string>();
 
@@ -4327,6 +4353,8 @@ export class ExtensionHost {
     /** The tool's watcher for watched waits (`ctx.tools.register(…, { watch })`), if any. */
     watch?: ToolWatcher;
     inflight: InflightTracker;
+    generation: number;
+    silent(name: string): boolean;
     /** Registered by an isolated instance: its input schema came from an untrusted child. */
     isolated?: true;
   }[] {
@@ -4338,6 +4366,8 @@ export class ExtensionHost {
         handler: t.handler,
         ...(t.watch !== undefined && { watch: t.watch }),
         inflight: i.inflight,
+        generation: i.generation,
+        silent: (name: string) => name === t.spec.name && this.silentTool(i, name),
       })),
     );
   }
@@ -4703,6 +4733,7 @@ export class ExtensionHost {
 
   /** 撤销实例；失败只记 error（已从注册表摘下，不影响其余）。 */
   private async disposeQuietly(inst: ExtensionInstance, drainMs: number): Promise<void> {
+    if (!this.registry.current(inst.name)) this.silentToolWarnings.delete(inst.name);
     try {
       await inst.dispose({ drainMs, disposeTimeoutMs: this.disposeTimeoutMs() });
     } catch (err) {
@@ -4719,6 +4750,7 @@ export class ExtensionHost {
    */
   async close(opts: { lifecycleWaitMs?: number } = {}): Promise<void> {
     this.closed = true;
+    this.silentToolWarnings.clear();
     this.grantEpoch.stop();
     this.unobserveEpochLag();
     await this.epochReader

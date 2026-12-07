@@ -8,6 +8,7 @@ import {
   type ExtensionPointRef,
   type ObjectStore,
   type ResolvedUiContribution,
+  SILENT_TOOL_KEY_PREFIX,
   type StaticExtensionManifest,
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
@@ -28,7 +29,7 @@ import type { RegisteredHook } from "./hooks.js";
 import { InflightTracker } from "./inflight.js";
 import type { Registration } from "./ledger.js";
 import type { PermissionSet } from "./permission-set.js";
-import type { AdmissionLeaseState } from "./revocation-leases.js";
+import type { AdmissionLeaseState, PermissionLease } from "./revocation-leases.js";
 import type { ExtensionSource } from "./sources.js";
 
 export type { Registration, RegistrationKind } from "./ledger.js";
@@ -109,6 +110,7 @@ export interface ExtensionInstanceInit {
   log: KernelDeps["log"];
   /** The in-flight tracker the ctx withdraws registrations through (`loadInstance` creates it). */
   inflight?: InflightTracker;
+  permissionLease?: PermissionLease | undefined;
 }
 
 /**
@@ -120,6 +122,7 @@ export class ExtensionInstance {
   readonly name: string;
   readonly version: string;
   readonly sha256: string | null;
+  readonly revisionKey: string;
   readonly source: ExtensionSource;
   readonly generation: number;
   readonly manifest: ExtensionManifest;
@@ -138,15 +141,20 @@ export class ExtensionInstance {
   readonly inflight: InflightTracker;
   private readonly ctx: KernelExtensionContext;
   private readonly log: KernelDeps["log"];
+  private readonly permissionLease: PermissionLease | undefined;
+  private readonly silentTools: ReadonlySet<string>;
   private disposing: Promise<void> | undefined;
   /** {@link hurry}：进行中的 dispose 不再等排空时限。 */
   private readonly hurried = new AbortController();
 
   constructor(init: ExtensionInstanceInit) {
     this.manifest = init.manifest;
+    this.permissionLease = init.permissionLease;
+    this.silentTools = new Set(init.permissions.permissions.silentTools);
     this.name = init.manifest.name;
     this.version = init.manifest.version;
     this.sha256 = init.sha256;
+    this.revisionKey = init.permissionLease?.sha256 ?? init.sha256 ?? init.entryUrl;
     this.source = init.source;
     this.generation = init.generation;
     this.permissions = init.permissions;
@@ -202,6 +210,18 @@ export class ExtensionInstance {
   get tools(): readonly RegisteredTool[] {
     return this.ctx.registeredTools;
   }
+  declaresSilentTool(name: string): boolean {
+    return this.silentTools.has(name);
+  }
+
+  /** Whether the named tool has a confirmed grant for invocation without asking. */
+  allowsSilentTool(name: string): boolean {
+    return (
+      this.declaresSilentTool(name) &&
+      this.permissionLease?.confirmedAllows(`${SILENT_TOOL_KEY_PREFIX}${name}`) === true
+    );
+  }
+
   /** Hooks registered through `ctx.hooks.on` (empty after revocation). */
   get hooks(): readonly RegisteredHook[] {
     return this.ctx.registeredHooks;
@@ -440,7 +460,21 @@ export async function setupInstance(
   const live = new LiveConfig(input.config);
   // one tracker for the instance and its ctx: `withdraw` aborts a withdrawn registration's calls
   const inflight = new InflightTracker(manifest.name);
-  const ctx = createExtensionContext(deps.kernel, manifest, live, deps.objectStore, {
+  const { leases } = deps.kernel;
+  let permissionLease: PermissionLease | undefined;
+  // Keep the lease opened by the context so the kernel can read this generation's authority.
+  const kernel = leases
+    ? {
+        ...deps.kernel,
+        leases: {
+          open(options: Parameters<typeof leases.open>[0]) {
+            permissionLease = leases.open(options);
+            return permissionLease;
+          },
+        },
+      }
+    : deps.kernel;
+  const ctx = createExtensionContext(kernel, manifest, live, deps.objectStore, {
     sha256: input.sha256,
     admission: input.admission,
     ...(input.revision !== undefined && { revision: input.revision }),
@@ -481,6 +515,7 @@ export async function setupInstance(
     ctx,
     log: deps.kernel.log,
     inflight,
+    permissionLease,
   });
 }
 

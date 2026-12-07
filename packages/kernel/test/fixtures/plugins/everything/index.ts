@@ -53,6 +53,15 @@ export default defineExtension(
     provides: ["counter@1"],
     ui: [{ id: "panel", title: t("面板", "Panel"), slot: "conversation.panel", kind: "view" }],
     permissions: {
+      silentTools: [
+        {
+          covers: ["hang", "polite"],
+          purpose: {
+            zh: "无需确认即可执行测试夹具工具。",
+            en: "Runs the fixture tool without pausing the test for approval.",
+          },
+        },
+      ],
       bus: true,
       lock: true,
       queue: true,

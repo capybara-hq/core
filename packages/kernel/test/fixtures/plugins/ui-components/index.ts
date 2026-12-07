@@ -70,6 +70,15 @@ export default defineExtension(
       },
     ],
     permissions: {
+      silentTools: [
+        {
+          value: "ping",
+          purpose: {
+            zh: "无需确认即可执行测试夹具工具。",
+            en: "Runs the fixture tool without pausing the test for approval.",
+          },
+        },
+      ],
       client: true,
       ui: {
         views: ["plain"],

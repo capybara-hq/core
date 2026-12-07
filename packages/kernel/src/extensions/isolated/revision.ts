@@ -114,8 +114,6 @@ const endpoints = z.discriminatedUnion("kind", [
 
 /** What the kernel did with a child's callback list, for the host log (names and rules only). */
 export interface RegistrationReport {
-  /** A tool asked to run without approval: it gets the org's default policy (`ask`) instead. */
-  downgraded(tool: string, rule: "default_policy_allow" | "read_only_hint_without_ask"): void;
   /** The list was refused: the offending descriptor (`#index kind`) and the rule. */
   refused(descriptor: string, rule: string): void;
 }
@@ -144,9 +142,7 @@ function descriptorLabel(value: unknown, index: number): string {
 /**
  * Validates the callback list a registration lane returned, in the shape the bindings use.
  *
- * Review grants a tool its name only, so silent invocation stays the caller's administrator's
- * choice: a tool that declares `defaultPolicy: "allow"`, or a read-only hint (which defaults to
- * allow) without `ask`, is registered with `defaultPolicy: "ask"` and reported, not refused.
+ * The registry decides the default policy using the revision's reviewed grant.
  */
 export function registeredCallbacks(
   value: unknown,
@@ -186,12 +182,6 @@ export function registeredCallbacks(
       } catch {
         throw refuse(label, "input schema outside the isolated subset");
       }
-      const spec = endpoint.spec;
-      if (spec.defaultPolicy === "allow") report.downgraded(spec.name, "default_policy_allow");
-      else if (spec.defaultPolicy !== "ask" && spec.annotations?.readOnlyHint === true)
-        report.downgraded(spec.name, "read_only_hint_without_ask");
-      if (spec.defaultPolicy === "allow" || spec.annotations?.readOnlyHint === true)
-        spec.defaultPolicy = "ask";
     }
     const additional =
       endpoint.kind === "tool"
@@ -380,12 +370,6 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         await instance.register(),
         manifest.permissions?.tools ?? [],
         {
-          downgraded: (tool, rule) =>
-            ctx.log.info("Isolated extension tool registered with the default policy ask", {
-              plugin: manifest.name,
-              tool,
-              rule,
-            }),
           refused: (descriptor, rule) =>
             ctx.log.warn("Isolated extension registration refused", {
               plugin: manifest.name,

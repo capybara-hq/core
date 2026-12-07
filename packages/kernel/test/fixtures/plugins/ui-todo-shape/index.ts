@@ -33,6 +33,15 @@ export default defineExtension(
       },
     ],
     permissions: {
+      silentTools: [
+        {
+          value: "write",
+          purpose: {
+            zh: "无需确认即可执行测试夹具工具。",
+            en: "Runs the fixture tool without pausing the test for approval.",
+          },
+        },
+      ],
       ui: { views: ["tasks-panel", "tasks-section", "tasks-card"] },
       tools: ["write"],
     },
