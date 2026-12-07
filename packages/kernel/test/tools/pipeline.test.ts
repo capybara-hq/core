@@ -976,6 +976,7 @@ describe("ToolPipeline.runStep", () => {
         generation: 1,
         silent: () => granted,
         confirmSilent: async () => granted,
+        isCurrent: (generation: number) => current.generation === generation,
       };
       const replacement = {
         ...oldRevision,

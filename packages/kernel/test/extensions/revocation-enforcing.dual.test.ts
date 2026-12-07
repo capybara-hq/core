@@ -10,7 +10,7 @@ import type { PermissionReviewView } from "../../src/extensions/permissions.sche
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createDecidePolicy } from "../../src/tools/policy.js";
 import type { ToolRegistry } from "../../src/tools/registry.js";
-import { seedTwoToolCalls } from "../helpers/extension-tool-step.js";
+import { expectSilentCallbackFenced, seedTwoToolCalls } from "../helpers/extension-tool-step.js";
 import {
   REVOCATION_FIXTURE,
   REVOCATION_QUEUE,
@@ -251,6 +251,18 @@ it("revokes silent invocation on both replicas without interrupting the admitted
       .poll(async () => (await tool(r.siblingTools)).defaultPolicy, { timeout: 5_000 })
       .toBe("allow");
     expect(r.sibling.current(REVOCATION_FIXTURE)?.generation).toBe(generation);
+    await expectSilentCallbackFenced({
+      app: r.siblingApp,
+      db: r.db,
+      orgId: r.orgId,
+      plugin: REVOCATION_FIXTURE,
+      tool: name,
+      revoke: async () => {
+        await r.revocations.revokeKeys(r.revision, [permission], { accountId: account.id });
+        await expect.poll(async () => (await tool(r.siblingTools)).defaultPolicy).toBe("ask");
+      },
+    });
+    expect(startedTools).toEqual([name]);
   } finally {
     release();
     globalThis.__revocationInflight = undefined;

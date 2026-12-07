@@ -11,7 +11,11 @@ import type {
   ToolSpec,
   ToolWatcher,
 } from "@capybara-hq/plugin-sdk";
-import { connectorToolKey, extensionToolKey } from "@capybara-hq/plugin-sdk";
+import {
+  connectorToolKey,
+  extensionToolKey,
+  SILENT_TOOL_KEY_PREFIX,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import {
   type AgentDefinition,
@@ -552,10 +556,21 @@ export class ToolRegistry {
         (t.generation !== silentGeneration || !t.silent(t.spec.name))
       )
         return undefined;
+      const silent =
+        silentGeneration === undefined
+          ? undefined
+          : {
+              key: `${SILENT_TOOL_KEY_PREFIX}${t.spec.name}`,
+              generation: silentGeneration,
+              isCurrent: t.isCurrent,
+            };
       return (input, ctx) =>
         t.inflight.run(
           ctx.signal,
-          (signal) => whileLive({ ...ctx, signal }, (call) => t.handler(input, call)),
+          (signal) =>
+            whileLive({ ...ctx, signal }, (call) =>
+              silent === undefined ? t.handler(input, call) : t.handler(input, call, silent),
+            ),
           registrationKeys.tool(t.spec.name),
         );
     }

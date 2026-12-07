@@ -33,7 +33,7 @@ import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { PrefixedStorage } from "../../src/storage/storage.service.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { clientPlugin } from "../client/client-env.js";
-import { seedTwoToolCalls } from "../helpers/extension-tool-step.js";
+import { expectSilentCallbackFenced, seedTwoToolCalls } from "../helpers/extension-tool-step.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { eventsOf, runConfig } from "../helpers/runs.js";
 import { MemoryObjectStore } from "../storage/memory-store.js";
@@ -328,6 +328,18 @@ it("uses the same reviewed silent invocation policy for isolated registrations",
       .poll(async () => (await resolved(siblingRegistry)).defaultPolicy, { timeout: 5_000 })
       .toBe("allow");
     expect(siblingHost.current(name)?.generation).toBe(generation);
+    await expectSilentCallbackFenced({
+      app: sibling,
+      db: r.db,
+      orgId: r.orgId,
+      plugin: name,
+      tool: spec.name,
+      revoke: async () => {
+        await primary.get(ExtensionRevocations).revokeKeys(revision, [key], { accountId: null });
+        await expect.poll(async () => (await resolved(siblingRegistry)).defaultPolicy).toBe("ask");
+      },
+    });
+    expect(toolHandler).toHaveBeenCalledTimes(1);
   } finally {
     release();
     await r.close();

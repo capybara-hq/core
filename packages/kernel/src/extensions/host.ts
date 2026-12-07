@@ -18,7 +18,6 @@ import {
   SDK_VERSION,
   type StaticExtensionManifest,
   staticPermissionDeclarations,
-  type ToolHandler,
   type ToolSpec,
   type ToolWatcher,
   type UiContribution,
@@ -51,6 +50,7 @@ import {
   type PluginReadsBackend,
   pluginSchemaName,
   queryEnabledPlugins,
+  type RegisteredTool,
   type Route,
   type TriggersBackend,
 } from "../ctx/create-ctx.js";
@@ -1363,8 +1363,16 @@ export class ExtensionHost {
   /** Warning deduplication for the current revision of each loaded plugin. */
   private readonly silentToolWarnings = new Map<string, { revision: string; names: Set<string> }>();
 
+  private isCurrentToolGeneration(instance: ExtensionInstance, generation: number): boolean {
+    return (
+      !this.closed &&
+      generation === instance.generation &&
+      this.registry.current(instance.name) === instance
+    );
+  }
+
   private silentTool(instance: ExtensionInstance, name: string): boolean {
-    if (this.closed || this.registry.current(instance.name) !== instance) return false;
+    if (!this.isCurrentToolGeneration(instance, instance.generation)) return false;
     if (instance.declaresSilentTool(name)) return instance.allowsSilentTool(name);
     const revision = instance.revisionKey;
     let warned = this.silentToolWarnings.get(instance.name);
@@ -4349,13 +4357,14 @@ export class ExtensionHost {
   tools(): {
     plugin: string;
     spec: ToolSpec;
-    handler: ToolHandler;
+    handler: RegisteredTool["handler"];
     /** The tool's watcher for watched waits (`ctx.tools.register(…, { watch })`), if any. */
     watch?: ToolWatcher;
     inflight: InflightTracker;
     generation: number;
     silent(name: string): boolean;
     confirmSilent(): Promise<boolean>;
+    isCurrent(generation: number): boolean;
     /** Registered by an isolated instance: its input schema came from an untrusted child. */
     isolated?: true;
   }[] {
@@ -4370,11 +4379,10 @@ export class ExtensionHost {
         generation: i.generation,
         silent: (name: string) => name === t.spec.name && this.silentTool(i, name),
         confirmSilent: async () =>
-          !this.closed &&
-          this.registry.current(i.name) === i &&
+          this.isCurrentToolGeneration(i, i.generation) &&
           (await i.confirmSilentTool(t.spec.name)) &&
-          !this.closed &&
-          this.registry.current(i.name) === i,
+          this.isCurrentToolGeneration(i, i.generation),
+        isCurrent: (generation: number) => this.isCurrentToolGeneration(i, generation),
       })),
     );
   }
@@ -4749,11 +4757,12 @@ export class ExtensionHost {
   }
 
   /**
-   * 按加载顺序（拓扑序）逆序串行撤销各插件：依赖方先于被依赖方。停机路径：不排空在途调用（运行此时已停），
-   * 队列 worker 等进行中的任务结束。调用后宿主进入 closed 状态（幂等），此后 unload / reload 拒绝。
-   * 进行中的 `load()`：迁移被中止并等其连接结束，setup 中的 ctx 被立即关闭（不等 setup 返回），load() 随后在检查点放弃。
-   * 进行中的 unload / reload 最多等 `lifecycleWaitMs`（默认 2s；卡住的 setup / dispose 不拖住停机），
-   * 之后关闭 setup 中的 ctx、撤销其余实例。单个插件关闭失败记 error 后继续关闭其余插件。
+   * Close plugins in reverse load order so dependants stop first. Runs have already stopped.
+   * Queue workers finish their active jobs. Closing is idempotent and rejects unload and reload.
+   * A running load stops its migrations and closes its setup context immediately. The load
+   * abandons setup at its next checkpoint.
+   * Wait at most `lifecycleWaitMs` (2 s by default) for an ongoing unload or reload, then close
+   * setup contexts and remaining instances. Log a plugin's close failure and continue.
    */
   async close(opts: { lifecycleWaitMs?: number } = {}): Promise<void> {
     this.closed = true;

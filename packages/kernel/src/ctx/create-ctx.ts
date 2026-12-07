@@ -60,6 +60,8 @@ import {
   type SetupCheckArgs,
   type SetupCheckDefinition,
   type SetupGuidePlace,
+  SILENT_TOOL_KEY_PREFIX,
+  ToolError,
   type ToolHandler,
   type ToolSpec,
   type ToolWatcher,
@@ -432,8 +434,21 @@ export type Route = {
   verifyEmbed: (token: string) => Promise<VerifiedEmbedClaims | null>;
 };
 
-/** 插件经 `ctx.tools.register` 注册的工具。 */
-export type RegisteredTool = { spec: ToolSpec; handler: ToolHandler; watch?: ToolWatcher };
+/** Authorization carried from the kernel's tool decision to the registration gate. */
+export interface SilentToolInvocation {
+  key: string;
+  generation: number;
+  isCurrent(generation: number): boolean;
+}
+
+/** A tool registered through `ctx.tools.register`. Only the kernel supplies invocation authority. */
+export type RegisteredTool = {
+  spec: ToolSpec;
+  handler: (
+    ...args: [...Parameters<ToolHandler>, silent?: SilentToolInvocation]
+  ) => ReturnType<ToolHandler>;
+  watch?: ToolWatcher;
+};
 
 /**
  * A setup check registered through `ctx.setup.check`: `place` and `run` read once from the
@@ -1991,10 +2006,22 @@ export function createExtensionContext(
           throw new Error(`plugin ${name}: duplicate tool "${spec.name}"`);
         }
         const toolKey = `permissions.tools:${spec.name}`;
-        const gated = (async (...args: Parameters<ToolHandler>) => {
+        const silentKey = `${SILENT_TOOL_KEY_PREFIX}${spec.name}`;
+        const gated: RegisteredTool["handler"] = async (input, call, silent) => {
           if (!(await dispatchable([toolKey]))) refuseDispatch(toolKey);
-          return handler(...args);
-        }) as ToolHandler;
+          if (
+            silent !== undefined &&
+            (silent.key !== silentKey ||
+              !silent.isCurrent(silent.generation) ||
+              !lease?.confirmedAllows(silent.key))
+          ) {
+            throw new ToolError(
+              `Silent invocation for ${spec.name} is no longer authorized. Retry the tool call to apply the current policy.`,
+              { kind: "unavailable" },
+            );
+          }
+          return handler(input, call);
+        };
         const tool: RegisteredTool = {
           spec,
           handler: lease ? gated : handler,
