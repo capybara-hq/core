@@ -1,8 +1,10 @@
+import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KERNEL_QUEUE_NAMES } from "../../src/admin/health.service.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { KERNEL_VERSION } from "../../src/version.js";
 import { accountsFor, apiTokensFor, orgsFor, settingsFor } from "../helpers/identity.js";
 import { PW, type Req, runConfig, session, startKernel, type TestKernel } from "../helpers/runs.js";
@@ -24,7 +26,15 @@ let serviceToken: string;
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   k = await startKernel(
-    runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api", "worker"], extensions: [] }),
+    runConfig(
+      { pg: pgc.url, redis: rd.url },
+      {
+        roles: ["api", "worker"],
+        extensions: [
+          fileURLToPath(new URL("../fixtures/plugins/mem-store/index.ts", import.meta.url)),
+        ],
+      },
+    ),
   );
   raw = createDb(pgc.url, 3);
   const db = kernelDb(raw);
@@ -121,4 +131,27 @@ describe("GET /api/v1/admin/overview/health", () => {
     });
     expect(svc.statusCode).toBe(403);
   });
+});
+
+it("projects only the active object store identity and configuration link to a super admin", async () => {
+  const url = "/api/v1/admin/overview/storage";
+  const forbidden = await owner({ method: "GET", url });
+  expect(forbidden.statusCode, forbidden.body).toBe(403);
+  const active = await root({ method: "GET", url });
+  expect(active.statusCode, active.body).toBe(200);
+  expect(active.json()).toEqual({
+    status: "available",
+    extension: "mem-store",
+    configurationHref: "/admin/plugins/extensions/mem-store",
+  });
+  const registry = k.app.get(ExtensionRegistry);
+  const store = registry.deactivate("mem-store");
+  expect(store).toBeDefined();
+  try {
+    const unavailable = await root({ method: "GET", url });
+    expect(unavailable.statusCode, unavailable.body).toBe(503);
+    expect(unavailable.json()).toMatchObject({ error: { code: "storage.unavailable" } });
+  } finally {
+    if (store) registry.activate(store);
+  }
 });

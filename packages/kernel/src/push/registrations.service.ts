@@ -57,7 +57,10 @@ export class PushRegistrationsService {
     sessionId: string,
     body: PushRegistrationBody,
   ): Promise<{ id: string }> {
-    if (!this.providers.covers(body.provider, body.appId)) {
+    if (
+      !(await this.providers.allows(body.provider)) ||
+      !this.providers.covers(body.provider, body.appId)
+    ) {
       throw new ApiError(
         "push.provider_unavailable",
         "No enabled push provider of that name covers this app id",

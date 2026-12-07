@@ -77,10 +77,11 @@ export class MetaController {
   @Header("cache-control", "no-store")
   async meta(): Promise<MetaResponse> {
     const config = this.config.get();
-    const [app, maskable, favicon] = await Promise.all([
+    const [app, maskable, favicon, push] = await Promise.all([
       this.iconUrl("app"),
       this.iconUrl("maskable"),
       this.iconUrl("favicon"),
+      config.http.publicUrl ? this.push.coverage() : [],
     ]);
     const appSignIn = Boolean(config.http.publicUrl);
     // The capybara-device majors the loaded dial-in providers (device-local) speak.
@@ -96,7 +97,7 @@ export class MetaController {
         // The authorize route answers app_auth.unavailable without http.publicUrl.
         appSignIn,
         // A push message carries the deployment origin, which needs http.publicUrl.
-        push: config.http.publicUrl ? this.push.coverage() : [],
+        push,
       },
       // Not secret: an app that finds its own URI missing says so before opening the browser.
       appRedirectUris: appSignIn ? [...config.auth.appRedirectUris] : [],

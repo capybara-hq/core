@@ -23,6 +23,7 @@ import { MODEL_PRICE_PUT, PricesService } from "../../models/prices.js";
 import { purposeTargetOf } from "../../models/purposes.controller.js";
 import { ModelPurposesService, PURPOSE_PUT, withDeclaredByNames } from "../../models/purposes.js";
 import { ProviderRegistry } from "../../runtime/providers.js";
+import { StorageStatusService } from "../../storage/storage.service.js";
 import { ThemesService } from "../../themes/themes.service.js";
 import { defineOperation } from "../operation.js";
 import { PlatformOperations } from "../registry.js";
@@ -174,6 +175,7 @@ export class AdminOperations implements OnModuleInit {
     @Inject(AdminHealthService) private readonly health: AdminHealthService,
     @Inject(AdminUsageService) private readonly usage: AdminUsageService,
     @Inject(LoginSourcesService) private readonly loginSources: LoginSourcesService,
+    @Inject(StorageStatusService) private readonly storage: StorageStatusService,
   ) {}
 
   private assertProvider(provider: string): void {
@@ -216,6 +218,23 @@ export class AdminOperations implements OnModuleInit {
         mirrors: ["GET /api/v1/admin/overview/health"],
         confirm: "read",
         run: () => this.health.read(),
+      }),
+      defineOperation({
+        id: "admin.storage",
+        description:
+          "Read whether the deployment has an active object store and the extension configuration link (super admin). The response contains the serving extension name and availability status.",
+        input: z.object({}).strict(),
+        example: {},
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/overview/storage"],
+        confirm: "read",
+        errors: [
+          {
+            code: "storage.unavailable",
+            next: "Open Extensions in the admin console and check the object store extension's status.",
+          },
+        ],
+        run: async () => this.storage.status(),
       }),
       defineOperation({
         id: "admin.usage",

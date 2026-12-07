@@ -22,6 +22,7 @@ import {
   pushDeliverJobId,
   pushFanoutJobId,
 } from "../../src/push/jobs.js";
+import { PushProcessor } from "../../src/push/push-processor.js";
 import { PushTokenStore } from "../../src/push/token-store.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -217,6 +218,85 @@ describe("push on two replicas", () => {
 
   it("a run finished through replica B: one send per registration too", async () => {
     await deliveredOnce(await completedRun(owners.b));
+  });
+
+  it("settles a delivery queued before a platform pause on the other replica", async () => {
+    await accountsFor(db).createLocal({
+      login: "push-admin",
+      password: PW,
+      displayName: "Push Admin",
+      superAdmin: true,
+    });
+    const admin = await session(a, "push-admin");
+    const original = await queue.getJob(first.deliverIds[0] as string);
+    expect(original).toBeDefined();
+    const data = original?.data as PushDeliverData;
+    const eventId = `capability-pause-${randomUUID()}`;
+    const id = pushDeliverJobId(eventId, data.registrationId);
+    const registration = () =>
+      db
+        .selectFrom("push_registrations")
+        .selectAll()
+        .where("id", "=", data.registrationId)
+        .executeTakeFirstOrThrow();
+    const sealed = await registration();
+    const policy = "/api/v1/admin/capability-availability/push-provider/fake-push";
+    const aWorker = a.app.get(PushProcessor).worker;
+    await aWorker.pause();
+    await queue.pause();
+    try {
+      await queue.add(
+        PUSH_DELIVER_JOB,
+        {
+          ...data,
+          eventId,
+          message: { ...data.message, collapseId: eventId },
+        },
+        { jobId: id },
+      );
+      expect(await queue.getJobState(id)).toBe("waiting");
+      const paused = await admin({ method: "PUT", url: policy, payload: { enabled: false } });
+      expect(paused.statusCode, paused.body).toBe(200);
+      await queue.resume();
+      const settled = await waitFor(
+        async () => {
+          const job = await queue.getJob(id);
+          return job?.finishedOn === undefined ? undefined : job;
+        },
+        15_000,
+        "queued push settled on replica B",
+      );
+      expect(settled.returnvalue).toBe("dropped");
+      expect(await sendRows(eventId)).toEqual([]);
+      expect(await registration()).toEqual(sealed);
+      const meta = await b.http.inject({ method: "GET", url: "/api/v1/meta" });
+      expect(meta.json()).toMatchObject({ features: { push: [] } });
+      const registered = await owners.b({
+        method: "POST",
+        url: "/api/v1/me/push-registrations",
+        payload: {
+          platform: "android",
+          appId: "com.example.app",
+          provider: "fake-push",
+          token: `token-during-pause-${randomUUID()}`,
+          locale: "en",
+          deviceName: "Phone",
+        },
+      });
+      expect(registered.statusCode, registered.body).toBe(422);
+    } finally {
+      await queue.resume();
+      aWorker.resume();
+      const resumed = await admin({ method: "PUT", url: policy, payload: { enabled: true } });
+      expect(resumed.statusCode, resumed.body).toBe(200);
+    }
+    const meta = await b.http.inject({ method: "GET", url: "/api/v1/meta" });
+    expect(meta.json()).toMatchObject({
+      features: {
+        push: expect.arrayContaining([{ appId: "com.example.app", providers: ["fake-push"] }]),
+      },
+    });
+    expect(await registration()).toEqual(sealed);
   });
 
   it("runs finishing at once on both replicas: one send per registration and event", async () => {

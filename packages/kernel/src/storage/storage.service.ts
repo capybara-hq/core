@@ -218,6 +218,18 @@ export class PrefixedStorage {
   }
 }
 
+function selectedStore(registry: ExtensionRegistry) {
+  return registry
+    .list("object-store")
+    .find((entry) => entry.capability === OBJECT_STORE_EXTENSION_POINT);
+}
+
+export interface StorageStatus {
+  status: "available";
+  extension: string;
+  configurationHref: string;
+}
+
 /**
  * The kernel's object storage (one provider): the object store is the first loaded `object-store@1`
  * provider in the {@link ExtensionRegistry} (read per call: it is ready only after the extensions
@@ -232,10 +244,7 @@ export class StorageService extends PrefixedStorage {
     @Inject(KEYRING) keyring: Keyring,
   ) {
     const key = keyring.deriveKey("erasure-storage-location").current;
-    const selected = () =>
-      registry
-        .list("object-store")
-        .find((entry) => entry.capability === OBJECT_STORE_EXTENSION_POINT);
+    const selected = () => selectedStore(registry);
     super({
       provider: () => selected()?.impl as ObjectStore | undefined,
       erasureTarget: () => {
@@ -257,6 +266,27 @@ export class StorageService extends PrefixedStorage {
         return [...granted, ...registry.manifests().map((m) => m.name)];
       },
     });
+  }
+}
+
+/** The super-admin projection of the selected store. */
+@Injectable()
+export class StorageStatusService {
+  constructor(@Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry) {}
+
+  status(): StorageStatus {
+    const entry = selectedStore(this.registry);
+    if (!entry) {
+      throw new ApiError(
+        "storage.unavailable",
+        "No object storage provider is serving this deployment",
+      );
+    }
+    return {
+      status: "available",
+      extension: entry.plugin,
+      configurationHref: `/admin/plugins/extensions/${encodeURIComponent(entry.plugin)}`,
+    };
   }
 }
 

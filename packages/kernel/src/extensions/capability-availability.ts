@@ -9,6 +9,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { enabledExtensionsQuery } from "./enabled.js";
+import { platformAllowsCapability } from "./platform-capability-policy.js";
 import { ExtensionPointServing, ExtensionPointServingModule } from "./point-serving.js";
 import { ExtensionRegistry, ExtensionRegistryModule } from "./registry.js";
 
@@ -25,10 +26,10 @@ const platformPoints = new Set([
   "directory",
   "file-preview",
   "model-provider",
-  "push-provider",
   "trigger-source",
   "web-fetch",
   "web-search",
+  "push-provider",
 ]);
 const orgPoints = new Set(["context"]);
 
@@ -63,14 +64,8 @@ export class CapabilityAvailability {
     @Inject(OutboxService) private readonly outbox: OutboxService,
   ) {}
 
-  async platformAllows(point: string, extension: string): Promise<boolean> {
-    const deny = await this.kdb.db
-      .selectFrom("platform_capability_denials")
-      .select("point")
-      .where("point", "=", point)
-      .where("extension", "=", extension)
-      .executeTakeFirst();
-    return deny === undefined;
+  platformAllows(point: string, extension: string): Promise<boolean> {
+    return platformAllowsCapability(this.kdb.db, point, extension);
   }
 
   async orgAllows(orgId: string, point: string, extension: string): Promise<boolean> {

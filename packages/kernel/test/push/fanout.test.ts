@@ -337,7 +337,7 @@ describe("owed in the event's transaction", () => {
     const owed = k.app.get(PushOwed, { strict: false });
     const none = new PushOwed(
       k.app.get(OutboxService),
-      { any: () => false },
+      { any: async () => false },
       k.app.get(TransactionHost),
     );
     const conv = await seedConv(ids.member1 as string);
