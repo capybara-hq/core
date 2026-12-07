@@ -28,6 +28,7 @@ for (const [locale, messages] of [
         }),
       );
       await openInteractive(page, "/dev/ui/pages/app-reauthentication");
+      await expect(page.getByTestId("app-reauthentication-ready")).toBeAttached();
       await page.getByRole("button", { name: messages.appAuth.confirm }).click();
       const dialog = page.getByRole("dialog", { name: messages.reauthentication.title });
       const password = dialog.getByLabel(messages.reauthentication.password);
