@@ -11,7 +11,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "../i18n/navigation";
 import { type AdminExtension, enableExtension } from "../lib/admin-extensions";
 import { issueLines } from "../lib/api";
@@ -49,8 +49,6 @@ export function AdminModelServices({
   providers,
   drainSeconds,
   orgId,
-  capability = false,
-  providerControl,
 }: {
   /** The deployment's extensions (`adminExtensionsQuery`). */
   extensions: AdminExtension[];
@@ -58,8 +56,6 @@ export function AdminModelServices({
   drainSeconds: number;
   /** The super admin's current org, whose cached lists a config save changes. */
   orgId: string | null;
-  capability?: boolean;
-  providerControl?(name: string, label: string): ReactNode;
 }) {
   const t = useTranslations("models.admin");
   const providerStatus = useModelServiceStatus();
@@ -141,19 +137,17 @@ export function AdminModelServices({
           };
     // disabled on the deployment and not held off by another provider of a single-provider point
     const canEnable = p.desired?.state === "disabled" && p.enableBlocked === undefined;
-    const control = providerControl?.(p.name, label);
     return {
       id: `ext:${p.name}`,
       mark: { text: label, image: p.icon ?? provider?.icon ?? null },
       title: label,
-      href: `${capability ? "/admin/capabilities/models" : "/admin/models"}/${encodeURIComponent(p.name)}`,
+      href: `/admin/models/${encodeURIComponent(p.name)}`,
       meta: `${p.name} · ${versionLabel(p.version)}`,
       status,
-      ...(p.configurable || canEnable || control != null
+      ...(p.configurable || canEnable
         ? {
             actions: (
               <>
-                {control}
                 {canEnable && (
                   <Button
                     density="dense"
@@ -221,10 +215,7 @@ export function AdminModelServices({
           empty={{
             text: t("noProviders"),
             action: (
-              <LinkButton
-                href={capability ? "/admin/marketplace" : "/admin/plugins/market"}
-                variant="primary"
-              >
+              <LinkButton href="/admin/plugins/market" variant="primary">
                 {t("toMarket")}
               </LinkButton>
             ),

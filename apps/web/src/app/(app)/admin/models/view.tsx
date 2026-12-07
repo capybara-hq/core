@@ -4,9 +4,13 @@ import {
   Callout,
   EmptyState,
   FormSection,
+  LinkButton,
   ListPage,
   LoadingFormSection,
   type PageHeaderProps,
+  Stack,
+  Text,
+  TextLink,
 } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
@@ -18,7 +22,8 @@ import { NoAccess } from "../../../../components/NoAccess";
 import { usePurposeDrafts } from "../../../../components/PurposeEditor";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import {
-  type AdminModels,
+  type AdminProvider,
+  isModelService,
   type ModelsTab,
   type PurposeTarget,
   type PurposeView,
@@ -38,7 +43,7 @@ import { useAdmin } from "../../../../lib/query/workspace";
 import type { Me } from "../../../../lib/session";
 import { useUrlTab } from "../../../../lib/url-tab";
 import NotFound from "../../not-found";
-import { ProviderControl, useProviderPolicy } from "../capabilities/ProviderControls";
+import { ProvidersSection } from "../capabilities/ProviderControls";
 
 /**
  * The purposes while they load, as PurposeEditor draws them: the kernel's ten (eval, title,
@@ -107,34 +112,37 @@ function AdminModelsRead({
     activeTab: tab,
     description: t("admin.pageDescription"),
   };
-  const reads = [models, purposes, extensions] as const;
-  if (reads.some((r) => r.kind === "notFound")) return <NotFound />;
-  for (const r of reads) if (r.kind === "error") return <ErrorFrame reset={r.retry} />;
-  if (models.kind !== "ready" || purposes.kind !== "ready" || extensions.kind !== "ready") {
-    return (
-      <Frame header={header} loading>
-        {tab === "models" ? (
-          <FormSection
-            id="services"
-            layout="stacked"
-            title={t("admin.setup.title")}
-            description={t("admin.setup.description")}
-            loading={{ items: LOADING_SERVICES }}
-          />
-        ) : (
-          LOADING_PURPOSES.map((key) => (
-            <LoadingFormSection key={key} fields={[{ control: "select" }]} />
-          ))
-        )}
-      </Frame>
-    );
+  if (!capability || tab === "purposes") {
+    const reads = [models, purposes, extensions] as const;
+    if (reads.some((r) => r.kind === "notFound")) return <NotFound />;
+    for (const r of reads) if (r.kind === "error") return <ErrorFrame reset={r.retry} />;
+    if (reads.some((r) => r.kind === "loading")) {
+      return (
+        <Frame header={header} loading>
+          {tab === "models" ? (
+            <FormSection
+              id="services"
+              layout="stacked"
+              title={t("admin.setup.title")}
+              description={t("admin.setup.description")}
+              loading={{ items: LOADING_SERVICES }}
+            />
+          ) : (
+            LOADING_PURPOSES.map((key) => (
+              <LoadingFormSection key={key} fields={[{ control: "select" }]} />
+            ))
+          )}
+        </Frame>
+      );
+    }
   }
   return (
     <ModelsBody
       header={header}
       tab={tab}
-      data={{ ...models.data, purposes: purposes.data.purposes }}
-      extensions={extensions.data}
+      providers={models.kind === "ready" ? models.data.providers : []}
+      purposes={purposes.kind === "ready" ? purposes.data.purposes : []}
+      extensions={extensions.kind === "ready" ? extensions.data : undefined}
       orgId={me.currentOrgId}
       capability={capability}
       frame={Frame}
@@ -145,7 +153,8 @@ function AdminModelsRead({
 function ModelsBody({
   header,
   tab,
-  data,
+  providers,
+  purposes,
   extensions,
   orgId,
   capability,
@@ -153,15 +162,16 @@ function ModelsBody({
 }: {
   header: PageHeaderProps;
   tab: ModelsTab;
-  data: AdminModels & { purposes: PurposeView[] };
-  extensions: ExtensionList;
+  providers: AdminProvider[];
+  purposes: PurposeView[];
+  extensions: ExtensionList | undefined;
   orgId: string | null;
   capability: boolean;
   frame: ComponentType<ModelsFrameProps>;
 }) {
   const t = useTranslations("models");
   const qc = useQueryClient();
-  const okProviders = data.providers.filter((p) => p.status === "ok" && p.available !== false);
+  const okProviders = providers.filter((p) => p.status === "ok" && p.available !== false);
   // The answer is the saved purpose: it replaces that purpose in the cache (a functional update:
   // the ActionRow saves several purposes at once). The current org's purposes show the deployment
   // default, so they are read again.
@@ -182,7 +192,7 @@ function ModelsBody({
         : { ...d, purposes: d.purposes.map((p) => (p.purpose === v.purpose ? v : p)) },
     );
   const { sections, actionRow } = usePurposeDrafts({
-    purposes: data.purposes,
+    purposes,
     providers: okProviders,
     scope: "deployment",
     save: (purpose, target) => put.mutateAsync({ purpose, target }).then((r) => r.purpose),
@@ -199,18 +209,21 @@ function ModelsBody({
     );
   }
 
-  const services = {
-    extensions: extensions.extensions,
-    providers: data.providers,
-    drainSeconds: extensions.drainSeconds,
-    orgId,
-  };
   return (
     <Frame header={header}>
       {capability ? (
-        <CapabilityModelServices {...services} />
-      ) : (
-        <AdminModelServices {...services} />
+        <CapabilityModelServices
+          extensions={extensions?.extensions ?? []}
+          providers={providers}
+          orgId={orgId}
+        />
+      ) : extensions === undefined ? null : (
+        <AdminModelServices
+          extensions={extensions.extensions}
+          providers={providers}
+          drainSeconds={extensions.drainSeconds}
+          orgId={orgId}
+        />
       )}
     </Frame>
   );
@@ -235,37 +248,81 @@ function LegacyModelsFrame({ header, loading, actionRow, children }: ModelsFrame
   );
 }
 
-function CapabilityModelServices(props: ComponentProps<typeof AdminModelServices>) {
+function CapabilityModelServices({
+  extensions,
+  providers,
+  orgId,
+}: Omit<ComponentProps<typeof AdminModelServices>, "drainSeconds">) {
   const t = useTranslations("platformCapability");
+  const ta = useTranslations("models.admin");
+  const status = useTranslations("models.serviceStatus");
   const common = useTranslations("common");
   const read = usePageQuery(platformCapabilityQuery("model-provider"));
-  const policy = useProviderPolicy("model-provider", props.orgId);
-  const providers = new Map(
-    read.kind === "ready" ? read.data.providers.map((row) => [row.extension, row]) : [],
-  );
-  return (
-    <>
-      {read.kind === "error" && (
-        <Callout tone="fail" action={{ label: common("retry"), onSelect: read.retry }}>
+  if (read.kind === "loading") {
+    return (
+      <FormSection id="providers" title={t("providers")} loading={{ items: LOADING_SERVICES }} />
+    );
+  }
+  if (read.kind !== "ready") {
+    return (
+      <FormSection id="providers" title={t("providers")}>
+        <Callout
+          tone="fail"
+          {...(read.kind === "error"
+            ? { action: { label: common("retry"), onSelect: read.retry } }
+            : {})}
+        >
           {t("loadFailed")}
         </Callout>
-      )}
-      {policy.error !== null && <Callout tone="fail">{policy.error}</Callout>}
-      <AdminModelServices
-        {...props}
-        capability
-        providerControl={(name, label) => {
-          const provider = providers.get(name);
-          return provider === undefined ? null : (
-            <ProviderControl
-              name={label}
-              enabled={provider.enabled}
-              pending={policy.pending}
-              set={(enabled) => policy.set(name, enabled)}
-            />
-          );
-        }}
-      />
-    </>
+      </FormSection>
+    );
+  }
+
+  const modelOf = new Map(providers.map((provider) => [provider.plugin, provider]));
+  const extensionOf = new Map(extensions.map((extension) => [extension.name, extension]));
+  const labels = read.data.providers.map(({ extension }) => {
+    const known = extensionOf.get(extension);
+    const model = modelOf.get(extension);
+    return {
+      name: extension,
+      displayName: known?.displayName ?? model?.displayName ?? null,
+      icon: known?.icon ?? model?.icon ?? null,
+    };
+  });
+  return (
+    <ProvidersSection
+      point="model-provider"
+      providers={read.data.providers}
+      extensions={labels}
+      orgId={orgId}
+      emptyAction={<LinkButton href="/admin/marketplace">{ta("toMarket")}</LinkButton>}
+      details={({ extension }) => {
+        const model = modelOf.get(extension);
+        const known = extensionOf.get(extension);
+        if (model === undefined && (known === undefined || !isModelService(known))) return null;
+        const state =
+          model?.status === "error"
+            ? status("connectionFailed")
+            : model?.status === "org_configured"
+              ? status("orgConfigured")
+              : model === undefined
+                ? null
+                : status("modelCount", { count: model.models.length });
+        return (
+          <Stack direction="row" gap={8} align="center">
+            {state !== null && (
+              <Text variant="small" tone={model?.status === "error" ? "fail" : "muted"}>
+                {state}
+              </Text>
+            )}
+            {known !== undefined && (
+              <TextLink href={`/admin/capabilities/models/${encodeURIComponent(extension)}`}>
+                {t("modelDetails")}
+              </TextLink>
+            )}
+          </Stack>
+        );
+      }}
+    />
   );
 }

@@ -1,4 +1,5 @@
 import { parseModelsTab } from "../../../../lib/models";
+import { firstPlatformParam } from "../../../../lib/platform-capability-sections";
 import PlatformHubView from "./view";
 
 export default async function CapabilityHubPage({
@@ -6,6 +7,6 @@ export default async function CapabilityHubPage({
 }: {
   searchParams: Promise<{ tab?: string | string[] }>;
 }) {
-  const { tab } = await searchParams;
-  return <PlatformHubView tab={parseModelsTab(Array.isArray(tab) ? tab[0] : tab)} />;
+  const tab = firstPlatformParam(await searchParams, "tab");
+  return <PlatformHubView tab={parseModelsTab(tab)} />;
 }

@@ -7,6 +7,7 @@ import {
   matchesSearch,
 } from "../../../../../lib/extension-capabilities";
 import { extensionLabel } from "../../../../../lib/extension-label";
+import { extensionSourceIds } from "../../../../../lib/platform-extension-sources";
 
 export type InventoryExtension = Pick<
   AdminExtension,
@@ -60,16 +61,13 @@ export function extensionInventory(
         status,
         diagnostic: reason,
         rank: blockedStates.includes(status) ? 0 : reason === "pending_config" ? 1 : 2,
-        packages: [
-          ...new Set(
-            extension.sourceItemIds ??
-              (extension.canonicalItemId ? [extension.canonicalItemId] : []),
-          ),
-        ].flatMap((id) => {
+        packages: [...new Set(extensionSourceIds(extension))].map((id) => {
           const item = byId.get(id);
-          return item === undefined
-            ? []
-            : [{ id, name: item.name, label: extensionLabel(item, locale) }];
+          return {
+            id,
+            name: item?.name ?? id,
+            label: item === undefined ? null : extensionLabel(item, locale),
+          };
         }),
         capabilities: [
           ...new Set([
@@ -111,7 +109,7 @@ export function filterExtensionInventory(
         q,
         row.name,
         row.label,
-        ...row.packages.flatMap((item) => [item.name, item.label]),
+        ...row.packages.flatMap((item) => [item.name, item.label ?? ""]),
         ...row.capabilities.flatMap((point) => [point, label(point)]),
       ),
   );

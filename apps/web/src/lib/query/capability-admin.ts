@@ -59,8 +59,6 @@ export function platformCapabilityChangeKeys(
   const deployment = keys.deployment();
   const org = orgId === null ? null : keys.org(orgId);
   return [
-    deployment.capabilityProviders(point),
-    platformPointDefaultsQuery().queryKey,
     deployment.adminModels(),
     deployment.adminPurposes(),
     deployment.platformMeta(),

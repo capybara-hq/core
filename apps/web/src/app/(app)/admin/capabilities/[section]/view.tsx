@@ -23,6 +23,7 @@ import type { ModelsTab } from "../../../../../lib/models";
 import {
   PLATFORM_PROVIDER_POINTS,
   type PlatformProviderSection,
+  platformWebTab,
 } from "../../../../../lib/platform-capability-sections";
 import { adminExtensionsQuery, channelSummaryQuery } from "../../../../../lib/query/admin";
 import {
@@ -184,7 +185,6 @@ export function PlatformLoginMethodsView() {
 }
 
 type WebTab = "search" | "fetch";
-const webTab = (value: string | null): WebTab => (value === "fetch" ? "fetch" : "search");
 
 export function PlatformWebToolsView({ initial }: { initial: WebTab }) {
   const gate = useAdmin();
@@ -195,7 +195,7 @@ export function PlatformWebToolsView({ initial }: { initial: WebTab }) {
 
 function PlatformWebToolsRead({ initial, orgId }: { initial: WebTab; orgId: string | null }) {
   const t = useTranslations("platformCapability");
-  const [tab, setTab] = useUrlTab(initial, webTab, "search");
+  const [tab, setTab] = useUrlTab(initial, platformWebTab, "search");
   const tabs = (["search", "fetch"] as const).map((id) => ({
     id,
     label: t(`web.${id}`),
@@ -210,6 +210,7 @@ function PlatformWebToolsRead({ initial, orgId }: { initial: WebTab; orgId: stri
 
 function WebProviders({ point, orgId }: { point: PlatformWebPoint; orgId: string | null }) {
   const t = useTranslations("platformCapability");
+  const locale = labelLocale(useLocale());
   const errorMessage = useErrorMessage();
   const toast = useToast();
   const providers = usePageQuery(platformCapabilityQuery(point));
@@ -239,7 +240,12 @@ function WebProviders({ point, orgId }: { point: PlatformWebPoint; orgId: string
             },
           }}
         >
-          {t("web.unavailableDefault")}
+          {t("web.unavailableDefault", {
+            name: extensionLabel(
+              extensions.data.extensions.find(({ name }) => name === saved) ?? { name: saved },
+              locale,
+            ),
+          })}
         </Callout>
       )}
       <ProvidersSection

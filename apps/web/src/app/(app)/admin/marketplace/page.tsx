@@ -1,3 +1,4 @@
+import { platformMarketplaceFilters } from "../../../../lib/platform-capability-sections";
 import Catalog from "./view";
 
 export default async function PlatformMarketplacePage({
@@ -5,11 +6,5 @@ export default async function PlatformMarketplacePage({
 }: {
   searchParams: Promise<{ sourceId?: string | string[]; q?: string | string[] }>;
 }) {
-  const params = await searchParams;
-  return (
-    <Catalog
-      sourceId={typeof params.sourceId === "string" ? params.sourceId : ""}
-      q={typeof params.q === "string" ? params.q.trim() : ""}
-    />
-  );
+  return <Catalog {...platformMarketplaceFilters(await searchParams)} />;
 }

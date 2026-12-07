@@ -1,6 +1,5 @@
+import { platformMarketplaceFilters } from "../../../../../lib/platform-capability-sections";
 import Catalog from "./view";
-
-const first = (v: string | string[] | undefined): string => (typeof v === "string" ? v : "");
 
 /**
  * `/admin/plugins/market` (super admins): the entries for the initial `?sourceId=&q=` and
@@ -13,6 +12,5 @@ export default async function MarketplaceEntriesPage({
 }: {
   searchParams: Promise<{ sourceId?: string | string[]; q?: string | string[] }>;
 }) {
-  const params = await searchParams;
-  return <Catalog sourceId={first(params.sourceId)} q={first(params.q).trim()} />;
+  return <Catalog {...platformMarketplaceFilters(await searchParams)} />;
 }

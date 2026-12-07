@@ -12,6 +12,7 @@ import {
   TextLink,
   versionLabel,
 } from "@capybara-hq/design";
+import { useQueries } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { ExtensionStatusMark } from "../../../../../components/AdminExtensionParts";
 import { useCapabilityLabel } from "../../../../../components/ExtensionTabs";
@@ -23,8 +24,14 @@ import { EXTENSION_STATUSES } from "../../../../../lib/admin-extensions";
 import { useClientPaging } from "../../../../../lib/client-paging";
 import type { Capability } from "../../../../../lib/extension-capabilities";
 import { labelLocale } from "../../../../../lib/extension-label";
+import { missingExtensionSources } from "../../../../../lib/platform-extension-sources";
 import { adminExtensionHref } from "../../../../../lib/plugin-surface";
-import { adminExtensionsQuery, catalogItemsQuery } from "../../../../../lib/query/admin";
+import {
+  adminExtensionsQuery,
+  catalogItemQuery,
+  catalogItemsQuery,
+} from "../../../../../lib/query/admin";
+import { retryOnMountOf } from "../../../../../lib/query/client";
 import { usePageQuery } from "../../../../../lib/query/page-query";
 import { useAdmin } from "../../../../../lib/query/workspace";
 import { extensionInventory, filterExtensionInventory, type InventoryRow } from "./inventory";
@@ -73,23 +80,30 @@ function ExtensionRecords() {
   const capability = params.get("capability");
   const extensions = usePageQuery(adminExtensionsQuery());
   const catalog = usePageQuery(catalogItemsQuery());
-  const ready = extensions.kind === "ready" && catalog.kind === "ready";
-  const rows = ready
-    ? extensionInventory(extensions.data.extensions, catalog.data.items, locale)
-    : [];
+  const extensionRows = extensions.kind === "ready" ? extensions.data.extensions : [];
+  const catalogRows = catalog.kind === "ready" ? catalog.data.items : [];
+  const missing =
+    catalog.kind === "loading" ? [] : missingExtensionSources(extensionRows, catalogRows);
+  const resolved = useQueries({
+    queries: missing.map((id) => {
+      const query = catalogItemQuery(id);
+      return { ...query, retryOnMount: retryOnMountOf(query.queryKey) };
+    }),
+  });
+  const packages = [
+    ...catalogRows,
+    ...resolved.flatMap(({ data, error }) =>
+      data !== undefined && error?.status !== 404 ? [data.item] : [],
+    ),
+  ];
+  const rows = extensionInventory(extensionRows, packages, locale);
   const filtered = filterExtensionInventory(rows, { q: search, state, capability }, label);
   const paged = useClientPaging(filtered);
   const capabilities = [...new Set(rows.flatMap((row) => row.capabilities))].sort((a, b) =>
     label(a).localeCompare(label(b), locale),
   );
   const attention = rows.filter((row) => row.rank < 2).length;
-  const unavailable = extensions.kind === "notFound" || catalog.kind === "notFound";
-  const retry =
-    extensions.kind === "error"
-      ? extensions.retry
-      : catalog.kind === "error"
-        ? catalog.retry
-        : undefined;
+  const retry = extensions.kind === "error" ? extensions.retry : undefined;
   const columns: Column<InventoryRow>[] = [
     {
       key: "name",
@@ -139,7 +153,7 @@ function ExtensionRecords() {
           <Stack gap={4}>
             {row.packages.map((item) => (
               <TextLink key={item.id} href={`/admin/plugins/${encodeURIComponent(item.id)}`}>
-                {item.label}
+                {item.label ?? t("packageUnknown")}
               </TextLink>
             ))}
           </Stack>
@@ -201,7 +215,13 @@ function ExtensionRecords() {
         rowKey={(row) => row.name}
         label={entry("extensions")}
         paging={paged.paging}
-        state={ready ? "ready" : retry !== undefined || unavailable ? "error" : "loading"}
+        state={
+          extensions.kind === "ready"
+            ? "ready"
+            : extensions.kind === "loading"
+              ? "loading"
+              : "error"
+        }
         {...(retry === undefined ? {} : { error: { code: "unknown", onRetry: retry } })}
         empty={{ title: rows.length === 0 ? t("empty") : t("noResults") }}
       />

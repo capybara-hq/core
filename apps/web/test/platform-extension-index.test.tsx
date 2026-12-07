@@ -23,7 +23,7 @@ const extensions = [
   extension("slack", {
     status: "failed",
     provides: ["channel@1", "directory@1"],
-    sourceItemIds: ["a", "b", "a", "deleted"],
+    sourceItemIds: ["a", "b", "a", "missing-label"],
     replicas: [
       {
         replicaId: "private-host",
@@ -55,6 +55,7 @@ describe("platform extension inventory", () => {
       packages: [
         { id: "a", label: "Work chat" },
         { id: "b", label: "slack-plus" },
+        { id: "missing-label", label: null },
       ],
       capabilities: ["channel", "directory"],
       runningVersions: ["1.0.0"],

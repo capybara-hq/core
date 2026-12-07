@@ -23,7 +23,7 @@ import { platformCapabilityChangeKeys } from "../../../../lib/query/capability-a
 import { useAppMutation } from "../../../../lib/query/mutation";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 
-export function useProviderPolicy(point: PlatformCapabilityPoint, orgId: string | null) {
+function useProviderPolicy(point: PlatformCapabilityPoint, orgId: string | null) {
   const errorMessage = useErrorMessage();
   const mutation = useAppMutation({
     fn: ({ extension, enabled }: { extension: string; enabled: boolean }) =>
@@ -37,7 +37,7 @@ export function useProviderPolicy(point: PlatformCapabilityPoint, orgId: string 
   };
 }
 
-export function ProviderControl({
+function ProviderControl({
   name,
   enabled,
   pending,
@@ -65,13 +65,15 @@ export function ProvidersSection({
   extensions,
   orgId,
   details,
+  emptyAction,
   disabled = false,
 }: {
   point: PlatformCapabilityPoint;
   providers: readonly CapabilityProviderView[];
-  extensions: readonly AdminExtension[];
+  extensions: readonly Pick<AdminExtension, "name" | "displayName" | "icon">[];
   orgId: string | null;
   details?(provider: CapabilityProviderView, label: string): ReactNode;
+  emptyAction?: ReactNode;
   disabled?: boolean;
 }) {
   const t = useTranslations("platformCapability");
@@ -100,7 +102,9 @@ export function ProvidersSection({
         label={t("providers")}
         empty={{
           text: t("empty"),
-          action: <LinkButton href="/admin/plugins/extensions">{entry("extensions")}</LinkButton>,
+          action: emptyAction ?? (
+            <LinkButton href="/admin/plugins/extensions">{entry("extensions")}</LinkButton>
+          ),
         }}
       >
         {rows.map(({ provider, extension, label }) => (
