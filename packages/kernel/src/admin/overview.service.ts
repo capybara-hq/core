@@ -161,10 +161,11 @@ export function extensionReason(
   }
 }
 
-/** The problem of a provider in the platform view, or null (`org_configured` is not one). */
+/** The problem of an active provider in the platform view, if it needs attention. */
 export function providerProblem(
   p: ProviderStatus<PlatformProviderState>,
 ): AttentionProviderProblem | null {
+  if (p.available === false) return null;
   if (p.status === "error") return "list_failed";
   if (p.status !== "ok") return null;
   return p.models.some((m) => m.kind === "chat" && m.disabled !== true) ? null : "no_chat_model";

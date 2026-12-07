@@ -35,7 +35,8 @@ export interface OrgFixableProvider {
  * A model provider that is on in the org with a valid config but gives an agent no model to pick
  * (readiness `no_models`): `list_failed`, its model list failed (`errorKind`, the provider's
  * `ModelError` kind, `timeout` when the kernel's list time limit passed, else `unknown`);
- * `no_chat_models`, it lists but no chat model is on in the org. `orgCanFix`: an org admin can fix
+ * `no_chat_models`, it lists but no chat model is on in the org; `platform_paused`, the platform
+ * administrator turned it off. `orgCanFix`: an org admin can fix
  * it on `/settings/models` (`list_failed`: the org can hold its own copy of the provider's config,
  * a key among it; `no_chat_models`: a chat model the platform left on is off in the org); else
  * only the super admin can (`/admin/models`).
@@ -45,14 +46,17 @@ export type UnusableProvider = {
   /** The provider extension's display name; null when it has none (show the id). */
   displayName: LocalizedName | null;
   orgCanFix: boolean;
-} & ({ reason: "list_failed"; errorKind: ListErrorKind } | { reason: "no_chat_models" });
+} & (
+  | { reason: "list_failed"; errorKind: ListErrorKind }
+  | { reason: "no_chat_models" | "platform_paused" }
+);
 
 /** What `GET /orgs/:orgId/readiness` and the `agents.readiness` operation answer. */
 export interface OrgReadiness extends OnboardingStatus {
   /**
    * `ready`: the org has a chat model an agent can pick (the agent form's list:
-   * `GET /orgs/:orgId/models?kind=chat`); `no_models`: providers are on with a valid config but
-   * none gives one (`unusableProviders` says why for each); `org_fixable`: no provider is on with a
+   * `GET /orgs/:orgId/models?kind=chat`); `no_models`: existing providers were paused by the platform
+   * or give no chat model (`unusableProviders` says why); `org_fixable`: no provider is on with a
    * valid config, but an org admin can make one so (`orgFixableProviders`); `none`: only the super
    * admin can help (no provider loaded on the deployment that the org may use).
    */
@@ -62,7 +66,7 @@ export interface OrgReadiness extends OnboardingStatus {
    * providers an org admin could switch on or configure (empty otherwise).
    */
   orgFixableProviders: OrgFixableProvider[];
-  /** With `no_models`, the providers that are on but give no model, and why (empty otherwise). */
+  /** With `no_models`, why the existing providers give no model (empty otherwise). */
   unusableProviders: UnusableProvider[];
   /** The agents the caller can see (the agent list's visibility). */
   agents: number;
@@ -125,13 +129,21 @@ export class ReadinessService {
         ...checklist,
       };
     }
-    const views = await this.configs.list(orgId);
-    const fixable = orgFixableOf(views);
-    if (gate) {
+    const views = (await this.configs.list(orgId)).filter(isModelProvider);
+    const candidates = views.filter((v) => v.available && (v.enabled || fixOf(v) !== null));
+    const policy = await Promise.all(
+      candidates.map(async (v) => ({
+        provider: v.plugin,
+        allowed: await this.registry.platformAllows(v.plugin),
+      })),
+    );
+    const paused = new Set(policy.filter((v) => !v.allowed).map((v) => v.provider));
+    const fixable = orgFixableOf(views.filter((v) => !paused.has(v.plugin)));
+    if (gate || paused.size > 0) {
       return {
         modelProvider: "no_models",
         orgFixableProviders: fixable,
-        unusableProviders: await this.unusable(usability, views),
+        unusableProviders: await this.unusable(usability, views, paused),
         agents: visible.length,
         ...checklist,
       };
@@ -152,11 +164,18 @@ export class ReadinessService {
   private async unusable(
     usability: Awaited<ReturnType<ProviderRegistry["chatUsability"]>>,
     views: OrgExtensionView[],
+    paused: ReadonlySet<string>,
   ): Promise<UnusableProvider[]> {
     const byPlugin = new Map(views.map((v) => [v.plugin, v]));
-    const names = await this.displayNames.many(usability.map((u) => u.provider));
-    const out: UnusableProvider[] = [];
+    const names = await this.displayNames.many([...usability.map((u) => u.provider), ...paused]);
+    const out: UnusableProvider[] = [...paused].map((provider) => ({
+      provider,
+      displayName: names.get(provider) ?? null,
+      orgCanFix: false,
+      reason: "platform_paused",
+    }));
     for (const u of usability) {
+      if (paused.has(u.provider)) continue;
       const base = { provider: u.provider, displayName: names.get(u.provider) ?? null };
       if (u.state === "list_failed") {
         const v = byPlugin.get(u.provider);
@@ -173,7 +192,6 @@ export class ReadinessService {
 function orgFixableOf(views: OrgExtensionView[]): OrgFixableProvider[] {
   const out: OrgFixableProvider[] = [];
   for (const v of views) {
-    if (!isModelProvider(v)) continue;
     const reason = fixOf(v);
     if (reason !== null) out.push({ provider: v.plugin, reason, needsOrgConfig: v.needsConfig });
   }

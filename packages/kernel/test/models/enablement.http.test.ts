@@ -226,6 +226,15 @@ const codeOf = async (p: Promise<unknown>): Promise<string | undefined> => {
 type Ev = ConversationEvent;
 const ofType = (events: Ev[], type: string) => events.filter((e) => e.type === type);
 
+const runOnce = async (orgId: string, agent: string) => {
+  const conv = await createConv(owner, orgId, agent);
+  await ok(owner, "POST", `/api/v1/orgs/${orgId}/conversations/${conv}/messages`, {
+    text: "echo:hello",
+  });
+  await waitForTerminal(db, conv, 1, 20_000);
+  return eventsOf(db, conv);
+};
+
 describe("the org's disabled list", () => {
   it("an org admin disables fake-2: the org's list lacks it, the catalog flags it, the response lists what uses it", async () => {
     const onMain = await agentId(owner, org1, "Main", FAKE_2);
@@ -580,15 +589,6 @@ describe("a provider is on only in orgs that enabled it", () => {
     (await models(owner, orgId))
       .find((p) => p.provider === "model-fake-b")
       ?.models.map((m) => m.id);
-  const runOnce = async (orgId: string, agent: string) => {
-    const conv = await createConv(owner, orgId, agent);
-    await ok(owner, "POST", `/api/v1/orgs/${orgId}/conversations/${conv}/messages`, {
-      text: "echo:hello",
-    });
-    await waitForTerminal(db, conv, 1, 20_000);
-    return eventsOf(db, conv);
-  };
-
   it("a provider never enabled in an org is absent and refused there; enabling it makes it usable", async () => {
     // createOrg switched every loaded provider on: back to never enabled
     await db
@@ -687,5 +687,127 @@ describe("org config copies", () => {
         (p) => p.provider === "model-copy-fail",
       )?.status,
     ).toBe("ok");
+  });
+});
+
+it("explains why a paused provider is unavailable and keeps its model inventory visible to the super admin", async () => {
+  for (const provider of ["model-fake-b", "model-copy-fail", "model-org-key"]) {
+    await ok(owner, "PUT", `/api/v1/orgs/${org1}/extensions/${provider}`, { enabled: false });
+  }
+  expect((await platformDisable("model-fake", { disable: ["fake-2"] })).statusCode).toBe(200);
+  const path = "/api/v1/admin/capability-availability/model-provider/model-fake";
+  await ok(ent, "PUT", path, { enabled: false });
+  try {
+    const availability = await ent({
+      method: "GET",
+      url: "/api/v1/admin/capability-availability/model-provider",
+    });
+    expect(availability.statusCode, availability.body).toBe(200);
+    expect(availability.json().providers).toContainEqual({
+      point: "model-provider",
+      extension: "model-fake",
+      enabled: false,
+      effective: false,
+    });
+    const [readiness, inventory] = await Promise.all([
+      admin({ method: "GET", url: `/api/v1/orgs/${org1}/readiness` }),
+      ent({ method: "GET", url: "/api/v1/admin/models" }),
+    ]);
+    expect(readiness.statusCode, readiness.body).toBe(200);
+    expect(inventory.statusCode, inventory.body).toBe(200);
+    expect
+      .soft(await withOrgScope(org1, () => k.app.get(ProviderRegistry).hasProvider(org1)))
+      .toBe(false);
+    expect.soft(readiness.json()).toMatchObject({
+      modelProvider: "no_models",
+      unusableProviders: [{ provider: "model-fake", reason: "platform_paused", orgCanFix: false }],
+    });
+    expect((inventory.json() as { providers: ProviderView[] }).providers).toContainEqual(
+      expect.objectContaining({
+        provider: "model-fake",
+        status: "ok",
+        available: false,
+        models: expect.arrayContaining([
+          expect.objectContaining({ id: "fake-1", disabled: false }),
+          expect.objectContaining({ id: "fake-2", disabled: true }),
+        ]),
+      }),
+    );
+  } finally {
+    await ok(ent, "PUT", path, { enabled: true });
+  }
+});
+
+it("enforces a paused provider at purpose resolution and model invocation and keeps child choices", async () => {
+  const registry = k.app.get(ProviderRegistry);
+  const purposes = k.app.get(ModelPurposesService);
+  const path = "/api/v1/admin/capability-availability/model-provider/model-fake";
+  const setAvailable = (enabled: boolean) => ok(ent, "PUT", path, { enabled });
+  const bound = await withOrgScope(org1, () =>
+    registry.resolve(org1, FAKE_EMBED, { kind: "embedding" }),
+  );
+  if (!bound.provider.embed) throw new Error("Expected the fake embedding implementation");
+  const embed = bound.provider.embed;
+  const id = await agentId(owner, org1, "Uses paused provider", FAKE_1);
+  const conv = await createConv(owner, org1, id);
+  const message = `/api/v1/orgs/${org1}/conversations/${conv}/messages`;
+  await ok(owner, "POST", message, { text: "echo:before pause" });
+  await waitForTerminal(db, conv, 1, 20_000);
+  const before = await eventsOf(db, conv);
+  expect(ofType(before, "run_finished")).toHaveLength(1);
+  const fallback = await agentId(owner, org1, "Uses fallback", FAKE_1, {
+    provider: "model-copy-fail",
+    model: "cf-1",
+  });
+  await ok(admin, "PUT", `/api/v1/orgs/${org1}/model-purposes/title`, {
+    target: { model: FAKE_1 },
+  });
+  expect((await orgDisable(admin, org1, "model-fake", { disable: ["fake-2"] })).statusCode).toBe(
+    200,
+  );
+
+  await setAvailable(false);
+  try {
+    expect(await fakeIds(alice, org1)).toBeUndefined();
+    expect(await fakeIds(owner, org2)).toBeUndefined();
+    expect((await catalog(admin, org1)).map((p) => p.provider)).not.toContain("model-fake");
+    expect(await codeOf(withOrgScope(org1, () => purposes.resolve(org1, "title")))).toBe(
+      "model.unconfigured",
+    );
+    for (const ref of [FAKE_1, FAKE_2, FAKE_EMBED]) {
+      expect(
+        await codeOf(withOrgScope(org1, () => registry.resolve(org1, ref, { kind: "callable" }))),
+      ).toBe("agent.model_unavailable");
+    }
+    await expect(
+      withOrgScope(org1, () =>
+        embed(
+          { model: FAKE_EMBED.model, input: ["paused"] },
+          { signal: new AbortController().signal },
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "agent.model_unavailable" });
+    await ok(owner, "POST", message, { text: "echo:after pause" });
+    await waitForTerminal(db, conv, 2, 20_000);
+    const events = (await eventsOf(db, conv)).slice(before.length);
+    expect(ofType(events, "model_call")).toEqual([]);
+    expect(ofType(events, "run_failed")).toMatchObject([
+      { payload: { error: { code: "run.model_unavailable" } } },
+    ]);
+    const fallbackEvents = await runOnce(org1, fallback);
+    expect(ofType(fallbackEvents, "run_finished")).toHaveLength(1);
+    expect(ofType(fallbackEvents, "model_call")).toMatchObject([
+      { payload: { provider: "model-copy-fail", model: "cf-1", fallback: true } },
+    ]);
+  } finally {
+    await setAvailable(true);
+  }
+  expect(await fakeIds(alice, org1)).toEqual(["fake-1", "fake-embed"]);
+  expect(await storedIds(org1)).toEqual(["fake-2"]);
+  expect(await codeOf(withOrgScope(org1, () => registry.resolve(org1, FAKE_2)))).toBe(
+    "agent.model_unavailable",
+  );
+  expect(await withOrgScope(org1, () => purposes.resolve(org1, "title"))).toMatchObject({
+    model: FAKE_1,
   });
 });

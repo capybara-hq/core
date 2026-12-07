@@ -496,3 +496,99 @@ describe("file-preview@1 for library files", () => {
     ).toBe(404);
   });
 });
+
+it("hides a paused platform provider from list and dispatch and restores saved previewer order", async () => {
+  await accountsFor(db).createLocal({
+    login: "preview-admin",
+    password: PW,
+    displayName: "Platform Admin",
+    superAdmin: true,
+  });
+  const platformAdmin = await session(k, "preview-admin");
+  const setAvailable = async (enabled: boolean) => {
+    const changed = await platformAdmin({
+      method: "PUT",
+      url: "/api/v1/admin/capability-availability/file-preview/preview-fake",
+      payload: { enabled },
+    });
+    expect(changed.statusCode, changed.body).toBe(200);
+  };
+  await enable();
+  const docx = await deliver("a.docx", Buffer.from("PK"), DOCX);
+  const url = `/api/v1/orgs/${orgId}/file-previewers`;
+  const put = await owner({
+    method: "PUT",
+    url,
+    payload: {
+      items: [
+        { plugin: "preview-fake", id: "docx-page", disabled: false },
+        { plugin: "preview-fake", id: "html-page", disabled: true },
+        { plugin: "preview-fake", id: "docx", disabled: false },
+      ],
+    },
+  });
+  expect(put.statusCode, put.body).toBe(200);
+  expect((await preview(docx, "docx")).statusCode).toBe(200);
+
+  const libraryId = await seedLibraryFile(
+    k.app,
+    orgId,
+    ownerId,
+    { name: "paused.docx", bytes: Buffer.from("PK"), contentType: DOCX },
+    { status: "ready" },
+  );
+  const minted = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/ui/embeds/preview-fake/docx-embed/token`,
+    payload: { fileId: libraryId },
+  });
+  expect(minted.statusCode, minted.body).toBe(200);
+  const { token } = minted.json() as { token: string };
+  const embedClaims = () =>
+    k.http.inject({
+      method: "GET",
+      url: "/plugins/preview-fake/ui/claims",
+      headers: { authorization: `Bearer ${token}` },
+    });
+  expect((await embedClaims()).statusCode).toBe(200);
+
+  await setAvailable(false);
+  try {
+    const availability = await platformAdmin({
+      method: "GET",
+      url: "/api/v1/admin/capability-availability/file-preview",
+    });
+    expect(availability.statusCode, availability.body).toBe(200);
+    expect(availability.json().providers).toContainEqual({
+      point: "file-preview",
+      extension: "preview-fake",
+      enabled: false,
+      effective: false,
+    });
+    const read = await other({ method: "GET", url });
+    expect(read.statusCode, read.body).toBe(200);
+    expect(read.json()).toEqual({ items: [] });
+    expect((await previewers(docx)).body.previewers).toEqual([]);
+    expect(errCode(await preview(docx, "docx"))).toBe("ui.not_found");
+    const saved = await owner({ method: "PUT", url, payload: { items: [] } });
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(saved.json()).toEqual({ items: [] });
+    const revoked = await embedClaims();
+    expect(revoked.statusCode, revoked.body).toBe(401);
+    const prefix = `/api/v1/orgs/${orgId}/files/${libraryId}`;
+    const listed = await owner({ method: "GET", url: `${prefix}/previewers` });
+    expect(listed.json()).toEqual({ previewers: [] });
+    const rendered = await owner({
+      method: "GET",
+      url: `${prefix}/previews/preview-fake/docx?locale=en`,
+    });
+    expect(errCode(rendered)).toBe("ui.not_found");
+  } finally {
+    await setAvailable(true);
+  }
+  const restored = await other({ method: "GET", url });
+  expect(restored.json()).toEqual(put.json());
+  expect((await previewers(docx)).body.previewers.map((p) => p.id)).toEqual(["docx-page", "docx"]);
+  expect((await embedClaims()).statusCode).toBe(200);
+  expect((await preview(docx, "docx")).statusCode).toBe(200);
+});

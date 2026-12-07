@@ -292,7 +292,8 @@ export class AdminController {
   /**
    * 模型供应商与模型（后台「模型」页）：每个供应商带状态，列模型失败的标 `error`，不影响其他供应商；
    * 一并返回价格表与币种（改价仍走 `PUT /admin/model-prices`）。Each provider carries its extension's
-   * display name (null when it has none); every model of the platform's list carries `disabled`
+   * display name (null when it has none) and `available: false` if paused; every model of the
+   * platform's list carries `disabled`
    * (the platform's disabled list, spec B §5.3).
    */
   @Get("models")

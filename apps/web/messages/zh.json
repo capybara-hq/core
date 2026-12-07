@@ -4406,6 +4406,7 @@
       "purposes": "用途默认"
     },
     "serviceStatus": {
+      "platformPaused": "已被平台停用",
       "modelCount": "{count, number} 个模型",
       "orgConfigured": "组织各自配置",
       "connectionFailed": "连接失败"
@@ -7063,6 +7064,7 @@
       "waitingForOrgAdmin": "等待组织管理员配置模型服务",
       "problem": {
         "listFailed": "{provider} 列模型失败（{cause}）",
+        "platformPaused": "{provider} 已被平台停用",
         "noChatModels": "{provider} 没有可用的对话模型",
         "separator": "；",
         "cause": {

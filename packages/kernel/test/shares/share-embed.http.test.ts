@@ -458,3 +458,41 @@ describe("share view previewers", () => {
     expect(r.statusCode, r.body).toBe(200);
   });
 });
+
+it("hides paused preview providers and refuses both new and previously issued share tokens", async () => {
+  await accountsFor(db).createLocal({
+    login: "share-preview-admin",
+    password: PW,
+    displayName: "Platform Admin",
+    superAdmin: true,
+  });
+  const admin = await session(k, "share-preview-admin");
+  const setAvailable = async (enabled: boolean) => {
+    const r = await admin({
+      method: "PUT",
+      url: "/api/v1/admin/capability-availability/file-preview/preview-fake",
+      payload: { enabled },
+    });
+    expect(r.statusCode, r.body).toBe(200);
+  };
+  const s = await share(await deliver("a.docx", "PK", DOCX));
+  const granted = await mint(s.code, "docx-page");
+  expect(granted.statusCode, granted.body).toBe(200);
+  const { token } = granted.json() as Minted;
+  await setAvailable(false);
+  try {
+    const meta = await k.http.inject({ method: "GET", url: base(s.code) });
+    expect(meta.json()).toMatchObject({ previewers: [] });
+    const rendered = await k.http.inject({
+      method: "GET",
+      url: `${base(s.code)}/previews/preview-fake/docx`,
+    });
+    expect(errCode(rendered)).toBe("ui.not_found");
+    expect(errCode(await mint(s.code, "docx-page"))).toBe("ui.not_found");
+    expect(await verify(token)).toBeNull();
+    expect((await claimsRoute(token)).statusCode).toBe(401);
+  } finally {
+    await setAvailable(true);
+  }
+  expect((await mint(s.code, "docx-page")).statusCode).toBe(200);
+});

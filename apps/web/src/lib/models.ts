@@ -42,6 +42,8 @@ interface ModelProviderStatus<State> {
   icon?: string | null;
   plugin: string;
   status: State;
+  /** False in the platform inventory when the platform administrator paused this provider. */
+  available?: false;
   /** The kernel’s diagnostic for a failed list. */
   error?: string;
   models: AdminModelInfo[];

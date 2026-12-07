@@ -133,7 +133,7 @@ function ModelsBody({
 }) {
   const t = useTranslations("models");
   const qc = useQueryClient();
-  const okProviders = data.providers.filter((p) => p.status === "ok");
+  const okProviders = data.providers.filter((p) => p.status === "ok" && p.available !== false);
   // The answer is the saved purpose: it replaces that purpose in the cache (a functional update:
   // the ActionRow saves several purposes at once). The current org's purposes show the deployment
   // default, so they are read again.

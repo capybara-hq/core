@@ -933,3 +933,45 @@ describe("file-preview@1 for skill files", () => {
     }
   });
 });
+
+it("does not list, render or mint tokens for skill files through a paused provider", async () => {
+  await accountsFor(db).createLocal({
+    login: "skill-preview-admin",
+    password: PW,
+    displayName: "Platform Admin",
+    superAdmin: true,
+  });
+  const admin = await session(k, "skill-preview-admin");
+  const setAvailable = async (enabled: boolean) => {
+    const r = await admin({
+      method: "PUT",
+      url: "/api/v1/admin/capability-availability/file-preview/preview-fake",
+      payload: { enabled },
+    });
+    expect(r.statusCode, r.body).toBe(200);
+  };
+  await enablePreviewFake();
+  const skill = await seedOrgSkill("docs", [
+    { "SKILL.md": skillMd("docs", "x"), "a.docx": DOCX_BYTES },
+  ]);
+  const list = () => member({ method: "GET", url: previewersUrl(skill.id, "a.docx") });
+  const render = () => member({ method: "GET", url: previewUrl(skill.id, "docx", "a.docx") });
+  const mint = () =>
+    member({
+      method: "POST",
+      url: tokenUrl(),
+      payload: { skillId: skill.id, path: "a.docx" },
+    });
+  const restored = (await list()).json();
+  await setAvailable(false);
+  try {
+    expect((await list()).json()).toEqual({ previewers: [] });
+    expect((await render()).statusCode).toBe(404);
+    expect((await mint()).statusCode).toBe(404);
+  } finally {
+    await setAvailable(true);
+  }
+  expect((await list()).json()).toEqual(restored);
+  expect((await render()).statusCode).toBe(200);
+  expect((await mint()).statusCode).toBe(200);
+});

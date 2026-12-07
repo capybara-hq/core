@@ -597,7 +597,11 @@ export class CatalogRequestsService {
       this.providers.catalog(orgId),
       this.providers.listWithStatus(),
     ]);
-    return { models: modelListingOf(org), platformModels: modelListingOf(platform), loaded };
+    return {
+      models: modelListingOf(org),
+      platformModels: modelListingOf(platform.filter((p) => p.available !== false)),
+      loaded,
+    };
   }
 
   /** The extensions loaded on this replica (a config-declared one has no install row). */
