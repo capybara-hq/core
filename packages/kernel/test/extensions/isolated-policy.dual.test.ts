@@ -6,13 +6,10 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { defineExtension, staticManifestOf } from "@capybara-hq/plugin-sdk";
 import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
-import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, KERNEL_FIXTURE_TRUST, startKernelApp } from "../../src/app.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
-import { ExtensionAdmin } from "../../src/extensions/admin-view.js";
 import { ExtensionBlobs } from "../../src/extensions/blobs.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
@@ -60,16 +57,7 @@ it("both replicas enforce an approved policy through startup, reclassification a
         await grantPackageRevision(cli.app as never, artifact, { host: "not_configured" });
       });
     await install(isolated);
-    // Enabling an untrusted policy revision is refused at enable time; set desired_state directly
-    // to exercise replica startup fail-closed against an already-enabled reclassified row.
-    await expect(
-      asPlatform("refuse enabling isolated policy revision", () => cli.ops.enable(name, null)),
-    ).rejects.toMatchObject({ code: "extension.admission_refused", status: 409 });
-    await db
-      .updateTable("extension_installs")
-      .set({ desired_state: "enabled", enabled_at: sql<Date>`now()` as unknown as Date })
-      .where("name", "=", name)
-      .execute();
+    await asPlatform("test deployment policy enablement", () => cli.ops.enable(name, null));
     await db.insertInto("orgs").values({ id: orgId, name: "Policy org", slug: "policy" }).execute();
     await withOrgScope(orgId, () =>
       db
@@ -142,33 +130,19 @@ it("both replicas enforce an approved policy through startup, reclassification a
         return original(revision);
       });
     });
-    const firstReplica = apps[0];
-    if (!firstReplica) throw new Error("Expected first replica");
-    // Skip only the discarded post-commit admin view on `firstReplica` (which shares its spied
-    // `ExtensionBlobs`), so `enable` returns right after committing `desired_state = "enabled"`
-    // and `sync` records only each replica's `ExtensionHost` load.
-    const adminView = vi
-      .spyOn(firstReplica.get(ExtensionAdmin), "get")
-      .mockResolvedValueOnce({} as never);
+    await asPlatform("enable policy while replicas load it", () => cli.ops.enable(name, null));
+    const warming = converge();
     try {
-      await asPlatform("enable policy while replicas load it", () =>
-        firstReplica.get(ExtensionAdminOps).enable(name, null),
+      await vi.waitFor(
+        () => {
+          for (const call of sync) expect(call).toHaveBeenCalled();
+        },
+        { timeout: 10_000 },
       );
-      const warming = converge();
-      try {
-        await vi.waitFor(
-          () => {
-            for (const call of sync) expect(call).toHaveBeenCalled();
-          },
-          { timeout: 10_000 },
-        );
-        await assertUnavailable();
-      } finally {
-        resumeSync();
-        await warming;
-      }
+      await assertUnavailable();
     } finally {
-      adminView.mockRestore();
+      resumeSync();
+      await warming;
       for (const call of sync) call.mockRestore();
     }
     for (const result of await outcomes()) {

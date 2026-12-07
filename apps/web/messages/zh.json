@@ -325,7 +325,7 @@
       "package_not_found": "扩展包不存在，请重新上传。",
       "name_mismatch": "扩展包里的扩展名与目标不符。",
       "downgrade_unsupported": "不能降级到这个版本：它有尚未执行的迁移。",
-      "admission_refused": "这个扩展版本未通过信任准入。请先审阅并批准该修订，或从市场导入已验证的版本。",
+      "admission_refused": "这个扩展版本未通过信任准入，不能安装或启用。请从市场导入已验证的版本。",
       "not_disabled": "请先停用再卸载。",
       "db_login_not_ready": "该扩展的数据库登录尚未就绪。",
       "db_login_unavailable": "只有分离数据库角色模式才管理扩展的数据库登录。",

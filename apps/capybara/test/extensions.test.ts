@@ -18,7 +18,6 @@ import { grantDeclaredRevision } from "../../../packages/kernel/test/helpers/app
 import {
   legacyTgz,
   lifePkg,
-  pluginTgz,
   writeStaticReviewFixture,
 } from "../../../packages/kernel/test/helpers/plugin-packages.js";
 import { parseInstallTarget } from "../src/commands/extensions.js";
@@ -231,24 +230,7 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
     rd = await startTestRedis();
     work = await mkdtemp(join(tmpdir(), "cli-plugins-"));
     tgzPath = join(work, "life-1.0.0.tgz");
-    // Tool-only extension (isolatable, no permissions.http) so real CLI enable admission admits it
-    // while host.no-isolation still requires server full-access acknowledgement at approve time.
-    await writeFile(
-      tgzPath,
-      await pluginTgz({
-        manifest: { name: "life", version: "1.0.0" },
-        extension: {
-          manifest: {
-            provides: [],
-            permissions: { tools: ["wait"] },
-          },
-          entry: [
-            'import { defineExtension } from "@capybara-hq/plugin-sdk";',
-            'export default defineExtension({ name: "life", version: "1.0.0", sdk: "^0.1.0-rc.0", provides: [], permissions: { tools: ["wait"] }, setup() {} });',
-          ].join("\n"),
-        },
-      }),
-    );
+    await writeFile(tgzPath, await lifePkg({ version: "1.0.0" }));
     const config = KernelConfigSchema.parse({
       db: { url: pg.url, poolMax: 3 },
       redis: { url: rd.url },
@@ -341,7 +323,7 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
 
     const enable = await cli(["extensions", "enable", "life"]);
     expect(enable.code, enable.stderr).toBe(0);
-    expect(enable.stdout).not.toContain("capybara extensions approve life");
+    expect(enable.stdout).toContain("capybara extensions approve life");
     // a review that cannot be read (the package digest not recorded yet): nothing recorded
     const digestDb = createDb(pg.url, 1);
     try {
@@ -449,56 +431,6 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
     } finally {
       const removed = await cli(["extensions", "uninstall", name]);
       expect(removed.code, removed.stderr).toBe(0);
-    }
-  });
-
-  it("refuses enable for a non-isolatable revision without changing state", async () => {
-    const secretsName = "enable-refused-secrets";
-    const secretsPath = join(work, `${secretsName}.tgz`);
-    await writeFile(
-      secretsPath,
-      await pluginTgz({
-        manifest: { name: secretsName, version: "1.0.0" },
-        extension: {
-          manifest: {
-            provides: [],
-            permissions: { secrets: true },
-          },
-          entry: [
-            'import { defineExtension } from "@capybara-hq/plugin-sdk";',
-            `export default defineExtension({ name: ${JSON.stringify(secretsName)}, version: "1.0.0", sdk: "^0.1.0-rc.0", provides: [], permissions: { secrets: true }, setup() {} });`,
-          ].join("\n"),
-        },
-      }),
-    );
-    const raw = createDb(pg.url, 1);
-    const db = kernelDb(raw);
-    try {
-      // Non-isolatable server capability: install (disabled) succeeds, enable is refused without mutating state.
-      const instSecrets = await cli(["extensions", "install", secretsPath, "--yes"]);
-      expect(instSecrets.code, instSecrets.stderr).toBe(0);
-      const enSecrets = await cli(["extensions", "enable", secretsName]);
-      expect(enSecrets.code).toBe(1);
-      expect(enSecrets.stderr).toContain("cannot run in the isolated tier");
-      expect(enSecrets.stderr).toContain(`capybara extensions approve ${secretsName}`);
-      expect(
-        await db
-          .selectFrom("extension_installs")
-          .select(["desired_state", "enabled_at"])
-          .where("name", "=", secretsName)
-          .executeTakeFirstOrThrow(),
-      ).toEqual({ desired_state: "disabled", enabled_at: null });
-      expect(
-        await db
-          .selectFrom("audit_events")
-          .select("action")
-          .where("action", "=", "extension.enabled")
-          .where("target", "=", secretsName)
-          .execute(),
-      ).toEqual([]);
-    } finally {
-      await raw.destroy();
-      await cli(["extensions", "uninstall", secretsName]);
     }
   });
 

@@ -714,10 +714,11 @@ export class ExtensionAdminOps {
 
   /**
    * Enable on the deployment (audit `extension.enabled`); no change when already enabled. Org
-   * enablement is unchanged. Runs the same trust-admission check (`installedExtensionTier` +
-   * `assertIsolatedSection` with the revision's live grant) as an install advancing a serving
-   * revision (`409 extension.admission_refused` without mutating state). Another enabled extension
-   * providing one of its single-provider extension points -> 409
+   * enablement is unchanged. Checks `installedExtensionTier` and refuses revisions that fail hard
+   * trust admission (`tier === "refused"`, e.g. missing official publisher proof, integrity
+   * mismatch, or invalid bootstrap pin) with `409 extension.admission_refused` without mutating
+   * state; revisions awaiting approval still enable and stay pending until approved. Another
+   * enabled extension providing one of its single-provider extension points -> 409
    * `extension.single_provider_enabled` (the super admin disables that one first; checked under the
    * point's lock, see {@link SingleProviderGuard}).
    */
@@ -933,7 +934,7 @@ export class ExtensionAdminOps {
         preloadedBytes,
         preloadedManifest,
         verifiedEvidence: enableOpts?.verifiedEvidence,
-        enforceIsolatedSection: true,
+        enforceIsolatedSection: false,
       });
       await this.singleProvider.assertFree(name, providesOf(row.section));
     }
@@ -1176,7 +1177,7 @@ export class ExtensionAdminOps {
     } catch (err) {
       throw new ApiError(
         "extension.admission_refused",
-        `Extension ${name} ${version} cannot run in the isolated tier: ${err instanceof Error ? err.message : String(err)}. Review and approve this revision first (capybara extensions approve ${name} --review-hash <hash>).`,
+        `Extension ${name} ${version} cannot run in the isolated tier: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }
