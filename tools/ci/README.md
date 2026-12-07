@@ -66,8 +66,9 @@ socket `/run/cil-docker/docker.sock` in the runner's `docker` group, data root, 
 containerd namespaces, no bridge), builds the `extension-runtime` target of
 `docker/kernel.Dockerfile` and loads it there, prepares the guard state directory, then runs the
 harness self-test (`packages/testing/test/isolation-load.container.test.ts` with
-`CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1`, so a missing profile fails instead of skipping) and the
-guard's container test, and the isolation-load `ci` profile with both arms at the profile's 5
+`CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1`, so a missing profile fails instead of skipping), the
+sandbox entry's diagnostics test (`isolation-sandbox-entry.container.test.ts`) and the guard's
+container test, and the isolation-load `ci` profile with both arms at the profile's 5
 minute steady window (the harness starts the guard and HAProxy itself, as production runs them;
 see [its README](../../packages/testing/src/isolation-load/README.md)). `report.md` goes to the
 job summary; the report, samples and kernel and Engine logs are the `isolation-load` artifact.
@@ -76,6 +77,7 @@ job summary; the report, samples and kernel and Engine logs are the `isolation-l
   `workflow_dispatch`, and PRs (not drafts) that touch
   `packages/kernel/src/extensions/isolated/**`, `packages/testing/src/isolation-load/**`,
   `packages/testing/fixtures/extensions/isolation-load-*/**`, `packages/testing/test/isolation-load*.ts`,
+  `packages/testing/test/isolation-sandbox-entry.container.test.ts`,
   `packages/testing/test/extension-engine-proxy.container.test.ts`, `docker/extension-engine-proxy/**`,
   `docker/compose.extension-isolation.yaml`, `docker/extension-sandbox-entry.mjs`,
   `docker/kernel.Dockerfile` or the workflow itself. GitHub applies the path filter directly.
