@@ -9,6 +9,8 @@ export const AUDIT_ACTION_KEYS: Readonly<Record<string, string>> = {
   "account.created": "accountCreated",
   "account.updated": "accountUpdated",
   "account.profile_updated": "accountProfileUpdated",
+  "account.token_created": "accountTokenCreated",
+  "account.token_revoked": "accountTokenRevoked",
   "data_erasure.external_verified": "erasureExternalVerified",
   "auth.app_authorized": "authAppAuthorized",
   "auth.app_signed_in": "authAppSignedIn",
@@ -265,6 +267,8 @@ const AREA_SCOPES: Readonly<Record<string, AuditActionScope>> = {
 export const AUDIT_ACTION_SCOPES: Readonly<Record<string, AuditActionScope>> = {
   "account.updated": "platform",
   "account.profile_updated": "platform",
+  "account.token_created": "platform",
+  "account.token_revoked": "platform",
   "account.initial_password_shown": "org",
   "catalog.imported": "platform",
   "catalog.shown_changed": "platform",

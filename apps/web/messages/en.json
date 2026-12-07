@@ -4960,6 +4960,8 @@
         "accountCreated": "Created an account",
         "accountUpdated": "Updated an account",
         "accountProfileUpdated": "Edited their profile",
+        "accountTokenCreated": "Created a personal access token",
+        "accountTokenRevoked": "Revoked a personal access token",
         "erasureExternalVerified": "Verified external cleanup for an erasure request",
         "authAppAuthorized": "Allowed an app to sign in",
         "authAppSignedIn": "An app signed in",
