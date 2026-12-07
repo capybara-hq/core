@@ -153,10 +153,12 @@ finding): a check nobody can trace to a rule cannot be judged when it is merged 
   **`bootstrap-publisher`** verifies both npm registry and GitHub workflow attestations against
   the bundled Sigstore root and npm publish keys, bound to the exact package, version and
   checked tarball SHA-512. Network and write modes print each verified evidence digest for
-  pin review and fail on unavailable or invalid proof. CI runs the network check by diff when
-  pins, the verifier or bundled trust material change, and on every push to main. Plain
-  `check:bootstrap` remains offline. Startup uses the reviewed pins without fetching publisher
-  evidence.
+  pin review and fail on unavailable or invalid proof. A registry response with only one required
+  attestation gets up to three attempts with backoff. Both attestations must verify from a single
+  response. If the count check fails, the error lists the counts and observed predicate types.
+  CI runs the network check by diff when pins, the verifier or bundled trust material change,
+  and on every push to main. Plain `check:bootstrap` remains offline. Startup uses the reviewed
+  pins without fetching publisher evidence.
 
 - `check:sigstore-root` (full on the weekly workflow and manual dispatch, outside the PR gate) verifies the
   current TUF targets and compares them with the bundled anchors. The check fails when any required

@@ -9,7 +9,10 @@ import {
 } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { LookupFn, NetPolicy } from "../../src/net/public-address.js";
-import { verifyOfficialPublisher } from "../../src/packages/official-publisher.js";
+import {
+  fetchOfficialPublisher,
+  verifyOfficialPublisher,
+} from "../../src/packages/official-publisher.js";
 import {
   fetchProvenance,
   parseAttestations,
@@ -227,6 +230,91 @@ describe("official npm publisher proof", () => {
     integrity:
       "sha512-J0bhmRafIoifcZsI6ESTTKClZMSN/cPLVFKfVBIjGTzhGcZobAuTY5+m+j3zMeZCQcEzirBhtF3t76KpslWTZg==",
   };
+
+  async function withAttestationResponses(
+    first: { status?: number; body: unknown },
+    check: (fetchProof: () => ReturnType<typeof fetchOfficialPublisher>) => Promise<void>,
+    next = first,
+  ) {
+    let requests = 0;
+    const registry = createServer((_req, res) => {
+      const response = requests === 0 ? first : next;
+      requests += 1;
+      res.writeHead(response.status ?? 200, { "content-type": "application/json" });
+      res.end(JSON.stringify(response.body));
+    });
+    await new Promise<void>((resolve) => registry.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(registry.address() as AddressInfo).port}`;
+    const config = {
+      registry: url,
+      maxBytes: 1024 * 1024,
+      net: trusting(url),
+      retryIncompleteAttestations: true,
+    };
+    try {
+      await check(() => fetchOfficialPublisher(config, revision));
+      return requests;
+    } finally {
+      registry.closeAllConnections();
+      await new Promise<void>((resolve) => registry.close(() => resolve()));
+    }
+  }
+
+  it("retries an incomplete response and verifies both attestations from the next response", async () => {
+    const complete = readFixture();
+    const partial = { attestations: complete.attestations.slice(0, 1) };
+    const requests = await withAttestationResponses(
+      { body: partial },
+      async (fetchProof) => {
+        await expect(fetchProof()).resolves.toEqual(verifyOfficialPublisher(complete, revision));
+      },
+      { body: complete },
+    );
+    expect(requests).toBe(2);
+  });
+
+  it("reports the counts and observed types when all three attempts return incomplete evidence", async () => {
+    const publishType = "https://github.com/npm/attestation/tree/main/specs/publish/v0.1";
+    const publish = readFixture().attestations.find(
+      (attestation: { predicateType: string }) => attestation.predicateType === publishType,
+    );
+    const requests = await withAttestationResponses(
+      { body: { attestations: [publish] } },
+      async (fetchProof) => {
+        await expect(fetchProof()).rejects.toThrow(
+          `After 3 attempts: Expected one registry publish attestation and one workflow attestation (registry publish: 1, workflow: 0, predicateTypes: ["${publishType}"])`,
+        );
+      },
+    );
+    expect(requests).toBe(3);
+  });
+
+  it.each([
+    [404, {}, "the registry has no provenance for this version"],
+    [429, {}, "the registry answered HTTP 429 for the attestations"],
+    [200, { attestations: [] }, "registry publish: 0, workflow: 0, predicateTypes: []"],
+  ])("fails on HTTP %i with %j without retrying", async (status, body, error) => {
+    const requests = await withAttestationResponses({ status, body }, async (fetchProof) => {
+      await expect(fetchProof()).rejects.toThrow(error);
+    });
+    expect(requests).toBe(1);
+  });
+
+  it("does not retry a duplicate or an invalid signed attestation", async () => {
+    const duplicate = readFixture();
+    duplicate.attestations.push(duplicate.attestations[0]);
+    const duplicates = await withAttestationResponses({ body: duplicate }, async (fetchProof) => {
+      await expect(fetchProof()).rejects.toThrow(/registry publish: 2, workflow: 1/);
+    });
+    expect(duplicates).toBe(1);
+
+    const tampered = readFixture();
+    tampered.attestations[1].bundle.dsseEnvelope.signatures[0].sig = "AAAA";
+    const invalid = await withAttestationResponses({ body: tampered }, async (fetchProof) => {
+      await expect(fetchProof()).rejects.toThrow();
+    });
+    expect(invalid).toBe(1);
+  });
 
   it("verifies unenrolled-but-provenanced object-store-s3 offline", () => {
     const proof = verifyOfficialPublisher(readFixture(), revision);
