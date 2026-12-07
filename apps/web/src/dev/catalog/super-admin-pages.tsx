@@ -633,9 +633,67 @@ function seededSuper(page: SuperAdminPage): QueryClient {
   qc.setQueryData(deploymentRequestsQuery().queryKey, { requests: [] });
   qc.setQueryData(marketplacesQuery().queryKey, { offline: false, items: [] });
   qc.setQueryData(adminExtensionsQuery().queryKey, { extensions: EXTENSIONS, drainSeconds: 30 });
-  qc.setQueryData(catalogItemQuery(MODEL_ITEM).queryKey, MODEL_DETAIL);
-  // the package page's delete confirm reads whether its extension runs
-  qc.setQueryData(adminExtensionQuery(MODEL_EXT).queryKey, EXTENSIONS[0]);
+  const permissionTools = ["list_models", "inspect_model"];
+  const modelDetail: CatalogItemDetail =
+    page === "plugin-permissions"
+      ? {
+          ...MODEL_DETAIL,
+          versions: MODEL_DETAIL.versions.map((release) => {
+            const ext = release.manifest.extension;
+            if (!ext) return release;
+            return {
+              ...release,
+              manifest: {
+                ...release.manifest,
+                extension: {
+                  ...ext,
+                  manifest: {
+                    ...ext.manifest,
+                    permissions: {
+                      ...ext.manifest.permissions,
+                      tools: permissionTools,
+                      silentTools: [
+                        {
+                          covers: permissionTools,
+                          purpose: {
+                            en: "Read model details while configuring an agent.",
+                            zh: "配置智能体时读取模型详情。",
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            };
+          }),
+        }
+      : MODEL_DETAIL;
+  qc.setQueryData(catalogItemQuery(MODEL_ITEM).queryKey, modelDetail);
+  // The package page reads the extension's serving revision and its confirmed grants.
+  const modelExtension = EXTENSIONS[0];
+  qc.setQueryData(
+    adminExtensionQuery(MODEL_EXT).queryKey,
+    page === "plugin-permissions" && modelExtension
+      ? {
+          ...modelExtension,
+          permissions: [
+            ...modelExtension.permissions,
+            {
+              category: "silentTools",
+              sensitive: true,
+              items: permissionTools,
+              entries: permissionTools.map((value) => ({
+                value,
+                sensitive: true,
+                reason: "silent_tool" as const,
+                granted: value === "list_models",
+              })),
+            },
+          ],
+        }
+      : modelExtension,
+  );
   qc.setQueryData(adminComponentsQuery("skill").queryKey, { components: [] });
   qc.setQueryData(adminComponentsQuery("connector_template").queryKey, { components: [] });
   for (const name of [MODEL_EXT, DIRECTORY_EXT, SLACK]) {

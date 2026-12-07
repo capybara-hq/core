@@ -14,13 +14,14 @@ import AuditView from "../../app/(app)/settings/audit/view";
 import AutomationSettingsView from "../../app/(app)/settings/automations/view";
 import MembersView from "../../app/(app)/settings/members/view";
 import OrgModelsView from "../../app/(app)/settings/models/view";
+import SecuritySettingsView from "../../app/(app)/settings/security/view";
 import TokensView from "../../app/(app)/settings/tokens/view";
 import TrajectoriesView from "../../app/(app)/trajectories/view";
 import { pathLevel } from "../../components/shell/levels";
 import { type Session, SessionContext } from "../../components/shell/session";
 import type { AuditEvent, AuditPage } from "../../lib/admin";
 import { AUDIT_BLANK } from "../../lib/audit-filters";
-import type { OrgCatalogDetail, OrgCatalogItem } from "../../lib/catalog";
+import type { OrgCatalogDetail } from "../../lib/catalog";
 import type { ChannelConnection } from "../../lib/channels";
 import {
   EVAL_RUNS_PREFIX,
@@ -31,6 +32,7 @@ import {
 } from "../../lib/evals";
 import type { OrgExtension } from "../../lib/extensions";
 import { INVITES_PREFIX, type Invitation, MEMBER_BLANK, type Member } from "../../lib/members";
+import type { OrgSecurityView } from "../../lib/org-security";
 import type { ServiceToken } from "../../lib/orgs";
 import {
   NO_FILTERS,
@@ -70,6 +72,7 @@ import {
   orgAuditActorsQuery,
   orgAuditQuery,
   orgPurposesQuery,
+  orgSecurityQuery,
   pluginInstallsQuery,
   serviceTokensQuery,
 } from "../../lib/query/settings";
@@ -393,6 +396,36 @@ const RESULT_ROWS: EvalResultRow[] = (
 const FIRST = <F extends PagedFilters>(blank: F): PagedArgs<F> =>
   pagedArgsOf(pagedUrlOf({}, blank));
 
+const LARK_TOOL_DEFAULTS = { list_messages: "allow", send_message: "ask" } as const;
+const SECURITY: OrgSecurityView = {
+  revision: "1".repeat(64),
+  allowedProfiles: {
+    configured: null,
+    platform: ["request-approval"],
+    effective: ["request-approval"],
+    source: "db",
+  },
+  projectReach: {
+    configured: null,
+    platform: "paths",
+    effective: "paths",
+    source: "db",
+    limitingLayer: "platform",
+  },
+  gitPushDenials: [],
+  items: Object.entries(LARK_TOOL_DEFAULTS).map(([tool, defaultPolicy]) => ({
+    toolKey: `plugin__lark__${tool}`,
+    source: "extension",
+    defaultPolicy,
+    policy: "allow",
+    unattendedPolicy: "allow",
+  })),
+  page: 1,
+  size: 20,
+  total: Object.keys(LARK_TOOL_DEFAULTS).length,
+  totalCapped: false,
+};
+
 function seededAdmin(page: AdminPage): QueryClient {
   const qc = seeded();
   // the gate reads the session from the cache: an admin, not the member of the member pages
@@ -426,8 +459,28 @@ function seededAdmin(page: AdminPage): QueryClient {
     firstPage(AUTOMATIONS),
   );
   qc.setQueryData(orgExtensionsQuery(ORG).queryKey, {
-    extensions: [...EXTENSIONS, DEPLOYMENT_EXTENSION, SLACK_ORG_EXTENSION],
+    extensions: [
+      ...EXTENSIONS.map((extension) => {
+        if (page !== "plugin-permissions" || extension.plugin !== "lark") return extension;
+        const items = Object.keys(LARK_TOOL_DEFAULTS);
+        return {
+          ...extension,
+          toolDefaults: LARK_TOOL_DEFAULTS,
+          permissions: [
+            {
+              category: "tools",
+              sensitive: true,
+              items,
+              entries: items.map((value) => ({ value, sensitive: true, reason: "tools" as const })),
+            },
+          ],
+        };
+      }),
+      DEPLOYMENT_EXTENSION,
+      SLACK_ORG_EXTENSION,
+    ],
   });
+  qc.setQueryData(orgSecurityQuery(ORG, FIRST(NO_FILTERS)).queryKey, SECURITY);
   qc.setQueryData(orgExtensionOverridesQuery(ORG, SLACK).queryKey, SLACK_ORG_OVERRIDES);
   qc.setQueryData(directoryStateQuery(ORG, SLACK).queryKey, SLACK_ORG_SYNC);
   const lark = PLUGIN_CATALOG.find((i) => i.id === DETAIL_ITEM);
@@ -488,6 +541,8 @@ const ROUTE: Record<AdminPage, string> = {
   appearance: "/settings/appearance",
   models: "/settings/models",
   plugin: `/plugins/${DETAIL_ITEM}`,
+  "plugin-permissions": `/plugins/${DETAIL_ITEM}`,
+  security: "/settings/security",
   extension: "/plugins/extensions/lark",
   "deployment-extension": "/plugins/extensions/directory-sso",
   "slack-extension": `/plugins/extensions/${SLACK}`,
@@ -520,6 +575,10 @@ function Page({ page }: { page: AdminPage }) {
       return <OrgModelsView />;
     case "plugin":
       return <PluginItemView itemId={DETAIL_ITEM} />;
+    case "plugin-permissions":
+      return <PluginItemView itemId={DETAIL_ITEM} tab="permissions" />;
+    case "security":
+      return <SecuritySettingsView initial={pagedUrlOf({}, NO_FILTERS)} />;
     case "extension":
       // the plugin's extension is configured on its own page (the plugin page has no extension tab)
       return <DeploymentExtensionView name="lark" />;

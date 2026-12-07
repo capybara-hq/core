@@ -77,6 +77,8 @@ export const PAGE_ROUTES = [
   // the Plugins surface's detail: a package's overview, its extension's page, a deployment
   // extension's page
   "pages/org-plugin",
+  "pages/org-plugin-permissions",
+  "pages/org-security",
   "pages/org-extension",
   "pages/plugin-full-access-disclosure",
   "pages/org-deployment-extension",
