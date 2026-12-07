@@ -19,6 +19,7 @@ import { canonicalJson } from "../extensions/config-hash.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { deepFreeze } from "../extensions/hooks.js";
+import { ExtensionUnloadedError, RegistrationWithdrawnError } from "../extensions/inflight.js";
 import { PluginGuides } from "../extensions/plugin-guides.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -109,6 +110,10 @@ const REASONS = {
   unregistered: text(
     "This check needs a newer version of the plugin.",
     "这项检查需要更新版本的插件。",
+  ),
+  withdrawn: text(
+    "The permission for this check was revoked while it was running.",
+    "这项检查运行时，其权限已被撤销。",
   ),
   otherPlace: text("This check does not apply on this page.", "这项检查不适用于本页面。"),
   failed: text("The check failed to run; retry later.", "检查运行失败，请稍后重试。"),
@@ -770,6 +775,12 @@ export class SetupChecksService {
     }
     if (answer === "unloaded") return { status: "unknown", reason: REASONS.notRunning(p.plugin) };
     if ("error" in answer) {
+      if (answer.error instanceof RegistrationWithdrawnError) {
+        return { status: "unknown", reason: REASONS.withdrawn };
+      }
+      if (answer.error instanceof ExtensionUnloadedError) {
+        return { status: "unknown", reason: REASONS.notRunning(p.plugin) };
+      }
       this.log.warn("setup check failed", {
         ...fields,
         error: describeCheckError(answer.error, redact),

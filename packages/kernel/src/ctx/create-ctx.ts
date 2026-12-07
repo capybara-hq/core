@@ -998,6 +998,26 @@ export function createExtensionContext(
     (perms.ui?.views ?? []).includes(id)
       ? `${UI_VIEW_KEY_PREFIX}${id}`
       : `${UI_COMPONENT_KEY_PREFIX}${id}`;
+  /** Keep the originating instance and operation keys with each registered UI callback. */
+  const trackUi = <A extends { signal: AbortSignal }, R>(
+    fn: (args: A) => Promise<R>,
+    ownerKey: string,
+    operationKey?: string,
+  ): ((args: A) => Promise<R>) => {
+    const keys = operationKey === undefined ? [ownerKey] : [ownerKey, operationKey];
+    return gate(
+      (args: A) =>
+        inflight.run(
+          args.signal,
+          (signal) => {
+            signal.throwIfAborted();
+            return fn({ ...args, signal });
+          },
+          keys,
+        ),
+      ownerKey,
+    );
+  };
   /** The instance's signal, also aborted when `key` is revoked or the lease is fenced. */
   const leaseSignal = (key: string): AbortSignal =>
     lease ? AbortSignal.any([lifecycle.signal, lease.signal(key)]) : lifecycle.signal;
@@ -1699,7 +1719,13 @@ export function createExtensionContext(
         key.startsWith("permissions.tools:") ||
         key.startsWith("permissions.hooks:") ||
         key.startsWith(POLICY_HOOK_KEY_PREFIX) ||
-        key.startsWith("provides:")
+        key.startsWith("provides:") ||
+        key.startsWith(SETUP_CHECK_KEY_PREFIX) ||
+        key.startsWith(UI_VIEW_KEY_PREFIX) ||
+        key.startsWith(UI_COMPONENT_KEY_PREFIX) ||
+        key.startsWith("ui.action:") ||
+        key.startsWith("ui.query:") ||
+        key.startsWith(DEVICE_HOST_KEY_PREFIX)
       ) {
         aborted.push(key);
       }
@@ -2055,7 +2081,7 @@ export function createExtensionContext(
     },
     ui: {
       view(id, render) {
-        const gated = typeof render === "function" ? gate(render, uiViewKey(id)) : render;
+        const gated = typeof render === "function" ? trackUi(render, uiViewKey(id)) : render;
         uiReg.view(id, gated);
         ledger.add({
           kind: "ui.view",
@@ -2066,7 +2092,10 @@ export function createExtensionContext(
         });
       },
       action(id, handler) {
-        const gated = typeof handler === "function" ? gate(handler, uiViewKey(id)) : handler;
+        const gated =
+          typeof handler === "function"
+            ? trackUi(handler, uiViewKey(id), `ui.action:${id}`)
+            : handler;
         uiReg.action(id, gated);
         ledger.add({
           kind: "ui.action",
@@ -2079,7 +2108,7 @@ export function createExtensionContext(
       query(id, handler) {
         const gated =
           typeof handler === "function"
-            ? gate(handler, `${UI_COMPONENT_KEY_PREFIX}${id}`)
+            ? trackUi(handler, `${UI_COMPONENT_KEY_PREFIX}${id}`, `ui.query:${id}`)
             : handler;
         uiReg.query(id, gated);
         ledger.add({

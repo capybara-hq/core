@@ -4,10 +4,14 @@ import type {
   SetupCheckText,
   SetupGuidePlace,
 } from "@capybara-hq/plugin-sdk";
-import { SETUP_CHECK_ID_RE, SETUP_GUIDE_PLACES } from "@capybara-hq/plugin-sdk";
+import {
+  SETUP_CHECK_ID_RE,
+  SETUP_CHECK_KEY_PREFIX,
+  SETUP_GUIDE_PLACES,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { RegisteredSetupCheck } from "../ctx/create-ctx.js";
-import type { InflightTracker } from "../extensions/inflight.js";
+import type { KeyedInflight } from "../extensions/inflight.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 
 /**
@@ -61,7 +65,7 @@ export type ResolvedSetupCheck =
       id: string;
       place: SetupGuidePlace;
       run: RegisteredSetupCheck["run"];
-      inflight: InflightTracker;
+      inflight: KeyedInflight;
       /** The instance's `ctx.signal` (aborted when the instance is revoked). */
       signal: AbortSignal;
       version: string;
@@ -125,7 +129,7 @@ export class SetupCheckRegistry {
       id,
       place: c.place,
       run: c.run,
-      inflight: inst.inflight,
+      inflight: inst.inflight.keyed([`${SETUP_CHECK_KEY_PREFIX}${id}`]),
       signal: inst.signal,
       version: inst.version,
       generation: inst.generation,

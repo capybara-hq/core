@@ -1,4 +1,5 @@
 import {
+  DEVICE_HOST_KEY_PREFIX,
   DEVICE_SERVICE_EVENT_MAX_BODY,
   DEVICE_SERVICE_ID_RE,
   type DeviceAccessCtx,
@@ -488,7 +489,11 @@ export class ServiceEvents {
       body: new Uint8Array(body),
       seq,
     };
-    await instance.inflight.run(signal, (s) => callWithin(() => handler(event), s));
+    // Withdrawal ends this attempt without advancing its cursor, so delivery can retry. The
+    // callback has no signal and may still finish, but lease checks refuse its withdrawn authority.
+    await instance.inflight.run(signal, (s) => callWithin(() => handler(event), s), [
+      `${DEVICE_HOST_KEY_PREFIX}${d.service}`,
+    ]);
     await this.markDelivered(d, seq);
   }
 
