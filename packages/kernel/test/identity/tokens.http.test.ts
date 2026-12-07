@@ -112,6 +112,33 @@ async function makeSvc(req: Req, orgId: string, role = "member") {
   return res.json() as { token: string; record: { id: string } };
 }
 
+it("requires recent authentication to issue an org service token", async () => {
+  const req = await session("owner");
+  const id = await createOrg(req);
+  await db
+    .updateTable("sessions")
+    .set({ authenticated_at: sql<Date>`now() - interval '10 minutes'` })
+    .where("account_id", "=", owner.id)
+    .execute();
+  const url = `/api/v1/orgs/${id}/service-tokens`;
+  const issue = () => req({ method: "POST", url, payload: { name: "Backup", role: "member" } });
+  const stale = await issue();
+  expect(stale.statusCode).toBe(403);
+  expect(errCode(stale)).toBe("auth.reauth_required");
+  const listed = await req({ method: "GET", url });
+  expect(listed.json()).toEqual({ tokens: [] });
+  expect(
+    (
+      await req({
+        method: "POST",
+        url: "/api/v1/auth/reauth",
+        payload: { password: PW },
+      })
+    ).statusCode,
+  ).toBe(200);
+  expect((await issue()).statusCode).toBe(201);
+});
+
 describe("个人访问令牌", () => {
   it("expiresAt 必须是完整 ISO datetime 字符串（PAT 与服务令牌）", async () => {
     const req = await session("owner");
