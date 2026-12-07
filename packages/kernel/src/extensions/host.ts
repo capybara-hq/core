@@ -4355,6 +4355,7 @@ export class ExtensionHost {
     inflight: InflightTracker;
     generation: number;
     silent(name: string): boolean;
+    confirmSilent(): Promise<boolean>;
     /** Registered by an isolated instance: its input schema came from an untrusted child. */
     isolated?: true;
   }[] {
@@ -4368,6 +4369,12 @@ export class ExtensionHost {
         inflight: i.inflight,
         generation: i.generation,
         silent: (name: string) => name === t.spec.name && this.silentTool(i, name),
+        confirmSilent: async () =>
+          !this.closed &&
+          this.registry.current(i.name) === i &&
+          (await i.confirmSilentTool(t.spec.name)) &&
+          !this.closed &&
+          this.registry.current(i.name) === i,
       })),
     );
   }

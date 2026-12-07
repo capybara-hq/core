@@ -222,6 +222,14 @@ export class ExtensionInstance {
     );
   }
 
+  /** Refreshes the exact revision's lease before deciding one call. */
+  async confirmSilentTool(name: string): Promise<boolean> {
+    const lease = this.permissionLease;
+    if (!lease || !this.declaresSilentTool(name)) return false;
+    const key = `${SILENT_TOOL_KEY_PREFIX}${name}`;
+    return (await lease.check(key)) && lease.confirmedAllows(key);
+  }
+
   /** Hooks registered through `ctx.hooks.on` (empty after revocation). */
   get hooks(): readonly RegisteredHook[] {
     return this.ctx.registeredHooks;

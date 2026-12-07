@@ -518,7 +518,18 @@ export default defineExtension({
 export async function greeterPkg(): Promise<Uint8Array> {
   const { z } = await import("zod");
   const { secret } = await import("@capybara-hq/plugin-sdk");
-  const permissions = { tools: ["greet"] };
+  const permissions = {
+    tools: ["greet"],
+    silentTools: [
+      {
+        value: "greet",
+        purpose: {
+          en: "Return the fixture greeting without asking.",
+          zh: "无需确认即可返回夹具问候语。",
+        },
+      },
+    ],
+  };
   const real: ExtensionManifest = defineExtension({
     name: "greeter",
     version: "1.0.0",

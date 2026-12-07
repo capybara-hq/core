@@ -47,7 +47,8 @@ test("admin extensions: import the plugin tgz -> review (acknowledge sensitive i
   });
   await expect(review).toBeVisible();
   await expect(review.getByText(zh.extensions.review.reason.tools)).toBeVisible();
-  await expect(review.getByText("· greet")).toBeVisible();
+  // The review lists the tool's registration and its silent invocation separately.
+  await expect(review.getByText("· greet", { exact: true })).toHaveCount(2);
 
   // 3. Confirm requires both the sensitive permission acknowledgement and server full access.
   const confirm = page.getByRole("button", { name: zh.catalog.admin.review.confirm });

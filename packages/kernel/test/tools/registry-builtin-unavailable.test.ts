@@ -91,6 +91,7 @@ describe("extension tools of an isolated instance", () => {
       inflight: {} as never,
       generation: 1,
       silent: () => false,
+      confirmSilent: async () => false,
       ...(isolated && { isolated: true as const }),
     });
     const registry = new ToolRegistry(
@@ -145,6 +146,7 @@ describe.each([false, true])("extension tool default policy with isolated=%s", (
               inflight: {} as never,
               generation,
               silent,
+              confirmSilent: async () => granted,
               ...(isolated && { isolated: true as const }),
             },
           ],
@@ -163,10 +165,12 @@ describe.each([false, true])("extension tool default policy with isolated=%s", (
 
       const [resolved] = tools;
       if (expected === "allow" && resolved) {
-        expect(resolved.silentGeneration).toBe(generation);
-        expect(registry.handler(resolved.source, resolved.silentGeneration)).toBeDefined();
+        expect(resolved.silentDefault?.generation).toBe(generation);
+        expect(registry.handler(resolved.source, resolved.silentDefault?.generation)).toBeDefined();
         generation += 1;
-        expect(registry.handler(resolved.source, resolved.silentGeneration)).toBeUndefined();
+        expect(
+          registry.handler(resolved.source, resolved.silentDefault?.generation),
+        ).toBeUndefined();
       }
     },
   );

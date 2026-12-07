@@ -325,8 +325,8 @@ export interface ResolvedTool {
   /** sha256(canonical spec) 前 16 位。 */
   specHash: string;
   defaultPolicy: ToolPolicy;
-  /** A silent default applies only to the loaded generation whose lease was checked. */
-  silentGeneration?: number;
+  /** The exact registration whose lease must be confirmed for each silent decision. */
+  silentDefault?: { generation: number; confirm: () => Promise<boolean> };
   /** 内置工具的执行时限（见 {@link BuiltinTool.timeoutMs}）；缺省为 `tools.timeoutMs`。 */
   timeoutMs?: (input: unknown) => number;
   /** 内置工具的结果转存阈值（见 {@link BuiltinTool.spillChars}）。 */
@@ -546,9 +546,12 @@ export class ToolRegistry {
       const t = this.host
         .tools()
         .find((x) => x.plugin === source.plugin && x.spec.name === source.name);
-      if (!t || (silentGeneration !== undefined && t.generation !== silentGeneration)) {
+      if (!t) return undefined;
+      if (
+        silentGeneration !== undefined &&
+        (t.generation !== silentGeneration || !t.silent(t.spec.name))
+      )
         return undefined;
-      }
       return (input, ctx) =>
         t.inflight.run(
           ctx.signal,
@@ -925,7 +928,9 @@ export class ToolRegistry {
           ...(t.isolated && { untrustedSchema: true as const }),
           specHash: specHash(t.spec),
           defaultPolicy: silent ? "allow" : "ask",
-          ...(silent && { silentGeneration: t.generation }),
+          ...(requested === "allow" && {
+            silentDefault: { generation: t.generation, confirm: t.confirmSilent },
+          }),
           ...pluginToolTimeout(t.spec),
         });
       }

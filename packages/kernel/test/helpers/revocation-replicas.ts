@@ -588,6 +588,7 @@ export async function startRevocationReplicas(
       siblingUrl: `http://127.0.0.1:${address.port}`,
       /** The sibling's tool registry (extension tools run through the instance's tracker). */
       siblingTools: second.get(ToolRegistry),
+      siblingApp: second,
       primaryTools: first.get(ToolRegistry),
       warnings,
       revocations: first.get(ExtensionRevocations),

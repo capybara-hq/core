@@ -10,13 +10,14 @@ import type { PermissionReviewView } from "../../src/extensions/permissions.sche
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createDecidePolicy } from "../../src/tools/policy.js";
 import type { ToolRegistry } from "../../src/tools/registry.js";
+import { seedTwoToolCalls } from "../helpers/extension-tool-step.js";
 import {
   REVOCATION_FIXTURE,
   REVOCATION_QUEUE,
   REVOCATION_TOPIC,
   startRevocationReplicas,
 } from "../helpers/revocation-replicas.js";
-import type { Req } from "../helpers/runs.js";
+import { eventsOf, type Req } from "../helpers/runs.js";
 
 /**
  * Revocation is enforced (plan task 1.5a): on a sibling that dropped every hint, each revocation
@@ -133,9 +134,24 @@ it("revokes silent invocation on both replicas without interrupting the admitted
   const name = "blocked_kept";
   const key = `plugin__${REVOCATION_FIXTURE}__${name}`;
   const permission = `permissions.tools.silent:${name}`;
-  const { promise: released, resolve: release } = Promise.withResolvers<void>();
-  const { promise: started, resolve: start } = Promise.withResolvers<void>();
-  globalThis.__revocationInflight = { release, released, started: () => start(), streaming() {} };
+  let release!: () => void;
+  let start!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const started = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  const startedTools: string[] = [];
+  globalThis.__revocationInflight = {
+    release,
+    released,
+    started: (tool) => {
+      startedTools.push(tool);
+      start();
+    },
+    streaming() {},
+  };
   const tool = async (registry: ToolRegistry, toolName = key) => {
     const result = await withOrgScope(r.orgId, () => registry.forAgent(r.orgId, { source: "web" }));
     const tool = result.tools.find(({ key }) => key === toolName);
@@ -185,11 +201,14 @@ it("revokes silent invocation on both replicas without interrupting the admitted
       { plugin: REVOCATION_FIXTURE, tool: "echo" },
     ]);
 
-    const handler = r.siblingTools.handler(before.source);
-    if (!handler) throw new Error("The sibling serves the tool");
-    const held = handler({}, { signal: new AbortController().signal } as never);
-    void held.catch(() => {});
-    await started;
+    const step = await seedTwoToolCalls(r.siblingApp, r.db, r.orgId, key);
+    const pending = step.run();
+    await Promise.race([
+      started,
+      pending.then(() => {
+        throw new Error("First tool never started");
+      }),
+    ]);
 
     const revokedAt = performance.now();
     await r.revocations.revokeKeys(r.revision, [permission], { accountId: account.id });
@@ -215,7 +234,16 @@ it("revokes silent invocation on both replicas without interrupting the admitted
       ).toEqual({ refused: UNATTENDED_ASK_ERROR(key), missingGrant: key });
     });
     release();
-    expect(await held).toEqual({ content: [{ type: "text", text: name }] });
+    expect(await pending).toMatchObject({ kind: "suspended", waitingFor: { kind: "approval" } });
+    expect(startedTools).toEqual([name]);
+    const events = await withOrgScope(r.orgId, () => eventsOf(r.db, step.conversationId));
+    expect(
+      events.filter(({ type }) => type === "tool_result").map(({ payload }) => payload),
+    ).toEqual([expect.objectContaining({ callId: "first", content: name, isError: false })]);
+    expect(events.find(({ type }) => type === "approval_requested")?.payload).toMatchObject({
+      callId: "second",
+      toolKey: key,
+    });
 
     const restored = await restoreReviewedKeys(request);
     expect(restored.statusCode, restored.body).toBe(200);

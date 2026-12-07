@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ToolSpec, TriggerSource } from "@capybara-hq/plugin-sdk";
+import type { ToolHandler, ToolSpec, TriggerSource } from "@capybara-hq/plugin-sdk";
 import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { getQueueToken } from "@nestjs/bullmq";
 import type { Queue } from "bullmq";
@@ -33,8 +33,9 @@ import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { PrefixedStorage } from "../../src/storage/storage.service.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { clientPlugin } from "../client/client-env.js";
+import { seedTwoToolCalls } from "../helpers/extension-tool-step.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
-import { runConfig } from "../helpers/runs.js";
+import { eventsOf, runConfig } from "../helpers/runs.js";
 import { MemoryObjectStore } from "../storage/memory-store.js";
 
 vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
@@ -62,6 +63,7 @@ async function startIsolatedReplicas(o: {
   name?: string;
   source?: TriggerSource;
   tool?: ToolSpec;
+  toolHandler?: ToolHandler;
 }) {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-isolated-replicas-"));
@@ -110,7 +112,10 @@ async function startIsolatedReplicas(o: {
     setup(ctx) {
       if (o.source) ctx.provide("trigger-source@1", o.source);
       if (o.tool)
-        ctx.tools.register(o.tool, async () => ({ content: [{ type: "text", text: "read" }] }));
+        ctx.tools.register(
+          o.tool,
+          o.toolHandler ?? (async () => ({ content: [{ type: "text", text: "read" }] })),
+        );
       served.push({
         replica: starting,
         call: async () => {
@@ -240,7 +245,26 @@ it("uses the same reviewed silent invocation policy for isolated registrations",
     version,
     sha512: createHash("sha512").update(bytes).digest("hex"),
   };
-  const r = await startIsolatedReplicas({ readiness: [true, true], bytes, name, tool: spec });
+  let release!: () => void;
+  let start!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const started = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  const toolHandler = vi.fn(async () => {
+    start();
+    await released;
+    return { content: [{ type: "text" as const, text: "read" }] };
+  });
+  const r = await startIsolatedReplicas({
+    readiness: [true, true],
+    bytes,
+    name,
+    tool: spec,
+    toolHandler,
+  });
   try {
     const [primary, sibling] = r.apps;
     const siblingHost = r.hosts[1];
@@ -262,6 +286,16 @@ it("uses the same reviewed silent invocation policy for isolated registrations",
     });
     expect(await resolved(primaryRegistry)).toMatchObject({ defaultPolicy: "allow" });
 
+    const toolKey = `plugin__${name}__read`;
+    const step = await seedTwoToolCalls(sibling, r.db, r.orgId, toolKey);
+    const pending = step.run();
+    await Promise.race([
+      started,
+      pending.then(() => {
+        throw new Error("First tool never started");
+      }),
+    ]);
+
     const key = "permissions.tools.silent:read";
     const revokedAt = performance.now();
     const { grant } = await primary
@@ -274,6 +308,18 @@ it("uses the same reviewed silent invocation policy for isolated registrations",
     expect(performance.now() - revokedAt).toBeLessThan(5_000);
     await expect.poll(() => missed.mock.calls.length).toBeGreaterThan(0);
 
+    release();
+    expect(await pending).toMatchObject({ kind: "suspended", waitingFor: { kind: "approval" } });
+    expect(toolHandler).toHaveBeenCalledTimes(1);
+    const events = await withOrgScope(r.orgId, () => eventsOf(r.db, step.conversationId));
+    expect(
+      events.filter(({ type }) => type === "tool_result").map(({ payload }) => payload),
+    ).toEqual([expect.objectContaining({ callId: "first", content: "read", isError: false })]);
+    expect(events.find(({ type }) => type === "approval_requested")?.payload).toMatchObject({
+      callId: "second",
+      toolKey,
+    });
+
     await primary.get(ExtensionRevisionGrants).restoreKeys(revision, [key], null, {
       generation: grant.generation,
       disabledKeys: grant.disabledKeys,
@@ -283,6 +329,7 @@ it("uses the same reviewed silent invocation policy for isolated registrations",
       .toBe("allow");
     expect(siblingHost.current(name)?.generation).toBe(generation);
   } finally {
+    release();
     await r.close();
   }
 });
