@@ -1,6 +1,14 @@
 "use client";
 
-import { type Column, DataTable, DateTime, FormSection, Stack, Text } from "@capybara-hq/design";
+import {
+  type Column,
+  DataTable,
+  DateTime,
+  FormSection,
+  Stack,
+  Text,
+  TextLink,
+} from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useClientPaging } from "../../lib/client-paging";
@@ -84,19 +92,38 @@ const PREFIX = "dirOrgs";
  * orgs it counted.
  * english-comments-ok: quotes the zh UI labels the spec names.
  */
-export function DirectoryOrgsSection({ plugin, label }: { plugin: string; label: string }) {
+export function DirectoryOrgsSection({
+  plugin,
+  label,
+  hub,
+}: {
+  plugin: string;
+  label: string;
+  hub?: { orgForMembers: string | null };
+}) {
   const t = useTranslations("extensionCapability.directory");
   const q = platformDirectoryOrgsQuery(plugin);
   const read = useQuery({ ...q, retryOnMount: retryOnMountOf(q.queryKey) });
   const cells = useDirectoryCells();
   const columns: Column<DirectorySyncOrgRow>[] = [
-    { key: "org", header: t("columns.org"), cell: (r) => r.orgName },
+    {
+      key: "org",
+      header: t("columns.org"),
+      cell: (r) =>
+        hub?.orgForMembers === r.orgId ? (
+          <TextLink href="/settings/members?tab=directory">{r.orgName}</TextLink>
+        ) : (
+          r.orgName
+        ),
+    },
     ...cells,
   ];
-  const paged = useClientPaging(read.data?.items ?? [], { prefix: PREFIX });
+  const paged = useClientPaging(read.data?.items ?? [], {
+    prefix: hub === undefined ? PREFIX : `${PREFIX}-${plugin}`,
+  });
   return (
     <FormSection
-      id="capability-directory-orgs"
+      id={hub === undefined ? "capability-directory-orgs" : `capability-directory-orgs-${plugin}`}
       title={t("flushTitle")}
       description={`${t("flushDescription", { name: label })}${
         read.data?.truncated === true ? ` ${t("truncated", { n: read.data.items.length })}` : ""

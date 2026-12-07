@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Callout,
   EmptyState,
   FormSection,
   ListPage,
@@ -9,6 +10,7 @@ import {
 } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
+import type { ComponentProps, ComponentType, ReactNode } from "react";
 import type { ExtensionList } from "../../../../components/AdminExtensionPanels";
 import { AdminModelServices } from "../../../../components/AdminModelServices";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
@@ -28,6 +30,7 @@ import {
   adminModelsQuery,
   adminPurposesQuery,
 } from "../../../../lib/query/admin";
+import { platformCapabilityQuery } from "../../../../lib/query/capability-admin";
 import { keys } from "../../../../lib/query/keys";
 import { useAppMutation } from "../../../../lib/query/mutation";
 import { usePageQuery } from "../../../../lib/query/page-query";
@@ -35,6 +38,7 @@ import { useAdmin } from "../../../../lib/query/workspace";
 import type { Me } from "../../../../lib/session";
 import { useUrlTab } from "../../../../lib/url-tab";
 import NotFound from "../../not-found";
+import { ProviderControl, useProviderPolicy } from "../capabilities/ProviderControls";
 
 /**
  * The purposes while they load, as PurposeEditor draws them: the kernel's ten (eval, title,
@@ -59,14 +63,32 @@ const LOADING_PURPOSES = [
 const LOADING_SERVICES = [{ lines: 2 }, { lines: 2 }];
 
 /** The installed and available model services, and the platform's purpose defaults. */
-export default function AdminModelsView({ tab = "models" }: { tab?: ModelsTab }) {
+export default function AdminModelsView({
+  tab = "models",
+  capability = false,
+  frame: Frame = LegacyModelsFrame,
+}: {
+  tab?: ModelsTab;
+  capability?: boolean;
+  frame?: ComponentType<ModelsFrameProps>;
+}) {
   const gate = useAdmin();
   if (gate.kind === "pending") return null;
   if (gate.kind === "noAccess") return <NoAccess need={gate.need} />;
-  return <AdminModelsRead me={gate.me} initialTab={tab} />;
+  return <AdminModelsRead me={gate.me} initialTab={tab} capability={capability} frame={Frame} />;
 }
 
-function AdminModelsRead({ me, initialTab }: { me: Me; initialTab: ModelsTab }) {
+function AdminModelsRead({
+  me,
+  initialTab,
+  capability,
+  frame: Frame,
+}: {
+  me: Me;
+  initialTab: ModelsTab;
+  capability: boolean;
+  frame: ComponentType<ModelsFrameProps>;
+}) {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
   const t = useTranslations("models");
@@ -90,7 +112,7 @@ function AdminModelsRead({ me, initialTab }: { me: Me; initialTab: ModelsTab }) 
   for (const r of reads) if (r.kind === "error") return <ErrorFrame reset={r.retry} />;
   if (models.kind !== "ready" || purposes.kind !== "ready" || extensions.kind !== "ready") {
     return (
-      <ListPage header={header} loading={{ keep: true }}>
+      <Frame header={header} loading>
         {tab === "models" ? (
           <FormSection
             id="services"
@@ -104,7 +126,7 @@ function AdminModelsRead({ me, initialTab }: { me: Me; initialTab: ModelsTab }) 
             <LoadingFormSection key={key} fields={[{ control: "select" }]} />
           ))
         )}
-      </ListPage>
+      </Frame>
     );
   }
   return (
@@ -114,6 +136,8 @@ function AdminModelsRead({ me, initialTab }: { me: Me; initialTab: ModelsTab }) 
       data={{ ...models.data, purposes: purposes.data.purposes }}
       extensions={extensions.data}
       orgId={me.currentOrgId}
+      capability={capability}
+      frame={Frame}
     />
   );
 }
@@ -124,12 +148,16 @@ function ModelsBody({
   data,
   extensions,
   orgId,
+  capability,
+  frame: Frame,
 }: {
   header: PageHeaderProps;
   tab: ModelsTab;
   data: AdminModels & { purposes: PurposeView[] };
   extensions: ExtensionList;
   orgId: string | null;
+  capability: boolean;
+  frame: ComponentType<ModelsFrameProps>;
 }) {
   const t = useTranslations("models");
   const qc = useQueryClient();
@@ -165,20 +193,79 @@ function ModelsBody({
     // The drafts live in this component: a switch to the models tab and back keeps them. One section per
     // purpose, siblings, so the template counts them (three or more stand in columns).
     return (
-      <ListPage header={header} {...(actionRow !== undefined ? { actionRow } : {})}>
+      <Frame header={header} actionRow={actionRow}>
         {sections.length > 0 ? sections : <EmptyState text={t("purpose.none")} />}
-      </ListPage>
+      </Frame>
     );
   }
 
+  const services = {
+    extensions: extensions.extensions,
+    providers: data.providers,
+    drainSeconds: extensions.drainSeconds,
+    orgId,
+  };
   return (
-    <ListPage header={header}>
-      <AdminModelServices
-        extensions={extensions.extensions}
-        providers={data.providers}
-        drainSeconds={extensions.drainSeconds}
-        orgId={orgId}
-      />
+    <Frame header={header}>
+      {capability ? (
+        <CapabilityModelServices {...services} />
+      ) : (
+        <AdminModelServices {...services} />
+      )}
+    </Frame>
+  );
+}
+
+export type ModelsFrameProps = {
+  header: PageHeaderProps;
+  loading?: boolean;
+  actionRow?: ComponentProps<typeof ListPage>["actionRow"];
+  children: ReactNode;
+};
+
+function LegacyModelsFrame({ header, loading, actionRow, children }: ModelsFrameProps) {
+  return (
+    <ListPage
+      header={{ ...header, path: header.path }}
+      {...(loading ? { loading: { keep: true } } : {})}
+      {...(actionRow === undefined ? {} : { actionRow })}
+    >
+      {children}
     </ListPage>
+  );
+}
+
+function CapabilityModelServices(props: ComponentProps<typeof AdminModelServices>) {
+  const t = useTranslations("platformCapability");
+  const common = useTranslations("common");
+  const read = usePageQuery(platformCapabilityQuery("model-provider"));
+  const policy = useProviderPolicy("model-provider", props.orgId);
+  const providers = new Map(
+    read.kind === "ready" ? read.data.providers.map((row) => [row.extension, row]) : [],
+  );
+  return (
+    <>
+      {read.kind === "error" && (
+        <Callout tone="fail" action={{ label: common("retry"), onSelect: read.retry }}>
+          {t("loadFailed")}
+        </Callout>
+      )}
+      {policy.error !== null && <Callout tone="fail">{policy.error}</Callout>}
+      <AdminModelServices
+        {...props}
+        capability
+        providerControl={(name, label) => {
+          const provider = providers.get(name);
+          return provider === undefined ? null : (
+            <ProviderControl
+              name={label}
+              enabled={provider.enabled}
+              pending={policy.pending}
+              set={(enabled) => policy.set(name, enabled)}
+            />
+          );
+        }}
+      />
+    </>
   );
 }
