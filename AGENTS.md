@@ -113,9 +113,9 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
   input needs a `DriftReason`. Run the zero-drift fixture tests before and after changing request
   building. [replay-evals](.agents/skills/replay-evals/SKILL.md)
 - **Extensions:** each revision runs under its own grant, isolated or full access per reviewed realm
-  (shadow until 1.5a: the legacy approval governs); only the trusted tier registers policy hooks or
-  model providers; failed isolation refuses activation; no restarts; migrations expand, then contract;
-  hooks observe or deny, policy hooks fail closed; an org call carries its effective config. [writing-extensions](.agents/skills/writing-extensions/SKILL.md#rules-from-agentsmd)
+  (never in process instead of isolated); only in-process revisions (server full access granted)
+  register policy hooks or model providers; failed isolation refuses activation; no restarts;
+  migrations expand, then contract; hooks observe or deny, policy hooks fail closed; an org call carries its effective config. [writing-extensions](.agents/skills/writing-extensions/SKILL.md#rules-from-agentsmd)
 - **Device access (`ctx.deviceAccess`):** only the conversation's owner on their own personal
   device; approvals and grants are bound and short-lived, never for unattended runs; host services
   only for platform plugins, after on-machine consent, their stop owed transactionally. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md#rules-from-agentsmd)

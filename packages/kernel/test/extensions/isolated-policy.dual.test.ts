@@ -49,14 +49,19 @@ it("both replicas enforce an approved policy through startup, reclassification a
   try {
     const trusted = await lifePkg({ name, version: "1.0.0", policy: true });
     const isolated = await lifePkg({ name, version: "2.0.0", policy: true });
-    const install = async (artifact: Uint8Array) =>
+    const install = async (
+      artifact: Uint8Array,
+      host: "available" | "not_configured" = "not_configured",
+    ) =>
       asPlatform("test deployment policy installs", async () => {
         const review = await cli.installs.ingest(null, artifact, { source: "file", ref: "policy" });
         await cli.ops.install(name, review.sha256, null);
         // admission reads the revision's own grant
-        await grantPackageRevision(cli.app as never, artifact, { host: "not_configured" });
+        await grantPackageRevision(cli.app as never, artifact, { host });
       });
-    await install(isolated);
+    // the isolated revision was reviewed on a host with isolation: on this host (no isolation) its
+    // grant does not cover host.no-isolation, so it waits for a review and its policy fails closed
+    await install(isolated, "available");
     await asPlatform("test deployment policy enablement", () => cli.ops.enable(name, null));
     await db.insertInto("orgs").values({ id: orgId, name: "Policy org", slug: "policy" }).execute();
     await withOrgScope(orgId, () =>
@@ -254,6 +259,87 @@ it("both replicas enforce an approved policy through startup, reclassification a
   } finally {
     await Promise.allSettled(lanes.map((lane) => lane.close()));
     await Promise.allSettled(apps.map((app) => closeKernelApp(app)));
+    await cli.close();
+    await raw.destroy();
+    vi.restoreAllMocks();
+    await Promise.all([postgres.stop(), redis.stop(), rm(root, { force: true, recursive: true })]);
+  }
+});
+
+/**
+ * A revision the trust tier would have kept isolated (an uploaded package) whose grant covers the
+ * full access this host forces (reviewed without isolation, `host.no-isolation` acknowledged):
+ * placement follows the execution decision and the grant (plan task 1.5a), so it installs, runs in
+ * the kernel process and enforces its policy hook.
+ */
+it("runs a full-access-granted uploaded policy revision in process and enforces its hook", async () => {
+  const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  const root = await mkdtemp(join(tmpdir(), "capybara-policy-granted-"));
+  const raw = createDb(postgres.url, 2);
+  const db = kernelDb(raw);
+  const name = "granted-policy";
+  const orgId = "4f5c1f53-3d0c-4a4e-9e55-7f7b0e2c9d11";
+  const log = createLogger("error");
+  const config = runConfig(
+    { pg: postgres.url, redis: redis.url },
+    {
+      extensions: [],
+      extensionPermissions: { autoApprove: false },
+      extensionHost: { dir: join(root, "cache") },
+      roles: ["api"],
+    },
+  );
+  let app: Awaited<ReturnType<typeof startKernelApp>> | undefined;
+  await prepareKernelDatabase(config.db);
+  const cli = await openExtensionCli(config, log);
+  try {
+    const uploaded = await lifePkg({ name, version: "2.0.0", policy: true });
+    await asPlatform("install the granted policy revision", async () => {
+      const review = await cli.installs.ingest(null, uploaded, { source: "file", ref: "policy" });
+      // its grant covers server full access with host.no-isolation (no isolation on this host)
+      await grantPackageRevision(cli.app as never, uploaded, { host: "not_configured" });
+      // the install follows the decision: no isolated-section refusal for an in-process revision
+      await cli.ops.install(name, review.sha256, null);
+      await cli.ops.enable(name, null);
+    });
+    await db
+      .insertInto("orgs")
+      .values({ id: orgId, name: "Policy org", slug: "granted" })
+      .execute();
+    await withOrgScope(orgId, () =>
+      db
+        .insertInto("component_org_switches")
+        .values({ org_id: orgId, kind: "extension", component_id: name, enabled: true })
+        .execute(),
+    );
+    app = await startKernelApp(config, { logger: log, env: {} }, { signals: new EventEmitter() });
+    const host = app.get(ExtensionHost);
+    expect(host.current(name)?.version).toBe("2.0.0");
+    expect(host.shadowExecutions().find((e) => e.plugin === name)?.would).toBe("in_process");
+    // its policy hook runs in process and decides (it denies this input)
+    const outcome = await withOrgScope(orgId, () =>
+      host.hooks.run(
+        "tool.preExecute",
+        {
+          orgId,
+          accountId: "account",
+          agentId: "agent",
+          agentVersion: 1,
+          conversationId: "conversation",
+          runId: "run",
+          step: 1,
+          callId: "call",
+          toolKey: "echo",
+          specHash: "hash",
+          input: { deny: true },
+        },
+        new AbortController().signal,
+      ),
+    );
+    expect(outcome).toMatchObject({ allowed: false, plugin: name, cause: "deny" });
+    expect(outcome).not.toHaveProperty("notLoaded");
+  } finally {
+    if (app) await closeKernelApp(app);
     await cli.close();
     await raw.destroy();
     vi.restoreAllMocks();

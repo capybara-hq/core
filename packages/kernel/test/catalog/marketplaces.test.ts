@@ -1395,7 +1395,10 @@ describe("从清单引入", () => {
       await expect(
         asPlatform("enable during concurrent revision swap", () => ops.enable(name, actor.id)),
       ).rejects.toMatchObject({ code: "conflict", status: 409 });
-      expect(blobsSpy).toHaveBeenCalledTimes(1);
+      // the preload read v1's bytes; nothing read the swapped-in revision's (the spy sees every
+      // read of the app, a background convergence's too, so only that one is asserted)
+      expect(blobsSpy.mock.calls.some(([sha]) => sha !== v2Pkg.sha256)).toBe(true);
+      expect(blobsSpy.mock.calls.filter(([sha]) => sha === v2Pkg.sha256)).toEqual([]);
     } finally {
       blobsSpy.mockRestore();
     }

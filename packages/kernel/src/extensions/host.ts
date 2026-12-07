@@ -169,6 +169,7 @@ import {
 } from "./isolated/sandbox.js";
 import type { ReplicaIsolationRecord } from "./isolated/status.js";
 import {
+  assertPlacementFits,
   type ExtensionTier,
   GrantReadError,
   isolatedSectionGrant,
@@ -176,12 +177,13 @@ import {
   publisherProofMissing,
   publisherProofRefusal,
   type ShadowExecution,
+  shadowExecution,
   shadowExecutionOf,
 } from "./isolated/tier.js";
 import { ExtensionUsageCounters, ExtensionUsageFlusher } from "./isolated/usage.js";
 import { parseLoadGate } from "./org-levels.js";
 import { declaredDisplayName, permissionSetOfSection, readMigrationSql } from "./package.js";
-import { computePermissionSet, type PermissionSet } from "./permission-set.js";
+import { computePermissionSet, type PermissionSet, permissionKeys } from "./permission-set.js";
 import { type ExtensionPointEntry, ExtensionRegistry } from "./registry.js";
 import {
   ExtensionResolveError,
@@ -622,6 +624,21 @@ export type InstallFailureReason =
  * at the next convergence; a serving revision keeps its tier instead.
  */
 export const GRANT_UNAVAILABLE = "grant_unavailable";
+
+/**
+ * A pending status reason: the revision runs isolated and this replica's supervisor is failing
+ * (plan task 1.5a). It fails closed on this replica only: never an in-process fallback, and the
+ * replicas whose supervisor is ready keep serving it.
+ */
+export const ISOLATION_UNAVAILABLE = "isolation_unavailable";
+
+/** The pending detail of a revision whose grant does not cover what its realms force. */
+function pendingReviewDetail(placement: ShadowExecution): string {
+  const uncovered = Object.entries(placement.uncovered)
+    .map(([realm, keys]) => `${realm} (${(keys ?? []).join(", ")})`)
+    .join(", ");
+  return `Its grant does not cover full access for ${uncovered}; review the revision again`;
+}
 
 /** One item of {@link ExtensionHost.declaredPlugins}. */
 export interface DeclaredExtensionInfo {
@@ -1564,8 +1581,11 @@ export class ExtensionHost {
       await sweepExtensionSandboxOrphans(isolation.engineUrl).catch(() => {
         this.log.error("Could not sweep exited isolated extension sandboxes");
       });
-      // off the startup path: the probe can take up to the Engine deadline
-      void this.probeIsolation();
+      // before any install is placed: a revision that runs isolated is placed by the supervisor's
+      // state, and an unprobed supervisor counts as failing (it would start unavailable)
+      await this.probeIsolation().catch((err: unknown) => {
+        this.log.error("Could not probe the isolation supervisor", { err });
+      });
     }
     const entries = await importEntries(
       p.config ?? [],
@@ -1697,7 +1717,14 @@ export class ExtensionHost {
       this.lastProbe = undefined;
       return "not_configured";
     }
-    const result = await probeExtensionSandboxChecks(isolation);
+    let result: SandboxProbe;
+    try {
+      result = await probeExtensionSandboxChecks(isolation);
+    } catch (err) {
+      // a probe that could not run is no readiness signal: never keep an earlier `available`
+      this.isolationState = "failing";
+      throw err;
+    }
     this.lastProbe = { result, at: new Date() };
     this.isolationState = result.ok ? "available" : "failing";
     return this.isolationState;
@@ -1733,65 +1760,115 @@ export class ExtensionHost {
     }
   }
 
-  /** The last shadow execution report logged by this replica (log de-duplication, not state). */
-  private lastExecutionReport: string | undefined;
-  /** The shadow execution decisions of the last convergence on this replica (for the inventory). */
+  /** The plugins this replica last reported unavailable (log de-duplication, not state). */
+  private unavailableLogged = new Set<string>();
+  /** Where the last convergence placed each admitted install on this replica (plan task 1.5a). */
   private executions: ShadowExecution[] = [];
 
-  /** This replica's shadow execution decisions of the installs it last converged. */
+  /** This replica's placements of the installs it last converged (the isolation status page). */
   shadowExecutions(): ShadowExecution[] {
     return this.executions;
   }
 
   /**
-   * Where each admitted install would run under the execution-realm decision (plan task 1.3b) and
-   * whether its grant covers the forcing keys, including the kernel's `host.no-isolation` on a
-   * host without isolation. Logged when it changes; it neither refuses nor moves a revision: the
-   * trust tier places revisions until the placement cutover (plan task 1.5a, part 2b).
+   * Records where the convergence placed each admitted install (plan task 1.5a), for the
+   * isolation status projection and the inventory. A revision that runs isolated while this
+   * replica's supervisor fails is logged as an error naming the plugin once, when it becomes
+   * unavailable here (the other replicas keep serving it).
    */
-  private reportShadowExecution(
-    desired: DesiredExtension[],
-    tiers: ReadonlyMap<string, ExtensionTier>,
-    grants: ReadonlyMap<string, GrantSurface>,
+  private recordPlacements(
+    host: HostIsolation,
+    placements: ShadowExecution[],
+    unavailable: ReadonlyMap<string, string>,
+    awaitingReview: ReadonlyMap<string, string>,
+    desired: readonly DesiredExtension[],
   ): void {
-    try {
-      const host = this.hostIsolation();
-      const executions: ShadowExecution[] = [];
-      for (const d of desired) {
-        const tier = tiers.get(d.name);
-        if (tier === undefined || tier === "refused") continue;
-        executions.push(shadowExecutionOf(d, tier, host, grants.get(d.sha256)));
-      }
-      this.executions = executions;
-      const notable = executions.filter(
-        (e) => e.diverges || e.hostReasonRetired || e.retireHostReason,
+    this.placementDraft = { host, placements, unavailable, awaitingReview, desired };
+    for (const name of unavailable.keys()) {
+      if (this.unavailableLogged.has(name)) continue;
+      this.log.error(
+        "isolation supervisor failing: this replica does not serve an extension that runs isolated",
+        { plugin: name, host },
       );
-      const report = notable.map((e) => ({
-        plugin: `${e.plugin}@${e.version}`,
-        legacy: e.legacy,
-        would: e.would,
-        uncovered: e.uncovered,
-        ...(e.hostReasonRetired && {
-          hostReasonRetired:
-            "host.no-isolation was retired when isolation was available; it is not restored, the revision needs a new review",
-        }),
-        ...(e.retireHostReason && { retireHostReason: true }),
-      }));
-      const digest = JSON.stringify({ host, report });
-      if (digest === this.lastExecutionReport) return;
-      this.lastExecutionReport = digest;
-      if (report.length > 0) {
-        this.log.info(
-          "shadow execution realms: the enforcing cutover would place these differently",
-          {
-            host,
-            revisions: report,
-          },
-        );
-      }
-    } catch (err) {
-      this.log.warn("shadow execution decisions failed", { err });
     }
+    this.unavailableLogged = new Set(unavailable.keys());
+  }
+
+  /** The decisions of the convergence in progress, recorded once it activated what it could. */
+  private placementDraft:
+    | {
+        host: HostIsolation;
+        placements: ShadowExecution[];
+        unavailable: ReadonlyMap<string, string>;
+        awaitingReview: ReadonlyMap<string, string>;
+        desired: readonly DesiredExtension[];
+      }
+    | undefined;
+
+  /**
+   * The placement record of this replica (plan task 1.5a), written after the convergence activated
+   * what it could: where each revision serving here actually runs, and the revisions it does not
+   * serve for a placement reason (pending review, isolation unavailable here). A revision not
+   * loaded for another reason (a byte mismatch, a lost single-provider election, a grant awaited)
+   * is not a placement and is left out. Config-declared extensions are recorded too: isolated
+   * from an isolated archive, otherwise in the kernel process (the operator's choice). `diverges`
+   * is always false: the legacy tier no longer places anything (the field goes in PR6).
+   */
+  private commitPlacements(): void {
+    const draft = this.placementDraft;
+    if (!draft) return;
+    this.placementDraft = undefined;
+    const byName = new Map(draft.desired.map((d) => [d.name, d]));
+    const recorded: ShadowExecution[] = [];
+    const seen = new Set<string>();
+    const actual = (name: string): ShadowExecution["would"] | undefined => {
+      const inst = this.registry.current(name);
+      if (!inst) return undefined;
+      return this.executionTier.get(name) === "isolated" ? "isolated" : "in_process";
+    };
+    for (const p of draft.placements) {
+      const d = byName.get(p.plugin);
+      const inst = this.registry.current(p.plugin);
+      seen.add(p.plugin);
+      if (d && inst?.sha256 === d.sha256) {
+        recorded.push({ ...p, would: actual(p.plugin) ?? p.would, diverges: false });
+      } else if (
+        (p.would === "unavailable" && draft.unavailable.has(p.plugin)) ||
+        (p.would === "pending_review" && draft.awaitingReview.has(p.plugin))
+      ) {
+        recorded.push({ ...p, diverges: false });
+      }
+    }
+    // sent back to review by a revocation (no decision was placed for it)
+    for (const name of draft.awaitingReview.keys()) {
+      const d = byName.get(name);
+      if (!d || seen.has(name)) continue;
+      recorded.push({
+        ...shadowExecutionOf(d, "isolated", draft.host, undefined),
+        uncovered: {},
+        would: "pending_review",
+        diverges: false,
+      });
+    }
+    for (const [name, info] of this.declaredInfo) {
+      const would = actual(name);
+      if (would === undefined || this.specs.get(name)?.source !== "config") continue;
+      recorded.push({
+        ...shadowExecution({
+          plugin: name,
+          version: info.manifest.version,
+          legacy: would === "isolated" ? "isolated" : "trusted",
+          section: info.facts.section as DesiredExtension["section"],
+          keys: permissionKeys(info.facts.set),
+          host: draft.host,
+          grant: undefined,
+        }),
+        uncovered: {},
+        would,
+        diverges: false,
+      });
+    }
+    this.executions = recorded;
   }
 
   /**
@@ -2024,6 +2101,14 @@ export class ExtensionHost {
     const awaitingReview = new Map<string, string>();
     /** Revisions whose grant could not be read: they wait for the next convergence. */
     const grantUnavailable = new Set<string>();
+    /** Revisions without a live grant when this convergence read them: not activated in it. */
+    const awaitingGrant = new Set<string>();
+    /** Revisions that run isolated while this replica's supervisor fails (fail closed here). */
+    const isolationUnavailable = new Map<string, string>();
+    /** The trust tier each placed revision was admitted with (verified with its bytes below). */
+    const admittedTiers = new Map<string, ExtensionTier>();
+    const placements: ShadowExecution[] = [];
+    const host = this.hostIsolation();
     const grantsBySha = await this.grantSurfaces(electAmong);
     for (const d of electAmong) {
       if (declared.has(d.name)) continue;
@@ -2040,25 +2125,76 @@ export class ExtensionHost {
           }
           continue;
         }
-        // A serving revision keeps its isolated admission when the grant read failed (a read
-        // error is no refusal); a revision not serving here is not admitted without its grant.
+        // A serving revision keeps its placement when the grant read failed (a read error is no
+        // refusal); a revision not serving here waits for a grant it can be placed by.
         const serving = this.servingTier(d);
-        const keep =
-          serving === tier && grantsBySha === undefined && keepsServingAdmission({ serving });
-        if (tier === "isolated" && !keep) {
-          assertIsolatedSection(d.section, isolatedSectionGrant(d, grantsBySha?.get(d.sha256)));
+        if (grantsBySha === undefined) {
+          if (serving !== undefined && keepsServingAdmission({ serving })) {
+            tiers.set(d.name, serving);
+            admittedTiers.set(d.name, tier);
+          } else grantUnavailable.add(d.name);
+          continue;
         }
-        tiers.set(d.name, tier);
+        // The execution decision places the revision (plan task 1.5a): its grant must cover every
+        // forcing key of each full-access realm, and a revision that runs isolated never falls
+        // back to the kernel process when this replica's supervisor fails
+        const grant = grantsBySha.get(d.sha256);
+        const placement = shadowExecutionOf(d, tier, host, grant);
+        placements.push(placement);
+        // A live grant that does not cover what the realms force waits for a review. A revision
+        // without a live grant is placed by the decision alone: its admission waits for the
+        // grant (pending approval), and an upgrade waiting so leaves the serving revision be
+        const live =
+          grant !== undefined &&
+          (grant.state === "approved" || grant.state === "partially_revoked");
+        if (placement.would === "pending_review" && live) {
+          awaitingReview.set(d.name, pendingReviewDetail(placement));
+          continue;
+        }
+        if (placement.would === "unavailable") {
+          isolationUnavailable.set(
+            d.name,
+            "This replica's isolation supervisor is failing; the extension runs on the replicas where it is ready",
+          );
+          continue;
+        }
+        const server = placement.decision.server.mode;
+        const placed: ExtensionTier =
+          server === "full-access" ? "trusted" : server === "isolated" ? "isolated" : tier;
+        if (!live) {
+          // No live grant yet (a new install, an upgrade whose permissions changed): its
+          // admission waits for the grant (pending approval; autoApprove records it there), and
+          // the revision serving here keeps serving in its own tier meanwhile. When that tier is
+          // not the one the decision gives it, it is not activated in this convergence even if a
+          // grant lands before the activation (it would start in a tier the grant did not
+          // decide): the convergence its approval triggers places it
+          const current = this.registry.current(d.name);
+          const serving = current ? this.executionTier.get(d.name) : undefined;
+          tiers.set(d.name, serving ?? placed);
+          admittedTiers.set(d.name, tier);
+          if (current && current.sha256 !== d.sha256 && serving !== placed) {
+            awaitingGrant.add(d.name);
+          }
+          continue;
+        }
+        // the same check the install path runs (one function: they never differ)
+        assertPlacementFits(d, tier, host, grant);
+        tiers.set(d.name, placed);
+        admittedTiers.set(d.name, tier);
       } catch (error) {
         const serving = this.servingTier(d);
         const keep = error instanceof GrantReadError && keepsServingAdmission({ serving });
-        if (keep) tiers.set(d.name, serving as ExtensionTier);
-        else if (error instanceof GrantReadError) grantUnavailable.add(d.name);
+        if (keep) {
+          tiers.set(d.name, serving as ExtensionTier);
+          admittedTiers.set(d.name, serving as ExtensionTier);
+        } else if (error instanceof GrantReadError) grantUnavailable.add(d.name);
         else if (error instanceof RevocationPendingError) awaitingReview.set(d.name, error.message);
         else rejected.set(d.name, errMsg(error));
       }
     }
-    if (grantsBySha) this.reportShadowExecution(electAmong, tiers, grantsBySha);
+    if (grantsBySha) {
+      this.recordPlacements(host, placements, isolationUnavailable, awaitingReview, electAmong);
+    }
     // Single-provider election: of the enabled install records providing one single-provider
     // extension point, only the earliest enabled is loaded (desired() order: enabled_at, install
     // time, name). Decided from PG alone, never from what loaded here, so every replica and every
@@ -2135,6 +2271,21 @@ export class ExtensionHost {
       });
     }
     for (const d of desired) {
+      const failing = isolationUnavailable.get(d.name);
+      if (failing === undefined) continue;
+      // not serving here: a call this replica takes gets a clear unavailable error (work is not
+      // routed around it: org admission and dispatch are deployment-wide)
+      await this.writeStatus({
+        plugin: d.name,
+        version: d.version,
+        sha256: d.sha256,
+        source: "install",
+        state: "pending",
+        reason: ISOLATION_UNAVAILABLE,
+        detail: failing,
+      });
+    }
+    for (const d of desired) {
       const waiting = awaitingReview.get(d.name);
       if (waiting === undefined) continue;
       await this.writeStatus({
@@ -2179,8 +2330,22 @@ export class ExtensionHost {
       } else if (current?.sha256 === d.sha256) {
         continue;
       }
-      // a pin-only revision (no publisher proof) is verified whatever tier its grant gives it
-      if (tier === "trusted" || publisherProofMissing(d)) {
+      if (awaitingGrant.has(d.name)) {
+        await this.writeStatus({
+          plugin: d.name,
+          version: d.version,
+          sha256: d.sha256,
+          source: "install",
+          state: "pending",
+          reason: "approval",
+          detail: "The revision has no live grant yet; it is placed once a review grants it",
+        });
+        continue;
+      }
+      // a trusted or pin-only revision (no publisher proof) is verified with its bytes against the
+      // tier it was admitted with, whatever the execution decision placed it in
+      const admitted = admittedTiers.get(d.name) ?? tier;
+      if (admitted === "trusted" || publisherProofMissing(d)) {
         let verified: ExtensionTier = "refused";
         try {
           verified = await this.tierOf(loader, d, true);
@@ -2199,7 +2364,7 @@ export class ExtensionHost {
           }
           // The refusal below reports the failed integrity check without logging verifier internals.
         }
-        if (verified !== tier) {
+        if (verified !== admitted) {
           const detail = "The extension package did not match its verified integrity";
           await this.reportAdmissionRefusal(
             d.name,
@@ -2295,6 +2460,7 @@ export class ExtensionHost {
     if (accepted.length === 0) {
       await this.noteLosers(desired, losers);
       if (!startup && changed.length > 0) await this.cascade(changed, drainMs);
+      this.commitPlacements();
       return installProviders;
     }
     for (const c of accepted) this.sources.set(c.d.name, { source: "install", sha256: c.d.sha256 });
@@ -2366,6 +2532,7 @@ export class ExtensionHost {
     }
     await this.noteLosers(desired, losers);
     if (!startup && changed.length > 0) await this.cascade(changed, drainMs, activated);
+    this.commitPlacements();
     return installProviders;
   }
 
@@ -4186,8 +4353,25 @@ export class ExtensionHost {
       throw new Error("The cached extension revision is no longer desired");
     }
     const tier = await this.tierOf(loader, revision, true);
-    if (tier !== (spec.isolated ? "isolated" : "trusted")) {
+    if (tier === "refused") {
       throw new Error("The cached extension revision no longer passes trust admission");
+    }
+    // the execution decision still places it where the cached instance ran (plan task 1.5a): a
+    // change of placement goes through the convergence, never a reload
+    const surface = await readGrantSurfaceBySha256(kernelDb(this.deps.db), revision.sha256).catch(
+      (err: unknown) => {
+        throw new GrantReadError(err);
+      },
+    );
+    const placement = shadowExecutionOf(revision, tier, this.hostIsolation(), surface);
+    const where = placement.decision.server.mode;
+    const placed = where === "full-access" ? "trusted" : where === "isolated" ? "isolated" : tier;
+    if (
+      placement.would === "unavailable" ||
+      placement.would === "pending_review" ||
+      placed !== (spec.isolated ? "isolated" : "trusted")
+    ) {
+      throw new Error("The cached extension revision is no longer placed where it ran");
     }
     const grant = await this.admissionOf(
       {

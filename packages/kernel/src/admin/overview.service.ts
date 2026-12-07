@@ -54,7 +54,9 @@ export type AttentionExtensionReason =
   | "approval"
   | "dependency"
   | "conflict"
-  | "converging";
+  | "converging"
+  /** Some replica's isolation supervisor fails: that replica does not serve it. */
+  | "isolation";
 
 /** What is wrong with a model provider: its model list failed, or it lists no usable chat model. */
 export type AttentionProviderProblem = "list_failed" | "no_chat_model";
@@ -150,6 +152,8 @@ export function extensionReason(
     case "converging":
     case "pending_migration":
       return "converging";
+    case "degraded":
+      return "isolation";
     case "enabled":
       return e.configValid ? null : "config";
     case "disabled":

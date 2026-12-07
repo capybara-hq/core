@@ -21,6 +21,8 @@ const MISSING: Record<PluginUnavailableReason, string> = {
   conflict:
     "it provides an extension point only one extension may provide, and another running extension already provides it",
   failed: "it failed to load on the platform",
+  isolation_unavailable:
+    "it runs isolated and the isolation supervisor of the replica that took the call is failing (replicas whose supervisor is ready serve it)",
   deployment_disabled: "the super admin disabled it on the platform",
 };
 
@@ -76,6 +78,12 @@ export function unavailableNext(reason: PluginUnavailableReason, name: string): 
         superAdmin: `${adminPath} to see why it failed to load; fix its deployment config or reinstall it.`,
         orgAdmin: `Only the super admin can fix ${name}, which failed to load. ${TELL_SUPER_ADMIN}`,
         member: memberNext(name),
+      };
+    case "isolation_unavailable":
+      return {
+        superAdmin: `${adminPath} to see which replicas report the isolation supervisor failing, then check them with capybara doctor isolation; calls succeed on the other replicas meanwhile.`,
+        orgAdmin: `The isolation supervisor of a platform replica is failing, so ${name} is not available on it. ${TELL_SUPER_ADMIN}`,
+        member: `Try again in a moment; if it keeps failing, ask an org admin to tell the super admin that ${name} reports an isolation problem.`,
       };
     case "deployment_disabled":
       return {

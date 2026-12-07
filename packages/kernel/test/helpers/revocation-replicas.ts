@@ -96,7 +96,10 @@ declare global {
   var __revocationCtxs: ExtensionContext[] | undefined;
   /** What the fixture's bus subscription (made in setup) received, in order. */
   var __revocationBus: unknown[] | undefined;
-  /** The jobs the fixture's queue worker (defined in setup) ran, in order. */
+  /**
+   * The jobs the fixture's queue worker (defined in setup) ran, in order, each with the index in
+   * `__revocationCtxs` of the instance that ran it.
+   */
   var __revocationJobs: unknown[] | undefined;
   var __revocationInflight: InflightProbe | undefined;
 }
@@ -188,7 +191,8 @@ export default defineExtension({
       (globalThis.__revocationBus ??= []).push(message);
     });
     ctx.queue.define(${JSON.stringify(REVOCATION_QUEUE)}, async (data) => {
-      (globalThis.__revocationJobs ??= []).push(data);
+      // which instance ran it: the index of its ctx among the loaded ones
+      (globalThis.__revocationJobs ??= []).push({ ...data, by: (globalThis.__revocationCtxs ?? []).indexOf(ctx) });
     });
     ctx.tools.register(${JSON.stringify(ECHO)}, async () => ({ content: [{ type: "text", text: "echo" }] }));
     ctx.hooks.on("tool.preExecute", async () => undefined, { mode: "policy" });${
@@ -403,6 +407,8 @@ export async function startRevocationReplicas(
       sibling,
       siblingLifecycle: second.get(ExtensionLifecycle),
       siblingCtx,
+      /** The first replica's host (where revocations commit). */
+      primary: first.get(ExtensionHost),
       /** The ctx of the instance the sibling serves now (a reload replaces it). */
       siblingCurrentCtx: (): ExtensionContext => {
         const current = sibling.current(REVOCATION_FIXTURE) as unknown as

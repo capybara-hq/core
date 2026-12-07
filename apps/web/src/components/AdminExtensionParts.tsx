@@ -12,6 +12,7 @@ const MARK: Record<ExtensionStatus, "success" | "cancelled" | "failed" | "runnin
   pending_config: "waiting",
   pending_migration: "running",
   converging: "running",
+  degraded: "failed",
   failed: "failed",
   dependency: "failed",
   conflict: "waiting",

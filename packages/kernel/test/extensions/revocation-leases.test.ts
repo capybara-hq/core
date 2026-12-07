@@ -483,3 +483,30 @@ it("a closed lease refuses every key a revocation can withdraw", async () => {
   // a key no revocation can withdraw is not the lease's to refuse
   expect(await lease.check("permissions.network:api.example.com")).toBe(true);
 });
+
+it("reloads on restoring a key whose refusal disposed setup state, never on a call-only one", async () => {
+  const keys = [
+    "permissions.kv",
+    "permissions.bus",
+    "permissions.queue",
+    "permissions.deviceaccess.host:printer",
+  ];
+  const restore = async (key: string) => {
+    const { owner, state, onRestored } = leases(leaseStateOf(grant({ keys })));
+    const lease = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: true });
+    await lease?.revalidate();
+    state.grant = leaseStateOf(grant({ keys, state: "partially_revoked", disabledKeys: [key] }));
+    await owner.fence("p");
+    state.grant = leaseStateOf(grant({ keys, generation: 2 }));
+    await owner.fence("p");
+    expect(await lease?.check(key)).toBe(true);
+    return onRestored.mock.calls.length > 0;
+  };
+  // the bus subscriptions, queue workers and host-service handlers setup made come back only
+  // with a new setup
+  expect(await restore("permissions.bus")).toBe(true);
+  expect(await restore("permissions.queue")).toBe(true);
+  expect(await restore("permissions.deviceaccess.host:printer")).toBe(true);
+  // a refusal that only refused calls serves again in place
+  expect(await restore("permissions.kv")).toBe(false);
+});

@@ -44,10 +44,9 @@ import { ExtensionBlobs } from "./blobs.js";
 import { type LoadedBootstrapManifest, loadBootstrapManifest } from "./bootstrap-extra.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import type { DesiredExtension } from "./installs.js";
-import { assertIsolatedSection } from "./isolated/admission.js";
 import {
+  assertPlacementFits,
   installedExtensionTier,
-  isolatedSectionGrant,
   type PinOnlyAdmission,
   publisherProofMissing,
   publisherProofRefusal,
@@ -1156,8 +1155,8 @@ export class ExtensionAdminOps {
     if (!input.enforceIsolatedSection) return;
     const fixtures = this.appOptions?.[KERNEL_FIXTURE_TRUST];
     const fixtureTrusted = fixtures === true || fixtures?.installDigests.includes(sha256) === true;
-    if (tier !== "isolated" || fixtureTrusted) return;
-    if (candidate.source === "bootstrap") {
+    if (fixtureTrusted) return;
+    if (tier === "isolated" && candidate.source === "bootstrap") {
       const manifest = await manifestForBootstrap();
       const bytes = await readBytes();
       const isVerifiedExtraBootstrapPin =
@@ -1172,8 +1171,14 @@ export class ExtensionAdminOps {
       if (isVerifiedExtraBootstrapPin) return;
     }
     const grant = (await readGrantSurfaceBySha256(db, sha256)) ?? pendingGrant;
+    // Placement follows the execution decision (plan task 1.5a), on the host profile the review
+    // binds: without a live grant the revision waits for its review (nothing to check yet), and
+    // one the decision runs in the kernel process under a grant covering every forcing key needs
+    // no isolated section
+    const host = this.config.get().extensionHost.isolation ? "available" : "not_configured";
     try {
-      assertIsolatedSection(candidate.section, isolatedSectionGrant(candidate, grant));
+      // the host's own placement check, whatever the trust tier (one function: they never differ)
+      assertPlacementFits(candidate, tier, host, grant);
     } catch (err) {
       throw new ApiError(
         "extension.admission_refused",

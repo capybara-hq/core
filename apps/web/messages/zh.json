@@ -3522,6 +3522,7 @@
       "dependency": "缺少依赖的扩展",
       "conflict": "与其他扩展冲突",
       "failed": "加载失败",
+      "isolation_unavailable": "平台某个副本的隔离检查失败",
       "deployment_disabled": "平台已停用"
     },
     "unavailableNext": {
@@ -4583,7 +4584,8 @@
           "approval": "待批准权限",
           "dependency": "依赖缺失",
           "conflict": "冲突",
-          "converging": "正在收敛"
+          "converging": "正在收敛",
+          "isolation": "副本隔离检查失败"
         },
         "problems": {
           "list_failed": "列模型失败",
@@ -5434,6 +5436,7 @@
         "pending_config": "待配置",
         "pending_migration": "待迁移",
         "converging": "正在生效",
+        "degraded": "部分副本不可用",
         "failed": "失败",
         "dependency": "依赖缺失",
         "conflict": "冲突",
@@ -5486,6 +5489,7 @@
           "setup_failed": "扩展初始化失败",
           "migration_failed": "扩展迁移失败",
           "grant_unavailable": "暂时读不到该版本的授权，下次收敛时重试",
+          "isolation_unavailable": "本副本的隔离检查失败；该扩展在隔离可用的副本上运行",
           "db_login": "数据库登录尚未就绪"
         },
         "converging": "各副本正在切换到新的状态，页面会自动刷新",
