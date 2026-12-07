@@ -125,12 +125,12 @@ const extensionRow = (name: string) =>
     .select(["sha256", "version"])
     .where("name", "=", name)
     .executeTakeFirst();
-const snapshotVersion = async (name: string) =>
+const approvedVersion = async (name: string) =>
   (
     await env.db
-      .selectFrom("extension_permission_snapshots")
-      .select("version")
-      .where("plugin", "=", name)
+      .selectFrom("extension_installs")
+      .select("approved_version as version")
+      .where("name", "=", name)
       .executeTakeFirst()
   )?.version;
 const itemRow = (itemId: string) =>
@@ -444,7 +444,7 @@ describe("platform import and update (one wizard)", () => {
     expect(await versionsOf(item)).toEqual(["1.0.0", "2.0.0"]);
     expect(await extensionRow("iu-ok")).toMatchObject({ sha256: sha(v2), version: "2.0.0" });
     expect(await itemRow(item)).toMatchObject({ platform_synced_version: "2.0.0" });
-    expect(await snapshotVersion("iu-ok")).toBe("2.0.0");
+    expect(await approvedVersion("iu-ok")).toBe("2.0.0");
     await waitFor(async () => loaded("iu-ok") === "2.0.0", 15_000, "2.0.0 loaded");
     expect(await stagingExists(st.stagingId)).toBe(false);
   });
@@ -473,7 +473,7 @@ describe("platform import and update (one wizard)", () => {
     expect(ok.statusCode, ok.body).toBe(201);
   });
 
-  it("an update failing after the import: the platform and the extension stay, the approval is put back, the version stays imported and a plain update retries", async () => {
+  it("an update failing after the import: the platform and the extension stay, the target grant stays recorded, the version stays imported and a plain update retries", async () => {
     const item = await installed("iu-fail");
     // 2.0.0 asks for more permissions (a policy hook), so its approval differs from 1.0.0's
     const v2 = await lifePkg({ name: "iu-fail", version: "2.0.0", policy: true });
@@ -489,12 +489,20 @@ describe("platform import and update (one wizard)", () => {
       version: "2.0.0",
       from: "1.0.0",
       code: "plugin.upgrade_failed",
-      approvalRestored: true,
     });
     expect(await versionsOf(item)).toEqual(["1.0.0", "2.0.0"]);
     expect(await extensionRow("iu-fail")).toMatchObject({ version: "1.0.0" });
     expect(await itemRow(item)).toMatchObject({ platform_synced_version: "1.0.0" });
-    expect(await snapshotVersion("iu-fail")).toBe("1.0.0");
+    expect(await approvedVersion("iu-fail")).toBe("1.0.0");
+    expect(
+      await env.db
+        .selectFrom("extension_revision_grants")
+        .select("version")
+        .where("plugin", "=", "iu-fail")
+        .where("state", "=", "approved")
+        .orderBy("version")
+        .execute(),
+    ).toEqual([{ version: "1.0.0" }, { version: "2.0.0" }]);
     vi.restoreAllMocks();
     // the imported version is updated to with the plain update preview
     const again = await env.root({

@@ -377,10 +377,12 @@ When the enforcing release ships (plan row 1.5a), add:
   non-isolated host needs a grant covering `host.no-isolation` for each in-process revision.
   A configured but failing supervisor fails closed. Drain to isolation and retire the host
   exception once the supervisor can serve the revision.
-- **Stop-the-world upgrade, this release only.** It drops the legacy approval relation, which
-  replicas of the previous image still read: stop every replica, run `capybara migrate` (Compose:
-  `init`), then start the new image. Every other release keeps multi-replica, no-restart upgrades.
+- **Stop-the-world upgrade, this release only.** Migration 0246 drops the legacy approval table.
+  Migration 0247 renames the replica placement column and updates its recorded entries. Stop
+  every replica, run `capybara migrate` (Compose: `init`), then start the new image. Every other release keeps multi-replica, no-restart upgrades.
   Rollback means restoring the pre-upgrade database backup; there is no grant-aware rollback image.
+- A name reserved solely by a legacy permission snapshot is available after migration 0246.
+  Package ownership, revision grant history and retained extension data still reserve names.
 - Check required providers and fail-closed policy on every serving role. Keep performance
   benchmarks advisory.
 - **Prod runbook (maintainer, in a scheduled downtime window):**

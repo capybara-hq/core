@@ -128,12 +128,9 @@ export interface CatalogItemView {
   offCount: number;
   /**
    * Its extension waits for a person's confirmation: not installed on the deployment, its
-   * permission set not covered by the approved snapshot, or (builtin) only approved by the
-   * bootstrap step. Confirm with `POST items/:id/confirm`.
+   * revision lacks a covering grant. Confirm with `POST items/:id/confirm`.
    */
   pending: boolean;
-  /** The digest to send with the confirmation; null unless `pending` and the package is readable. */
-  permissionsHash: string | null;
   latestVersion: string;
   /** Every version, newest first (semver; equal but for build metadata: the later import first). */
   versions: string[];

@@ -175,7 +175,7 @@ describe("a deployment from before bootstrap (built-in extensions, no install re
         required: true,
       },
     ]);
-    // The names stay with the same npm packages; the snapshots are the bootstrap's
+    // The names stay with the same npm packages; the recorded name owners are unchanged
     expect(
       await db
         .selectFrom("extension_name_owners")
@@ -186,20 +186,10 @@ describe("a deployment from before bootstrap (built-in extensions, no install re
       { name: "fake-bootstrap-a", package_name: "@capybara-hq/test-plugin-fake-bootstrap-a" },
       { name: "fake-bootstrap-b", package_name: "@capybara-hq/test-plugin-fake-bootstrap-b" },
     ]);
-    expect(
-      await db
-        .selectFrom("extension_permission_snapshots")
-        .select(["plugin", "source"])
-        .orderBy("plugin")
-        .execute(),
-    ).toEqual([
-      { plugin: "fake-bootstrap-a", source: "bootstrap" },
-      { plugin: "fake-bootstrap-b", source: "bootstrap" },
-    ]);
     expect(await k.app.get(BootstrapService).isDone(fx.manifest)).toBe(true);
 
     // The object store loads with the config saved before the upgrade (approval is off, so this
-    // also proves the bootstrap snapshot), and is usable
+    // also proves the bootstrap grant), and is usable
     expect(k.app.get(ExtensionHost).sourceOf("fake-bootstrap-b")).toBe("install");
     expect(k.app.get(StorageService).available).toBe(true);
     const view = await admin({

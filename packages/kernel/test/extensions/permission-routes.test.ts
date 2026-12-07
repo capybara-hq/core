@@ -446,13 +446,6 @@ describe("review and approve", () => {
     });
     expect(first.statusCode, first.body).toBe(409);
     expect(first.json()).toMatchObject({ error: { code: "plugin.full_access_ack_invalid" } });
-    expect(
-      await db
-        .selectFrom("extension_permission_snapshots")
-        .select("plugin")
-        .where("plugin", "=", "pr-approve")
-        .execute(),
-    ).toEqual([]);
     const second = await admin({
       method: "POST",
       url: approveUrl("pr-approve"),
@@ -546,11 +539,14 @@ describe("inventory and revocation", () => {
       expect(res.statusCode, res.body).toBe(200);
       return res.json().entries.find((e: { plugin: string }) => e.plugin === "pr-revoke");
     };
-    expect(await entryOf()).toMatchObject({
+    const entry = await entryOf();
+    expect(entry).toMatchObject({
       status: "granted",
       revision: { version: "1.0.0", sha512: digest },
       grant: { state: "approved", realms: { server: ["host.no-isolation"] }, withdrawn: [] },
+      placements: [],
     });
+    expect(entry).not.toHaveProperty("executions");
     // the replica converged on the approved revision (it reports its load result: this fixture's
     // module is no extension, so it records no placement, only that it tried)
     await waitFor(
@@ -1063,7 +1059,7 @@ describe("isolation status", () => {
     expect(res.statusCode, res.body).toBe(200);
     expect(res.json()).toEqual({ state: "not_configured" });
     expect(k.app.get(ExtensionHost).isolationRecord().probe).toBeUndefined();
-    // the replica still records its shadow placements, as not configured
+    // the replica still records its placements, as not configured
     await waitFor(
       async () =>
         (await db.selectFrom("extension_replica_isolation").select("state").execute()).length > 0,
@@ -1103,7 +1099,7 @@ describe("isolation status", () => {
       state: "available" as const,
       failed_check: null,
       message: null,
-      shadow: "[]",
+      placement: "[]",
       http_replica_id: null,
       probed_at: new Date(),
       ...over,
@@ -1117,8 +1113,8 @@ describe("isolation status", () => {
           failed_check: "image",
           message:
             "The isolated runtime image must be a local Linux image without declared volumes",
-          shadow: JSON.stringify([
-            { plugin: "iso-p", version: "1.0.0", would: "unavailable", host: "failing" },
+          placement: JSON.stringify([
+            { plugin: "iso-p", version: "1.0.0", placement: "unavailable", host: "failing" },
           ]),
         }),
         row(stale, {
@@ -1138,6 +1134,9 @@ describe("isolation status", () => {
       ].sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
     );
     expect(status.paused).toEqual([{ plugin: "iso-p", version: "1.0.0", replicas: [b] }]);
+    expect((await reader.replicaPlacements()).get("iso-p")).toEqual([
+      { replicaId: b, version: "1.0.0", placement: "unavailable", host: "failing" },
+    ]);
     await db.deleteFrom("extension_replica_isolation").where("replica_id", "=", b).execute();
     expect(await reader.deployment()).toBe("available");
     await db
@@ -1169,7 +1168,7 @@ describe("the isolation rows each replica writes", () => {
   it("records a configured replica's probe, nothing before its first probe, and prunes and removes", async () => {
     const store = new ReplicaIsolationStore({ db } as never, configuredConfig() as never);
     const replica = randomUUID();
-    await store.write(replica, { probe: undefined, shadow: [] });
+    await store.write(replica, { probe: undefined, placement: [] });
     const rowOf = () =>
       db
         .selectFrom("extension_replica_isolation")
@@ -1186,14 +1185,14 @@ describe("the isolation rows each replica writes", () => {
         },
         at: new Date(),
       },
-      shadow: [],
+      placement: [],
     });
     expect(await rowOf()).toEqual({
       state: "failing",
       failed_check: "postgres_socket",
       message: "The isolated runtime requires a real local socket",
     });
-    await store.write(replica, { probe: { result: { ok: true }, at: new Date() }, shadow: [] });
+    await store.write(replica, { probe: { result: { ok: true }, at: new Date() }, placement: [] });
     expect(await rowOf()).toMatchObject({ state: "available", failed_check: null });
     await db
       .updateTable("extension_replica_isolation")
@@ -1202,7 +1201,7 @@ describe("the isolation rows each replica writes", () => {
       .execute();
     expect(await store.prune(60)).toBeGreaterThanOrEqual(1);
     expect(await rowOf()).toBeUndefined();
-    await store.write(replica, { probe: { result: { ok: true }, at: new Date() }, shadow: [] });
+    await store.write(replica, { probe: { result: { ok: true }, at: new Date() }, placement: [] });
     await store.remove(replica);
     expect(await rowOf()).toBeUndefined();
   });
@@ -1218,7 +1217,7 @@ describe("the isolation rows each replica writes", () => {
         state: "failing",
         failed_check: "image",
         message: "x",
-        shadow: "[]",
+        placement: "[]",
         http_replica_id: null,
         probed_at: new Date(),
       })

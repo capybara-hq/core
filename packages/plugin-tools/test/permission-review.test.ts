@@ -7,7 +7,7 @@ import { permissionReviewFindings, reviewSetFindings } from "../src/check/permis
 
 /**
  * The manifest lint on the shared permission catalog (plan task 1.2e): red fixtures for each
- * failing rule, the warning for missing purposes, and the printed execution fit.
+ * failing rule, the error for missing purposes, and the printed execution fit.
  */
 
 const purpose = { zh: "原因", en: "Why" };
@@ -61,9 +61,9 @@ describe("permissionReviewFindings", () => {
     ]);
   });
 
-  it("warns, without failing, for a declaration without a purpose (until 1.5a)", () => {
+  it("fails a declaration without a bilingual purpose", () => {
     expect(rules(packageOf({ kv: true }))).toEqual([
-      ["perm-purpose-missing", "warning"],
+      ["perm-purpose-missing", "error"],
       ["perm-execution", "warning"],
     ]);
   });

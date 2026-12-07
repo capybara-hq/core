@@ -56,7 +56,7 @@ async function importPlugin(api: APIRequestContext, name: string, tgzEnv: string
     expect(r.ok(), await r.text()).toBe(true);
     return (
       (await r.json()) as {
-        items: { id: string; name: string; pending: boolean; permissionsHash: string | null }[];
+        items: { id: string; name: string; pending: boolean }[];
       }
     ).items;
   };
@@ -94,7 +94,7 @@ async function importPlugin(api: APIRequestContext, name: string, tgzEnv: string
   const item = (await items()).find((i) => i.name === name);
   expect(item, `${name} in the catalog`).toBeDefined();
   // the sensitive permission set (client code, components) waits for the super admin
-  if (item?.pending === true && item.permissionsHash !== null) {
+  if (item?.pending === true) {
     const loaded = await api.get(`/api/v1/admin/catalog/items/${item.id}/permission-review`);
     expect(loaded.ok(), await loaded.text()).toBe(true);
     const { revision, review } = (await loaded.json()) as {

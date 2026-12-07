@@ -284,7 +284,7 @@ class CliStorage extends PrefixedStorage {
  * `capybara bootstrap` raises a pinned plugin without an extension with), so {@link PluginImport},
  * {@link CatalogService} and {@link PlatformPluginUpdater} are the kernel's providers. Imports run with actor `null` (the operator of the
  * deployment, like `capybara extensions install`: no super-admin re-check, audits without an
- * actor, permission snapshots written with source `cli`). Files of the plugin (skills, connector
+ * actor, revision grants recorded with source `operator_cli`). Files of the plugin (skills, connector
  * templates, icons) go to the deployment's object store, set up in-process from the declared or
  * installed object-store extension (see {@link loadCliObjectStore}; an installed package is synced
  * into a temporary directory removed on `close`); connector templates of connectors the

@@ -104,14 +104,14 @@ export function realmsOfEntry(
   entry: PermissionInventoryEntry | undefined,
   declared: readonly DeclaredGroup[],
 ): RealmLine[] {
-  const would = new Set(entry?.executions.map((e) => e.would) ?? []);
-  const server: RealmMode | null = would.has("unavailable")
+  const placements = new Set(entry?.placements.map((e) => e.placement) ?? []);
+  const server: RealmMode | null = placements.has("unavailable")
     ? "unavailable"
-    : would.has("pending_review")
+    : placements.has("pending_review")
       ? "pending"
-      : would.has("in_process")
+      : placements.has("in_process")
         ? "full-access"
-        : would.has("isolated")
+        : placements.has("isolated")
           ? "isolated"
           : (entry?.decision.uncoveredForcing?.server ?? []).length > 0
             ? "full-access"

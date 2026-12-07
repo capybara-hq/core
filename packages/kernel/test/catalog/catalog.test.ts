@@ -144,7 +144,7 @@ afterAll(async () => {
 async function resetCatalog(): Promise<void> {
   await truncateTables(
     db,
-    "capybara.plugin_import_staging, capybara.catalog_item_versions, capybara.catalog_items, capybara.extension_installs, capybara.extension_blobs, capybara.extension_packages, capybara.extension_permission_snapshots, capybara.audit_events",
+    "capybara.plugin_import_staging, capybara.catalog_item_versions, capybara.catalog_items, capybara.extension_installs, capybara.extension_blobs, capybara.extension_packages, capybara.audit_events",
   );
   await k.app.get(StorageService).deployment().deletePrefix("directory/");
 }
@@ -411,11 +411,10 @@ describe("importing an item's extension", () => {
     ).toMatchObject({ pending: true });
   });
 
-  it("confirm installs and enables a pending, never-deployed item and writes a web snapshot", async () => {
+  it("confirm installs and enables a pending, never-deployed item and records a reviewed revision grant", async () => {
     const list = await admin({ method: "GET", url: "/api/v1/admin/catalog/items?pending=true" });
     const item = list.json().items.find((i: { name: string }) => i.name === "fake-tools-ui");
     expect(item).toMatchObject({ pending: true });
-    expect(item.permissionsHash).toMatch(/^[0-9a-f]{16}$/);
     const url = `/api/v1/admin/catalog/items/${item.id}`;
     const existing = await admin({ method: "GET", url: `${url}/permission-review` });
     expect(existing.statusCode, existing.body).toBe(200);
@@ -470,7 +469,7 @@ describe("importing an item's extension", () => {
       payload: body,
     });
     expect(ok.statusCode, ok.body).toBe(200);
-    expect(ok.json()).toMatchObject({ pending: false, permissionsHash: null });
+    expect(ok.json()).toMatchObject({ pending: false });
     expect(
       await db
         .selectFrom("extension_installs")
@@ -480,11 +479,11 @@ describe("importing an item's extension", () => {
     ).toEqual({ desired_state: "enabled", catalog_item_id: item.id });
     expect(
       await db
-        .selectFrom("extension_permission_snapshots")
+        .selectFrom("extension_revision_grants")
         .select("source")
         .where("plugin", "=", "fake-tools-ui")
         .executeTakeFirstOrThrow(),
-    ).toEqual({ source: "web" });
+    ).toEqual({ source: "review" });
     const none = await admin({ method: "GET", url: "/api/v1/admin/catalog/items?pending=true" });
     expect(none.json().items).toEqual([]);
   });

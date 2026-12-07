@@ -10,7 +10,9 @@ import {
 } from "../../src/catalog/plugin-upgrade.js";
 import { PluginScopeSync } from "../../src/catalog/scope-sync.js";
 import { TEMPLATE_CONNECTORS_QUEUE } from "../../src/catalog/template-connector-jobs.js";
+import { ApiError } from "../../src/errors.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { ExtensionPermissions } from "../../src/extensions/permissions.service.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -954,7 +956,7 @@ describe("platform plugin update: the extension (fix round 1)", () => {
     });
     const r = await confirm(item, { version: "1.0.0", ...updateReviewConfirmation(p) });
     expect(r.statusCode, r.body).toBe(200);
-    expect(r.json().extension).toMatchObject({ from: "2.0.0", to: "1.0.0" });
+    expect(r.json().extension).toMatchObject({ from: "2.0.0", to: "1.0.0", needsApproval: false });
     expect(await extensionRow("upd-move")).toMatchObject({ sha256: sha(v1), version: "1.0.0" });
     expect(await syncedVersion(item)).toBe("1.0.0");
     await waitFor(async () => loaded("upd-move") === "1.0.0", 15_000, "1.0.0 loaded");
@@ -1023,11 +1025,6 @@ describe("platform plugin update: the extension (fix round 1)", () => {
       const r = await env.root({ method, url });
       expect(r.statusCode, r.body).toBeLessThan(300);
     }
-    await env.db
-      .deleteFrom("extension_permission_snapshots")
-      .where("plugin", "=", "upd-add")
-      .execute();
-    // and the automatic grant its install recorded
     await env.db.deleteFrom("extension_revision_grants").where("plugin", "=", "upd-add").execute();
     expect(await extensionRow("upd-add")).toBeUndefined();
     // This replica may still run the uninstalled extension until its reconcile catches up (the
@@ -1058,8 +1055,21 @@ describe("platform plugin update: the extension (fix round 1)", () => {
       needsApproval: true,
       review: expect.objectContaining({ consent: { kind: "review", reason: expect.any(String) } }),
     });
+    const unreadableReview = vi
+      .spyOn(env.k.app.get(ExtensionPermissions), "reviewTarget")
+      .mockRejectedValueOnce(
+        new ApiError("extension.package_unavailable", "Target review unavailable"),
+      );
+    try {
+      const { extension } = await previewOk(item, "2.0.0");
+      expect(extension).toMatchObject({ needsApproval: true });
+      expect(extension).not.toHaveProperty("review");
+      expect(unreadableReview).toHaveBeenCalledOnce();
+    } finally {
+      unreadableReview.mockRestore();
+    }
     autoApprove = true;
-    expect((await previewOk(item, "2.0.0")).extension?.needsApproval).toBe(false);
+    expect((await previewOk(item, "2.0.0")).extension?.needsApproval).toBe(true);
     autoApprove = false;
     stillLoaded.mockRestore();
     vi.spyOn(PlatformComponents.prototype, "applySyncIn").mockRejectedValueOnce(
@@ -1073,6 +1083,7 @@ describe("platform plugin update: the extension (fix round 1)", () => {
     const retry = await previewOk(item, "2.0.0");
     const ok = await confirm(item, { version: "2.0.0", ...updateReviewConfirmation(retry) });
     expect(ok.statusCode, ok.body).toBe(200);
+    expect(ok.json().extension).toMatchObject({ needsApproval: false });
     expect(await extensionRow("upd-add")).toMatchObject({
       sha256: sha(d2),
       desired_state: "enabled",

@@ -1,26 +1,9 @@
 import { type ExtensionManifest, OBJECT_STORE_EXTENSION_POINT } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
-import { sql } from "kysely";
-import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import { audit } from "../identity/audit.js";
-import { KernelDb } from "../infra/database/kernel-db.js";
-import type { PermissionSet } from "./permission-set.js";
 import {
   type RevisionDecision,
   type RevisionGrantStatus,
   revisionDecisionDetail,
 } from "./revision-approvals.js";
-
-/** A legacy permission snapshot (one row of `capybara.extension_permission_snapshots`). */
-export interface PermissionSnapshot {
-  plugin: string;
-  version: string;
-  permissions: PermissionSet;
-  approvedBy: string | null;
-  approvedAt: Date;
-  /** cli：`capybara extensions approve`；auto：`extensionPermissions.autoApprove`；web：后台网页批准（T13）；bootstrap: the bootstrap step (core vouched for the version). */
-  source: "cli" | "auto" | "web" | "bootstrap";
-}
 
 /**
  * An extension not admitted this time (one item of `ExtensionHost.pending()` /
@@ -136,95 +119,4 @@ export function planAdmission(
     out.push({ plugin: m.name, action: "load" });
   }
   return out;
-}
-
-export { snapshotCovers } from "./permission-diff.js";
-
-/**
- * Writes (adds or overwrites) a snapshot on `db` (the caller's transaction); with `audit`, the
- * `extension.permissions_approved` audit is written on the same handle (actor is `approvedBy`,
- * empty for the CLI).
- */
-export async function writeSnapshot(
-  db: KernelSchemaDb,
-  plugin: string,
-  version: string,
-  permissions: PermissionSet,
-  opts: {
-    source: PermissionSnapshot["source"];
-    approvedBy?: string | null;
-    actorTokenId?: string;
-    /** `app`：经应用包导入一次批准时的应用（T25）。 */
-    audit?: {
-      added: string[];
-      removed: string[];
-      sha256?: string | null;
-      app?: { name: string; version: string };
-    };
-  },
-): Promise<void> {
-  const values = {
-    plugin,
-    version,
-    permissions: JSON.stringify(permissions),
-    approved_by: opts.approvedBy ?? null,
-    approved_at: sql<Date>`now()` as unknown as Date,
-    source: opts.source,
-  };
-  await db
-    .insertInto("extension_permission_snapshots")
-    .values(values)
-    .onConflict((oc) =>
-      oc.column("plugin").doUpdateSet({
-        version: values.version,
-        permissions: values.permissions,
-        approved_by: values.approved_by,
-        approved_at: values.approved_at,
-        source: values.source,
-      }),
-    )
-    .execute();
-  if (opts.audit) {
-    await audit(db, {
-      ...(opts.approvedBy && { actorAccountId: opts.approvedBy }),
-      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
-      action: "extension.permissions_approved",
-      target: plugin,
-      detail: { plugin, version, source: opts.source, ...opts.audit },
-    });
-  }
-}
-
-/** Every approved snapshot, by extension name (a query on `db`; the CLI's migrate runs it on its own pool). */
-export async function readSnapshots(db: KernelSchemaDb): Promise<Map<string, PermissionSnapshot>> {
-  const rows = await db.selectFrom("extension_permission_snapshots").selectAll().execute();
-  return new Map(
-    rows.map((r) => [
-      r.plugin,
-      {
-        plugin: r.plugin,
-        version: r.version,
-        permissions: r.permissions as PermissionSet,
-        approvedBy: r.approved_by,
-        approvedAt: r.approved_at,
-        source: r.source,
-      },
-    ]),
-  );
-}
-
-/**
- * The legacy permission snapshots, read only: nothing admits by them any more (admission reads
- * revision grants, plan task 1.5a). Their remaining readers (the admin view's legacy display, the
- * install review's diff) and writers (the catalog import, the bootstrap step) go with the relation
- * in plan task 1.5a's migration (PR6).
- */
-@Injectable()
-export class ExtensionApprovals {
-  constructor(@Inject(KernelDb) private readonly db: KernelDb) {}
-
-  /** Every snapshot, by extension name. */
-  all(): Promise<Map<string, PermissionSnapshot>> {
-    return readSnapshots(this.db.db);
-  }
 }

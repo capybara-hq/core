@@ -4,9 +4,7 @@ import { checkPluginPack as checkPack } from "../src/check/plugin-pack.js";
 
 /** The pack check without the permission review's warnings, which permission-review.test.ts covers. */
 const checkPluginPack = async (dirs: string[]) =>
-  (await checkPack(dirs)).filter(
-    (f) => f.rule !== "perm-purpose-missing" && f.rule !== "perm-execution",
-  );
+  (await checkPack(dirs)).filter((f) => f.rule !== "perm-execution");
 
 import { errorsOf } from "../src/check/source.js";
 import { uiSlotFindings } from "../src/check/ui-slots.js";

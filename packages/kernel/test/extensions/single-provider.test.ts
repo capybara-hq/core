@@ -161,7 +161,7 @@ beforeAll(async () => {
   bootstrap = await bootstrapFixture([]);
   await truncateTables(
     db,
-    "capybara.extension_replica_status, capybara.extension_installs, capybara.extension_blobs, capybara.extension_packages, capybara.extension_permission_snapshots, capybara.audit_events, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
+    "capybara.extension_replica_status, capybara.extension_installs, capybara.extension_blobs, capybara.extension_packages, capybara.audit_events, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
   );
   k = await startKernel(config(["api", "worker"]), {
     bootstrap: { dir: bootstrap.dir },

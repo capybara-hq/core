@@ -472,8 +472,8 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
       expect(
         k.app
           .get(ExtensionHost)
-          .shadowExecutions()
-          .find((e) => e.plugin === name)?.would,
+          .replicaPlacements()
+          .find((e) => e.plugin === name)?.placement,
       ).toBe("in_process");
     } finally {
       await cli(["extensions", "disable", name]);

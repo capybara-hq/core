@@ -137,12 +137,9 @@ export {
   type AdmissionGrant,
   type ApprovalDecision,
   admissionGrantOf,
-  ExtensionApprovals,
   type PendingExtension,
-  type PermissionSnapshot,
   planAdmission,
-  snapshotCovers,
-} from "./extensions/approvals.js";
+} from "./extensions/admission.js";
 export {
   blobKey,
   ExtensionBlobIntegrityError,

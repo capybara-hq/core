@@ -64,13 +64,9 @@ export function lifecycleJobId<K extends LifecycleHook>(
 }
 
 /**
- * Plugins that subscribe to a lifecycle mount according to deployment state: the approved
- * permission snapshot declares the mount in `permissions.hooks`, and that approved version is the
- * one the deployment runs: an enabled install of that version, or a replica status row (not
- * `unloaded`) that loaded or still serves it (an upgrade pending approval keeps serving the
- * approved version; a config-declared plugin has only replica rows). A snapshot approved for
- * another version than the one installed or served does not count. Org enablement does not count
- * either: cleanup concerns data the plugin already holds (memory plugin spec §6.3). Sorted by name.
+ * A deployed revision subscribes to a lifecycle mount when its live grant covers that hook.
+ * Cleanup reaches data the plugin already holds across organizations (memory plugin spec §6.3).
+ * Sorted by plugin name.
  */
 export async function queryLifecycleSubscribers(
   db: KernelSchemaDb,

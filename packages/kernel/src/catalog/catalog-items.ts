@@ -15,7 +15,6 @@ import type { KernelConfig } from "../config/schema.js";
 import type { KernelSchemaDb, SourceFormat } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import type { ExtensionAdmin } from "../extensions/admin-view.js";
-import { blockingKeys } from "../extensions/permission-set.js";
 import { audit } from "../identity/audit.js";
 import type { StorageService } from "../storage/storage.service.js";
 import { endpointCredentialIssues } from "../tools/endpoint.js";
@@ -734,8 +733,6 @@ export interface ItemScopeFacts {
   /** Orgs whose admin switched an `all` item off (0 for other scopes and builtin items). */
   offCount: number;
   pending: boolean;
-  /** The digest `confirm` takes (null unless pending and readable). */
-  permissionsHash: string | null;
   /** The platform, or the org that owns the item (ruling P3-1). */
   owner: Owner;
 }
@@ -747,7 +744,6 @@ export function ownerOnlyFacts(owner: Owner): ItemScopeFacts {
     enabledOrgs: 0,
     offCount: 0,
     pending: false,
-    permissionsHash: null,
     owner,
   };
 }
@@ -755,20 +751,10 @@ export function ownerOnlyFacts(owner: Owner): ItemScopeFacts {
 const NO_FACTS: ItemScopeFacts = ownerOnlyFacts(PLATFORM_OWNER);
 
 /** What an item with an extension needs confirming (see {@link itemConfirmations}). */
-export type ItemConfirmations = ReadonlyMap<
-  string,
-  { pending: boolean; permissionsHash: string | null }
->;
+export type ItemConfirmations = ReadonlyMap<string, { pending: boolean }>;
 
 /**
- * Per item id: is its extension waiting for a person's confirmation (pending) and the permission
- * digest to confirm. Pending when the extension is not installed on the deployment, or when the
- * installed version's permission set is not covered by the stored snapshot. A snapshot the
- * bootstrap step wrote is consent like any other: the super admin's bootstrap manifests pin that
- * version, so it covers exactly the pinned version's permissions (audited
- * `extension.permissions_approved`, source `bootstrap`), and a version off the pin asking for more
- * is pending as for any install (core#1226). Items whose latest version has no extension are never
- * pending.
+ * Whether the current deployment revision needs approval, or the extension awaits installation.
  */
 export async function itemConfirmations(
   admin: ExtensionAdmin,
@@ -781,30 +767,21 @@ export async function itemConfirmations(
   }[],
   versions: ReadonlyMap<string, { version: string; extension_sha256: string | null }[]>,
 ): Promise<ItemConfirmations> {
-  const out = new Map<string, { pending: boolean; permissionsHash: string | null }>();
+  const out = new Map<string, { pending: boolean }>();
   const withExtension = items.flatMap((i) => {
     if (i.owner_org_id !== null) return [];
     const sha =
       (versions.get(i.id) ?? []).find((v) => v.version === i.latest_version)?.extension_sha256 ??
       null;
-    return sha === null ? [] : [{ item: i, sha }];
+    return sha === null ? [] : [i];
   });
   if (withExtension.length === 0) return out;
   // only these items' extensions: reading every installed package would also log each one that
   // cannot be read right now (the bootstrap step confirms before the object store is loaded)
-  const names = new Set(withExtension.map((w) => w.item.name));
-  const installed = new Map((await admin.list(names)).map((v) => [v.name, v]));
-  for (const { item, sha } of withExtension) {
-    const v = installed.get(item.name);
-    if (!v) {
-      out.set(item.id, { pending: true, permissionsHash: await admin.packageReviewHash(sha) });
-      continue;
-    }
-    const pending = v.snapshot === null || blockingKeys(v.added).length > 0;
-    out.set(item.id, {
-      pending,
-      permissionsHash: pending && v.error === undefined ? v.reviewHash : null,
-    });
+  const names = new Set(withExtension.map((item) => item.name));
+  const pending = await admin.needsApproval(names);
+  for (const item of withExtension) {
+    out.set(item.id, { pending: pending.has(item.name) });
   }
   return out;
 }
@@ -837,7 +814,6 @@ export async function itemScopeFacts(
         enabledOrgs: 0,
         offCount: 0,
         pending: confirmations.get(i.id)?.pending ?? false,
-        permissionsHash: confirmations.get(i.id)?.permissionsHash ?? null,
         owner: ownerOf(i.owner_org_id, owners),
       },
     ]),
@@ -951,7 +927,6 @@ export function itemView(
     enabledOrgs: facts.enabledOrgs,
     offCount: facts.offCount,
     pending: facts.pending,
-    permissionsHash: facts.permissionsHash,
     latestVersion: i.latest_version,
     versions: sorted.map((v) => v.version),
     installs,

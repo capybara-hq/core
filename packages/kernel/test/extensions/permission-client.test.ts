@@ -11,7 +11,6 @@ import {
   blockingKeys,
   buildPermissionSet,
   diffPermissions,
-  type PermissionSet,
   permissionKeys,
 } from "../../src/extensions/permission-set.js";
 import {
@@ -119,29 +118,14 @@ describe("client code and components in the permission set (client extensions sp
     expect(diffPermissions(a, b)).toEqual({ added: [], removed: [] });
   });
 
-  it("an old snapshot without client fields parses as no client", () => {
-    // a snapshot written before client code existed: no `client`, `ui` without `components`
-    const old = {
-      provides: [],
-      requires: [],
-      optional: [],
-      config: { deployment: [] },
-      tables: [],
-      permissions: {
-        secrets: false,
-        storage: false,
-        http: [],
-        tools: [],
-        hooks: [],
-        models: [],
-        network: [],
-        ui: { views: ["tasks"], embeds: [] },
-      },
-    } as unknown as PermissionSet;
-    expect(permissionKeys(old)).toEqual(["ui.view:tasks"]);
-    expect(permissionGroups(old).map((g) => g.category)).toEqual(["ui"]);
+  it("reports new client code and components when a revision previously declared only views", () => {
+    const previous = setOf({ ui: { views: ["tasks"] } });
+    expect(permissionGroups(previous).map((g) => g.category)).toEqual(["ui"]);
     const next = setOf({ client: true, ui: { views: ["tasks"], components: ["hud"] } });
-    expect(diffPermissions(old, next).added).toEqual(["permissions.client", "ui.component:hud"]);
+    expect(diffPermissions(previous, next).added).toEqual([
+      "permissions.client",
+      "ui.component:hud",
+    ]);
   });
 });
 

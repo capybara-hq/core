@@ -378,7 +378,7 @@ export function preseedLines(hash: string): string[] {
 
 /**
  * `capybara bootstrap review [--print-review]`: the permission review of the bootstrap batch (every
- * pin of the merged manifest and every config-declared extension), with the shadow start gate and
+ * pin of the merged manifest and every config-declared extension), with the start gate and
  * the batch hash. `--print-review` prints only the hash and the `bootstrap.approvedReviews` entry.
  * Reads archives from the package store, the offline directory, then npm or git; writes nothing.
  * Exit code 0, or 1 when the review cannot be computed (or, with `--print-review`, is incomplete).

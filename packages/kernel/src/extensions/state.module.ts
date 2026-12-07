@@ -3,7 +3,6 @@ import { ClientModule } from "../client/client.module.js";
 import { SuperAdminLockModule } from "../identity/super-admin.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { StorageModule } from "../storage/storage.module.js";
-import { ExtensionApprovals } from "./approvals.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import { EffectiveConfigs } from "./effective-config.js";
@@ -32,7 +31,6 @@ import { RevisionReviews } from "./revision-review.js";
     ClientModule,
   ],
   providers: [
-    ExtensionApprovals,
     ExtensionBlobs,
     ExtensionInstalls,
     EffectiveConfigs,
@@ -47,7 +45,6 @@ import { RevisionReviews } from "./revision-review.js";
   ],
   exports: [
     ExtensionRegistryModule,
-    ExtensionApprovals,
     ExtensionBlobs,
     ExtensionInstalls,
     EffectiveConfigs,

@@ -1,14 +1,6 @@
 "use client";
 
-import {
-  CodeBlock,
-  formatDateTime,
-  LinkButton,
-  Stack,
-  Text,
-  useTimeZone,
-  versionLabel,
-} from "@capybara-hq/design";
+import { CodeBlock, LinkButton, Stack, Text } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
@@ -95,22 +87,10 @@ export function useAdminExtensionLive(
 }
 
 export function AdminExtensionPermissions({ plugin }: { plugin: AdminExtension }) {
-  const timeZone = useTimeZone();
   const t = useTranslations("admin.extensions.approve");
 
   return (
     <Stack gap={16}>
-      {plugin.snapshot !== null ? (
-        <Text tone="muted">
-          {t("approved", {
-            version: versionLabel(plugin.snapshot.version),
-            at: formatDateTime(plugin.snapshot.approvedAt, "full", timeZone),
-            source: t(`via.${plugin.snapshot.source}`),
-          })}
-        </Text>
-      ) : (
-        <Text tone="muted">{t("notApproved")}</Text>
-      )}
       <PermissionReview
         plugin={plugin.name}
         groups={plugin.permissions}
@@ -122,7 +102,7 @@ export function AdminExtensionPermissions({ plugin }: { plugin: AdminExtension }
       {plugin.source === "config" ? (
         <Stack gap={8}>
           <Text variant="prose">{t("configuredApproval")}</Text>
-          <CodeBlock text={`capybara extensions approve ${plugin.name}`} language="sh" copyable />
+          <CodeBlock text="capybara extensions review" language="sh" copyable />
         </Stack>
       ) : (
         <Stack direction="row">

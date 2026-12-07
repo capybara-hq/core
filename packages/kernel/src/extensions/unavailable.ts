@@ -73,7 +73,7 @@ export function unavailableReason(status: DeploymentExtensionStatus): ExtensionU
  * (`pending` with reason `approval` / `config`). Reads PG on every call (no in-process state).
  *
  * Its inputs differ slightly from the admin view's (`ExtensionAdmin`): there `pendingApproval`
- * compares the package's permission set with the snapshot and `configValid` checks the deployment
+ * checks the revision grant, and `configValid` checks the deployment
  * config, while here both come from what the replicas last reported. They agree once a replica
  * has tried the current package; until then this view says `loading` where the admin view may
  * already say `pending_approval` or `pending_config`.

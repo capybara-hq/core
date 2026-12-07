@@ -15,7 +15,6 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { ExtensionApprovals, type PermissionSnapshot } from "./approvals.js";
 import { revisionKey, servingKeysOf } from "./approved-permissions.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { readExtensionDbLoginStates } from "./db-login-state.js";
@@ -27,7 +26,6 @@ import { extensionOrgCountsQuery } from "./enabled.js";
 import { ExtensionHost } from "./host.js";
 import { type ExtensionInstallRow, ExtensionInstalls } from "./installs.js";
 import { ExtensionLifecycle, PLUGINS_CHANGED_TOPIC, STALE_RECONCILE_PERIODS } from "./lifecycle.js";
-import { PluginApproveLock } from "./locks.js";
 import { ExtensionPackageError, permissionSetOfPackage, readExtensionPackage } from "./package.js";
 import { buildPermissionSet, type PermissionSet, permissionKeys } from "./permission-set.js";
 import type { ExtensionOrgCounts } from "./permission-view.js";
@@ -104,7 +102,7 @@ function assertReadable(s: Subject): void {
 
 /**
  * 部署级插件后台（超级管理员）：列表 / 详情与网页批准权限（D8）。无状态，多副本共用；
- * 状态由 PG（安装记录、快照、各副本状态行）与本副本宿主（配置声明插件的清单）推出。
+ * Status comes from install records, revision grants, replica reports and local config declarations.
  */
 @Injectable()
 export class ExtensionAdmin {
@@ -123,10 +121,8 @@ export class ExtensionAdmin {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** The super admin lock (identity/super-admin.ts): joins the transaction. */
     @Inject(SuperAdminLock) readonly _adminLock: SuperAdminLock,
-    @Inject(PluginApproveLock) readonly _approveLock: PluginApproveLock,
     @Inject(ExtensionBlobs) private readonly blobs: ExtensionBlobs,
     @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
-    @Inject(ExtensionApprovals) private readonly approvals: ExtensionApprovals,
     /** The config-declared extensions (this replica's host; the CLI fills it from its inspection). */
     @Inject(ExtensionHost) private readonly host: ExtensionHost,
     /** This replica's reconcile after an approval (a no-op where the lifecycle never started: the CLI). */
@@ -150,7 +146,7 @@ export class ExtensionAdmin {
     @Inject(ExtensionDbLogins) private readonly dbLogins: ExtensionDbLogins,
     /** Whether each extension's revision is admitted by its own grant (`pending_approval`). */
     @Inject(ExtensionRevisionApprovals)
-    private readonly revisionApprovals: Pick<ExtensionRevisionApprovals, "decideRevision">,
+    private readonly revisionApprovals: Pick<ExtensionRevisionApprovals, "decideRevisions">,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -165,6 +161,13 @@ export class ExtensionAdmin {
   async list(names?: ReadonlySet<string>): Promise<AdminExtensionView[]> {
     const subjects = await this.subjects(undefined, names);
     return this.views(subjects);
+  }
+
+  /** Which catalog extensions need their own grant or are still waiting to be installed. */
+  async needsApproval(names: ReadonlySet<string>): Promise<ReadonlySet<string>> {
+    const subjects = await this.subjects(undefined, names);
+    const { admitted } = await this.admitted(subjects);
+    return new Set([...names].filter((name) => admitted.get(name) !== true));
   }
 
   /**
@@ -194,19 +197,6 @@ export class ExtensionAdmin {
     if (this.host.declaredPlugins().some((p) => p.name === name)) return;
     if ((await this.installs.list()).some((r) => r.name === name)) return;
     throw new ApiError("extension.not_found", `Extension ${name} is not known to this deployment`);
-  }
-
-  /**
-   * The review digest of a stored package (the `reviewHash` its extension would show once
-   * installed); null when the package cannot be read.
-   */
-  async packageReviewHash(sha256: string): Promise<string | null> {
-    try {
-      const { set, warnings } = await this.packageInfo(sha256);
-      return reviewHash(set, warnings);
-    } catch {
-      return null;
-    }
   }
 
   /** After an approval committed: other replicas are told, this one reconciles. */
@@ -381,7 +371,6 @@ export class ExtensionAdmin {
   private async views(subjects: Subject[]): Promise<AdminExtensionView[]> {
     if (subjects.length === 0) return [];
     const names = subjects.map((s) => s.name);
-    const snapshots = await this.approvals.all();
     const [displayNames, icons] = await Promise.all([
       this.displayNames.many(names),
       this.icons.many(names, { kind: "admin" }),
@@ -448,7 +437,6 @@ export class ExtensionAdmin {
         ...sourceFields(of ?? []),
       };
       const replicas = rows.filter((r) => r.plugin === s.name);
-      const snap = snapshots.get(s.name);
       // against what the grants approved (the revision's own, else the install's approved one)
       const approvedSet = new Set(approvedKeys.get(s.name) ?? []);
       const keys = permissionKeys(s.set);
@@ -487,7 +475,6 @@ export class ExtensionAdmin {
           reviewHash: reviewHash(s.set),
           sensitive: false,
           warnings: [],
-          snapshot: snapshotView(snap),
           provides: s.provides,
           configurable: false,
           configValid,
@@ -542,7 +529,6 @@ export class ExtensionAdmin {
         reviewHash: reviewHash(s.set, s.warnings),
         sensitive: permissions.some((g) => g.sensitive),
         warnings: s.warnings,
-        snapshot: snapshotView(snap),
         provides: s.provides,
         configurable: s.configurable,
         configValid,
@@ -589,29 +575,30 @@ export class ExtensionAdmin {
             )
             .execute();
     const byName = new Map(rows.map((r) => [r.name, r]));
+    const decisionInputs: Parameters<ExtensionRevisionApprovals["decideRevisions"]>[0][number][] =
+      [];
     const own: { plugin: string; version: string; sha512: string }[] = [];
     const approved: { plugin: string; version: string; sha512: string }[] = [];
     for (const s of subjects) {
       if (s.broken !== undefined) continue;
       if (s.install === null) {
         if (!s.facts) continue;
-        admitted.set(s.name, (await this.revisionApprovals.decideRevision(s.facts)).wouldServe);
+        decisionInputs.push({ facts: s.facts });
         const { revision } = s.facts;
         if (revision.sha512 !== null) own.push({ ...revision, sha512: revision.sha512 });
         continue;
       }
       const row = byName.get(s.name);
       if (!row || !s.section) continue;
-      const decision = await this.revisionApprovals.decideRevision(
-        {
+      decisionInputs.push({
+        facts: {
           revision: { plugin: s.name, version: s.install.version, sha512: row.sha512 },
           set: s.set,
           section: s.section,
           required: s.install.required,
         },
-        { catalogItemId: row.catalog_item_id },
-      );
-      admitted.set(s.name, decision.wouldServe);
+        catalogItemId: row.catalog_item_id,
+      });
       if (row.sha512 !== null) {
         own.push({ plugin: s.name, version: s.install.version, sha512: row.sha512 });
       }
@@ -623,10 +610,12 @@ export class ExtensionAdmin {
         });
       }
     }
-    const [ownKeys, approvedOnes] = await Promise.all([
+    const [decisions, ownKeys, approvedOnes] = await Promise.all([
+      this.revisionApprovals.decideRevisions(decisionInputs),
       servingKeysOf(this.db, own),
       servingKeysOf(this.db, approved),
     ]);
+    for (const decision of decisions) admitted.set(decision.revision.plugin, decision.wouldServe);
     // the install's own revision's keys, else its approved revision's
     for (const r of approved) {
       const keys = approvedOnes.get(revisionKey(r));
@@ -740,13 +729,3 @@ const replicaView = (r: ReplicaRow): AdminExtensionView["replicas"][number] => (
   servingVersion: r.serving_version,
   heartbeatAt: r.heartbeat_at.toISOString(),
 });
-
-const snapshotView = (snap: PermissionSnapshot | undefined): AdminExtensionView["snapshot"] =>
-  snap
-    ? {
-        version: snap.version,
-        approvedAt: snap.approvedAt.toISOString(),
-        approvedBy: snap.approvedBy,
-        source: snap.source,
-      }
-    : null;

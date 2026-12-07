@@ -3,7 +3,7 @@ import type { PrivateEndpointGap } from "../net/private-endpoint-preflight.js";
 import type { PrivateEndpointReview } from "../net/private-endpoints.js";
 import type { RouteSchemas } from "../platform/route-schemas.js";
 import type { ExecutionDecision, RealmPlacement } from "./execution-realm.js";
-import type { ShadowPlacement } from "./isolated/tier.js";
+import type { PlacementMode } from "./isolated/tier.js";
 import type { ReviewDisplay } from "./review-hash.js";
 import type { RevisionDecision, RevisionGrantStatus } from "./revision-approvals.js";
 import type {
@@ -194,16 +194,15 @@ export interface PermissionGrantSummary {
   approvedAt: string;
 }
 
-/** Where one replica would place the revision on its last convergence (1.3b, shadow). */
-export interface PermissionShadowExecution {
+/** Where one replica placed the revision at its last convergence. */
+export interface PermissionReplicaPlacement {
   replicaId: string;
   /** The revision that replica placed (it may still be converging to the installed one). */
   version: string;
   host: "available" | "not_configured" | "failing";
   decision: Pick<ExecutionDecision, "kind" | "fullAccess" | "unknownKeys" | "confirmable">;
   uncovered: Partial<Record<ExecutionRealm, string[]>>;
-  would: ShadowPlacement;
-  diverges: boolean;
+  placement: PlacementMode;
   hostReasonRetired: boolean;
 }
 
@@ -228,8 +227,8 @@ export interface PermissionInventoryEntry {
   approved: (PermissionRevision & { generation: number }) | null;
   /** The install's candidate revision, waiting for review. */
   candidate: PermissionRevision | null;
-  /** Per live replica, the shadow placement of its last convergence (empty until it ran). */
-  executions: PermissionShadowExecution[];
+  /** Per live replica, the placement from its last convergence (empty until it ran). */
+  placements: PermissionReplicaPlacement[];
 }
 
 export interface PermissionInventory {

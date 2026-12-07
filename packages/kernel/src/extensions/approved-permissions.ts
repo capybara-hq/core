@@ -450,6 +450,29 @@ export async function everGrantedPluginNames(
 export const revisionKey = (r: { plugin: string; version: string; sha512: string }): string =>
   `${r.plugin}@${r.version}#${r.sha512}`;
 
+/** Serving keys for an upgrade diff. A bootstrap grant can cover the install before promotion. */
+export async function approvedInstallKeys(db: KernelSchemaDb, plugin: string): Promise<string[]> {
+  const row = await db
+    .selectFrom("extension_installs")
+    .innerJoin("extension_packages as p", "p.sha256", "extension_installs.sha256")
+    .select(["approved_version", "approved_sha512", "p.version", "p.sha512"])
+    .where("extension_installs.name", "=", plugin)
+    .executeTakeFirst();
+  if (!row) return [];
+  const revisions = [
+    ...(row.approved_version && row.approved_sha512
+      ? [{ plugin, version: row.approved_version, sha512: row.approved_sha512 }]
+      : []),
+    ...(row.sha512 ? [{ plugin, version: row.version, sha512: row.sha512 }] : []),
+  ];
+  const keys = await servingKeysOf(db, revisions);
+  for (const revision of revisions) {
+    const granted = keys.get(revisionKey(revision));
+    if (granted !== undefined) return granted;
+  }
+  return [];
+}
+
 /**
  * The serving keys of the live grant of each given exact revision (plugin, version, sha512), by
  * {@link revisionKey}; a revision without one is absent. Two revisions of one plugin (a config

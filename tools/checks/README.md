@@ -41,7 +41,7 @@ finding): a check nobody can trace to a rule cannot be judged when it is merged 
   - **Other dependencies** whose bundled code reaches a raw transport are one finding at the import, naming the file and line where.
   - **Manifest:** `extension-egress-manifest` reports a default extension whose `rawEgress` declaration the check cannot read; it recognises `export default defineExtension(…)` and a top-level const exported as `export default x` or `export { x as default }`, with `permissions` and `fullAccess` inline or through a top-level const and `rawEgress` inline.
   - `extension-egress-bundle` reports a bundle the check could not inspect.
-  - **Where findings are errors:** core's `pnpm check` and `pnpm check:extension-egress` report errors for shipped workspace plugins. The temporary carve-out for `packages/testing` ends once those fixtures can declare raw egress. In plugin repositories, `capybara-plugin check` reports egress warnings until the enforcing cutover in plan task 1.5a.
+  - **Where findings are errors:** core's `pnpm check` and `pnpm check:extension-egress` report errors for shipped workspace plugins. The temporary carve-out for `packages/testing` ends once those fixtures can declare raw egress. In plugin repositories, `capybara-plugin check` reports the same errors.
   - **Exceptions:** declare `permissions.fullAccess.rawEgress` with its bilingual purpose, or route through `ctx.net`. The exception requires the SDK-validated inline declaration. Browser-only modules are outside this check. The sandbox enforces runtime egress.
   - Tests and fixtures live in `packages/plugin-tools/test/egress.test.ts` and `packages/plugin-tools/test/fixtures/egress`.
 - `check:plugin-pack` (full: cheap, part of `pnpm check`; the `Plugin pack` check of `packages/plugin-tools`, `capybara-plugin check`, on core's scope): every plugin and fake extension packs into a valid tgz with its manifest and client files.
@@ -146,8 +146,8 @@ finding): a check nobody can trace to a rule cannot be judged when it is merged 
   **`bootstrap-permissions`** runs the manifest lint on the shared permission catalog
   (`plugin-tools/src/check/permission-review.ts`, the same as `capybara-plugin check`) on each
   pinned npm revision with an extension: an unknown scope, a purpose without a declaration, full
-  access without a purpose or an extension the kernel cannot read fails; missing purposes and the
-  execution fit are warnings, not failures.
+  access without a purpose, a missing bilingual purpose, or an extension the kernel cannot read
+  fails. The execution-fit diagnostic remains informational.
 
   **`bootstrap-publisher`** verifies both npm registry and GitHub workflow attestations against
   the bundled Sigstore root and npm publish keys, bound to the exact package, version and

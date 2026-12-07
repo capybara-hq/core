@@ -80,7 +80,7 @@ export class ExtensionLifecycle {
     @Optional()
     @Inject(HostReasonRetirement)
     private readonly retirement?: Pick<HostReasonRetirement, "retireAll">,
-    /** This replica's isolation probe and shadow placements, read deployment-wide (1.4j). */
+    /** This replica's isolation probe and placements, read deployment-wide (1.4j). */
     @Optional()
     @Inject(ReplicaIsolationStore)
     private readonly isolation?: Pick<ReplicaIsolationStore, "write" | "prune">,
@@ -262,7 +262,7 @@ export class ExtensionLifecycle {
           })),
         },
       );
-      // converge again on this replica: the shadow report then shows the new placement
+      // converge again on this replica: the placement report then shows the new placement
       this.trigger("host-reason-retired");
     } catch (err) {
       this.log.warn("retiring host.no-isolation failed; retrying on the next cycle", { err });
@@ -323,12 +323,12 @@ export class ExtensionLifecycle {
     } catch (err) {
       this.log.warn("cannot refresh plugin replica status heartbeats", { err });
     }
-    // after the probe and the convergence: the isolation status and shadow decisions read it
+    // after the probe and the convergence: the isolation status and admission decisions read it
     await this.recordIsolation(true);
   }
 
   /**
-   * Writes this replica's isolation row (its last probe and shadow placements), and with `prune`
+   * Writes this replica's isolation row (its last probe and placements), and with `prune`
    * deletes stale replicas' rows. Never after the stop, which removes the row: a convergence still
    * running then must not bring it back.
    */

@@ -221,7 +221,7 @@ export class PrefixedStorage {
 /**
  * The kernel's object storage (one provider): the object store is the first loaded `object-store@1`
  * provider in the {@link ExtensionRegistry} (read per call: it is ready only after the extensions
- * load); the extensions that may hold data are those ever approved (permission snapshots, including
+ * load); the extensions that may hold data are those with grant history (including
  * uninstalled ones) plus the loaded ones.
  */
 @Injectable()

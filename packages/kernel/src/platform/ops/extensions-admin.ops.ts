@@ -192,7 +192,7 @@ const row = (v: AdminExtensionView) => ({
 
 /**
  * One extension as `extensions.platform-get` shows it: the admin console's view (status, replicas,
- * permissions and what changed since the approved snapshot, config validity as a flag) with the
+ * permissions and what changed since the approved revision grant, config validity as a flag) with the
  * reason and next step. Never a config value; the approval's `reviewHash` is left out (approving
  * permissions is done by a person on the web).
  */

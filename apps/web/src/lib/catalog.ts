@@ -74,8 +74,6 @@ export interface CatalogItem {
   enabledOrgs: number;
   /** Its extension waits for a person's confirmation (`POST items/:id/confirm`). */
   pending: boolean;
-  /** The digest to send with the confirmation; null unless `pending` and the package is readable. */
-  permissionsHash: string | null;
   latestVersion: string;
   versions: string[];
   installs: number;
@@ -572,8 +570,6 @@ export interface PluginDeployResult {
   result: "enabled" | "installed" | "failed";
   code?: string;
   message?: string;
-  /** e.g. `snapshot_not_restored: …` when an upgrade failed and the snapshot had changed since. */
-  note?: string;
   /**
    * Installed but left disabled (code `extension.single_provider_enabled`): another enabled
    * extension provides this single-provider extension point; disable it first, then enable this.
@@ -942,7 +938,6 @@ export interface OrgCatalogItem
     | "offCount"
     | "enabledOrgs"
     | "pending"
-    | "permissionsHash"
     | "shownToOthers"
   > {
   /** Who the plugin is offered to (`all` for a builtin plugin). */

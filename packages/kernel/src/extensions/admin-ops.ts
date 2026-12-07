@@ -338,9 +338,9 @@ export class ExtensionAdminOps {
    *   an extension name belongs to the npm package that first installed it (`extension_name_owners`,
    *   not deleted on uninstall): after an uninstall, another package installing an extension of the
    *   same name gets `extension.name_conflict` too (Ruling P3: uninstall keeps data, secrets, the
-   *   snapshot and org enablement); the same npm package reinstalls as usual;
+   *   grant history and org enablement); the same npm package reinstalls as usual;
    *   config-declared extensions register ownership at startup too (I4); a name without an owner but
-   *   with a snapshot / deployment config / org config left -> also `extension.name_conflict`;
+   *   with grant history or deployment or org config left -> also `extension.name_conflict`;
    * - downgrade (target version below the current one) whose target version has migration files not
    *   run yet -> `extension.downgrade_unsupported` (migrations are expand-only, a downgrade can only
    *   go back to a version whose migrations are a subset of those already run).
@@ -566,9 +566,8 @@ export class ExtensionAdminOps {
         `Extension ${name} is already installed from package ${row.package_name}; package ${pkg.package_name} uses the same extension name`,
       );
     }
-    // Ruling P3：插件名归第一次安装它的 npm 包（卸载不删），别的包不能接手（数据、密钥与批准都还在）。
-    // 还没有归属、却已有这个名字留下的快照 / 部署配置 / 组织配置（I4：如归属表之前就有的配置声明插件）：
-    // 不知道它们属于哪个包，同样拒绝
+    // The first package owns the name across uninstall. Retained grants and configuration
+    // without a recorded owner also reserve the name against an unrelated package.
     const owned = await db
       .selectFrom("extension_name_owners")
       .select("package_name")
@@ -784,7 +783,7 @@ export class ExtensionAdminOps {
    * (otherwise `extension.not_disabled`); deletes the install record
    * and its catalog source items (`extension_catalog_sources`, same transaction; audit
    * `extension.uninstalled`), and keeps the data: the extension schema, secrets, org configs,
-   * permission snapshot and the package in the package store are untouched (a reinstall picks them
+   * approval history and the package in the package store are untouched (a reinstall picks them
    * up).
    */
   async uninstall(
@@ -1178,7 +1177,7 @@ export class ExtensionAdminOps {
     const host = this.config.get().extensionHost.isolation ? "available" : "not_configured";
     try {
       // the host's own placement check, whatever the trust tier (one function: they never differ)
-      assertPlacementFits(candidate, tier, host, grant);
+      assertPlacementFits(candidate, host, grant);
     } catch (err) {
       throw new ApiError(
         "extension.admission_refused",
@@ -1275,7 +1274,6 @@ function fallbackView(
     reviewHash: "",
     sensitive: false,
     warnings: [],
-    snapshot: null,
     configurable: false,
     configValid: true,
     removable: true,
@@ -1293,7 +1291,7 @@ function fallbackView(
   };
 }
 
-/** 插件名已留下的数据：权限快照、部署配置、任一组织的配置，或插件 schema（`plugin_<name>`）。 */
+/** Retained grant history, deployment or org config, or the extension schema reserve its name. */
 async function hasRetainedData(db: KernelSchemaDb, name: string): Promise<boolean> {
   return asPlatform("whether any org kept config for a plugin", async () => {
     const schema = await sql<{
@@ -1316,7 +1314,7 @@ async function hasRetainedData(db: KernelSchemaDb, name: string): Promise<boolea
     if (schema.rows.length > 0) return true;
     // org-filter: whether any org kept config for the plugin name (a deployment-wide existence check)
     const hit = await db
-      .selectFrom("extension_permission_snapshots")
+      .selectFrom("extension_revision_grants")
       .select(sql<number>`1`.as("x"))
       .where("plugin", "=", name)
       .union(

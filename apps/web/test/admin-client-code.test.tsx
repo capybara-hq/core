@@ -79,7 +79,6 @@ function ext(over: Record<string, unknown> = {}) {
     reviewHash: "0123456789abcdef",
     sensitive: true,
     warnings: [],
-    snapshot: null,
     configurable: false,
     configValid: true,
     removable: true,

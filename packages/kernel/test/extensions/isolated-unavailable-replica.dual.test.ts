@@ -10,6 +10,7 @@ import { ClientBuilds } from "../../src/client/client-builds.service.js";
 import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { ExtensionAdmin } from "../../src/extensions/admin-view.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost, ISOLATION_UNAVAILABLE } from "../../src/extensions/host.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
@@ -216,12 +217,16 @@ it("fails closed only on the replica whose supervisor fails; the other one serve
         serving_sha256: null,
       }),
     ]);
+    const status = await asPlatform("read the deployment extension status", () =>
+      r.apps[1]?.get(ExtensionAdmin).get(r.name),
+    );
+    expect(status?.status).toBe("degraded");
     // the placement record of the isolation status page: unavailable on A, isolated on B
-    expect(hostA.shadowExecutions().map((e) => [e.plugin, e.would, e.diverges])).toEqual([
-      [r.name, "unavailable", false],
+    expect(hostA.replicaPlacements().map((e) => [e.plugin, e.placement])).toEqual([
+      [r.name, "unavailable"],
     ]);
-    expect(hostB.shadowExecutions().map((e) => [e.plugin, e.would, e.diverges])).toEqual([
-      [r.name, "isolated", false],
+    expect(hostB.replicaPlacements().map((e) => [e.plugin, e.placement])).toEqual([
+      [r.name, "isolated"],
     ]);
   } finally {
     await r.close();

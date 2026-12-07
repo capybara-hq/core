@@ -20,7 +20,7 @@ const PACKAGE_SHA512_BACKFILL_PERIOD_MS = 10 * 60_000;
  *
  * Idempotent and once per tick across replicas (`@LockedInterval`, worker role): each row is
  * written only while still NULL, from bytes `ExtensionBlobs.get` verified against the sha256. A
- * package whose bytes cannot be read stays NULL and is retried on the next tick; the shadow
+ * package whose bytes cannot be read stays NULL and is retried on the next tick; the admission
  * decision reports it as an unknown digest meanwhile. Once every row is filled a tick is one empty
  * query.
  */

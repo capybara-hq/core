@@ -6,17 +6,17 @@ import type { HostIsolation } from "../execution-realm.js";
 import { STALE_RECONCILE_PERIODS } from "../lifecycle-topics.js";
 import type {
   IsolationPausedPlugin,
-  PermissionShadowExecution,
+  PermissionReplicaPlacement,
   ReplicaIsolation,
 } from "../permissions.schemas.js";
 import type { SandboxProbe } from "./sandbox.js";
-import type { ShadowExecution } from "./tier.js";
+import type { RevisionPlacement } from "./tier.js";
 
 /**
  * The isolation status projection (extension permission model plan task 1.4j). Each replica
  * probes its own isolation supervisor (`ExtensionHost.probeIsolation`, the named checks of
- * `probeExtensionSandboxChecks`) and places its revisions (1.3b's shadow executions) in memory;
- * the status route and permission reviews read them deployment-wide, so each replica writes its
+ * `probeExtensionSandboxChecks`) and records its revision placements in memory. The status route
+ * and permission reviews read them deployment-wide, so each replica writes its
  * row after its probe and convergence (`extension_replica_isolation`), refreshes it with its
  * heartbeat, removes it on a clean stop, and rows of replicas gone stale are pruned like
  * `extension_replica_status`. Not configured, nothing is probed. The table has no org: its
@@ -27,7 +27,7 @@ import type { ShadowExecution } from "./tier.js";
 export interface ReplicaIsolationRecord {
   /** The last probe, or undefined without `extensionHost.isolation` (nothing probed). */
   probe: { result: SandboxProbe; at: Date } | undefined;
-  shadow: readonly ShadowExecution[];
+  placement: readonly RevisionPlacement[];
 }
 
 /** The deployment-wide state from the live replicas' rows. */
@@ -54,7 +54,7 @@ export class ReplicaIsolationStore {
           : ("failing" as const),
       failed_check: probe && !probe.result.ok ? probe.result.check : null,
       message: probe && !probe.result.ok ? probe.result.message : null,
-      shadow: JSON.stringify(record.shadow.map(shadowRow)),
+      placement: JSON.stringify(record.placement.map(placementRow)),
       http_replica_id: this.httpReplicaId(),
       probed_at: probe?.at ?? null,
       heartbeat_at: sql<Date>`now()` as unknown as Date,
@@ -67,7 +67,7 @@ export class ReplicaIsolationStore {
           state: values.state,
           failed_check: values.failed_check,
           message: values.message,
-          shadow: values.shadow,
+          placement: values.placement,
           http_replica_id: values.http_replica_id,
           probed_at: values.probed_at,
           heartbeat_at: values.heartbeat_at,
@@ -99,12 +99,12 @@ export class ReplicaIsolationStore {
   }
 }
 
-/** What the shadow column keeps of one shadow execution. */
-interface ShadowRow extends Omit<PermissionShadowExecution, "replicaId"> {
+/** One revision placement in the stored array. */
+interface PlacementRow extends Omit<PermissionReplicaPlacement, "replicaId"> {
   plugin: string;
 }
 
-function shadowRow(e: ShadowExecution): ShadowRow {
+function placementRow(e: RevisionPlacement): PlacementRow {
   return {
     plugin: e.plugin,
     version: e.version,
@@ -116,8 +116,7 @@ function shadowRow(e: ShadowExecution): ShadowRow {
       confirmable: e.decision.confirmable,
     },
     uncovered: e.uncovered,
-    would: e.would,
-    diverges: e.diverges,
+    placement: e.placement,
     hostReasonRetired: e.hostReasonRetired,
   };
 }
@@ -177,7 +176,7 @@ export class IsolationStatusReader {
     return this.deploymentConfigured(await this.rows()) ? "available" : "not_configured";
   }
 
-  /** The live host state the shadow decisions are computed for: unknown counts as failing. */
+  /** The live host state the admission decisions are computed for: unknown counts as failing. */
   async hostIsolation(): Promise<HostIsolation> {
     const state = await this.deployment();
     return state === "unknown" ? "failing" : state;
@@ -195,8 +194,8 @@ export class IsolationStatusReader {
     }
     const paused = new Map<string, IsolationPausedPlugin>();
     for (const row of rows) {
-      for (const e of shadowOf(row.shadow)) {
-        if (e.would !== "unavailable") continue;
+      for (const e of placementsOf(row.placement)) {
+        if (e.placement !== "unavailable") continue;
         const key = `${e.plugin}@${e.version}`;
         const entry = paused.get(key) ?? { plugin: e.plugin, version: e.version, replicas: [] };
         entry.replicas.push(row.replica_id);
@@ -219,14 +218,12 @@ export class IsolationStatusReader {
   }
 
   /**
-   * Per plugin, each live replica's shadow placement of its last convergence. Read without
-   * `extensionHost.isolation` too: the placements say where a revision would run on a host
-   * without isolation.
+   * Per plugin, each live replica's placement from its last convergence, including hosts without isolation.
    */
-  async shadowExecutions(): Promise<Map<string, PermissionShadowExecution[]>> {
-    const out = new Map<string, PermissionShadowExecution[]>();
+  async replicaPlacements(): Promise<Map<string, PermissionReplicaPlacement[]>> {
+    const out = new Map<string, PermissionReplicaPlacement[]>();
     for (const row of await this.rows()) {
-      for (const e of shadowOf(row.shadow)) {
+      for (const e of placementsOf(row.placement)) {
         const { plugin, ...placement } = e;
         const list = out.get(plugin) ?? [];
         list.push({ replicaId: row.replica_id, ...placement });
@@ -243,6 +240,6 @@ function deploymentOf(rows: readonly { state: string }[]): DeploymentIsolation {
   return rows.every((row) => row.state === "available") ? "available" : "failing";
 }
 
-function shadowOf(value: unknown): ShadowRow[] {
-  return Array.isArray(value) ? (value as ShadowRow[]) : [];
+function placementsOf(value: unknown): PlacementRow[] {
+  return Array.isArray(value) ? (value as PlacementRow[]) : [];
 }

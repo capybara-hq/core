@@ -75,10 +75,8 @@ import { classifyKey, revocationView } from "./revocation-leases.js";
  * approval of it (a revision grant, full access with one acknowledgement per realm), revocation
  * of keys or a whole grant, and the deployment-wide isolation status.
  *
- * An approval records the revision grant, which admission reads (plan task 1.5a). These routes
- * write no legacy snapshot; the catalog import and the bootstrap step still write one, which no
- * admission reads (the table goes with plan task 1.5a's migration). A revocation changes the
- * grant (its leases enforce it, 1.3e).
+ * Approval records the revision grant that admission reads. Revocation changes the grant and
+ * the replica leases enforce the change.
  */
 
 /** The web page where a person confirms the installed revision's permission review. */
@@ -194,7 +192,7 @@ export class ExtensionPermissions {
     @Inject(ExtensionDbLogins) private readonly dbLogins: ExtensionDbLogins,
   ) {}
 
-  /** Every install record with its admission decision, grants and shadow placements. */
+  /** Every install record with its admission decision, grants and placements. */
   async inventory(): Promise<PermissionInventory> {
     const db = this.kdb.db;
     const rows = await db
@@ -218,7 +216,7 @@ export class ExtensionPermissions {
     const decisions = new Map(
       (await this.approvals.decisions()).map((d) => [d.revision.plugin, d]),
     );
-    const executions = await this.isolation.shadowExecutions();
+    const placements = await this.isolation.replicaPlacements();
     const entries: PermissionInventoryEntry[] = [];
     for (const row of rows) {
       const decision = decisions.get(row.name);
@@ -252,7 +250,7 @@ export class ExtensionPermissions {
           row.candidate_version !== null && row.candidate_sha512 !== null
             ? { version: row.candidate_version, sha512: row.candidate_sha512 }
             : null,
-        executions: executions.get(row.name) ?? [],
+        placements: placements.get(row.name) ?? [],
       });
     }
     return {

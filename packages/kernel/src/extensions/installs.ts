@@ -27,7 +27,7 @@ import {
   PROVENANCE_TIMEOUT_MS,
   type ProvenanceResult,
 } from "../packages/provenance.js";
-import { ExtensionApprovals } from "./approvals.js";
+import { approvedInstallKeys } from "./approved-permissions.js";
 import { ExtensionBlobs } from "./blobs.js";
 import {
   mergeDeploymentConfig,
@@ -41,7 +41,7 @@ import {
   permissionSetOfPackage,
   readExtensionPackage,
 } from "./package.js";
-import { diffPermissions } from "./permission-set.js";
+import { diffGrantedPermissions } from "./permission-diff.js";
 import {
   migrationWarnings,
   type PackageWarning,
@@ -152,7 +152,6 @@ export class ExtensionInstalls {
     /** The super admin lock (identity/super-admin.ts): joins the transaction. */
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
     @Inject(ExtensionBlobs) private readonly blobs: ExtensionBlobs,
-    @Inject(ExtensionApprovals) private readonly approvals: ExtensionApprovals,
     /** The config-declared extension names (an install cannot take them, C15). */
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
@@ -276,8 +275,10 @@ export class ExtensionInstalls {
     });
 
     const set = permissionSetOfPackage(pkg);
-    const snapshot = (await this.approvals.all()).get(m.name);
-    const { added, removed } = diffPermissions(snapshot?.permissions, set);
+    const { added, removed } = diffGrantedPermissions(
+      await approvedInstallKeys(this.db.db, m.name),
+      set,
+    );
     const warnings = migrationWarnings(pkg.migrationSql, m.name);
     return {
       sha256: pkg.sha256,

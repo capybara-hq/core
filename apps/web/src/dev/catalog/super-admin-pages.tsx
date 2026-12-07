@@ -280,7 +280,6 @@ const plugin = (
     shownToOthers: true,
     enabledOrgs: 1,
     pending: false,
-    permissionsHash: null,
     latestVersion: "1.2.0",
     versions: ["1.2.0"],
     installs: 1,
@@ -367,7 +366,6 @@ const extension = (name: string, label: string, over: Partial<AdminExtension>): 
     reviewHash: "0123456789abcdef",
     sensitive: false,
     warnings: [],
-    snapshot: { version: "1.2.0", approvedAt: T, approvedBy: "a1", source: "web" },
     configurable: true,
     configValid: true,
     removable: true,
@@ -505,7 +503,7 @@ const inventoryBase = {
   approved: null,
   candidate: null,
   grant: null,
-  executions: [],
+  placements: [],
 };
 const PERMISSION_INVENTORY: PermissionInventory = {
   missingRequired: [],
@@ -521,13 +519,12 @@ const PERMISSION_INVENTORY: PermissionInventory = {
       plugin: "calendar-sync",
       status: "granted",
       decision: decision("granted", true),
-      executions: [
+      placements: [
         {
           replicaId: "gateway-1",
           version: "1.1.0",
           host: "not_configured",
-          would: "unavailable",
-          diverges: true,
+          placement: "unavailable",
           uncovered: { server: ["host.no-isolation"] },
           hostReasonRetired: true,
         },
@@ -566,12 +563,11 @@ const MODEL_INVENTORY_ENTRY = {
   source: "catalog",
   status: "granted",
   decision: decision("granted", true),
-  executions: ["api-1", "api-2"].map((replicaId) => ({
+  placements: ["api-1", "api-2"].map((replicaId) => ({
     replicaId,
     version: "1.2.0",
     host: "available",
-    would: "isolated",
-    diverges: false,
+    placement: "isolated",
     uncovered: {},
     hostReasonRetired: false,
   })),
@@ -615,14 +611,23 @@ function seededSuper(page: SuperAdminPage): QueryClient {
   // the Plugins surface: the installed plugins, the deployment's extensions, one plugin's detail
   qc.setQueryData(catalogItemsQuery().queryKey, { items: PLUGINS, nextOffset: null });
   qc.setQueryData(pendingPluginsQuery().queryKey, { items: [], nextOffset: null });
+  const inventoryEntry = MODEL_PAGES.includes(page)
+    ? MODEL_INVENTORY_ENTRY
+    : page === "deployment-extension"
+      ? {
+          ...inventoryBase,
+          plugin: DIRECTORY_EXT,
+          source: "config",
+          status: "granted" as const,
+          decision: decision("granted", true),
+          grant: { serving: ["provides:identity-source@1"], withdrawn: [] },
+        }
+      : undefined;
   qc.setQueryData(
     permissionInventoryQuery().queryKey,
-    MODEL_PAGES.includes(page)
-      ? {
-          ...PERMISSION_INVENTORY,
-          entries: [...PERMISSION_INVENTORY.entries, MODEL_INVENTORY_ENTRY],
-        }
-      : PERMISSION_INVENTORY,
+    inventoryEntry === undefined
+      ? PERMISSION_INVENTORY
+      : { ...PERMISSION_INVENTORY, entries: [...PERMISSION_INVENTORY.entries, inventoryEntry] },
   );
   qc.setQueryData(deploymentRequestsQuery().queryKey, { requests: [] });
   qc.setQueryData(marketplacesQuery().queryKey, { offline: false, items: [] });

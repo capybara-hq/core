@@ -1985,7 +1985,6 @@ describe("/admin/plugins/import (WizardPage)", () => {
             result: "failed",
             code: "extension.migration_failed",
             message: "relation exists",
-            note: "snapshot_not_restored: changed meanwhile",
           },
         }),
     });
@@ -2002,7 +2001,6 @@ describe("/admin/plugins/import (WizardPage)", () => {
       ),
     ).toBeTruthy();
     expect(screen.getByText("relation exists")).toBeTruthy();
-    expect(screen.getByText("snapshot_not_restored: changed meanwhile")).toBeTruthy();
     expect(screen.getByRole("link", { name: r.openItem }).getAttribute("href")).toBe(
       `/admin/plugins/${ID}`,
     );
@@ -2067,7 +2065,6 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
     shownToOthers: true,
     enabledOrgs: 1,
     pending: false,
-    permissionsHash: null,
     latestVersion: "1.0.0",
     versions: ["1.0.0"],
     installs: 1,
@@ -2641,7 +2638,6 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
                   version: "2.0.0",
                   from: "1.0.0",
                   code: "plugin.upgrade_failed",
-                  approvalRestored: true,
                 },
               ],
             },
@@ -3906,7 +3902,6 @@ describe("/admin/plugins and marketplace entries", () => {
     shownToOthers: true,
     enabledOrgs: 0,
     pending: false,
-    permissionsHash: null,
     latestVersion: "1.0.0",
     versions: ["1.0.0"],
     installs: 2,
@@ -4453,7 +4448,6 @@ describe("/admin/plugins and marketplace entries", () => {
       warnings: [],
       reviewHash: "0",
       sensitive: false,
-      snapshot: null,
       configurable: false,
       configValid: true,
       removable: true,
@@ -4855,7 +4849,7 @@ describe("/admin/plugins/pending: held-back revisions lead straight to the confi
     grant: null,
     approved: null,
     candidate: null,
-    executions: [],
+    placements: [],
   });
 
   it("a confirmable revision links to its confirm page; one missing purposes to the plugin", async () => {
@@ -5286,7 +5280,6 @@ describe("phase A1: git marketplaces, source detail and provenance", () => {
             shownToOthers: true,
             enabledOrgs: 0,
             pending: false,
-            permissionsHash: null,
             latestVersion: "1.0.0",
             versions: ["1.0.0", "0.9.0"],
             installs: 0,
@@ -5352,7 +5345,6 @@ describe("phase A1: git marketplaces, source detail and provenance", () => {
               shownToOthers: true,
               enabledOrgs: 0,
               pending: false,
-              permissionsHash: null,
               latestVersion: "1.0.0",
               versions: ["1.0.0"],
               installs: 0,
@@ -5865,7 +5857,6 @@ describe("phase B: Claude Code plugins in the catalog and marketplaces", () => {
         shownToOthers: true,
         enabledOrgs: 0,
         pending: false,
-        permissionsHash: null,
         latestVersion: "7.0.1",
         versions: ["7.0.1"],
         installs: 0,
@@ -6223,7 +6214,6 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     shownToOthers: true,
     enabledOrgs: 3,
     pending: false,
-    permissionsHash: null,
     latestVersion: "1.2.0",
     versions: ["1.2.0"],
     installs: 3,
@@ -6251,7 +6241,6 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     scope: "all",
     builtin: true,
     pending: true,
-    permissionsHash: "ph1",
     newerInMarketplace: false,
   });
   const REQUEST = {

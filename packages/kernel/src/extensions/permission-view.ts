@@ -33,7 +33,7 @@ import {
 import type { ExtensionSource } from "./sources.js";
 
 /**
- * The declared purpose of each permission key of a snapshot (inline purposes plus the raw egress
+ * The declared purpose of each permission key (inline purposes plus the raw egress
  * purpose), for the legacy listings (`capybara extensions approve`, `review`). Plain text.
  */
 export function permissionPurposes(set: PermissionSet): Map<string, PermissionPurpose> {
@@ -173,7 +173,7 @@ export interface PermissionItem {
  * `conversation-target@1` receives the messages people send to their local agents (local agents
  * spec, part 2). A plugin providing any
  * of them has its "provides" group marked sensitive and `sensitive` true in the admin plugin
- * list, for the super admin to approve. Display only: the keys of the permission snapshot do not
+ * list, for the super admin to approve. Display only: the keys of the normalized permission set do not
  * change.
  */
 export const SENSITIVE_EXTENSION_POINTS: readonly string[] = [
@@ -336,9 +336,8 @@ export function permissionKeyItems(keys: string[]): PermissionItem[] {
 /** 把权限集合整理成分组清单（固定顺序，空组省略）。纯函数。 */
 export function permissionGroups(set: PermissionSet): PermissionGroup[] {
   const p = set.permissions;
-  // older snapshots lack `ui`, `ui.components` and `client` (read as empty / false)
-  const ui = p.ui ?? { views: [], embeds: [], components: [] };
-  const components = ui.components ?? [];
+  const ui = p.ui;
+  const components = ui.components;
   // Level-prefixed like the config group (`deployment:<path>`).
   const secretFields = set.config.deployment
     .filter((f) => f.secret)
@@ -496,12 +495,6 @@ export interface AdminExtensionView {
    * 批准前界面同样高亮并要求确认。
    */
   warnings: PackageWarning[];
-  snapshot: {
-    version: string;
-    approvedAt: string;
-    approvedBy: string | null;
-    source: "cli" | "auto" | "web" | "bootstrap";
-  } | null;
   /**
    * The extension points the manifest provides, in declared order (the extension page draws one
    * section per point in this order); empty when the package cannot be read.

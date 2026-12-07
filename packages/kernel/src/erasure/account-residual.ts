@@ -49,7 +49,6 @@ const direct: readonly [OrgTable, string][] = [
   ["extension_org_configs", "updated_by"],
   ["extension_org_overrides", "created_by updated_by"],
   ["extension_packages", "uploaded_by"],
-  ["extension_permission_snapshots", "approved_by"],
   ["extension_revision_grants", "approved_by state_changed_by"],
   ["file_shares", "created_by revoked_by"],
   ["files", "account_id"],

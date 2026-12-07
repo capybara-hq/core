@@ -56,7 +56,7 @@ import {
 /**
  * Platform plugin import (phase 0b, spec §4.3): every plugin goes through prepare (the whole
  * plugin checked, staged with one review) and confirm (the item / version written, the extension's
- * snapshot approved, optionally deployed). Dependencies are resolved for the review, never fetched.
+ * revision granted, optionally deployed). Dependencies are resolved for the review, never fetched.
  */
 
 const OBJECT_STORE = fakeExtensionEntry("fake-object-store");
@@ -193,7 +193,7 @@ async function reset(): Promise<void> {
   });
   await truncateTables(
     db,
-    "capybara.plugin_import_staging, capybara.catalog_item_versions, capybara.catalog_items, capybara.extension_installs, capybara.extension_permission_snapshots, capybara.extension_name_owners, capybara.extension_blobs, capybara.extension_packages, capybara.audit_events",
+    "capybara.plugin_import_staging, capybara.catalog_item_versions, capybara.catalog_items, capybara.extension_installs, capybara.extension_name_owners, capybara.extension_blobs, capybara.extension_packages, capybara.audit_events",
   );
   // the grants of the imported plugins go; the config-declared extensions keep theirs (they
   // serve the whole file: object storage, the model, the connector)
@@ -277,9 +277,6 @@ async function nothingStored(): Promise<void> {
   expect(await db.selectFrom("plugin_import_staging").select("id").execute()).toEqual([]);
   expect(await db.selectFrom("catalog_items").select("id").execute()).toEqual([]);
   expect(await db.selectFrom("extension_packages").select("sha256").execute()).toEqual([]);
-  expect(await db.selectFrom("extension_permission_snapshots").select("plugin").execute()).toEqual(
-    [],
-  );
   expect((await k.app.get(StorageService).deployment().list("directory/")).items).toEqual([]);
 }
 
@@ -406,7 +403,7 @@ describe("one import flow for every plugin", () => {
     });
   });
 
-  it("an extension-only plugin: the package enters the store, confirm approves its snapshot, nothing in object storage", async () => {
+  it("an extension-only plugin: the package enters the store, confirm grants its revision, nothing in object storage", async () => {
     const bytes = await lifePkg({ name: "beta", version: "1.0.0" });
     const s = await prepared(bytes);
     expect(s.review.extension).toMatchObject({
@@ -437,10 +434,16 @@ describe("one import flow for every plugin", () => {
       .executeTakeFirstOrThrow();
     expect(v).toEqual({ extension_sha256: sha256(bytes), object_prefix: null, files: [] });
     const snap = await db
-      .selectFrom("extension_permission_snapshots")
+      .selectFrom("extension_revision_grants")
       .select(["plugin", "version", "source", "approved_by"])
+      .where("plugin", "=", "beta")
       .executeTakeFirstOrThrow();
-    expect(snap).toEqual({ plugin: "beta", version: "1.0.0", source: "web", approved_by: adminId });
+    expect(snap).toEqual({
+      plugin: "beta",
+      version: "1.0.0",
+      source: "review",
+      approved_by: adminId,
+    });
     // The confirm deploys it
     expect(await db.selectFrom("extension_installs").select("name").execute()).toEqual([
       { name: "beta" },
@@ -697,7 +700,7 @@ describe("deploying the extension at confirm", () => {
     );
   });
 
-  it("an installed extension at another version is an upgrade; the same package is keep (no snapshot, no deploy)", async () => {
+  it("an installed extension at another version is an upgrade; the same package is keep (granted without redeploying)", async () => {
     const rv = await k.app
       .get(ExtensionInstalls)
       .ingestFile(adminId, pkgs["eps@1.0.0"] as Uint8Array);
@@ -714,8 +717,13 @@ describe("deploying the extension at confirm", () => {
     expect(kept.statusCode, kept.body).toBe(201);
     expect(kept.json().deploy).toBeNull();
     expect(
-      await db.selectFrom("extension_permission_snapshots").select("plugin").execute(),
-    ).toEqual([]);
+      await db
+        .selectFrom("extension_revision_grants")
+        .select(["version", "state"])
+        .where("plugin", "=", "eps")
+        .where("source", "=", "review")
+        .execute(),
+    ).toEqual([{ version: "1.0.0", state: "approved" }]);
     const up = await prepared(pkgs["eps@1.1.0"] as Uint8Array);
     expect(up.review.extension).toMatchObject({ action: "upgrade", currentVersion: "1.0.0" });
     const res = await confirm(admin, up.stagingId, {
@@ -840,9 +848,9 @@ describe("deploying the extension at confirm", () => {
       [{ name: "zeta", version: "2.0.0" }],
     );
     const snap = await db
-      .selectFrom("extension_permission_snapshots")
-      .select("version")
-      .where("plugin", "=", "zeta")
+      .selectFrom("extension_installs")
+      .select("approved_version as version")
+      .where("name", "=", "zeta")
       .executeTakeFirstOrThrow();
     expect(snap.version).toBe("2.0.0");
   });

@@ -6,10 +6,8 @@ import {
   type ExtensionPermissions,
   type HttpAccess,
   type PermissionPurpose,
-  SETUP_CHECK_KEY_PREFIX,
   staticManifestOf,
   staticPermissionDeclarations,
-  UI_VIEW_KEY_PREFIX,
 } from "@capybara-hq/plugin-sdk";
 import type { core } from "zod";
 import { configFields } from "../config/fields.js";
@@ -29,10 +27,8 @@ export {
   PEOPLE_KEY,
   POLICY_HOOK_KEY_PREFIX,
   RAW_EGRESS_PERMISSION_KEY,
-  SETUP_CHECK_KEY_PREFIX,
   TRIGGERS_KEY_PREFIX,
   UI_COMPONENT_KEY_PREFIX,
-  UI_VIEW_KEY_PREFIX,
   WARNINGS_KEY_PREFIX,
 } from "@capybara-hq/plugin-sdk";
 
@@ -43,8 +39,7 @@ export interface PermissionConfigField {
 }
 
 /**
- * Everything an extension uses (extension model 7.2), normalized and stored as the approved snapshot
- * (`extension_permission_snapshots.permissions`). Every list is sorted and deduplicated; comparisons
+ * The normalized permissions an extension declares. Every list is sorted and deduplicated; comparisons
  * use stable string keys ({@link permissionKeys}).
  */
 export interface PermissionSet {
@@ -68,8 +63,8 @@ export interface PermissionSet {
     hooks: string[];
     /**
      * Mount points with `policy` hooks (`permissions.policyHooks`, M-1). Deployment state reads it from
-     * the approved snapshot to fail calls closed where the plugin is not loaded. Absent when none are
-     * declared (and in older snapshots).
+     * the revision grant to fail calls closed where the plugin is not loaded. Absent when none are
+     * declared.
      */
     policyHooks?: string[];
     /** 模型用途（label 只是展示文案，不参与比较）。 */
@@ -77,14 +72,12 @@ export interface PermissionSet {
     network: string[];
     /**
      * Client code (`permissions.client`, client extensions spec §5.4): the plugin ships a browser
-     * bundle that runs with full trust in members' browsers. Sensitive and blocking. Older snapshots
-     * lack it (read as false).
+     * bundle that runs with full access in members' browsers.
      */
     client: boolean;
     /**
-     * UI contributions (`permissions.ui`): `views` are recorded in the snapshot without blocking the
-     * load (added to the snapshot automatically on upgrade); `embeds` and `components` block the
-     * load like any other permission. Older snapshots lack `ui` or `components` (read as empty).
+     * UI contributions (`permissions.ui`): `views` are recorded at review; `embeds` and
+     * `components` require explicit permission.
      */
     ui: {
       views: string[];
@@ -96,19 +89,19 @@ export interface PermissionSet {
     /**
      * Setup check ids (`permissions.setupChecks`, setup guides v2 §10.2): recorded and shown at
      * review but never blocking loading, like `ui.views` (a check gets only data the extension
-     * already gets for the same target). Absent when none are declared (and in older snapshots).
+     * already gets for the same target). Absent when none are declared.
      */
     setupChecks?: string[];
     /**
      * The dial-in protocol of a device provider whose machines connect to the deployment
      * (`permissions.dialIn`, device provider spec §5): blocking like any other permission. Absent
-     * when not declared (and in older snapshots).
+     * when not declared.
      */
     dialIn?: { protocol: string };
     /**
      * The device services the extension runs in conversations' devices
      * (`permissions.deviceAccess`, browser use spec §7): one blocking key per service. Absent when
-     * not declared (and in older snapshots). `loopbackPorts` (browser loopback port grants design):
+     * not declared. `loopbackPorts` (browser loopback port grants design):
      * its services may be granted local ports of the device, one blocking key; present only when
      * declared true.
      */
@@ -280,7 +273,7 @@ export function buildPermissionSet(input: {
         .sort((a, b) => cmp(`${a.method} ${a.path}`, `${b.method} ${b.path}`)),
       tools: sortedUnique(p.tools),
       hooks: sortedUnique(p.hooks),
-      // only when declared: sets (and snapshots) of plugins without policy hooks stay as they were
+      // only when declared: sets of plugins without policy hooks stay as they were
       ...(p.policyHooks && p.policyHooks.length > 0
         ? { policyHooks: sortedUnique(p.policyHooks) }
         : {}),
@@ -296,11 +289,11 @@ export function buildPermissionSet(input: {
         ...(p.ui?.queries?.length && { queries: sortedUnique(p.ui.queries) }),
         ...(p.ui?.actions?.length && { actions: sortedUnique(p.ui.actions) }),
       },
-      // only when declared: sets (and snapshots) of plugins without setup checks stay as they were
+      // only when declared: sets of plugins without setup checks stay as they were
       ...(p.setupChecks && p.setupChecks.length > 0
         ? { setupChecks: sortedUnique(p.setupChecks) }
         : {}),
-      // only when declared: sets (and snapshots) of plugins without a dial-in channel stay as they were
+      // only when declared: sets of plugins without a dial-in channel stay as they were
       ...(p.dialIn ? { dialIn: { protocol: p.dialIn.protocol } } : {}),
       // only when declared, likewise
       ...(p.deviceAccess
@@ -341,7 +334,7 @@ export function buildPermissionSet(input: {
   };
 }
 
-/** Expand the kernel snapshot's declarations using the SDK's canonical catalog. */
+/** Expand the normalized declarations using the SDK's canonical catalog. */
 export function permissionKeys(set: PermissionSet): string[] {
   return catalogPermissionKeys(set);
 }

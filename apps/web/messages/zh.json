@@ -5538,14 +5538,7 @@
         "done": "已批准，各副本正在加载。",
         "stale": "审阅之后扩展包或权限已经变化，请刷新后重新审阅。",
         "refresh": "刷新后重新审阅",
-        "approved": "已批准：{version}，{at}（{source}）",
         "notApproved": "尚未批准。",
-        "via": {
-          "cli": "命令行",
-          "auto": "自动批准",
-          "web": "网页",
-          "bootstrap": "预装（npm）"
-        },
         "pendingShort": "等待确认权限",
         "descriptionBlocked": "补充用途前不能批准；下面的内容只供查看。",
         "descriptionFullAccess": "这个版本需要完全访问权限。阅读运行位置和需要注意的权限后确认。",
@@ -6323,7 +6316,6 @@
         "admissionBlocked": "暂未准入",
         "replica": "{replica} · {version} · {placement}",
         "replicaNoSupervisor": "副本 {replica} 未配置隔离守护进程",
-        "placementDiffers": "与当前运行方式不同",
         "hostReasonRetired": "此前允许无隔离运行的权限已收回，请重新审核此版本。",
         "uncovered": "{realm}端待批准的权限",
         "realm": {

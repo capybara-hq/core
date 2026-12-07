@@ -7,6 +7,7 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { canonicalJson } from "../tools/canonical-json.js";
+import { revisionKey } from "./approved-permissions.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 
 /**
@@ -350,8 +351,8 @@ export interface ContinuationCandidate {
  * continuation, or undefined when it is. The continued surface is a subset of what still serves,
  * with identical purposes, no wider org scope, full access only where the source still covers it,
  * and the same verified publisher. A partially revoked source never resurrects its revoked or
- * retired keys. The store checks it under the source's share lock; the shadow decisions use it to
- * report why a revision would wait for review.
+ * retired keys. The store checks it under the source's share lock. Admission uses the result to
+ * report why a revision waits for review.
  */
 export function continuityProblem(
   source: RevisionGrant,
@@ -650,6 +651,53 @@ export class ExtensionRevisionGrants {
   async live(revision: RevisionIdentity): Promise<RevisionGrant | undefined> {
     const row = await this.liveRow(revision);
     return row ? this.withOrgs(row) : undefined;
+  }
+
+  /** Live grants by exact revision, with named scopes read by generation in one batch. */
+  async liveMany(revisions: readonly RevisionIdentity[]): Promise<Map<string, RevisionGrant>> {
+    const unique = new Map(revisions.map((revision) => [revisionKey(revision), revision]));
+    if (unique.size === 0) return new Map();
+    const rows = await this.select()
+      .where("state", "in", LIVE_STATES)
+      .where((eb) => eb.or([...unique.values()].map((revision) => revisionIs(revision)(eb))))
+      .execute();
+    const named = rows.filter((row) => row.approval_scope === "named");
+    const namedOrgs = new Map<string, string[]>();
+    const generationKey = (row: RevisionIdentity & { generation: number }) =>
+      `${revisionKey(row)}:${row.generation}`;
+    if (named.length > 0) {
+      // org-filter: deployment-wide: a platform approval's named scope spans organizations.
+      const orgs = await asPlatform("read the named scopes of revision grants", () =>
+        this.db
+          .selectFrom("extension_revision_grant_orgs")
+          .select(["plugin", "version", "sha512", "generation", "org_id"])
+          .where((eb) =>
+            eb.or(
+              named.map((row) =>
+                eb.and([
+                  eb("plugin", "=", row.plugin),
+                  eb("version", "=", row.version),
+                  eb("sha512", "=", row.sha512),
+                  eb("generation", "=", row.generation),
+                ]),
+              ),
+            ),
+          )
+          .execute(),
+      );
+      for (const org of orgs) {
+        const key = generationKey(org);
+        const existing = namedOrgs.get(key);
+        if (existing === undefined) namedOrgs.set(key, [org.org_id]);
+        else existing.push(org.org_id);
+      }
+    }
+    return new Map(
+      rows.map((row) => [
+        revisionKey(row),
+        toGrant(row as GrantRow, namedOrgs.get(generationKey(row)) ?? []),
+      ]),
+    );
   }
 
   /** Every generation of a revision's grant, oldest first. */

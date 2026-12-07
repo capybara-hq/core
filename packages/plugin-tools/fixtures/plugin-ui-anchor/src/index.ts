@@ -9,7 +9,7 @@ export default defineExtension({
   ui: [
     { id: "tasks", title: { zh: "任务", en: "Tasks" }, slot: "conversation.properties.section", after: "nowhere", kind: "view" },
   ],
-  permissions: { ui: { views: ["tasks"] } },
+  permissions: { ui: { views: [{ value: "tasks", purpose: { en: "Shows tasks", zh: "显示任务" } }] } },
   setup(ctx) {
     ctx.ui.view("tasks", async () => ({ blocks: [] }));
   },

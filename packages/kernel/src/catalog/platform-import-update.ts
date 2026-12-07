@@ -1,8 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { ApiError } from "../errors.js";
 import type { FullAccessAcknowledgement } from "../extensions/revision-review.js";
-import { KERNEL_LOGGER } from "../infra/tokens.js";
-import type { KernelLogger } from "../log.js";
 import type { ActorOpts, CatalogItemView } from "./catalog.service.js";
 import { PluginImport, type StagedTarget } from "./plugin-import.js";
 import {
@@ -36,7 +34,7 @@ const notInstalled = (name: string) =>
  * The confirm holds the item's update lock (`PlatformPluginUpdater.withItemLock`, one per item
  * across replicas: another update -> 409 `plugin.install_in_progress`), recomputes the preview
  * (another `diffHash` -> 409 `plugin.upgrade_stale`, nothing written), commits the import without
- * deploying its extension (the permission snapshot is written as the review approved it), then
+ * deploying its extension (the revision grant is recorded on confirmation), then
  * runs the platform update, which moves the extension with its own rollback and writes the
  * components in one transaction. When that update fails, the platform stays on its version, the
  * extension where it was and its previous approval is put back; the imported version stays in the
@@ -48,7 +46,6 @@ export class PlatformImportUpdate {
   constructor(
     @Inject(PluginImport) private readonly pluginImport: PluginImport,
     @Inject(PlatformPluginUpdater) private readonly updater: PlatformPluginUpdater,
-    @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
   ) {}
 
   /**
@@ -85,7 +82,7 @@ export class PlatformImportUpdate {
       }
       // The review hash is checked by the import's confirm (409 plugin.review_stale, nothing
       // written)
-      const imported = await this.pluginImport.confirm(
+      await this.pluginImport.confirm(
         actor,
         stagingId,
         {
@@ -107,17 +104,6 @@ export class PlatformImportUpdate {
         );
         return { item: await this.pluginImport.view(st.itemId), update };
       } catch (e) {
-        let restored = imported.approval === undefined;
-        if (imported.approval !== undefined) {
-          try {
-            restored = await this.pluginImport.restoreApproval(actor, imported.approval, opts);
-          } catch (err) {
-            this.log.error("cannot restore an extension's approval after a failed update", {
-              itemId: st.itemId,
-              err,
-            });
-          }
-        }
         const cause = e instanceof ApiError ? e : undefined;
         throw new ApiError(
           "plugin.imported_not_updated",
@@ -129,7 +115,6 @@ export class PlatformImportUpdate {
               code: cause?.code ?? "internal",
               ...(cause !== undefined && { message: cause.message }),
               ...(cause?.details !== undefined && { causeDetails: cause.details }),
-              approvalRestored: restored,
             },
           ],
         );

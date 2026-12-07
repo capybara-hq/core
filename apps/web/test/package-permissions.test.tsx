@@ -32,12 +32,11 @@ const DECLARED: DeclaredGroup[] = [
   { category: "client", items: ["client/index.js"], sensitive: true },
 ];
 
-const EXECUTION: PermissionInventoryEntry["executions"][number] = {
+const EXECUTION: PermissionInventoryEntry["placements"][number] = {
   replicaId: "web-1",
   version: "1.1.0",
   host: "available",
-  would: "isolated",
-  diverges: false,
+  placement: "isolated",
   uncovered: {},
   hostReasonRetired: false,
 };
@@ -57,7 +56,7 @@ const entry = (over: Partial<PermissionInventoryEntry> = {}): PermissionInventor
   grant: null,
   approved: null,
   candidate: null,
-  executions: [EXECUTION],
+  placements: [EXECUTION],
   ...over,
 });
 
@@ -98,11 +97,11 @@ describe("the package's permission parts (plugin package and extension spec §4)
       { realm: "browser", mode: "declared" },
     ]);
     const inProcess = entry({
-      executions: [{ ...EXECUTION, would: "in_process" }],
+      placements: [{ ...EXECUTION, placement: "in_process" }],
     });
     expect(realmsOfEntry(inProcess, [])).toEqual([{ realm: "server", mode: "full-access" }]);
     const unavailable = entry({
-      executions: [EXECUTION, { ...EXECUTION, replicaId: "web-2", would: "unavailable" }],
+      placements: [EXECUTION, { ...EXECUTION, replicaId: "web-2", placement: "unavailable" }],
     });
     expect(realmsOfEntry(unavailable, [])[0]).toEqual({ realm: "server", mode: "unavailable" });
     // the org: the realms the platform approved with full access
@@ -147,7 +146,7 @@ describe("the package's permission parts (plugin package and extension spec §4)
     );
     // a host that cannot isolate it: still waiting, but no confirm page to send anyone to
     const noHost = entry({
-      executions: [EXECUTION, { ...EXECUTION, replicaId: "web-2", would: "unavailable" }],
+      placements: [EXECUTION, { ...EXECUTION, replicaId: "web-2", placement: "unavailable" }],
     });
     expect(revisionGrants(noHost)).toEqual([
       { version: "1.1.0", state: "pending", running: false },

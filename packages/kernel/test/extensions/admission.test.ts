@@ -1,6 +1,6 @@
 import { defineExtension, type ExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
-import { type AdmissionGrant, planAdmission, SERVING } from "../../src/extensions/approvals.js";
+import { type AdmissionGrant, planAdmission, SERVING } from "../../src/extensions/admission.js";
 
 /**
  * Admission (plan task 1.5a): each revision by its own grant, then the dependency rules the legacy

@@ -335,12 +335,12 @@ describe("capybara plugins list / import", () => {
     expect(r.stdout).toContain("permissions");
     const snap = await query((db) =>
       db
-        .selectFrom("extension_permission_snapshots")
+        .selectFrom("extension_revision_grants")
         .select(["source", "approved_by"])
         .where("plugin", "=", "withext")
         .executeTakeFirst(),
     );
-    expect(snap).toEqual({ source: "cli", approved_by: null });
+    expect(snap).toEqual({ source: "operator_cli", approved_by: null });
     expect(r.stdout).toContain("Extension withext 1.0.0 installed and enabled.");
     const row = await query((db) =>
       db

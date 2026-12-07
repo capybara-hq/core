@@ -23,12 +23,11 @@ import { ApiError } from "../errors.js";
 import { refuseTokenGrantConfirmation } from "../extensions/ack-token.js";
 import { ExtensionAdminOps, type InstallView } from "../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../extensions/admin-view.js";
-import { writeSnapshot } from "../extensions/approvals.js";
+import { approvedInstallKeys } from "../extensions/approved-permissions.js";
 import { ExtensionBlobs } from "../extensions/blobs.js";
 import type { LoadedBootstrapManifest } from "../extensions/bootstrap-extra.js";
-import { ExtensionDbLogins } from "../extensions/db-logins.js";
 import { ExtensionInstalls } from "../extensions/installs.js";
-import { PluginApproveLock, PluginInstallLock } from "../extensions/locks.js";
+import { PluginInstallLock } from "../extensions/locks.js";
 import { unrunMigrations } from "../extensions/migrate-lock.js";
 import {
   type ExtensionPackage,
@@ -38,12 +37,8 @@ import {
   readExtensionPackage,
   reviewPackageClient,
 } from "../extensions/package.js";
-import {
-  diffPermissions,
-  type PermissionSet,
-  permissionKeys,
-  WARNINGS_KEY_PREFIX,
-} from "../extensions/permission-set.js";
+import { diffGrantedPermissions } from "../extensions/permission-diff.js";
+import { permissionKeys, WARNINGS_KEY_PREFIX } from "../extensions/permission-set.js";
 import {
   reviewHash as extensionReviewHash,
   migrationWarnings,
@@ -174,16 +169,15 @@ import { maxSatisfying, satisfiesRange } from "./versions.js";
  *
  * confirm: `reviewHash` must match the staging; in one transaction it deletes the staging row
  * (confirm works once), locks the extension name and recomputes its deployment state (installed /
- * upgraded / swapped after the review -> `plugin.review_stale`), writes the extension's permission
- * snapshot when it is installed or upgraded by this import (source web, audit
- * `extension.permissions_approved` carrying the plugin), and creates the item (with the scope the
+ * upgraded or swapped after the review -> `plugin.review_stale`), confirms its revision grant,
+ * and creates the item (with the scope the
  * admin chose, default `optional`) or adds the version (`manifest` = the normalized plugin.json,
  * `extension_sha256`, the files under the staging prefix); an item's first usable version also
  * gets its platform component rows there (their files copied before, keyed by content: a failure
  * leaves nothing a retry copies again; no job heals an item later). After the commit the plugin's
  * own extension is installed on the deployment and enabled (`ExtensionAdminOps.install` + `enable`;
- * each replica reconciles, no restart); a failure is returned, not thrown, and an upgrade that was
- * not installed gets its old snapshot back.
+ * each replica reconciles). A deploy failure is returned in the result; the revision grant stays
+ * bound to the reviewed bytes.
  *
  * Expired staging is cleaned by the maintenance job `app-staging-cleanup`
  * ({@link PluginImport.cleanupExpired}): it deletes the staging row and its object prefix, then the
@@ -226,7 +220,7 @@ export interface PluginReviewExtension {
   currentSha256: string | null;
   /** Permissions from the static manifest and migration SQL (no extension code runs). */
   permissions: PermissionGroup[];
-  /** Permission keys added / removed against the current snapshot (all added without one). */
+  /** Permission keys added / removed against the install's approved revision (all added without a grant). */
   added: string[];
   addedItems: PermissionItem[];
   removed: string[];
@@ -326,8 +320,7 @@ export interface PluginImportSource {
   /**
    * `git`: read from a git commit (a git marketplace's entry, or a direct git import);
    * `bootstrap`: a package baked into the image, imported by the bootstrap step (its extension
-   * package is kept in PG, since the object store may be one of the bootstrap plugins; the
-   * permission snapshot is written with source `bootstrap`).
+   * package is kept in PG, since the object store may be one of the bootstrap plugins).
    */
   kind: "file" | "npm" | "marketplace" | "git" | "bootstrap";
   ref: string;
@@ -454,8 +447,6 @@ export interface ExtensionDeployResult {
    * this one; a required holder cannot be replaced.
    */
   singleProvider?: SingleProviderBlock;
-  /** e.g. `snapshot_not_restored: …` when an upgrade failed and the snapshot had changed since. */
-  note?: string;
 }
 
 interface PluginConfirmInput {
@@ -477,8 +468,7 @@ interface PluginConfirmInput {
   /**
    * Deploy the extension after the commit (default true). false (the platform's import and
    * update, `PlatformImportUpdate`) leaves the deployment to the platform update that follows,
-   * which moves the extension with its own rollback; the approval written is returned in
-   * `approval`.
+   * which moves the extension with its own rollback.
    */
   deploy?: boolean;
   /**
@@ -503,19 +493,6 @@ export interface PluginConfirmResult {
    * review.
    */
   grant?: RevisionGrantOutcome;
-  /**
-   * A confirm with `deploy: false` that approved the extension's permissions (its snapshot
-   * written): what {@link PluginImport.restoreApproval} needs to put the previous approval back
-   * when the step that was to deploy it fails. Never sent over HTTP (the route always deploys).
-   */
-  approval?: HeldApproval;
-}
-
-/** The approval a confirm without its deploy wrote (see {@link PluginConfirmResult.approval}). */
-export interface HeldApproval {
-  review: PluginReview;
-  extension: PluginReviewExtension;
-  previous: PreviousSnapshot | null;
 }
 
 /** What prepare checks besides the package itself (npm and marketplace imports). */
@@ -548,15 +525,6 @@ export interface ReviewPublisher {
 
 /** The provenance of every import that is not from npm. */
 const NOT_NPM: ReviewProvenance = { provenance: { checked: false, reason: "not an npm package" } };
-
-/** The snapshot overwritten at confirm (restored when deploying an upgrade fails). */
-export interface PreviousSnapshot {
-  version: string;
-  permissions: PermissionSet;
-  approvedBy: string | null;
-  approvedAt: Date;
-  source: "auto" | "web" | "cli" | "bootstrap";
-}
 
 type ImportActorOpts = ActorOpts & { operator?: true };
 
@@ -690,7 +658,6 @@ export class PluginImport {
     /** The owner org's lock: an org upload re-checks its admin under it (ruling P3-7). */
     @Inject(OrgLock) private readonly orgLock: OrgLock,
     @Inject(PluginInstallLock) private readonly installLock: PluginInstallLock,
-    @Inject(PluginApproveLock) private readonly approveLock: PluginApproveLock,
     @Inject(CatalogItemLock) private readonly itemLock: CatalogItemLock,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(ConfiguredExtensionDbIdentity)
@@ -713,8 +680,6 @@ export class PluginImport {
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
     /** The permission review of the extension revision and its grant (plan task 1.3a). */
     @Inject(RevisionReviews) private readonly revisionReviews: RevisionReviews,
-    /** An approval wants the extension's login active (split mode). */
-    @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desireOnGrant">,
   ) {
     this.files = storage;
   }
@@ -1551,10 +1516,6 @@ export class PluginImport {
         created: committed.created,
         deploy: null,
         ...grant,
-        ...(now &&
-          committed.previous !== undefined && {
-            approval: { review, extension: now, previous: committed.previous },
-          }),
       };
     }
     const deploy =
@@ -1564,7 +1525,6 @@ export class PluginImport {
             review,
             committed.itemId,
             now,
-            committed.previous,
             opts,
             input.enable ?? true,
             bootstrapManifest,
@@ -1705,7 +1665,7 @@ export class PluginImport {
 
   /**
    * The confirm's transaction: the staging row consumed, the extension's action recomputed under
-   * its install lock (stale -> `plugin.review_stale`), its snapshot approved, and the catalog
+   * its install lock (stale -> `plugin.review_stale`), its grant confirmed, and the catalog
    * version written under the item name's lock.
    *
    * The first version writes the platform rows of its skills, agent templates, connector templates and themes
@@ -1738,7 +1698,6 @@ export class PluginImport {
     /** This confirm created the catalog item (a first import of the name). */
     created: boolean;
     now: PluginReviewExtension | undefined;
-    previous: PreviousSnapshot | null | undefined;
     grant?: RevisionGrantOutcome;
   }> {
     const { stagingId, review, staged, src, manifest } = c;
@@ -1795,7 +1754,6 @@ export class PluginImport {
       .forUpdate()
       .executeTakeFirst();
     let now: PluginReviewExtension | undefined;
-    let previous: PreviousSnapshot | null | undefined;
     if (reviewed) {
       // The same per-name advisory lock as ExtensionAdminOps.install; under it the action is
       // recomputed from the current deployment state (installed / upgraded / swapped since the
@@ -1824,7 +1782,12 @@ export class PluginImport {
         );
       }
       if (now.action === "install" || now.action === "upgrade") {
-        previous = await this.approve(actor, review, staged, now, stored as ExtensionPackage, opts);
+        await t
+          .insertInto("extension_name_owners")
+          .values({ name: now.name, package_name: staged.packageName as string })
+          .onConflict((oc) => oc.column("name").doNothing())
+          .execute();
+        await assertPluginNameOwner(t, now.name, staged.packageName);
       }
     }
     // Under the name's lock: the first confirm of a name wins, a later one of another owner is
@@ -1867,7 +1830,6 @@ export class PluginImport {
         itemId: existing.id,
         created: false,
         now,
-        previous,
       };
     }
     const {
@@ -2010,84 +1972,15 @@ export class PluginImport {
       itemId,
       created,
       now,
-      previous,
       ...(grant !== undefined && { grant }),
     };
   }
 
-  /**
-   * Writes the extension's permission snapshot for the version being imported (source web; cli
-   * without an actor; bootstrap for the bootstrap step), after
-   * registering the name owner like ExtensionAdminOps.install (Ruling P3). Returns the snapshot it
-   * overwrote (null when there was none).
-   */
-  @Transactional({ propagation: "mandatory" })
-  private async approve(
-    actor: string | null,
-    review: PluginReview,
-    staged: StagedPlugin,
-    p: PluginReviewExtension,
-    pkg: ExtensionPackage,
-    opts: ActorOpts,
-  ): Promise<PreviousSnapshot | null> {
-    const set = permissionSetOfPackage(pkg);
-    await this.approveLock.lock(p.name);
-    const t = this.db;
-    const snapRow = await t
-      .selectFrom("extension_permission_snapshots")
-      .selectAll()
-      .where("plugin", "=", p.name)
-      .forUpdate()
-      .executeTakeFirst();
-    await t
-      .insertInto("extension_name_owners")
-      .values({ name: p.name, package_name: staged.packageName as string })
-      .onConflict((oc) => oc.column("name").doNothing())
-      .execute();
-    await assertPluginNameOwner(t, p.name, staged.packageName);
-    const { added, removed } = diffPermissions(
-      snapRow?.permissions as PermissionSet | undefined,
-      set,
-    );
-    await writeSnapshot(t, p.name, p.version, set, {
-      source: review.source.kind === "bootstrap" ? "bootstrap" : actor === null ? "cli" : "web",
-      approvedBy: actor,
-      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
-      audit: {
-        added,
-        removed,
-        sha256: p.sha256,
-        app: { name: review.name, version: review.version },
-      },
-    });
-    // the approval wants its database login active (split mode)
-    await this.dbLogins.desireOnGrant(p.name);
-    return snapRow
-      ? {
-          version: snapRow.version,
-          permissions: snapRow.permissions as PermissionSet,
-          approvedBy: snapRow.approved_by,
-          approvedAt: snapRow.approved_at,
-          source: snapRow.source,
-        }
-      : null;
-  }
-
-  /**
-   * Deploys the plugin's extension after the commit: `install` (a new install is disabled, a version
-   * change keeps the desired state) then `enable`, unless another enabled extension provides one of
-   * its single-provider extension points: then it stays disabled (result `installed` with code
-   * `extension.single_provider_enabled`). Nothing is thrown; the result says what happened.
-   * When an upgrade was not installed, the snapshot overwritten at confirm is restored (the old
-   * version keeps running, F-O; audit `extension.permissions_restored`). Retry through the extension
-   * admin (the package is already in the package store) with the sha256 from the result.
-   */
   private async deploy(
     actor: string | null,
     review: PluginReview,
     itemId: string,
     p: PluginReviewExtension,
-    previous: PreviousSnapshot | null | undefined,
     opts: ActorOpts,
     enable: boolean,
     bootstrapManifest?: LoadedBootstrapManifest,
@@ -2113,21 +2006,7 @@ export class PluginImport {
         plugin: review.name,
         err: e,
       });
-      const result: ExtensionDeployResult = { ...base, result: "failed", ...failure(e) };
-      if (p.action === "upgrade" && previous !== undefined) {
-        try {
-          if (!(await this.restoreSnapshot(actor, review, p, previous, opts))) {
-            result.note =
-              "snapshot_not_restored: the permission approval changed after the import was confirmed, so it was left as it is";
-          }
-        } catch (err) {
-          this.log.error("cannot restore the permission snapshot of a plugin's extension", {
-            plugin: p.name,
-            err,
-          });
-        }
-      }
-      return result;
+      return { ...base, result: "failed", ...failure(e) };
     }
     // An upgrade of an enabled extension that newly provides a held single-provider point: left
     // disabled by the install, and why
@@ -2150,71 +2029,6 @@ export class PluginImport {
       this.log.warn("enabling a plugin's extension failed", { plugin: p.name, err: e });
       return { ...base, result: "failed", ...failure(e) };
     }
-  }
-
-  /**
-   * Puts back the approval a confirm with `deploy: false` wrote, after the step that was to deploy
-   * the extension failed (see {@link restoreSnapshot}; false when someone changed it meanwhile).
-   */
-  async restoreApproval(
-    actor: string | null,
-    held: HeldApproval,
-    opts: ActorOpts = {},
-  ): Promise<boolean> {
-    return this.restoreSnapshot(actor, held.review, held.extension, held.previous, opts);
-  }
-
-  /**
-   * Restores the snapshot overwritten at confirm (deletes it when there was none before), audits
-   * `extension.permissions_restored`. Compare-and-write (row locked): restores only while the
-   * snapshot is still the one written at confirm (this version, approved by this actor); if someone
-   * approved or changed it meanwhile it is left alone and false is returned.
-   */
-  @Transactional()
-  private async restoreSnapshot(
-    actor: string | null,
-    review: PluginReview,
-    p: PluginReviewExtension,
-    prev: PreviousSnapshot | null,
-    opts: ActorOpts,
-  ): Promise<boolean> {
-    const t = this.db;
-    await this.approveLock.lock(p.name);
-    const current = await t
-      .selectFrom("extension_permission_snapshots")
-      .select(["version", "approved_by"])
-      .where("plugin", "=", p.name)
-      .forUpdate()
-      .executeTakeFirst();
-    if (current?.version !== p.version || current.approved_by !== actor) return false;
-    if (prev) {
-      await t
-        .updateTable("extension_permission_snapshots")
-        .set({
-          version: prev.version,
-          permissions: JSON.stringify(prev.permissions),
-          approved_by: prev.approvedBy,
-          approved_at: prev.approvedAt,
-          source: prev.source,
-        })
-        .where("plugin", "=", p.name)
-        .execute();
-    } else {
-      await t.deleteFrom("extension_permission_snapshots").where("plugin", "=", p.name).execute();
-    }
-    await audit(t, {
-      ...(actor !== null && { actorAccountId: actor }),
-      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
-      action: "extension.permissions_restored",
-      target: p.name,
-      detail: {
-        plugin: p.name,
-        restoredVersion: prev?.version ?? null,
-        reason: "plugin_deploy_failed",
-        app: { name: review.name, version: review.version },
-      },
-    });
-    return true;
   }
 
   /**
@@ -2607,20 +2421,18 @@ export class PluginImport {
       : { kind: "absent" };
   }
 
-  /** The review of the extension: permissions, the change against the snapshot, warnings, action. */
+  /** The review of the extension: permissions, the change against the approved revision, warnings, action. */
   private async reviewExtension(
     pkg: ExtensionPackage,
     state: ExtensionState,
   ): Promise<PluginReviewExtension> {
     const name = pkg.section.name;
-    const snap = await this.db
-      .selectFrom("extension_permission_snapshots")
-      .select("permissions")
-      .where("plugin", "=", name)
-      .executeTakeFirst();
     const set = permissionSetOfPackage(pkg);
     const warnings = migrationWarnings(pkg.migrationSql, name);
-    const { added, removed } = diffPermissions(snap?.permissions as PermissionSet | undefined, set);
+    const { added, removed } = diffGrantedPermissions(
+      await approvedInstallKeys(this.db, name),
+      set,
+    );
     const permissions = permissionGroups(set);
     const client = reviewPackageClient(pkg);
     return {

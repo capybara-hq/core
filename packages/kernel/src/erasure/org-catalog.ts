@@ -1,7 +1,7 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 
-// PostgreSQL 17 after 0245. Re-review the ownership map before updating this fingerprint.
+// PostgreSQL 17 after 0247. Re-review the ownership map before updating this fingerprint.
 // 0234 adds extension_grant_epoch: deployment state with no org or account reference, so it
 // needs no erasure rule. 0235 adds extension_revision_grants (approver columns cleared by account
 // erasure, deployment scope) and extension_revision_grant_orgs (an org row rule; the org FK
@@ -10,7 +10,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // 0238 adds extension_usage (an org row rule; the org FK cascades) and extension_usage_batches
 // (deployment state: flush batch ids with no org or account reference, no erasure rule).
 // 0239 adds extension_replica_isolation (deployment state: each replica's supervisor checks and
-// shadow placements by plugin and version, no org or account reference, no erasure rule).
+// placements by plugin and version, no org or account reference, no erasure rule).
 // 0240 adds directory_sync_state: org-owned (an org row rule; the org FK cascades), no account
 // column; its last_error is the extension's message, erased with the row.
 // 0241 adds database_mode and extension_db_logins, deployment state with no org or account
@@ -22,6 +22,8 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // replica serves): deployment state with no org or account reference, no erasure rule.
 // 0245 adds extension_revision_grants.revoked_by_keys: deployment grant state with no personal
 // data or org or account reference. Keep it when erasing an account or organization.
+// 0246 drops permission snapshots and their account erasure field. The grant rules remain.
+// 0247 renames the replica placement column. The deployment report still needs no erasure rule.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -52,5 +54,5 @@ WITH catalog AS (
 )
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
-  return rows[0]?.fingerprint === "c49f2477fdf4c1b56886cc560c26450a" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "3963d7aea25574d76fe8516b4e56e6fc" ? undefined : "schema-drift";
 }

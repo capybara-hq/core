@@ -28,23 +28,6 @@ export class PluginInstallLock {
 }
 
 /**
- * Serializes the permission snapshot writes of one extension (web approval, the bootstrap step's
- * approval of a stored package). Joins the caller's transaction (`mandatory`).
- */
-@Injectable()
-export class PluginApproveLock {
-  constructor(
-    @Inject(XactLock) private readonly xactLock: XactLock,
-    @Inject(TransactionHost) readonly txHost: TransactionHost,
-  ) {}
-
-  @Transactional({ propagation: "mandatory" })
-  async lock(name: string): Promise<void> {
-    await this.xactLock.lock(`capybara.plugin-approve:${name}`);
-  }
-}
-
-/**
  * Serializes the deployment config writes of one extension. Joins the caller's transaction
  * (`mandatory`).
  */

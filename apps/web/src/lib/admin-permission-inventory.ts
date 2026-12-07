@@ -21,18 +21,17 @@ export type PermissionStatus =
 
 type ExecutionRealm = "server" | "browser" | "device";
 
-interface ShadowExecution {
+interface RevisionPlacement {
   replicaId: string;
   version: string;
   host: "available" | "not_configured" | "failing";
-  would:
+  placement:
     | "in_process"
     | "isolated"
     | "unavailable"
     | "pending_review"
     | "client_only"
     | "declarative";
-  diverges: boolean;
   uncovered: Partial<Record<ExecutionRealm, string[]>>;
   hostReasonRetired: boolean;
 }
@@ -56,7 +55,7 @@ export interface PermissionInventoryEntry {
   /** The install's approved revision when it is another one (an upgrade waiting for review). */
   approved: (Revision & { generation: number }) | null;
   candidate: Revision | null;
-  executions: ShadowExecution[];
+  placements: RevisionPlacement[];
 }
 
 export interface PermissionInventory {
@@ -68,12 +67,14 @@ export const getPermissionInventory = () =>
   apiFetch<PermissionInventory>("/api/v1/admin/extension-permissions");
 
 export const hasUnsupportedHost = (entry: PermissionInventoryEntry) =>
-  entry.executions.some((execution) => execution.would === "unavailable");
+  entry.placements.some((execution) => execution.placement === "unavailable");
 
 export const isPendingRevision = (entry: PermissionInventoryEntry) =>
   entry.candidate !== null ||
   !entry.decision.wouldServe ||
-  entry.executions.some(({ would }) => would === "unavailable" || would === "pending_review");
+  entry.placements.some(
+    ({ placement }) => placement === "unavailable" || placement === "pending_review",
+  );
 
 export const inventoryPluginHref = (entry: PermissionInventoryEntry) =>
   entry.catalogItemId === null
@@ -93,7 +94,7 @@ export const inventoryActionHref = (entry: PermissionInventoryEntry) =>
     ? inventoryPluginHref(entry)
     : `/admin/plugins/extensions/${encodeURIComponent(entry.plugin)}/permissions`;
 
-/** The realms whose full access the revision still needs confirmed (from its shadow decision). */
+/** The realms whose full access the revision still needs confirmed (from its admission decision). */
 export const pendingFullAccessRealms = (entry: PermissionInventoryEntry): ExecutionRealm[] =>
   (["server", "browser", "device"] as const).filter(
     (realm) => (entry.decision.uncoveredForcing?.[realm] ?? []).length > 0,
