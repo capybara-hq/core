@@ -6,6 +6,9 @@ import { recordThrottle } from "../metrics/kernel-metrics.js";
 import { NAMED_THROTTLERS, type NamedThrottler, throttlerKey } from "./named-throttlers.js";
 import type { RedisThrottlerStorage } from "./redis-throttler-storage.js";
 
+/** The account and IP throttlers shared by password change and reauthentication. */
+export const CHANGE_PASSWORD_THROTTLERS = ["change-password", "change-password-ip"] as const;
+
 /**
  * The Redis key of one counter. All counters of a credential group share the hash tag
  * `{cred:<group>}`, so the keys of one reservation live in one Redis Cluster slot (one EVAL, no

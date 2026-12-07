@@ -10,7 +10,8 @@ import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import { isSafeReturnPath } from "../tools/oauth/flow-paths.js";
 import { ExternalIdentities } from "./external.js";
 import { LoginSourcesService } from "./login-sources.js";
-import type { SsoIntent } from "./sso-decisions.js";
+import { SessionStepUp } from "./session-step-up.js";
+import type { SsoIntent as LoginIntent } from "./sso-decisions.js";
 import { SsoLinkTickets } from "./sso-link.js";
 import { SSO_PATH_PREFIX, ssoCallbackPath } from "./sso-paths.js";
 
@@ -60,6 +61,8 @@ function sameHash(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
+type SsoSessionIntent = LoginIntent | "reauth";
+
 interface StateRecord {
   plugin: string;
   nonce: string;
@@ -76,7 +79,8 @@ interface StateRecord {
    */
   sessionAccountId?: string;
   /** Why the sign-in started. */
-  intent: SsoIntent;
+  intent: SsoSessionIntent;
+  sessionId?: string;
 }
 
 /** 一个有效的浏览器绑定值（复用请求里已有的，否则新生成）。 */
@@ -84,12 +88,15 @@ export function ssoBrowserBinding(existing: string | undefined): string {
   return existing !== undefined && BINDING_RE.test(existing) ? existing : b64url();
 }
 
-/** Appends `error=<code>` to a site path (a link intent's failure back on its page). */
 export function withError(path: string, code: string): string {
+  return withReturnParam(path, "error", code);
+}
+
+function withReturnParam(path: string, key: string, value: string): string {
   const hash = path.indexOf("#");
   const base = hash < 0 ? path : path.slice(0, hash);
   const frag = hash < 0 ? "" : path.slice(hash);
-  return `${base}${base.includes("?") ? "&" : "?"}error=${encodeURIComponent(code)}${frag}`;
+  return `${base}${base.includes("?") ? "&" : "?"}${key}=${encodeURIComponent(value)}${frag}`;
 }
 
 /** The return page: a site-relative path (a single leading `/`, not `//`), else `/` (no open redirect). */
@@ -106,6 +113,7 @@ export function safeReturnTo(p: string | undefined): string {
  */
 export type SsoCallbackResult =
   | { ok: true; kind: "signin"; accountId: string; returnTo: string }
+  | { ok: true; kind: "reauthenticated"; returnTo: string }
   | { ok: true; kind: "linked"; accountId: string; returnTo: string }
   | { ok: true; kind: "link_page"; ticket: string }
   | { ok: false; error: SsoLoginError | "identity.taken"; returnTo?: string };
@@ -136,6 +144,7 @@ export class SsoFlow {
     @Inject(ExternalIdentities) private readonly external: ExternalIdentities,
     @Inject(SsoLinkTickets) private readonly linkTickets: Pick<SsoLinkTickets, "create">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<Logger, "warn">,
+    @Inject(SessionStepUp) private readonly stepUp: SessionStepUp,
   ) {}
 
   /**
@@ -205,13 +214,21 @@ export class SsoFlow {
     returnTo: string | undefined,
     binding: string,
     sessionAccountId?: string,
-    intent: SsoIntent = "signin",
+    intent: SsoSessionIntent = "signin",
     handoff?: HandoffRecord,
+    sessionId?: string,
   ): Promise<string> {
     const back = handoff !== undefined ? handoffDonePath(handoff) : safeReturnTo(returnTo);
-    const fail = (code: SsoLoginError) =>
-      intent === "link" ? this.webUrl(withError(back, code)) : this.loginError(code);
-    if (intent === "link" && sessionAccountId === undefined) {
+    const fail = async (code: SsoLoginError) => {
+      if (intent === "reauth" && sessionAccountId !== undefined) {
+        await this.stepUp.record(sessionAccountId, "sso", false);
+      }
+      return intent === "signin" ? this.loginError(code) : this.webUrl(withError(back, code));
+    };
+    if (
+      (intent === "link" && sessionAccountId === undefined) ||
+      (intent === "reauth" && (sessionAccountId === undefined || sessionId === undefined))
+    ) {
       return this.loginError("sso.session_mismatch");
     }
     const src = await this.provider(plugin);
@@ -244,6 +261,7 @@ export class SsoFlow {
       binding: sha256(binding),
       codeVerifier,
       ...(sessionAccountId !== undefined && { sessionAccountId }),
+      ...(sessionId !== undefined && { sessionId }),
       intent,
     };
     await this.redis.set(stateKey(state), JSON.stringify(rec), "EX", SSO_STATE_TTL_SECONDS);
@@ -272,6 +290,7 @@ export class SsoFlow {
     query: Record<string, string>,
     binding: string | undefined,
     sessionAccountId?: string,
+    sessionId?: string,
   ): Promise<SsoCallbackResult> {
     const state = query.state;
     if (state === undefined || !STATE_RE.test(state))
@@ -290,12 +309,24 @@ export class SsoFlow {
     ) {
       return { ok: false, error: "sso.session_mismatch" };
     }
-    // a link intent's failures go back to the page that started it
-    const fail = (error: SsoLoginError | "identity.taken"): SsoCallbackResult => ({
-      ok: false,
-      error,
-      ...(intent === "link" && { returnTo: rec.returnTo }),
-    });
+    const fail = async (
+      error: SsoLoginError | "identity.taken",
+      returnToStart = intent !== "signin",
+    ): Promise<SsoCallbackResult> => {
+      if (intent === "reauth" && rec.sessionAccountId !== undefined) {
+        await this.stepUp.record(rec.sessionAccountId, "sso", false);
+      }
+      return { ok: false, error, ...(returnToStart && { returnTo: rec.returnTo }) };
+    };
+    if (
+      intent === "reauth" &&
+      (rec.sessionId === undefined ||
+        rec.sessionId !== sessionId ||
+        rec.sessionAccountId === undefined ||
+        rec.sessionAccountId !== sessionAccountId)
+    ) {
+      return fail("sso.session_mismatch", false);
+    }
     if (query.error !== undefined) {
       return fail(query.error === "access_denied" ? "sso.access_denied" : "sso.provider_error");
     }
@@ -333,6 +364,23 @@ export class SsoFlow {
         plugin,
       });
       return fail("sso.provider_error");
+    }
+    if (intent === "reauth") {
+      if (sessionId === undefined || sessionAccountId === undefined) {
+        return fail("sso.session_mismatch", false);
+      }
+      try {
+        await this.stepUp.verifySso(sessionId, sessionAccountId, identity);
+      } catch (err) {
+        if (!(err instanceof ApiError) || err.status >= 500) throw err;
+        // The session can end while the identity provider is answering.
+        return fail("sso.session_mismatch", err.code === "sso.session_mismatch");
+      }
+      return {
+        ok: true,
+        kind: "reauthenticated",
+        returnTo: withReturnParam(rec.returnTo, "reauth", "ok"),
+      };
     }
     let decided: Awaited<ReturnType<ExternalIdentities["decideSignIn"]>>;
     try {

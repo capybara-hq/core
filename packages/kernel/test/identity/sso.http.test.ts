@@ -84,12 +84,12 @@ const errCode = (res: { json(): unknown }) =>
   (res.json() as { error?: { code?: string } }).error?.code;
 
 /** Starts SSO; returns the state / nonce / challenge of the authorize URL. */
-async function start(jar: CookieJar, returnTo?: string, intent?: "link") {
+async function start(jar: CookieJar, returnTo?: string, intent?: "link" | "reauth") {
   const req = asUser(k.http, jar);
   let res: Awaited<ReturnType<typeof req>>;
   let loc: URL;
-  if (intent === "link") {
-    // a link intent starts from the CSRF-protected POST, which returns the location
+  if (intent !== undefined) {
+    // Signed-in intents use the CSRF-protected POST, which returns the location.
     res = await req({
       method: "POST",
       url: "/api/v1/auth/sso/fake-idp/start",
@@ -169,6 +169,178 @@ const me = async (jar: CookieJar) => {
   const res = await asUser(k.http, jar)({ method: "GET", url: "/api/v1/me" });
   return res.statusCode === 200 ? (res.json() as { account: { id: string } }).account.id : null;
 };
+
+describe("SSO reauthentication", () => {
+  const returnTo = "/settings/tokens?attempt=123";
+  const startAccount = (externalId: string, jar = cookieJar()) =>
+    sso({ sub: externalId, emailVerified: false }, undefined, jar);
+
+  async function attempt(jar: CookieJar, externalId: string, otherJar = jar) {
+    const begun = await start(jar, returnTo, "reauth");
+    if (jar !== otherJar) {
+      const binding = jar.get("cap_sso");
+      if (binding) otherJar.set("cap_sso", binding);
+    }
+    const query = {
+      state: begun.state,
+      code: fakeIdpCode({
+        sub: externalId,
+        emailVerified: false,
+        nonce: begun.nonce,
+        challenge: begun.challenge,
+      }),
+    };
+    return { reply: await callback(otherJar, query), query };
+  }
+
+  it("advertises the linked sign-in method and refreshes only the initiating session", async () => {
+    const { jar } = await startAccount("alice");
+    const alice = await me(jar);
+    expect(alice).toBeTruthy();
+    const first = await db
+      .updateTable("sessions")
+      .set({ authenticated_at: sql<Date>`now() - interval '10 minutes'` })
+      .where("account_id", "=", alice as string)
+      .returning(["id", "authenticated_at"])
+      .executeTakeFirstOrThrow();
+    await startAccount("alice");
+    const request = asUser(k.http, jar);
+    const issue = () =>
+      request({ method: "POST", url: "/api/v1/me/tokens", payload: { name: "SSO proof" } });
+    expect((await issue()).json().error).toMatchObject({
+      code: "auth.reauth_required",
+      details: [{ methods: ["fake-idp"] }],
+    });
+    const noPassword = await request({
+      method: "POST",
+      url: "/api/v1/auth/reauth",
+      payload: { password: PW },
+    });
+    expect(noPassword.statusCode).toBe(400);
+    expect(errCode(noPassword)).toBe("auth.reauth_password_unavailable");
+    expect(await redis.keys("throttler:{cred:change-password}:*")).toEqual([]);
+
+    const { reply, query } = await attempt(jar, "alice");
+    expect(reply.headers.location).toBe(`${PUBLIC}${returnTo}&reauth=ok`);
+    expect(setCookies(reply).filter((cookie) => cookie.name !== "cap_sso")).toEqual([]);
+    expect((await issue()).statusCode).toBe(201);
+    const sessions = await db
+      .selectFrom("sessions")
+      .select(["id", "authenticated_at", "created_at"])
+      .where("account_id", "=", alice as string)
+      .execute();
+    expect(sessions).toHaveLength(2);
+    expect(sessions.find((row) => row.id === first.id)?.authenticated_at.getTime()).toBeGreaterThan(
+      first.authenticated_at.getTime(),
+    );
+    const sibling = sessions.find((row) => row.id !== first.id);
+    expect(sibling?.authenticated_at).toEqual(sibling?.created_at);
+    expect((await callback(jar, query)).headers.location).toContain("sso.state_invalid");
+  });
+
+  it("refuses a different external identity and a different session of the same account", async () => {
+    const { jar } = await startAccount("alice");
+    const bob = await startAccount("bob");
+    const otherSession = await startAccount("alice");
+    const wrongIdentity = await attempt(jar, "bob");
+    expect(wrongIdentity.reply.headers.location).toBe(
+      `${PUBLIC}${returnTo}&error=sso.session_mismatch`,
+    );
+    const wrongSession = await attempt(jar, "alice", otherSession.jar);
+    expect(wrongSession.reply.headers.location).toBe(`${PUBLIC}/login?error=sso.session_mismatch`);
+    const switched = await attempt(jar, "alice", bob.jar);
+    expect(switched.reply.headers.location).toBe(`${PUBLIC}/login?error=sso.session_mismatch`);
+    const events = await db
+      .selectFrom("audit_events")
+      .select("detail")
+      .where("action", "=", "account.reauthenticated")
+      .execute();
+    expect(events).toEqual([
+      { detail: { method: "sso", succeeded: false } },
+      { detail: { method: "sso", succeeded: false } },
+      { detail: { method: "sso", succeeded: false } },
+    ]);
+  });
+
+  it("refuses a callback after the initiating session is revoked", async () => {
+    const { jar } = await startAccount("alice");
+    const begun = await start(jar, returnTo, "reauth");
+    const before = await db
+      .updateTable("sessions")
+      .set({ revoked_at: sql<Date>`now()` })
+      .returning(["id", "authenticated_at"])
+      .executeTakeFirstOrThrow();
+    const reply = await callback(jar, {
+      state: begun.state,
+      code: fakeIdpCode({ sub: "alice", nonce: begun.nonce, challenge: begun.challenge }),
+    });
+    expect(reply.headers.location).toBe(`${PUBLIC}/login?error=sso.session_mismatch`);
+    expect(setCookies(reply).filter((cookie) => cookie.name !== "cap_sso")).toEqual([]);
+    const after = await db
+      .selectFrom("sessions")
+      .select("authenticated_at")
+      .where("id", "=", before.id)
+      .executeTakeFirstOrThrow();
+    expect(after.authenticated_at).toEqual(before.authenticated_at);
+  });
+
+  it("refuses reauthentication through a GET or native handoff", async () => {
+    const { jar } = await startAccount("alice");
+    const request = asUser(k.http, jar);
+    const get = await request({
+      method: "GET",
+      url: "/api/v1/auth/sso/fake-idp/start?intent=reauth",
+    });
+    expect(get.statusCode).toBe(302);
+    expect(get.headers.location).toBe(`${PUBLIC}/login?error=sso.session_mismatch`);
+    expect(setCookies(get)).toEqual([]);
+    const post = await request({
+      method: "POST",
+      url: "/api/v1/auth/sso/fake-idp/start",
+      payload: { intent: "reauth", handoff: {} },
+    });
+    expect(post.statusCode).toBe(400);
+    expect(errCode(post)).toBe("validation_failed");
+  });
+
+  it("excludes an IM binding and rejects it if the link changes during the round trip", async () => {
+    const { jar } = await startAccount("alice");
+    const begun = await start(jar, returnTo, "reauth");
+    await db
+      .updateTable("identities")
+      .set({ linked_via: "bind" })
+      .where("source", "=", "fake-idp:t1")
+      .where("external_id", "=", "alice")
+      .execute();
+    const before = await db
+      .updateTable("sessions")
+      .set({ authenticated_at: sql<Date>`now() - interval '10 minutes'` })
+      .returning("authenticated_at")
+      .executeTakeFirstOrThrow();
+    const issue = await asUser(
+      k.http,
+      jar,
+    )({
+      method: "POST",
+      url: "/api/v1/me/tokens",
+      payload: { name: "IM binding" },
+    });
+    expect(issue.json().error).toMatchObject({
+      code: "auth.reauth_required",
+      details: [{ methods: [] }],
+    });
+    const result = await callback(jar, {
+      state: begun.state,
+      code: fakeIdpCode({ sub: "alice", nonce: begun.nonce, challenge: begun.challenge }),
+    });
+    expect(result.headers.location).toBe(`${PUBLIC}${returnTo}&error=sso.session_mismatch`);
+    const after = await db
+      .selectFrom("sessions")
+      .select("authenticated_at")
+      .executeTakeFirstOrThrow();
+    expect(after.authenticated_at).toEqual(before.authenticated_at);
+  });
+});
 
 describe("登录方式列表", () => {
   it("lists only enabled login sources whose extension provides identity-source@1", async () => {

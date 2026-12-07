@@ -543,6 +543,11 @@ export const PLATFORM_EXCLUSIONS: readonly {
     reason:
       "Returns an invitation link once, on the web, to the person the orgs.invite call was made for",
   },
+  {
+    route: "POST /api/v1/auth/reauth",
+    category: "human-only",
+    reason: "Verifies a password for the person's current browser session",
+  },
   { route: "POST /api/v1/auth/login", category: "human-only", reason: "Password login" },
   { route: "POST /api/v1/auth/refresh", category: "human-only", reason: "Rotates a refresh token" },
   { route: "POST /api/v1/auth/logout", category: "human-only", reason: "Ends the login session" },

@@ -72,20 +72,27 @@ export class SessionService {
   async create(
     accountId: string,
     meta: { userAgent?: string; ip?: string },
+    appConsent?: { authenticatedAt: Date; expiresAt: Date },
   ): Promise<IssuedSession> {
     await lockAccountForAdmission(this.db, accountId);
     const id = randomUUID();
     const refreshToken = newRefreshToken();
     const refreshTtlDays = this.config.get().auth.refreshTokenTtlDays;
+    const normalExpiry = sql<Date>`now() + make_interval(days => ${refreshTtlDays})`;
     const row = await this.db
       .insertInto("sessions")
       .values({
         id,
         account_id: accountId,
+        source: appConsent === undefined ? "browser" : "app",
+        authenticated_at: appConsent?.authenticatedAt ?? sql<Date>`now()`,
         refresh_hash: sha256Hex(refreshToken),
         user_agent: meta.userAgent ?? null,
         ip: meta.ip ?? null,
-        expires_at: sql<Date>`now() + make_interval(days => ${refreshTtlDays})`,
+        expires_at:
+          appConsent === undefined
+            ? normalExpiry
+            : sql<Date>`least(${normalExpiry}, ${appConsent.expiresAt})`,
         current_org_id: await this.startingOrg(accountId),
       })
       .returning(["expires_at"])
@@ -208,6 +215,7 @@ export class SessionService {
       .innerJoin("accounts", "accounts.id", "sessions.account_id")
       .select(["sessions.revoked_at", ...ACCOUNT_COLUMNS])
       .where("sessions.id", "=", sid)
+      .where("sessions.expires_at", ">", sql<Date>`now()`)
       .executeTakeFirst();
     if (!row || row.revoked_at !== null) {
       throw new ApiError("auth.session_revoked", "Session has been revoked");
@@ -393,7 +401,10 @@ export class SessionService {
     refreshExpiresAt: Date,
   ): Promise<IssuedSession> {
     const iat = Math.floor(Date.now() / 1000);
-    const exp = iat + this.config.get().auth.accessTokenTtlSeconds;
+    const exp = Math.min(
+      iat + this.config.get().auth.accessTokenTtlSeconds,
+      Math.floor(refreshExpiresAt.getTime() / 1000),
+    );
     const accessToken = await new SignJWT({ sid: sessionId })
       .setProtectedHeader({ alg: "HS256", kid: this.keys.currentId })
       .setSubject(accountId)

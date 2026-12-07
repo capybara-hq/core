@@ -14,6 +14,7 @@ import type { AppAuthorizeBody, AppClient, AppTokenBody } from "./app-auth.schem
 import { audit } from "./audit.js";
 import { sha256Hex } from "./hash.js";
 import type { UserPrincipal } from "./principal.js";
+import { SessionStepUp } from "./session-step-up.js";
 import { type IssuedSession, SessionService } from "./sessions.js";
 
 /** How long a sign-in code lives, seconds (one use within this window). */
@@ -31,6 +32,8 @@ interface CodeGrant {
   accountId: string;
   /** The browser session that consented: the exchange fails once it signed out. */
   sessionId: string;
+  /** The most recent authentication the browser had when it consented. */
+  authenticatedAt: string;
   client: AppClient;
   redirectUri: string;
   codeChallenge: string;
@@ -92,6 +95,7 @@ export class AppAuthService {
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(SessionService) private readonly sessions: Pick<SessionService, "create">,
     @Inject(AccountsService) private readonly accounts: Pick<AccountsService, "get">,
+    @Inject(SessionStepUp) private readonly stepUp: SessionStepUp,
   ) {}
 
   /**
@@ -119,10 +123,12 @@ export class AppAuthService {
         }),
       };
     }
+    const authenticatedAt = await this.stepUp.requireRecent(principal, { browserOnly: true });
     const code = CODE_PREFIX + randomBytes(32).toString("base64url");
     const grant: CodeGrant = {
       accountId: principal.account.id,
       sessionId: principal.sessionId,
+      authenticatedAt: authenticatedAt.toISOString(),
       client: body.client,
       redirectUri: body.redirectUri,
       codeChallenge: body.codeChallenge,
@@ -183,19 +189,26 @@ export class AppAuthService {
     if (row.status !== "active") throw new ApiError("auth.account_disabled", "Account is disabled");
     const consenting = await this.db
       .selectFrom("sessions")
-      .select("id")
+      .select(["authenticated_at", "expires_at"])
       .where("id", "=", grant.sessionId)
       .where("account_id", "=", grant.accountId)
+      .where("source", "=", "browser")
       .where("revoked_at", "is", null)
       .where("expires_at", ">", sql<Date>`now()`)
+      .forShare()
       .executeTakeFirst();
-    if (!consenting) throw codeInvalid();
+    const atConsent = Date.parse(grant.authenticatedAt);
+    if (!consenting || !Number.isFinite(atConsent)) throw codeInvalid();
     const account = await this.accounts.get(grant.accountId);
     if (!account) throw codeInvalid();
-    const session = await this.sessions.create(grant.accountId, {
-      userAgent: appUserAgent(grant, productName(this.config.get())),
-      ip,
-    });
+    const session = await this.sessions.create(
+      grant.accountId,
+      { userAgent: appUserAgent(grant, productName(this.config.get())), ip },
+      {
+        authenticatedAt: new Date(Math.min(atConsent, consenting.authenticated_at.getTime())),
+        expiresAt: consenting.expires_at,
+      },
+    );
     await audit(this.db.db, {
       actorAccountId: grant.accountId,
       action: "auth.app_signed_in",

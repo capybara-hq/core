@@ -58,7 +58,7 @@ const LOGIN_MSG = "Too many failed login attempts; try again later";
  * | route | names (reserved via `CredentialThrottler`) |
  * |---|---|
  * | `POST /api/v1/auth/login`, `POST /api/v1/auth/sso/link` | `login`, `login-ip`, `login-account` |
- * | `PUT /api/v1/me/password` | `change-password`, `change-password-ip` |
+ * | `PUT /api/v1/me/password`, `POST /api/v1/auth/reauth` | `change-password`, `change-password-ip` |
  * | `POST /api/v1/setup` | `setup-token`, `setup-ip` |
  * | `POST /api/v1/invitations/:token/accept` | `invitation`, `invitation-ip` |
  * | `GET /api/v1/device/pending/:userCode`, `GET /api/v1/device/providers`, `POST /api/v1/device/confirm`, `POST /api/v1/device/deny` | `device-code-account` |

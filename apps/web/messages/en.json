@@ -144,6 +144,9 @@
       "refresh_invalid": "Your session is no longer valid. Please sign in again.",
       "refresh_race": "Your session was just updated. Please try again.",
       "csrf": "The request was rejected. Refresh the page and try again.",
+      "reauth_required": "Verify your identity again to continue.",
+      "reauth_browser_required": "Sign in again through your browser to continue.",
+      "reauth_password_unavailable": "Verify your identity using single sign-on.",
       "session_required": "This action needs a signed-in web session.",
       "password_change_required": "Set a new password first: you signed in with an initial password."
     },
@@ -4966,6 +4969,7 @@
         "accountCreated": "Created an account",
         "accountUpdated": "Updated an account",
         "accountProfileUpdated": "Edited their profile",
+        "accountReauthenticated": "Attempted to verify their identity again",
         "accountTokenCreated": "Created a personal access token",
         "accountTokenRevoked": "Revoked a personal access token",
         "erasureExternalVerified": "Verified external cleanup for an erasure request",

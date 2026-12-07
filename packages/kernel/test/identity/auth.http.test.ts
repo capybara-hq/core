@@ -11,6 +11,7 @@ import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.j
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { credentialRedisKey } from "../../src/infra/throttler/credential-throttler.js";
 import { NAMED_THROTTLERS } from "../../src/infra/throttler/named-throttlers.js";
 import { createLogger } from "../../src/log.js";
@@ -84,6 +85,144 @@ async function login(jar: CookieJar, loginName = "alice", password = PW) {
     payload: { login: loginName, password },
   });
 }
+
+describe("Browser session step-up", () => {
+  it("requires fresh authentication for PAT creation and refresh preserves the old timestamp", async () => {
+    const jar = cookieJar();
+    expect((await login(jar)).statusCode).toBe(200);
+    const request = asUser(k.http, jar);
+    const issue = () =>
+      request({ method: "POST", url: "/api/v1/me/tokens", payload: { name: "Deployment" } });
+    const before = await db
+      .updateTable("sessions")
+      .set({ authenticated_at: sql<Date>`now() - interval '10 minutes'` })
+      .where("account_id", "=", alice.id)
+      .returning(["id", "authenticated_at"])
+      .executeTakeFirstOrThrow();
+    const stale = await issue();
+    expect(stale.statusCode).toBe(403);
+    expect(stale.json().error).toMatchObject({
+      code: "auth.reauth_required",
+      details: [{ methods: ["password"] }],
+    });
+
+    expect((await request({ method: "POST", url: "/api/v1/auth/refresh" })).statusCode).toBe(200);
+    const refreshed = await db
+      .selectFrom("sessions")
+      .select("authenticated_at")
+      .where("id", "=", before.id)
+      .executeTakeFirstOrThrow();
+    expect(refreshed.authenticated_at).toEqual(before.authenticated_at);
+    expect(errCode(await issue())).toBe("auth.reauth_required");
+
+    const reauth = (password: string, csrf = true) =>
+      request({ method: "POST", url: "/api/v1/auth/reauth", payload: { password }, csrf });
+    expect(errCode(await reauth(PW, false))).toBe("auth.csrf");
+    expect(errCode(await reauth("wrong password"))).toBe("auth.invalid_credentials");
+    expect(errCode(await issue())).toBe("auth.reauth_required");
+
+    expect((await login(cookieJar())).statusCode).toBe(200);
+    const sibling = await db
+      .selectFrom("sessions")
+      .select(["id", "authenticated_at"])
+      .where("account_id", "=", alice.id)
+      .where("id", "!=", before.id)
+      .executeTakeFirstOrThrow();
+    const proof = await reauth(PW);
+    expect(proof.statusCode, proof.body).toBe(200);
+    expect(setCookies(proof)).toEqual([]);
+    const after = await db
+      .selectFrom("sessions")
+      .select(["id", "authenticated_at"])
+      .where("id", "=", before.id)
+      .executeTakeFirstOrThrow();
+    expect(after.id).toBe(before.id);
+    expect(after.authenticated_at.getTime()).toBeGreaterThan(before.authenticated_at.getTime());
+    const same = await db
+      .selectFrom("sessions")
+      .select("authenticated_at")
+      .where("id", "=", sibling.id)
+      .executeTakeFirstOrThrow();
+    expect(same.authenticated_at).toEqual(sibling.authenticated_at);
+    const issued = await issue();
+    expect(issued.statusCode).toBe(201);
+    const token = issued.json().token;
+    const pat = await k.http.inject({
+      method: "POST",
+      url: "/api/v1/auth/reauth",
+      payload: { password: PW },
+      headers: { authorization: `Bearer ${token}`, "x-capybara-csrf": "1" },
+    });
+    expect(errCode(pat)).toBe("auth.session_required");
+    const events = await db
+      .selectFrom("audit_events")
+      .select("detail")
+      .where("actor_account_id", "=", alice.id)
+      .where("action", "=", "account.reauthenticated")
+      .execute();
+    expect(events).toEqual(
+      expect.arrayContaining([
+        { detail: { method: "password", succeeded: false } },
+        { detail: { method: "password", succeeded: true } },
+      ]),
+    );
+    expect(events).toHaveLength(2);
+  });
+
+  it("limits password attempts without auditing the rate-limited requests", async () => {
+    const jar = cookieJar();
+    expect((await login(jar)).statusCode).toBe(200);
+    const request = asUser(k.http, jar);
+    const reauth = (password: string) =>
+      request({ method: "POST", url: "/api/v1/auth/reauth", payload: { password } });
+    expect(errCode(await reauth("wrong"))).toBe("auth.invalid_credentials");
+    expect((await reauth(PW)).statusCode).toBe(200);
+
+    for (let i = 0; i < 10; i++) {
+      expect(errCode(await reauth("wrong"))).toBe("auth.invalid_credentials");
+    }
+    const limited = await reauth(PW);
+    expect(limited.statusCode).toBe(429);
+    expect(errCode(limited)).toBe("auth.rate_limited");
+    expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0);
+    const events = await db
+      .selectFrom("audit_events")
+      .select("detail")
+      .where("actor_account_id", "=", alice.id)
+      .where("action", "=", "account.reauthenticated")
+      .execute();
+    expect(events).toHaveLength(12);
+    expect(
+      events.filter(({ detail }) => (detail as { succeeded: boolean }).succeeded),
+    ).toHaveLength(1);
+  });
+
+  it("uses the updated authentication age limit without restarting", async () => {
+    const jar = cookieJar();
+    expect((await login(jar)).statusCode).toBe(200);
+    const config = k.app.get(KernelConfigService);
+    const before = config.get();
+    const request = asUser(k.http, jar);
+    const issue = () =>
+      request({
+        method: "POST",
+        url: "/api/v1/me/tokens",
+        payload: { name: "After config change" },
+      });
+    await db
+      .updateTable("sessions")
+      .set({ authenticated_at: sql<Date>`now() - interval '2 minutes'` })
+      .where("account_id", "=", alice.id)
+      .execute();
+    expect((await issue()).statusCode).toBe(201);
+    try {
+      await config.apply({ ...before, auth: { ...before.auth, stepUpMaxAgeSeconds: 60 } });
+      expect(errCode(await issue())).toBe("auth.reauth_required");
+    } finally {
+      await config.apply(before);
+    }
+  });
+});
 
 describe("POST /api/v1/auth/login", () => {
   it("成功：200，设 cap_at 与 cap_rt；无 Domain；cap_rt Path=/ and SameSite=Lax; both HttpOnly", async () => {

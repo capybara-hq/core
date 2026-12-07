@@ -16,6 +16,7 @@ describe("configFields", () => {
     const fields = configFields(KernelConfigSchema);
     const byPath = new Map(fields.map((f) => [f.path, f.meta]));
     expect(byPath.get("log.level")?.hot).toBe(true);
+    expect(byPath.get("auth.stepUpMaxAgeSeconds")).toMatchObject({ hot: true, platformOnly: true });
     expect(byPath.get("http.port")?.hot).toBeFalsy();
     expect(byPath.get("db.url")?.secret).toBe(true);
     for (const path of ["db.migrationUrl", "db.provisionerUrl"]) {
@@ -41,6 +42,7 @@ describe("configFields", () => {
       "extensionHost.capacity.idleReapMs",
       "metrics.orgLabelMinMembers",
       "metrics.orgLabelMaxOrgs",
+      "auth.stepUpMaxAgeSeconds",
       "runtime.memberRunConcurrency",
       "runtime.orgConcurrency",
       "runtime.meStreamMaxPerAccount",

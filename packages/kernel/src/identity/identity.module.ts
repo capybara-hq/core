@@ -14,6 +14,7 @@ import { ExternalIdentityLock } from "./external-identity-lock.js";
 import { InitialPasswords } from "./initial-passwords.js";
 import { LinkedAccountsService } from "./linked-accounts.js";
 import { LoginSourcesService } from "./login-sources.js";
+import { SessionStepUp } from "./session-step-up.js";
 import { SessionService } from "./sessions.js";
 import { SettingsService } from "./settings.js";
 import { SsoFlow } from "./sso.js";
@@ -38,6 +39,7 @@ import { SuperAdminLockModule } from "./super-admin.js";
   providers: [
     AccountAvatarsService,
     SessionService,
+    SessionStepUp,
     ApiTokenService,
     SettingsService,
     ExternalIdentityLock,
@@ -54,6 +56,7 @@ import { SuperAdminLockModule } from "./super-admin.js";
     AccountsModule,
     AccountAvatarsService,
     SessionService,
+    SessionStepUp,
     ApiTokenService,
     SettingsService,
     SuperAdminLockModule,

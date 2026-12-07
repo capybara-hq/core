@@ -9,6 +9,7 @@ import {
   requireUser,
   SessionOnly,
 } from "../identity/principal.js";
+import { SessionStepUp } from "../identity/session-step-up.js";
 import type { Page } from "../infra/paging/paged-read.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
@@ -54,6 +55,7 @@ export class OrgsController {
     @Inject(MembersService) private readonly members: MembersService,
     @Inject(ApiTokenService) private readonly tokens: ApiTokenService,
     @Inject(OrgNetworkAllowances) private readonly allowances: OrgNetworkAllowances,
+    @Inject(SessionStepUp) private readonly stepUp: SessionStepUp,
   ) {}
 
   @Post()
@@ -226,6 +228,7 @@ export class OrgsController {
     @ZBody(ServiceTokenBody) body: z.infer<typeof ServiceTokenSchema>,
   ): Promise<{ token: string; record: ApiTokenRecord }> {
     const p = requireUser(principal);
+    await this.stepUp.requireRecent(p);
     return this.tokens.createServiceAs(org.orgId, p.account.id, body);
   }
 
