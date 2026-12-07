@@ -37,11 +37,11 @@ import { MemoryObjectStore } from "../storage/memory-store.js";
 
 vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
 /** Whether the next supervisor probe sees a ready supervisor. */
-const supervisor = vi.hoisted(() => ({ ready: false }));
+const supervisor = vi.hoisted(() => ({ ready: false, byEngine: new Map<string, boolean>() }));
 vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
   ...(await original<typeof import("../../src/extensions/isolated/sandbox.js")>()),
-  probeExtensionSandboxChecks: async () =>
-    supervisor.ready
+  probeExtensionSandboxChecks: async ({ engineUrl }) =>
+    (supervisor.byEngine.get(engineUrl) ?? supervisor.ready)
       ? { ok: true }
       : { ok: false, check: "engine_runtime", message: "the Engine does not answer" },
 }));
@@ -118,6 +118,7 @@ async function startIsolatedReplicas(o: {
   }));
   const close = async () => {
     supervisor.ready = false;
+    supervisor.byEngine.clear();
     await Promise.allSettled(apps.map((app) => closeKernelApp(app)));
     await cli.close();
     await raw.destroy();
@@ -159,13 +160,21 @@ async function startIsolatedReplicas(o: {
         .execute(),
     );
     for (const [replica, ready] of o.readiness.entries()) {
+      const isolation = config.extensionHost.isolation;
+      if (!isolation) throw new Error("The replica must have a configured engine");
+      const engineUrl = `http://127.0.0.1:${replica + 1}`;
+      if (o.readiness.length > 1) supervisor.byEngine.set(engineUrl, ready);
       supervisor.ready = ready;
       starting = replica;
       apps.push(
         await startKernelApp(
           {
             ...config,
-            extensionHost: { ...config.extensionHost, dir: join(root, `cache-${replica}`) },
+            extensionHost: {
+              ...config.extensionHost,
+              dir: join(root, `cache-${replica}`),
+              isolation: { ...isolation, engineUrl },
+            },
           },
           { logger: log, env: {} },
           { signals: new EventEmitter() },
