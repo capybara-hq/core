@@ -370,7 +370,7 @@ describe("org plugin install", () => {
     });
 
     type Listing = ReturnType<ConnectorsService["listToolsForJob"]>;
-    const listingStarted = Promise.withResolvers<{ result: Listing }>();
+    const listingStarted = gate();
     const service = env.k.app.get(ConnectorsService);
     const listTools = service.listToolsForJob.bind(service);
     let firstListing: Listing | undefined;
@@ -378,7 +378,7 @@ describe("org plugin install", () => {
       const result = listTools(data);
       if (data.connectorId === connector.id && firstListing === undefined) {
         firstListing = result;
-        listingStarted.resolve({ result });
+        listingStarted.open();
       }
       return result;
     });
@@ -401,7 +401,9 @@ describe("org plugin install", () => {
       // Exercise the batch path that used to bypass the gate on the initial confirmation.
       epochRefresh = leases.epochChanged();
       await configureConnector(env, connector.id, { tools: false });
-      const { result } = await listingStarted.promise;
+      await listingStarted.promise;
+      const result = firstListing;
+      if (!result) throw new Error("Expected the first connector listing");
       await Promise.race([
         Promise.all([readingGrant.promise, awaitingGrant.promise]),
         result.then((status) => {
