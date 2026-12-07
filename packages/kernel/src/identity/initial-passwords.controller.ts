@@ -11,6 +11,7 @@ import {
   SessionOnly,
   SuperAdmin,
 } from "./principal.js";
+import { SessionStepUp } from "./session-step-up.js";
 
 /** The tool call a once-shown value was made by. */
 export const RevealCallParams = z.object({
@@ -29,7 +30,10 @@ class RevealCallParamsDto extends createZodDto(RevealCallParams, "InitialPasswor
   "api/v1/orgs/:orgId/conversations/:conversationId/runs/:runId/calls/:callId/initial-password",
 )
 export class InitialPasswordsController {
-  constructor(@Inject(InitialPasswords) private readonly passwords: InitialPasswords) {}
+  constructor(
+    @Inject(InitialPasswords) private readonly passwords: InitialPasswords,
+    @Inject(SessionStepUp) private readonly stepUp: SessionStepUp,
+  ) {}
 
   @Post()
   @HttpCode(200)
@@ -41,8 +45,9 @@ export class InitialPasswordsController {
     @CurrentOrg() org: OrgContext,
     @ZParam(RevealCallParamsDto) params: z.infer<typeof RevealCallParams>,
   ): Promise<{ accountId: string; login: string | null; password: string }> {
-    const p = requireUser(principal);
+    const actor = requireUser(principal);
+    await this.stepUp.requireRecent(actor, { browserOnly: true });
     const { conversationId, runId, callId } = params;
-    return this.passwords.reveal(org.orgId, { conversationId, runId, callId }, p.account.id);
+    return this.passwords.reveal(org.orgId, { conversationId, runId, callId }, actor.account.id);
   }
 }

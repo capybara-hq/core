@@ -24,6 +24,7 @@ import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
 import { usePagedCount } from "../../../../components/paged-table";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
+import { useDestructiveStepUp } from "../../../../components/use-destructive-step-up";
 import { useRouter } from "../../../../i18n/navigation";
 import {
   type AccountPatch,
@@ -134,6 +135,7 @@ const accountColumns = (t: T): Column<AdminAccount>[] => [
  */
 function hrefWith(changes: Record<string, string | null>): string {
   const q = new URLSearchParams(window.location.search);
+  for (const key of ["reauthAttempt", "reauth", "error"]) q.delete(key);
   for (const [name, value] of Object.entries(changes)) {
     if (value === null) q.delete(name);
     else q.set(name, value);
@@ -157,6 +159,7 @@ function Accounts({
   const router = useRouter();
   const errorMessage = useErrorMessage();
   const qc = useQueryClient();
+  const toast = useToast();
   const countOf = usePagedCount();
   const rows = p.rows;
   const erasureEnabled = answer.erasureEnabled === true;
@@ -164,6 +167,7 @@ function Accounts({
   const whole = p.paging.page === 1 && answer.total <= rows.length;
   const [pending, setPending] = useState<Pending | null>(null);
   const [creating, setCreating] = useState(false);
+  const [eraseError, setEraseError] = useState<string>();
 
   // The answer is the account as it is now: it replaces that row in every cached page.
   const replace = (a: AdminAccount) => {
@@ -185,6 +189,34 @@ function Accounts({
       qc.setQueryData(accountErasureQuery(result.id).queryKey, result);
       router.replace(hrefWith({ eraseAccount: null, erasure: result.id }));
     },
+  });
+  const eraseStepUp = useDestructiveStepUp({
+    path: "/admin/accounts",
+    operation: "account-erasure",
+    searchKeys: ["page", "size", "eraseAccount"],
+    run: async (id) => {
+      setEraseError(undefined);
+      await erase.mutateAsync(id);
+    },
+    onError: setEraseError,
+  });
+  const disable = useAppMutation({
+    fn: (id: string) => updateAdminAccount(id, PATCH.disable),
+    invalidates: () => [keys.deployment().platformAuditAll()],
+    onSuccess: ({ account }) => {
+      replace(account);
+      setPending(null);
+      toast.success(t("done.disable", { name: account.displayName }));
+    },
+  });
+  const disableStepUp = useDestructiveStepUp({
+    path: "/admin/accounts",
+    operation: "account-disable",
+    searchKeys: ["page", "size"],
+    run: async (id) => {
+      await disable.mutateAsync(id);
+    },
+    onError: (message) => toast.error(message),
   });
   const hasNext = p.paging.hasNext === true;
   const columns = accountColumns(t);
@@ -241,7 +273,7 @@ function Accounts({
                     label: t("erasure.action"),
                     danger: true,
                     onSelect: () => {
-                      erase.reset();
+                      setEraseError(undefined);
                       router.push(hrefWith({ eraseAccount: a.id, erasure: null }));
                     },
                   },
@@ -250,11 +282,13 @@ function Accounts({
           ];
         }}
       />
+      {eraseStepUp.dialog}
+      {disableStepUp.dialog}
       {receipt ? (
         <ErasureStatus id={receipt} onClose={closeErasure} />
       ) : eraseTarget ? (
         <Dialog
-          open
+          open={eraseStepUp.dialog === null}
           danger
           initialFocus="cancel"
           title={t("erasure.confirm", { name: eraseTarget.displayName })}
@@ -269,7 +303,7 @@ function Accounts({
               <Button
                 variant="danger-solid"
                 loading={erase.isPending}
-                onClick={() => erase.mutate(eraseTarget.id)}
+                onClick={() => void eraseStepUp.submit(eraseTarget.id)}
               >
                 {t("erasure.action")}
               </Button>
@@ -278,7 +312,7 @@ function Accounts({
         >
           <Stack gap={8}>
             <Text variant="prose">{t("erasure.warning")}</Text>
-            {erase.error && <FormError message={errorMessage(erase.error)} />}
+            {eraseError !== undefined && <FormError message={eraseError} />}
           </Stack>
         </Dialog>
       ) : eraseAccount ? (
@@ -310,9 +344,11 @@ function Accounts({
           {p.paging.error && <FormError message={p.paging.error.message ?? ""} />}
         </Dialog>
       ) : null}
-      {pending !== null && (
+      {eraseTarget === undefined && eraseError !== undefined && <FormError message={eraseError} />}
+      {pending !== null && disableStepUp.dialog === null && (
         <ConfirmDialog
           pending={pending}
+          onDisable={disableStepUp.submit}
           onClose={() => setPending(null)}
           onDone={(a) => {
             replace(a);
@@ -340,11 +376,13 @@ function ConfirmDialog({
   pending,
   onClose,
   onDone,
+  onDisable,
   errorMessage,
 }: {
   pending: Pending;
   onClose(): void;
   onDone(a: AdminAccount): void;
+  onDisable(id: string): Promise<void>;
   errorMessage(e: unknown): string;
 }) {
   const t = useTranslations("admin.accounts");
@@ -364,6 +402,10 @@ function ConfirmDialog({
     setBusy(true);
     setError(null);
     try {
+      if (action === "disable") {
+        await onDisable(account.id);
+        return;
+      }
       const { account: updated } = await update.mutateAsync(PATCH[action]);
       toast.success(t(`done.${action}`, { name }));
       onDone(updated);

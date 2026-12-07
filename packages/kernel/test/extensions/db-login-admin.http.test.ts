@@ -24,10 +24,12 @@ import { importReviewConfirmation } from "../helpers/catalog-review.js";
 import { accountsFor } from "../helpers/identity.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import {
+  ageSessionAuthentication,
   createOrg,
   PW,
   prepareRlsTestConfig,
   type Req,
+  reauthenticate,
   runConfig,
   session,
   startKernel,
@@ -377,6 +379,17 @@ describe("uninstall and delete data", () => {
     const pre = await root({ method: "GET", url: `${BASE}/${name}/delete-data` });
     expect(pre.json()).toEqual({ blockers: [], installed: true, enabled: true });
     const disabledBefore = (await audits(name, "extension.disabled")).length;
+    const loginBefore = await row(name);
+    const owedBefore = await owed(name);
+    await ageSessionAuthentication(db, rootId);
+    const stale = await deleteData(name);
+    expect(stale.statusCode, stale.body).toBe(403);
+    expect(stale.json().error.code).toBe("auth.reauth_required");
+    expect(await installOf(name)).toEqual({ desired_state: "enabled" });
+    expect(await row(name)).toEqual(loginBefore);
+    expect(await owed(name)).toEqual(owedBefore);
+    expect(await audits(name, EXTENSION_DATA_PURGE_AUDIT)).toEqual([]);
+    await reauthenticate(root);
     const res = await deleteData(name);
     expect(res.statusCode, res.body).toBe(202);
     const { generation } = res.json() as { generation: number };

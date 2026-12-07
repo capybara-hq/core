@@ -325,6 +325,24 @@ export async function session(k: Pick<TestKernel, "http">, login: string): Promi
   return req;
 }
 
+/** Backdates authentication without expiring the test account's access or refresh token. */
+export async function ageSessionAuthentication(db: KernelSchemaDb, accountId: string) {
+  await db
+    .updateTable("sessions")
+    .set("authenticated_at", sql<Date>`now() - interval '10 minutes'`)
+    .where("account_id", "=", accountId)
+    .execute();
+}
+
+export async function reauthenticate(req: Req) {
+  const response = await req({
+    method: "POST",
+    url: "/api/v1/auth/reauth",
+    payload: { password: PW },
+  });
+  expect(response.statusCode, response.body).toBe(200);
+}
+
 /** Creates an org as `req`'s user (its owner); returns its id. No extension is on there. */
 export async function createOrg(req: Req, name = "Acme"): Promise<string> {
   const res = await req({ method: "POST", url: "/api/v1/orgs", payload: { name } });

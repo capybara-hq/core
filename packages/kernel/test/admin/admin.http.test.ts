@@ -27,7 +27,13 @@ import {
   orgsFor,
   settingsFor,
 } from "../helpers/identity.js";
-import { startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
+import {
+  ageSessionAuthentication,
+  reauthenticate,
+  startKernel,
+  type TestKernel,
+  waitFor,
+} from "../helpers/runs.js";
 
 let pgc: TestContainer;
 let rd: TestContainer;
@@ -492,7 +498,7 @@ describe("超级管理员端点", () => {
     expect(errCode(viaPat)).toBe("auth.account_disabled");
   });
 
-  it("PATCH 停用账号后该账号的 cap_at 与 PAT 立即失效并被吊销，重新启用后也不复活", async () => {
+  it("requires recent authentication to disable an account and revokes its credentials on success", async () => {
     const adminReq = await session("admin");
     const userReq = await session("user");
     const pat = await tokens.createPersonal(user.id, { name: "cli" });
@@ -505,15 +511,25 @@ describe("超级管理员端点", () => {
     expect((await userReq({ method: "GET", url: "/api/v1/me" })).statusCode).toBe(200);
     expect((await patGet()).statusCode).toBe(200);
 
-    const off = await adminReq({
-      method: "PATCH",
-      url: `/api/v1/admin/accounts/${user.id}`,
-      payload: { status: "disabled" },
-    });
+    const disable = () =>
+      adminReq({
+        method: "PATCH",
+        url: `/api/v1/admin/accounts/${user.id}`,
+        payload: { status: "disabled" },
+      });
+    await ageSessionAuthentication(db, admin.id);
+    const stale = await disable();
+    expect(stale.statusCode, stale.body).toBe(403);
+    expect(errCode(stale)).toBe("auth.reauth_required");
+    expect((await userReq({ method: "GET", url: "/api/v1/me" })).statusCode).toBe(200);
+    expect((await patGet()).statusCode).toBe(200);
+    await reauthenticate(adminReq);
+
+    const off = await disable();
     expect(off.statusCode).toBe(200);
     expect((off.json() as { account: Account }).account.status).toBe("disabled");
 
-    // 会话与 PAT 已吊销：吊销检查先于账号状态检查，所以是 401 而不是 403
+    // Credential revocation is checked before the account state, so these return 401.
     const viaCookie = await userReq({ method: "GET", url: "/api/v1/me" });
     expect(viaCookie.statusCode).toBe(401);
     expect(errCode(viaCookie)).toBe("auth.session_revoked");
@@ -529,6 +545,17 @@ describe("超级管理员端点", () => {
     expect(on.statusCode).toBe(200);
     expect((await userReq({ method: "GET", url: "/api/v1/me" })).statusCode).toBe(401);
     expect((await patGet()).statusCode).toBe(401);
+
+    const adminPat = await tokens.createPersonal(admin.id, { name: "incident response" });
+    await ageSessionAuthentication(db, admin.id);
+    const patDisable = await k.http.inject({
+      method: "PATCH",
+      url: `/api/v1/admin/accounts/${user.id}`,
+      payload: { status: "disabled" },
+      headers: { authorization: `Bearer ${adminPat.token}` },
+    });
+    expect(patDisable.statusCode, patDisable.body).toBe(200);
+    expect(patDisable.json().account.status).toBe("disabled");
   });
 
   it("停用与吊销在同一事务：吊销个人令牌失败 → 整体回滚，账号仍 active、会话未吊销", async () => {
@@ -1419,6 +1446,29 @@ describe("account erasure admission", () => {
       });
       expect(errCode(pat)).toBe("auth.session_required");
       const admit = () => req({ method: "POST", url, payload: { confirm: true } });
+      await ageSessionAuthentication(db, admin.id);
+      const stale = await admit();
+      expect(stale.statusCode, stale.body).toBe(403);
+      expect(errCode(stale)).toBe("auth.reauth_required");
+      expect((await memberReq({ method: "GET", url: "/api/v1/me" })).statusCode).toBe(200);
+      expect(
+        (
+          await k.http.inject({
+            method: "GET",
+            url: "/api/v1/me",
+            headers: { authorization: `Bearer ${targetPat.token}` },
+          })
+        ).statusCode,
+      ).toBe(200);
+      expect(
+        await db
+          .selectFrom("data_erasure_requests")
+          .select("id")
+          .where("kind", "=", "account")
+          .where("target_id", "=", target.id)
+          .execute(),
+      ).toEqual([]);
+      await reauthenticate(req);
       const result = await Promise.all([admit(), admit()]);
       expect(result.map((r) => r.statusCode)).toEqual([202, 202]);
       const targetSession = await db

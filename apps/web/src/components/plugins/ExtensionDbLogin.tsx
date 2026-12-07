@@ -34,6 +34,7 @@ import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
 import { useErrorMessage } from "../../lib/use-error-message";
 import { FormError } from "../form-error";
+import { useDestructiveStepUp } from "../use-destructive-step-up";
 
 /** The search parameter of the link that opens the "delete data" confirmation (Platform handoff). */
 export const DELETE_DATA_PARAM = "deleteData";
@@ -223,11 +224,33 @@ export function DeleteDataConfirm({
       ...extensionChangeKeys(orgId),
     ],
   });
+  const [error, setError] = useState<string>();
+  const stepUp = useDestructiveStepUp({
+    path: adminExtensionHref({ name }),
+    operation: "delete-extension-data",
+    run: async () => {
+      setError(undefined);
+      await purge.mutateAsync(undefined);
+      toast.success(t("done", { name }));
+      onOpenChange(false);
+      router.push(adminExtensionHref({ name }));
+    },
+    onError: (message, cause) => {
+      if (cause instanceof ApiClientError && cause.code === "extension.purge_blocked")
+        void preflight.refetch();
+      if (open) setError(message);
+      else toast.error(message);
+    },
+  });
+  if (stepUp.dialog !== null) return stepUp.dialog;
   return (
     <DangerConfirm
       open={open}
       onOpenChange={(next) => {
-        if (!next) clearParam();
+        if (!next) {
+          clearParam();
+          setError(undefined);
+        }
         onOpenChange(next);
       }}
       title={t(installed ? "title" : "titleKept", { name })}
@@ -247,24 +270,13 @@ export function DeleteDataConfirm({
             <Blockers blockers={pre.blockers} enabled={pre.enabled} />
           )}
           <Text tone="warn">{t("irreversible")}</Text>
+          {error !== undefined && <FormError message={error} />}
         </Stack>
       }
       confirmName={name}
       confirmLabel={t(installed ? "confirm" : "confirmKept")}
       confirmDisabled={pre === undefined || pre.blockers.length > 0}
-      onConfirm={async () => {
-        try {
-          await purge.mutateAsync(undefined);
-        } catch (e) {
-          // a plugin came back meanwhile: the list shows it again
-          if (e instanceof ApiClientError && e.code === "extension.purge_blocked")
-            void preflight.refetch();
-          throw new Error(errorMessage(e));
-        }
-        toast.success(t("done", { name }));
-        onOpenChange(false);
-        router.push(adminExtensionHref({ name: name }));
-      }}
+      onConfirm={() => stepUp.submit(name)}
     />
   );
 }

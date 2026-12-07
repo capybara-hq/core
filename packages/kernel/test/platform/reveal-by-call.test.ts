@@ -8,7 +8,15 @@ import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { type OrgEnv, startOrgEnv } from "../catalog/org-env.js";
 import { accountsFor } from "../helpers/identity.js";
-import { createConv, createOrg, PW, type Req, session } from "../helpers/runs.js";
+import {
+  ageSessionAuthentication,
+  createConv,
+  createOrg,
+  PW,
+  type Req,
+  reauthenticate,
+  session,
+} from "../helpers/runs.js";
 
 /**
  * Results shown once are read by tool call, not by approval (profiles govern every approval, plan
@@ -128,6 +136,19 @@ describe("initial password by call", () => {
   it("the recipient reads it once; the audit names the call, never the password", async () => {
     const call = await callOf(env.root);
     const accountId = await sealPassword(call, env.rootId);
+    await ageSessionAuthentication(env.db, env.rootId);
+    const stale = await readPassword(env.root, call);
+    expect(stale.statusCode, stale.body).toBe(403);
+    expect(errCode(stale)).toBe("auth.reauth_required");
+    expect(
+      await env.db
+        .selectFrom("audit_events")
+        .select("id")
+        .where("action", "=", "account.initial_password_shown")
+        .where("target", "=", accountId)
+        .execute(),
+    ).toEqual([]);
+    await reauthenticate(env.root);
     const shown = await readPassword(env.root, call);
     expect(shown.statusCode, shown.body).toBe(200);
     const body = shown.json() as { accountId: string; login: string; password: string };

@@ -141,12 +141,13 @@ export class ExtensionPermissionsController {
    */
   @Post("extension-permissions/:name/revoke")
   @HttpCode(200)
-  revoke(
+  async revoke(
     @CurrentPrincipal() principal: Principal,
     @Param("name") name: string,
     @ZBody(PermissionRevokeBodyDto) body: z.infer<typeof PermissionRevokeBody>,
   ): Promise<PermissionRevokeResult> {
     const actor = requireUser(principal);
+    if (actor.via === "session") await this.stepUp.requireRecent(actor, { browserOnly: true });
     return this.permissions.revoke(actor.account.id, name, body, actorOpts(actor));
   }
 

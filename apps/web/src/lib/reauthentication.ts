@@ -36,7 +36,8 @@ export function startSsoReauthentication(
 
 type ContinuationScope = {
   accountId: string;
-  path: "/apps/authorize" | "/settings/tokens";
+  path: string;
+  operation?: string;
   orgId?: string;
 };
 type Continuation = { search: string; draft?: unknown };
@@ -69,8 +70,10 @@ export function takeReauthContinuation(
     const key = CONTINUATION_PREFIX + id;
     const raw = sessionStorage.getItem(key);
     if (raw === null) return undefined;
-    sessionStorage.removeItem(key);
     const state = JSON.parse(raw);
+    // A page can mount several reauthentication actions. Only the matching action takes this ID.
+    if (state?.operation !== scope.operation) return undefined;
+    sessionStorage.removeItem(key);
     if (
       state?.accountId !== scope.accountId ||
       state.path !== scope.path ||

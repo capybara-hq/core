@@ -1,6 +1,12 @@
 import { Controller, Delete, Get, HttpCode, Inject, Post } from "@nestjs/common";
 import type { z } from "zod";
-import { CurrentPrincipal, type Principal, SuperAdmin } from "../identity/principal.js";
+import {
+  CurrentPrincipal,
+  type Principal,
+  requireUser,
+  SuperAdmin,
+} from "../identity/principal.js";
+import { SessionStepUp } from "../identity/session-step-up.js";
 import { writeActorOf } from "../identity/write-actor.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZParam, ZQuery } from "../infra/validation/zod-params.js";
@@ -22,7 +28,10 @@ class OutboxDeadParamsDto extends createZodDto(OutboxDeadParams, "OutboxDeadPara
 @Controller("api/v1/admin/outbox/dead")
 @SuperAdmin()
 export class OutboxDeadController {
-  constructor(@Inject(OutboxDeadService) private readonly dead: OutboxDeadService) {}
+  constructor(
+    @Inject(OutboxDeadService) private readonly dead: OutboxDeadService,
+    @Inject(SessionStepUp) private readonly stepUp: SessionStepUp,
+  ) {}
 
   /** A page of dead rows, oldest first; `next` is the `after` of the next page, null at the end. */
   @Get()
@@ -49,6 +58,8 @@ export class OutboxDeadController {
     @CurrentPrincipal() principal: Principal,
     @ZParam(OutboxDeadParamsDto) { id }: z.infer<typeof OutboxDeadParams>,
   ): Promise<void> {
-    await this.dead.discard(id, writeActorOf(principal));
+    const actor = requireUser(principal);
+    if (actor.via === "session") await this.stepUp.requireRecent(actor, { browserOnly: true });
+    await this.dead.discard(id, writeActorOf(actor));
   }
 }
