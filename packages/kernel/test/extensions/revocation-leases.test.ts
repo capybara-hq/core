@@ -279,7 +279,7 @@ it("fails closed when a lease's first read fails, and serves again once it can b
   expect(await lease?.check("permissions.kv")).toBe(true);
 });
 
-it("restores a re-granted key with a fresh signal and reloads the instance", async () => {
+it("restores a re-granted capability in place, and reloads only for a registration", async () => {
   const { owner, state, onRestored } = leases(leaseStateOf(grant()));
   const lease = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: false });
   await lease?.revalidate();
@@ -294,6 +294,15 @@ it("restores a re-granted key with a fresh signal and reloads the instance", asy
   await owner.fence("p");
   expect(await lease?.check("permissions.secrets")).toBe(true);
   expect(lease?.signal("permissions.secrets").aborted).toBe(false);
+  // a capability serves again in the running instance: no reload
+  expect(onRestored).not.toHaveBeenCalled();
+  // a registration comes back only with a new setup: the instance reloads
+  state.grant = leaseStateOf(
+    grant({ generation: 2, state: "partially_revoked", disabledKeys: ["permissions.tools:echo"] }),
+  );
+  await owner.fence("p");
+  state.grant = leaseStateOf(grant({ generation: 3 }));
+  await owner.fence("p");
   expect(onRestored).toHaveBeenCalledWith("p");
 });
 

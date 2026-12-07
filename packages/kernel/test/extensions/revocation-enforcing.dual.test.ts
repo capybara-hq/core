@@ -115,7 +115,7 @@ async function restoreReviewedKeys(request: Req) {
 }
 
 it("restores a partially revoked key on the sibling within five seconds using only the epoch", async () => {
-  const r = await startRevocationReplicas({ enforce: true });
+  const r = await startRevocationReplicas();
   try {
     const { account, request } = await r.adminSession();
     const key = "permissions.bus";
@@ -150,7 +150,7 @@ it("restores a partially revoked key on the sibling within five seconds using on
 });
 
 it("brings a fully key-revoked revision back on the sibling after a restore notification", async () => {
-  const r = await startRevocationReplicas({ enforce: true });
+  const r = await startRevocationReplicas();
   try {
     const { account, request } = await r.adminSession();
     const revoke = await r.revocations.revokeKeys(r.revision, r.grantKeys, {

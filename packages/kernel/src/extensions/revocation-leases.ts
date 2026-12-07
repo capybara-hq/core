@@ -650,7 +650,11 @@ export class PermissionLease {
     }
     if (this.detached) return;
     if (lostServer || revokedWhole) this.owner.mustUnload(this);
-    else if (restored.length > 0 || regainedServer) this.owner.restored(this);
+    // a capability key serves again in place (its fresh controller above); a registration
+    // comes back only with a new setup, so a restored one reloads the instance
+    else if (regainedServer || restored.some((key) => classifyKey(key).kind !== "capability")) {
+      this.owner.restored(this);
+    }
   }
 }
 

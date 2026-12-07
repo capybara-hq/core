@@ -858,17 +858,33 @@ export function createExtensionContext(
       // pure data (no function reachable in it) is no way into the extension: returned as is, so
       // the kernel reads and changes the original
       if (!member && !reachesCallable(v)) return v;
-      // an array: a new one per read (its length and elements stay live), each element wrapped
-      // (a contract member's elements whatever their class)
+      // an array: each element wrapped when read (a contract member's elements whatever their
+      // class)
       if (Array.isArray(v)) {
-        return v.map((e: unknown) =>
+        const element = (e: unknown): unknown =>
           typeof e === "function" ||
           isPlain(e) ||
           Array.isArray(e) ||
           (member && typeof e === "object" && e !== null)
             ? wrap(e, v, member && typeof e === "object" ? prop : undefined)
-            : e,
-        );
+            : e;
+        // a frozen array cannot change: a wrapped copy; any other one is read through a proxy
+        // over the original, so a change the kernel makes to it reaches the provider
+        if (Object.isFrozen(v)) return v.map(element);
+        const known = made.get(v);
+        if (known !== undefined) return known;
+        const proxy = new Proxy(v, {
+          get(array, p, receiver) {
+            const value = Reflect.get(array, p, receiver);
+            if (typeof p === "symbol" || !/^\d+$/.test(p)) return value;
+            const d = Object.getOwnPropertyDescriptor(array, p);
+            // an element the proxy must report as is (a non-configurable, read-only one)
+            if (d && d.configurable === false && d.writable === false) return value;
+            return element(value);
+          },
+        });
+        made.set(v, proxy);
+        return proxy;
       }
       const object = typeof v === "object" && v !== null;
       return isPlain(v) || (object && member) ? gateProvider(v, ref, made, false) : v;
