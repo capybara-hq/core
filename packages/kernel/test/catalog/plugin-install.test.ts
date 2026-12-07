@@ -13,7 +13,7 @@ import { enabledExtensionsQuery } from "../../src/extensions/enabled.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { ExtensionRevisionGrants, fullAccessKey } from "../../src/extensions/revision-grants.js";
-import { PermissionLease, RevisionLeases } from "../../src/extensions/revocation-leases.js";
+import { RevisionLeases } from "../../src/extensions/revocation-leases.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { runOutsideTransaction } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
@@ -345,56 +345,81 @@ describe("org plugin install", () => {
     }
   });
 
-  it("lists connector tools on the first attempt while the new provider lease is confirming", async () => {
+  it("waits for the new provider lease and lists connector tools on the first attempt", async () => {
     const itemId = await seedPlugin(env, { name: "connector-template" });
     const installed = await install(env.boss, env, itemId);
     expect(installed.statusCode, installed.body).toBe(201);
     const [connector] = await templateConnectors(env, { itemId });
     if (!connector) throw new Error("install did not create the template connector");
 
+    const host = env.k.app.get(ExtensionHost);
+    const previous = host.current("fake-connector");
+    if (!previous) throw new Error("Expected the connector provider to be loaded");
+    const leases = host["revisionLeases"];
+    const reader = leases["options"];
+    const read = reader.read;
     const release = gate();
-    const dispatched = gate();
-    const readOne = RevisionLeases.prototype.readOne;
-    vi.spyOn(RevisionLeases.prototype, "readOne").mockImplementation(async function (
-      this: RevisionLeases,
-      sha256,
-    ) {
-      if (sha256.startsWith("rev:fake-connector@")) await release.promise;
-      return readOne.call(this, sha256);
+    const readingGrant = gate();
+    // Both individual confirmations and epoch-wide revalidations use this reader.
+    vi.spyOn(reader, "read").mockImplementation(async (keys) => {
+      if (keys.includes(previous.revisionKey)) {
+        readingGrant.open();
+        await release.promise;
+      }
+      return read(keys);
     });
-    const check = PermissionLease.prototype.check;
-    vi.spyOn(PermissionLease.prototype, "check").mockImplementation(function (
-      this: PermissionLease,
-      key,
-    ) {
-      const result = check.call(this, key);
-      if (
-        this.plugin === "fake-connector" &&
-        key === "provides:connector@1" &&
-        typeof result !== "boolean"
-      ) {
-        dispatched.open();
+
+    type Listing = ReturnType<ConnectorsService["listToolsForJob"]>;
+    const listingStarted = gate();
+    const service = env.k.app.get(ConnectorsService);
+    const listTools = service.listToolsForJob.bind(service);
+    let firstListing: Listing | undefined;
+    vi.spyOn(service, "listToolsForJob").mockImplementation((data) => {
+      const result = listTools(data);
+      if (data.connectorId === connector.id && firstListing === undefined) {
+        firstListing = result;
+        listingStarted.open();
       }
       return result;
     });
-    const listing = vi.spyOn(env.k.app.get(ConnectorsService), "listToolsForJob");
+
+    let epochRefresh: Promise<void> | undefined;
     try {
-      await env.k.app.get(ExtensionHost).reload("fake-connector");
-      await configureConnector(env, connector.id, { tools: false });
-      const first = await waitFor(async () => {
-        const index = listing.mock.calls.findIndex(([data]) => data.connectorId === connector.id);
-        return listing.mock.results[index] ?? false;
+      const instance = await host.reload("fake-connector");
+      expect(instance).not.toBe(previous);
+      const lease = instance["permissionLease"];
+      if (!lease) throw new Error("Expected a lease on the reloaded connector provider");
+      const providerKey = "provides:connector@1";
+      const awaitingGrant = gate();
+      const check = lease.check.bind(lease);
+      vi.spyOn(lease, "check").mockImplementation((key) => {
+        const decision = check(key);
+        if (key === providerKey && typeof decision !== "boolean") awaitingGrant.open();
+        return decision;
       });
-      expect(
-        await Promise.race([dispatched.promise.then(() => "awaiting grant"), first.value]),
-      ).toBe("awaiting grant");
+
+      // Exercise the batch path that used to bypass the gate on the initial confirmation.
+      epochRefresh = leases.epochChanged();
+      await configureConnector(env, connector.id, { tools: false });
+      await listingStarted.promise;
+      const result = firstListing;
+      if (!result) throw new Error("Expected the first connector listing");
+      await Promise.race([
+        Promise.all([readingGrant.promise, awaitingGrant.promise]),
+        result.then((status) => {
+          throw new Error(`Connector listing finished (${status}) before waiting for its grant`);
+        }),
+      ]);
+      expect(lease.confirmedAllows(providerKey)).toBe(false);
+
       release.open();
-      await expect(first.value).resolves.toBe("listed");
+      await expect(result).resolves.toBe("listed");
       expect(await connectorView(connector.id)).toMatchObject({
         tools: expect.arrayContaining([expect.objectContaining({ name: "search" })]),
       });
     } finally {
       release.open();
+      await Promise.allSettled([epochRefresh, firstListing]);
     }
   });
 
