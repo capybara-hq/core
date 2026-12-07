@@ -21,6 +21,7 @@ import {
   DeviceAccessError,
   type DevicesCtx,
   DIAL_IN_KEY_PREFIX,
+  DIRECTORY_EXTENSION_POINT,
   type DialInChannel,
   type EmbedClaims,
   type ExtensionContext,
@@ -34,16 +35,20 @@ import {
   type FilePreviewProvider,
   type HookHandler,
   type HttpAccess,
+  IDENTITY_SOURCE_EXTENSION_POINT,
   INBOX_KEY,
   type InboxCtx,
   InboxError,
   type InboxPost,
   type Logger,
+  MODEL_PROVIDER_EXTENSION_POINT_V2,
+  OBJECT_STORE_EXTENSION_POINT,
   type ObjectStore,
   PEOPLE_KEY,
   type PeopleCtx,
   POLICY_HOOK_KEY_PREFIX,
   PRIVATE_ENDPOINT_KEY_PREFIX,
+  PUSH_PROVIDER_EXTENSION_POINT,
   permissionKeys,
   type RouteCaller,
   resolveUiSlots,
@@ -56,6 +61,7 @@ import {
   type ToolHandler,
   type ToolSpec,
   type ToolWatcher,
+  TRIGGER_SOURCE_EXTENSION_POINT,
   TRIGGERS_KEY_PREFIX,
   type TriggerCause,
   TriggerError,
@@ -66,6 +72,8 @@ import {
   type UiSlotSpec,
   validateFilePreviewProvider,
   validateToolSpec,
+  WEB_FETCH_EXTENSION_POINT,
+  WEB_SEARCH_EXTENSION_POINT,
 } from "@capybara-hq/plugin-sdk";
 import type { Redis } from "ioredis";
 import type { Kysely } from "kysely";
@@ -291,6 +299,20 @@ const PROVIDER_OBJECT_MEMBERS: Readonly<Record<string, readonly PropertyKey[]>> 
   // an array: each previewer (render gets the file's bytes)
   [FILE_PREVIEW_EXTENSION_POINT]: ["previewers"],
 };
+
+/** SDK provider methods whose callers consume the result synchronously. */
+const SYNC_PROVIDER_METHODS: Readonly<Record<string, readonly PropertyKey[]>> = {
+  [`${DEVICE_PROVIDER_EXTENSION_POINT}.dialIn`]: ["onClose"],
+  [DIRECTORY_EXTENSION_POINT]: ["configured"],
+  [IDENTITY_SOURCE_EXTENSION_POINT]: ["authorizeUrl"],
+  [OBJECT_STORE_EXTENSION_POINT]: ["uri"],
+  [TRIGGER_SOURCE_EXTENSION_POINT]: ["events"],
+  [PUSH_PROVIDER_EXTENSION_POINT]: ["apps"],
+  [WEB_FETCH_EXTENSION_POINT]: ["configured"],
+  [WEB_SEARCH_EXTENSION_POINT]: ["configured"],
+};
+
+type DispatchMode = "promise" | "sync" | "stream";
 
 /** How the manifest declares a permission key, for an error the author can act on. */
 function declarationOf(key: string): string {
@@ -753,66 +775,37 @@ export function createExtensionContext(
     );
   };
   /**
-   * The one dispatch gate (plan task 1.5a, "Failed revalidation closes the affected authority"):
-   * `fn` runs only while the lease serves every one of `keys`. A confirmed lease answers at once;
-   * an unconfirmed one is awaited by async functions and generators, and a plain function is
-   * decided by the last confirmed state (a failed read refuses). `refused` answers a refusal
-   * (default: throw).
+   * Dispatch according to the contract, independently of how a plugin implements its method.
+   * Promise and stream calls await confirmation. Synchronous calls use a recent confirmation
+   * while the grant read is pending.
    */
   // biome-ignore lint/suspicious/noExplicitAny: wraps any extension callback, keeping its type
   const gate = <F extends (...args: any[]) => any>(
     fn: F,
-    keys: readonly string[],
+    key: string,
+    mode: DispatchMode = "promise",
     refused: (key: string) => ReturnType<F> = refuseDispatch,
   ): F => {
     const l = lease;
-    if (!l || keys.length === 0) return fn;
-    const kind = fn.constructor?.name;
-    // A method that answers with a promise (an async function, or one seen returning a thenable:
-    // the contract's promise, transpiled or not) is refused with a rejected promise, never a
-    // synchronous throw its caller does not expect
-    let thenable = kind === "AsyncFunction";
-    const deny = (key: string): ReturnType<F> => {
-      if (!thenable) return refused(key);
-      try {
-        return Promise.resolve(refused(key)) as ReturnType<F>;
-      } catch (err) {
-        return Promise.reject(err) as ReturnType<F>;
-      }
-    };
-    const run = (self: unknown, args: Parameters<F>): ReturnType<F> => {
-      const result = fn.apply(self, args);
-      if (typeof (result as { then?: unknown } | null)?.then === "function") thenable = true;
-      return result;
-    };
-    return function (this: unknown, ...args: Parameters<F>): ReturnType<F> {
-      const answers = keys.map((key) => l.check(key));
-      const no = keys.find((_, i) => answers[i] === false);
-      if (no !== undefined) return deny(no);
-      if (answers.every((a) => a === true)) return run(this, args);
-      const settle = async (): Promise<string | undefined> => {
-        for (const [i, a] of answers.entries()) if (!(await a)) return keys[i];
-        return undefined;
-      };
-      if (kind === "AsyncFunction") {
-        return (async () => {
-          const blocked = await settle();
-          return blocked !== undefined ? refused(blocked) : fn.apply(this, args);
-        })() as ReturnType<F>;
-      }
-      if (kind === "AsyncGeneratorFunction") {
-        const self = this;
-        return (async function* () {
-          const blocked = await settle();
-          // a refusal throws (a generator's refusal never yields)
-          if (blocked !== undefined) return refused(blocked);
-          return yield* fn.apply(self, args);
-        })() as ReturnType<F>;
-      }
-      // a call that cannot wait (a plain function, also one returning a promise or an iterator):
-      // only a recent confirmation decides; a read that hangs or never succeeded refuses
-      const blocked = l.recentlyConfirmed() ? keys.find((key) => !l.wouldAllow(key)) : keys[0];
-      return blocked !== undefined ? deny(blocked) : run(this, args);
+    if (!l) return fn;
+    if (mode === "stream") {
+      return async function* (this: unknown, ...args: Parameters<F>) {
+        if (!(await l.check(key)) || l.closed) return refused(key);
+        yield* fn.apply(this, args);
+      } as F;
+    }
+    if (mode === "sync") {
+      return function (this: unknown, ...args: Parameters<F>): ReturnType<F> {
+        const answer = l.check(key);
+        const allowed =
+          typeof answer === "boolean" ? answer : l.recentlyConfirmed() && l.wouldAllow(key);
+        return allowed ? fn.apply(this, args) : refused(key);
+      } as F;
+    }
+    return async function (this: unknown, ...args: Parameters<F>) {
+      const answer = l.check(key);
+      if (!(typeof answer === "boolean" ? answer : await answer) || l.closed) return refused(key);
+      return fn.apply(this, args);
     } as F;
   };
   /**
@@ -830,7 +823,7 @@ export function createExtensionContext(
     impl: T,
     ref: string,
     made = new WeakMap<object, unknown>(),
-    top = true,
+    memberPath?: string,
   ): T => {
     if (!lease || typeof impl !== "object" || impl === null) return impl;
     const target = impl as Record<PropertyKey, unknown>;
@@ -845,20 +838,33 @@ export function createExtensionContext(
       return proto === Object.prototype || proto === null;
     };
     // the members a contract defines as objects of methods, wrapped whatever their class
-    const members = top ? (PROVIDER_OBJECT_MEMBERS[ref] ?? []) : [];
-    const bound = new WeakMap<object, WeakMap<object, (...args: unknown[]) => unknown>>();
+    const members = memberPath === undefined ? (PROVIDER_OBJECT_MEMBERS[ref] ?? []) : [];
+    const syncMethods = SYNC_PROVIDER_METHODS[memberPath ?? ref];
+    const bound = new Map<
+      DispatchMode,
+      WeakMap<object, WeakMap<object, (...args: unknown[]) => unknown>>
+    >();
     const wrap = (v: unknown, self: object, prop?: PropertyKey): unknown => {
       if (typeof v === "function") {
-        // one wrapper per function and receiver: a getter or an array read again returns the
-        // same one, which keeps what the gate learned about it (a thenable answer)
-        let byFn = bound.get(self);
+        const mode: DispatchMode =
+          memberPath === undefined && prop === "stream" && ref === MODEL_PROVIDER_EXTENSION_POINT_V2
+            ? "stream"
+            : prop !== undefined && syncMethods?.includes(prop)
+              ? "sync"
+              : "promise";
+        let receivers = bound.get(mode);
+        if (!receivers) {
+          receivers = new WeakMap();
+          bound.set(mode, receivers);
+        }
+        let byFn = receivers.get(self);
         if (!byFn) {
           byFn = new WeakMap();
-          bound.set(self, byFn);
+          receivers.set(self, byFn);
         }
         const known = byFn.get(v);
         if (known) return known;
-        const gated = gate(v as (...args: unknown[]) => unknown, [key]);
+        const gated = gate(v as (...args: unknown[]) => unknown, key, mode);
         const wrapped = (...args: unknown[]) => gated.apply(self, args);
         byFn.set(v, wrapped);
         return wrapped;
@@ -896,7 +902,9 @@ export function createExtensionContext(
         return proxy;
       }
       const object = typeof v === "object" && v !== null;
-      return isPlain(v) || (object && member) ? gateProvider(v, ref, made, false) : v;
+      return isPlain(v) || (object && member)
+        ? gateProvider(v, ref, made, `${memberPath ?? ref}.${String(prop)}`)
+        : v;
     };
     const seen = new Set<PropertyKey>();
     for (let o: object | null = target; o !== null && o !== Object.prototype; ) {
@@ -910,7 +918,7 @@ export function createExtensionContext(
           // like an ordinary method: a proxy over the provider (the kernel wraps some) may
           // return its own value for it
           Object.defineProperty(shell, prop, {
-            value: wrap(d.value, target),
+            value: wrap(d.value, target, prop),
             enumerable,
             writable: true,
             configurable: true,
@@ -1279,7 +1287,7 @@ export function createExtensionContext(
               );
             if (serviceEventHandlers.has(service))
               throw new Error(`plugin ${name}: duplicate onServiceEvent handler for "${service}"`);
-            const gatedHandler = gate(handler, [`${DEVICE_HOST_KEY_PREFIX}${service}`]);
+            const gatedHandler = gate(handler, `${DEVICE_HOST_KEY_PREFIX}${service}`);
             serviceEventHandlers.set(service, gatedHandler);
             ledger.add({
               kind: "service.event",
@@ -1772,7 +1780,7 @@ export function createExtensionContext(
         // a message is not delivered while the lease does not serve permissions.bus
         const un = await bus.subscribe(
           topic,
-          gate(handler, ["permissions.bus"], () => undefined as never),
+          gate(handler, "permissions.bus", "promise", () => undefined as never),
         );
         // 订阅期间 ctx 被关闭 / 实例开始撤销：账已封，这里自己退订，不留下无人管的订阅
         if (closing || ledger.sealed) {
@@ -1891,7 +1899,7 @@ export function createExtensionContext(
         const tool: RegisteredTool = {
           spec,
           handler: lease ? gated : handler,
-          ...(watch !== undefined && { watch: gate(watch, [toolKey]) }),
+          ...(watch !== undefined && { watch: gate(watch, toolKey) }),
         };
         registeredTools.push(tool);
         ledger.add({
@@ -1940,7 +1948,7 @@ export function createExtensionContext(
         }
         const check: RegisteredSetupCheck = Object.freeze({
           place: place as SetupGuidePlace,
-          run: gate(run as RegisteredSetupCheck["run"], [`${SETUP_CHECK_KEY_PREFIX}${id}`]),
+          run: gate(run as RegisteredSetupCheck["run"], `${SETUP_CHECK_KEY_PREFIX}${id}`),
         });
         setupChecks.set(id, check);
         ledger.add({
@@ -1999,7 +2007,7 @@ export function createExtensionContext(
     },
     ui: {
       view(id, render) {
-        const gated = typeof render === "function" ? gate(render, [uiViewKey(id)]) : render;
+        const gated = typeof render === "function" ? gate(render, uiViewKey(id)) : render;
         uiReg.view(id, gated);
         ledger.add({
           kind: "ui.view",
@@ -2010,7 +2018,7 @@ export function createExtensionContext(
         });
       },
       action(id, handler) {
-        const gated = typeof handler === "function" ? gate(handler, [uiViewKey(id)]) : handler;
+        const gated = typeof handler === "function" ? gate(handler, uiViewKey(id)) : handler;
         uiReg.action(id, gated);
         ledger.add({
           kind: "ui.action",
@@ -2023,7 +2031,7 @@ export function createExtensionContext(
       query(id, handler) {
         const gated =
           typeof handler === "function"
-            ? gate(handler, [`${UI_COMPONENT_KEY_PREFIX}${id}`])
+            ? gate(handler, `${UI_COMPONENT_KEY_PREFIX}${id}`)
             : handler;
         uiReg.query(id, gated);
         ledger.add({

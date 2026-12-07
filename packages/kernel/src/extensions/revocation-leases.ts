@@ -469,6 +469,7 @@ export class PermissionLease {
    * state is not confirmed.
    */
   check(key: string): boolean | Promise<boolean> {
+    if (this.closed) return this.wouldAllow(key);
     const epoch = this.owner.epochs.fresh();
     const confirmed = epoch !== undefined && this.valid(epoch);
     if (confirmed) return this.wouldAllow(key);

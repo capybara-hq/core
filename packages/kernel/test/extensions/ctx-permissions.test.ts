@@ -20,6 +20,7 @@ import { currentScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { EmbedTokens } from "../../src/ui/embed-token.js";
+import { gate } from "../helpers/runs.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;
 let rd: Awaited<ReturnType<typeof startTestRedis>>;
@@ -612,18 +613,24 @@ describe("ctx 按权限清单构造", () => {
       status: "approved",
       generation: 1,
       refused: new Set(),
-      serving: new Set(["provides:web-search@1"]),
+      serving: new Set([
+        "provides:web-search@1",
+        "provides:connector@1",
+        "provides:identity-source@1",
+        "provides:model-provider@2",
+      ]),
       realmsRevoked: [],
     };
     /** Leases over a controllable clock, epoch and read (`hang`: the read never settles). */
-    const setup = () => {
+    const setup = (beforeRead?: () => Promise<void>) => {
       const world = { now: 0, epoch: "1", fail: false, hang: false };
       const leases = new RevisionLeases({
         epochs: { start: () => {}, fresh: () => world.epoch, ensureFresh: async () => world.epoch },
-        read: (sha256s) => {
+        read: async (sha256s) => {
           if (world.hang) return new Promise(() => {});
-          if (world.fail) return Promise.reject(new Error("the grant read failed"));
-          return Promise.resolve(new Map(sha256s.map((sha256) => [sha256, granted])));
+          await beforeRead?.();
+          if (world.fail) throw new Error("the grant read failed");
+          return new Map(sha256s.map((sha256) => [sha256, granted]));
         },
         onUnload: () => {},
         onRestored: () => {},
@@ -643,7 +650,7 @@ describe("ctx 按权限清单构造", () => {
       get lookup(): () => string {
         return () => this.#secret;
       }
-      sync(): string {
+      authorizeUrl(): string {
         this.calls += 1;
         return this.#secret;
       }
@@ -662,17 +669,90 @@ describe("ctx 按权限清单构造", () => {
       const impl = new Provider();
       const ctx = createExtensionContext(
         { ...deps, leases },
-        mf({ provides: ["web-search@1"] }),
+        mf({ provides: ["identity-source@1"] }),
         {},
         undefined,
         { sha256: "b".repeat(64) },
       );
-      ctx.provide("web-search@1", impl);
+      ctx.provide("identity-source@1", impl);
       const served = (ctx as unknown as { provided: Map<string, unknown> }).provided.get(
-        "web-search@1",
+        "identity-source@1",
       ) as Provider;
       return { ctx, impl, served };
     };
+
+    it.each([false, true])(
+      "awaits initial confirmation for a Promise-returning connector (read fails: %s)",
+      async (fail) => {
+        const started = gate();
+        const release = gate();
+        const { leases, world } = setup(() => {
+          started.open();
+          return release.promise;
+        });
+        world.fail = fail;
+        const ctx = createExtensionContext(
+          { ...deps, leases },
+          mf({ provides: ["connector@1"] }),
+          {},
+          undefined,
+          { sha256: "c".repeat(64) },
+        );
+        const open = vi.fn(() => Promise.resolve({}));
+        ctx.provide("connector@1", { open });
+        const served = (ctx as unknown as { provided: Map<string, unknown> }).provided.get(
+          "connector@1",
+        ) as { open: typeof open };
+        try {
+          await started.promise;
+          const result = served.open();
+          expect(open).not.toHaveBeenCalled();
+          release.open();
+          if (fail) {
+            await expect(result).rejects.toBeInstanceOf(ExtensionPermissionError);
+            expect(open).not.toHaveBeenCalled();
+          } else {
+            await expect(result).resolves.toEqual({});
+            expect(open).toHaveBeenCalledOnce();
+          }
+        } finally {
+          release.open();
+          await ctx.close();
+        }
+      },
+    );
+
+    it("waits for confirmation before starting a model method that returns an async iterable", async () => {
+      const release = gate();
+      const { leases } = setup(() => release.promise);
+      const ctx = createExtensionContext(
+        { ...deps, leases },
+        mf({ provides: ["model-provider@2"] }),
+        {},
+        undefined,
+        { sha256: "c".repeat(64) },
+      );
+      const stream = vi.fn(() =>
+        (async function* () {
+          yield "event";
+        })(),
+      );
+      ctx.provide("model-provider@2", { stream });
+      const served = (ctx as unknown as { provided: Map<string, unknown> }).provided.get(
+        "model-provider@2",
+      ) as { stream: typeof stream };
+      try {
+        const iter = served.stream()[Symbol.asyncIterator]();
+        const first = iter.next();
+        expect(stream).not.toHaveBeenCalled();
+        release.open();
+        await expect(first).resolves.toEqual({ done: false, value: "event" });
+        await iter.return(undefined);
+      } finally {
+        release.open();
+        await ctx.close();
+      }
+    });
 
     it("keeps a class provider working: #private through accessors, setters, every kind of method", async () => {
       const { leases } = setup();
@@ -682,12 +762,12 @@ describe("ctx 按权限清单构造", () => {
       expect(served.secret).toBe("hidden");
       served.secret = "changed";
       expect(impl.secret).toBe("changed");
-      expect(served.lookup()).toBe("changed");
-      expect(served.sync()).toBe("changed");
+      await expect(served.lookup()).resolves.toBe("changed");
+      expect(served.authorizeUrl()).toBe("changed");
       expect(impl.calls).toBe(1);
       await expect(served.later()).resolves.toBe("changed");
       await expect(served.nested.ping()).resolves.toBe("pong");
-      expect(served.nested.deeper.sync()).toBe("deep");
+      await expect(served.nested.deeper.sync()).resolves.toBe("deep");
       await ctx.close();
     });
 
@@ -700,17 +780,17 @@ describe("ctx 按权限清单构造", () => {
       await leases.fence();
       const unconfirmed = { name: "ExtensionPermissionError" };
       await expect(served.search()).rejects.toMatchObject(unconfirmed);
-      expect(() => served.sync()).toThrow(/cannot be confirmed right now/);
+      expect(() => served.authorizeUrl()).toThrow(/cannot be confirmed right now/);
       // a method that answers with a promise is refused with a rejected promise
       const later = served.later();
       expect(later).toBeInstanceOf(Promise);
       await expect(later).rejects.toThrow(/cannot be confirmed right now/);
-      expect(() => served.lookup()).toThrow(/cannot be confirmed right now/);
+      await expect(served.lookup()).rejects.toThrow(/cannot be confirmed right now/);
       await expect(served.nested.ping()).rejects.toMatchObject(unconfirmed);
-      expect(() => served.nested.deeper.sync()).toThrow(/cannot be confirmed right now/);
+      await expect(served.nested.deeper.sync()).rejects.toThrow(/cannot be confirmed right now/);
       world.fail = false;
       await leases.fence();
-      expect(served.sync()).toBe("hidden");
+      expect(served.authorizeUrl()).toBe("hidden");
       await ctx.close();
     });
 
@@ -722,9 +802,9 @@ describe("ctx 按权限清单构造", () => {
       world.hang = true;
       world.epoch = "2";
       world.now = 1_000;
-      expect(served.sync()).toBe("hidden");
+      expect(served.authorizeUrl()).toBe("hidden");
       world.now = 6_000;
-      expect(() => served.sync()).toThrow(/cannot be confirmed right now/);
+      expect(() => served.authorizeUrl()).toThrow(/cannot be confirmed right now/);
       await ctx.close();
     });
 
@@ -736,9 +816,9 @@ describe("ctx 按权限清单构造", () => {
       world.hang = true;
       void leases.fence();
       world.now = 4_000;
-      expect(served.sync()).toBe("hidden");
+      expect(served.authorizeUrl()).toBe("hidden");
       world.now = 5_500;
-      expect(() => served.sync()).toThrow(/cannot be confirmed right now/);
+      expect(() => served.authorizeUrl()).toThrow(/cannot be confirmed right now/);
       await ctx.close();
     });
 
@@ -797,11 +877,19 @@ describe("ctx 按权限清单构造", () => {
       await ctx.close();
     });
 
+    it("refuses a closed provider even when its initial lease read is still pending", async () => {
+      const { world, leases } = setup();
+      world.hang = true;
+      const { ctx, served } = await provide(leases);
+      await ctx.close();
+      await expect(served.search()).rejects.toBeInstanceOf(ExtensionPermissionError);
+    });
+
     it("refuses a synchronous dispatch of a lease never confirmed", async () => {
       const { world, leases } = setup();
       world.hang = true;
       const { ctx, served } = await provide(leases);
-      expect(() => served.sync()).toThrow(/cannot be confirmed right now/);
+      expect(() => served.authorizeUrl()).toThrow(/cannot be confirmed right now/);
       await ctx.close();
     });
   });

@@ -10,8 +10,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { InstallFailure, PluginInstaller, planActions } from "../../src/catalog/plugin-install.js";
 import { ApiError } from "../../src/errors.js";
 import { enabledExtensionsQuery } from "../../src/extensions/enabled.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { ExtensionRevisionGrants, fullAccessKey } from "../../src/extensions/revision-grants.js";
+import { PermissionLease, RevisionLeases } from "../../src/extensions/revocation-leases.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { runOutsideTransaction } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
@@ -274,6 +276,59 @@ describe("org plugin install", () => {
     expect(await auditActions(env)).toContain("plugin.org_install_failed");
     const ok = await installConfigured(env.boss, env, appId);
     expect(ok.statusCode, ok.body).toBe(201);
+  });
+
+  it("lists connector tools on the first attempt while the new provider lease is confirming", async () => {
+    const itemId = await seedPlugin(env, { name: "connector-template" });
+    const installed = await install(env.boss, env, itemId);
+    expect(installed.statusCode, installed.body).toBe(201);
+    const [connector] = await templateConnectors(env, { itemId });
+    if (!connector) throw new Error("install did not create the template connector");
+
+    const release = gate();
+    const dispatched = gate();
+    const readOne = RevisionLeases.prototype.readOne;
+    vi.spyOn(RevisionLeases.prototype, "readOne").mockImplementation(async function (
+      this: RevisionLeases,
+      sha256,
+    ) {
+      if (sha256.startsWith("rev:fake-connector@")) await release.promise;
+      return readOne.call(this, sha256);
+    });
+    const check = PermissionLease.prototype.check;
+    vi.spyOn(PermissionLease.prototype, "check").mockImplementation(function (
+      this: PermissionLease,
+      key,
+    ) {
+      const result = check.call(this, key);
+      if (
+        this.plugin === "fake-connector" &&
+        key === "provides:connector@1" &&
+        typeof result !== "boolean"
+      ) {
+        dispatched.open();
+      }
+      return result;
+    });
+    const listing = vi.spyOn(env.k.app.get(ConnectorsService), "listToolsForJob");
+    try {
+      await env.k.app.get(ExtensionHost).reload("fake-connector");
+      await configureConnector(env, connector.id, { tools: false });
+      const first = await waitFor(async () => {
+        const index = listing.mock.calls.findIndex(([data]) => data.connectorId === connector.id);
+        return listing.mock.results[index] ?? false;
+      });
+      expect(
+        await Promise.race([dispatched.promise.then(() => "awaiting grant"), first.value]),
+      ).toBe("awaiting grant");
+      release.open();
+      await expect(first.value).resolves.toBe("listed");
+      expect(await connectorView(connector.id)).toMatchObject({
+        tools: expect.arrayContaining([expect.objectContaining({ name: "search" })]),
+      });
+    } finally {
+      release.open();
+    }
   });
 
   it("the extension's switch never runs the install saga: once its plugin is uninstalled, switching on is extension.plugin_not_installed", async () => {
