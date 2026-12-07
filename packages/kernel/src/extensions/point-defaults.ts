@@ -119,9 +119,6 @@ export class ExtensionPointDefaults {
     orgId: string,
     point: string,
   ): Promise<{ providers: PointProvider<T>[]; failed: Set<string> }> {
-    if (point === "context" && this.registry.list(point).length === 0) {
-      return { providers: [], failed: new Set() };
-    }
     const { candidates, failed } = await this.candidates(orgId, point);
     return {
       providers: candidates.map((c) => ({
@@ -309,6 +306,8 @@ export class ExtensionPointDefaults {
     orgId: string,
     point: string,
   ): Promise<{ candidates: Candidate[]; failed: Set<string> }> {
+    const registered = this.registry.list(point);
+    if (registered.length === 0) return { candidates: [], failed: new Set() };
     const db = this.kdb.db;
     const enabled = new Set(
       (
@@ -326,7 +325,7 @@ export class ExtensionPointDefaults {
         )
       : undefined;
     const providers = new Map<string, unknown>();
-    for (const e of this.registry.list(point)) {
+    for (const e of registered) {
       if (
         enabled.has(e.plugin) &&
         (platformWebProviders === undefined || platformWebProviders.has(e.plugin)) &&
@@ -338,12 +337,6 @@ export class ExtensionPointDefaults {
     const out: Candidate[] = [];
     const failed = new Set<string>();
     for (const [extension, impl] of providers) {
-      if (
-        point === "trigger-source" &&
-        !(await this.availability.platformAllows(point, extension))
-      ) {
-        continue;
-      }
       let cfg: { enabled: boolean } | undefined;
       try {
         cfg = await this.orgConfigs.get(orgId, extension);

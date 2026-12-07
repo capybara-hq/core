@@ -12,6 +12,7 @@ import { sql } from "kysely";
 import { AgentLookup, AgentLookupModule } from "../../agents/agent-lookup.js";
 import type { AcceptanceMode } from "../../db/kernel-schema.js";
 import { ApiError } from "../../errors.js";
+import { CapabilityAvailability } from "../../extensions/capability-availability.js";
 import { ExtensionDisplayNames } from "../../extensions/display-name.js";
 import { ExtensionsModule } from "../../extensions/extensions.module.js";
 import { ExtensionPointDefaults } from "../../extensions/point-defaults.js";
@@ -169,6 +170,8 @@ export class AcceptanceService {
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(ExtensionPointDefaults)
     private readonly points: Pick<ExtensionPointDefaults, "providersFor">,
+    @Inject(CapabilityAvailability)
+    private readonly availability: Pick<CapabilityAvailability, "platformAllows">,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "info" | "warn">,
     @Inject(InboxItemsService) private readonly inbox: Pick<InboxItemsService, "post" | "close">,
@@ -566,7 +569,7 @@ export class AcceptanceService {
       const unknown = setting.find((r) => !known.has(r.source));
       if (unknown !== undefined) {
         throw eventSourceUnavailable(
-          `${unknown.source} is not an event source of this organization that assigns work (it must be an enabled extension with directed event types, not switched off in the automation settings)`,
+          `${unknown.source} cannot assign work in this organization. Ask an org admin to check whether it is enabled and declares directed events, or a super admin to check for a platform pause.`,
         );
       }
     }
@@ -622,6 +625,9 @@ export class AcceptanceService {
       providers
         .filter((p) => !settings.eventSourcesOff.includes(p.extension))
         .map(async (p) => {
+          if (!(await this.availability.platformAllows("trigger-source", p.extension))) {
+            return null;
+          }
           try {
             const declared = await withDeadline(p.extension, "events()", ms, () => p.impl.events());
             return declared.some((d) => d.directed)

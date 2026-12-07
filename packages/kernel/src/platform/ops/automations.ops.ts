@@ -212,7 +212,7 @@ export class AutomationsOperations implements OnModuleInit {
         errors: [
           {
             code: "automation.event_source_unavailable",
-            next: "Use a source listed by automations.acceptance-get: it must be an enabled extension that assigns work, not switched off in the automation settings.",
+            next: "Use a source listed by automations.acceptance-get. Ask an org admin to check the extension and automation settings, or a super admin to check for a platform pause.",
           },
         ],
         summary: async (i) => {
@@ -327,7 +327,7 @@ export class AutomationsOperations implements OnModuleInit {
           },
           {
             code: "automation.event_source_unavailable",
-            next: "Pick a source from automations.event-sources: it must be enabled in this org and not switched off in the automation settings.",
+            next: "Pick a source from automations.event-sources. Ask an org admin to check the extension and automation settings, or a super admin to check for a platform pause.",
           },
           {
             code: "automation.event_type_unknown",
