@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import {
   permissionKeys,
   SDK_VERSION,
   staticManifestOf,
+  type UiContribution,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { sql } from "kysely";
@@ -21,8 +22,10 @@ import {
   kernelAppHttp,
   startKernelApp,
 } from "../../src/app.js";
+import { ClientBuilds } from "../../src/client/client-builds.service.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { ServiceEvents } from "../../src/device-access/service-events.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { executionDecision } from "../../src/extensions/execution-realm.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
@@ -39,11 +42,16 @@ import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js"
 import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import type { KernelOverride } from "../../src/overrides.js";
+import { SetupChecksService } from "../../src/setup/setup-checks.service.js";
+import { PrefixedStorage } from "../../src/storage/storage.service.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
+import { UiViews } from "../../src/ui/views.js";
+import { MemoryObjectStore } from "../storage/memory-store.js";
 import { databaseHandles } from "./database.js";
 import { accountsFor } from "./identity.js";
 import { pluginTgz } from "./plugin-packages.js";
 import { PW, type Req, runConfig, session } from "./runs.js";
+import { seedGuideFiles } from "./setup-guides.js";
 
 /**
  * Two replicas serving one in-process extension under a revision grant, for the revocation
@@ -74,6 +82,90 @@ const INFLIGHT_PERMISSIONS: ExtensionPermissionDeclarations = {
     { method: "GET", path: "/stream-kept", access: "public" },
   ],
 };
+const CALL_PERMISSIONS: ExtensionPermissionDeclarations = {
+  setupChecks: ["check-revoked", "check-kept", "check-unloaded"],
+  client: true,
+  ui: {
+    views: ["view-revoked", "view-kept"],
+    components: ["board", "removed-board"],
+    actions: ["board"],
+    queries: ["board"],
+  },
+  deviceAccess: {
+    services: ["svc-revoked", "svc-kept"],
+    hostServices: ["svc-revoked", "svc-kept"],
+  },
+};
+const CALL_UI: UiContribution[] = [
+  ...(["view-revoked", "view-kept"] as const).map(
+    (id): UiContribution => ({
+      id,
+      title: { en: id, zh: id },
+      slot: "platform.page",
+      kind: "view",
+    }),
+  ),
+  ...(["board", "removed-board"] as const).map(
+    (id): UiContribution => ({
+      id,
+      title: { en: id, zh: id },
+      slot: "platform.page",
+      kind: "component",
+    }),
+  ),
+];
+const CHECK_GUIDE = "withdrawal-checks";
+const CHECK_DOC =
+  "# Withdrawal checks\n\n::check check-revoked Withdrawn check\n\n::check check-kept Unaffected check\n\n::check check-unloaded Unloaded check\n";
+const CALL_SETUP = `
+    const hold = (kind, id, signal) => globalThis.__revocationCalls.hold(kind + ":" + id, signal);
+    for (const id of ["check-revoked", "check-kept", "check-unloaded"]) {
+      ctx.setup.check(id, {
+        place: "extension-deployment",
+        async run({ signal }) {
+          await hold("check", id, signal);
+          return { status: "ok" };
+        },
+      });
+    }
+    for (const id of ["view-revoked", "view-kept", "board", "removed-board"]) {
+      ctx.ui.view(id, async ({ signal }) => {
+        await hold("view", id, signal);
+        return { blocks: [] };
+      });
+    }
+    for (const id of ["board", "removed-board"]) {
+      ctx.ui.action(id, async ({ signal }) => {
+        await hold("action", id, signal);
+        return {};
+      });
+      ctx.ui.query(id, async ({ signal }) => {
+        await hold("query", id, signal);
+        return { ok: true };
+      });
+    }
+    for (const service of ["svc-revoked", "svc-kept"]) {
+      ctx.deviceAccess.onServiceEvent(service, async (event) => {
+        const probe = globalThis.__revocationCalls;
+        try {
+          await hold("service", service);
+          if (service === "svc-revoked") {
+            try {
+              await ctx.deviceAccess.hostRequest(
+                { orgId: event.orgId, accountId: event.accountId, deviceId: event.deviceId },
+                { service, body: event.body },
+              );
+              probe.hostRequest(undefined);
+            } catch (error) {
+              probe.hostRequest(error);
+            }
+          }
+        } finally {
+          probe.serviceFinished(service);
+        }
+      });
+    }
+`;
 const ECHO = {
   name: "echo",
   description: "Echoes its input. Test fixture only.",
@@ -102,6 +194,13 @@ declare global {
    */
   var __revocationJobs: unknown[] | undefined;
   var __revocationInflight: InflightProbe | undefined;
+  var __revocationCalls:
+    | {
+        hold(id: string, signal?: AbortSignal): Promise<void>;
+        hostRequest(error: unknown): void;
+        serviceFinished(service: string): void;
+      }
+    | undefined;
 }
 
 const permissionsOf = (inflight: boolean): ExtensionPermissionDeclarations =>
@@ -158,9 +257,11 @@ async function fixture(
   inflight: boolean,
   provider: boolean,
   privateEndpoint: boolean,
+  extendedInflight: boolean,
 ): Promise<Uint8Array> {
   const permissions: ExtensionPermissionDeclarations = {
     ...permissionsOf(inflight),
+    ...(extendedInflight && CALL_PERMISSIONS),
     ...(privateEndpoint && {
       net: {
         privateEndpoints: [
@@ -176,6 +277,7 @@ async function fixture(
     sdk: "^0.1.0-rc.0",
     provides,
     permissions,
+    ...(extendedInflight && { ui: CALL_UI }),
     setup() {},
   });
   const entry = `import { defineExtension } from "@capybara-hq/plugin-sdk";
@@ -185,6 +287,7 @@ export default defineExtension({
   sdk: "^0.1.0-rc.0",
   provides: ${JSON.stringify(provides)},
   permissions: ${JSON.stringify(permissions)},
+  ${extendedInflight ? `ui: ${JSON.stringify(CALL_UI)},` : ""}
   async setup(ctx) {
     (globalThis.__revocationCtxs ??= []).push(ctx);
     await ctx.bus.subscribe(${JSON.stringify(REVOCATION_TOPIC)}, async (message) => {
@@ -200,13 +303,30 @@ export default defineExtension({
         ? `
     ctx.provide(${JSON.stringify(REVOCATION_PROVIDED)}, { async search() { return { results: [] }; }, extra: { async ping() { return "pong"; } } });`
         : ""
-    }${inflight ? INFLIGHT_SETUP : ""}
+    }${inflight ? INFLIGHT_SETUP : ""}${extendedInflight ? CALL_SETUP : ""}
   },
 });
 `;
+  const clientPath = "./dist/client/client.mjs";
+  const clientCode = "export default {};";
   return pluginTgz({
     manifest: { name: REVOCATION_FIXTURE, version: "1.0.0" },
-    extension: { manifest: staticManifestOf(real) as unknown as Record<string, unknown>, entry },
+    ...(extendedInflight && { files: { "dist/client/client.mjs": clientCode } }),
+    extension: {
+      manifest: staticManifestOf(real) as unknown as Record<string, unknown>,
+      entry,
+      ...(extendedInflight && {
+        section: {
+          client: {
+            entry: clientPath,
+            apiVersion: 1,
+            integrity: {
+              [clientPath]: `sha384-${createHash("sha384").update(clientCode).digest("base64")}`,
+            },
+          },
+        },
+      }),
+    },
   });
 }
 
@@ -214,6 +334,7 @@ export async function startRevocationReplicas(
   /** `worker`: both replicas also run the worker role (extension queue workers run). */
   opts: {
     inflight?: boolean;
+    extendedInflight?: boolean;
     provider?: boolean;
     worker?: boolean;
     privateEndpointOrigin?: string;
@@ -269,10 +390,17 @@ export async function startRevocationReplicas(
     await Promise.all([postgres.stop(), redis.stop(), rm(root, { force: true, recursive: true })]);
   };
   try {
+    if (opts.extendedInflight) {
+      const store = new MemoryObjectStore();
+      cli.app
+        .get(ClientBuilds)
+        .useCliStorage(new PrefixedStorage({ provider: () => store, plugins: async () => [] }));
+    }
     const artifact = await fixture(
       opts.inflight === true,
       opts.provider === true,
       origin !== undefined,
+      opts.extendedInflight === true,
     );
     const sha256 = createHash("sha256").update(artifact).digest("hex");
     await asPlatform("stage the revocation fixture", async () => {
@@ -298,6 +426,43 @@ export async function startRevocationReplicas(
         .values({ org_id: ORG, kind: "extension", component_id: REVOCATION_FIXTURE, enabled: true })
         .execute(),
     );
+    if (opts.extendedInflight) {
+      const itemId = randomUUID();
+      const files = await seedGuideFiles(db, { [`guides/${CHECK_GUIDE}.md`]: CHECK_DOC });
+      await db
+        .insertInto("catalog_items")
+        .values({
+          id: itemId,
+          name: REVOCATION_FIXTURE,
+          package_name: `@test/plugin-${REVOCATION_FIXTURE}`,
+          publisher: "Test",
+          description: "Revocation checks",
+          latest_version: pkg.version,
+          policy: "allow",
+          disabled: false,
+        })
+        .execute();
+      await db
+        .insertInto("catalog_item_versions")
+        .values({
+          item_id: itemId,
+          version: pkg.version,
+          manifest: JSON.stringify({
+            schemaVersion: 1,
+            name: REVOCATION_FIXTURE,
+            version: pkg.version,
+            publisher: "Test",
+            description: "Revocation checks",
+            setupGuides: [{ id: CHECK_GUIDE, place: "extension-deployment" }],
+          }),
+          source: "file",
+          source_ref: "withdrawal",
+          object_prefix: null,
+          files: JSON.stringify(files),
+          size: 1000,
+        })
+        .execute();
+    }
     // The grant a review of this revision records on this host (no isolation configured): its
     // purpose rows and the full-access realms with every forcing key the decision computes
     // (host.no-isolation, a policy hook, a public route, ...), as the confirm writes them.
@@ -405,6 +570,20 @@ export async function startRevocationReplicas(
         return { account, request };
       },
       sibling,
+      db,
+      orgId: ORG,
+      get siblingViews() {
+        return second.get(UiViews);
+      },
+      get siblingServiceEvents() {
+        return second.get(ServiceEvents);
+      },
+      runSiblingCheck: (accountId: string, id: string) =>
+        second
+          .get(SetupChecksService)
+          .deploymentRun(accountId, REVOCATION_FIXTURE, CHECK_GUIDE, id, {}),
+      siblingCheckStates: (accountId: string) =>
+        second.get(SetupChecksService).deploymentStates(accountId, REVOCATION_FIXTURE, CHECK_GUIDE),
       siblingLifecycle: second.get(ExtensionLifecycle),
       siblingCtx,
       /** The first replica's host (where revocations commit). */

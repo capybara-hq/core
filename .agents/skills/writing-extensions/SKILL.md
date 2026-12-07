@@ -652,6 +652,14 @@ What to know when writing an extension:
   - When a name **has no ownership but data is left behind** (grant history, a deployment config, any org's config, or the `plugin_<name>` schema; for example an extension that predates the ownership table), installing likewise returns `extension.name_conflict`: it is not known which package this data belongs to.
   - Manual remediation (when the operator has confirmed that the data really should go to the new package, or is really not wanted): either change the extension name; or delete the leftover data: the extension's rows in `extension_revision_grants`, `extension_deployment_configs` and `extension_org_overrides`, secrets such as `plugin-deployment-config:<name>:*` in `capybara.secrets`, and `DROP SCHEMA plugin_<name> CASCADE`; or, after confirming the handover, insert (or change) a row directly in `extension_name_owners` to give the name to the new package.
 - Provider calls consumed by the kernel (from `open` to session `close` for `connector@1`, `device-provider@1`, and every call and stream of `model-provider@*`) count toward the instance's in-flight count just like extension tools: on disable / upgrade they are drained first and aborted at the time limit (the `AbortSignal` in the parameters is aborted). A provider implementation must honor the signal passed in. A kernel consumer of an untracked point (channel webhooks, file previewers) calls through the entry's `inflight`, the instance tracker already bound to the point's `provides:` key, never the bare instance tracker, so a withdrawn point aborts its calls too (plan task 1.5c).
+- An individual permission withdrawal cancels the matching in-flight setup check, UI call, or device
+  service event delivery across replicas. A device `onServiceEvent` callback receives no per-call
+  signal and is not cooperatively cancelled once started. Its subsequent attempts to use the
+  withdrawn capability are denied by the lease. The kernel ends the delivery attempt without
+  advancing its cursor and retries through the existing queue; if the registration is still absent,
+  the retry drops the event using the existing missing-handler path. Handlers must be idempotent
+  by device, service, and event `seq`. A retry can overlap a callback from an earlier attempt
+  that has not yet returned.
 
 ## Changing the host or the contract
 
