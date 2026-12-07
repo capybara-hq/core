@@ -505,15 +505,17 @@ export class PermissionLease {
 
   /**
    * Whether the last confirmation is recent enough to decide a dispatch that cannot wait for a
-   * read (a synchronous call): confirmed at an epoch within {@link SYNC_CONFIRMATION_MS}, with no
-   * failed read since, and the lease open. A read that hangs, or a lease never confirmed, is not.
+   * read (a synchronous call): confirmed within {@link SYNC_CONFIRMATION_MS} (an invalidation since
+   * changes nothing), with no failed read since, and the lease open. A read that hangs past the
+   * window, or a lease never confirmed, is not.
    */
   recentlyConfirmed(): boolean {
+    // an invalidation (a hint, an epoch change) keeps the last state for this window: a
+    // dispatch is not refused everywhere on every grant change, only once no read succeeded in it
     return (
       !this.closed &&
       !this.readFailed &&
       this.state !== undefined &&
-      this.epoch !== undefined &&
       this.owner.now() - this.checkedAt < SYNC_CONFIRMATION_MS
     );
   }

@@ -7,6 +7,7 @@ import {
   AGENTS_KEY,
   type AgentsCtx,
   type AvailableHook,
+  CHANNEL_EXTENSION_POINT,
   CONVERSATION_TARGET_EXTENSION_POINT,
   CONVERSATIONS_KEY,
   type ConversationsCtx,
@@ -258,11 +259,32 @@ export type DeviceAccessBackend = Pick<
 >;
 
 /**
+ * Whether a function is reachable in `v`: itself, or a value of a plain object or array in it
+ * (cycles and depth bounded). Class instances count only when a contract names them.
+ */
+function reachesCallable(v: unknown, depth = 0, seen = new Set<unknown>()): boolean {
+  if (typeof v === "function") return true;
+  if (typeof v !== "object" || v === null || seen.has(v) || depth > 4) return false;
+  const proto = Object.getPrototypeOf(v);
+  if (!Array.isArray(v) && proto !== Object.prototype && proto !== null) return false;
+  seen.add(v);
+  for (const key of Reflect.ownKeys(v)) {
+    const d = Object.getOwnPropertyDescriptor(v, key);
+    if (d?.get !== undefined || d?.set !== undefined) return true;
+    if (d && reachesCallable(d.value, depth + 1, seen)) return true;
+  }
+  return false;
+}
+
+/**
  * Members a provider contract defines as objects of methods: wrapped by the dispatch gate even
  * when they are class instances (plain nested objects are wrapped anyway).
  */
 const PROVIDER_OBJECT_MEMBERS: Readonly<Record<string, readonly PropertyKey[]>> = {
   [DEVICE_PROVIDER_EXTENSION_POINT]: ["dialIn", "background"],
+  [CHANNEL_EXTENSION_POINT]: ["webhook"],
+  // an array: each previewer (render gets the file's bytes)
+  [FILE_PREVIEW_EXTENSION_POINT]: ["previewers"],
 };
 
 /** How the manifest declares a permission key, for an error the author can act on. */
@@ -645,7 +667,7 @@ export function createExtensionContext(
   const tag = (fields?: Record<string, unknown>) => ({ ...fields, plugin: name });
   let closing: Promise<void> | undefined;
   const perms = manifest.permissions ?? {};
-  /** 进行中的越权审计写入（close 时等待，保证不比 ctx 活得久）。 */
+  /** Denial audits being written (close waits for them, so none outlives the ctx). */
   const audits = new Set<Promise<void>>();
   const deny = (item: string): never => {
     const p: Promise<void> = recordDenial(deps, name, item).finally(() => audits.delete(p));
@@ -734,11 +756,28 @@ export function createExtensionContext(
     const l = lease;
     if (!l || keys.length === 0) return fn;
     const kind = fn.constructor?.name;
+    // A method that answers with a promise (an async function, or one seen returning a thenable:
+    // the contract's promise, transpiled or not) is refused with a rejected promise, never a
+    // synchronous throw its caller does not expect
+    let thenable = kind === "AsyncFunction";
+    const deny = (key: string): ReturnType<F> => {
+      if (!thenable) return refused(key);
+      try {
+        return Promise.resolve(refused(key)) as ReturnType<F>;
+      } catch (err) {
+        return Promise.reject(err) as ReturnType<F>;
+      }
+    };
+    const run = (self: unknown, args: Parameters<F>): ReturnType<F> => {
+      const result = fn.apply(self, args);
+      if (typeof (result as { then?: unknown } | null)?.then === "function") thenable = true;
+      return result;
+    };
     return function (this: unknown, ...args: Parameters<F>): ReturnType<F> {
       const answers = keys.map((key) => l.check(key));
       const no = keys.find((_, i) => answers[i] === false);
-      if (no !== undefined) return refused(no);
-      if (answers.every((a) => a === true)) return fn.apply(this, args);
+      if (no !== undefined) return deny(no);
+      if (answers.every((a) => a === true)) return run(this, args);
       const settle = async (): Promise<string | undefined> => {
         for (const [i, a] of answers.entries()) if (!(await a)) return keys[i];
         return undefined;
@@ -761,7 +800,7 @@ export function createExtensionContext(
       // a call that cannot wait (a plain function, also one returning a promise or an iterator):
       // only a recent confirmation decides; a read that hangs or never succeeded refuses
       const blocked = l.recentlyConfirmed() ? keys.find((key) => !l.wouldAllow(key)) : keys[0];
-      return blocked !== undefined ? refused(blocked) : fn.apply(this, args);
+      return blocked !== undefined ? deny(blocked) : run(this, args);
     } as F;
   };
   /**
@@ -800,10 +839,24 @@ export function createExtensionContext(
         const gated = gate(v as (...args: unknown[]) => unknown, [key]);
         return (...args: unknown[]) => gated.apply(self, args);
       }
+      const member = prop !== undefined && members.includes(prop);
+      // pure data (no function reachable in it) is no way into the extension: returned as is, so
+      // the kernel reads and changes the original
+      if (!member && !reachesCallable(v)) return v;
+      // an array: a new one per read (its length and elements stay live), each element wrapped
+      // (a contract member's elements whatever their class)
+      if (Array.isArray(v)) {
+        return v.map((e: unknown) =>
+          typeof e === "function" ||
+          isPlain(e) ||
+          Array.isArray(e) ||
+          (member && typeof e === "object" && e !== null)
+            ? wrap(e, v, member && typeof e === "object" ? prop : undefined)
+            : e,
+        );
+      }
       const object = typeof v === "object" && v !== null;
-      return isPlain(v) || (object && prop !== undefined && members.includes(prop))
-        ? gateProvider(v, ref, made, false)
-        : v;
+      return isPlain(v) || (object && member) ? gateProvider(v, ref, made, false) : v;
     };
     const seen = new Set<PropertyKey>();
     for (let o: object | null = target; o !== null && o !== Object.prototype; ) {
@@ -1627,7 +1680,8 @@ export function createExtensionContext(
   const ctx: Omit<KernelExtensionContext, GatedKey> = {
     kv: leased(createKv(deps.redis, name), "permissions.kv"),
     lock: {
-      // 取到的租约记账：实例撤销时释放仍持有的；插件自己 release 时销账
+      // record the lease taken: the instance's disposal releases it if still held; the
+      // extension's own release clears the record
       async acquire(key, opts) {
         await revoked("permissions.lock");
         const held = await lock.acquire(key, opts);
@@ -1996,7 +2050,8 @@ export function createExtensionContext(
       });
     },
     signal: lifecycle.signal,
-    // getter：hot 字段改动就地替换（C10），插件用时读到新值
+    // a getter: a hot field change replaces the value in place (C10), read when the extension
+    // uses it
     get config(): unknown {
       return live.value;
     },

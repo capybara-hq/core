@@ -695,12 +695,16 @@ describe("ctx 按权限清单构造", () => {
       const { world, leases } = setup();
       const { ctx, served } = await provide(leases);
       await expect(served.search()).resolves.toEqual({ results: [] });
+      await expect(served.later()).resolves.toBe("hidden");
       world.fail = true;
       await leases.fence();
       const unconfirmed = { name: "ExtensionPermissionError" };
       await expect(served.search()).rejects.toMatchObject(unconfirmed);
       expect(() => served.sync()).toThrow(/cannot be confirmed right now/);
-      expect(() => served.later()).toThrow(/cannot be confirmed right now/);
+      // a method that answers with a promise is refused with a rejected promise
+      const later = served.later();
+      expect(later).toBeInstanceOf(Promise);
+      await expect(later).rejects.toThrow(/cannot be confirmed right now/);
       expect(() => served.lookup()).toThrow(/cannot be confirmed right now/);
       await expect(served.nested.ping()).rejects.toMatchObject(unconfirmed);
       expect(() => served.nested.deeper.sync()).toThrow(/cannot be confirmed right now/);
@@ -721,6 +725,75 @@ describe("ctx 按权限清单构造", () => {
       expect(served.sync()).toBe("hidden");
       world.now = 6_000;
       expect(() => served.sync()).toThrow(/cannot be confirmed right now/);
+      await ctx.close();
+    });
+
+    it("keeps deciding a synchronous dispatch by the last state for 5 s after an invalidation", async () => {
+      const { world, leases } = setup();
+      const { ctx, served } = await provide(leases);
+      await expect(served.search()).resolves.toEqual({ results: [] });
+      // a hint invalidates the lease; its read is slow: nothing is refused meanwhile
+      world.hang = true;
+      void leases.fence();
+      world.now = 4_000;
+      expect(served.sync()).toBe("hidden");
+      world.now = 5_500;
+      expect(() => served.sync()).toThrow(/cannot be confirmed right now/);
+      await ctx.close();
+    });
+
+    it("gates every previewer of a file-preview provider (an array member)", async () => {
+      const { world } = setup();
+      const previewGrant: LeaseState = {
+        ...granted,
+        serving: new Set(["provides:file-preview@1"]),
+      };
+      const fileLeases = new RevisionLeases({
+        epochs: { start: () => {}, fresh: () => world.epoch, ensureFresh: async () => world.epoch },
+        read: (sha256s) =>
+          world.fail
+            ? Promise.reject(new Error("the grant read failed"))
+            : Promise.resolve(new Map(sha256s.map((sha256) => [sha256, previewGrant]))),
+        onUnload: () => {},
+        onRestored: () => {},
+        now: () => world.now,
+      });
+      class CsvPreviewer {
+        id = "csv";
+        title = { zh: "表格", en: "Table" };
+        accepts = { extensions: ["csv"] };
+        maxBytes = 1_000;
+        async render(): Promise<{ html: string }> {
+          return { html: "<table></table>" };
+        }
+      }
+      const plain = {
+        id: "txt",
+        title: { zh: "文本", en: "Text" },
+        accepts: { extensions: ["txt"] },
+        maxBytes: 1_000,
+        render: (): Promise<{ html: string }> => Promise.resolve({ html: "<pre></pre>" }),
+      };
+      const ctx = createExtensionContext(
+        { ...deps, leases: fileLeases },
+        mf({ provides: ["file-preview@1"] }),
+        {},
+        undefined,
+        { sha256: "c".repeat(64) },
+      );
+      ctx.provide("file-preview@1", { previewers: [new CsvPreviewer(), plain] });
+      type Previewer = { id: string; render: () => Promise<{ html: string }> };
+      const served = (ctx as unknown as { provided: Map<string, unknown> }).provided.get(
+        "file-preview@1",
+      ) as { previewers: Previewer[] };
+      // as the kernel calls them: previewers[i].render
+      await expect(served.previewers[0]?.render()).resolves.toEqual({ html: "<table></table>" });
+      await expect(served.previewers[1]?.render()).resolves.toEqual({ html: "<pre></pre>" });
+      expect(served.previewers.map((p) => p.id)).toEqual(["csv", "txt"]);
+      world.fail = true;
+      await fileLeases.fence();
+      await expect(served.previewers[0]?.render()).rejects.toThrow(/cannot be confirmed right now/);
+      await expect(served.previewers[1]?.render()).rejects.toThrow(/cannot be confirmed right now/);
       await ctx.close();
     });
 
