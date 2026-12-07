@@ -1,5 +1,18 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.182
+
+### Minor Changes
+
+- 25c0a6b: Surface invalid kernel config values that fell back to their preset or default beyond the log warning: `capybara config check` loads the config read-only and exits 1 listing each path (or when the config is invalid), and the admin overview health section (`configFallbacks`) lists this replica's fallbacks.
+
+### Patch Changes
+
+- b521d90: Every address write without a navigation (view tabs and params, the automations view, list-detail
+  items, the right panel, the OAuth result cleanup, the plugin import review) now passes a null
+  history state, so Next's router follows it and `useSearchParams` sees the new address on every
+  page. A check rule keeps History API writes in `lib/address.ts`.
+
 ## 0.1.0-rc.181
 
 ### Patch Changes

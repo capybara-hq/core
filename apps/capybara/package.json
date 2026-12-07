@@ -1,6 +1,6 @@
 {
   "name": "@capybara-hq/capybara",
-  "version": "0.1.0-rc.181",
+  "version": "0.1.0-rc.182",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",

@@ -1,5 +1,22 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.154
+
+### Minor Changes
+
+- 25c0a6b: Surface invalid kernel config values that fell back to their preset or default beyond the log warning: `capybara config check` loads the config read-only and exits 1 listing each path (or when the config is invalid), and the admin overview health section (`configFallbacks`) lists this replica's fallbacks.
+
+### Patch Changes
+
+- 70efe6a: Isolated extensions can keep `ctx.db` from setup, as in process: the handle resolves the lane's
+  database on each use inside a call and names the cause outside one. A lane that fails to start now
+  logs its mode, failure and the child's start output (bounded, before any call ran).
+- a9b8a54: A failed isolated lane start is logged at most once a minute per plugin, names the organization of
+  an org lane, and summarizes a thrown non-Error value too. The `ctx.db` handle kept by setup is a
+  Kysely instance and can be inspected or logged outside a call.
+- 7ab50c7: Refresh extension grants that age out during migration or setup before exposing synchronous
+  provider methods.
+
 ## 0.1.0-rc.153
 
 ### Minor Changes
