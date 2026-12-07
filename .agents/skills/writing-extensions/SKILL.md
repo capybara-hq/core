@@ -17,15 +17,13 @@ In core, extensions are exercised by `plugins/model-fake` and by the fake extens
 
 AGENTS.md keeps one line per rule below and points here; this is the full text a change in this area must keep and a reviewer applies.
 
-- **Extensions:** exact SHA-512 bootstrap pins and verified official marketplace revisions run
-  in-process. Third-party code runs in the supervised Linux isolation tier with a dedicated database
-  login and private RPC. An extension revision (plugin, version and archive sha512) is admitted by
-  its own revision grant: it runs isolated, or with full access in a realm (server, browser,
-  device) the grant names with its forcing keys and a reviewed reason; grants come only from a
-  person's review, the operator (CLI or the bootstrap approval) or development auto-approval.
-  Grants are enforced from plan task 1.5a: admission, revocation and placement follow them (see
-  "Permission review, grants and revocation" below). Only a revision running in process (its grant covers server full access) can register policy hooks or
-  model providers. Failed isolation refuses activation. Lifecycle changes never restart. Migrations
+- **Extensions:** bootstrap pins and official marketplace revisions pass their source and integrity
+  checks before admission. Each extension revision (plugin, version and archive SHA-512) needs its
+  own grant. Installed revisions run isolated or with full access in a realm (server, browser,
+  device) whose forcing keys the grant covers. Grants come from a person's review, operator
+  approval or development auto-approval. Only a revision running in process under server full
+  access can register policy hooks or model providers. Failed isolation refuses activation.
+  Lifecycle changes never restart. Migrations
   expand during replica overlap and contract in a later release after old readers and writers are
   fenced and queued work is drained or transferred. Split `ctx.db` pools authenticate directly as
   the resolved extension login, whose kernel-generated password is sealed in PostgreSQL and
@@ -92,13 +90,13 @@ Only truly read-only constants (such as regex tables or fixed lookup tables) are
 
 ## Trust model (know this before writing or installing an extension)
 
-- **Trust tiers.** Exact built-in bootstrap pins and official marketplace revisions with verified
-  publisher proof run in the kernel process. Third-party packages and local declarations run in a
-  Linux sandbox, or fail admission if isolation is unavailable. Only super admins choose executable
-  plugins. The revision grant gates permissions. The sandbox enforces process, database and
-  network boundaries. The isolated tier cannot register policy hooks, model providers, dynamic HTTP
-  routes, client bundles, embeds or unsupported points. It uses a dedicated database identity and
-  obtains outbound network access through `ctx.net`. The child never holds a database password:
+- **Admission and placement.** Source and integrity checks admit exact bootstrap pins and official
+  marketplace packages with verified publisher proof or a reviewed pin-only grant. Every installed
+  revision uses its own covering grant to determine placement. Config-declared extensions use
+  their operator-selected archive or in-process entry under the approved bootstrap batch.
+  The Linux sandbox enforces process, database and network boundaries. Isolated server code uses
+  a dedicated database identity and obtains outbound network access through `ctx.net`.
+  The child never holds a database password:
   its lane's gate (`isolated/postgres-gate.ts`) admits single-use lane tokens from the host
   (`gate.token`) and logs in upstream by SCRAM-SHA-256 with the password the host keeps
   (`isolated/gate-credential.ts`, which follows rotations like a `ctx.db` pool).
