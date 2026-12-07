@@ -582,11 +582,11 @@ function ShellFrame({
         assistLabel: t("shell.onboarding.assist"),
         selfLabel: t("shell.onboarding.self"),
         onOpen: assist.onOpen,
-        items: optional.map(({ id, label, href, icon, state }) => {
+        items: optional.map(({ id, label, href, icon, state, reason }) => {
           const done = state === "done";
           return {
             id,
-            label,
+            label: reason === undefined ? label : `${label} · ${reason}`,
             icon,
             done,
             ...(!done && { selfHref: href }),

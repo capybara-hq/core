@@ -181,7 +181,7 @@
       "network_allowance_widen_not_allowed": "只有超级管理员能在 Web 上的管理控制台里放行内部端点，API 令牌或 Platform 工具不可以。",
       "external_sharing_not_allowed": "无法开启对外分享：平台不允许，或这次修改来自 API 令牌或平台工具。超级管理员允许后，由组织管理员在 Web 上的组织设置里开启。",
       "member_channels_not_allowed": "通过令牌或平台工具只能关闭成员接入渠道；要开启，请在组织设置里操作。",
-      "device_provider_not_available": "该设备提供方未在本组织开启，请先开启它或选择其他提供方。"
+      "device_provider_not_available": "此设备提供方不可用。如果平台已暂停它，请联系超级管理员恢复，或选择其他提供方。"
     },
     "setup": {
       "already_completed": "系统已完成初始化。",
@@ -390,6 +390,7 @@
       "check_not_found": "这项检查不在当前显示的接入指南里，请刷新页面。"
     },
     "directory": {
+      "paused": "平台已暂停此通讯录的同步，超级管理员可以恢复。",
       "not_configured": "该扩展的通讯录尚未配置，请先在组织配置中填写通讯录设置。",
       "unavailable": "暂时无法读取该扩展的状态，通讯录同步未开始。请稍后重试。"
     },
@@ -461,6 +462,7 @@
       "unavailable": "文件存储暂不可用，请稍后重试或联系管理员。"
     },
     "sandbox": {
+      "provider_paused": "平台已暂停创建设备。请联系超级管理员恢复设备提供方。",
       "not_found": "本会话还没有沙箱。",
       "unavailable": "当前部署没有可用的沙箱。",
       "busy": "沙箱正忙，请稍后再试。",
@@ -504,8 +506,8 @@
         "host_not_addable": "无法把这些主机加入这台设备的清单：组织的主机清单已不包含它们。请拒绝这个请求，或请组织管理员（平台清单外的主机请超级管理员）允许该主机。"
       },
       "outside_sandbox_not_allowed": "平台、你的组织、设备所有者或该设备的提供方不允许此设备在沙箱外运行。",
-      "provider_unavailable": "这台设备的提供方在本组织未开启、未安装，或不接受机器连接。请联系组织管理员开启。",
-      "provider_required": "请选择一个设备提供方；如果没有可选的，请联系组织管理员开启一个。",
+      "provider_unavailable": "这台设备的提供方可能在本组织未开启、未安装、不接受机器连接，或已被平台暂停。平台暂停请联系超级管理员恢复，其他情况请联系组织管理员。",
+      "provider_required": "请选择一个设备提供方。如果没有可选的，请联系组织管理员开启。如果提供方已被平台暂停，请联系超级管理员恢复。",
       "provider_dial_in": "这种设备由那台电脑登录时创建：请按 新建设备 里的指南操作。"
     },
     "app_auth": {
@@ -7058,6 +7060,7 @@
     "logout": "退出登录"
   },
   "setupLayout": {
+    "sandboxPaused": "平台已暂停创建设备，请联系超级管理员恢复提供方。",
     "model": {
       "needsDeploymentAdmin": "需要超级管理员配置模型服务",
       "waitingForAdmin": "等待管理员配置模型",

@@ -12,6 +12,7 @@ import type { Redis } from "ioredis";
 import type { z } from "zod";
 import { secretValues as secretConfigValues, secretScalars } from "../config/fields.js";
 import { ApiError } from "../errors.js";
+import { CapabilityAvailability } from "../extensions/capability-availability.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { enabledExtensionsByOrg } from "../extensions/enabled.js";
 import { OrgExtensionConfigs } from "../extensions/org-config.js";
@@ -85,6 +86,7 @@ export type DirectorySkipReason =
   | "plugin_unavailable"
   | "org_not_found"
   | "not_enabled"
+  | "paused"
   | "state_unreadable"
   | "not_configured"
   | "needs_config"
@@ -168,6 +170,8 @@ const silentSkip = (reason: DirectorySkipReason): boolean =>
 /** 组织已删除（同步途中）：停止本轮。 */
 class OrgGone extends Error {}
 
+class DirectoryPaused extends Error {}
+
 /** The listing stopped for a reason the kernel names itself (page limit, cursor loop). */
 class ListingStopped extends Error {
   constructor(
@@ -237,6 +241,7 @@ export class DirectorySync {
     @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
     @Inject(DirectorySyncStates)
     private readonly states: Pick<DirectorySyncStates, "markStarted" | "markFinished">,
+    @Inject(CapabilityAvailability) private readonly availability: CapabilityAvailability,
   ) {}
 
   /** A `directory-sync` job (dispatched by `MaintenanceProcessor`). */
@@ -290,9 +295,16 @@ export class DirectorySync {
     if (!cfg?.enabled) return { ok: false, reason: "not_enabled" };
     let effective: Awaited<ReturnType<EffectiveConfigs["get"]>>;
     try {
+      if (!(await this.availability.platformAllows("directory", plugin))) {
+        return { ok: false, reason: "paused" };
+      }
       effective = await this.effective.get(orgId, plugin);
     } catch (err) {
-      this.log.warn("directory sync: cannot read the effective config", { orgId, plugin, err });
+      this.log.warn("directory sync: cannot read provider availability or config", {
+        orgId,
+        plugin,
+        err,
+      });
       return { ok: false, reason: "state_unreadable" };
     }
     if (!effective.ok) return { ok: false, reason: "needs_config" };
@@ -320,7 +332,7 @@ export class DirectorySync {
     now: Date = new Date(),
   ): Promise<string | undefined> {
     const e = await this.eligible(orgId, plugin);
-    if (!e.ok && silentSkip(e.reason)) return undefined;
+    if (!e.ok && (e.reason === "paused" || silentSkip(e.reason))) return undefined;
     return this.addJob(orgId, plugin, "changed", directorySyncJobId(orgId, plugin, "changed", now));
   }
 
@@ -378,6 +390,11 @@ export class DirectorySync {
           throw new ApiError(
             "extension.not_enabled",
             `Extension ${plugin} is not enabled for this organization`,
+          );
+        case "paused":
+          throw new ApiError(
+            "directory.paused",
+            `The platform has paused directory sync for ${plugin}`,
           );
         case "state_unreadable":
           throw new ApiError(
@@ -528,6 +545,7 @@ export class DirectorySync {
     /** 列表里在职（active = true）的成员数（含处理失败的）。 */
     let active = 0;
     let listed = false;
+    let paused = false;
     /** Why the listing stopped, and the extension's message (redacted before it is stored). */
     let listFailure: { code: DirectorySyncErrorCode; message: string } | undefined;
     /** The run lost its lock while listing: partial (Ruling A17 removals skipped), not a failure. */
@@ -551,6 +569,9 @@ export class DirectorySync {
           signal: AbortSignal.any([signal, pageTimeout]),
         });
         signal.throwIfAborted();
+        if (!(await this.availability.platformAllows("directory", plugin))) {
+          throw new DirectoryPaused();
+        }
         if (!Array.isArray(r?.members)) throw new Error("directory returned no members array");
         for (const m of r.members) {
           counts.total++;
@@ -576,9 +597,10 @@ export class DirectorySync {
       }
       listed = true;
     } catch (err) {
-      this.log.warn("directory sync stopped before listing all members", { orgId, plugin, err });
-      if (signal.aborted) lockLost = true;
-      else
+      if (err instanceof DirectoryPaused) paused = true;
+      else if (signal.aborted) lockLost = true;
+      else {
+        this.log.warn("directory sync stopped before listing all members", { orgId, plugin, err });
         listFailure = {
           code:
             err instanceof ListingStopped
@@ -588,6 +610,7 @@ export class DirectorySync {
                 : "list_failed",
           message: err instanceof Error ? err.message : String(err),
         };
+      }
     }
 
     try {
@@ -596,9 +619,11 @@ export class DirectorySync {
       /** Why a listed round is partial (the stored error code). */
       let partialCode: DirectorySyncErrorCode | undefined = lockLost
         ? "lock_lost"
-        : listed && counts.failed > 0
-          ? "member_failures"
-          : undefined;
+        : paused
+          ? "no_longer_eligible"
+          : listed && counts.failed > 0
+            ? "member_failures"
+            : undefined;
       let removalBlocked = false;
       if (!partial) {
         // Re-check before removals: the plugin may have been switched off or the org's config may
@@ -689,6 +714,11 @@ export class DirectorySync {
             break;
           }
           const outcome = await this.offboardOne(orgId, plugin, source, c.account_id);
+          if (outcome === "paused") {
+            partial = true;
+            partialCode = "no_longer_eligible";
+            break;
+          }
           if (outcome === "removed") counts.removed++;
           else if (outcome === "last_owner") counts.skippedLastOwner++;
           else if (outcome === "failed") counts.failed++;
@@ -696,7 +726,7 @@ export class DirectorySync {
       }
 
       const outcome: DirectorySyncOutcome = !listed
-        ? lockLost
+        ? lockLost || paused
           ? "partial"
           : "failed"
         : removalBlocked
@@ -896,11 +926,12 @@ export class DirectorySync {
     plugin: string,
     source: string,
     accountId: string,
-  ): Promise<"removed" | "last_owner" | "gone" | "failed"> {
+  ): Promise<"removed" | "last_owner" | "gone" | "failed" | "paused"> {
     try {
-      const result = await this.offboardIn(orgId, source, accountId);
+      const result = await this.offboardIn(orgId, plugin, source, accountId);
       return result ? "removed" : "gone";
     } catch (err) {
+      if (err instanceof DirectoryPaused) return "paused";
       if (err instanceof ApiError && err.code === "org.last_owner") return "last_owner";
       this.log.warn("directory sync: cannot offboard member", { orgId, plugin, accountId, err });
       return "failed";
@@ -910,6 +941,7 @@ export class DirectorySync {
   @Transactional()
   private async offboardIn(
     orgId: string,
+    plugin: string,
     source: string,
     accountId: string,
   ): Promise<OffboardResult | undefined> {
@@ -924,6 +956,7 @@ export class DirectorySync {
       .forUpdate()
       .executeTakeFirst();
     if (row?.source !== source) return undefined;
+    if (!(await this.availability.platformAllows("directory", plugin))) throw new DirectoryPaused();
     const result = await this.offboarding.offboard(orgId, accountId, "directory");
     // the revocation markers and events follow the root commit (hints; none after a rollback)
     afterCommit(() => this.offboarding.afterOffboard(result));

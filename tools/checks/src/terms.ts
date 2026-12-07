@@ -98,6 +98,7 @@ const OLD_ERROR_PREFIX = /^\s*"((?:directory|app)\.[^"]*)"\s*:/;
 /** `directory.*` codes of directory sync (`directory@1`), which keeps its name. */
 export const ERROR_CODE_ALLOWLIST: ReadonlySet<string> = new Set([
   "directory.not_configured",
+  "directory.paused",
   "directory.unavailable",
 ]);
 

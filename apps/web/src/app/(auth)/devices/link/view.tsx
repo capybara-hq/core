@@ -285,7 +285,7 @@ function ConfirmForm({
     org !== undefined && memberships.some((m) => m.orgId === org) ? org : defaultDeviceOrg(me),
   );
   const [chosenProvider, setChosenProvider] = useState<string>();
-  const [target, setTarget] = useState(NEW);
+  const [chosenTarget, setTarget] = useState(NEW);
   const [name, setName] = useState(machine.name);
   const [error, setError] = useState<string>();
   const providersQ = deviceProvidersQuery(orgId ?? "", code);
@@ -298,6 +298,12 @@ function ConfirmForm({
   // the person's choice while it is still offered, else the first provider
   const provider = providers.find((p) => p.plugin === chosenProvider) ?? providers[0];
   const devices = provider?.devices ?? [];
+  const canCreate = provider !== undefined && provider.canCreate !== false;
+  const target = devices.some((device) => device.id === chosenTarget)
+    ? chosenTarget
+    : canCreate
+      ? NEW
+      : devices[0]?.id;
   const confirm = useAppMutation({
     fn: (input: DeviceConfirmInput) => confirmDevice(input),
     invalidates: (input) => [
@@ -308,10 +314,14 @@ function ConfirmForm({
   const deny = useAppMutation({ fn: () => denyDevice(code), invalidates: () => [] });
   const busy = confirm.isPending || deny.isPending;
   const valid =
-    orgId !== undefined && provider !== undefined && (target !== NEW || isDeviceName(name));
+    orgId !== undefined &&
+    provider !== undefined &&
+    target !== undefined &&
+    (target !== NEW || isDeviceName(name));
 
   const onConfirm = async () => {
-    if (orgId === undefined || provider === undefined || !valid || busy) return;
+    if (orgId === undefined || provider === undefined || target === undefined || !valid || busy)
+      return;
     setError(undefined);
     const input: DeviceConfirmInput =
       target === NEW
@@ -402,7 +412,7 @@ function ConfirmForm({
                     disabled={busy}
                     onChange={(e) => setTarget(e.target.value)}
                     options={[
-                      { value: NEW, label: t("newDevice") },
+                      ...(canCreate ? [{ value: NEW, label: t("newDevice") }] : []),
                       ...devices.map((d) => ({ value: d.id, label: d.name })),
                     ]}
                   />

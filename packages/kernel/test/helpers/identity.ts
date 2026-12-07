@@ -22,6 +22,7 @@ import type { KernelConfig } from "../../src/config/schema.js";
 import type { Keyring } from "../../src/ctx/secrets.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { EvalBudget } from "../../src/evals/budget.js";
+import { CapabilityAvailability } from "../../src/extensions/capability-availability.js";
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { InflightTracker } from "../../src/extensions/inflight.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
@@ -374,11 +375,8 @@ export function orgSettingsFor(
     undefined,
     {
       get: () => ({
-        providersFor: async () =>
-          ({
-            providers: deviceProviders.map((extension) => ({ extension })),
-            failed: new Set<string>(),
-          }) as never,
+        provisioningFor: async () =>
+          deviceProviders.map((plugin) => ({ entry: { plugin } as never, paused: false })),
       }),
     },
   );
@@ -431,6 +429,7 @@ export function directorySyncFor(
     o.lockService ?? get(LockService),
     get(KERNEL_ROOT_LOGGER),
     o.states ?? get(DirectorySyncStates),
+    get(CapabilityAvailability),
   );
 }
 

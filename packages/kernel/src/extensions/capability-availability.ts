@@ -18,6 +18,8 @@ import { ExtensionRegistry, ExtensionRegistryModule } from "./registry.js";
 const platformPoints = new Set([
   "context",
   "conversation-target",
+  "device-provider",
+  "directory",
   "file-preview",
   "model-provider",
   "push-provider",

@@ -242,6 +242,8 @@ export const NO_DEVICE_LINE = "Not written to the device: this conversation has 
 export const DEVICE_UNUSABLE_LINE: Record<DeviceUnusableReason, string> = {
   "provider-off":
     "Not written to the device: this conversation's device runs on a device provider that is off in this organization or not installed; its files are kept.",
+  "provider-paused":
+    "The image was not written to a device because the platform paused new devices.",
   "no-device": NO_DEVICE_LINE,
   none: "Not written to the device: no device provider is on in this organization.",
 };

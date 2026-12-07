@@ -239,10 +239,15 @@ const providerRequired = (on: DeviceProviderEntry[]): ApiError =>
  * A new device names a provider that does not serve the org (unknown, not loaded, off in the org,
  * or kernel-internal): `validation_failed` at `provider`.
  */
-const providerNotOn = (provider: string, on: DeviceProviderEntry[]): ApiError => {
-  const message = `Device provider ${provider} is not on in this organization; choose one of: ${providerChoices(on)}`;
+const providerNotOn = (provider: string, on: DeviceProviderEntry[], paused: boolean): ApiError => {
+  const message = paused
+    ? providerPausedMessage(provider)
+    : `Device provider ${provider} is not on in this organization; choose one of: ${providerChoices(on)}`;
   return new ApiError("validation_failed", message, [{ path: "provider", message }]);
 };
+
+const providerPausedMessage = (provider: string) =>
+  `The platform has paused new devices from ${provider}. Ask a super admin to resume the provider.`;
 
 /** A new device is created on a dial-in provider: its devices are made by the machine (409). */
 const providerDialIn = (provider: string): ApiError =>
@@ -252,10 +257,12 @@ const providerDialIn = (provider: string): ApiError =>
   );
 
 /** A device sign-in names a provider that is no dial-in provider on in the org (403). */
-export const dialInProviderUnavailable = (provider: string): ApiError =>
+export const dialInProviderUnavailable = (provider: string, paused = false): ApiError =>
   new ApiError(
     "device.provider_unavailable",
-    `Device provider ${provider} cannot take a machine in this organization; choose one of the providers listed on the sign-in page`,
+    paused
+      ? providerPausedMessage(provider)
+      : `Device provider ${provider} cannot take a machine in this organization; choose one of the providers listed on the sign-in page`,
   );
 
 const nameTaken = (): ApiError =>
@@ -279,7 +286,7 @@ export class DevicesService {
     @Inject(DeviceProviderSelection)
     private readonly selection: Pick<
       DeviceProviderSelection,
-      "onInOrg" | "isOnInOrg" | "defaultFor"
+      "onInOrg" | "isOnInOrg" | "defaultFor" | "defaultNameFor" | "provisioningPaused"
     >,
     @Inject(SandboxService)
     private readonly sandbox: Pick<SandboxService, "devicePolicy" | "deviceLimits" | "limitsState">,
@@ -416,12 +423,27 @@ export class DevicesService {
     const on = await this.selection.onInOrg(orgId);
     if (named !== undefined) {
       const entry = on.find((e) => e.plugin === named);
-      if (!entry) throw providerNotOn(named, on);
+      if (!entry) {
+        const paused =
+          (await this.selection.isOnInOrg(orgId, named)) &&
+          (await this.selection.provisioningPaused(named));
+        throw providerNotOn(named, on, paused);
+      }
       if (servesDialIn(entry)) throw providerDialIn(named);
       return named;
     }
     const fallback = await this.selection.defaultFor(orgId);
-    if (!fallback) throw providerRequired(on);
+    if (!fallback) {
+      const saved = await this.selection.defaultNameFor(orgId);
+      if (
+        saved != null &&
+        (await this.selection.isOnInOrg(orgId, saved)) &&
+        (await this.selection.provisioningPaused(saved))
+      ) {
+        throw new ApiError("device.provider_required", providerPausedMessage(saved));
+      }
+      throw providerRequired(on);
+    }
     if (servesDialIn(fallback)) throw providerDialIn(fallback.plugin);
     return fallback.plugin;
   }
@@ -453,10 +475,9 @@ export class DevicesService {
     provider: string,
     name: string,
   ): Promise<{ id: string }> {
-    if (!(await this.dialIn.onInOrg(orgId)).some((p) => p.plugin === provider)) {
-      throw dialInProviderUnavailable(provider);
-    }
-    const id = await this.insertNamed(orgId, accountId, name, provider, undefined, {});
+    const option = (await this.dialIn.onInOrg(orgId)).find((p) => p.plugin === provider);
+    if (!option?.canCreate) throw dialInProviderUnavailable(provider, option !== undefined);
+    const id = await this.insertNamed(orgId, accountId, name, provider, undefined, {}, true);
     return { id };
   }
 
@@ -472,6 +493,7 @@ export class DevicesService {
     provider: string,
     actorTokenId: string | undefined,
     auditDetail: Record<string, unknown>,
+    dialIn = false,
   ): Promise<string> {
     await this.lockMember(orgId, accountId);
     const { n } = await this.db
@@ -490,6 +512,9 @@ export class DevicesService {
       );
     }
     await this.assertNameFree(orgId, accountId, name);
+    if (await this.selection.provisioningPaused(provider)) {
+      throw dialIn ? dialInProviderUnavailable(provider, true) : providerNotOn(provider, [], true);
+    }
     const id = randomUUID();
     try {
       await this.db
@@ -1239,10 +1264,15 @@ export class DevicesService {
   }
 
   @Transactional()
-  private async insertDefault(orgId: string, accountId: string, provider: string): Promise<string> {
+  private async insertDefault(
+    orgId: string,
+    accountId: string,
+    provider: string,
+  ): Promise<string | null> {
     await this.lockMember(orgId, accountId, "share");
     const live = await this.defaultOf(orgId, accountId);
     if (live) return live.id;
+    if (await this.selection.provisioningPaused(provider)) return null;
     await this.db
       .insertInto("devices")
       .values({

@@ -1674,6 +1674,53 @@ describe("directory sync state routes (multi-capability extension pages spec §3
     expect(res.statusCode, res.body).toBe(403);
   });
 
+  it("keeps paused directory status visible without scheduling sync, and hides an unloaded provider", async () => {
+    const { orgId, book } = await setupOrg();
+    book.members = [person("retained")];
+    expect(await sync(orgId)).toMatchObject({ status: "synced", added: 1 });
+    const policy = "/api/v1/admin/capability-availability/directory/dir-mini";
+    const list = () =>
+      rootReq({ method: "GET", url: "/api/v1/admin/extensions/dir-mini/directory/orgs" });
+    const setEnabled = (enabled: boolean) =>
+      rootReq({ method: "PUT", url: policy, payload: { enabled } });
+    const available = await list();
+    expect(available.statusCode, available.body).toBe(200);
+    expect(available.json().items).toEqual(
+      expect.arrayContaining([expect.objectContaining({ orgId })]),
+    );
+    expect((await setEnabled(false)).statusCode).toBe(200);
+    try {
+      const directory = k.app.get(DirectorySync);
+      expect((await directory.scan()).filter((target) => target.plugin === "dir-mini")).toEqual([]);
+      const now = new Date();
+      expect(
+        await withOrgScope(orgId, () => directory.enqueue(orgId, "dir-mini", now)),
+      ).toBeUndefined();
+      expect(
+        await queue.getJob(directorySyncJobId(orgId, "dir-mini", "changed", now)),
+      ).toBeUndefined();
+      const paused = await list();
+      expect(paused.statusCode, paused.body).toBe(200);
+      expect(paused.json().items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ orgId, people: 1, lastOutcome: "synced" }),
+        ]),
+      );
+    } finally {
+      await setEnabled(true);
+    }
+    const registry = k.app.get(ExtensionRegistry);
+    const directory = registry.deactivate("dir-mini");
+    expect(directory).toBeDefined();
+    try {
+      const unavailable = await list();
+      expect(unavailable.statusCode, unavailable.body).toBe(200);
+      expect(unavailable.json()).toEqual({ items: [], next: null });
+    } finally {
+      if (directory) registry.activate(directory);
+    }
+  });
+
   it("super admin lists orgs with the attention filter; config kind own when the org saved a copy", async () => {
     const synced = await orgWithDirectory("Dir list 1 synced", true);
     const failed = await orgWithDirectory("Dir list 2 failed", true);

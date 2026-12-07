@@ -1,5 +1,6 @@
 import type { DeviceProvider } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import { CapabilityAvailability } from "../extensions/capability-availability.js";
 import { ExtensionPointDefaults } from "../extensions/point-defaults.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -26,24 +27,36 @@ export class DeviceProviderSelection {
     private readonly config: Pick<KernelConfigService, "get" | "fieldSource">,
     @Inject(KernelDb) private readonly kdb: Pick<KernelDb, "db">,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
+    @Inject(CapabilityAvailability) private readonly availability: CapabilityAvailability,
   ) {}
 
-  /** The providers that serve `orgId` now, in extension-name order. */
+  /** The providers available for discovery and new devices, in extension-name order. */
   async onInOrg(orgId: string): Promise<DeviceProviderEntry[]> {
+    const providers = await this.provisioningFor(orgId);
+    return providers.filter(({ paused }) => !paused).map(({ entry }) => entry);
+  }
+
+  /** Admitted providers, including those that can only serve existing devices. */
+  async provisioningFor(orgId: string): Promise<{ entry: DeviceProviderEntry; paused: boolean }[]> {
     const { providers } = await this.points.providersFor<DeviceProvider>(orgId, "device-provider");
-    const out: DeviceProviderEntry[] = [];
-    for (const p of providers) {
-      const e = this.providers.forDevice(p.extension);
-      if (e) out.push(e);
-    }
-    return out;
+    const entries = providers
+      .map(({ extension }) => this.providers.forDevice(extension))
+      .filter((entry) => entry !== undefined);
+    return Promise.all(
+      entries.map(async (entry) => ({
+        entry,
+        paused: await this.provisioningPaused(entry.plugin),
+      })),
+    );
+  }
+
+  async provisioningPaused(plugin: string): Promise<boolean> {
+    return !(await this.availability.platformAllows("device-provider", plugin));
   }
 
   /**
-   * Whether the provider `plugin` (a device's `devices.provider`) serves `orgId` now: an extension
-   * that {@link onInOrg} lists; an in-process provider is no catalog item and has no org switch,
-   * so for it "on in the org" means registered in this process. Evaluates only that provider
-   * ({@link ExtensionPointDefaults.serves}, the criteria {@link onInOrg} applies).
+   * Whether an existing device's provider still serves the org. A provisioning pause leaves
+   * bound devices usable. Kernel-internal providers are available while registered locally.
    */
   async isOnInOrg(orgId: string, plugin: string): Promise<boolean> {
     if (this.providers.registered(plugin)) return true;
@@ -58,10 +71,16 @@ export class DeviceProviderSelection {
    * another provider).
    */
   async defaultFor(orgId: string): Promise<DeviceProviderEntry | undefined> {
-    const name =
-      (await this.orgSettings.get(orgId)).deviceDefaultProvider ??
-      (await readPlatformDefaultProvider(this.config, this.kdb.db, this.log)).provider;
-    if (name === null || name === undefined) return undefined;
+    const name = await this.defaultNameFor(orgId);
+    if (name == null) return undefined;
     return (await this.onInOrg(orgId)).find((e) => e.plugin === name);
+  }
+
+  /** The saved default, before checking whether its provider can provision. */
+  async defaultNameFor(orgId: string): Promise<string | null | undefined> {
+    return (
+      (await this.orgSettings.get(orgId)).deviceDefaultProvider ??
+      (await readPlatformDefaultProvider(this.config, this.kdb.db, this.log)).provider
+    );
   }
 }
