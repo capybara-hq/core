@@ -117,6 +117,14 @@ describe("checkWebUi", () => {
   it("createElement 的 style -> web-ui-style", () =>
     one("create-element-style", "web-ui-style", 7));
   it("JSX class 属性 -> web-ui-class-name", () => one("class-attr", "web-ui-class-name", 6));
+  it("a History API write outside lib/address.ts -> web-ui-history-write", () => {
+    const f = run("history-write");
+    expect(f.map((x) => [x.rule, x.file.split("/").at(-1), x.line])).toEqual([
+      ["web-ui-history-write", "tab.ts", 2],
+      ["web-ui-history-write", "tab.ts", 6],
+    ]);
+    expect(f[0]?.message).toContain("replaceAddress");
+  });
   it("<style> 元素 -> web-ui-style", () => one("style-element", "web-ui-style", 6));
   it('a <form> without method="post" -> web-ui-form-method (web and design)', () => {
     const f = run("form-method");

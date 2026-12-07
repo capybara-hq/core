@@ -3,6 +3,7 @@
 import type { TablePaging } from "@capybara-hq/design";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "../i18n/navigation";
+import { replaceAddress } from "./address";
 import { DEFAULT_PAGE_SIZE, PAGE_SIZES, type PageSize, parsePage, parseSize } from "./paged-url";
 
 /**
@@ -47,12 +48,7 @@ function writeAddress(names: { page: string; size: string }, s: State): void {
   if (s.page !== 1) q.set(names.page, String(s.page));
   if (s.size !== DEFAULT_PAGE_SIZE) q.set(names.size, String(s.size));
   const search = q.toString();
-  // A null state: Next copies its own history state over it and moves its router's search
-  // params to the new address; passing `window.history.state` (marked `__NA`) would leave
-  // `useSearchParams` on the old address.
-  window.history.replaceState(
-    null,
-    "",
+  replaceAddress(
     window.location.pathname + (search === "" ? "" : `?${search}`) + window.location.hash,
   );
 }
@@ -64,7 +60,7 @@ const keyOf = (s: State) => `${s.page}/${s.size}`;
  * (none while the rows fit one page) and one page of `rows`; below 600 its end asks for the next
  * page with `"append"`, which adds it without touching the address. The page and size live in
  * the address (page 1 and size 20 left out; a navigation is followed, changes are written with
- * `history.replaceState`); a page past the end shows the last page; a change of
+ * `replaceAddress`); a page past the end shows the last page; a change of
  * `options.resetKey` goes back to page 1.
  */
 export function useClientPaging<T>(

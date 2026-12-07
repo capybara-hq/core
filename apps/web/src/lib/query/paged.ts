@@ -11,6 +11,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "../../i18n/navigation";
+import { replaceAddress } from "../address";
 import type { ApiClientError } from "../api";
 import {
   hasNextPage,
@@ -91,10 +92,7 @@ export interface PagedQuery<T, F extends PagedFilters, A extends PagedAnswer<T> 
 function writeAddress<F extends PagedFilters>(u: PagedUrl<F>, prefix: string): void {
   // In an event handler, never during render (web-ssr-location).
   const search = pagedSearchOf(u, new URLSearchParams(window.location.search), prefix);
-  // A null state: Next copies its own history state over it and moves its router's search
-  // params to the new address; passing `window.history.state` (marked `__NA`) would leave
-  // `useSearchParams` on the old address.
-  window.history.replaceState(null, "", window.location.pathname + search + window.location.hash);
+  replaceAddress(window.location.pathname + search + window.location.hash);
 }
 
 /** The blank filters of a filter set (its names, each ""). */
@@ -105,7 +103,7 @@ const blankOf = <F extends PagedFilters>(f: F): F =>
  * A table read by page number (table pagination spec §2.3, §2.5, §2.6): its page, size, snapshot
  * and filters live in the address (`initial` is what the page's server props read with
  * `pagedUrlOf`; a navigation to another address is followed, and changes are written with
- * `history.replaceState`). From 600 `DataTable` shows the page `paging.page`; below 600 its end
+ * `replaceAddress`). From 600 `DataTable` shows the page `paging.page`; below 600 its end
  * asks for the next page with `"append"`, which this hook reads under the same snapshot and adds
  * to `rows` without touching the address (rows then hold pages `paging.first` to `page`, and the
  * table draws one page of them from 600, so a page never reads the size class). Moving past page
