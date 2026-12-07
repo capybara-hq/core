@@ -126,7 +126,7 @@ Once a silent decision is taken, the registered tool checks the generation and l
 immediately before invoking its callback. If either check fails, the call returns a retryable
 tool-unavailable result.
 
-- In-flight calls are not aborted: their decision was taken.
+- Callbacks that have started continue to completion.
 - Nothing reloads: the key is a call-only capability.
 - A key restored by a new grant serves again in place.
 
