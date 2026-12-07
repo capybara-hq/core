@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { CLIENT_KEY, UI_COMPONENT_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
+import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { type ExtensionLoadStatus, ReplicaStatusStore } from "../../src/extensions/sources.js";
@@ -100,6 +101,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  await env.db.deleteFrom("client_build_loads").where("build", "in", [pageSha, plainSha]).execute();
   await env.db.deleteFrom("deployment_settings").where("key", "=", "clientExtensions").execute();
 });
 
@@ -144,6 +146,61 @@ const expectNotFound = (r: { status: number; headers: Record<string, unknown> },
 };
 
 describe("client delivery", () => {
+  const loads = () =>
+    env.db.selectFrom("client_build_loads").selectAll().where("build", "=", pageSha).execute();
+
+  it("records the first entry delivery once for the signed-in account", async () => {
+    const account = await env.db
+      .selectFrom("accounts")
+      .innerJoin("identities", "identities.account_id", "accounts.id")
+      .select("accounts.id")
+      .where("identities.external_id", "=", "mem")
+      .executeTakeFirstOrThrow();
+    const entry = url(PAGE, pageSha, "client.mjs");
+    expect((await rawGet(env, entry, mem.cookie())).status).toBe(200);
+    expect(await loads()).toEqual([
+      { account_id: account.id, build: pageSha, first_loaded_at: expect.any(Date) },
+    ]);
+
+    const first = new Date(0);
+    await env.db
+      .updateTable("client_build_loads")
+      .set({ first_loaded_at: first })
+      .where("account_id", "=", account.id)
+      .where("build", "=", pageSha)
+      .execute();
+    expect((await rawGet(env, entry, mem.cookie())).status).toBe(200);
+    expect(await loads()).toEqual([
+      { account_id: account.id, build: pageSha, first_loaded_at: first },
+    ]);
+  });
+
+  it("records neither assets nor refused entry requests", async () => {
+    for (const file of ["styles/a.css", "assets/logo.svg"]) {
+      expect((await rawGet(env, url(PAGE, pageSha, file), mem.cookie())).status).toBe(200);
+    }
+    const refused = await rawGet(env, url(PAGE, pageSha, "client.mjs"), bmem.cookie());
+    expectNotFound(refused, rawCode(refused));
+    expect(await loads()).toEqual([]);
+  });
+
+  it("serves the verified entry even when recording its load fails", async () => {
+    await sql`ALTER TABLE capybara.client_build_loads
+      ADD CONSTRAINT fail_entry_load CHECK (false) NOT VALID`.execute(env.db);
+    try {
+      const entry = await rawGet(env, url(PAGE, pageSha, "client.mjs"), mem.cookie());
+      expect(entry.status, entry.body.toString()).toBe(200);
+      expect(sha384(new Uint8Array(entry.body))).toBe(
+        await integrityOf(pageSha, "./dist/client/client.mjs"),
+      );
+      expect(await loads()).toEqual([]);
+    } finally {
+      await sql`ALTER TABLE capybara.client_build_loads DROP CONSTRAINT fail_entry_load`.execute(
+        env.db,
+      );
+    }
+  });
+
   it("a member of an org where the plugin is on gets the bundle", async () => {
     const r = await rawGet(env, url(PAGE, pageSha, "client.mjs"), mem.cookie());
     expect(r.status, r.body.toString()).toBe(200);

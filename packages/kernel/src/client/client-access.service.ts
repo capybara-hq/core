@@ -41,6 +41,8 @@ export interface FetchableBuild {
   build: string;
   /** Every manifest key of the build: the entry, the styles and the assets. */
   keys: ReadonlySet<string>;
+  /** The build's entry key, or null (a build of stylesheets only). */
+  entry: string | null;
   /** The ids of the build's `component` contributions (whatever their slot's role gate). */
   components: ReadonlySet<string>;
   /** Relative to `deployment/`: `platform/client/<plugin>/<sha256>/`. */
@@ -96,6 +98,8 @@ const fileRef = (r: RunningBuild, key: string): ClientFileRef => ({
 export interface ClientFile {
   contentType: string;
   data: Uint8Array;
+  /** The verified build digest when serving its entry file. */
+  entryBuild: string | null;
 }
 
 /** One segment of a client file path as it must appear in the URL (spec §9.1 key charset). */
@@ -187,7 +191,29 @@ export class ClientAccess {
     return {
       contentType: servedType(ref.key),
       data: new Uint8Array(await new Response(got.body).arrayBuffer()),
+      entryBuild: ref.key === build.entry ? build.build : null,
     };
+  }
+
+  /**
+   * Records that `accountId` loaded `build`'s entry, once: the first load is kept (browser kill
+   * containment design §5.1, issue #1537). A kill's exposure report can identify recorded entry
+   * deliveries from these rows. Files are cached immutable, so the delivery route calls this
+   * about once per account and build. A failed write is logged and never fails the delivery.
+   */
+  async recordEntryLoad(accountId: string, build: string): Promise<void> {
+    try {
+      // org-filter: deployment-wide entry delivery record keyed by account and build.
+      await asPlatform("Record an authorized client entry delivery", () =>
+        this.db.db
+          .insertInto("client_build_loads")
+          .values({ account_id: accountId, build })
+          .onConflict((oc) => oc.columns(["account_id", "build"]).doNothing())
+          .execute(),
+      );
+    } catch (err) {
+      this.log.warn("cannot record a client build load", { build, err });
+    }
   }
 
   /**
@@ -298,6 +324,7 @@ export class ClientAccess {
       plugin: row.plugin,
       build: row.build,
       keys: new Set([...(row.entry !== null ? [row.entry] : []), ...row.styles, ...row.assets]),
+      entry: row.entry,
       components: new Set(components.map((c) => c.id)),
       objectPrefix: row.object_prefix,
     };

@@ -26,6 +26,70 @@ afterAll(async () => {
   await server?.stop();
 });
 
+it("erases client entry loads and cascades them when the package is deleted", async () => {
+  const db = kernelDb(pool);
+  const subject = "build-load-erasure";
+  const other = "build-load-preserved";
+  const build = "d".repeat(64);
+  await db
+    .insertInto("accounts")
+    .values([
+      { id: subject, display_name: "Erased", status: "disabled", erasure_requested: true },
+      { id: other, display_name: "Preserved" },
+    ])
+    .execute();
+  await db
+    .insertInto("extension_packages")
+    .values({
+      sha256: build,
+      name: "erase-build",
+      package_name: "erase-build",
+      version: "1.0.0",
+      size: "1",
+      section: "{}",
+      blob_store: "pg",
+      source: "file",
+      source_ref: "fixture",
+      uploaded_by: null,
+    })
+    .execute();
+  await db
+    .insertInto("extension_client_builds")
+    .values({
+      package_sha256: build,
+      plugin: "erase-build",
+      entry: "./dist/client/client.mjs",
+      styles: [],
+      assets: [],
+      integrity: "{}",
+      sizes: "{}",
+      api_version: 1,
+      object_prefix: "erase-build/",
+    })
+    .execute();
+  await db
+    .insertInto("client_build_loads")
+    .values([
+      { account_id: subject, build },
+      { account_id: other, build },
+    ])
+    .execute();
+
+  const loads = () =>
+    db.selectFrom("client_build_loads").select("account_id").where("build", "=", build).execute();
+  await asPlatform("check and erase an account's build loads", async () => {
+    expect(await accountResidual(db, subject)).toBe("account-reference-client_build_loads");
+    expect(await db.transaction().execute((tx) => accountErasureBatch(tx, subject, null))).toEqual({
+      removed: 1,
+    });
+    expect(await accountResidual(db, subject)).toBeUndefined();
+  });
+  expect(await loads()).toEqual([{ account_id: other }]);
+
+  await db.deleteFrom("extension_packages").where("sha256", "=", build).execute();
+  expect(await loads()).toEqual([]);
+});
+
 it("erases nested audit attribution and exact connector credentials in a former org", async () => {
   const db = kernelDb(pool);
   await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES('former','former','Former')`.execute(db);
