@@ -77,14 +77,14 @@ services:
   # capybara-hq/plugins at bootstrap.json's marketplace.commit (pnpm check: bootstrap-compose-ref).
   sandbox-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#10aec5c6b73016a8469f992ca29ce91f948384ec:plugins/device-docker/image
+    build: https://github.com/capybara-hq/plugins.git#05bf79c6202d167147973c0f597ac98b1d82751b:plugins/device-docker/image
     image: capybara-sandbox:latest
     command: ["true"]
     restart: "no"
 
   sandbox-egress-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#10aec5c6b73016a8469f992ca29ce91f948384ec:plugins/device-docker/egress-proxy
+    build: https://github.com/capybara-hq/plugins.git#05bf79c6202d167147973c0f597ac98b1d82751b:plugins/device-docker/egress-proxy
     image: capybara-sandbox-egress:latest
     command: ["node", "-e", "0"]
     restart: "no"
