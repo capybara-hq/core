@@ -297,6 +297,8 @@ describe("push on two replicas", () => {
       },
     });
     expect(await registration()).toEqual(sealed);
+    await deliveredOnce(await completedRun(owners.b));
+    expect(await sendRows(eventId)).toEqual([]);
   });
 
   it("runs finishing at once on both replicas: one send per registration and event", async () => {

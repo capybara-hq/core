@@ -11,12 +11,16 @@ function setup(initial: ExtensionPointEntry[]) {
   const state = { entries: initial };
   const list = vi.fn((_name: string) => state.entries);
   const log = { warn: vi.fn(), debug: vi.fn() };
+  const policy = {
+    allows: vi.fn(async () => true),
+    deniedExtensions: vi.fn(async () => new Set<string>()),
+  };
   const host = new PushProviderHost(
     { list } as unknown as ExtensionRegistry,
     log as unknown as KernelLogger,
-    { allows: async () => true },
+    policy,
   );
-  return { state, list, log, host };
+  return { state, list, log, host, policy };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -31,6 +35,20 @@ describe("PushProviderHost", () => {
       { appId: "com.a", providers: ["push-b"] },
       { appId: "com.z", providers: ["push-a", "push-b"] },
     ]);
+  });
+
+  it("reads push denials once per lookup and excludes paused providers", async () => {
+    const { host, policy } = setup([
+      entry("push-a", () => ["com.a"]),
+      entry("push-b", () => ["com.b"]),
+    ]);
+    policy.deniedExtensions.mockResolvedValueOnce(new Set(["push-a"]));
+    expect(await host.coverage()).toEqual([{ appId: "com.b", providers: ["push-b"] }]);
+    expect(policy.deniedExtensions).toHaveBeenCalledExactlyOnceWith("push-provider");
+    expect(policy.allows).not.toHaveBeenCalled();
+    policy.deniedExtensions.mockResolvedValueOnce(new Set(["push-a", "push-b"]));
+    expect(await host.any()).toBe(false);
+    expect(policy.deniedExtensions).toHaveBeenCalledTimes(2);
   });
 
   it("answers covers() and provider() negatives and any()", async () => {

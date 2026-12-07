@@ -51,6 +51,7 @@ export class AdminOverviewController {
     return this.health.read();
   }
 
+  /** The selected object store registered on the responding replica and its config link. */
   @Get("storage")
   readStorage(): StorageStatus {
     return this.storage.status();

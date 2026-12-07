@@ -55,6 +55,8 @@ export class PushRetryableError extends Error {
  * - The registration is read when the job runs: gone (removed, its session revoked, pruned) ->
  *   `dropped`, no send. Reassigned to another account since the job was rendered (the same token
  *   posted by someone else keeps the row id) -> `dropped`, no send, the registration kept.
+ * - The platform paused its provider -> `dropped`, no send, the registration kept. Resuming
+ *   the provider allows new deliveries. Jobs dropped during the pause are never replayed.
  * - Its provider not loaded on this replica: when a live replica reports it loaded (a rolling
  *   deploy, a reload in progress) the job is retried; otherwise the provider is disabled or
  *   uninstalled -> `dropped`, no send, the registration kept. A provider whose deployment config

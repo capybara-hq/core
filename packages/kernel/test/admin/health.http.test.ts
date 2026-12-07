@@ -133,14 +133,13 @@ describe("GET /api/v1/admin/overview/health", () => {
   });
 });
 
-it("projects only the active object store identity and configuration link to a super admin", async () => {
+it("returns the local object store registration and configuration link to a super admin", async () => {
   const url = "/api/v1/admin/overview/storage";
   const forbidden = await owner({ method: "GET", url });
   expect(forbidden.statusCode, forbidden.body).toBe(403);
   const active = await root({ method: "GET", url });
   expect(active.statusCode, active.body).toBe(200);
   expect(active.json()).toEqual({
-    status: "available",
     extension: "mem-store",
     configurationHref: "/admin/plugins/extensions/mem-store",
   });

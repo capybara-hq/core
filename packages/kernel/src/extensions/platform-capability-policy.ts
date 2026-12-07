@@ -25,6 +25,15 @@ export class PlatformCapabilityPolicy {
   allows(point: string, extension: string): Promise<boolean> {
     return platformAllowsCapability(this.kdb.db, point, extension);
   }
+
+  async deniedExtensions(point: string): Promise<ReadonlySet<string>> {
+    const denials = await this.kdb.db
+      .selectFrom("platform_capability_denials")
+      .select("extension")
+      .where("point", "=", point)
+      .execute();
+    return new Set(denials.map((denial) => denial.extension));
+  }
 }
 
 @Module({ providers: [PlatformCapabilityPolicy], exports: [PlatformCapabilityPolicy] })
