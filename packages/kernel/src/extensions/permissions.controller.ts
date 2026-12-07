@@ -1,5 +1,6 @@
 import { Controller, Get, HttpCode, Inject, Param, Post } from "@nestjs/common";
 import type { z } from "zod";
+import { BrowserKillContainment } from "../client/kill-containment.js";
 import { ApiError } from "../errors.js";
 import {
   CurrentPrincipal,
@@ -12,6 +13,8 @@ import {
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZQuery } from "../infra/validation/zod-params.js";
 import {
+  BrowserKillContainmentBody,
+  type BrowserKillContainmentInput,
   type IsolationStatus,
   PermissionApprovalScope,
   PermissionApproveBody,
@@ -38,6 +41,11 @@ class PermissionReviewQueryDto extends createZodDto(
 class PermissionRevokeBodyDto extends createZodDto(
   PermissionRevokeBody,
   "ExtensionPermissionRevokeBody",
+) {}
+
+class BrowserKillContainmentBodyDto extends createZodDto(
+  BrowserKillContainmentBody,
+  "BrowserKillContainmentBody",
 ) {}
 
 class PermissionRestoreBodyDto extends createZodDto(
@@ -68,7 +76,10 @@ function requireScopeReviewSession(actor: ReturnType<typeof requireUser>): void 
 @Controller("api/v1/admin")
 @SuperAdmin()
 export class ExtensionPermissionsController {
-  constructor(@Inject(ExtensionPermissions) private readonly permissions: ExtensionPermissions) {}
+  constructor(
+    @Inject(ExtensionPermissions) private readonly permissions: ExtensionPermissions,
+    @Inject(BrowserKillContainment) private readonly containment: BrowserKillContainment,
+  ) {}
 
   /** Every install record with its admission decision, grants and placements. */
   @Get("extension-permissions")
@@ -128,6 +139,18 @@ export class ExtensionPermissionsController {
   ): Promise<PermissionRevokeResult> {
     const actor = requireUser(principal);
     return this.permissions.revoke(actor.account.id, name, body, actorOpts(actor));
+  }
+
+  @Post("extension-permissions/:name/kills/:killId/contain")
+  @SessionOnly()
+  @HttpCode(204)
+  contain(
+    @CurrentPrincipal() principal: Principal,
+    @Param("name") name: string,
+    @Param("killId") killId: string,
+    @ZBody(BrowserKillContainmentBodyDto) input: BrowserKillContainmentInput,
+  ): Promise<void> {
+    return this.containment.contain(requireUser(principal).account.id, name, killId, input);
   }
 
   /** Restores selected keys from the installed grant in a super admin's web session. */

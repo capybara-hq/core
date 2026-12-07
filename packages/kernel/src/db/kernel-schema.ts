@@ -32,6 +32,7 @@ import type {
   TaskRunSkipReason,
   TaskRunStatus,
 } from "../automations/types.js";
+import type { BrowserKillExposure } from "../client/kill-exposure.js";
 import type { AccountAvatar } from "../identity/account-avatar.js";
 import type { StartingExecutionGrants } from "../sandbox/operation-authority-types.js";
 import type { AuthorityEpochVector } from "../sandbox/permission-authority-epochs.js";
@@ -155,6 +156,8 @@ export interface AccountsTable {
   avatar: ColumnType<AccountAvatar | null, string | null | undefined, string | null>;
   /** 0195: the person's idle compaction opt-out; null follows the org (idle compaction spec §6.3). */
   idle_compaction: ColumnType<"off" | null, "off" | null | undefined, "off" | null>;
+  /** 0249: cutoff for an account-scoped embed token. */
+  credentials_not_before: NullableTs;
 }
 
 /** 0169: an account's avatar uploads (bytes in the object store under `deployment/account-avatars/`). */
@@ -2716,6 +2719,7 @@ export interface KernelDatabase {
   plugin_effect_work: PluginEffectWorkTable;
   extension_client_builds: ExtensionClientBuildsTable;
   client_build_loads: ClientBuildLoadsTable;
+  extension_kill_exposures: ExtensionKillExposuresTable;
   extension_client_reports: ExtensionClientReportsTable;
   outbox: OutboxTable;
 }
@@ -2774,6 +2778,21 @@ export interface ExtensionClientBuildsTable {
   /** Relative to `deployment/`: `platform/client/<plugin>/<sha256>/`. */
   object_prefix: string;
   created_at: Ts;
+}
+
+/** 0249: the immutable identifiers and time window of a browser kill's exposure. */
+export interface ExtensionKillExposuresTable {
+  id: Generated<string>;
+  plugin: string;
+  version: string;
+  sha512: string;
+  generation: number;
+  builds: string[];
+  suspected_compromise: Generated<boolean>;
+  window_start: ColumnType<Date, Date, Date>;
+  window_end: ColumnType<Date, Date, Date>;
+  computed_at: Ts;
+  report: Json<BrowserKillExposure>;
 }
 
 /** 0107: crash and load reports of client code (client extensions spec §10.4). */

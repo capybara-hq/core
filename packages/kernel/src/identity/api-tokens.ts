@@ -238,7 +238,7 @@ export class ApiTokenService {
   // org-filter: scoped() filters a service token by org_id and a personal one (org_id null) by
   // account_id
   @Transactional()
-  async revoke(id: string, scope: Scope): Promise<void> {
+  async revoke(id: string, scope: Scope, opts: { actorAccountId?: string } = {}): Promise<void> {
     const write = () =>
       this.scoped(this.db.updateTable("api_tokens").set({ revoked_at: sql<Date>`now()` }), scope)
         .where("id", "=", id)
@@ -251,7 +251,7 @@ export class ApiTokenService {
         const revoked = await write();
         if (!revoked) throw new ApiError("token.not_found", "Token not found");
         await audit(this.db.db, {
-          actorAccountId: scope.accountId,
+          actorAccountId: opts.actorAccountId ?? scope.accountId,
           action: "account.token_revoked",
           target: revoked.id,
           detail: {

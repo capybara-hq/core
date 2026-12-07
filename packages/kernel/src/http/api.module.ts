@@ -53,6 +53,7 @@ import { ChannelConnectionsController } from "../channels/connections.controller
 import { AdminClientController, OrgClientController } from "../client/client.controller.js";
 import { ClientModule } from "../client/client.module.js";
 import { ClientDeliveryController } from "../client/client-delivery.controller.js";
+import { BrowserKillContainmentModule } from "../client/kill-containment.js";
 import { AttachmentsController } from "../conversations/attachments.controller.js";
 import { ConversationsController } from "../conversations/conversations.controller.js";
 import { ConversationsModule } from "../conversations/conversations.module.js";
@@ -306,6 +307,7 @@ const CONTROLLERS: Type[] = [
     GitModule,
     // file sharing (shares of conversation files)
     SharesModule,
+    BrowserKillContainmentModule,
     // HTML files rendered as sandboxed documents (the document token and route)
     HtmlModule,
     // the connect and link starts' handoff tickets (OAuthConnectController, SsoController)

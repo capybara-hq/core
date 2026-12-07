@@ -555,6 +555,7 @@ export class ExtensionPermissions {
       revision: { version: string; sha512: string };
       keys?: string[] | undefined;
       reason?: string | undefined;
+      suspectedCompromise?: boolean | undefined;
     },
     opts: { actorTokenId?: string } = {},
   ): Promise<PermissionRevokeResult> {
@@ -563,6 +564,9 @@ export class ExtensionPermissions {
       accountId: actor,
       ...(opts.actorTokenId !== undefined && { tokenId: opts.actorTokenId }),
       ...(body.reason !== undefined && { reason: body.reason }),
+      ...(body.suspectedCompromise !== undefined && {
+        suspectedCompromise: body.suspectedCompromise,
+      }),
     };
     let outcome: Awaited<ReturnType<ExtensionRevocations["revoke"]>>;
     try {

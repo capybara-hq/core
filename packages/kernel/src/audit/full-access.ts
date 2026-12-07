@@ -19,6 +19,7 @@ import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
  * | `extension.grant_revoked` | the revoked grant had a full-access realm | the grant's |
  * | `extension.full_access_retired` | always | the grant's |
  * | `extension.browser_killed` | always (emitted by plan task 1.5b) | the grant's |
+ * | `extension.browser_kill_contained` | an admin acts on the report | the report's |
  * | `extension.permission_keys_restored` | a restored key is a realm's full access | the grant's |
  * | `extension.full_access_enabled` | an org enables an optional plugin whose revision has full access | that org |
  *
@@ -53,6 +54,7 @@ export interface AuditEventInput {
 export const FULL_ACCESS_ENABLED_ACTION = "extension.full_access_enabled";
 /** Plan task 1.5b's browser kill switch (a scoped, revision-bound event); its audit action. */
 export const BROWSER_KILLED_ACTION = "extension.browser_killed";
+export const BROWSER_KILL_CONTAINED_ACTION = "extension.browser_kill_contained";
 
 /** The revision event actions surfaced in the affected orgs, and when each is a full-access one. */
 const REVISION_EVENTS: Readonly<Record<string, (detail: Record<string, unknown>) => boolean>> = {
@@ -70,6 +72,7 @@ const REVISION_EVENTS: Readonly<Record<string, (detail: Record<string, unknown>)
 export const FULL_ACCESS_ORG_ACTIONS: readonly string[] = [
   ...Object.keys(REVISION_EVENTS),
   FULL_ACCESS_ENABLED_ACTION,
+  BROWSER_KILL_CONTAINED_ACTION,
 ];
 
 const hasRealms = (realms: unknown): boolean =>
@@ -126,6 +129,9 @@ export function orgDetail(
   for (const key of STRING_FIELDS) if (typeof detail[key] === "string") out[key] = detail[key];
   for (const key of STRING_LIST_FIELDS) if (isStrings(detail[key])) out[key] = detail[key];
   if (typeof detail.generation === "number") out.generation = detail.generation;
+  if (typeof detail.suspectedCompromise === "boolean") {
+    out.suspectedCompromise = detail.suspectedCompromise;
+  }
   if (typeof detail.realmRetired === "boolean") out.realmRetired = detail.realmRetired;
   const realms = realmsOf(detail.realms);
   if (realms) out.realms = realms;
@@ -185,6 +191,76 @@ export async function writeAuditEvent(db: KernelSchemaDb, e: AuditEventInput): P
     return;
   }
   if (e.orgId !== undefined) await deriveEnablement(db, e, detail);
+}
+
+/**
+ * Records containment in the same transaction as the revocations. Each org receives only people
+ * who are still its members and shares revoked in that org.
+ */
+export async function auditBrowserKillContainment(
+  db: KernelSchemaDb,
+  e: {
+    actor: string;
+    plugin: string;
+    reportId: string;
+    affectedOrgIds: string[];
+    accountIds: string[];
+    tokenIds: string[];
+    shares: { id: string; orgId: string }[];
+    revokedSessions: number;
+    embedNotBefore: boolean;
+  },
+): Promise<void> {
+  const event = {
+    actorAccountId: e.actor,
+    action: BROWSER_KILL_CONTAINED_ACTION,
+    target: e.plugin,
+  };
+  const deploymentEventId = await insertRow(
+    db,
+    {
+      ...event,
+      detail: {
+        reportId: e.reportId,
+        accountIds: e.accountIds,
+        tokenIds: e.tokenIds,
+        shareIds: e.shares.map(({ id }) => id),
+        revokedSessions: e.revokedSessions,
+        embedNotBefore: e.embedNotBefore,
+      },
+    },
+    "caller",
+  );
+  for (const orgId of new Set([...e.affectedOrgIds, ...e.shares.map((share) => share.orgId)])) {
+    const accounts = e.accountIds.length
+      ? await withOrgScope(orgId, () =>
+          db
+            .selectFrom("memberships")
+            .select("account_id")
+            .where("org_id", "=", orgId)
+            .where("account_id", "in", e.accountIds)
+            .execute(),
+        )
+      : [];
+    const shareIds = e.shares.filter((share) => share.orgId === orgId).map(({ id }) => id);
+    await insertRow(
+      db,
+      {
+        ...event,
+        orgId,
+        detail: {
+          via: "platform",
+          deploymentEventId,
+          accountIds: accounts.map(({ account_id }) => account_id),
+          accountCount: accounts.length,
+          shareIds,
+          shareCount: shareIds.length,
+          embedNotBefore: e.embedNotBefore && accounts.length > 0,
+        },
+      },
+      "copy",
+    );
+  }
 }
 
 /** The deployment event's copies in every org it affects. */

@@ -123,8 +123,22 @@ export const PermissionRevokeBody = z
     keys: z.array(z.string().min(1).max(512)).min(1).max(200).optional(),
     /** Shown in the audit. */
     reason: z.string().min(1).max(500).optional(),
+    suspectedCompromise: z.boolean().optional(),
   })
   .strict();
+
+const ContainmentIds = z.array(z.string().min(1).max(256));
+export const BrowserKillContainmentBody = z
+  .object({
+    reportId: z.uuid(),
+    accounts: ContainmentIds,
+    tokens: ContainmentIds,
+    shares: ContainmentIds,
+    embedNotBefore: z.boolean(),
+  })
+  .strict();
+
+export type BrowserKillContainmentInput = z.infer<typeof BrowserKillContainmentBody>;
 
 const RestoreKeys = z.array(z.string().min(1).max(512)).min(1).max(10_000);
 

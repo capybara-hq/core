@@ -211,9 +211,10 @@ Ids and timestamps only: no token values, share URLs, payloads or free text.
 - `api_tokens` revoked for the selected tokens (#1632 audits them);
 - shares revoked through `SharesService.revoke`, each in its org's scope;
 - with `embedNotBefore`, `accounts.credentials_not_before = now()` for the selected accounts.
-  Embed token verification refuses a token issued before it. The issue time is
-  `exp − EMBED_TOKEN_TTL_SECONDS` (every token lives exactly 300 s), so the claims and the SDK's
-  `EmbedClaims` stay as they are.
+  Embed token verification refuses tokens from earlier seconds. The signed issue second is
+  `exp − EMBED_TOKEN_TTL_SECONDS` (every token lives exactly 300 s). Compare against the cutoff
+  rounded down to that precision. Tokens from the cutoff second remain eligible. The claims and the
+  SDK's `EmbedClaims` stay as they are.
 
 **Audit.** An `extension.browser_kill_contained` event in the deployment audit lists what was done,
 as ids and counts. Org copies are filtered to that org, as in §5.2.

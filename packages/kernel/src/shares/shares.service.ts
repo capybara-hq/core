@@ -504,6 +504,28 @@ export class SharesService {
       }
       reason = "admin";
     }
+    if ((await this.revokeShare(orgId, accountId, shareId, reason, actor)) === "missing") {
+      throw notFound();
+    }
+  }
+
+  /** Invoked after the containment transaction authorizes a super admin and the report. */
+  @Transactional({ propagation: "mandatory" })
+  async revokeForContainment(
+    orgId: string,
+    actorAccountId: string,
+    shareId: string,
+  ): Promise<boolean> {
+    return (await this.revokeShare(orgId, actorAccountId, shareId, "admin", {})) === "revoked";
+  }
+
+  private async revokeShare(
+    orgId: string,
+    accountId: string,
+    shareId: string,
+    reason: FileShareRevokeReason,
+    actor: ShareActor,
+  ): Promise<"missing" | "already_revoked" | "revoked"> {
     const s = await this.db
       .selectFrom("file_shares")
       .select("revoked_at")
@@ -511,8 +533,8 @@ export class SharesService {
       .where("org_id", "=", orgId)
       .forUpdate()
       .executeTakeFirst();
-    if (!s) throw notFound();
-    if (s.revoked_at !== null) return;
+    if (!s) return "missing";
+    if (s.revoked_at !== null) return "already_revoked";
     await this.db
       .updateTable("file_shares")
       .set({
@@ -532,6 +554,7 @@ export class SharesService {
       target: shareId,
       detail: { shareId, reason, ...actor.auditDetail },
     });
+    return "revoked";
   }
 
   /**

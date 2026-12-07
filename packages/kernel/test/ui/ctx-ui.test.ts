@@ -333,6 +333,47 @@ describe("ctx.ui.invalidate", () => {
     await ctx.close();
   });
 
+  it("refuses org and platform embed tokens issued before the account's cutoff", async () => {
+    const ctx = createExtensionContext(deps, mf(), {});
+    const { orgId, accountId } = await seed();
+    const second = Math.floor(Date.now() / 1000) * 1000;
+    const cutoffMs = second - 1_000 + 250;
+    await sql`UPDATE capybara.accounts SET is_super_admin = true
+      WHERE id = ${accountId}`.execute(deps.db);
+    const tokens = (issuedAt: number) => {
+      const signer = new EmbedTokens(deps.keyring, () => issuedAt);
+      return [
+        signer.issue({
+          plugin: "ui-test",
+          contribution: "board",
+          scope: "org",
+          orgId,
+          accountId,
+          role: "member",
+        }).token,
+        signer.issue({
+          plugin: "ui-test",
+          contribution: "platform",
+          scope: "platform",
+          role: "superAdmin",
+          accountId,
+        }).token,
+      ];
+    };
+    const old = tokens(second - 2_000);
+    const sameSecondBeforeCut = tokens(second - 1_000 + 100);
+    const sameSecondAfterCut = tokens(second - 1_000 + 800);
+    for (const token of old) expect(await ctx.ui.verifyEmbedToken(token)).not.toBeNull();
+    await sql`UPDATE capybara.accounts SET credentials_not_before = ${new Date(cutoffMs)}
+      WHERE id = ${accountId}`.execute(deps.db);
+    for (const token of old) expect(await ctx.ui.verifyEmbedToken(token)).toBeNull();
+    // The signed expiry has second precision. Both tokens in the cutoff second verify.
+    for (const token of [...sameSecondBeforeCut, ...sameSecondAfterCut, ...tokens(second)]) {
+      expect(await ctx.ui.verifyEmbedToken(token)).not.toBeNull();
+    }
+    await ctx.close();
+  });
+
   it("verifyEmbedToken：插件此刻未在令牌的组织启用 → null（每次都查，不缓存）", async () => {
     const ctx = createExtensionContext(deps, mf(), {});
     const c = await seed();
