@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "marketplace": {
     "url": "https://github.com/capybara-hq/plugins.git",
-    "commit": "fffbf03be019cb2ee6812736c08a05f85b2118d5"
+    "commit": "10aec5c6b73016a8469f992ca29ce91f948384ec"
   },
   "plugins": [
     {
@@ -26,8 +26,8 @@
       "name": "anthropic",
       "source": "npm",
       "npm": "@capybara-hq/plugin-anthropic",
-      "version": "0.1.0-rc.16",
-      "integrity": "sha512-qSg2g9DcFjk0ieocSzuIRVBpj/T7YUZ+9NyigyFYgRTT6C1yujTpn9a+8Hr+mEr2PCchFcE3EtDf2viThCrQKQ==",
+      "version": "0.1.0-rc.17",
+      "integrity": "sha512-z7PotZoQTlyDXOuTERcySto2lkPCayc8SviW6rEGMqY3sVAjRIGoQM6p8jdqjYNWkWoAuG+Ia+OwqoKrJRYnUw==",
       "required": false
     },
     {
@@ -50,8 +50,8 @@
       "name": "bailian",
       "source": "npm",
       "npm": "@capybara-hq/plugin-bailian",
-      "version": "0.1.0-rc.19",
-      "integrity": "sha512-/At3vmKnlkNM7p3g1RkDfpqUeN5Nt4r2UjQId10p4laYR60tvKU0SBqIB/WJMYbDFfP4rb4GhWyBctx1oBwV+w==",
+      "version": "0.1.0-rc.20",
+      "integrity": "sha512-4vwFYcHzaKgH/nIVOBQdTPEOPKyx94UiVRQOzgDR7++Xt2wBgeZ6PivgrSea5ZoljV7uqNK5C1NNimG6p2SfQQ==",
       "required": false
     },
     {
