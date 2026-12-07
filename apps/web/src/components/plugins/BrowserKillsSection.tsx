@@ -72,6 +72,7 @@ function RevokeDialog({
     <Dialog
       open
       danger
+      closeBlocked={isPending}
       initialFocus="cancel"
       title={t("revokeTitle")}
       onOpenChange={(open) => {

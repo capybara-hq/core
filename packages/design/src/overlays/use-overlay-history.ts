@@ -13,7 +13,7 @@ import { readTouch } from "../shell/touch";
 export const OVERLAY_HISTORY_MARKER = "cbOverlay";
 
 /** The overlays holding an entry, bottom first, with what closes each. */
-const entries: { id: string; close: () => void }[] = [];
+const entries: { close(): void; closeBlocked(): boolean; restore(): void }[] = [];
 /** Entries released by a close and not yet popped: one traversal pops them together. */
 let releasing: { href: string }[] = [];
 /** Traversals this module started whose popstate has not arrived yet. */
@@ -50,9 +50,10 @@ function onPopState() {
     if (selfPops === 0) runWaiting();
     return;
   }
-  // A back that is not ours leaves the top overlay's entry: that overlay closes.
+  // A blocked close, such as a confirm with a pending write, still owns one entry.
   const top = entries.pop();
-  top?.close();
+  if (top?.closeBlocked()) top.restore();
+  else top?.close();
 }
 
 /** Runs the pending pick once, whether its popstate came or the bound ran out. */
@@ -144,22 +145,30 @@ export function popOverlaysThen(then: () => void): boolean {
  * Ties an overlay's `open` state to the history while the window is a compact touch one: opening
  * pushes one entry, a back that leaves it calls `close`, a close of any other kind pops it once.
  * Two overlays open at once hold two entries and back closes the top one. Unmounting while open
- * pops the entry.
+ * pops the entry. A blocked close restores the entry that Back just consumed.
  *
  * Returns `leaveEntry`: call it just before a close that starts a navigation (a drawer pick). The
  * router's push is still pending then, so a traversal queued now would run after it and land on the
  * wrong entry; the entry is left behind instead (one extra back step to the same page).
  */
-export function useOverlayHistory(open: boolean, close: () => void): { leaveEntry(): void } {
+export function useOverlayHistory(
+  open: boolean,
+  close: () => void,
+  closeBlocked?: () => boolean,
+): { leaveEntry(): void } {
   const id = useId();
-  const latest = useRef(close);
-  latest.current = close;
+  const latest = useRef({ close, closeBlocked });
+  latest.current = { close, closeBlocked };
   const leave = useRef(false);
   useEffect(() => {
     if (!open || !active()) return;
     leave.current = false;
     listen();
-    const entry = { id, close: () => latest.current() };
+    const entry = {
+      close: () => latest.current.close(),
+      closeBlocked: () => latest.current.closeBlocked?.() ?? false,
+      restore: () => push(),
+    };
     let href: string | null = null;
     const push = () => {
       window.history.pushState(

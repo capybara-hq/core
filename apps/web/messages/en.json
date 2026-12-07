@@ -5499,6 +5499,7 @@
         "event": "Audit event",
         "eventLink": "View event",
         "retry": "Retry",
+        "reportChanged": "The exposure report has changed. Review the current entries and confirm again.",
         "loadError": "The exposure report could not be loaded.",
         "notFound": "This exposure report is no longer available.",
         "review": "Review containment",

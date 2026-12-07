@@ -17,7 +17,7 @@ import { Icon } from "../icons/icon";
 import { BoxScope } from "../layout/box";
 import { useHaptics } from "../native";
 import { useDesignT } from "../provider";
-import { ClassForms } from "../shell/class-forms";
+import { ClassForms, useClassForm } from "../shell/class-forms";
 import { BottomSheet } from "./bottom-sheet";
 import { useFocusReturn } from "./focus-return";
 import { useOverlayHistory } from "./use-overlay-history";
@@ -30,6 +30,8 @@ export type DialogProps = {
   size?: 480 | 640 | 760 | 1060;
   /** Below 600, fill the viewport with the modal Dialog instead of a bottom sheet (§6.7). */
   compactForm?: "fullscreen";
+  /** Refuse dismissals and keep the compact Back entry while a submission is pending. */
+  closeBlocked?: boolean;
   footer: ReactNode;
   /**
    * Where focus starts: from 600 up by default the first field of the body when the dialog asks
@@ -97,19 +99,25 @@ function focusTarget(
  * copy before the prune does not reach it. Accepted: a portal draws nothing until it has mounted,
  * after hydration, by which time only the matching copy is left (one dialog, one focus trap).
  */
+type ModalDialogFocus = ReturnType<typeof useFocusReturn>;
+
 export function Dialog(props: DialogProps) {
+  const focusReturn = useFocusReturn();
+  if (props.compactForm === "fullscreen") {
+    return <ResponsiveModalDialog {...props} focusReturn={focusReturn} />;
+  }
   return (
     <ClassForms
-      compact={
-        props.compactForm === "fullscreen" ? (
-          <ModalDialog {...props} fullscreen />
-        ) : (
-          <DialogSheet {...props} />
-        )
-      }
-      wide={<ModalDialog {...props} />}
+      compact={<DialogSheet {...props} />}
+      wide={<ModalDialog {...props} focusReturn={focusReturn} />}
     />
   );
+}
+
+function ResponsiveModalDialog(props: DialogProps & { focusReturn: ModalDialogFocus }) {
+  // Both widths use the same modal frame. Keeping it mounted preserves the focus trap.
+  const form = useClassForm();
+  return <ModalDialog {...props} fullscreen={form === "compact"} />;
 }
 
 function ModalDialog({
@@ -123,14 +131,24 @@ function ModalDialog({
   describedBy,
   children,
   fullscreen = false,
-}: DialogProps & { fullscreen?: boolean }) {
+  closeBlocked = false,
+  focusReturn,
+}: DialogProps & { fullscreen?: boolean; focusReturn: ModalDialogFocus }) {
   const t = useDesignT();
-  useOverlayHistory(fullscreen && open, () => onOpenChange(false));
+  useOverlayHistory(
+    fullscreen && open,
+    () => onOpenChange(false),
+    () => closeBlocked,
+  );
   const footerRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const focusReturn = useFocusReturn();
   return (
-    <RD.Root open={open} onOpenChange={onOpenChange}>
+    <RD.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (next || !closeBlocked) onOpenChange(next);
+      }}
+    >
       <RD.Portal>
         <RD.Overlay className="cb-scrim" />
         <RD.Content
@@ -261,12 +279,14 @@ function DialogSheet({
   danger,
   describedBy,
   children,
+  closeBlocked = false,
 }: DialogProps) {
   const footerRef = useRef<HTMLDivElement>(null);
   const reversed = reversedItems(footer);
   return (
     <BottomSheet
       open={open}
+      closeBlocked={closeBlocked}
       onOpenChange={onOpenChange}
       title={title}
       part="dialog-sheet"

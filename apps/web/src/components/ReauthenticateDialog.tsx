@@ -82,6 +82,7 @@ export function ReauthenticateDialog({
   return (
     <Dialog
       open
+      closeBlocked={busy}
       title={t("title")}
       describedBy={description}
       onOpenChange={(open) => {

@@ -5487,6 +5487,7 @@
         "event": "审计事件",
         "eventLink": "查看事件",
         "retry": "重试",
+        "reportChanged": "暴露报告已更新。请审阅当前条目后重新确认。",
         "loadError": "无法加载暴露报告。",
         "notFound": "此暴露报告已不可用。",
         "review": "审阅处置范围",

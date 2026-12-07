@@ -5,6 +5,7 @@ import en from "../messages/en.json";
 import { BrowserKillsSection } from "../src/components/plugins/BrowserKillsSection";
 import type { BrowserKillReport } from "../src/lib/browser-kill";
 import { browserKillQuery, browserKillsQuery } from "../src/lib/query/admin";
+import { keys } from "../src/lib/query/keys";
 import { meQuery } from "../src/lib/query/shell";
 import { saveReauthContinuation } from "../src/lib/reauthentication";
 import { bodyOf, json, noContent, stubApi } from "./support/api";
@@ -32,7 +33,7 @@ const report: BrowserKillReport = {
   windowStart: "2026-12-08T01:15:00Z",
   windowEnd: "2026-12-08T02:42:00Z",
   computedAt: "2026-12-08T02:43:00Z",
-  affectedOrgIds: ["o1"],
+  affectedOrgIds: ["o1", "audit-only"],
   people: [{ accountId: "person-a", name: "Ada Lin", evidence: "loaded" }],
   tokens: [{ id: "token-a", accountId: "person-a" }],
   appSessions: [{ id: "session-a", accountId: "person-a" }],
@@ -42,15 +43,18 @@ const report: BrowserKillReport = {
 const containPath = `${root}/kills/${report.id}/contain`;
 const revision = { version: report.version, sha512: report.sha512 };
 
-function mount(suspectedCompromise: boolean) {
+function mount(
+  suspectedCompromise: boolean,
+  current: Partial<BrowserKillReport> = {},
+  client = testQueryClient(),
+) {
   const detail = { ...report, suspectedCompromise };
-  const client = testQueryClient();
   client.setQueryData(meQuery().queryKey, ME);
   client.setQueryData(browserKillsQuery(plugin).queryKey, { kills: [detail] });
   client.setQueryData(browserKillQuery(plugin, report.id).queryKey, detail);
   const calls = stubApi({
     [`GET ${root}/kills`]: () => json(200, { kills: [detail] }),
-    [`GET ${root}/kills/${report.id}`]: () => json(200, detail),
+    [`GET ${root}/kills/${report.id}`]: () => json(200, { ...detail, ...current }),
     [`POST ${containPath}`]: () => noContent(),
     [`POST ${root}/revoke`]: () => json(200, {}),
   });
@@ -87,23 +91,74 @@ describe("Browser kill containment", () => {
     ]);
   });
 
-  it("resumes the confirmed selection once on the extension page after SSO", async () => {
-    const confirmed = {
-      reportId: report.id,
-      accounts: ["person-a"],
-      tokens: [],
-      shares: ["share-a"],
-      embedNotBefore: true,
-    };
-    const path = "/admin/plugins/extensions/atlas";
+  it("invalidates audit and shared-file caches only in the affected organizations", async () => {
+    const client = testQueryClient();
+    const sharing = keys.org("o1");
+    const conversation = sharing.conversation("c1");
+    const auditOnly = keys.org("audit-only");
+    const unrelated = keys.org("other");
+    const invalidated = [
+      keys.deployment().platformAuditAll(),
+      sharing.orgAuditAll(),
+      auditOnly.orgAuditAll(),
+      sharing.shares("all"),
+      sharing.libraryFileShares("f1"),
+      sharing.files({}),
+      conversation.files(),
+      conversation.fileSharesAll(),
+    ];
+    const kept = [
+      auditOnly.shares("all"),
+      unrelated.orgAuditAll(),
+      unrelated.conversation("c2").files(),
+    ];
+    for (const key of [...invalidated, ...kept]) client.setQueryData(key, []);
+    mount(false, {}, client);
+    const dialog = await openReview();
+    fireEvent.click(dialog.getByRole("checkbox", { name: /Review notes/ }));
+    fireEvent.click(dialog.getByRole("button", { name: ui.confirm }));
+    await screen.findByText(ui.contained);
+    for (const key of invalidated)
+      expect(client.getQueryState(key)?.isInvalidated, String(key)).toBe(true);
+    for (const key of kept)
+      expect(client.getQueryState(key)?.isInvalidated, String(key)).toBe(false);
+  });
+
+  function resume(confirmed: {
+    accounts: string[];
+    tokens: string[];
+    shares: string[];
+    embedNotBefore: boolean;
+  }) {
     const { returnTo } = saveReauthContinuation(
-      { accountId: ME.account.id, path },
-      { search: "", draft: confirmed },
+      { accountId: ME.account.id, path: "/admin/plugins/extensions/atlas" },
+      { search: "", draft: { ...confirmed, reportId: report.id } },
     );
     window.history.replaceState(null, "", `${returnTo}&reauth=ok`);
-    const calls = mount(false);
+  }
+
+  it("reads the current report after SSO and submits only surviving selected IDs", async () => {
+    resume({
+      accounts: ["person-a"],
+      tokens: ["token-a"],
+      shares: ["share-a"],
+      embedNotBefore: true,
+    });
+    const calls = mount(false, { people: [], shares: [] });
     await screen.findByText(ui.contained);
-    expect(calls.filter((call) => call.url === containPath).map(bodyOf)).toEqual([confirmed]);
+    expect(calls.filter((call) => call.url === containPath).map(bodyOf)).toEqual([
+      { reportId: report.id, accounts: [], tokens: ["token-a"], shares: [], embedNotBefore: false },
+    ]);
+  });
+
+  it("returns to confirmation without submitting when the SSO selection has been removed", async () => {
+    resume({ accounts: ["person-a"], tokens: [], shares: ["share-a"], embedNotBefore: true });
+    const calls = mount(true, { people: [], shares: [] });
+    const dialog = within(await screen.findByRole("dialog", { name: ui.review }));
+    expect(dialog.getByRole("checkbox", { name: /token-a/ })).toHaveProperty("checked", false);
+    expect(dialog.getByRole("button", { name: ui.confirm })).toHaveProperty("disabled", true);
+    expect(await dialog.findByText(ui.reportChanged)).toBeTruthy();
+    expect(calls.filter((call) => call.url === containPath)).toEqual([]);
   });
 
   it("preselects a suspected report without submitting and uses the flag only when revoking", async () => {

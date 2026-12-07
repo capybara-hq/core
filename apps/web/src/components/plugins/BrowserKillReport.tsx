@@ -20,6 +20,7 @@ import {
   useToast,
   versionLabel,
 } from "@capybara-hq/design";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -29,9 +30,9 @@ import {
   containBrowserKill,
 } from "../../lib/browser-kill";
 import { browserKillQuery } from "../../lib/query/admin";
-import { keys } from "../../lib/query/keys";
+import { retryOnMountOf } from "../../lib/query/client";
+import { isConversationFileSharesKey, isConversationFilesKey, keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
-import { usePageQuery } from "../../lib/query/page-query";
 import { reauthenticationMethods, saveReauthContinuation } from "../../lib/reauthentication";
 import { useErrorMessage } from "../../lib/use-error-message";
 import { FormError } from "../form-error";
@@ -181,6 +182,35 @@ function initialSelection(report: BrowserKillReport): BrowserKillContainment {
   };
 }
 
+function selectReportedIds(
+  report: BrowserKillReport,
+  input: BrowserKillContainment,
+): BrowserKillContainment {
+  if (input.reportId !== report.id)
+    return { reportId: report.id, accounts: [], tokens: [], shares: [], embedNotBefore: false };
+  const retain = (ids: string[], reported: string[]) => {
+    const allowed = new Set(reported);
+    return ids.filter((id) => allowed.has(id));
+  };
+  const accounts = retain(
+    input.accounts,
+    report.people.map((row) => row.accountId),
+  );
+  return {
+    reportId: report.id,
+    accounts,
+    tokens: retain(
+      input.tokens,
+      report.tokens.map((row) => row.id),
+    ),
+    shares: retain(
+      input.shares,
+      report.shares.map((row) => row.id),
+    ),
+    embedNotBefore: accounts.length > 0 && input.embedNotBefore,
+  };
+}
+
 function ContainmentDialog({
   report,
   accountId,
@@ -194,8 +224,12 @@ function ContainmentDialog({
 }) {
   const t = useTranslations(ns);
   const tc = useTranslations("common");
-  const [selection, setSelection] = useState(() => resume ?? initialSelection(report));
-  const [phrase, setPhrase] = useState(() => (resume?.accounts.length ? t("phrase") : ""));
+  const [selection, setSelection] = useState(() =>
+    resume === undefined ? initialSelection(report) : selectReportedIds(report, resume),
+  );
+  const [phrase, setPhrase] = useState(() =>
+    resume && selection.accounts.length ? t("phrase") : "",
+  );
   const [challenge, setChallenge] = useState<{
     methods: string[];
     input: BrowserKillContainment;
@@ -203,26 +237,62 @@ function ContainmentDialog({
   const [error, setError] = useState<string>();
   const errorMessage = useErrorMessage();
   const toast = useToast();
+  const client = useQueryClient();
   const { mutateAsync, isPending } = useAppMutation({
-    fn: (input: BrowserKillContainment) => containBrowserKill(report.plugin, input),
-    invalidates: () => [keys.deployment().platformAuditAll()],
+    fn: ({ input }: { input: BrowserKillContainment; shareOrgs: string[]; auditOrgs: string[] }) =>
+      containBrowserKill(report.plugin, input),
+    invalidates: ({ shareOrgs, auditOrgs }) => {
+      // The report has no conversation IDs. Refresh only the cached file and share queries
+      // belonging to organizations whose selected shares may have been revoked.
+      const conversationKeys = client
+        .getQueryCache()
+        .findAll({
+          predicate: ({ queryKey }) =>
+            shareOrgs.some(
+              (org) =>
+                isConversationFilesKey(org, queryKey) || isConversationFileSharesKey(org, queryKey),
+            ),
+        })
+        .map(({ queryKey }) => queryKey);
+      return [
+        keys.deployment().platformAuditAll(),
+        ...auditOrgs.map((org) => keys.org(org).orgAuditAll()),
+        ...shareOrgs.flatMap((org) => [keys.org(org).sharesAll(), keys.org(org).filesAll()]),
+        ...conversationKeys,
+      ];
+    },
   });
   const run = useRef(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a consumed continuation submits once
   useEffect(() => {
     if (resume === undefined || run.current) return;
     run.current = true;
-    void submit(resume, false);
+    void submit(resume, "sso");
   }, [resume]);
-  async function submit(input: BrowserKillContainment, canChallenge: boolean) {
+  async function submit(input: BrowserKillContainment, source: "initial" | "password" | "sso") {
+    const current = selectReportedIds(report, input);
+    if (
+      selectedCount(current) === 0 ||
+      (source !== "sso" && selectedCount(current) !== selectedCount(input))
+    ) {
+      setSelection(current);
+      setPhrase("");
+      setError(t("reportChanged"));
+      return;
+    }
+    const selectedShares = new Set(current.shares);
+    const shareOrgs = [
+      ...new Set(report.shares.filter((row) => selectedShares.has(row.id)).map((row) => row.orgId)),
+    ];
+    const auditOrgs = [...new Set([...report.affectedOrgIds, ...shareOrgs])];
     setError(undefined);
     try {
-      await mutateAsync(input);
+      await mutateAsync({ input: current, shareOrgs, auditOrgs });
       toast.success(t("contained"));
       onClose();
     } catch (cause) {
       const methods = reauthenticationMethods(cause);
-      if (canChallenge && methods !== undefined) setChallenge({ methods, input });
+      if (source === "initial" && methods !== undefined) setChallenge({ methods, input: current });
       else setError(errorMessage(cause));
     }
   }
@@ -241,7 +311,7 @@ function ContainmentDialog({
         onClose={() => setChallenge(undefined)}
         onVerified={() => {
           setChallenge(undefined);
-          void submit(challenge.input, false);
+          void submit(challenge.input, "password");
         }}
         prepareSsoReturn={() =>
           saveReauthContinuation(
@@ -259,6 +329,7 @@ function ContainmentDialog({
       danger
       initialFocus="cancel"
       compactForm="fullscreen"
+      closeBlocked={isPending}
       size={640}
       onOpenChange={(open) => {
         if (!open && !isPending) onClose();
@@ -277,7 +348,7 @@ function ContainmentDialog({
                 ...selection,
                 embedNotBefore: hasAccounts && selection.embedNotBefore,
               };
-              if (valid && !isPending) void submit(input, true);
+              if (valid && !isPending) void submit(input, "initial");
             }}
           >
             {t("confirm")}
@@ -388,9 +459,19 @@ export function BrowserKillReportSheet({
   onClose(): void;
 }) {
   const t = useTranslations(ns);
-  const query = usePageQuery(browserKillQuery(plugin, id));
+  const options = browserKillQuery(plugin, id);
+  const query = useQuery({
+    ...options,
+    retryOnMount: retryOnMountOf(options.queryKey),
+    ...(resume !== undefined ? { refetchOnMount: "always" as const } : {}),
+  });
   const [reviewing, setReviewing] = useState(resume !== undefined);
-  const report = query.kind === "ready" ? query.data : undefined;
+  const [resumeRead, setResumeRead] = useState(false);
+  // A cached report may still include IDs erased while the browser was at the identity provider.
+  const awaitingResume = resume !== undefined && !resumeRead;
+  if (awaitingResume && query.isFetchedAfterMount && query.isSuccess) setResumeRead(true);
+  const notFound = query.error?.status === 404;
+  const report = notFound || awaitingResume ? undefined : query.data;
   const canContain =
     report !== undefined && report.people.length + report.tokens.length + report.shares.length > 0;
   return (
@@ -411,13 +492,13 @@ export function BrowserKillReportSheet({
         }
       >
         {report !== undefined && <ReportContents report={report} />}
-        {query.kind === "loading" && <Skeleton rows={5} />}
-        {query.kind === "error" && (
-          <Callout tone="fail" action={{ label: t("retry"), onSelect: query.retry }}>
+        {report === undefined && (query.isPending || query.isFetching) && <Skeleton rows={5} />}
+        {report === undefined && query.isError && !notFound && (
+          <Callout tone="fail" action={{ label: t("retry"), onSelect: () => void query.refetch() }}>
             {t("loadError")}
           </Callout>
         )}
-        {query.kind === "notFound" && <Callout tone="fail">{t("notFound")}</Callout>}
+        {notFound && <Callout tone="fail">{t("notFound")}</Callout>}
       </Sheet>
       {reviewing && report !== undefined && (
         <ContainmentDialog
