@@ -133,8 +133,12 @@ export class PluginContextService {
         // A transient provider read error preserves its recorded text unless policy denies it.
         .filter((plugin) => !serving.has(plugin) && !found.failed.has(plugin)),
     ]);
-    // nothing answered and nothing to switch off: no transaction, no row lock
-    if (texts.size === 0 && off.size === 0) return true;
+    if (texts.size === 0) {
+      if (off.size === 0) return true;
+      // A stored denial requires an append only when this conversation still carries its text.
+      const latest = await this.readLatest(input);
+      if (![...off].some((plugin) => latest.get(plugin)?.text)) return true;
+    }
     const seq = await this.append(input, texts, off);
     if (seq === "ended") return false;
     if (seq !== null) await this.eventLog.notify(input.conversationId, seq);
@@ -210,21 +214,7 @@ export class PluginContextService {
       .forUpdate()
       .executeTakeFirst();
     if (await runEndedIn(t, input.runId)) return "ended";
-    // org-filter: conversation row was locked with org_id = input.orgId above
-    const rows = await t
-      .selectFrom("conversation_events")
-      .select(["seq", "payload"])
-      .where("conversation_id", "=", input.conversationId)
-      .where("type", "=", "plugin_context")
-      .orderBy("seq", "asc")
-      .execute();
-    const latest = latestPluginContexts(
-      rows.map(
-        (r) =>
-          ({ type: "plugin_context", seq: Number(r.seq), payload: r.payload }) as ConversationEvent,
-      ),
-      Number.POSITIVE_INFINITY,
-    );
+    const latest = await this.readLatest(input);
     const next = new Map(texts);
     for (const [plugin, prev] of latest) {
       if (off.has(plugin) && prev.text !== "") next.set(plugin, "");
@@ -246,5 +236,25 @@ export class PluginContextService {
       })),
     );
     return Math.max(...written.map((e) => e.seq));
+  }
+
+  /** Used before locking for clear-only runs and re-read inside any append transaction. */
+  private async readLatest(input: PluginContextInput) {
+    const rows = await this.db.db
+      .selectFrom("conversation_events as event")
+      .innerJoin("conversations as conversation", "conversation.id", "event.conversation_id")
+      .select(["event.seq", "event.payload"])
+      .where("event.conversation_id", "=", input.conversationId)
+      .where("conversation.org_id", "=", input.orgId)
+      .where("event.type", "=", "plugin_context")
+      .orderBy("event.seq", "asc")
+      .execute();
+    return latestPluginContexts(
+      rows.map(
+        (r) =>
+          ({ type: "plugin_context", seq: Number(r.seq), payload: r.payload }) as ConversationEvent,
+      ),
+      Number.POSITIVE_INFINITY,
+    );
   }
 }

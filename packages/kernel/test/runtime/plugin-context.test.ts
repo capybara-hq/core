@@ -435,6 +435,17 @@ it("composes platform and org context pauses and leaves a sibling point serving"
       enabled: false,
       effective: false,
     });
+    const noHistory = await createConv(owner, orgId, agentId);
+    const append = vi.spyOn(
+      k.app.get(PluginContextService) as unknown as { append(): Promise<unknown> },
+      "append",
+    );
+    try {
+      await run(owner, noHistory, 1);
+      expect(append).not.toHaveBeenCalled();
+    } finally {
+      append.mockRestore();
+    }
     const registry = k.app.get(ExtensionRegistry);
     const active = registry.deactivate(PLUGIN);
     if (!active) throw new Error("Expected the context extension to be registered");

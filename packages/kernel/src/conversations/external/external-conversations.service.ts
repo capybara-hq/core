@@ -528,7 +528,9 @@ export class ExternalConversationsService {
 
   private async assertCanBind(extension: string): Promise<void> {
     if (!(await this.availability.platformAllows(TARGET_POINT, extension))) {
-      throw targetUnavailable("its provider is paused for new conversations");
+      throw targetUnavailable(
+        "the platform has paused its provider for new conversations. Ask a super admin to resume it",
+      );
     }
   }
 

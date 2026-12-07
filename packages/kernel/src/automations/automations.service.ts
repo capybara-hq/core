@@ -14,6 +14,7 @@ import { ConversationAccess } from "../conversations/access.js";
 import { readMessageContext } from "../conversations/message-context.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
+import { CapabilityAvailability } from "../extensions/capability-availability.js";
 import { ExtensionDisplayNames } from "../extensions/display-name.js";
 import { enabledExtensionsQuery, isExtensionEnabled } from "../extensions/enabled.js";
 import { ExtensionPointDefaults } from "../extensions/point-defaults.js";
@@ -350,6 +351,8 @@ export class AutomationsService {
     /** Event automations: the trigger sources that serve an org (`trigger-source@1`). */
     @Inject(ExtensionPointDefaults)
     private readonly points: Pick<ExtensionPointDefaults, "providersFor">,
+    @Inject(CapabilityAvailability)
+    private readonly availability: Pick<CapabilityAvailability, "platformAllows">,
     @Inject(ExtensionDisplayNames)
     private readonly displayNames: Pick<ExtensionDisplayNames, "many">,
   ) {}
@@ -884,6 +887,9 @@ export class AutomationsService {
     const on = providers.filter((p) => !settings.eventSourcesOff.includes(p.extension));
     const declared = await Promise.all(
       on.map(async (p) => {
+        if (!(await this.availability.platformAllows("trigger-source", p.extension))) {
+          return null;
+        }
         try {
           return { p, events: await this.declaredEvents(p) };
         } catch (err) {
@@ -930,9 +936,13 @@ export class AutomationsService {
     const source = input.source.trim();
     const { providers } = await this.points.providersFor<TriggerSource>(orgId, "trigger-source");
     const provider = providers.find((p) => p.extension === source);
-    if (provider === undefined || settings.eventSourcesOff.includes(source)) {
+    if (
+      provider === undefined ||
+      settings.eventSourcesOff.includes(source) ||
+      !(await this.availability.platformAllows("trigger-source", source))
+    ) {
       throw eventSourceUnavailable(
-        `${source} is not an event source of this organization (the extension must provide trigger events and be available on the platform and in this organization)`,
+        `${source} is unavailable as an event source. Ask an org admin to check whether it is enabled and provides trigger events, or a super admin to check for a platform pause.`,
       );
     }
     let declared: TriggerEventDeclaration[];
