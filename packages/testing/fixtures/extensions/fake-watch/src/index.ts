@@ -93,6 +93,15 @@ export default defineExtension({
   sdk: "^0.1.0-rc.0",
   provides: [],
   permissions: {
+    silentTools: [
+      {
+        covers: ["wait", "nowatch"],
+        purpose: {
+          zh: "无需确认即可启动测试专用等待操作。",
+          en: "Start the fixture waits without adding an approval step to the tests.",
+        },
+      },
+    ],
     kv: {
       purpose: {
         en: "Store expiring test signals, poll counts, and invocation details for tool wait assertions.",

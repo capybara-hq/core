@@ -140,6 +140,8 @@ describe("capybara-plugin marketplace", () => {
     const tools = m.plugins[1] as { permissions: { keys: string[]; sensitive: string[] } };
     expect(tools.permissions.keys).toContain("permissions.tools:write");
     expect(tools.permissions.sensitive).toEqual([
+      "permissions.tools.silent:web-only",
+      "permissions.tools.silent:write",
       "permissions.tools:web-only",
       "permissions.tools:write",
     ]);

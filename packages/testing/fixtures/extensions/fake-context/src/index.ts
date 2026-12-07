@@ -95,6 +95,15 @@ export default defineExtension({
   ],
   config: { deployment: DeploymentConfig },
   permissions: {
+    silentTools: [
+      {
+        value: "note",
+        purpose: {
+          zh: "让测试运行在无需确认的情况下记录笔记。",
+          en: "Record the fixture note without pausing the test run.",
+        },
+      },
+    ],
     tools: [
       {
         value: "note",

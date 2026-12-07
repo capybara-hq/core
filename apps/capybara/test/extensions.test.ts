@@ -230,7 +230,7 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
     rd = await startTestRedis();
     work = await mkdtemp(join(tmpdir(), "cli-plugins-"));
     tgzPath = join(work, "life-1.0.0.tgz");
-    await writeFile(tgzPath, await lifePkg({ version: "1.0.0" }));
+    await writeFile(tgzPath, await lifePkg({ version: "1.0.0", silentWait: true }));
     const config = KernelConfigSchema.parse({
       db: { url: pg.url, poolMax: 3 },
       redis: { url: rd.url },
@@ -301,6 +301,10 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
     const review = await cli(["extensions", "review"]);
     expect(review.code, review.stderr).toBe(0);
     expect(review.stdout).toContain("life 1.0.0 (sha512 ");
+    expect(review.stdout).toMatch(
+      /permissions\.tools:wait[\s\S]*Runs without asking\n[^\n]*wait \[sensitive\]: Start the fixture wait without asking\./,
+    );
+    expect(review.stdout).toContain("Lets the model run this tool without asking the person first");
     const reviewHash = /Review hash: (review:v1:[0-9a-f]{64})/.exec(review.stdout)?.[1];
     expect(reviewHash).toBeDefined();
     // --review-hash is required: without it the review and the exact command are printed

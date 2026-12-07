@@ -119,6 +119,12 @@ The extension-state check (timers, module-level state) skips the plugin-root `ui
 - `extension`: **written by the packer, never by hand** (a source `plugin.json` that has it fails to pack). Its `manifest` is `staticManifestOf(manifest)`; its `sdk` range must have an upper bound and equals `package.json` `peerDependencies["@capybara-hq/plugin-sdk"]`.
 - `package.json` in the tgz: an npm name, no install scripts, no `gypfile`, no dependency fields; `peerDependencies` only the host packages (`@capybara-hq/plugin-sdk`, `zod`) and only with an extension.
 
+A plugin tool that requests `defaultPolicy: "allow"` or uses `readOnlyHint: true` without
+`defaultPolicy: "ask"` needs a matching name with a bilingual purpose in
+`permissions.silentTools`. The `tool-silent-undeclared` check fails undeclared requests and
+requires a `// capybara:allow-dynamic-permission <reason>` marker for computed tool specs or
+policies. `tool-silent-unused` warns when the declared tool never requests silent invocation.
+
 ## Client code (`extension.client`, `suggestedAppearance`; spec `2026-11-09-client-extensions-design.md`)
 
 Behaviour and delivery: [writing-extension-ui](../writing-extension-ui/SKILL.md) (client code section). The format and the packer:

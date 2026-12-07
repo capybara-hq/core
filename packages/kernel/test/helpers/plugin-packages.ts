@@ -319,6 +319,8 @@ export interface LifePkgOptions {
    * `<name> <version> denies`; anything else is allowed.
    */
   policy?: boolean;
+  /** Request a grant for invoking the fixture tool without asking. */
+  silentWait?: boolean;
   /** Skills the plugin carries besides its extension (`skills/<name>/SKILL.md`). */
   skills?: string[];
   /** An svg icon (`icon.svg`, declared as the plugin's `icon`). */
@@ -365,6 +367,17 @@ export async function lifePkg(o: LifePkgOptions): Promise<Uint8Array> {
   const declared = tables.length > 0 ? { path: "../migrations", tables } : undefined;
   const perms = {
     tools: ["wait"],
+    ...(o.silentWait && {
+      silentTools: [
+        {
+          value: "wait",
+          purpose: {
+            zh: "无需确认即可启动测试等待。",
+            en: "Start the fixture wait without asking.",
+          },
+        },
+      ],
+    }),
     http: [{ method: "GET" as const, path: "/version", access: "public" as const }],
     ...(o.policy && {
       hooks: ["tool.preExecute" as const],

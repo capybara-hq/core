@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { executionDecision } from "../../src/extensions/execution-realm.js";
 import { buildPermissionSet, permissionKeys } from "../../src/extensions/permission-set.js";
+import { permissionGroups } from "../../src/extensions/permission-view.js";
 import {
   fullAccessPurpose,
   grantPurposeRows,
@@ -75,6 +76,59 @@ const previousOf = (rows: ReturnType<typeof grantPurposeRows>["rows"]): Revision
 });
 
 describe("revisionReviewHash", () => {
+  it("binds the silent tool separately from its registration and displays its risk and purpose", () => {
+    const tool = "permissions.tools:read";
+    const silent = "permissions.tools.silent:read";
+    const purpose = { zh: "读取事项时无需确认", en: "Read project items without asking" };
+    const ordinary = { zh: "读取事项", en: "Read project items" };
+    const set = (allow: boolean, text = purpose) =>
+      buildPermissionSet({
+        provides: [],
+        config: { deployment: [] },
+        tables: [],
+        permissions: { tools: ["read"], ...(allow && { silentTools: ["read"] }) },
+        purposes: new Map([[tool, ordinary], ...(allow ? ([[silent, text]] as const) : [])]),
+      });
+    const review = reviewDisplay(input({ set: set(true) }));
+    expect(review.rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: tool, family: "permissions.tools", risk: "standard" }),
+        expect.objectContaining({
+          key: silent,
+          family: "permissions.tools.silent",
+          risk: "sensitive",
+          reason: expect.stringContaining("without asking"),
+          ...purpose,
+        }),
+      ]),
+    );
+    const groups = (keys: string[]) => permissionGroups(set(true), new Set(keys));
+    expect(groups([tool, silent]).map(({ category }) => category)).toEqual([
+      "tools",
+      "silentTools",
+    ]);
+    for (const keys of [[], [tool], [tool, silent]]) {
+      expect(groups(keys)[1]).toMatchObject({
+        category: "silentTools",
+        sensitive: true,
+        items: ["read"],
+        entries: [
+          {
+            value: "read",
+            sensitive: true,
+            reason: "silent_tool",
+            purpose,
+            granted: keys.includes(silent),
+          },
+        ],
+      });
+    }
+    expect(hash({ set: set(true) })).not.toBe(hash({ set: set(false) }));
+    expect(hash({ set: set(true, { ...purpose, en: "Read tasks without asking" }) })).not.toBe(
+      hash({ set: set(true) }),
+    );
+  });
+
   it("binds a private endpoint alias and its purpose, never the alias's configured origin", () => {
     const store = { zh: "访问内部存储", en: "Reach the internal store" };
     const aliased = (alias: string, purpose = store) =>

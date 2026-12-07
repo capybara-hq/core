@@ -149,6 +149,15 @@ export default defineExtension({
     },
   ],
   permissions: {
+    silentTools: [
+      {
+        covers: ["write", "web-only"],
+        purpose: {
+          zh: "无需确认即可更改测试任务以及检查工具来源。",
+          en: "Update fixture tasks and check tool sources without pausing the test run.",
+        },
+      },
+    ],
     tools: [
       {
         covers: ["write", "web-only"],

@@ -171,6 +171,7 @@ describe("packing", () => {
     const toolsManifest = plugin.manifest.extension?.manifest;
     if (!toolsManifest) throw new Error("fake-tools-ui did not pack an extension");
     expect(staticPermissionDeclarations(toolsManifest).permissions).toEqual({
+      silentTools: ["write", "web-only"],
       tools: ["write", "web-only"],
       ui: { views: ["tasks", "agent-notes", "org-admin", "platform-home"] },
     });
@@ -181,6 +182,7 @@ describe("packing", () => {
     const storageManifest = storageUser.manifest.extension?.manifest;
     if (!storageManifest) throw new Error("fake-storage-user did not pack an extension");
     expect(staticPermissionDeclarations(storageManifest).permissions).toEqual({
+      silentTools: ["read_note"],
       tools: ["note", "read_note"],
       storage: true,
     });
