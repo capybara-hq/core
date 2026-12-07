@@ -253,11 +253,11 @@ const configFields = z
   )
   .max(1000);
 
-const inlineString = z.union([
-  z.string(),
+const purposeString = z.union([
   z.strictObject({ value: z.string(), purpose: permissionPurpose }),
   z.strictObject({ covers: z.array(z.string()).min(1), purpose: permissionPurpose }),
 ]);
+const inlineString = z.union([z.string(), ...purposeString.options]);
 
 const configSchemaJson = z
   .record(z.string(), z.unknown())
@@ -276,6 +276,7 @@ const staticExtensionManifest = z.strictObject({
   requires: z.array(inlineString),
   optional: z.array(inlineString),
   permissions: z.looseObject({
+    silentTools: z.array(purposeString).optional(),
     fullAccess: z
       .strictObject({ rawEgress: z.strictObject({ purpose: permissionPurpose }).optional() })
       .optional(),

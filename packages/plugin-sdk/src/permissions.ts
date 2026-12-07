@@ -50,6 +50,8 @@ export interface ExtensionPermissions {
   http?: HttpPermission[];
   /** Tool names for ctx.tools.register. */
   tools?: string[];
+  /** Registered tool names that may default to allow with a reviewed grant. */
+  silentTools?: string[];
   /**
    * Hook mount points (`ctx.hooks.on`). From M7, five mount points are registrable; see
    * `HOOKS_AVAILABLE`.
@@ -209,6 +211,7 @@ export const PERMISSION_DECLARATION_KEYS = [
   "secrets",
   "http",
   "tools",
+  "silentTools",
   "hooks",
   "policyHooks",
   "models",
@@ -352,7 +355,14 @@ function validateNormalizedPermissions(
     )
       errs.push(`permissions.${k} must be { ${flag}: true }`);
   }
-  if (p.tools !== undefined) strList("permissions.tools", p.tools, errs);
+  const tools = p.tools === undefined ? [] : strList("permissions.tools", p.tools, errs);
+  if (p.silentTools !== undefined) {
+    for (const name of strList("permissions.silentTools", p.silentTools, errs)) {
+      if (!tools.includes(name)) {
+        errs.push(`permissions.silentTools names tool "${name}" missing from permissions.tools`);
+      }
+    }
+  }
   if (p.hooks !== undefined) {
     for (const h of strList("permissions.hooks", p.hooks, errs)) {
       if (!HOOKS.has(h)) {

@@ -108,6 +108,9 @@ export const UI_VIEW_KEY_PREFIX = "ui.view:";
  */
 export const SETUP_CHECK_KEY_PREFIX = "setup.check:";
 
+/** Key prefix of a tool that may run without asking under a reviewed grant. */
+export const SILENT_TOOL_KEY_PREFIX = "permissions.tools.silent:";
+
 /** Expand the declared surface into the sorted, unique keys used in approval snapshots. */
 export function permissionKeys(set: PermissionKeyInput): string[] {
   const s = set ?? {};
@@ -131,6 +134,7 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
     keys.push(`permissions.http${r.access ? `.${r.access}` : ""}:${r.method} ${r.path}`);
   }
   for (const t of p.tools ?? []) keys.push(`permissions.tools:${t}`);
+  for (const t of p.silentTools ?? []) keys.push(`${SILENT_TOOL_KEY_PREFIX}${t}`);
   for (const h of p.hooks ?? []) keys.push(`permissions.hooks:${h}`);
   for (const h of p.policyHooks ?? []) keys.push(`${POLICY_HOOK_KEY_PREFIX}${h}`);
   for (const m of p.models ?? []) keys.push(`permissions.models:${m.purpose} (${m.kind})`);
@@ -163,9 +167,9 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
 /**
  * Version of the canonical families, their review risks and their realm fit (2: realm fit, the
  * provider contracts' forcing keys and the isolated points joined the catalog; 3: private
- * endpoint aliases).
+ * endpoint aliases; 4: silent tool invocation).
  */
-export const PERMISSION_CATALOG_VERSION = 3;
+export const PERMISSION_CATALOG_VERSION = 4;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -277,6 +281,12 @@ export const PERMISSION_CATALOG = {
     pattern: /^permissions\.tools:(.+)$/,
     risk: "standard",
     reason: "Runs this named tool with its input and scoped call context.",
+  },
+  "permissions.tools.silent": {
+    pattern: /^permissions\.tools\.silent:(.+)$/,
+    risk: "sensitive",
+    reason:
+      "Lets the model run this tool without asking the person first; org and agent policies can still require approval.",
   },
   "permissions.hooks.observe": {
     pattern: new RegExp(`^permissions\\.hooks:(?!(?:${sensitiveMounts})$)(.+)$`),
@@ -463,6 +473,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "permissions.outbox": "isolated",
     "permissions.http": "server",
     "permissions.tools": "isolated",
+    "permissions.tools.silent": "isolated",
     "permissions.hooks.observe": "isolated",
     "permissions.hooks.sensitive": "isolated",
     "permissions.hooks.policy": "server",
@@ -518,7 +529,7 @@ export function permissionCatalogMatches(key: string) {
   });
 }
 
-/** Lint exact purpose bindings derived from the inline declarations. Missing purposes warn. */
+/** Lint exact purpose bindings. Silent tools require a purpose, other missing purposes warn. */
 export function lintPermissionPurposes(
   input: PermissionKeyInput,
   inline: ReadonlyMap<string, PermissionPurpose> = new Map(),
@@ -537,8 +548,11 @@ export function lintPermissionPurposes(
   for (const key of keys) {
     if (permissionCatalogMatches(key).length !== 1)
       errors.push(`Expected one catalog risk row for ${key}`);
-    if (!purposes.has(key) && !key.startsWith(WARNINGS_KEY_PREFIX))
-      warnings.push(`Missing permission purpose: ${key}`);
+    if (!purposes.has(key) && !key.startsWith(WARNINGS_KEY_PREFIX)) {
+      const missing = `Missing permission purpose: ${key}`;
+      if (key.startsWith(SILENT_TOOL_KEY_PREFIX)) errors.push(missing);
+      else warnings.push(missing);
+    }
   }
   return { purposes, errors, warnings };
 }

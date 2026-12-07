@@ -548,6 +548,87 @@
             "permissions": {
               "type": "object",
               "properties": {
+                "silentTools": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "value": {
+                            "type": "string"
+                          },
+                          "purpose": {
+                            "type": "object",
+                            "properties": {
+                              "zh": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024,
+                                "pattern": "\\S"
+                              },
+                              "en": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024,
+                                "pattern": "\\S"
+                              }
+                            },
+                            "required": [
+                              "zh",
+                              "en"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "value",
+                          "purpose"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "covers": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "purpose": {
+                            "type": "object",
+                            "properties": {
+                              "zh": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024,
+                                "pattern": "\\S"
+                              },
+                              "en": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024,
+                                "pattern": "\\S"
+                              }
+                            },
+                            "required": [
+                              "zh",
+                              "en"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "covers",
+                          "purpose"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
                 "fullAccess": {
                   "type": "object",
                   "properties": {

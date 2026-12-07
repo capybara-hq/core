@@ -6,11 +6,16 @@ import {
   type ExtensionManifest,
   HOST_PROVIDED_PACKAGES,
   isSafePackagePath,
+  lintPermissionPurposes,
+  PERMISSION_REALM_FIT,
   type PluginManifest,
   parsePluginManifest,
+  permissionCatalogMatches,
+  permissionKeys,
   type StaticExtensionManifest,
   secret,
   staticManifestOf,
+  staticPermissionDeclarations,
   validatePluginPackageJsonFor,
 } from "../src/index.js";
 
@@ -36,6 +41,86 @@ const demo = (): StaticExtensionManifest => ({
   optional: [],
   permissions: { tools: ["write"] },
   config: { deployment: [] },
+});
+
+describe("silent tool permissions", () => {
+  const purpose = {
+    zh: "无需确认即可读取项目事项",
+    en: "Reads project items without asking each time",
+  };
+
+  it("preserves the reviewed purpose and emits one independent key per tool", () => {
+    const tools = ["read", "search"];
+    const manifest = defineExtension({
+      name: "demo-plugin",
+      version: "1.2.3",
+      sdk: "^0.1.0-rc.0",
+      provides: [],
+      permissions: {
+        tools: [{ covers: tools, purpose }],
+        silentTools: [{ covers: tools, purpose }],
+      },
+      setup() {},
+    });
+    expect(manifest.permissions?.silentTools).toEqual(tools);
+    const packed = extensionPlugin(staticManifestOf(manifest));
+    if (!packed.extension) throw new Error("Expected an extension in the packed manifest");
+    const declarations = staticPermissionDeclarations(packed.extension.manifest);
+    const key = "permissions.tools.silent:read";
+    expect(permissionKeys(declarations)).toEqual([
+      "permissions.tools.silent:read",
+      "permissions.tools.silent:search",
+      "permissions.tools:read",
+      "permissions.tools:search",
+    ]);
+    expect(permissionCatalogMatches(key)).toEqual([
+      expect.objectContaining({
+        family: "permissions.tools.silent",
+        risk: "sensitive",
+        declaration: "read",
+      }),
+    ]);
+    expect(permissionCatalogMatches("permissions.tools:read")).toEqual([
+      expect.objectContaining({ family: "permissions.tools" }),
+    ]);
+    expect(PERMISSION_REALM_FIT["permissions.tools.silent"]).toBe("isolated");
+    const lint = lintPermissionPurposes(declarations, declarations.purposes);
+    expect(lint.purposes.get(key)).toEqual(purpose);
+    expect(lint.errors).toEqual([]);
+    expect(lint.warnings).toEqual([]);
+    expect(lintPermissionPurposes(declarations).errors).toContain(
+      `Missing permission purpose: ${key}`,
+    );
+  });
+
+  it("rejects a silent declaration whose tool is absent", () => {
+    expect(() =>
+      extensionPlugin({
+        ...demo(),
+        permissions: { tools: ["write"], silentTools: [{ value: "read", purpose }] },
+      }),
+    ).toThrow(/read.*permissions\.tools/);
+  });
+
+  it.each(["write", { value: "write" }, { value: "write", purpose: { zh: "", en: "Read" } }])(
+    "rejects silent declarations without a bilingual purpose",
+    (row) => {
+      const manifest = demo();
+      const result = parsePluginManifest({
+        schemaVersion: 1,
+        name: manifest.name,
+        version: manifest.version,
+        publisher: "Acme",
+        description: "A demo plugin",
+        extension: {
+          entry: "./dist/index.mjs",
+          manifest: { ...manifest, permissions: { tools: ["write"], silentTools: [row] } },
+        },
+      });
+      expect(result).toHaveProperty("errors");
+      if ("errors" in result) expect(result.errors.join("\n")).toContain("permissions.silentTools");
+    },
+  );
 });
 
 const pkg = (over: Record<string, unknown> = {}): Record<string, unknown> => ({

@@ -54,6 +54,7 @@ export interface ExtensionPermissionDeclarations
 
 interface DeclaredLists {
   tools?: PermissionDeclaration<string>[];
+  silentTools?: PermissionDeclaration<string>[];
   hooks?: PermissionDeclaration<NonNullable<ExtensionPermissions["hooks"]>[number]>[];
   policyHooks?: PermissionDeclaration<NonNullable<ExtensionPermissions["policyHooks"]>[number]>[];
   network?: PermissionDeclaration<string>[];
@@ -149,6 +150,7 @@ export function expandPermissionList(
 const LIST_PATHS = [
   ["http"],
   ["tools"],
+  ["silentTools"],
   ["hooks"],
   ["policyHooks"],
   ["models"],
@@ -229,6 +231,17 @@ export function normalizePermissionDeclarations(input: unknown): {
         });
       if (form === "list") {
         if (value === undefined) continue;
+        if (
+          field === "silentTools" &&
+          Array.isArray(value) &&
+          value.some(
+            (row: unknown) =>
+              !isPermissionRecord(row) ||
+              (!Object.hasOwn(row, "value") && !Object.hasOwn(row, "covers")),
+          )
+        ) {
+          errors.push(`${label} entries need value or covers with nonempty zh/en purpose text`);
+        }
         const expanded = expandPermissionList(value, label, errors, (member, purpose) =>
           capture([member], purpose),
         );
