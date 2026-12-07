@@ -652,15 +652,7 @@ function seededSuper(page: SuperAdminPage): QueryClient {
                     permissions: {
                       ...ext.manifest.permissions,
                       tools: permissionTools,
-                      silentTools: [
-                        {
-                          covers: permissionTools,
-                          purpose: {
-                            en: "Read model details while configuring an agent.",
-                            zh: "配置智能体时读取模型详情。",
-                          },
-                        },
-                      ],
+                      silentTools: permissionTools,
                     },
                   },
                 },
