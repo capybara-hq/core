@@ -257,10 +257,8 @@ it("revokes silent invocation on both replicas without interrupting the admitted
       orgId: r.orgId,
       plugin: REVOCATION_FIXTURE,
       tool: name,
-      revoke: async () => {
-        await r.revocations.revokeKeys(r.revision, [permission], { accountId: account.id });
-        await expect.poll(async () => (await tool(r.siblingTools)).defaultPolicy).toBe("ask");
-      },
+      revoke: () => r.revocations.revokeKeys(r.revision, [permission], { accountId: account.id }),
+      readDefaultPolicy: async () => (await tool(r.siblingTools)).defaultPolicy,
     });
     expect(startedTools).toEqual([name]);
   } finally {

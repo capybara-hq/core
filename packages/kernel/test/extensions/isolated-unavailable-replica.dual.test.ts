@@ -334,10 +334,9 @@ it("uses the same reviewed silent invocation policy for isolated registrations",
       orgId: r.orgId,
       plugin: name,
       tool: spec.name,
-      revoke: async () => {
-        await primary.get(ExtensionRevocations).revokeKeys(revision, [key], { accountId: null });
-        await expect.poll(async () => (await resolved(siblingRegistry)).defaultPolicy).toBe("ask");
-      },
+      revoke: () =>
+        primary.get(ExtensionRevocations).revokeKeys(revision, [key], { accountId: null }),
+      readDefaultPolicy: async () => (await resolved(siblingRegistry)).defaultPolicy,
     });
     expect(toolHandler).toHaveBeenCalledTimes(1);
   } finally {
