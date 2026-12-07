@@ -1,14 +1,18 @@
 import { createHash } from "node:crypto";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { MergedBootstrapManifest } from "../../src/extensions/bootstrap-extra.js";
 import {
+  type BootstrapReview,
   type BootstrapReviewEntry,
+  BootstrapReviewService,
   type BootstrapRevisionInput,
+  BootstrapStartGateError,
   bootstrapBatchHash,
   bootstrapRevisionDisplay,
   classifyBootstrapArchive,
   integrityHex,
+  preseedReviewReport,
 } from "../../src/extensions/bootstrap-review.js";
 import type { DesiredExtension } from "../../src/extensions/installs.js";
 import {
@@ -18,6 +22,7 @@ import {
 } from "../../src/extensions/isolated/tier.js";
 import { readExtensionPackage } from "../../src/extensions/package.js";
 import type { RevisionGrant } from "../../src/extensions/revision-grants.js";
+import { createLogger } from "../../src/log.js";
 import { pluginTgz, tgz } from "../helpers/plugin-packages.js";
 
 /**
@@ -289,6 +294,171 @@ describe("classifying a git pin's tree", () => {
     ]);
     expect(await classifyBootstrapArchive(git, broken, 1 << 24)).toMatchObject({
       kind: "unavailable",
+    });
+  });
+});
+
+describe("#1602: incomplete review vs stale preseed reporting", () => {
+  const preseeded = [`bootstrap:v1:${"f".repeat(64)}`];
+
+  function makeReview(
+    entries: BootstrapReviewEntry[],
+    complete = entries.every((e) => e.status !== "unavailable"),
+  ): BootstrapReview {
+    return {
+      hash: bootstrapBatchHash("available", entries),
+      host: "available",
+      entries,
+      complete,
+    };
+  }
+
+  function stubService(review: BootstrapReview, approvedReviews: readonly string[]) {
+    const logs: Record<string, unknown>[] = [];
+    const logger = createLogger("info", { write: (line) => logs.push(JSON.parse(line)) });
+    const config = {
+      get: () => ({
+        bootstrap: { approvedReviews },
+        extensionPermissions: { autoApprove: false },
+      }),
+    };
+    const approvals = { startGate: async () => ({ missingRequired: [] }) };
+    const service = new BootstrapReviewService(
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      approvals as never,
+      {} as never,
+      config as never,
+      logger,
+    );
+    vi.spyOn(service, "collect").mockResolvedValue([]);
+    vi.spyOn(service, "review").mockResolvedValue(review);
+    return { service, logs };
+  }
+
+  it("reports an incomplete review with unavailable pin names instead of a stale preseed", () => {
+    const rev = makeReview([
+      entry({ name: "alpha", status: "granted", serving: true }),
+      entry({ name: "beta", required: false, status: "unavailable", problem: "not stored" }),
+      entry({ name: "gamma", required: false, status: "unavailable", problem: "not stored" }),
+    ]);
+    const report = preseedReviewReport(rev, preseeded, { pending: false, missingRequired: false });
+    expect(report).toMatchObject({
+      reason: "incomplete",
+      level: "info",
+      fields: {
+        preseeded,
+        unavailable: ["beta", "gamma"],
+        command: "capybara bootstrap review",
+      },
+    });
+    expect(report?.message).toContain("incomplete");
+    expect(report?.message).toContain("beta, gamma");
+    expect(report?.message).not.toContain("stale");
+    expect(report?.fields).not.toHaveProperty("hash");
+  });
+
+  it("warns on an incomplete review when approvals are pending or required pins are missing", () => {
+    const rev = makeReview([
+      entry({ name: "alpha", required: true, status: "unavailable", problem: "not stored" }),
+    ]);
+    const report = preseedReviewReport(rev, preseeded, { pending: false, missingRequired: true });
+    expect(report?.reason).toBe("incomplete");
+    expect(report?.level).toBe("warn");
+    expect(report?.fields.unavailable).toEqual(["alpha"]);
+  });
+
+  it("reports a stale preseed with the current hash and approve command when the review is complete", () => {
+    const rev = makeReview([entry({ name: "alpha", status: "approvable" })]);
+    const report = preseedReviewReport(rev, preseeded, { pending: true, missingRequired: true });
+    expect(report).toMatchObject({
+      reason: "stale",
+      level: "warn",
+      fields: {
+        preseeded,
+        hash: rev.hash,
+        command: `capybara bootstrap approve --review-hash ${rev.hash}`,
+      },
+    });
+    expect(report?.message).toContain("the preseed is stale");
+    expect(report?.fields).not.toHaveProperty("unavailable");
+  });
+
+  it("returns undefined when no preseed is configured or the complete hash matches", () => {
+    const rev = makeReview([entry({ name: "alpha", status: "granted", serving: true })]);
+    expect(
+      preseedReviewReport(rev, [], { pending: false, missingRequired: false }),
+    ).toBeUndefined();
+    expect(
+      preseedReviewReport(rev, [rev.hash], { pending: false, missingRequired: false }),
+    ).toBeUndefined();
+  });
+
+  it("atStart logs incomplete review (not stale preseed) when optional pins are unavailable offline", async () => {
+    const rev = makeReview([
+      entry({ name: "alpha", required: true, status: "granted", serving: true }),
+      entry({ name: "optional-kept", required: false, status: "unavailable" }),
+    ]);
+    const { service, logs } = stubService(rev, preseeded);
+    const result = await service.atStart({ declared: false, enforce: true });
+    expect(result?.missingRequired).toEqual([]);
+    expect(result?.unavailable).toEqual(["optional-kept"]);
+    expect(result?.command).toBe("capybara bootstrap review");
+    expect(logs.find((l) => String(l.msg).includes("stale"))).toBeUndefined();
+    expect(logs.find((l) => String(l.msg).includes("incomplete"))).toMatchObject({
+      level: "info",
+      preseeded,
+      unavailable: ["optional-kept"],
+      command: "capybara bootstrap review",
+    });
+  });
+
+  it("atStart enforces and lists unavailable pins when a required pin is unavailable offline", async () => {
+    const rev = makeReview([entry({ name: "req-missing", required: true, status: "unavailable" })]);
+    const { service, logs } = stubService(rev, preseeded);
+    let caught: unknown;
+    try {
+      await service.atStart({ declared: false, enforce: true });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(BootstrapStartGateError);
+    const gateErr = caught as BootstrapStartGateError;
+    expect(gateErr.gate).toMatchObject({
+      missingRequired: ["req-missing@1.0.0"],
+      unavailable: ["req-missing"],
+      command: "capybara bootstrap review",
+    });
+    expect(gateErr.message).toContain("incomplete (unavailable: req-missing)");
+    expect(gateErr.message).toContain("capybara bootstrap review");
+    expect(logs.find((l) => String(l.msg).includes("stale"))).toBeUndefined();
+    expect(logs.find((l) => String(l.msg).includes("incomplete"))).toMatchObject({
+      level: "warn",
+      unavailable: ["req-missing"],
+      command: "capybara bootstrap review",
+    });
+    expect(logs.find((l) => String(l.msg).includes("missing required approval"))).toMatchObject({
+      level: "error",
+      missingRequired: ["req-missing@1.0.0"],
+      unavailable: ["req-missing"],
+      command: "capybara bootstrap review",
+    });
+  });
+
+  it("atStart still logs a stale preseed with the batch hash when the review is complete", async () => {
+    const rev = makeReview([entry({ name: "alpha", required: true, status: "approvable" })]);
+    const { service, logs } = stubService(rev, preseeded);
+    const result = await service.atStart({ declared: false, enforce: false });
+    expect(result?.hash).toBe(rev.hash);
+    expect(result?.unavailable).toBeUndefined();
+    expect(result?.command).toBe(`capybara bootstrap approve --review-hash ${rev.hash}`);
+    expect(logs.find((l) => String(l.msg).includes("the preseed is stale"))).toMatchObject({
+      level: "warn",
+      preseeded,
+      hash: rev.hash,
+      command: `capybara bootstrap approve --review-hash ${rev.hash}`,
     });
   });
 });

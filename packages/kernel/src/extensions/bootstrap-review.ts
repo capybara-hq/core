@@ -179,6 +179,8 @@ export interface BootstrapStartGate {
    * (a full-access realm): `--restore` on the approve command restores them.
    */
   revoked?: { name: string; version: string; keys: string[] }[];
+  /** Pin names whose archives could not be read, when the review is incomplete. */
+  unavailable?: string[];
   /** The batch hash to approve, when the review is complete. */
   hash?: string;
   /** The command that clears it. */
@@ -204,11 +206,69 @@ export class BootstrapStartGateError extends Error {
       `The kernel does not serve: required extension revisions have no serving grant (${gate.missingRequired.join(", ")}). ${
         gate.hash !== undefined
           ? `Review the bootstrap batch ${gate.hash} with \`capybara bootstrap review\`, then run \`${gate.command}\``
-          : `Run \`${gate.command}\` (some archives could not be read) and approve the batch it shows`
+          : `The review is incomplete${gate.unavailable?.length ? ` (unavailable: ${gate.unavailable.join(", ")})` : ""}; run \`${gate.command}\` and approve the batch it shows`
       }; a required install whose grant was revoked needs a new review in the admin console or \`capybara extensions approve <name> --review-hash <hash>\`.`,
     );
     this.name = "BootstrapStartGateError";
   }
+}
+
+export interface PreseedReviewReport {
+  reason: "incomplete" | "stale";
+  level: "warn" | "info";
+  message: string;
+  fields: {
+    preseeded: readonly string[];
+    hash?: string;
+    unavailable?: string[];
+    command: string;
+  };
+}
+
+function unavailablePinNames(review: Pick<BootstrapReview, "entries">): string[] {
+  return review.entries.filter((e) => e.status === "unavailable").map((e) => e.name);
+}
+
+/**
+ * Diagnostic emitted by {@link BootstrapReviewService.atStart} when `bootstrap.approvedReviews`
+ * is configured but cannot be applied: distinguishes an incomplete offline review (naming the
+ * unavailable pins) from a genuine stale preseed whose complete batch hash does not match.
+ */
+export function preseedReviewReport(
+  review: Pick<BootstrapReview, "complete" | "hash" | "entries">,
+  preseeded: readonly string[],
+  state: { pending: boolean; missingRequired: boolean },
+): PreseedReviewReport | undefined {
+  if (preseeded.length === 0) return undefined;
+  const level = state.pending || state.missingRequired ? "warn" : "info";
+  if (!review.complete) {
+    const unavailable = unavailablePinNames(review);
+    const listed = unavailable.length > 0 ? ` (unavailable: ${unavailable.join(", ")})` : "";
+    return {
+      reason: "incomplete",
+      level,
+      message: `bootstrap review: the start-time review is incomplete${listed}; bootstrap.approvedReviews could not be checked and nothing was approved from it`,
+      fields: {
+        preseeded,
+        unavailable,
+        command: "capybara bootstrap review",
+      },
+    };
+  }
+  if (!preseeded.includes(review.hash)) {
+    return {
+      reason: "stale",
+      level,
+      message:
+        "bootstrap review: no hash in bootstrap.approvedReviews matches this deployment's review; the preseed is stale and nothing was approved from it",
+      fields: {
+        preseeded,
+        hash: review.hash,
+        command: `capybara bootstrap approve --review-hash ${review.hash}`,
+      },
+    };
+  }
+  return undefined;
 }
 
 export class BootstrapReviewError extends Error {
@@ -791,10 +851,7 @@ export class BootstrapReviewService {
     if (!review.complete) {
       throw new BootstrapReviewError(
         "incomplete",
-        `Some archives could not be read (${review.entries
-          .filter((e) => e.status === "unavailable")
-          .map((e) => e.name)
-          .join(", ")}): put them in the bootstrap directory (bootstrap.dir) and review again`,
+        `Some archives could not be read (${unavailablePinNames(review).join(", ")}): put them in the bootstrap directory (bootstrap.dir) and review again`,
       );
     }
     if (review.hash !== hash) {
@@ -1084,20 +1141,18 @@ export class BootstrapReviewService {
         });
         // read again: a granted entry's serving follows its recorded grant
         review = await this.review(inputs);
-      } else if (preseeded.length > 0 && !preseeded.includes(review.hash)) {
-        // A preseed that matches nothing is never silent (plan task 1.3f): a warning while
-        // something is pending or required is missing, else a note (nothing left to approve)
-        const missing = (await this.gate(review)).missingRequired.length > 0;
-        this.log[pending() || missing ? "warn" : "info"](
-          "bootstrap review: no hash in bootstrap.approvedReviews matches this deployment's review; the preseed is stale and nothing was approved from it",
-          {
-            preseeded,
-            ...(review.complete && { hash: review.hash }),
-            command: review.complete
-              ? `capybara bootstrap approve --review-hash ${review.hash}`
-              : "capybara bootstrap review",
-          },
-        );
+      } else if (preseeded.length > 0 && (!review.complete || !preseeded.includes(review.hash))) {
+        // A preseed that cannot be applied is never silent (plan task 1.3f): distinguish an
+        // incomplete offline review from a stale preseed. Warn while something is pending or
+        // required is missing, else log a note (nothing left to approve).
+        const missingRequired = (await this.gate(review)).missingRequired.length > 0;
+        const report = preseedReviewReport(review, preseeded, {
+          pending: pending(),
+          missingRequired,
+        });
+        if (report) {
+          this.log[report.level](report.message, report.fields);
+        }
       }
       const replacing = review.entries.filter((e) => e.replaces !== undefined);
       if (replacing.length > 0) {
@@ -1140,6 +1195,7 @@ export class BootstrapReviewService {
         this.log.error("missing required approval: the kernel refuses to serve", {
           missingRequired: gate.missingRequired,
           ...(gate.hash !== undefined && { hash: gate.hash }),
+          ...(gate.unavailable !== undefined && { unavailable: gate.unavailable }),
           command: gate.command,
         });
         throw new BootstrapStartGateError(gate);
@@ -1195,6 +1251,7 @@ export class BootstrapReviewService {
         version: e.version,
         keys: e.revocations?.disabledKeys ?? [],
       }));
+    const unavailable = unavailablePinNames(review);
     // the restore names exactly the entries it lists, never another plugin's revocations
     const command = review.complete
       ? `capybara bootstrap approve --review-hash ${review.hash}${revoked.length > 0 ? ` --restore ${revoked.map((r) => r.name).join(",")}` : ""}`
@@ -1202,6 +1259,7 @@ export class BootstrapReviewService {
     return {
       missingRequired: [...missing].sort(),
       ...(revoked.length > 0 && { revoked }),
+      ...(!review.complete && unavailable.length > 0 && { unavailable }),
       ...(review.complete && { hash: review.hash }),
       command,
     };
