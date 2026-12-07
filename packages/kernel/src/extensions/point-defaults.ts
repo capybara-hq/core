@@ -112,6 +112,9 @@ export class ExtensionPointDefaults {
     orgId: string,
     point: string,
   ): Promise<{ providers: PointProvider<T>[]; failed: Set<string> }> {
+    if (point === "context" && this.registry.list(point).length === 0) {
+      return { providers: [], failed: new Set() };
+    }
     const { candidates, failed } = await this.candidates(orgId, point);
     return {
       providers: candidates.map((c) => ({

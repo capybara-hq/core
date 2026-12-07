@@ -93,9 +93,7 @@ export class PluginContextService {
     let denied: Set<string>;
     try {
       [found, denied] = await Promise.all([
-        registered.length === 0
-          ? { providers: [], failed: new Set<string>() }
-          : this.points.providersFor<ContextProvider>(input.orgId, "context"),
+        this.points.providersFor<ContextProvider>(input.orgId, "context"),
         this.availability.orgDenials(input.orgId, "context"),
       ]);
     } catch (err) {
