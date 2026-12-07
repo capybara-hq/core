@@ -6,6 +6,9 @@ import { ClientAccess } from "./client-access.service.js";
 /** The route prefix, as the raw request path starts with it. */
 const PREFIX = "/api/v1/client/";
 
+/** The build id (package sha256) of a path the access check accepted: its second segment. */
+const buildOf = (path: string): string => path.slice(PREFIX.length).split("/")[1] ?? "";
+
 /** A build's files never change (the package sha256 is in the URL); only its viewers may cache them. */
 const IMMUTABLE_PRIVATE = "private, max-age=31536000, immutable";
 
@@ -25,6 +28,9 @@ const IMMUTABLE_PRIVATE = "private, max-age=31536000, immutable";
  * `Cross-Origin-Resource-Policy: same-origin`, the content type of the file's kind
  * (`text/javascript`, `text/css; charset=utf-8`, the asset type), and for an SVG asset
  * `Content-Security-Policy: default-src 'none'; sandbox`.
+ *
+ * Serving a build's entry records the account's first load of that build
+ * ({@link ClientAccess.recordEntryLoad}; browser kill containment design §5.1).
  */
 @Controller("api/v1/client")
 export class ClientDeliveryController {
@@ -53,6 +59,8 @@ export class ClientDeliveryController {
     if (f.contentType === "image/svg+xml") {
       reply.header("content-security-policy", "default-src 'none'; sandbox");
     }
+    // who ran the build: its entry is what loads its code (a kill's exposure report reads it)
+    if (f.entry) await this.access.recordEntryLoad(p.account.id, buildOf(path));
     await reply.send(Buffer.from(f.data.buffer, f.data.byteOffset, f.data.byteLength));
   }
 }

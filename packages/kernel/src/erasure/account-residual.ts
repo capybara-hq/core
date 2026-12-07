@@ -28,6 +28,7 @@ const direct: readonly [OrgTable, string][] = [
   ["channel_connections", "created_by"],
   ["channel_deliveries", "pending_thread_account_id"],
   ["channel_threads", "account_id"],
+  ["client_build_loads", "account_id"],
   ["component_org_switches", "updated_by"],
   ["connector_tool_account_policies", "account_id"],
   ["connectors", "created_by"],

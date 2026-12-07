@@ -2715,6 +2715,7 @@ export interface KernelDatabase {
   platform_notices: PlatformNoticesTable;
   plugin_effect_work: PluginEffectWorkTable;
   extension_client_builds: ExtensionClientBuildsTable;
+  client_build_loads: ClientBuildLoadsTable;
   extension_client_reports: ExtensionClientReportsTable;
   outbox: OutboxTable;
 }
@@ -2747,6 +2748,17 @@ export interface OutboxTable {
  * package sha256 (the build id). Paths are the manifest keys (`./dist/client/...`); the files live
  * in object storage under `deployment/<object_prefix>`.
  */
+/**
+ * 0248: the first time an account loaded a client build's entry (browser kill containment design
+ * §5.1): who ran a build, for a kill's exposure report. Deployment data, no org_id.
+ */
+export interface ClientBuildLoadsTable {
+  account_id: string;
+  /** The build: `extension_client_builds.package_sha256`. */
+  build: string;
+  first_loaded_at: Generated<Date>;
+}
+
 export interface ExtensionClientBuildsTable {
   package_sha256: string;
   plugin: string;
