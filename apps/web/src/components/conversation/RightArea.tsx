@@ -11,6 +11,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { replaceAddress } from "../../lib/address";
 import {
   abortRun,
   type BackgroundTaskView,
@@ -84,7 +85,7 @@ export function useRightArea(): {
     if (legacy) {
       url.searchParams.delete("subagent");
       url.hash = formatRightHash({ kind: "agents", id: legacy, transcript: true });
-      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+      replaceAddress(url.pathname + url.search + url.hash);
     }
     const read = () => {
       const t = parseRightHash(window.location.hash);
@@ -105,11 +106,7 @@ export function useRightArea(): {
     if (t === null || t.kind === "properties") setFull(false);
     setTarget(t);
     const { pathname, search } = window.location;
-    window.history.replaceState(
-      window.history.state,
-      "",
-      `${pathname}${search}${formatRightHash(t)}`,
-    );
+    replaceAddress(`${pathname}${search}${formatRightHash(t)}`);
   }, []);
   const open = useCallback(
     (t: RightTarget | null) => {

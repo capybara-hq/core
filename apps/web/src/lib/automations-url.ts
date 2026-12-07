@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "../i18n/navigation";
+import { replaceAddress } from "./address";
 import {
   AUTOMATIONS_PARAMS,
   AUTOMATIONS_VIEW_COOKIE,
@@ -18,7 +19,7 @@ import { cookieOf } from "./cookies";
 /**
  * The state of `/automations` (list or calendar, range, date, scope, the rules sheet; calendar
  * spec §4.1): held in state for an instant switch and written to the address with
- * `history.replaceState` (Next keeps its router's search params in step, as `useUrlParam` does),
+ * `replaceAddress` (Next's router follows the write, as for `useUrlParam`),
  * so a reload, Back and a shared link
  * show the same view. The tab and the range are also written to the `cap_automations_view` cookie,
  * which the server reads for the next document's first paint. `initial` is what `page.tsx` read
@@ -70,11 +71,7 @@ export function useAutomationsUrl(
       }
     }
     const search = q.toString();
-    window.history.replaceState(
-      window.history.state,
-      "",
-      url.pathname + (search === "" ? "" : `?${search}`) + hash,
-    );
+    replaceAddress(url.pathname + (search === "" ? "" : `?${search}`) + hash);
   };
   return [value, select];
 }
@@ -82,7 +79,7 @@ export function useAutomationsUrl(
 /**
  * The run panel's item in the address hash (`#run=…`, `#at=…`, `#day=…`; calendar spec §4.5), so a
  * reload keeps it. Read after mount (the server render has no hash) and on `hashchange`; written
- * with `history.replaceState`.
+ * with `replaceAddress`.
  */
 export function useRunPanelHash(): [RunPanelRef | null, (next: RunPanelRef | null) => void] {
   const [ref, setRef] = useState<RunPanelRef | null>(null);
@@ -96,7 +93,7 @@ export function useRunPanelHash(): [RunPanelRef | null, (next: RunPanelRef | nul
     setRef(next);
     const url = new URL(window.location.href);
     const hash = next === null ? "" : `#${refId(next)}`;
-    window.history.replaceState(window.history.state, "", url.pathname + url.search + hash);
+    replaceAddress(url.pathname + url.search + hash);
   };
   return [ref, select];
 }

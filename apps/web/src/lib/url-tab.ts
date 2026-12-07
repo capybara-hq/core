@@ -2,11 +2,12 @@
 
 import { useState } from "react";
 import { useSearchParams } from "../i18n/navigation";
+import { replaceAddress } from "./address";
 
 /**
  * A page's view state kept in one search param of the address (`?<name>=<value>`, none for
- * `none`): held in state for an instant switch and written with `history.replaceState` (Next
- * keeps its router's search params in step), so a reload or a shared link opens the same view.
+ * `none`): held in state for an instant switch and written with `replaceAddress` (Next's router
+ * follows the write), so a reload or a shared link opens the same view.
  * The state follows the address when it changes by a navigation too: a link to the bare page (the
  * sidebar's item) while another value is open goes back to `none`. `initial` is what the page's
  * server props read; `parse` reads the param.
@@ -31,7 +32,7 @@ export function useUrlParam<T extends string>(
     const url = new URL(window.location.href);
     if (next === none) url.searchParams.delete(name);
     else url.searchParams.set(name, next);
-    window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+    replaceAddress(url.pathname + url.search + url.hash);
   };
   return [value, select];
 }

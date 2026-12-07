@@ -3,6 +3,7 @@
 import { useToast } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useState } from "react";
+import { replaceAddress } from "./address";
 import { navigateBrowser } from "./browser";
 import { type ConnectorAuth, connectConnector } from "./connectors";
 import { useExternalAuth } from "./external-auth";
@@ -122,10 +123,6 @@ export function useConnectResultToast(): void {
     if (result === null) return;
     if (result.kind === "connected") toast.success(t("connected"));
     else toast.error(t.has(`error.${result.code}`) ? t(`error.${result.code}`) : t("unknown"));
-    window.history.replaceState(
-      window.history.state,
-      "",
-      `${window.location.pathname}${cleanedSearch}${window.location.hash}`,
-    );
+    replaceAddress(`${window.location.pathname}${cleanedSearch}${window.location.hash}`);
   }, [toast, t]);
 }

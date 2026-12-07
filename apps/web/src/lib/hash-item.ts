@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { pushAddress, replaceAddress } from "./address";
 
 const parse = (hash: string, key: string): string | null => {
   const m = new RegExp(`(?:^#|&)${key}=([^&]*)`).exec(hash);
@@ -47,9 +48,9 @@ export function useHashItem(key = "item"): {
       const url = new URL(window.location.href);
       if (parse(url.hash, key) === null) {
         pushed.current = true;
-        window.history.pushState(window.history.state, "", url.pathname + url.search + hash);
+        pushAddress(url.pathname + url.search + hash);
       } else {
-        window.history.replaceState(window.history.state, "", url.pathname + url.search + hash);
+        replaceAddress(url.pathname + url.search + hash);
       }
       setId(next);
     },
@@ -69,7 +70,7 @@ export function useHashItem(key = "item"): {
       return;
     }
     const url = new URL(window.location.href);
-    window.history.replaceState(window.history.state, "", url.pathname + url.search);
+    replaceAddress(url.pathname + url.search);
   }, [key]);
   return { id, open, close };
 }

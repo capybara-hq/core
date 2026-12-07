@@ -38,7 +38,7 @@ export type FilesAddress = {
   file: string;
   /** null = the current version. */
   version: number | null;
-  /** Shows a file of the version (written with history.replaceState, never a push). */
+  /** Shows a file of the version (written with replaceAddress, never a push). */
   selectFile(path: string): void;
   /** Back to the tree (the compact form): drops `?file=`. */
   back(): void;

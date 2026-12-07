@@ -38,6 +38,7 @@ import {
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { useAdminThemeName } from "../../../../../components/ThemeImpact";
 import { Link, useRouter } from "../../../../../i18n/navigation";
+import { replaceAddress } from "../../../../../lib/address";
 import { ApiClientError, type ApiErrorDetail, issueLines } from "../../../../../lib/api";
 import {
   confirmImportUpdate,
@@ -364,10 +365,10 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
         });
       }
       // The address names the staged import (a reload comes back to the review, read from the
-      // cache). Written with history.replaceState like useUrlTab: a router navigation would re-key
+      // cache). Written with replaceAddress like useUrlTab: a router navigation would re-key
       // the page and remount this wizard, losing a step taken before it lands.
       qc.setQueryData(stagedImportQuery(p.stagingId).queryKey, p);
-      window.history.replaceState(window.history.state, "", importPageHref(p.stagingId));
+      replaceAddress(importPageHref(p.stagingId));
       accept(p);
     } catch (e) {
       setFetchError(problem(e));

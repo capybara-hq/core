@@ -29,6 +29,7 @@ import { NoAccess } from "../../../../../components/NoAccess";
 import { ClearFilters, usePagedSearch } from "../../../../../components/paged-table";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { useRouter, useSearchParams } from "../../../../../i18n/navigation";
+import { replaceAddress } from "../../../../../lib/address";
 import type { AdminConnectorDetail } from "../../../../../lib/admin-items";
 import { useClientPaging } from "../../../../../lib/client-paging";
 import { adminConnectorQuery } from "../../../../../lib/query/admin-items";
@@ -247,7 +248,7 @@ function ConnectorTools({ tools }: { tools: Tool[] }) {
           else url.searchParams.set(key, value);
         }
         url.searchParams.delete("page");
-        window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+        replaceAddress(url.pathname + url.search + url.hash);
         setCurrent(url.searchParams.toString());
       },
     },

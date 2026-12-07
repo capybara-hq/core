@@ -101,6 +101,7 @@ import {
 } from "@capybara-hq/design/fixtures";
 import { type ReactNode, useEffect, useState } from "react";
 import { FormError } from "../../components/form-error";
+import { replaceAddress } from "../../lib/address";
 import { Block, bytes, csvText, NEW_CONVERSATION_AGENTS, NOW, toRow } from "./conversation-blocks";
 import { COMMANDS } from "./fixtures";
 import { RefBlock } from "./ref-block";
@@ -1701,11 +1702,7 @@ function TemplateBlock({
     const hash =
       right === "properties" ? "#properties" : right === "panel" ? `#panel=${panel}` : "";
     if (window.location.hash !== hash) {
-      window.history.replaceState(
-        null,
-        "",
-        `${window.location.pathname}${window.location.search}${hash}`,
-      );
+      replaceAddress(`${window.location.pathname}${window.location.search}${hash}`);
     }
   }, [live, right, panel]);
   const isNew = state === "new";
@@ -1863,7 +1860,7 @@ export function ConversationTemplateDemo() {
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get("state");
     if (q !== "new" && q !== "thread") return;
-    history.replaceState(null, "", window.location.pathname + window.location.search);
+    replaceAddress(window.location.pathname + window.location.search);
     setState(q);
   }, []);
   return state === "thread" ? (

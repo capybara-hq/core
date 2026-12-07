@@ -120,6 +120,11 @@ const EXTENSION_BLOCKS = new Set([
   "ReplaceableFrame",
 ]);
 const CREATE_ELEMENT = new Set(["createElement", "jsx", "jsxs", "jsxDEV"]);
+/** The one module that writes the address with the History API (#1402). */
+const ADDRESS_FILE = join("lib", "address.ts");
+const HISTORY_WRITES = new Set(["replaceState", "pushState"]);
+const HISTORY_WRITE_MSG =
+  "write the address with replaceAddress / pushAddress from lib/address.ts: they pass a null state, so Next's router follows the write (window.history.state carries Next's __NA marker, and Next skips such a write, leaving useSearchParams on the old address)";
 const DESIGN_PKG = "@capybara-hq/design";
 /** 目录式 catalog 页，不要求使用页面模板。 */
 const TEMPLATE_EXEMPT_PREFIX = ["app", "dev"];
@@ -384,6 +389,18 @@ function extensionLabelFindings(p: ParsedFile): Finding[] {
   return out;
 }
 
+/** `history` or `window.history` (also `globalThis.history`), the receiver of a History API write. */
+function isHistoryObject(n: Node): boolean {
+  if (n.type === "Identifier") return n.name === "history";
+  if (n.type !== "MemberExpression" || n.computed) return false;
+  const obj = n.object as Node;
+  return (
+    (n.property as Node).name === "history" &&
+    obj.type === "Identifier" &&
+    (obj.name === "window" || obj.name === "globalThis")
+  );
+}
+
 function checkWebFile(
   file: string,
   isTest: boolean,
@@ -489,6 +506,14 @@ function checkWebFile(
           flag("web-ui-iframe", IFRAME_MSG, n);
         checkObject(args[1]);
       }
+      if (
+        fn !== undefined &&
+        HISTORY_WRITES.has(fn) &&
+        callee.type === "MemberExpression" &&
+        isHistoryObject(callee.object as Node) &&
+        relative(webSrcDir, file) !== ADDRESS_FILE
+      )
+        flag("web-ui-history-write", HISTORY_WRITE_MSG, n);
     }
   });
 

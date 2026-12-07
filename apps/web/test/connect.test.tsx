@@ -8,9 +8,9 @@ import { navigateBrowser } from "../src/lib/browser";
 import { parseConnectResult, useConnectResultToast } from "../src/lib/connect";
 import { bodyOf, json, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { findCard, footControls, MORE, openCardMenu } from "./support/cards";
-import { resetNavigation, router } from "./support/navigation";
+import { resetNavigation, router, useSearchParams } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
-import { renderPage } from "./support/render";
+import { pageElement, renderPage } from "./support/render";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("../src/lib/browser", () => ({ navigateBrowser: vi.fn() }));
@@ -138,6 +138,19 @@ describe("回跳结果提示", () => {
     renderPage(<ResultProbe />, { locale });
     expect(await screen.findByText(msgs[locale].connect.result.error.access_denied)).toBeTruthy();
     expect(window.location.search).toBe("");
+  });
+
+  it("on a Next history entry (state marked __NA) the router's search params lose the result too", async () => {
+    window.history.replaceState({ __NA: true }, "", "/chat/c1?connected=app1&keep=1");
+    function Probe() {
+      useConnectResultToast();
+      return <output>{useSearchParams().toString()}</output>;
+    }
+    const { rerender } = renderPage(<Probe />);
+    expect(await screen.findByText(en.connect.result.connected)).toBeTruthy();
+    // the double's search params are read at render: draw again after the effect's write
+    rerender(pageElement(<Probe />));
+    expect(screen.getByText("keep=1")).toBeTruthy();
   });
 
   it("未知错误码显示通用文案，不渲染原文", async () => {
