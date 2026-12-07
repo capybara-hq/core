@@ -115,11 +115,11 @@ Auditing token creation and revocation is already done (#1632). Ending sessions 
 
 ### 5.1 Build loads
 
-- **Table:** a new deployment table `client_build_loads (account_id, plugin, build,
-  first_loaded_at)`, primary key `(account_id, build)`. It has no `org_id`: a build is
-  deployment-wide, and the account's org memberships give the org view.
+- **Table:** a deployment table `client_build_loads (account_id, build, first_loaded_at)` with
+  primary key `(account_id, build)`. The build references `extension_client_builds.package_sha256`,
+  which gives its plugin. The account's memberships give the org view.
 - **Write:** the delivery route (`client/client-delivery.controller.ts`), when it serves a build's
-  **entry** file to an authenticated account, does
+  **entry** file to an authenticated account on a GET request, does
   `INSERT … ON CONFLICT (account_id, build) DO NOTHING`.
   - Files are `Cache-Control: private, immutable`, so a browser fetches an entry once per build and
     this is about one write per account per build.
@@ -128,9 +128,8 @@ Auditing token creation and revocation is already done (#1632). Ending sessions 
 - **Limit:** two accounts sharing one browser profile share its cache, so the second is not recorded.
   The report therefore still lists the active-session superset for builds that were loaded before
   this table existed, or when a person's first load is missing.
-- **Erasure:** an account's erasure deletes its rows (the erasure worker's account step). Rows of a
-  build whose package is gone are swept by a periodic cleanup: the existing extension package
-  sweep, or a `@LockedCron` if there is none.
+- **Erasure:** the erasure worker deletes an account's loads in its account step. Foreign keys also
+  cascade deletion when the account or client build is removed.
 
 ### 5.2 Exposure report on every kill
 

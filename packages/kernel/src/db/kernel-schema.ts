@@ -2754,17 +2754,6 @@ export interface OutboxTable {
  * package sha256 (the build id). Paths are the manifest keys (`./dist/client/...`); the files live
  * in object storage under `deployment/<object_prefix>`.
  */
-/**
- * 0248: the first time an account loaded a client build's entry (browser kill containment design
- * §5.1): who ran a build, for a kill's exposure report. Deployment data, no org_id.
- */
-export interface ClientBuildLoadsTable {
-  account_id: string;
-  /** The build: `extension_client_builds.package_sha256`. */
-  build: string;
-  first_loaded_at: Generated<Date>;
-}
-
 export interface ExtensionClientBuildsTable {
   package_sha256: string;
   plugin: string;
@@ -2780,6 +2769,17 @@ export interface ExtensionClientBuildsTable {
   /** Relative to `deployment/`: `platform/client/<plugin>/<sha256>/`. */
   object_prefix: string;
   created_at: Ts;
+}
+
+/**
+ * 0248: the first time an account loaded a client build's entry (browser kill containment design
+ * §5.1): who ran a build, for a kill's exposure report. Deployment data, no org_id.
+ */
+export interface ClientBuildLoadsTable {
+  account_id: string;
+  /** The build: `extension_client_builds.package_sha256`. */
+  build: string;
+  first_loaded_at: Generated<Date>;
 }
 
 /** 0249: the immutable identifiers and time window of a browser kill's exposure. */
