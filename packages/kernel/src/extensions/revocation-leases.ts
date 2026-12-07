@@ -610,6 +610,14 @@ export class PermissionLease {
     this.fenced = new AbortController();
   }
 
+  /** Refreshes a confirmation that aged out while migrations or setup ran. */
+  async refreshAfterSetup(): Promise<void> {
+    if (this.closed || this.owner.now() - this.checkedAt < SYNC_CONFIRMATION_MS) return;
+    // A read begun during setup may still carry an old confirmation time.
+    this.invalidate();
+    await this.revalidate();
+  }
+
   /** Revalidates alone, or with a read shared by every lease of a fence or epoch change. */
   revalidate(shared?: Promise<LeaseRead>): Promise<LeaseState | undefined> {
     if (this.pending) return this.pending;

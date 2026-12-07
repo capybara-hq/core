@@ -452,6 +452,7 @@ export async function setupInstance(
         throw new Error(`declared extension point ${cap} was not provided by setup`);
       }
     }
+    if (input.admission) await ctx.refreshLeaseAfterSetup();
   } catch (e) {
     try {
       await ctx.close();
