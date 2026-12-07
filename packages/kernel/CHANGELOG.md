@@ -1,5 +1,29 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.156
+
+### Minor Changes
+
+- ae5580a: Require recent session authentication to create personal or organization service tokens or authorize an app.
+  Browser sessions can renew the authentication timestamp with a password or their linked
+  single sign-on provider. App sessions inherit the browser consent time and expiry ceiling.
+
+### Patch Changes
+
+- 7881bdf: Let super admins contain a browser kill by signing out accounts, revoking listed credentials and shares, and expiring older account embed tokens.
+- 7f4b2a5: Create a browser kill exposure report with build evidence and affected credentials for super admins.
+- d5ec9d5: Require recent browser authentication before applying browser kill containment.
+- 78e690f: Require recent browser authentication before destructive super admin actions or revealing an initial password. Existing super admin personal tokens and Platform operations remain available for account deactivation, extension permission revocation, and dead outbox discard.
+- b79665a: Require a reviewed revision grant before an extension tool can default to allow in either execution
+  tier. Undeclared and ungranted requests ask for approval, including tools from existing revisions.
+- 7bd5c30: Name the sandbox isolation check that failed and report only allowlisted sandbox-local values.
+  Use fixed RPC failure categories for worker initialization and setup. Worker stderr stays private.
+- a7bec5b: Add bilingual declarations and sensitive permission keys for tools that need to run without asking. Include those keys in the kernel revision review.
+- 2441f27: Show silent tool declarations and grant status in permission reviews. Treat silent invocation grants
+  as individually revocable capabilities and check plugin tool defaults against the static manifest.
+- Updated dependencies [a7bec5b]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.108
+
 ## 0.1.0-rc.155
 
 ### Patch Changes

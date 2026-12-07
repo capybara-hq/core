@@ -1,5 +1,24 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.184
+
+### Patch Changes
+
+- 7bd5c30: Name the sandbox isolation check that failed and report only allowlisted sandbox-local values.
+  Use fixed RPC failure categories for worker initialization and setup. Worker stderr stays private.
+- 2441f27: Show silent tool declarations and grant status in permission reviews. Treat silent invocation grants
+  as individually revocable capabilities and check plugin tool defaults against the static manifest.
+- Updated dependencies [7881bdf]
+- Updated dependencies [7f4b2a5]
+- Updated dependencies [d5ec9d5]
+- Updated dependencies [78e690f]
+- Updated dependencies [b79665a]
+- Updated dependencies [7bd5c30]
+- Updated dependencies [ae5580a]
+- Updated dependencies [a7bec5b]
+- Updated dependencies [2441f27]
+  - @capybara-hq/kernel@0.1.0-rc.156
+
 ## 0.1.0-rc.183
 
 ### Patch Changes

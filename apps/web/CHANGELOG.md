@@ -1,5 +1,12 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.184
+
+### Minor Changes
+
+- da8f385: Let users verify their identity again with a password or linked single sign-on method
+  when authorizing an app or creating an organization service token from an older session.
+
 ## 0.1.0-rc.183
 
 ### Patch Changes
