@@ -1,6 +1,6 @@
 "use client";
 
-import { EmptyState, FormSection, LinkButton, SettingsPage, Text } from "@capybara-hq/design";
+import { EmptyState, FormSection, LinkButton, SettingsPage } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { useOrgDirectoryStatus } from "../../../../components/plugins/capability-panels";
