@@ -29,6 +29,7 @@ import {
   SessionOnly,
   SuperAdmin,
 } from "../identity/principal.js";
+import { SessionStepUp } from "../identity/session-step-up.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { Throttled } from "../infra/throttler/throttler.guard.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
@@ -127,6 +128,7 @@ class DeploymentCheckRunBodyDto extends createZodDto(
 @SuperAdmin()
 export class AdminExtensionsController {
   constructor(
+    @Inject(SessionStepUp) private readonly stepUp: SessionStepUp,
     @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
     @Inject(ExtensionAdmin) private readonly admin: ExtensionAdmin,
     @Inject(ExtensionAdminOps) private readonly ops: ExtensionAdminOps,
@@ -417,16 +419,14 @@ export class AdminExtensionsController {
   @Post(":name/delete-data")
   @SessionOnly()
   @HttpCode(202)
-  deleteData(
+  async deleteData(
     @CurrentPrincipal() principal: Principal,
     @ZParam(AdminExtensionPathParamsDto) { name }: z.infer<typeof AdminExtensionNamePathParams>,
     @ZBody(ExtensionDeleteDataBody) body: z.infer<typeof AdminExtensionDeleteDataBody>,
   ): Promise<{ generation: number }> {
-    return this.dataPurge.uninstallAndDeleteData(
-      name,
-      requireUser(principal).account.id,
-      body.confirm,
-    );
+    const actor = requireUser(principal);
+    await this.stepUp.requireRecent(actor, { browserOnly: true });
+    return this.dataPurge.uninstallAndDeleteData(name, actor.account.id, body.confirm);
   }
 
   /** Uninstall (must be disabled first, otherwise 409 `extension.not_disabled`); data is kept. */

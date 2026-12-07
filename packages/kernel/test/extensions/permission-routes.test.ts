@@ -53,6 +53,7 @@ import { accountsFor } from "../helpers/identity.js";
 import { approveBody, approveUrl, reviewUrl } from "../helpers/permissions.js";
 import { bootstrapFixture, pluginTgz } from "../helpers/plugin-packages.js";
 import {
+  ageSessionAuthentication,
   createAgent,
   createConv,
   createOrg,
@@ -61,6 +62,7 @@ import {
   PW,
   postMessage,
   type Req,
+  reauthenticate,
   runConfig,
   session,
   startKernel,
@@ -572,7 +574,15 @@ describe("inventory and revocation", () => {
     const unknown = await revoke({ revision, keys: ["permissions.secrets"] });
     expect(unknown.statusCode, unknown.body).toBe(409);
     expect(unknown.json()).toMatchObject({ error: { code: "extension.permission_keys_unknown" } });
-    const partial = await revoke({ revision, keys: ["permissions.kv"], reason: "not needed" });
+    const payload = { revision, keys: ["permissions.kv"], reason: "not needed" };
+    await ageSessionAuthentication(db, rootId);
+    const stale = await revoke(payload);
+    expect(stale.statusCode, stale.body).toBe(403);
+    expect(stale.json().error.code).toBe("auth.reauth_required");
+    expect((await entryOf()).grant).toMatchObject({ state: "approved", withdrawn: [] });
+
+    await reauthenticate(admin);
+    const partial = await revoke(payload);
     expect(partial.statusCode, partial.body).toBe(200);
     expect(partial.json()).toMatchObject({
       grant: { state: "partially_revoked", withdrawn: ["permissions.kv"] },
@@ -582,8 +592,17 @@ describe("inventory and revocation", () => {
       status: "partially_revoked",
       grant: { withdrawn: ["permissions.kv"] },
     });
-    const whole = await revoke({ revision });
+    const pat = await k.app.get(ApiTokenService).createPersonal(rootId, { name: "containment" });
+    await ageSessionAuthentication(db, rootId);
+    const whole = await k.http.inject({
+      method: "POST",
+      url: "/api/v1/admin/extension-permissions/pr-revoke/revoke",
+      payload: { revision },
+      headers: { authorization: `Bearer ${pat.token}` },
+    });
+    expect(whole.statusCode, whole.body).toBe(200);
     expect(whole.json()).toMatchObject({ grant: { state: "revoked", serving: [] } });
+    await reauthenticate(admin);
     const again = await revoke({ revision });
     expect(again.statusCode, again.body).toBe(404);
     expect(again.json()).toMatchObject({ error: { code: "extension.permission_grant_not_found" } });

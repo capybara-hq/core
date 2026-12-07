@@ -17,6 +17,7 @@ import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { type CursorSlice, useCursorPages } from "../../../../components/cursor-pages";
+import { useDestructiveStepUp } from "../../../../components/use-destructive-step-up";
 import {
   type AdminAttention,
   type AttentionExtension,
@@ -331,7 +332,14 @@ function OutboxDeadList({
       pages.reset();
       toast.success(t("outbox.discarded"));
     },
-    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const stepUp = useDestructiveStepUp({
+    path: "/admin",
+    operation: "discard-dead-outbox",
+    run: async (id) => {
+      await discard.mutateAsync(id);
+    },
+    onError: (message) => toast.error(message),
   });
   const busy = retry.isPending || discard.isPending;
   const rows: ItemListRow[] =
@@ -362,8 +370,9 @@ function OutboxDeadList({
         loadingMore={pages.loadingMore}
         loadMoreError={pages.error}
       />
+      {stepUp.dialog}
       <Dialog
-        open={discarding !== null}
+        open={discarding !== null && stepUp.dialog === null}
         onOpenChange={(open) => {
           if (!open) setDiscarding(null);
         }}
@@ -378,7 +387,9 @@ function OutboxDeadList({
               disabled={discard.isPending}
               onClick={() => {
                 if (discarding === null) return;
-                discard.mutate(discarding.id, { onSettled: () => setDiscarding(null) });
+                const id = discarding.id;
+                setDiscarding(null);
+                void stepUp.submit(id);
               }}
             >
               {t("outbox.discard")}

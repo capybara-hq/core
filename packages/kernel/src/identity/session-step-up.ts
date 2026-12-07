@@ -42,8 +42,8 @@ export class SessionStepUp {
     }
     const message =
       session.source === "app"
-        ? "Sign in again through your browser to issue credentials from this app"
-        : "Verify your identity again before issuing credentials. Use POST /api/v1/auth/reauth with your password, or sign in again.";
+        ? "Sign in again through your browser to continue from this app"
+        : "Verify your identity again to continue. Use POST /api/v1/auth/reauth with your password, or sign in again.";
     throw new ApiError("auth.reauth_required", message, [{ methods }]);
   }
 

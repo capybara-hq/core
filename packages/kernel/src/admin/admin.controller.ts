@@ -14,6 +14,7 @@ import {
   SessionOnly,
   SuperAdmin,
 } from "../identity/principal.js";
+import { SessionStepUp } from "../identity/session-step-up.js";
 import { SessionService } from "../identity/sessions.js";
 import { type DeploymentSettingsView, SettingsService } from "../identity/settings.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -95,6 +96,7 @@ const ModelPriceBody = createZodDto(MODEL_PRICE_PUT, "ModelPricePut");
 @SuperAdmin()
 export class AdminController {
   constructor(
+    @Inject(SessionStepUp) private readonly stepUp: SessionStepUp,
     @Inject(AccountErasures) private readonly erasures: AccountErasures,
     @Inject(ErasureDispositions) private readonly erasureDispositions: ErasureDispositions,
     @Inject(AccountsService) private readonly accounts: AccountsService,
@@ -143,7 +145,9 @@ export class AdminController {
     @ZParam(AccountParamsDto) { accountId }: z.infer<typeof AccountParams>,
     @ZBody(AccountErasureBodyDto) _body: z.infer<typeof AccountErasureBody>,
   ) {
-    return this.erasures.accept(accountId, requireUser(principal).account.id);
+    const actor = requireUser(principal);
+    await this.stepUp.requireRecent(actor, { browserOnly: true });
+    return this.erasures.accept(accountId, actor.account.id);
   }
 
   @Get("account-erasures/:workId")
@@ -192,7 +196,7 @@ export class AdminController {
     return { account: await this.view(account) };
   }
 
-  /** 改显示名 / 状态 / 超级管理员；停用时同时吊销该账号的全部会话与个人令牌。 */
+  /** Updates the name, state or super admin role. Disabling revokes sessions and personal tokens. */
   @Patch("accounts/:accountId")
   async updateAccount(
     @CurrentPrincipal() principal: Principal,
@@ -200,6 +204,9 @@ export class AdminController {
     @ZBody(UpdateAccountBodyDto) body: z.infer<typeof UpdateAccountBody>,
   ): Promise<{ account: AccountView }> {
     const actor = requireUser(principal);
+    if (actor.via === "session" && body.status === "disabled") {
+      await this.stepUp.requireRecent(actor, { browserOnly: true });
+    }
     const patch: Parameters<AccountsService["update"]>[1] = {
       ...(body.displayName !== undefined && { displayName: body.displayName }),
       ...(body.status !== undefined && { status: body.status }),

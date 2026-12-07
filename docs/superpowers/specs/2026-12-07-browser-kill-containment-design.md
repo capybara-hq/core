@@ -185,7 +185,7 @@ and removes its snapshot in the transaction that commits the report. The remaini
 `extensions.kill-exposures` and `extensions.kill-exposure` expose only the current conversation
 org's reports, its current members and share IDs. The deployment report stays in the admin console.
 
-### 5.3 Step-up for durable credentials
+### 5.3 Step-up for durable credentials and destructive administration
 
 - **What counts as recent:** a new column `sessions.authenticated_at`, set at browser sign-in
   and re-authentication. Refresh and org switching preserve it. A session counts as recent when
@@ -195,6 +195,12 @@ org's reports, its current members and share IDs. The deployment report stays in
   service token (`POST /api/v1/orgs/:orgId/service-tokens`) and issuing an app sign-in code
   (`POST /api/v1/app-auth/authorize`) require recent authentication. A stale session receives
   403 `auth.reauth_required` with its available sign-in methods. Denying app consent stays available.
+- **Destructive administration:** a super admin's browser session also needs recent authentication
+  before erasing or disabling an account, deleting extension data, revoking an extension grant or
+  its keys, discarding a dead outbox row, or revealing an initial password. The check runs before
+  the operation changes any state or consumes the password. Existing super admin personal tokens
+  and Platform operations can still disable accounts, revoke extension permissions and discard
+  dead outbox rows for incident response.
 - **App exchange:** only a browser session can issue an app sign-in code. The app session inherits
   the browser's authentication time at consent and can expire earlier than the browser, never
   later. An app session can't reauthenticate or authorize another app.

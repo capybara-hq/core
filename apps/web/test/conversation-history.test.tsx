@@ -1,8 +1,10 @@
 // Conversation history in pages (history paging spec 2026-11-07): the first paint is the log's last
 // page, the thread's top edge reads the page before it, and the readers of the log that need facts
 // from above the window read the server's lists instead.
-import { act, cleanup, fireEvent, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, renderHook, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import en from "../messages/en.json";
+import { navigateBrowser } from "../src/lib/browser";
 import type { ConversationEvent } from "../src/lib/conversations";
 import {
   appendEvents,
@@ -15,7 +17,7 @@ import {
 import { useStopUnderWay } from "../src/lib/stop";
 import { mayHaveSubagents } from "../src/lib/subagents";
 import { buildTimeline } from "../src/lib/timeline";
-import { type Call, json, stubApi } from "./support/api";
+import { bodyOf, type Call, json, stubApi } from "./support/api";
 import {
   CONV,
   ev,
@@ -24,10 +26,14 @@ import {
   runStarted,
   userMsg,
 } from "./support/conversation";
-import { resetNavigation } from "./support/navigation";
+import { resetNavigation, router } from "./support/navigation";
 import { testQueryClient } from "./support/query";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
+vi.mock("../src/lib/browser", async (original) => ({
+  ...(await original<typeof import("../src/lib/browser")>()),
+  navigateBrowser: vi.fn(),
+}));
 
 const BASE = "/api/v1/orgs/o1/conversations/c1";
 
@@ -124,6 +130,123 @@ describe("the conversation page reads its history in pages", () => {
     window.history.replaceState(null, "", "/");
     // the stream still resumes at the end
     expect(FakeEventSource.instances.map((e) => e.url)).toEqual([`${BASE}/stream?after=6`]);
+  });
+
+  it("resumes an initial password reveal after SSO when its tool result is on an earlier page", async () => {
+    const path = "/chat/c1";
+    const url = `${BASE}/runs/old-run/calls/old-call/initial-password`;
+    const label = en.approval.initialPassword.label.replace("{login}", "alice");
+    const show = en.approval.initialPassword.show;
+    const earlier = [
+      userMsg(1, "create the account"),
+      ev(2, "run_started", { triggerAccountId: "a1" }, "old-run"),
+      ev(
+        3,
+        "assistant_message",
+        {
+          step: 0,
+          stopReason: "tool_use",
+          content: [{ type: "tool_call", id: "old-call", name: "Platform", input: {} }],
+        },
+        "old-run",
+      ),
+      ev(
+        4,
+        "tool_result",
+        {
+          step: 0,
+          callId: "old-call",
+          toolKey: "Platform",
+          content: "account created",
+          isError: false,
+          view: { kind: "reveal", reveal: "initial_password" },
+        },
+        "old-run",
+      ),
+      finished(5, "old-run"),
+    ];
+    const events = (call: Call) => {
+      const before = new URL(call.url, "http://x").searchParams.get("before");
+      if (before === "end") {
+        return json(200, { events: [userMsg(6, "latest page")], turnsBefore: 1, people: {} });
+      }
+      if (before === "6") return json(200, { events: earlier, turnsBefore: 0, people: {} });
+      throw new Error(`unexpected ${call.url}`);
+    };
+    let fresh = false;
+    let consumed = false;
+    let returnTo = "";
+    const location = "https://idp.example/authorize";
+    const calls = stubApi({
+      [`GET ${BASE}/events`]: events,
+      [`POST ${url}`]: () => {
+        if (!fresh) {
+          return json(403, {
+            error: {
+              code: "auth.reauth_required",
+              message: "Verify again",
+              details: [{ methods: ["fixture-sso"] }],
+            },
+          });
+        }
+        expect(consumed).toBe(false);
+        consumed = true;
+        return json(200, { accountId: "acc9", login: "alice", password: "GeneratedPassword123" });
+      },
+      "GET /api/v1/auth/sources": () =>
+        json(200, { sources: [{ plugin: "fixture-sso", label: { en: "Example SSO" } }] }),
+      "POST /api/v1/auth/sso/fixture-sso/start": (call) => {
+        returnTo = (bodyOf(call) as { returnTo: string }).returnTo;
+        return json(200, { location });
+      },
+    });
+    const renderChat = () => renderChatRoute({ routes: routes(events) });
+    window.history.replaceState(null, "", path);
+    vi.mocked(navigateBrowser).mockClear();
+    sessionStorage.clear();
+
+    try {
+      const original = await renderChat();
+      expect(screen.queryByRole("button", { name: show })).toBeNull();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: show }));
+      });
+      const reauth = within(await screen.findByRole("dialog", { name: en.reauthentication.title }));
+      fireEvent.click(await reauth.findByRole("button", { name: "Continue with Example SSO" }));
+      await vi.waitFor(() => expect(navigateBrowser).toHaveBeenCalledExactlyOnceWith(location));
+      expect(returnTo).toMatch(/^\/chat\/c1\?reauthAttempt=[0-9a-f-]+$/);
+
+      original.unmount();
+      fresh = true;
+      window.history.replaceState(null, "", `${returnTo}&reauth=ok`);
+      const resumed = await renderChat();
+      expect(resumed.calls.map((call) => call.url)).toContain(
+        `${BASE}/events?before=end&limit=200`,
+      );
+      expect(screen.queryByRole("button", { name: show })).toBeNull();
+      const result = within(
+        await screen.findByRole("dialog", { name: en.approval.initialPassword.title }),
+      );
+      expect(result.getByLabelText(label)).toHaveProperty("value", "GeneratedPassword123");
+      expect(router.replace).toHaveBeenCalledWith(path);
+      fireEvent.click(result.getByRole("button", { name: "Close" }));
+      expect(screen.queryByLabelText(label)).toBeNull();
+      resumed.unmount();
+
+      await renderChat();
+      expect(screen.getByText("latest page")).toBeTruthy();
+      expect(screen.queryByLabelText(label)).toBeNull();
+      expect(
+        calls.filter((call) => call.url.endsWith("/initial-password")).map((c) => c.url),
+      ).toEqual([url, url]);
+      expect(calls.filter((call) => call.url.includes("before=6"))).toHaveLength(1);
+    } finally {
+      window.history.replaceState(null, "", path);
+      sessionStorage.clear();
+    }
   });
 
   it("a failed read shows Retry, which reads it again", async () => {

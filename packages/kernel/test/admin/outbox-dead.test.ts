@@ -13,8 +13,10 @@ import { PlatformOperations } from "../../src/platform/registry.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor, apiTokensFor, orgsFor, settingsFor } from "../helpers/identity.js";
 import {
+  ageSessionAuthentication,
   PW,
   type Req,
+  reauthenticate,
   runConfig,
   session,
   startKernel,
@@ -370,7 +372,15 @@ describe("dead outbox rows", () => {
 
   it("discard deletes it and writes the audit", async () => {
     const id = await deadRow("discard-1");
-    const r = await root({ method: "DELETE", url: `/api/v1/admin/outbox/dead/${id}` });
+    const url = `/api/v1/admin/outbox/dead/${id}`;
+    await ageSessionAuthentication(db, rootId);
+    const stale = await root({ method: "DELETE", url });
+    expect(stale.statusCode, stale.body).toBe(403);
+    expect(stale.json().error.code).toBe("auth.reauth_required");
+    expect(await db.selectFrom("outbox").select("id").execute()).toEqual([{ id }]);
+    expect(await auditOf("outbox.discarded")).toEqual([]);
+    await reauthenticate(root);
+    const r = await root({ method: "DELETE", url });
     expect(r.statusCode, r.body).toBe(204);
     expect(await db.selectFrom("outbox").select("id").execute()).toEqual([]);
     const audits = await auditOf("outbox.discarded");
@@ -387,6 +397,18 @@ describe("dead outbox rows", () => {
     expect((again.json() as { error: { code: string } }).error.code).toBe("outbox.not_found");
     const retry = await root({ method: "POST", url: `/api/v1/admin/outbox/dead/${id}/retry` });
     expect(retry.statusCode).toBe(404);
+
+    const second = await deadRow("discard-pat");
+    const { token } = await apiTokensFor(db).createPersonal(rootId, { name: "incident response" });
+    await ageSessionAuthentication(db, rootId);
+    const viaPat = await k.http.inject({
+      method: "DELETE",
+      url: `/api/v1/admin/outbox/dead/${second}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(viaPat.statusCode, viaPat.body).toBe(204);
+    expect(await db.selectFrom("outbox").select("id").execute()).toEqual([]);
+    await reauthenticate(root);
   });
 
   it("a pending row is neither retried nor discarded", async () => {
