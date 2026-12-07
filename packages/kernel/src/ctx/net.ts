@@ -63,6 +63,26 @@ function noOrgPrivateHint(url: string, plugin: string): string {
   return `${NO_ORG_PRIVATE_HINT}. ${aliasConfigHint(alias, origin, plugin)}`;
 }
 
+/** The host can require its broker policy if a request cannot use an alias. */
+export type KernelExtensionNet = {
+  fetch(
+    ...args: [...Parameters<ExtensionNet["fetch"]>, authorizeWithoutAlias?: () => Promise<void>]
+  ): Promise<Response>;
+};
+
+export type PrivateEndpointRefusal = "unavailable" | "ungranted" | "unconfirmed" | "revoked";
+
+type PrivateEndpointDecision =
+  | { allowed: true; signal?: AbortSignal }
+  | { allowed: false; reason: PrivateEndpointRefusal };
+
+const PRIVATE_ENDPOINT_REFUSAL: Record<PrivateEndpointRefusal, string> = {
+  unavailable: "the alias is unavailable in this context",
+  ungranted: "ask a super admin to review and approve this revision",
+  unconfirmed: "the revision grant could not be confirmed; retry later",
+  revoked: "the platform revoked the permission; ask a super admin to restore it",
+};
+
 /**
  * `ctx.net` (plugin safe fetch spec): the kernel's guarded client (`safeFetch`) for URLs a person
  * supplied. Per call:
@@ -74,32 +94,27 @@ function noOrgPrivateHint(url: string, plugin: string): string {
  * - without an org, a `net.privateEndpoints` alias granted to this plugin admits its exact origin,
  *   path prefix and methods (`private-endpoints.ts`): private addresses allowed, checked and pinned
  *   locally, never through the proxy, never the isolation Engine API; an org-bound request never
- *   uses an alias;
+ *   uses an alias. An alias configured for this plugin and origin without a declaration also
+ *   blocks the ordinary public request;
  * - loopback, link-local and cloud metadata addresses are refused whatever the allowances
  *   (loopback allowed only under `net.allowInsecureLoopback`);
  * - redirects are never followed: `redirect: "manual"` returns the 3xx response, otherwise a 3xx
  *   rejects with `net.redirect`;
- * - no body size cap (bodies stream); `init.signal` is combined with `ctx.signal`;
+ * - no body size cap (bodies stream); `init.signal` is combined with `ctx.signal` and the alias
+ *   lease signal when present;
  * - a refusal rejects with the SDK's `NetDeniedError` and is logged at `warn` with the plugin, org,
  *   host and code (never the URL's path, query or headers).
  */
-/** The host can require its broker policy if a request cannot use an alias. */
-export type KernelExtensionNet = {
-  fetch(
-    ...args: [...Parameters<ExtensionNet["fetch"]>, authorizeWithoutAlias?: () => Promise<void>]
-  ): Promise<Response>;
-};
-
 export function createExtensionNet(
   deps: ExtensionNetServices & {
     log: Pick<Logger, "warn">;
     plugin: string;
     privateEndpointDeclared(alias: string): boolean;
-    /** A serving grant, with an optional signal that aborts requests on revocation. */
+    /** A serving grant (with an optional revocation signal), or why the alias is refused. */
     privateEndpointGranted(
       alias: string,
-    ): false | { signal?: AbortSignal } | Promise<false | { signal?: AbortSignal }>;
-    privateEndpointDenied?(alias: string): never;
+    ): PrivateEndpointDecision | Promise<PrivateEndpointDecision>;
+    privateEndpointDenied?(alias: string, reason: PrivateEndpointRefusal): void;
     /** `ctx.signal`: aborts every request of the instance. */
     signal: AbortSignal;
   },
@@ -127,24 +142,27 @@ export function createExtensionNet(
                 deps.privateEndpointDeclared,
               )
             : [];
+        let denied: { match: PrivateEndpointMatch; reason: PrivateEndpointRefusal } | undefined;
         for (const candidate of matches) {
           const grant = await deps.privateEndpointGranted(candidate.alias);
-          if (!grant) continue;
+          if (!grant.allowed) {
+            denied ??= { match: candidate, reason: grant.reason };
+            continue;
+          }
           match = candidate;
           if (grant.signal) signal = AbortSignal.any([signal, grant.signal]);
           privateEndpoint = aliasNetPolicy(match, cfg.extensionHost?.isolation?.engineUrl);
           break;
         }
         if (match === undefined) {
-          const first = matches[0];
-          if (first !== undefined) {
-            match = first;
-            deps.privateEndpointDenied?.(first.alias);
-            const host = normalizeHost(new URL(first.origin).hostname);
+          if (denied !== undefined) {
+            match = denied.match;
+            deps.privateEndpointDenied?.(match.alias, denied.reason);
+            const host = normalizeHost(new URL(match.origin).hostname);
             throw new NetDeniedError(
               "net.private_address",
               host,
-              `Access to ${host} is refused: the extension has no serving grant for the private endpoint alias ${first.alias}.`,
+              `Access to ${host} through the private endpoint alias ${match.alias} is refused: ${PRIVATE_ENDPOINT_REFUSAL[denied.reason]}.`,
             );
           }
           await authorizeWithoutAlias?.();

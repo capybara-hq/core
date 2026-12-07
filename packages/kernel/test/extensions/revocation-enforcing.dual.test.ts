@@ -188,9 +188,26 @@ it("runs new jobs again after permissions.queue is revoked and restored", async 
         }
       })
       .toBe("ExtensionPermissionError");
-    const restored = await restoreReviewedKeys(request);
-    expect(restored.statusCode, restored.body).toBe(200);
-    // restored: the instances reload, their setup defines the worker again, a new job runs
+    // The sibling drops the revocation hint and reloads when its lease observes the restored grant.
+    // Wait for that reload to finish registering its worker before probing the queue.
+    let observeReload!: (generation: Promise<number>) => void;
+    const reloaded = new Promise<number>((resolve) => {
+      observeReload = resolve;
+    });
+    const reload = r.sibling.reload.bind(r.sibling);
+    vi.spyOn(r.sibling, "reload").mockImplementation((...args) => {
+      const result = reload(...args);
+      observeReload(result.then((instance) => instance.generation));
+      return result;
+    });
+    const [, generation] = await Promise.all([
+      restoreReviewedKeys(request).then((restored) => {
+        expect(restored.statusCode, restored.body).toBe(200);
+      }),
+      reloaded,
+    ]);
+    expect(generation).toBe(2);
+    expect(r.sibling.current(REVOCATION_FIXTURE)?.generation).toBe(generation);
     await expect
       .poll(async () => {
         try {
@@ -262,7 +279,7 @@ it("refuses a revoked private endpoint on the sibling without an invalidation hi
           },
           { timeout: 5_000, interval: 50 },
         )
-        .toMatchObject({ name: "ExtensionPermissionError" });
+        .toMatchObject({ name: "NetDeniedError", code: "net.private_address" });
       expect(performance.now() - revokedAt).toBeLessThan(5_000);
       await expect(r.siblingCtx.bus.publish("still-serving", {})).resolves.toBeUndefined();
       expect(r.dropped).toHaveBeenCalled();

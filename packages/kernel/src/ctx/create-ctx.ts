@@ -679,9 +679,12 @@ export function createExtensionContext(
     privateEndpointKeys?.has(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`) === true;
   /** Denial audits being written (close waits for them, so none outlives the ctx). */
   const audits = new Set<Promise<void>>();
-  const deny = (item: string): never => {
-    const p: Promise<void> = recordDenial(deps, name, item).finally(() => audits.delete(p));
+  const auditDenial = (item: string): void => {
+    const p = recordDenial(deps, name, item).finally(() => audits.delete(p));
     audits.add(p);
+  };
+  const deny = (item: string): never => {
+    auditDenial(item);
     throw new ExtensionPermissionError(name, item);
   };
   // Revocation (plan task 1.3e, enforced from 1.5a): the lease of this instance's revision grant.
@@ -710,8 +713,7 @@ export function createExtensionContext(
           ? `extension ${name}: the platform revoked ${what} for this revision; ask the super admin to restore it`
           : `extension ${name}: ${what} cannot be confirmed right now (the revision's grant could not be read); retry later`;
     const item = why === "undeclared" ? what : `${why} ${what}`;
-    const p: Promise<void> = recordDenial(deps, name, item).finally(() => audits.delete(p));
-    audits.add(p);
+    auditDenial(item);
     throw new ExtensionPermissionError(name, what, message);
   };
   const revoked = async (key: string): Promise<void> => {
@@ -1742,10 +1744,14 @@ export function createExtensionContext(
           plugin: name,
           signal: lifecycle.signal,
           privateEndpointDeclared,
-          privateEndpointDenied: (alias) => refuse(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`),
+          privateEndpointDenied: (alias, reason) =>
+            auditDenial(`${reason} ${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`),
           privateEndpointGranted: async (alias) => {
+            if (!lease) return { allowed: false, reason: "unavailable" };
             const key = `${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`;
-            return lease !== undefined && (await lease.check(key)) && { signal: leaseSignal(key) };
+            if (await lease.check(key)) return { allowed: true, signal: leaseSignal(key) };
+            const refusal = lease.refusalOf(key);
+            return { allowed: false, reason: refusal === "undeclared" ? "ungranted" : refusal };
           },
         })
       : {

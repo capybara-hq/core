@@ -226,7 +226,7 @@ writeFileSync(${JSON.stringify(evaluated)}, "loaded");`,
         },
         { timeout: 5_000 },
       )
-      .toMatchObject({ name: "ExtensionPermissionError" });
+      .toMatchObject({ name: "NetDeniedError", code: "net.private_address" });
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));

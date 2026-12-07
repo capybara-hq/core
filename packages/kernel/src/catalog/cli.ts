@@ -88,9 +88,9 @@ export async function loadCliObjectStore(
   }
   // the replicas' admission: each revision by its own grant
   const reasons: string[] = [];
-  const decisions =
+  const admission =
     providers.length === 0
-      ? []
+      ? undefined
       : await cli.declaredAdmission().catch((err: unknown) => {
           log.warn("the CLI could not read the config-declared extension grants", { err });
           reasons.push("the config-declared object stores' revision grants could not be read");
@@ -127,8 +127,14 @@ export async function loadCliObjectStore(
           plugin: name,
           privateEndpointDeclared: (alias) =>
             declared.has(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`),
-          privateEndpointGranted: (alias) =>
-            served.has(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`) && {},
+          privateEndpointGranted: (alias) => {
+            const key = `${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`;
+            if (served.has(key)) return { allowed: true };
+            return {
+              allowed: false,
+              reason: grant.refusedKeys.includes(key) ? "revoked" : "ungranted",
+            };
+          },
           signal: new AbortController().signal,
         }),
       },
@@ -150,13 +156,13 @@ export async function loadCliObjectStore(
     if (!store) reasons.push(`${name} provided no object store`);
     return store;
   };
-  for (const provider of decisions === undefined ? [] : providers) {
+  for (const provider of admission === undefined ? [] : providers) {
     const name = provider.manifest.name;
     if (provider.isolated) {
       reasons.push(`${name} requires isolated execution`);
       continue;
     }
-    const decision = decisions?.find((d) => d.plugin === name);
+    const decision = admission?.decisions.find((d) => d.plugin === name);
     if (decision?.action === "pending") {
       reasons.push(`${name} awaits permission approval`);
       continue;
@@ -166,18 +172,8 @@ export async function loadCliObjectStore(
       reasons.push(`${name} is not configured (pending deployment config)`);
       continue;
     }
-    let grant: RevisionDecision;
-    try {
-      grant = await cli.revisionApprovals.decideRevision(provider.facts);
-    } catch (err) {
-      log.warn("the CLI could not read an object store's revision grant", { plugin: name, err });
-      reasons.push(`${name} could not read its revision grant`);
-      continue;
-    }
-    if (!grant.wouldServe) {
-      reasons.push(`${name} awaits permission approval (${grant.status})`);
-      continue;
-    }
+    const grant = admission?.grants.get(name);
+    if (!grant) continue;
     const store = await setUp(
       provider.manifest,
       cli.deploymentConfigs.get(name) ?? {},

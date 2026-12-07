@@ -416,18 +416,24 @@ export async function privateEndpointGaps(o: {
         : undefined,
     );
     if (verdict.kind === "ok") continue;
-    gaps.push(
-      gapFrom({
-        caller: pin,
-        version: entry.version,
-        alias: pin.alias,
-        target,
-        verdict,
-        ctxNet,
-        label: "platform endpoint",
-        config: o.config,
-      }),
-    );
+    const verdicts =
+      verdict.kind === "undeclared" && verdict.aliases.length > 0
+        ? verdict.aliases.map((alias) => ({ ...verdict, aliases: [alias] }))
+        : [verdict];
+    for (const item of verdicts) {
+      gaps.push(
+        gapFrom({
+          caller: pin,
+          version: entry.version,
+          alias: pin.alias,
+          target,
+          verdict: item,
+          ctxNet,
+          label: "platform endpoint",
+          config: o.config,
+        }),
+      );
+    }
   }
   return gaps;
 }
@@ -698,11 +704,7 @@ export async function readDeploymentPrivateEndpointGaps(
       (gap) =>
         gap.kind !== "undeclared" ||
         !pinned.some(
-          (pin) =>
-            pin.kind === gap.kind &&
-            pin.plugin === gap.plugin &&
-            pin.origin === gap.origin &&
-            pin.alias === gap.alias,
+          (pin) => pin.kind === gap.kind && pin.plugin === gap.plugin && pin.alias === gap.alias,
         ),
     ),
   ];
