@@ -127,6 +127,49 @@ it("erases the deleted org's directory sync state and keeps another org's", asyn
   ]);
 });
 
+it("erases only the deleted org's capability denials", async () => {
+  const db = kernelDb(pool);
+  const target = "capability-target";
+  const survivor = "capability-survivor";
+  await db
+    .insertInto("orgs")
+    .values([
+      { id: target, slug: target, name: "Target", deleted_at: new Date() },
+      { id: survivor, slug: survivor, name: "Survivor" },
+    ])
+    .execute();
+  const denial = { point: "context", extension: "org-erasure-context" };
+  await db.insertInto("platform_capability_denials").values(denial).execute();
+  await db
+    .insertInto("org_capability_denials")
+    .values([
+      { ...denial, org_id: target },
+      { ...denial, org_id: survivor },
+    ])
+    .execute();
+
+  await withOrgScope(target, async () => {
+    expect(await orgResidual(db, target)).toBe("org_capability_denials");
+    const result = await db.transaction().execute((tx) => eraseOrgBatch(tx, target, "rows"));
+    expect(result).toEqual({ removed: 1 });
+    expect(await orgResidual(db, target)).toBeUndefined();
+  });
+  expect(
+    await db
+      .selectFrom("org_capability_denials")
+      .selectAll()
+      .where("extension", "=", denial.extension)
+      .execute(),
+  ).toEqual([{ ...denial, org_id: survivor }]);
+  expect(
+    await db
+      .selectFrom("platform_capability_denials")
+      .selectAll()
+      .where("extension", "=", denial.extension)
+      .execute(),
+  ).toEqual([denial]);
+});
+
 it("removes only the deleted org's durable receipts and retains the cancellation record", async () => {
   const db = kernelDb(pool);
   await sql`insert into capybara.orgs (id,slug,name,deleted_at) values

@@ -1,7 +1,7 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 
-// PostgreSQL 17 after 0251. Re-review the ownership map before updating this fingerprint.
+// PostgreSQL 17 after 0252. Re-review the ownership map before updating this fingerprint.
 // 0234 adds extension_grant_epoch: deployment state with no org or account reference, so it
 // needs no erasure rule. 0235 adds extension_revision_grants (approver columns cleared by account
 // erasure, deployment scope) and extension_revision_grant_orgs (an org row rule; the org FK
@@ -31,6 +31,8 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // 0250 adds authentication time and source to sessions. Account erasure deletes the session row.
 // 0251 adds pending browser kill snapshots. Account and org erasure redact their evidence.
 // The notification targets have an org row rule and cascade with the organization.
+// 0252 adds platform capability denials (deployment policy with no subject reference) and org
+// capability denials (an org row rule; the org foreign key cascades).
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -61,5 +63,5 @@ WITH catalog AS (
 )
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
-  return rows[0]?.fingerprint === "3b8d2f4bd05e7a81d460d54d1c62e9b7" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "5b92684da43a194956558adb1c28ce75" ? undefined : "schema-drift";
 }

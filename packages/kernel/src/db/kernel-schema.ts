@@ -574,6 +574,17 @@ export interface FilePreviewersTable {
   disabled: ColumnType<boolean, boolean | undefined, boolean>;
 }
 
+/** 0252: an independent denial of one provider of an extension point. */
+export interface PlatformCapabilityDenialsTable {
+  point: string;
+  extension: string;
+}
+
+/** 0252: an organization's independent denial of one provider. */
+export interface OrgCapabilityDenialsTable extends PlatformCapabilityDenialsTable {
+  org_id: string;
+}
+
 /** 0073: an org's default provider of an `org-default` extension point. */
 export interface OrgExtensionPointDefaultsTable {
   org_id: string;
@@ -2607,6 +2618,8 @@ export interface KernelDatabase {
   conversation_events: ConversationEventsTable;
   conversation_queue: ConversationQueueTable;
   file_previewers: FilePreviewersTable;
+  platform_capability_denials: PlatformCapabilityDenialsTable;
+  org_capability_denials: OrgCapabilityDenialsTable;
   org_extension_point_defaults: OrgExtensionPointDefaultsTable;
   runs: RunsTable;
   run_recovery_cursors: RunRecoveryCursorsTable;

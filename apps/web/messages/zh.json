@@ -5115,6 +5115,7 @@
         "extensionOrgOverrideSaved": "保存了组织的扩展设置",
         "extensionOrgOverrideTaken": "为组织接管了扩展设置",
         "extensionToolSwitched": "开启或关闭了扩展工具",
+        "extensionPointAvailabilitySet": "设置了能力提供方的启用状态",
         "extensionPointDefaultSet": "设置了平台能力的默认提供方",
         "gitFetch": "从 git 仓库拉取",
         "gitPush": "推送到 git 仓库",
