@@ -194,7 +194,6 @@ import {
   ExtensionRevisionApprovals,
   type RevisionFacts,
   revisionDecision,
-  revisionServingKeys,
 } from "./revision-approvals.js";
 import { readLiveGrant } from "./revision-grants.js";
 import { RevisionReviews } from "./revision-review.js";
@@ -257,7 +256,6 @@ interface InstanceSpec {
   config: unknown;
   configHash: string;
   permissions: PermissionSet;
-  admittedKeys?: ReadonlySet<string> | undefined;
 }
 
 /**
@@ -1438,14 +1436,7 @@ export class ExtensionHost {
       };
     }
     try {
-      const decision = await this.revisionApprovals.decideRevision(facts, install);
-      return {
-        ...admissionGrantOf(decision),
-        ...(install === undefined &&
-          decision.wouldServe && {
-            servingKeys: revisionServingKeys(facts.set, decision),
-          }),
-      };
+      return admissionGrantOf(await this.revisionApprovals.decideRevision(facts, install));
     } catch (err) {
       if (this.closed) throw err;
       this.log.warn("reading the revision grant for admission failed", {
@@ -3003,8 +2994,6 @@ export class ExtensionHost {
       config,
       configHash: deploymentConfigHash(schema, config),
       permissions: a.set,
-      ...(a.sha256 === null &&
-        a.grant.servingKeys !== undefined && { admittedKeys: a.grant.servingKeys }),
     };
     let inst: ExtensionInstance;
     try {
@@ -3638,7 +3627,6 @@ export class ExtensionHost {
         config: spec.config,
         configHash: spec.configHash,
         permissions: spec.permissions,
-        ...(spec.admittedKeys !== undefined && { admittedKeys: spec.admittedKeys }),
         extensionDb,
         inProcess: !spec.isolated,
         onCtx: (c) => {
@@ -4262,7 +4250,7 @@ export class ExtensionHost {
    * A config-declared extension's reload is admitted by its grant like its first load: a
    * cascade or a config change never reloads a revision whose grant no longer serves it.
    */
-  private async assertDeclaredAdmitted(spec: InstanceSpec): Promise<AdmissionGrant> {
+  private async assertDeclaredAdmitted(spec: InstanceSpec): Promise<void> {
     const name = spec.manifest.name;
     const facts =
       this.declaredInfo.get(name)?.facts ??
@@ -4273,7 +4261,6 @@ export class ExtensionHost {
         `The config-declared extension is no longer admitted by its grant: ${grant.detail ?? grant.status}`,
       );
     }
-    return grant;
   }
 
   /**
@@ -4300,14 +4287,10 @@ export class ExtensionHost {
   /** 新建实例并原子替换、撤销旧实例（不做连锁）。 */
   private async doReload(plugin: string, drainMs: number): Promise<ExtensionInstance> {
     if (this.closed) throw new Error("plugin host is closed");
-    let spec = this.specs.get(plugin);
+    const spec = this.specs.get(plugin);
     if (!spec) throw new Error(`plugin ${plugin} has never been loaded in this process`);
-    if (spec.source === "install") {
-      await this.assertCurrentInstall(spec);
-    } else {
-      const grant = await this.assertDeclaredAdmitted(spec);
-      spec = { ...spec, admittedKeys: grant.servingKeys };
-    }
+    if (spec.source === "install") await this.assertCurrentInstall(spec);
+    else await this.assertDeclaredAdmitted(spec);
     const available = new Set(
       this.registry
         .all()

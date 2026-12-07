@@ -21,7 +21,11 @@ import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ct
 import { createExtensionNet } from "../../src/ctx/net.js";
 import { createDb } from "../../src/db/pool.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
-import { leaseStateOf, RevisionLeases } from "../../src/extensions/revocation-leases.js";
+import {
+  type GrantSurface,
+  leaseStateOf,
+  RevisionLeases,
+} from "../../src/extensions/revocation-leases.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import {
   aliasEnvLines,
@@ -142,8 +146,8 @@ const hostManifest = defineExtension({
   setup() {},
 });
 
-function hostContext(o: { packaged: boolean; inProcess?: boolean; admittedKeys?: Set<string> }) {
-  let state = leaseStateOf({
+function hostContext(o: { packaged: boolean; inProcess?: boolean }) {
+  let grant: GrantSurface = {
     generation: 1,
     keys: [aliasKey, primaryKey],
     disabledKeys: [],
@@ -151,14 +155,13 @@ function hostContext(o: { packaged: boolean; inProcess?: boolean; admittedKeys?:
     realms: {},
     retiredForcing: {},
     state: "approved",
-  });
+  };
   const epoch = () => "1";
   const leases = new RevisionLeases({
     epochs: { start() {}, fresh: epoch, ensureFresh: async () => epoch() },
-    read: async (shas) => new Map(shas.map((sha) => [sha, state])),
+    read: async (shas) => new Map(shas.map((sha) => [sha, leaseStateOf(grant)])),
     onUnload() {},
     onRestored() {},
-    enforce: true,
   });
   // Network-only ctx. The queue and bus do not open connections until used.
   const db = createDb("postgres://unused@127.0.0.1:1/unused", 1);
@@ -173,13 +176,12 @@ function hostContext(o: { packaged: boolean; inProcess?: boolean; admittedKeys?:
   const ctx = createExtensionContext(deps, hostManifest, {}, undefined, {
     sha256: o.packaged ? "a".repeat(64) : null,
     inProcess: o.inProcess ?? true,
-    admittedKeys: o.admittedKeys ?? new Set(),
     db,
   });
   return {
     ctx,
     async revoke(key = aliasKey) {
-      state = { ...state, status: "partially_revoked", refused: new Set([...state.refused, key]) };
+      grant = { ...grant, state: "partially_revoked", disabledKeys: [...grant.disabledKeys, key] };
       await leases.fence(hostManifest.name);
     },
   };
@@ -339,18 +341,16 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
     }
   });
 
-  it("uses the admitted keys of a config-declared revision without a lease", async () => {
-    const granted = hostContext({ packaged: false, admittedKeys: new Set([aliasKey]) }).ctx;
-    const refusedCtx = hostContext({ packaged: false }).ctx;
+  it("refuses a declared private endpoint when the context has no revision lease", async () => {
+    const { ctx } = hostContext({ packaged: false });
     try {
-      const target = `http://gw.internal:${httpPort}/v1`;
-      expect(await (await granted.net.fetch(target)).text()).toBe("ok");
-      await expect(refusedCtx.net.fetch(target)).rejects.toMatchObject({
+      await expect(ctx.net.fetch(`http://gw.internal:${httpPort}/v1`)).rejects.toMatchObject({
         name: "ExtensionPermissionError",
       });
-      expect(seen).toHaveLength(1);
+      expect(pinned).toEqual([]);
+      expect(seen).toEqual([]);
     } finally {
-      await Promise.all([granted.close(), refusedCtx.close()]);
+      await ctx.close();
     }
   });
 

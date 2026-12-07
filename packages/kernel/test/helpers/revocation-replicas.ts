@@ -151,7 +151,11 @@ export const REVOCATION_QUEUE = "revocation-jobs";
 /** The extension point the `provider: true` fixture provides (a provider the kernel does not call at load). */
 export const REVOCATION_PROVIDED = "web-search@1";
 
-async function fixture(inflight: boolean, provider: boolean, privateEndpoint: boolean): Promise<Uint8Array> {
+async function fixture(
+  inflight: boolean,
+  provider: boolean,
+  privateEndpoint: boolean,
+): Promise<Uint8Array> {
   const permissions: ExtensionPermissionDeclarations = {
     ...permissionsOf(inflight),
     ...(privateEndpoint && {
@@ -204,7 +208,12 @@ export default defineExtension({
 
 export async function startRevocationReplicas(
   /** `worker`: both replicas also run the worker role (extension queue workers run). */
-  opts: { inflight?: boolean; provider?: boolean; worker?: boolean; privateEndpointOrigin?: string } = {},
+  opts: {
+    inflight?: boolean;
+    provider?: boolean;
+    worker?: boolean;
+    privateEndpointOrigin?: string;
+  } = {},
 ) {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-revocation-dual-"));
@@ -256,7 +265,11 @@ export async function startRevocationReplicas(
     await Promise.all([postgres.stop(), redis.stop(), rm(root, { force: true, recursive: true })]);
   };
   try {
-    const artifact = await fixture(opts.inflight === true, opts.provider === true, origin !== undefined);
+    const artifact = await fixture(
+      opts.inflight === true,
+      opts.provider === true,
+      origin !== undefined,
+    );
     const sha256 = createHash("sha256").update(artifact).digest("hex");
     await asPlatform("stage the revocation fixture", async () => {
       const review = await cli.installs.ingest(null, artifact, { source: "file", ref: "dual" });

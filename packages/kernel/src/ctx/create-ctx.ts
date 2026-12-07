@@ -635,8 +635,6 @@ export function createExtensionContext(
     db?: Kysely<any>;
     /** The instance runs in the kernel process (default); false for an isolated instance. */
     inProcess?: boolean;
-    /** Effective keys at admission, used by config-declared instances without a package lease. */
-    admittedKeys?: ReadonlySet<string>;
     /**
      * The instance's in-flight tracker (`loadInstance` passes the instance's own): `withdraw`
      * aborts the in-flight calls of the withdrawn registrations through it (plan task 1.5c).
@@ -1744,11 +1742,10 @@ export function createExtensionContext(
           plugin: name,
           signal: lifecycle.signal,
           privateEndpointDeclared,
-          privateEndpointDenied: (alias) => deny(`revoked ${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`),
+          privateEndpointDenied: (alias) => refuse(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`),
           privateEndpointGranted: async (alias) => {
             const key = `${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`;
-            if (lease) return (await lease.check(key)) && { signal: leaseSignal(key) };
-            return identity.sha256 === null && identity.admittedKeys?.has(key) === true && {};
+            return lease !== undefined && (await lease.check(key)) && { signal: leaseSignal(key) };
           },
         })
       : {
