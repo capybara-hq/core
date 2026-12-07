@@ -159,10 +159,18 @@ describe("/apps/authorize", () => {
     { result: "provider refusal", suffix: "&error=sso.access_denied", expected: false },
     { result: "different account", suffix: "&reauth=ok", expected: false },
     { result: "different consent", suffix: "&reauth=ok", expected: false },
+    { result: "expired continuation", suffix: "&reauth=ok", expected: false },
+    { result: "still stale", suffix: "&reauth=ok", expected: true },
   ])(
     "resumes SSO consent only after a matching return ($result)",
     async ({ result, suffix, expected }) => {
-      let back: string | undefined;
+      const state = "s".repeat(510);
+      const query = new URLSearchParams(QUERY);
+      query.set("state", state);
+      const page = `/apps/authorize?${query.toString()}`;
+      expect(page.length).toBeGreaterThan(500);
+      const body = { ...BODY, state };
+      let back = "/";
       const startCalls = stubApi({
         ...ROUTES,
         [AUTHORIZE]: () => requiresReauth(["sample-idp"]),
@@ -171,11 +179,13 @@ describe("/apps/authorize", () => {
             sources: [{ plugin: "sample-idp", label: { en: "Example SSO", zh: "示例" } }],
           }),
         "POST /api/v1/auth/sso/sample-idp/start": (call) => {
-          back = (bodyOf(call) as { returnTo: string }).returnTo;
+          const { returnTo } = bodyOf(call) as { returnTo: string };
+          // The kernel replaces return paths over 500 characters with the homepage.
+          back = returnTo.length <= 500 ? returnTo : "/";
           return json(200, { location: SSO });
         },
       });
-      const original = await renderAuthRouteWithCache(PAGE, lastStubRoutes());
+      const original = await renderAuthRouteWithCache(page, lastStubRoutes());
       fireEvent.click(await screen.findByRole("button", { name: en.appAuth.confirm }));
       const dialog = within(await screen.findByRole("dialog", { name: dialogTitle }));
       expect(dialog.queryByLabelText(en.reauthentication.password)).toBeNull();
@@ -183,7 +193,7 @@ describe("/apps/authorize", () => {
       await vi.waitFor(() => expect(navigateBrowser).toHaveBeenCalledExactlyOnceWith(SSO));
       expect(bodyOf(startCalls.find((call) => call.url.endsWith("/start")))).toEqual({
         intent: "reauth",
-        returnTo: expect.stringContaining(`${PAGE}&reauthAttempt=`),
+        returnTo: expect.stringMatching(/^\/apps\/authorize\?reauthAttempt=[0-9a-f-]+$/),
       });
       original.unmount();
       navigateBrowser.mockClear();
@@ -193,31 +203,47 @@ describe("/apps/authorize", () => {
         ...(result === "different account" && {
           "GET /api/v1/me": () => json(200, { ...ME, account: { ...ME.account, id: "other" } }),
         }),
+        ...(result === "still stale" && {
+          [AUTHORIZE]: () => requiresReauth(["sample-idp"]),
+        }),
       });
       const matchingReturn = `${back}${suffix}`;
       const returned =
-        result === "different consent"
-          ? matchingReturn.replace("state=st-1", "state=st-2")
-          : matchingReturn;
-      const view = await renderAuthRouteWithCache(returned, lastStubRoutes());
-      if (expected) {
-        expect(await screen.findByText(en.appAuth.doneHint)).toBeTruthy();
-        expect(navigateBrowser).toHaveBeenCalledExactlyOnceWith(GRANTED);
-      } else {
-        const copy =
-          result === "provider refusal" ? en.reauthentication.ssoFailed : en.appAuth.confirm;
-        expect(await screen.findByText(copy)).toBeTruthy();
-        expect(navigateBrowser).not.toHaveBeenCalled();
+        result === "different consent" ? `${matchingReturn}&${QUERY.toString()}` : matchingReturn;
+      if (result === "expired continuation") {
+        const afterExpiry = Date.now() + 10 * 60 * 1000;
+        vi.spyOn(Date, "now").mockReturnValue(afterExpiry);
       }
-      expect(resumed.filter((call) => call.method === "POST").map(bodyOf)).toEqual(
-        expected ? [BODY] : [],
-      );
-      view.unmount();
-      await renderAuthRouteWithCache(matchingReturn, lastStubRoutes());
-      expect(await screen.findByRole("button", { name: en.appAuth.confirm })).toBeTruthy();
-      expect(resumed.filter((call) => call.method === "POST").map(bodyOf)).toEqual(
-        expected ? [BODY] : [],
-      );
+      try {
+        const view = await renderAuthRouteWithCache(returned, lastStubRoutes());
+        if (result === "success") {
+          expect(await screen.findByText(en.appAuth.doneHint)).toBeTruthy();
+          expect(navigateBrowser).toHaveBeenCalledExactlyOnceWith(GRANTED);
+        } else {
+          const copy =
+            result === "provider refusal"
+              ? en.reauthentication.ssoFailed
+              : result === "still stale"
+                ? en.errors.auth.reauth_required
+                : result === "different consent"
+                  ? en.appAuth.confirm
+                  : en.appAuth.invalidTitle;
+          expect(await screen.findByText(copy)).toBeTruthy();
+          expect(navigateBrowser).not.toHaveBeenCalled();
+          expect(screen.queryByRole("dialog", { name: dialogTitle })).toBeNull();
+        }
+        expect(resumed.filter((call) => call.method === "POST").map(bodyOf)).toEqual(
+          expected ? [body] : [],
+        );
+        view.unmount();
+        await renderAuthRouteWithCache(matchingReturn, lastStubRoutes());
+        expect(await screen.findByText(en.appAuth.invalidTitle)).toBeTruthy();
+        expect(resumed.filter((call) => call.method === "POST").map(bodyOf)).toEqual(
+          expected ? [body] : [],
+        );
+      } finally {
+        vi.restoreAllMocks();
+      }
     },
   );
 

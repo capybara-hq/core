@@ -16,13 +16,11 @@ export function ReauthenticateDialog({
   onClose,
   onVerified,
   prepareSsoReturn,
-  onSsoFailure,
 }: {
   methods: readonly string[];
   onClose(): void;
   onVerified(): void;
-  prepareSsoReturn(): string;
-  onSsoFailure(): void;
+  prepareSsoReturn(): { returnTo: string; discard(): void };
 }) {
   const t = useTranslations("reauthentication");
   const tc = useTranslations("common");
@@ -68,13 +66,15 @@ export function ReauthenticateDialog({
   async function submitSso(plugin: string) {
     if (busy) return;
     setError(undefined);
+    let continuation: ReturnType<typeof prepareSsoReturn> | undefined;
     try {
-      const returnTo = prepareSsoReturn();
+      continuation = prepareSsoReturn();
+      const { returnTo } = continuation;
       const { location } = await sso.mutateAsync({ plugin, returnTo });
       navigateBrowser(location);
       setNavigating(true);
     } catch (cause) {
-      onSsoFailure();
+      continuation?.discard();
       setError(errorMessage(cause));
     }
   }

@@ -41,7 +41,6 @@ import { usePageQuery } from "../../../../lib/query/page-query";
 import { serviceTokensQuery } from "../../../../lib/query/settings";
 import { useWorkspace } from "../../../../lib/query/workspace";
 import {
-  clearReauthContinuation,
   reauthenticationMethods,
   saveReauthContinuation,
   takeReauthContinuation,
@@ -114,22 +113,20 @@ function Tokens({ orgId, actor, accountId }: { orgId: string; actor: OrgRole; ac
   const params = useSearchParams();
   const reauthAttempt = params.get("reauthAttempt");
   const reauthSucceeded = params.get("reauth") === "ok" && !params.has("error");
-  const clean = new URLSearchParams(params);
-  if (reauthAttempt !== null) {
-    for (const key of ["reauthAttempt", "reauth", "error"]) clean.delete(key);
-  }
-  const qs = clean.toString();
-  const returnTo = qs === "" ? TOKENS_PATH : `${TOKENS_PATH}?${qs}`;
+  const search = params.toString();
   useEffect(() => {
     if (reauthAttempt === null || handled.current === reauthAttempt) return;
     handled.current = reauthAttempt;
-    const saved = takeReauthContinuation(reauthAttempt, { accountId, orgId, returnTo });
-    router.replace(returnTo);
+    const saved = takeReauthContinuation(reauthAttempt, { accountId, orgId, path: TOKENS_PATH });
+    const restored = new URLSearchParams(saved?.search);
+    for (const key of ["reauthAttempt", "reauth", "error"]) restored.delete(key);
+    const query = restored.toString();
+    router.replace(query === "" ? TOKENS_PATH : `${TOKENS_PATH}?${query}`);
     if (saved === undefined) return;
     const draft = readTokenDraft(saved.draft);
     if (reauthSucceeded && draft !== undefined) setCreating({ draft });
     else setReauthFailed(true);
-  }, [accountId, orgId, reauthAttempt, reauthSucceeded, returnTo, router]);
+  }, [accountId, orgId, reauthAttempt, reauthSucceeded, router]);
   const [revoking, setRevoking] = useState<ServiceToken | null>(null);
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
@@ -210,7 +207,7 @@ function Tokens({ orgId, actor, accountId }: { orgId: string; actor: OrgRole; ac
           orgId={orgId}
           actor={actor}
           accountId={accountId}
-          returnTo={returnTo}
+          search={search}
           resumedDraft={creating.draft}
           onClose={() => setCreating(undefined)}
         />
@@ -231,14 +228,14 @@ function CreateDialog({
   orgId,
   actor,
   accountId,
-  returnTo,
+  search,
   resumedDraft,
   onClose,
 }: {
   orgId: string;
   actor: OrgRole;
   accountId: string;
-  returnTo: string;
+  search: string;
   resumedDraft: TokenDraft | undefined;
   onClose(): void;
 }) {
@@ -287,9 +284,11 @@ function CreateDialog({
           void create(reauth.draft, "verified");
         }}
         prepareSsoReturn={() =>
-          saveReauthContinuation({ accountId, orgId, returnTo }, reauth.draft)
+          saveReauthContinuation(
+            { accountId, orgId, path: TOKENS_PATH },
+            { search, draft: reauth.draft },
+          )
         }
-        onSsoFailure={clearReauthContinuation}
       />
     );
   }

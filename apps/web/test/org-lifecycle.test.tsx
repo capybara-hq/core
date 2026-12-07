@@ -337,12 +337,7 @@ describe("服务令牌", () => {
     });
     const submit = create.getByRole("button", { name: zh.tokens.createSubmit });
     expect(submit).toHaveProperty("disabled", false);
-    await userEvent.setup().click(submit);
-    await vi.waitFor(() =>
-      expect(
-        calls.filter((call) => call.method === "POST" && call.url === `${O}/service-tokens`),
-      ).toHaveLength(1),
-    );
+    fireEvent.click(submit);
     const dialog = within(await screen.findByRole("dialog", { name: zh.reauthentication.title }));
     fireEvent.change(dialog.getByLabelText(zh.reauthentication.password), {
       target: { value: "password" },
@@ -361,6 +356,7 @@ describe("服务令牌", () => {
 
   it("resumes an SSO verification once and reveals the service token in the dialog", async () => {
     const tokenPath = "/settings/tokens";
+    const originalPath = `${tokenPath}?filter=${"s".repeat(550)}`;
     let fresh = false;
     let returnTo = "";
     const calls = stubApi({
@@ -385,7 +381,8 @@ describe("服务令牌", () => {
     const renderTokens = (path: string) =>
       renderRouteWithCache(path, lastStubRoutes(), { locale: "zh", me: meAs("owner") });
     resetNavigation(tokenPath);
-    const original = await renderTokens(tokenPath);
+    window.history.replaceState(null, "", originalPath);
+    const original = await renderTokens(originalPath);
     fireEvent.click(await screen.findByRole("button", { name: zh.tokens.create }));
     const create = within(await screen.findByRole("dialog", { name: zh.tokens.createTitle }));
     fireEvent.change(create.getByRole("textbox", { name: zh.tokens.name }), {
@@ -404,7 +401,7 @@ describe("服务令牌", () => {
     await vi.waitFor(() =>
       expect(navigateBrowser).toHaveBeenCalledWith("https://idp.example/authorize"),
     );
-    expect(returnTo).toMatch(/^\/settings\/tokens\?reauthAttempt=/);
+    expect(returnTo).toMatch(/^\/settings\/tokens\?reauthAttempt=[0-9a-f-]+$/);
     original.unmount();
     fresh = true;
     const returned = `${returnTo}&reauth=ok`;
@@ -415,7 +412,7 @@ describe("服务令牌", () => {
         "value",
         "cap_svc_retried",
       );
-      expect(router.replace).toHaveBeenCalledWith(tokenPath);
+      expect(router.replace).toHaveBeenCalledWith(originalPath);
       result.unmount();
       await renderTokens(returned);
       expect(await screen.findByRole("button", { name: zh.tokens.create })).toBeTruthy();

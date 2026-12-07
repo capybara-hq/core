@@ -1,6 +1,6 @@
 import { ApiClientError, apiFetch } from "./api";
 
-const CONTINUATION = "capybara:reauth-continuation";
+const CONTINUATION_PREFIX = "capybara:reauth-continuation:";
 const CONTINUATION_MAX_AGE_MS = 10 * 60 * 1000;
 
 export function reauthenticationMethods(error: unknown): string[] | undefined {
@@ -34,47 +34,55 @@ export function startSsoReauthentication(
   });
 }
 
-type ContinuationScope = { accountId: string; returnTo: string; orgId?: string };
+type ContinuationScope = {
+  accountId: string;
+  path: "/apps/authorize" | "/settings/tokens";
+  orgId?: string;
+};
+type Continuation = { search: string; draft?: unknown };
 
-/** Stores the binding and any draft fields needed to resume the operation in this tab. */
-export function saveReauthContinuation(scope: ContinuationScope, draft?: unknown): string {
+/** Keeps the original request in this tab and sends only a short callback URL to the kernel. */
+export function saveReauthContinuation(scope: ContinuationScope, continuation: Continuation) {
   const id = crypto.randomUUID();
+  const key = CONTINUATION_PREFIX + id;
   sessionStorage.setItem(
-    CONTINUATION,
-    JSON.stringify({ id, ...scope, draft, expiresAt: Date.now() + CONTINUATION_MAX_AGE_MS }),
+    key,
+    JSON.stringify({ ...scope, ...continuation, expiresAt: Date.now() + CONTINUATION_MAX_AGE_MS }),
   );
-  return `${scope.returnTo}${scope.returnTo.includes("?") ? "&" : "?"}reauthAttempt=${id}`;
+  return {
+    returnTo: `${scope.path}?reauthAttempt=${id}`,
+    discard() {
+      try {
+        sessionStorage.removeItem(key);
+      } catch {
+        // An inaccessible continuation cannot be resumed.
+      }
+    },
+  };
 }
 
 export function takeReauthContinuation(
   id: string,
   scope: ContinuationScope,
-): { draft: unknown } | undefined {
+): Continuation | undefined {
   try {
-    const raw = sessionStorage.getItem(CONTINUATION);
+    const key = CONTINUATION_PREFIX + id;
+    const raw = sessionStorage.getItem(key);
     if (raw === null) return undefined;
+    sessionStorage.removeItem(key);
     const state = JSON.parse(raw);
-    if (state?.id !== id) return undefined;
-    sessionStorage.removeItem(CONTINUATION);
     if (
-      state.accountId !== scope.accountId ||
-      state.returnTo !== scope.returnTo ||
+      state?.accountId !== scope.accountId ||
+      state.path !== scope.path ||
       state.orgId !== scope.orgId ||
+      typeof state.search !== "string" ||
       typeof state.expiresAt !== "number" ||
       state.expiresAt <= Date.now()
     ) {
       return undefined;
     }
-    return { draft: state.draft };
+    return { search: state.search, draft: state.draft };
   } catch {
     return undefined;
-  }
-}
-
-export function clearReauthContinuation(): void {
-  try {
-    sessionStorage.removeItem(CONTINUATION);
-  } catch {
-    // If storage is blocked, no continuation can be resumed.
   }
 }

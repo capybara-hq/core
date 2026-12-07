@@ -1,7 +1,7 @@
 "use client";
 
 import { AuthPage, Button, KeyValue, Stack, versionLabel } from "@capybara-hq/design";
-import { useQuery } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FormError } from "../../../../components/form-error";
@@ -22,14 +22,28 @@ import { retryOnMountOf } from "../../../../lib/query/client";
 import { useAppMutation } from "../../../../lib/query/mutation";
 import { maybeMeQuery } from "../../../../lib/query/shell";
 import {
-  clearReauthContinuation,
   reauthenticationMethods,
   saveReauthContinuation,
   takeReauthContinuation,
 } from "../../../../lib/reauthentication";
+import type { Me } from "../../../../lib/session";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 
 type Query = Readonly<Record<string, string | undefined>>;
+
+const AUTHORIZE_PATH = "/apps/authorize";
+
+function consentSearch(request: AuthorizeAppBody): string {
+  return new URLSearchParams({
+    client: request.client,
+    redirect_uri: request.redirectUri,
+    code_challenge: request.codeChallenge,
+    code_challenge_method: request.codeChallengeMethod,
+    state: request.state,
+    name: request.name,
+    app_version: request.appVersion,
+  }).toString();
+}
 
 const needsLogin = (e: unknown) => e instanceof ApiClientError && e.status === 401;
 
@@ -47,10 +61,67 @@ const CLIENT_ERRORS: Readonly<Partial<Record<string, "redirectUriInvalid" | "cod
  * kernel refused. An unknown `client` is an invalid link.
  */
 export default function AppAuthorizeView({ query }: { query: Query }) {
-  const request = authorizeRequest(query);
+  const original = authorizeRequest(query);
+  const attempt = query.reauthAttempt;
+  const router = useRouter();
+  const meQ = maybeMeQuery();
+  const me = useQuery({
+    ...meQ,
+    retryOnMount: retryOnMountOf(meQ.queryKey),
+    enabled: attempt !== undefined || original !== null,
+  });
+  const accountId = me.data?.account.id;
+  const handledReturn = useRef<string>(undefined);
+  const [restored, setRestored] = useState<{
+    id: string;
+    accountId: string;
+    request: AuthorizeAppBody;
+    succeeded: boolean;
+  }>();
+  useEffect(() => {
+    if (attempt === undefined || accountId === undefined || handledReturn.current === attempt) {
+      return;
+    }
+    handledReturn.current = attempt;
+    const saved = takeReauthContinuation(attempt, { accountId, path: AUTHORIZE_PATH });
+    const request =
+      saved === undefined
+        ? null
+        : authorizeRequest(Object.fromEntries(new URLSearchParams(saved.search)));
+    if (original === null && request !== null) {
+      setRestored({
+        id: attempt,
+        accountId,
+        request,
+        succeeded: query.reauth === "ok" && query.error === undefined,
+      });
+    } else {
+      router.replace(
+        original === null ? AUTHORIZE_PATH : `${AUTHORIZE_PATH}?${consentSearch(original)}`,
+      );
+    }
+  }, [accountId, attempt, original, query.error, query.reauth, router]);
+
+  const resume =
+    original === null &&
+    restored !== undefined &&
+    restored.id === attempt &&
+    restored.accountId === accountId
+      ? restored
+      : undefined;
+  const request = original ?? resume?.request ?? null;
   const t = useTranslations("appAuth");
   const preferences = usePreferences();
   if (request === null) {
+    if (attempt !== undefined && me.isPending) {
+      return (
+        <AuthPage
+          title={t("invalidTitle")}
+          preferences={preferences}
+          loading={{ fields: [{ control: "key-value", rows: 3, keyWidth: "10ch" }], buttons: 2 }}
+        />
+      );
+    }
     const client = appClientOf(query);
     return (
       <AuthPage
@@ -61,23 +132,17 @@ export default function AppAuthorizeView({ query }: { query: Query }) {
       />
     );
   }
-  return (
-    <Consent
-      request={request}
-      reauthAttempt={query.reauthAttempt}
-      reauthSucceeded={query.reauth === "ok" && query.error === undefined}
-    />
-  );
+  return <Consent request={request} resume={resume} me={me} />;
 }
 
 function Consent({
   request,
-  reauthAttempt,
-  reauthSucceeded,
+  resume,
+  me,
 }: {
   request: AuthorizeAppBody;
-  reauthAttempt: string | undefined;
-  reauthSucceeded: boolean;
+  resume: { id: string; succeeded: boolean } | undefined;
+  me: UseQueryResult<Me | null>;
 }) {
   const t = useTranslations("appAuth");
   const tc = useTranslations("common");
@@ -85,23 +150,14 @@ function Consent({
   const router = useRouter();
   const errorMessage = useErrorMessage();
   const preferences = usePreferences();
-  const meQ = maybeMeQuery();
-  const me = useQuery({ ...meQ, retryOnMount: retryOnMountOf(meQ.queryKey) });
   const metaQ = platformMetaQuery();
   const meta = useQuery({ ...metaQ, retryOnMount: retryOnMountOf(metaQ.queryKey) });
   const [returned, setReturned] = useState(false);
   const [error, setError] = useState<string>();
   const [reauthMethods, setReauthMethods] = useState<string[]>();
   const handledReturn = useRef<string>(undefined);
-  const here = `/apps/authorize?${new URLSearchParams({
-    client: request.client,
-    redirect_uri: request.redirectUri,
-    code_challenge: request.codeChallenge,
-    code_challenge_method: request.codeChallengeMethod,
-    state: request.state,
-    name: request.name,
-    app_version: request.appVersion,
-  }).toString()}`;
+  const search = consentSearch(request);
+  const here = `${AUTHORIZE_PATH}?${search}`;
 
   const { isPending, mutateAsync, variables } = useAppMutation({
     fn: (deny: boolean) => authorizeApp(deny ? { ...request, deny: true } : request),
@@ -131,21 +187,13 @@ function Consent({
     [errorMessage, here, isPending, mutateAsync, request.client, router, t],
   );
 
-  const accountId = me.data?.account.id;
   useEffect(() => {
-    if (
-      accountId === undefined ||
-      reauthAttempt === undefined ||
-      handledReturn.current === reauthAttempt
-    ) {
-      return;
-    }
-    handledReturn.current = reauthAttempt;
-    const pending = takeReauthContinuation(reauthAttempt, { accountId, returnTo: here });
+    if (resume === undefined || handledReturn.current === resume.id) return;
+    handledReturn.current = resume.id;
     router.replace(here);
-    if (pending && reauthSucceeded) void answer(false, true);
-    else if (pending) setError(tr("ssoFailed"));
-  }, [accountId, answer, here, reauthAttempt, reauthSucceeded, router, tr]);
+    if (resume.succeeded) void answer(false, true);
+    else setError(tr("ssoFailed"));
+  }, [answer, here, resume, router, tr]);
 
   const signedOut = me.data === null;
   useEffect(() => {
@@ -234,8 +282,9 @@ function Consent({
             setReauthMethods(undefined);
             void answer(false, true);
           }}
-          prepareSsoReturn={() => saveReauthContinuation({ accountId: account.id, returnTo: here })}
-          onSsoFailure={clearReauthContinuation}
+          prepareSsoReturn={() =>
+            saveReauthContinuation({ accountId: account.id, path: AUTHORIZE_PATH }, { search })
+          }
         />
       )}
     </AuthPage>
