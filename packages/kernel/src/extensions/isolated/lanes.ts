@@ -94,7 +94,12 @@ export interface IsolatedLaneOptions {
    * in it yet, so it holds no org data.
    */
   onStartFailure?:
-    | ((report: { mode: LaneMode; failure: LaneStartFailure; stderr: string }) => void)
+    | ((report: {
+        mode: LaneMode;
+        orgId?: string;
+        failure: LaneStartFailure;
+        stderr: string;
+      }) => void)
     | undefined;
   /** The lane's gate refused an upstream login (host warning log; the reason only). */
   onGateRefusal?: ((reason: GateRefusal) => void) | undefined;
@@ -410,6 +415,27 @@ function startErrTail(stream: Readable, ready: () => boolean): StartErrTail {
         // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is removed
         .replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, " ")
         .trim(),
+  };
+}
+
+/**
+ * One warning per key per window: a crash loop restarts a lane after each backoff, and every start
+ * fails the same way. The next warning carries how many were suppressed since the last one.
+ */
+export function warningWindow(
+  windowMs: number,
+  now: () => number = () => performance.now(),
+): (key: string, warn: (suppressed: number) => void) => void {
+  const windows = new Map<string, { until: number; suppressed: number }>();
+  return (key, warn) => {
+    const at = now();
+    const window = windows.get(key);
+    if (window && at < window.until) {
+      window.suppressed++;
+      return;
+    }
+    windows.set(key, { until: at + windowMs, suppressed: 0 });
+    warn(window?.suppressed ?? 0);
   };
 }
 
@@ -1139,7 +1165,12 @@ export class IsolatedLanes {
       const report = () => {
         if (failure === "engine_capacity" || failure === "cancelled") return;
         try {
-          this.options.onStartFailure?.({ mode, failure, stderr: startErr?.text() ?? "" });
+          this.options.onStartFailure?.({
+            mode,
+            ...(orgId !== undefined && { orgId }),
+            failure,
+            stderr: startErr?.text() ?? "",
+          });
         } catch {
           // Diagnostics must leave lane teardown and backoff intact.
         }

@@ -14,7 +14,7 @@ import {
   type TriggerEvent,
   type TriggersCtx,
 } from "@capybara-hq/plugin-sdk";
-import type { Kysely } from "kysely";
+import { Kysely } from "kysely";
 import pg from "pg";
 import type {
   ExtensionEffect,
@@ -92,8 +92,23 @@ const SUMMARY_MESSAGE_CHARS = 300;
  */
 export function startFailureSummary(error: unknown): string {
   const name =
-    error instanceof Error ? (error.constructor?.name ?? error.name) || "Error" : typeof error;
-  const raw = error instanceof Error ? error.message : "";
+    error instanceof Error
+      ? (error.constructor?.name ?? error.name) || "Error"
+      : error === null
+        ? "null"
+        : typeof error === "object"
+          ? `thrown ${error.constructor?.name || "object"}`
+          : `thrown ${typeof error}`;
+  const raw =
+    error instanceof Error
+      ? error.message
+      : typeof error === "object" && error !== null
+        ? typeof (error as { message?: unknown }).message === "string"
+          ? (error as { message: string }).message
+          : ""
+        : error === undefined || error === null
+          ? ""
+          : String(error);
   // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is removed
   const flat = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
   const message =
@@ -245,16 +260,20 @@ export function createChildSession(
 
   /**
    * `ctx.db` handed out in setup. Every member access resolves the live database, so a handle
-   * kept by setup works in later calls and fails clearly outside one. Not a thenable.
+   * kept by setup works in later calls and fails clearly outside one. It is never a thenable, and
+   * outside a call its symbol members are absent instead of throwing (inspection and logging).
    */
+  const inCall = () => scope.getStore()?.active === true;
   const deferredDb = new Proxy(Object.create(null) as Kysely<unknown>, {
     get(_target, prop) {
-      if (prop === "then") return undefined;
+      if (prop === "then" || (typeof prop === "symbol" && !inCall())) return undefined;
       return Reflect.get(liveDb(), prop);
     },
     has(_target, prop) {
+      if (prop === "then" || (typeof prop === "symbol" && !inCall())) return false;
       return Reflect.has(liveDb(), prop);
     },
+    getPrototypeOf: () => Kysely.prototype,
   });
 
   function buildContext(): ExtensionContext {

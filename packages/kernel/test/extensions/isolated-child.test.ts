@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Kysely } from "kysely";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChildBrokerCall } from "../../src/extensions/isolated/child-protocol.js";
 import {
@@ -407,5 +408,43 @@ it("reports why a start failed in one bounded line", async () => {
   const line = report.mock.calls[0]?.[0] as string;
   expect(line).toMatch(/^isolated extension start failed: TypeError: bad setup x+…\n$/);
   expect(line.length).toBeLessThan(400);
-  expect(startFailureSummary("plain")).toBe("isolated extension start failed: string\n");
+  expect(startFailureSummary("plain\nvalue")).toBe(
+    "isolated extension start failed: thrown string: plain value\n",
+  );
+  expect(startFailureSummary({ message: "shaped" })).toBe(
+    "isolated extension start failed: thrown Object: shaped\n",
+  );
+  expect(startFailureSummary(Object.create(null))).toBe(
+    "isolated extension start failed: thrown object\n",
+  );
+  expect(startFailureSummary(42)).toBe("isolated extension start failed: thrown number: 42\n");
+  expect(startFailureSummary(null)).toBe("isolated extension start failed: null\n");
+});
+
+it("keeps the setup handle inspectable and a Kysely instance outside a call", async () => {
+  const seen: Record<string, unknown> = {};
+  (globalThis as { capybaraProbe?: Record<string, unknown> }).capybaraProbe = seen;
+  const { handle } = await fixture(`
+    import { inspect } from "node:util";
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
+      setup(ctx) {
+        const db = ctx.db;
+        Object.assign(globalThis.capybaraProbe, {
+          db,
+          hasThen: "then" in db,
+          symbol: Symbol.iterator in db,
+          inspected: inspect(db),
+          logged: String(Object.prototype.toString.call(db)),
+        });
+      }
+    };
+  `);
+  try {
+    await handle("initialize", initialize, signal);
+  } finally {
+    delete (globalThis as { capybaraProbe?: unknown }).capybaraProbe;
+  }
+  expect(seen.db).toBeInstanceOf(Kysely);
+  expect(seen).toMatchObject({ hasThen: false, symbol: false, inspected: expect.any(String) });
 });

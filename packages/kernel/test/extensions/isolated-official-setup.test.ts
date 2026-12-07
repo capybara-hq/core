@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
@@ -18,28 +18,19 @@ import pins from "../fixtures/isolated-official-plugins.json" with { type: "json
  * in an org lane. Setup in process is no proof: rc.181 moved collab and todo into isolated lanes
  * where their setup failed, because the child refused `ctx.db` until a call had started.
  *
- * The packages are the published npm tarballs, checked against their pinned integrity (like
- * bootstrap.json), not the plugins' source: core tests load no official plugin source.
+ * The packages are the published npm tarballs, committed under fixtures/isolated-official and
+ * checked against their pinned npm integrity (like bootstrap.json), so the test needs no network.
+ * They are release artifacts, not the plugins' source: core tests load no official plugin source.
  */
 
-const CACHE = join(tmpdir(), "cap-isolated-official-packages");
 let staging: string;
 
+/** The committed tarball of a pin, refused unless its bytes match the pinned npm integrity. */
 async function tarball(pin: (typeof pins.plugins)[number]): Promise<Uint8Array> {
-  const digest = pin.integrity.replace(/^sha512-/, "");
-  const cached = join(CACHE, `${Buffer.from(digest, "base64").toString("hex")}.tgz`);
-  const bytes = await readFile(cached).catch(async () => {
-    const base = pin.npm.split("/").at(-1);
-    const response = await fetch(
-      `https://registry.npmjs.org/${pin.npm}/-/${base}-${pin.version}.tgz`,
-    );
-    if (!response.ok) throw new Error(`${pin.npm}@${pin.version}: HTTP ${response.status}`);
-    const fetched = Buffer.from(await response.arrayBuffer());
-    await mkdir(CACHE, { recursive: true });
-    await writeFile(cached, fetched);
-    return fetched;
-  });
-  expect(createHash("sha512").update(bytes).digest("base64")).toBe(digest);
+  const bytes = await readFile(
+    new URL(`../fixtures/isolated-official/${pin.name}-${pin.version}.tgz`, import.meta.url),
+  );
+  expect(`sha512-${createHash("sha512").update(bytes).digest("base64")}`).toBe(pin.integrity);
   return new Uint8Array(bytes);
 }
 

@@ -11,6 +11,7 @@ import {
   type IsolatedLaneOptions,
   IsolatedLanes,
   type ServingRole,
+  warningWindow,
 } from "../../src/extensions/isolated/lanes.js";
 import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
 import type {
@@ -653,6 +654,43 @@ it("reports a failed start with the bounded, cleaned tail of the child's stderr"
   expect(report).toMatchObject({ mode: "registration", failure: "error" });
   expect(report.stderr).toMatch(/^x+\nisolated extension start failed: TypeError: boom$/);
   expect(report.stderr.length).toBeLessThanOrEqual(4096);
+});
+
+it("names the organization of an org lane that failed to start", async () => {
+  const onStartFailure = vi.fn();
+  const lanes = supervisor(undefined, "revision-a", undefined, undefined, undefined, {
+    onStartFailure,
+  });
+  await lanes.register();
+  beforeInitialize = async (orgId) => {
+    if (orgId !== undefined) throw new Error("setup failed");
+  };
+  // the caller is released before the lane finished closing; the report follows the close
+  const reported = new Promise((resolve) => onStartFailure.mockImplementation(resolve));
+  await expect(lanes.invoke("run", [], org("org-a"))).rejects.toBeDefined();
+  await expect(reported).resolves.toMatchObject({
+    mode: "org",
+    orgId: "org-a",
+    failure: "error",
+  });
+});
+
+it("lets one warning per key through each window and counts the suppressed ones", () => {
+  let now = 0;
+  const window = warningWindow(60_000, () => now);
+  const warned: [string, number][] = [];
+  const warn = (key: string) => window(key, (suppressed) => warned.push([key, suppressed]));
+  warn("collab");
+  warn("collab");
+  warn("todo");
+  warn("collab");
+  now = 60_000;
+  warn("collab");
+  expect(warned).toEqual([
+    ["collab", 0],
+    ["todo", 0],
+    ["collab", 2],
+  ]);
 });
 
 it("backs off registration failures across attempts of the same revision", async () => {
