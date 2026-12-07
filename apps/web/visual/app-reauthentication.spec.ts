@@ -30,7 +30,10 @@ for (const [locale, messages] of [
       await openInteractive(page, "/dev/ui/pages/app-reauthentication");
       await page.getByRole("button", { name: messages.appAuth.confirm }).click();
       const dialog = page.getByRole("dialog", { name: messages.reauthentication.title });
-      await expect(dialog.getByLabel(messages.reauthentication.password)).toBeFocused();
+      const password = dialog.getByLabel(messages.reauthentication.password);
+      await expect(password).toBeVisible();
+      // The compact Dialog uses a bottom sheet and leaves the software keyboard closed.
+      if (width >= 600) await expect(password).toBeFocused();
       await expect(
         dialog.getByRole("button", { name: messages.reauthentication.verify }),
       ).toBeDisabled();
