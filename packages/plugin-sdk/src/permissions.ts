@@ -36,7 +36,11 @@ export interface ExtensionPermissions {
   net?: { privateEndpoints: { alias: string; purpose: PermissionPurpose }[] };
   /** ctx.secrets */
   secrets?: boolean;
-  /** Namespaced kernel capabilities declared for permission review. */
+  /**
+   * Namespaced kernel capabilities (`ctx.kv`, `ctx.lock`, `ctx.bus`, `ctx.queue`, `ctx.outbox`):
+   * each one an extension uses must be declared (reviewed and granted); an undeclared one is
+   * refused.
+   */
   kv?: boolean;
   lock?: boolean;
   bus?: boolean;
@@ -169,10 +173,19 @@ export type HookMountPoint = (typeof HOOK_MOUNT_POINTS)[number];
 
 const HOOKS: ReadonlySet<string> = new Set(HOOK_MOUNT_POINTS);
 
-/** A platform API not declared in the manifest was used. */
+/**
+ * A platform API the extension may not use now: its manifest does not declare it, the platform
+ * revoked it for this revision, or the kernel cannot confirm the revision's grant right now (the
+ * message says which).
+ */
 export class ExtensionPermissionError extends Error {
-  constructor(plugin: string, what: string) {
-    super(`extension ${plugin}: not allowed; declare "${what}" in the extension manifest`);
+  /**
+   * `message`: the kernel's own wording; without it the manifest is named as the cause.
+   */
+  constructor(plugin: string, what: string, message?: string) {
+    super(
+      message ?? `extension ${plugin}: not allowed; declare "${what}" in the extension manifest`,
+    );
     this.name = "ExtensionPermissionError";
   }
 }

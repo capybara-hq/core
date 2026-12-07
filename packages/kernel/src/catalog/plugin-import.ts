@@ -499,8 +499,8 @@ export interface PluginConfirmResult {
   /** null when there is nothing to deploy (no extension, or keep). */
   deploy: ExtensionDeployResult | null;
   /**
-   * What the confirmation did with the revision grant (shadow mode until plan task 1.5a: the
-   * import completes either way); absent without an extension permission review.
+   * What the confirmation did with the revision grant; absent without an extension permission
+   * review.
    */
   grant?: RevisionGrantOutcome;
   /**
@@ -1957,8 +1957,7 @@ export class PluginImport {
       for (const org of requestOrgs) await addScopeOrg(t, this.hints, actor, item, org, opts);
     }
     // The revision grant, under the extension's install lock, for the scope the item has after this
-    // confirm, the orgs of the import requests it answers included (shadow mode: recorded beside
-    // the legacy snapshot, which keeps governing admission)
+    // confirm, the orgs of the import requests it answers included
     let grant: RevisionGrantOutcome | undefined;
     if (now?.revision !== undefined) {
       if (stored === undefined) throw stale();

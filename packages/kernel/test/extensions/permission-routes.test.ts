@@ -572,8 +572,6 @@ describe("inventory and revocation", () => {
     expect(partial.json()).toMatchObject({
       grant: { state: "partially_revoked", withdrawn: ["permissions.kv"] },
       withdrawn: ["permissions.kv"],
-      // shadow mode: the legacy approval still governs, the extension keeps running
-      enforced: false,
     });
     expect(await entryOf()).toMatchObject({
       status: "partially_revoked",

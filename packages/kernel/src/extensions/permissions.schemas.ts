@@ -295,7 +295,7 @@ export interface PermissionRestoreResult {
 export interface PermissionApproveResult {
   plugin: string;
   revision: { version: string; sha512: string };
-  /** What happened to the revision grant (the legacy approval is written either way until 1.5a). */
+  /** What happened to the revision grant. */
   grant:
     | { status: "granted" | "kept"; generation: number }
     | { status: "continued"; generation: number; fullAccess: ExecutionRealm[] }
@@ -309,14 +309,8 @@ export interface PermissionRevokeResult {
   grant: PermissionGrantSummary;
   /** Keys this revocation withdrew. */
   withdrawn: string[];
-  /** Per full-access realm revoked, where the revision goes next once revocation is enforced. */
+  /** Per full-access realm revoked, where the revision goes next. */
   fullAccess: { realm: ExecutionRealm; next: "isolated" | "pending_approval" }[];
-  /**
-   * Whether revocation already changes what runs: false in shadow mode until the enforcing
-   * cutover (plan task 1.5a), when the legacy approval still governs admission and the extension
-   * keeps running as before; disable it to stop it now.
-   */
-  enforced: boolean;
 }
 
 /** A supervisor check that can fail, in the order the kernel runs them. */

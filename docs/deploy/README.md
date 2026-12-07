@@ -889,12 +889,16 @@ Extension lifecycle, permissions and the trust model are described in
 
 ### Extension permissions
 
-The [permission model](../superpowers/specs/2026-12-04-extension-permission-model-design.md) runs
-in **shadow mode** in this release. The kernel records a revision grant (plugin, version, sha512)
-for every reviewed approval and computes each revision's execution decision, but the legacy
-approval snapshot still decides what loads. A missing or revoked grant does not stop an extension
-yet; the release that enforces grants is announced in the release notes with its rollout steps
-([release.md](release.md#permission-model-rollout)).
+The [permission model](../superpowers/specs/2026-12-04-extension-permission-model-design.md) is
+enforced. The kernel records a revision grant (plugin, version, sha512) for every reviewed
+approval, and an extension loads only when its exact revision has a live grant covering every key
+it declares. Where it runs (in the kernel process or isolated) follows its trust tier until the
+placement cutover (plan task 1.5a, part 2b), which also requires the grant to cover every
+full-access realm this host forces. An extension uses only the capabilities
+it declares (`ctx.kv`, `ctx.lock`, `ctx.bus`, `ctx.queue`, `ctx.outbox` included): an undeclared
+one is refused. A required bootstrap pin or config-declared extension without a serving grant
+stops the kernel from starting, naming the revisions, the batch hash and the command to run.
+Rollout steps: [release.md](release.md#permission-model-rollout).
 
 - **The review.** Each revision's review lists its permissions with the purposes the publisher
   declared, the org scope, the publisher evidence (verified npm provenance, or `pin-only`) and,
@@ -928,13 +932,17 @@ yet; the release that enforces grants is announced in the release notes with its
   the hash in `bootstrap.approvedReviews` (`bootstrap review --print-review` prints the entry; audited
   as operator (config)). `docker/compose.yaml` preseeds the hashes of this release's pins for a
   fresh deployment with and without isolation configured (`docker/bootstrap-preseed.json`), so
-  the quickstart needs no approval step. The bootstrap review is computed offline and assumes the
-  host profile from the local configuration. A stale preseed grants nothing; the start logs the
-  current hash and keeps running.
+  the quickstart needs no approval step. The bootstrap review is computed offline for the
+  deployment's host profile (isolation configured on any live replica). A stale preseed grants
+  nothing; the start gate names the current hash. A preseed never replaces a live grant and never
+  restores a revoked key: `capybara bootstrap approve --review-hash <hash> --restore <plugin>`
+  restores the revoked keys of the named bootstrap entries (the operator's CLI only).
 - **Revoking.** `POST /api/v1/admin/extension-permissions/:name/revoke` (Platform operation
   `extensions.revoke-permissions`) revokes the revision's grant, audits it and bumps the grant epoch
-  every replica reads each second, so caches see it within 5 seconds. In shadow mode the result
-  says `enforced: false`: the extension keeps running on its legacy approval.
+  every replica reads each second, so caches see it within 5 seconds: each replica refuses the
+  revoked keys (handles close, registrations are withdrawn), and a revoked whole grant or a
+  revoked server full access the remaining grant cannot run without unloads the extension until a
+  new review. A review never restores a revoked key.
 - **Reading state.** `GET /api/v1/admin/extension-permissions` (Platform operation
   `extensions.permission-inventory`) lists every revision with its grant status and decision;
   `GET /api/v1/admin/extension-isolation` (`extensions.isolation-status`) shows each live

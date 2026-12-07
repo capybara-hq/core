@@ -163,8 +163,8 @@ async function pinOnlyTier(
   if (verifyBytes && integrityOf(await blobs.get(extension.sha256)) !== evidence.integrity) {
     return "refused";
   }
-  // placed by the grant at admission only: once serving, the host keeps its tier until task 1.5a
-  // enforces moves (1.3e's afterRevocation)
+  // placed by the grant on every convergence: a grant change moves or refuses it (1.3e's
+  // afterRevocation)
   return effectiveRealms(grant).server ? "trusted" : "isolated";
 }
 
@@ -174,9 +174,9 @@ async function pinOnlyTier(
  * process only under the live human-reviewed grant of its exact revision covering server full
  * access (`capybara bootstrap approve`, a preseed), its bytes checked against the pinned sha512;
  * otherwise it stays isolated. The grant is read from PostgreSQL, so activation stays offline. A
- * failed read is a {@link GrantReadError}, never a refusal. Placed at admission only: a serving
- * pin keeps its tier until task 1.5a enforces moves ({@link keepsServingAdmission}); a host reason
- * retired by task 1.3b's retirement is gone from {@link effectiveRealms}.
+ * failed read is a {@link GrantReadError}, never a refusal ({@link keepsServingAdmission}). A grant
+ * change moves or refuses it on the next convergence; a host reason retired by task 1.3b's
+ * retirement is gone from {@link effectiveRealms}.
  */
 async function extraPinTier(
   extension: DesiredExtension,
@@ -472,33 +472,12 @@ export function isolatedSectionGrant(
 }
 
 /**
- * Whether a convergence keeps the admission of a revision this replica already serves (`serving`,
- * its current tier; undefined when it does not serve this exact revision). Shadow mode until task
- * 1.5a: a grant change is reported, never acted on.
- * - `pin_only_grant`: a pin-only revision's grant changed (a retired host reason, a revoked realm or
- *   grant); kept until enforcing, when 1.3e's afterRevocation moves or refuses it.
- * - `browser_grant`: the browser realm beside an isolated server is no longer covered; kept in the
- *   same tier until enforcing.
- * - `extra_pin_grant`: a bootstrap-source revision (an extra-manifest pin placed by its grant,
- *   #1371) whose grant changed (revoked, a host reason retired); kept until enforcing. A built-in
- *   pin's placement depends only on its exact revision, so keeping it changes nothing.
- * - `grant_read_failed`: the grant could not be read; always kept (a read error is no refusal).
+ * Whether a convergence whose grant read failed keeps the admission of a revision this replica
+ * already serves (`serving`, its current tier; undefined when it does not serve this exact
+ * revision): a read error is no refusal, so a serving revision stays where it runs. A revision not
+ * serving here is never admitted without its grant (fail closed). A grant that was read decides
+ * on every convergence: a changed grant moves or refuses the revision (plan task 1.5a).
  */
-export function keepsServingAdmission(input: {
-  serving: ExtensionTier | undefined;
-  tier?: ExtensionTier;
-  enforced: boolean;
-  cause: "pin_only_grant" | "extra_pin_grant" | "browser_grant" | "grant_read_failed";
-}): boolean {
-  const { serving, enforced } = input;
-  if (serving === undefined || serving === "refused") return false;
-  switch (input.cause) {
-    case "grant_read_failed":
-      return true;
-    case "pin_only_grant":
-    case "extra_pin_grant":
-      return !enforced;
-    case "browser_grant":
-      return !enforced && serving === input.tier;
-  }
+export function keepsServingAdmission(input: { serving: ExtensionTier | undefined }): boolean {
+  return input.serving !== undefined && input.serving !== "refused";
 }

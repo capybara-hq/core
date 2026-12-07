@@ -6,7 +6,6 @@ import { BROWSER_FULL_ACCESS_KEY, CLIENT_KILL_JOB } from "../../src/client/brows
 import { ExtensionHost } from "../../src/extensions/host.js";
 import type { RevisionIdentity } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations, type RevocationOutcome } from "../../src/extensions/revocation.js";
-import { REVOCATION_ENFORCEMENT } from "../../src/extensions/revocation-leases.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { type OrgEnv, startOrgEnv } from "../catalog/org-env.js";
@@ -18,7 +17,7 @@ import { importGrantedClientPlugin, type Person, signIn } from "./client-env.js"
 
 /**
  * The browser kill switch (extension permission model plan task 1.5b) on two replicas sharing the
- * deployment (PostgreSQL, Redis, object store), enforced through the `REVOCATION_ENFORCEMENT` seam.
+ * deployment (PostgreSQL, Redis, object store), enforced on every replica.
  * The revocation commits on replica A (api and worker); replica B (api only) drops the revocation
  * hint, so only the grant epoch reaches its permission lease. Revoking the revision's browser
  * full access:
@@ -72,9 +71,7 @@ const query = (req: Req, plugin = KILL, build?: string) =>
 const errorCode = (r: { json(): unknown }) => (r.json() as { error: { code: string } }).error.code;
 
 beforeAll(async () => {
-  env = await startOrgEnv({
-    kernelOverrides: [{ provide: REVOCATION_ENFORCEMENT, useValue: true }],
-  });
+  env = await startOrgEnv({});
   orgB = await createOrg(env.root, "B");
   mem = await signIn(env, "mem");
   root = await signIn(env, "root");
@@ -89,7 +86,7 @@ beforeAll(async () => {
       extensionHost: { ...config.extensionHost, dir: siblingDir },
       http: { ...config.http, port: 0 },
     },
-    { env: {}, overrides: [{ provide: REVOCATION_ENFORCEMENT, useValue: true }] },
+    { env: {} },
   );
   await waitFor(
     async () => sibling.app.get(ExtensionHost).current(KILL)?.version === revision.version,

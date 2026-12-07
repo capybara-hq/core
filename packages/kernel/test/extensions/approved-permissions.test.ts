@@ -17,6 +17,10 @@ import {
   servingKeysOf,
 } from "../../src/extensions/approved-permissions.js";
 import { buildPermissionSet } from "../../src/extensions/permission-set.js";
+import {
+  readGrantSurfacesByLeaseKey,
+  revisionLeaseKey,
+} from "../../src/extensions/revocation-leases.js";
 import { truncateTables } from "../helpers/db.js";
 import { replicaStatusFor } from "../helpers/extensions.js";
 
@@ -269,5 +273,22 @@ describe("deployed revisions and history", () => {
       pool,
     );
     expect(await everApprovedDataCapability(db)).toBe(true);
+  });
+});
+
+describe("lease keys", () => {
+  it("resolves a config-declared revision's key from its grant, with no stored package", async () => {
+    await grant(NEW.sha512);
+    await sql`UPDATE capybara.extension_revision_grants SET state = 'partially_revoked',
+      disabled_keys = keys WHERE sha512 = ${NEW.sha512}`.execute(pool);
+    const key = revisionLeaseKey(PLUGIN, { version: "1.0.0", sha512: NEW.sha512 });
+    const other = revisionLeaseKey(PLUGIN, { version: "1.0.0", sha512: OLD.sha512 });
+    const surfaces = await readGrantSurfacesByLeaseKey(db, [key, other]);
+    expect(surfaces.get(key)).toMatchObject({
+      state: "partially_revoked",
+      disabledKeys: [`permissions.hooks:${HOOK}`],
+    });
+    // another revision of the plugin resolves nothing (its lease refuses revocable keys)
+    expect(surfaces.has(other)).toBe(false);
   });
 });

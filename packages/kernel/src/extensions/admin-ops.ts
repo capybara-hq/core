@@ -207,7 +207,7 @@ export class ExtensionAdminOps {
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
     /** A platform enable, disable or new version publishes `platform-caps` after the commit. */
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
-    /** The install's approved / candidate revision (shadow mode, plan task 1.3a). */
+    /** The install's approved / candidate revision (plan task 1.3a). */
     @Inject(ExtensionRevisionApprovals)
     private readonly revisions: Pick<ExtensionRevisionApprovals, "promoteInstalled">,
     /**
@@ -295,10 +295,9 @@ export class ExtensionAdminOps {
 
   /**
    * The install now runs `sha256`: it becomes the approved revision under its own grant, or a
-   * continuation, else the candidate waiting for review (shadow mode until plan task 1.5a: the
-   * legacy snapshot keeps governing admission). A downgrade is a rollback, served only under the
+   * continuation, else the candidate waiting for review. A downgrade is a rollback, served only under the
    * selected revision's own grant. A package whose sha512 is not recorded yet is left to the
-   * backfill; the shadow decision reports it.
+   * backfill; its decision reports it.
    */
   @Transactional({ propagation: "mandatory" })
   private async promoteRevision(

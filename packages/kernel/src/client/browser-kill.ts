@@ -31,8 +31,6 @@ import { orgUiTopic, PLATFORM_UI_TOPIC } from "../ui/registry.js";
  *   revision's browser full access through the instance's permission lease, on the grant epoch:
  *   refused within the 5 s bound, failing closed when the epoch cannot be read.
  *
- * Shadow mode until plan task 1.5a (`REVOCATION_ENFORCED`, or the kernel test seam
- * `REVOCATION_ENFORCEMENT`): nothing is killed, the revocation only logs what it would kill.
  * JavaScript that already ran cannot be unloaded: only the page reload discards it.
  */
 

@@ -265,13 +265,6 @@ describe("#1371: an extra-manifest sign-in pin under the common review", () => {
         },
       }),
     ).rejects.toBeInstanceOf(GrantReadError);
-    // in shadow mode a serving extra pin keeps its tier when its grant changes; enforcing moves it
-    expect(
-      keepsServingAdmission({ serving: "trusted", enforced: false, cause: "extra_pin_grant" }),
-    ).toBe(true);
-    expect(
-      keepsServingAdmission({ serving: "trusted", enforced: true, cause: "extra_pin_grant" }),
-    ).toBe(false);
     // without the grant lookup (another caller) nothing changes: isolated
     expect(await installedExtensionTier(desired, async () => manifest, blobs, true)).toBe(
       "isolated",

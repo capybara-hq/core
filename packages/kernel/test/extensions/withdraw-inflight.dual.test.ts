@@ -10,7 +10,7 @@ import { REVOCATION_FIXTURE, startRevocationReplicas } from "../helpers/revocati
  * finish normally. Every handler ignores its signal, so only the kernel can end them.
  */
 it("aborts only the in-flight calls of the revoked tool and route within 5 s", async () => {
-  const r = await startRevocationReplicas({ enforce: true, inflight: true });
+  const r = await startRevocationReplicas({ inflight: true });
   const started = new Set<string>();
   const signals = new Map<string, AbortSignal>();
   let release: () => void = () => {};

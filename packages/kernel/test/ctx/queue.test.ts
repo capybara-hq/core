@@ -59,6 +59,29 @@ describe("ctx.queue", () => {
     expect(got[0]).toEqual({ n: 1 });
   });
 
+  it("a job its permission refuses waits without spending its attempts, then runs once", async () => {
+    let refusals = 0;
+    const q = createQueue(box.url, "q-admit", {
+      runWorkers: true,
+      // more refusals than the job's three attempts
+      admit: () => {
+        if (refusals >= 5) return true;
+        refusals += 1;
+        return false;
+      },
+      admissionRetryMs: 50,
+    });
+    queues.push(q);
+    const got: unknown[] = [];
+    q.define<{ n: number }>("work", async (d) => {
+      got.push(d);
+    });
+    await q.add("work", { n: 1 });
+    await until(() => got.length === 1);
+    expect(refusals).toBe(5);
+    expect(got).toEqual([{ n: 1 }]);
+  });
+
   it("define + add：handler 收到数据", async () => {
     const q = mk("q-basic");
     const got: unknown[] = [];

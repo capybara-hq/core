@@ -12,6 +12,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import type { ReplicaStatusStore } from "../../src/extensions/sources.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { EmbedTokens } from "../../src/ui/embed-token.js";
@@ -203,6 +204,40 @@ describe("ExtensionHost.load admits each revision by its own grant", () => {
     expect(revoked.pending()).toEqual([
       expect.objectContaining({ plugin: "perm-a", reason: "grant", status: "missing_grant" }),
     ]);
+  });
+
+  it("a whole-grant revocation unloads a serving config-declared revision; it waits for review", async () => {
+    await approve(fx("perm-a"));
+    const written: { plugin: string; state: string; reason: string | null }[] = [];
+    const status = {
+      write: async (row: { plugin: string; state: string; reason: string | null }) => {
+        written.push({ plugin: row.plugin, state: row.state, reason: row.reason });
+      },
+      note: async () => {},
+      heartbeat: async () => {},
+      removeAll: async () => {},
+    } as unknown as ReplicaStatusStore;
+    const h = testHost(deps, {}, { registry: new ExtensionRegistry(), status });
+    hosts.push(h);
+    await h.load([fx("perm-a")]);
+    expect(h.manifests().map((m) => m.name)).toEqual(["perm-a"]);
+    await kernelDb(deps.db)
+      .updateTable("extension_revision_grants")
+      .set({ state: "revoked" })
+      .where("plugin", "=", "perm-a")
+      .execute();
+    // the revocation's fence on this replica (the commit's local fence, or a sibling's hint)
+    await h.fenceRevocation("perm-a");
+    await expect.poll(() => h.manifests().map((m) => m.name)).toEqual([]);
+    await expect
+      .poll(() => written.filter((w) => w.plugin === "perm-a").at(-1))
+      .toEqual({ plugin: "perm-a", state: "pending", reason: "approval" });
+    // a new review grants it again: the next convergence loads it, no restart
+    for (const p of await ExtensionHost.inspect([fx("perm-a")], { [KERNEL_FIXTURE_TRUST]: true })) {
+      await grantDeclaredRevision(deps.db, p.facts, { source: "operator_cli" });
+    }
+    await h.converge();
+    expect(h.manifests().map((m) => m.name)).toEqual(["perm-a"]);
   });
 
   it("autoApprove records an auto grant for a fixture and loads it, with the banner; once only", async () => {

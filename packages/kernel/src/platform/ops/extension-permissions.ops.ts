@@ -95,7 +95,7 @@ export class ExtensionPermissionOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.revoke-permissions",
         description:
-          "Revoke permissions of an installed extension revision's grant on the platform (super admin): listed keys (a realm's full access is its execution.full-access:<realm> key) or the whole grant. Revoking only narrows; restoring needs a new review by a person. Until the enforcing cutover the result says enforced: false and the extension keeps running as before: disable it (extensions.platform-disable) to stop it now.",
+          "Revoke permissions of an installed extension revision's grant on the platform (super admin): listed keys (a realm's full access is its execution.full-access:<realm> key) or the whole grant. Revoking only narrows; restoring needs a new review by a person. Each replica refuses the revoked keys within 5 seconds; a revoked whole grant, or a revoked server full access the remaining grant cannot run without, unloads the extension until a new review.",
         input: z.object({ name: NameInput.shape.name, ...PermissionRevokeBody.shape }).strict(),
         example: {
           name: "model-anthropic",

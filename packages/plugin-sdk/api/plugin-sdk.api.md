@@ -2217,7 +2217,7 @@ export interface ExtensionPermissionDeclarations extends Omit<ExtensionPermissio
 
 // @public
 export class ExtensionPermissionError extends Error {
-    constructor(plugin: string, what: string);
+    constructor(plugin: string, what: string, message?: string);
 }
 
 // @public

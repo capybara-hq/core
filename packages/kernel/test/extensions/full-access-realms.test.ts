@@ -377,27 +377,13 @@ describe("pin-only admission (#1368)", () => {
   });
 });
 
-describe("serving revisions in shadow mode", () => {
-  it("a grant change moves or refuses nothing until enforcing; a read error never does", () => {
-    const keep = (
-      cause: "pin_only_grant" | "browser_grant" | "grant_read_failed",
-      serving: "trusted" | "isolated" | undefined,
-      enforced: boolean,
-      tier?: "trusted" | "isolated",
-    ) => keepsServingAdmission({ serving, enforced, cause, ...(tier && { tier }) });
-    // a pin-only revision placed by its grant at admission keeps its tier after a retirement or
-    // a revoked realm (1.3e's afterRevocation moves it from 1.5a)
-    expect(keep("pin_only_grant", "trusted", false)).toBe(true);
-    expect(keep("pin_only_grant", "trusted", true)).toBe(false);
-    // the browser realm beside an isolated server: kept in the same tier until enforcing
-    expect(keep("browser_grant", "isolated", false, "isolated")).toBe(true);
-    expect(keep("browser_grant", "isolated", true, "isolated")).toBe(false);
-    expect(keep("browser_grant", "trusted", false, "isolated")).toBe(false);
-    // a failed read keeps a serving revision even when enforcing
-    expect(keep("grant_read_failed", "isolated", true)).toBe(true);
-    // nothing to keep when this replica does not serve the revision
-    for (const cause of ["pin_only_grant", "browser_grant", "grant_read_failed"] as const) {
-      expect(keep(cause, undefined, false, "isolated")).toBe(false);
-    }
+describe("serving revisions when the grant cannot be read", () => {
+  it("only a revision this replica serves keeps its tier; nothing else is admitted", () => {
+    // a read error is no refusal for what already serves here
+    expect(keepsServingAdmission({ serving: "isolated" })).toBe(true);
+    expect(keepsServingAdmission({ serving: "trusted" })).toBe(true);
+    // a revision this replica does not serve (a new one, an upgrade) is not admitted: fail closed
+    expect(keepsServingAdmission({ serving: undefined })).toBe(false);
+    expect(keepsServingAdmission({ serving: "refused" })).toBe(false);
   });
 });

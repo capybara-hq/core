@@ -17,10 +17,8 @@ import { autoGrantRefusal } from "./auto-grant.js";
  * A revision can be reviewed again after its grant was revoked or retired: each review is a new
  * generation, older generations stay as history, and at most one generation is live.
  *
- * Shadow mode until plan task 1.5a: grants are written and read here, but admission still follows
- * the legacy permission snapshots and nothing refuses on account of a grant. Every write changes a
- * table with the grant epoch trigger (migration 0234), so replicas see the change within the
- * revocation bound once the grant check reads these tables.
+ * Admission follows these grants (plan task 1.5a). Every write changes a table with the grant
+ * epoch trigger (migration 0234), so replicas see the change within the revocation bound.
  */
 
 /** An exact package revision. `sha512` is the lowercase hex digest of the package archive. */

@@ -100,7 +100,7 @@ beforeAll(async () => {
     { desire },
     { add: owe },
   );
-  // the enforcing branch through the kernel test seam (`REVOCATION_ENFORCEMENT`)
+  // a second service over the same store (no hint subscription)
   enforcing = new ExtensionRevocations(
     handles.db,
     handles.txHost,
@@ -110,7 +110,6 @@ beforeAll(async () => {
     log,
     { desire },
     { add: owe },
-    true,
   );
   await revocations.start();
   await sql`INSERT INTO capybara.accounts (id, display_name) VALUES ('admin', 'Admin')`.execute(
@@ -196,8 +195,8 @@ it("records what revoking server full access leads to", async () => {
   await expect(revocations.revoke(rev, { accountId: null })).rejects.toMatchObject({
     code: "terminal",
   });
-  // shadow mode (until plan task 1.5a): no revocation disables the extension's database login
-  expect(desire).not.toHaveBeenCalled();
+  // the whole-grant revocation disables the extension's database login (split mode)
+  expect(desire).toHaveBeenCalledWith(rev.plugin, "disabled");
 });
 
 it("leaves no state, audit, epoch bump, fence or hint when the transaction rolls back", async () => {
@@ -265,16 +264,7 @@ const kills = (plugin: string) =>
     .where("action", "=", "extension.browser_killed")
     .execute();
 
-it("computes a browser kill in shadow mode without auditing or owing the fan-out", async () => {
-  const rev = revision("kill-shadow");
-  await browserGrant(rev);
-  owe.mockClear();
-  await revocations.revokeKeys(rev, [fullAccessKey("browser")], { accountId: "admin" });
-  expect(await kills(rev.plugin)).toEqual([]);
-  expect(owe).not.toHaveBeenCalled();
-});
-
-it("kills the browser code when enforcing: the audit and the fan-out job in the revocation", async () => {
+it("kills the browser code: the audit and the fan-out job in the revocation", async () => {
   const rev = revision("kill-enforced");
   await browserGrant(rev);
   owe.mockClear();

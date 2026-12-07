@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ExtensionPointDeclarations } from "@capybara-hq/plugin-sdk";
 import {
   defineExtension,
   type ExtensionContext,
@@ -34,7 +35,6 @@ import {
 } from "../../src/extensions/revision-grants.js";
 import { revisionExecutionInput } from "../../src/extensions/revision-review.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
-import { REVOCATION_ENFORCEMENT } from "../../src/extensions/revocation-leases.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
@@ -48,8 +48,7 @@ import { PW, type Req, runConfig, session } from "./runs.js";
 /**
  * Two replicas serving one in-process extension under a revision grant, for the revocation
  * dual-replica tests (plan task 1.3e). The sibling drops the fan-out hint, so only the grant epoch
- * reaches it. `enforce` turns on the enforcing branches through the `REVOCATION_ENFORCEMENT` seam
- * (shadow mode otherwise, as in production until plan task 1.5a).
+ * reaches it.
  */
 
 export const REVOCATION_FIXTURE = "revocation-dual";
@@ -58,6 +57,7 @@ const PERMISSIONS: ExtensionPermissionDeclarations = {
   kv: true,
   bus: true,
   lock: true,
+  queue: true,
   tools: ["echo"],
   hooks: ["tool.preExecute"],
   policyHooks: ["tool.preExecute"],
@@ -93,6 +93,10 @@ export interface InflightProbe {
 
 declare global {
   var __revocationCtxs: ExtensionContext[] | undefined;
+  /** What the fixture's bus subscription (made in setup) received, in order. */
+  var __revocationBus: unknown[] | undefined;
+  /** The jobs the fixture's queue worker (defined in setup) ran, in order. */
+  var __revocationJobs: unknown[] | undefined;
   var __revocationInflight: InflightProbe | undefined;
 }
 
@@ -138,13 +142,22 @@ const INFLIGHT_SETUP = `
     }
 `;
 
-async function fixture(inflight: boolean): Promise<Uint8Array> {
+/** The bus topic the fixture subscribes to in setup. */
+export const REVOCATION_TOPIC = "revocation-topic";
+/** The queue the fixture's worker (defined in setup) consumes. */
+export const REVOCATION_QUEUE = "revocation-jobs";
+
+/** The extension point the `provider: true` fixture provides (a provider the kernel does not call at load). */
+export const REVOCATION_PROVIDED = "web-search@1";
+
+async function fixture(inflight: boolean, provider: boolean): Promise<Uint8Array> {
   const permissions = permissionsOf(inflight);
+  const provides: ExtensionPointDeclarations = provider ? [REVOCATION_PROVIDED] : [];
   const real = defineExtension({
     name: REVOCATION_FIXTURE,
     version: "1.0.0",
     sdk: "^0.1.0-rc.0",
-    provides: [],
+    provides,
     permissions,
     setup() {},
   });
@@ -153,12 +166,23 @@ export default defineExtension({
   name: ${JSON.stringify(REVOCATION_FIXTURE)},
   version: "1.0.0",
   sdk: "^0.1.0-rc.0",
-  provides: [],
+  provides: ${JSON.stringify(provides)},
   permissions: ${JSON.stringify(permissions)},
-  setup(ctx) {
+  async setup(ctx) {
     (globalThis.__revocationCtxs ??= []).push(ctx);
+    await ctx.bus.subscribe(${JSON.stringify(REVOCATION_TOPIC)}, async (message) => {
+      (globalThis.__revocationBus ??= []).push(message);
+    });
+    ctx.queue.define(${JSON.stringify(REVOCATION_QUEUE)}, async (data) => {
+      (globalThis.__revocationJobs ??= []).push(data);
+    });
     ctx.tools.register(${JSON.stringify(ECHO)}, async () => ({ content: [{ type: "text", text: "echo" }] }));
-    ctx.hooks.on("tool.preExecute", async () => undefined, { mode: "policy" });${inflight ? INFLIGHT_SETUP : ""}
+    ctx.hooks.on("tool.preExecute", async () => undefined, { mode: "policy" });${
+      provider
+        ? `
+    ctx.provide(${JSON.stringify(REVOCATION_PROVIDED)}, { async search() { return { results: [] }; }, extra: { async ping() { return "pong"; } } });`
+        : ""
+    }${inflight ? INFLIGHT_SETUP : ""}
   },
 });
 `;
@@ -168,7 +192,10 @@ export default defineExtension({
   });
 }
 
-export async function startRevocationReplicas(opts: { enforce: boolean; inflight?: boolean }) {
+export async function startRevocationReplicas(
+  /** `worker`: both replicas also run the worker role (extension queue workers run). */
+  opts: { inflight?: boolean; provider?: boolean; worker?: boolean } = {},
+) {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-revocation-dual-"));
   const raw = createDb(postgres.url, 2);
@@ -180,11 +207,13 @@ export async function startRevocationReplicas(opts: { enforce: boolean; inflight
       extensions: [],
       extensionPermissions: { autoApprove: false },
       extensionHost: { dir: join(root, "cache") },
-      roles: ["api"],
+      roles: opts.worker ? ["api", "worker"] : ["api"],
     },
   );
   const apps: Awaited<ReturnType<typeof startKernelApp>>[] = [];
   globalThis.__revocationCtxs = [];
+  globalThis.__revocationBus = [];
+  globalThis.__revocationJobs = [];
   await prepareKernelDatabase(config.db);
   const cli = await openExtensionCli(config, log);
   const close = async () => {
@@ -193,10 +222,12 @@ export async function startRevocationReplicas(opts: { enforce: boolean; inflight
     await raw.destroy();
     vi.restoreAllMocks();
     globalThis.__revocationCtxs = undefined;
+    globalThis.__revocationBus = undefined;
+    globalThis.__revocationJobs = undefined;
     await Promise.all([postgres.stop(), redis.stop(), rm(root, { force: true, recursive: true })]);
   };
   try {
-    const artifact = await fixture(opts.inflight === true);
+    const artifact = await fixture(opts.inflight === true, opts.provider === true);
     const sha256 = createHash("sha256").update(artifact).digest("hex");
     await asPlatform("stage the revocation fixture", async () => {
       const review = await cli.installs.ingest(null, artifact, { source: "file", ref: "dual" });
@@ -246,9 +277,7 @@ export async function startRevocationReplicas(opts: { enforce: boolean; inflight
       approvedBy: null,
     });
 
-    const overrides: KernelOverride[] = opts.enforce
-      ? [{ provide: REVOCATION_ENFORCEMENT, useValue: true }]
-      : [];
+    const overrides: KernelOverride[] = [];
     const ctxs: ExtensionContext[] = [];
     for (const replica of [0, 1]) {
       const loadedBefore = globalThis.__revocationCtxs.length;
@@ -332,6 +361,14 @@ export async function startRevocationReplicas(opts: { enforce: boolean; inflight
       sibling,
       siblingLifecycle: second.get(ExtensionLifecycle),
       siblingCtx,
+      /** The ctx of the instance the sibling serves now (a reload replaces it). */
+      siblingCurrentCtx: (): ExtensionContext => {
+        const current = sibling.current(REVOCATION_FIXTURE) as unknown as
+          | { ctx: ExtensionContext }
+          | undefined;
+        if (!current) throw new Error("The sibling serves no instance of the fixture");
+        return current.ctx;
+      },
       dropped,
       echoOnSibling: () =>
         sibling.tools().some((t) => t.plugin === REVOCATION_FIXTURE && t.spec.name === "echo"),

@@ -338,9 +338,9 @@ prepares the host and runs it (`precheck` before any change, `preflight` after).
 #### Permission-model rollout
 
 The [2026-12-04 permission model](../superpowers/specs/2026-12-04-extension-permission-model-design.md)
-ships in shadow mode first: grants are recorded and decisions computed, while the legacy approval
-snapshot still decides admission (deployment details:
-[README.md](README.md#extension-permissions)). For every release in shadow mode:
+shipped in shadow mode first (grants recorded, decisions computed, the legacy approval snapshot
+deciding admission) and is enforced from plan row 1.5a (deployment details:
+[README.md](README.md#extension-permissions)). The shadow releases' steps, kept for reference:
 
 - From the new image against shared PostgreSQL, run one-shot `capybara bootstrap review` and
   `capybara bootstrap approve --review-hash <hash>` in the init stage with migrate, before serving
@@ -361,6 +361,10 @@ snapshot still decides admission (deployment details:
   without `--review-hash` records no grant.
 
 When the enforcing release ships (plan row 1.5a), add:
+
+- Every pinned plugin declares each capability it uses (`ctx.kv`, `ctx.lock`, `ctx.bus`,
+  `ctx.queue`, `ctx.outbox`): from this release an undeclared one is refused. The plugins release
+  with those declarations (checked by `capybara-plugin check`) and its pin bump land first.
 
 - Verify the supervisor before moving traffic to isolated revisions. A deliberately
   non-isolated host needs a grant covering `host.no-isolation` for each in-process revision.

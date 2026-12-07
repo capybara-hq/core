@@ -7,6 +7,7 @@ import {
   AGENTS_KEY,
   type AgentsCtx,
   type AvailableHook,
+  CHANNEL_EXTENSION_POINT,
   CONVERSATION_TARGET_EXTENSION_POINT,
   CONVERSATIONS_KEY,
   type ConversationsCtx,
@@ -80,7 +81,11 @@ import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.js";
 import { InflightTracker } from "../extensions/inflight.js";
 import { RegistrationLedger } from "../extensions/ledger.js";
-import type { LeaseOptions, PermissionLease } from "../extensions/revocation-leases.js";
+import type {
+  LeaseOptions,
+  LeaseRefusal,
+  PermissionLease,
+} from "../extensions/revocation-leases.js";
 import { audit } from "../identity/audit.js";
 import type { InboxItemsService } from "../inbox/inbox-items.service.js";
 import { appendEffect } from "../infra/database/extension-handoff.js";
@@ -252,6 +257,71 @@ export type DeviceAccessBackend = Pick<
   | "stopHostService"
   | "personalDevices"
 >;
+
+/**
+ * Whether a function is reachable in `v`: itself, or a value of a plain object or array in it
+ * (cycles bounded; deeper than the scan goes counts as reachable). Class instances count only
+ * when a contract names them. Not cached: an object may gain a function later.
+ */
+function reachesCallable(v: unknown, depth = 0, seen = new Set<unknown>()): boolean {
+  if (typeof v === "function") return true;
+  if (typeof v !== "object" || v === null || seen.has(v)) return false;
+  // too deep to scan: wrapped rather than let through
+  if (depth > 4) return true;
+  const proto = Object.getPrototypeOf(v);
+  if (!Array.isArray(v) && proto !== Object.prototype && proto !== null) return false;
+  seen.add(v);
+  for (const key of Reflect.ownKeys(v)) {
+    const d = Object.getOwnPropertyDescriptor(v, key);
+    if (d?.get !== undefined || d?.set !== undefined) return true;
+    if (d && reachesCallable(d.value, depth + 1, seen)) return true;
+  }
+  return false;
+}
+
+/**
+ * Members a provider contract defines as objects of methods: wrapped by the dispatch gate even
+ * when they are class instances (plain nested objects are wrapped anyway).
+ */
+const PROVIDER_OBJECT_MEMBERS: Readonly<Record<string, readonly PropertyKey[]>> = {
+  [DEVICE_PROVIDER_EXTENSION_POINT]: ["dialIn", "background"],
+  [CHANNEL_EXTENSION_POINT]: ["webhook"],
+  // an array: each previewer (render gets the file's bytes)
+  [FILE_PREVIEW_EXTENSION_POINT]: ["previewers"],
+};
+
+/** How the manifest declares a permission key, for an error the author can act on. */
+function declarationOf(key: string): string {
+  if (key.startsWith(DEVICE_HOST_KEY_PREFIX)) {
+    return `deviceAccess.hostServices "${key.slice(DEVICE_HOST_KEY_PREFIX.length)}"`;
+  }
+  if (key.startsWith(DEVICE_ACCESS_KEY_PREFIX)) {
+    return `deviceAccess.services "${key.slice(DEVICE_ACCESS_KEY_PREFIX.length)}"`;
+  }
+  if (key === DEVICE_LOOPBACK_PORTS_KEY) return "deviceAccess.loopbackPorts";
+  if (key === DEVICE_SITE_ACCESS_KEY) return "deviceAccess.siteAccess";
+  if (key.startsWith(TRIGGERS_KEY_PREFIX)) {
+    return `triggers.emit "${key.slice(TRIGGERS_KEY_PREFIX.length)}"`;
+  }
+  if (key.startsWith(POLICY_HOOK_KEY_PREFIX)) {
+    return `policyHooks "${key.slice(POLICY_HOOK_KEY_PREFIX.length)}"`;
+  }
+  if (key.startsWith(DIAL_IN_KEY_PREFIX)) {
+    return `dialIn.protocol "${key.slice(DIAL_IN_KEY_PREFIX.length)}"`;
+  }
+  // permissions.models:<purpose> (<kind>)
+  const model = /^permissions\.models:(.+) \(([a-z_]+)\)$/.exec(key);
+  if (model) return `models { purpose: "${model[1]}", kind: "${model[2]}" }`;
+  // permissions.http[.<access>]:<METHOD> <path>
+  const http = /^permissions\.http(?:\.([a-z]+))?:(\S+) (.+)$/.exec(key);
+  if (http) {
+    const [, access, method, path] = http;
+    return `http { method: "${method}", path: "${path}"${access ? `, access: "${access}"` : ""} }`;
+  }
+  const bare = key.startsWith("permissions.") ? key.slice("permissions.".length) : key;
+  const colon = bare.indexOf(":");
+  return colon < 0 ? `"${bare}"` : `${bare.slice(0, colon)} "${bare.slice(colon + 1)}"`;
+}
 
 /** What `ctx.triggers` calls through (`TriggerEventsService`). */
 export type TriggersBackend = Pick<TriggerEventsService, "emit" | "causeOf">;
@@ -556,6 +626,8 @@ export function createExtensionContext(
   /** The package this instance was loaded from (null: not from an install record). */
   identity: {
     sha256: string | null;
+    /** A config-declared extension's revision (no package): its lease is keyed by it. */
+    revision?: { version: string; sha512: string } | undefined;
     // biome-ignore lint/suspicious/noExplicitAny: The extension supplies its own schema types.
     db?: Kysely<any>;
     /** The instance runs in the kernel process (default); false for an isolated instance. */
@@ -575,18 +647,22 @@ export function createExtensionContext(
   const provided = new Map<ExtensionPointRef, unknown>();
   const registeredTools: RegisteredTool[] = [];
   let toolsSealed = false;
+  /** Admits queue jobs once the lease exists (it is opened below). */
+  let admitJob: (() => boolean | Promise<boolean>) | undefined;
   const queue = createQueue(deps.redisUrl, name, {
     runWorkers: deps.runWorkers,
     log: deps.log,
     ...(deps.startWorker !== undefined && { startWorker: deps.startWorker }),
+    admit: () => admitJob?.() ?? true,
   });
   const bus = createBus(deps.redis, deps.busSubscriber, name, deps.log);
-  // 界面刷新发在内核命名空间（会话主题 conv.<id> / 组织主题 org-ui.<orgId>），不在插件自己的命名空间
+  // UI refreshes go to the kernel namespace (conversation topic conv.<id>, org topic
+  // org-ui.<orgId>), not the plugin's own namespace
   const kernelBus = createBus(deps.redis, deps.busSubscriber, "kernel", deps.log);
   const ledger = new RegistrationLedger(name);
   const serviceEventHandlers = new Map<string, ServiceEventHandler>();
   const lifecycle = new AbortController();
-  /** 撤销时队列 worker 排空的截止时刻（epoch 毫秒）；undefined = 一直等（停机路径）。 */
+  /** When queue workers stop draining on dispose (epoch ms); undefined: wait (shutdown). */
   let drainDeadline: number | undefined;
   /** Set once this instance begins to be disposed (an upgrade or unload drains it). */
   let disposing = false;
@@ -594,31 +670,269 @@ export function createExtensionContext(
   const tag = (fields?: Record<string, unknown>) => ({ ...fields, plugin: name });
   let closing: Promise<void> | undefined;
   const perms = manifest.permissions ?? {};
-  /** 进行中的越权审计写入（close 时等待，保证不比 ctx 活得久）。 */
+  /** Denial audits being written (close waits for them, so none outlives the ctx). */
   const audits = new Set<Promise<void>>();
   const deny = (item: string): never => {
     const p: Promise<void> = recordDenial(deps, name, item).finally(() => audits.delete(p));
     audits.add(p);
     throw new ExtensionPermissionError(name, item);
   };
-  // Revocation (plan task 1.3e): the lease of this instance's revision grant. Once enforcing (plan
-  // task 1.5a), a capability key the grant no longer serves is refused (ExtensionPermissionError,
-  // audited like any denial) and the handles opened under it are aborted; unaffected keys keep
-  // serving. In shadow mode the lease only reports what it would refuse and never waits.
+  // Revocation (plan task 1.3e, enforced from 1.5a): the lease of this instance's revision grant.
+  // A capability key the grant no longer serves is refused (ExtensionPermissionError, audited like
+  // any denial) and the handles opened under it are aborted; unaffected keys keep serving.
   const lease = deps.leases?.open({
     plugin: name,
     sha256: identity.sha256,
+    revision: identity.revision,
     inProcess: identity.inProcess ?? true,
   });
+  /**
+   * Refuses `key` with what the extension's author can act on: declare it in the manifest (the
+   * grant never had it), ask the super admin (the platform revoked it), or retry (the grant could
+   * not be confirmed now). Audited like any denial.
+   */
+  const refuse = (
+    key: string,
+    what = key,
+    why: LeaseRefusal = lease?.refusalOf(key) ?? "unconfirmed",
+  ): never => {
+    const message =
+      why === "undeclared"
+        ? `extension ${name}: not allowed; declare ${declarationOf(what)} in the permissions of the extension manifest, then republish and review it`
+        : why === "revoked"
+          ? `extension ${name}: the platform revoked ${what} for this revision; ask the super admin to restore it`
+          : `extension ${name}: ${what} cannot be confirmed right now (the revision's grant could not be read); retry later`;
+    const item = why === "undeclared" ? what : `${why} ${what}`;
+    const p: Promise<void> = recordDenial(deps, name, item).finally(() => audits.delete(p));
+    audits.add(p);
+    throw new ExtensionPermissionError(name, what, message);
+  };
   const revoked = async (key: string): Promise<void> => {
-    if (lease && !(await lease.check(key))) deny(`revoked ${key}`);
+    if (lease && !(await lease.check(key))) refuse(key);
   };
   /** Refused only when every one of `keys` is refused (a call that may use any of them). */
   const revokedAll = async (keys: readonly string[], item: string): Promise<void> => {
     if (!lease || keys.length === 0) return;
     for (const key of keys) if (await lease.check(key)) return;
-    deny(`revoked ${item}`);
+    refuse(keys[0] as string, item);
   };
+  /**
+   * Whether a registration may be dispatched now: every one of its keys is confirmed served. The
+   * withdrawal on a revocation is the fast path; this check fails closed while the grant cannot
+   * be confirmed (a read failure or an epoch outage), which never withdraws anything.
+   */
+  const dispatchable = async (keys: readonly string[]): Promise<boolean> => {
+    if (!lease) return true;
+    for (const key of keys) if (!(await lease.check(key))) return false;
+    return true;
+  };
+  // a queue job runs only while the lease serves permissions.queue (refused: retried later
+  // without spending an attempt, ctx/queue.ts)
+  admitJob = () => dispatchable(["permissions.queue"]);
+  /**
+   * A dispatch refused by the lease: the kernel's call into the extension, not an extension's
+   * misuse, so nothing is audited.
+   */
+  const refuseDispatch = (key: string): never => {
+    const why = lease?.refusalOf(key) ?? "unconfirmed";
+    throw new ExtensionPermissionError(
+      name,
+      key,
+      why === "unconfirmed"
+        ? `extension ${name}: ${key} cannot be confirmed right now (the revision's grant could not be read); retry later`
+        : `extension ${name}: ${key} is not served by this revision's grant`,
+    );
+  };
+  /**
+   * The one dispatch gate (plan task 1.5a, "Failed revalidation closes the affected authority"):
+   * `fn` runs only while the lease serves every one of `keys`. A confirmed lease answers at once;
+   * an unconfirmed one is awaited by async functions and generators, and a plain function is
+   * decided by the last confirmed state (a failed read refuses). `refused` answers a refusal
+   * (default: throw).
+   */
+  // biome-ignore lint/suspicious/noExplicitAny: wraps any extension callback, keeping its type
+  const gate = <F extends (...args: any[]) => any>(
+    fn: F,
+    keys: readonly string[],
+    refused: (key: string) => ReturnType<F> = refuseDispatch,
+  ): F => {
+    const l = lease;
+    if (!l || keys.length === 0) return fn;
+    const kind = fn.constructor?.name;
+    // A method that answers with a promise (an async function, or one seen returning a thenable:
+    // the contract's promise, transpiled or not) is refused with a rejected promise, never a
+    // synchronous throw its caller does not expect
+    let thenable = kind === "AsyncFunction";
+    const deny = (key: string): ReturnType<F> => {
+      if (!thenable) return refused(key);
+      try {
+        return Promise.resolve(refused(key)) as ReturnType<F>;
+      } catch (err) {
+        return Promise.reject(err) as ReturnType<F>;
+      }
+    };
+    const run = (self: unknown, args: Parameters<F>): ReturnType<F> => {
+      const result = fn.apply(self, args);
+      if (typeof (result as { then?: unknown } | null)?.then === "function") thenable = true;
+      return result;
+    };
+    return function (this: unknown, ...args: Parameters<F>): ReturnType<F> {
+      const answers = keys.map((key) => l.check(key));
+      const no = keys.find((_, i) => answers[i] === false);
+      if (no !== undefined) return deny(no);
+      if (answers.every((a) => a === true)) return run(this, args);
+      const settle = async (): Promise<string | undefined> => {
+        for (const [i, a] of answers.entries()) if (!(await a)) return keys[i];
+        return undefined;
+      };
+      if (kind === "AsyncFunction") {
+        return (async () => {
+          const blocked = await settle();
+          return blocked !== undefined ? refused(blocked) : fn.apply(this, args);
+        })() as ReturnType<F>;
+      }
+      if (kind === "AsyncGeneratorFunction") {
+        const self = this;
+        return (async function* () {
+          const blocked = await settle();
+          // a refusal throws (a generator's refusal never yields)
+          if (blocked !== undefined) return refused(blocked);
+          return yield* fn.apply(self, args);
+        })() as ReturnType<F>;
+      }
+      // a call that cannot wait (a plain function, also one returning a promise or an iterator):
+      // only a recent confirmation decides; a read that hangs or never succeeded refuses
+      const blocked = l.recentlyConfirmed() ? keys.find((key) => !l.wouldAllow(key)) : keys[0];
+      return blocked !== undefined ? deny(blocked) : run(this, args);
+    } as F;
+  };
+  /**
+   * A provided implementation whose every way in passes the gate of `provides:<ref>`: a new object
+   * over the original with
+   * - its methods (own and inherited) wrapped and called on the original;
+   * - its accessors (own and inherited) bound to the original, so `#private` fields and setters
+   *   work, a function a getter returns wrapped too;
+   * - its data members read live from the original (a plain nested object, such as a device
+   *   provider's `dialIn` or `background`, wrapped the same way) and written to it.
+   * A frozen or class implementation keeps working; a member that is neither a function nor a
+   * plain object is returned as is (it is data, not a way into the extension).
+   */
+  const gateProvider = <T>(
+    impl: T,
+    ref: string,
+    made = new WeakMap<object, unknown>(),
+    top = true,
+  ): T => {
+    if (!lease || typeof impl !== "object" || impl === null) return impl;
+    const target = impl as Record<PropertyKey, unknown>;
+    const done = made.get(target);
+    if (done !== undefined) return done as T;
+    const key = `provides:${ref}`;
+    const shell = Object.create(target) as Record<PropertyKey, unknown>;
+    made.set(target, shell);
+    const isPlain = (v: unknown): v is object => {
+      if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+      const proto = Object.getPrototypeOf(v);
+      return proto === Object.prototype || proto === null;
+    };
+    // the members a contract defines as objects of methods, wrapped whatever their class
+    const members = top ? (PROVIDER_OBJECT_MEMBERS[ref] ?? []) : [];
+    const bound = new WeakMap<object, WeakMap<object, (...args: unknown[]) => unknown>>();
+    const wrap = (v: unknown, self: object, prop?: PropertyKey): unknown => {
+      if (typeof v === "function") {
+        // one wrapper per function and receiver: a getter or an array read again returns the
+        // same one, which keeps what the gate learned about it (a thenable answer)
+        let byFn = bound.get(self);
+        if (!byFn) {
+          byFn = new WeakMap();
+          bound.set(self, byFn);
+        }
+        const known = byFn.get(v);
+        if (known) return known;
+        const gated = gate(v as (...args: unknown[]) => unknown, [key]);
+        const wrapped = (...args: unknown[]) => gated.apply(self, args);
+        byFn.set(v, wrapped);
+        return wrapped;
+      }
+      const member = prop !== undefined && members.includes(prop);
+      // pure data (no function reachable in it) is no way into the extension: returned as is, so
+      // the kernel reads and changes the original
+      if (!member && !reachesCallable(v)) return v;
+      // an array: each element wrapped when read (a contract member's elements whatever their
+      // class)
+      if (Array.isArray(v)) {
+        const element = (e: unknown): unknown =>
+          typeof e === "function" ||
+          isPlain(e) ||
+          Array.isArray(e) ||
+          (member && typeof e === "object" && e !== null)
+            ? wrap(e, v, member && typeof e === "object" ? prop : undefined)
+            : e;
+        // a frozen array cannot change: a wrapped copy; any other one is read through a proxy
+        // over the original, so a change the kernel makes to it reaches the provider
+        if (Object.isFrozen(v)) return v.map(element);
+        const known = made.get(v);
+        if (known !== undefined) return known;
+        const proxy = new Proxy(v, {
+          get(array, p, receiver) {
+            const value = Reflect.get(array, p, receiver);
+            if (typeof p === "symbol" || !/^\d+$/.test(p)) return value;
+            const d = Object.getOwnPropertyDescriptor(array, p);
+            // an element the proxy must report as is (a non-configurable, read-only one)
+            if (d && d.configurable === false && d.writable === false) return value;
+            return element(value);
+          },
+        });
+        made.set(v, proxy);
+        return proxy;
+      }
+      const object = typeof v === "object" && v !== null;
+      return isPlain(v) || (object && member) ? gateProvider(v, ref, made, false) : v;
+    };
+    const seen = new Set<PropertyKey>();
+    for (let o: object | null = target; o !== null && o !== Object.prototype; ) {
+      for (const prop of Reflect.ownKeys(o)) {
+        if (prop === "constructor" || seen.has(prop)) continue;
+        seen.add(prop);
+        const d = Object.getOwnPropertyDescriptor(o, prop);
+        if (!d) continue;
+        const enumerable = d.enumerable === true;
+        if (typeof d.value === "function") {
+          // like an ordinary method: a proxy over the provider (the kernel wraps some) may
+          // return its own value for it
+          Object.defineProperty(shell, prop, {
+            value: wrap(d.value, target),
+            enumerable,
+            writable: true,
+            configurable: true,
+          });
+          continue;
+        }
+        const { get, set } = d;
+        Object.defineProperty(shell, prop, {
+          get:
+            get !== undefined || set !== undefined
+              ? () => wrap(get?.call(target), target, prop)
+              : () => wrap(target[prop], target, prop),
+          set:
+            get !== undefined || set !== undefined
+              ? (v: unknown) => set?.call(target, v)
+              : (v: unknown) => {
+                  target[prop] = v;
+                },
+          enumerable,
+          configurable: true,
+        });
+      }
+      o = Object.getPrototypeOf(o);
+    }
+    return shell as T;
+  };
+  /** The key a UI view or action id is declared under (a component's server view, or a view). */
+  const uiViewKey = (id: string): string =>
+    (perms.ui?.views ?? []).includes(id)
+      ? `${UI_VIEW_KEY_PREFIX}${id}`
+      : `${UI_COMPONENT_KEY_PREFIX}${id}`;
   /** The instance's signal, also aborted when `key` is revoked or the lease is fenced. */
   const leaseSignal = (key: string): AbortSignal =>
     lease ? AbortSignal.any([lifecycle.signal, lease.signal(key)]) : lifecycle.signal;
@@ -956,12 +1270,13 @@ export function createExtensionContext(
               );
             if (serviceEventHandlers.has(service))
               throw new Error(`plugin ${name}: duplicate onServiceEvent handler for "${service}"`);
-            serviceEventHandlers.set(service, handler);
+            const gatedHandler = gate(handler, [`${DEVICE_HOST_KEY_PREFIX}${service}`]);
+            serviceEventHandlers.set(service, gatedHandler);
             ledger.add({
               kind: "service.event",
               key: service,
               dispose: async () => {
-                if (serviceEventHandlers.get(service) === handler)
+                if (serviceEventHandlers.get(service) === gatedHandler)
                   serviceEventHandlers.delete(service);
               },
             });
@@ -1035,6 +1350,13 @@ export function createExtensionContext(
             const snap = snapshotTriggerEvent(event);
             if (typeof snap.orgId !== "string" || snap.orgId === "")
               throw new TriggerError("invalid_event", "invalid event: missing_org_id");
+            // an undeclared type has no key in the grant: say what is wrong with the event
+            // rather than refusing a permission the manifest never asked for
+            if (!(perms.triggers?.emit ?? []).includes(String(snap.type)))
+              throw new TriggerError(
+                "type_not_declared",
+                `event type "${String(snap.type)}" is not declared in permissions.triggers.emit of ${name}`,
+              );
             await revoked(`${TRIGGERS_KEY_PREFIX}${String(snap.type)}`);
             return durable(snap.orgId, { kind: "trigger", data: snap }, options);
           }) as TriggersCtx["emit"],
@@ -1389,7 +1711,8 @@ export function createExtensionContext(
   const ctx: Omit<KernelExtensionContext, GatedKey> = {
     kv: leased(createKv(deps.redis, name), "permissions.kv"),
     lock: {
-      // 取到的租约记账：实例撤销时释放仍持有的；插件自己 release 时销账
+      // record the lease taken: the instance's disposal releases it if still held; the
+      // extension's own release clears the record
       async acquire(key, opts) {
         await revoked("permissions.lock");
         const held = await lock.acquire(key, opts);
@@ -1423,7 +1746,11 @@ export function createExtensionContext(
         const closedError = () =>
           new Error(`plugin ${name}: ctx is closed; bus.subscribe is not allowed after close`);
         if (closing || ledger.sealed) throw closedError();
-        const un = await bus.subscribe(topic, handler);
+        // a message is not delivered while the lease does not serve permissions.bus
+        const un = await bus.subscribe(
+          topic,
+          gate(handler, ["permissions.bus"], () => undefined as never),
+        );
         // 订阅期间 ctx 被关闭 / 实例开始撤销：账已封，这里自己退订，不留下无人管的订阅
         if (closing || ledger.sealed) {
           await un();
@@ -1438,6 +1765,8 @@ export function createExtensionContext(
     },
     queue: {
       define(qname, handler, o) {
+        // a worker is a handle under permissions.queue: the manifest must declare it
+        if (!perms.queue) refuse("permissions.queue", "permissions.queue", "undeclared");
         queue.define(qname, handler, o);
         ledger.add({
           kind: "queue",
@@ -1474,12 +1803,28 @@ export function createExtensionContext(
         if (routes.some((r) => r.method === method && r.path === full)) {
           throw new Error(`plugin ${name}: duplicate route ${method} ${path}`);
         }
+        const routeKey = `permissions.http.${access}:${method} ${path}`;
         const route: Route = {
           plugin: name,
           method,
           path: full,
           access,
-          handler,
+          handler: !lease
+            ? handler
+            : async (req, caller) => {
+                if (!(await dispatchable([routeKey]))) {
+                  return Response.json(
+                    {
+                      error: {
+                        code: "extension.unavailable",
+                        message: `The ${name} route cannot be served right now: its permission is not confirmed`,
+                      },
+                    },
+                    { status: 503 },
+                  );
+                }
+                return handler(req, caller);
+              },
           verifyEmbed: verifyEmbedToken,
         };
         routes.push(route);
@@ -1515,7 +1860,16 @@ export function createExtensionContext(
         if (registeredTools.some((t) => t.spec.name === spec.name)) {
           throw new Error(`plugin ${name}: duplicate tool "${spec.name}"`);
         }
-        const tool: RegisteredTool = { spec, handler, ...(watch !== undefined && { watch }) };
+        const toolKey = `permissions.tools:${spec.name}`;
+        const gated = (async (...args: Parameters<ToolHandler>) => {
+          if (!(await dispatchable([toolKey]))) refuseDispatch(toolKey);
+          return handler(...args);
+        }) as ToolHandler;
+        const tool: RegisteredTool = {
+          spec,
+          handler: lease ? gated : handler,
+          ...(watch !== undefined && { watch: gate(watch, [toolKey]) }),
+        };
         registeredTools.push(tool);
         ledger.add({
           kind: "tool",
@@ -1563,7 +1917,7 @@ export function createExtensionContext(
         }
         const check: RegisteredSetupCheck = Object.freeze({
           place: place as SetupGuidePlace,
-          run: run as RegisteredSetupCheck["run"],
+          run: gate(run as RegisteredSetupCheck["run"], [`${SETUP_CHECK_KEY_PREFIX}${id}`]),
         });
         setupChecks.set(id, check);
         ledger.add({
@@ -1589,9 +1943,24 @@ export function createExtensionContext(
         if (opts.mode === "policy" && !declaredPolicyHooks.has(mount)) {
           deny(`permissions.policyHooks ${mount}`);
         }
+        const hookKeys =
+          opts.mode === "policy"
+            ? [`permissions.hooks:${mount}`, `${POLICY_HOOK_KEY_PREFIX}${mount}`]
+            : [`permissions.hooks:${mount}`];
+        const inner = handler as unknown as (...args: unknown[]) => Promise<unknown>;
+        // an unconfirmed policy hook denies (its mount stays expected: fail closed); an observe
+        // hook sees nothing
+        const gatedHook = (async (...args: unknown[]) => {
+          if (!(await dispatchable(hookKeys))) {
+            return opts.mode === "policy"
+              ? { deny: `The ${name} hook permission on ${mount} is not confirmed` }
+              : undefined;
+          }
+          return inner(...args);
+        }) as unknown as HookHandler<AvailableHook>;
         const hook: RegisteredHook = {
           mount: mount as AvailableHook,
-          handler: handler as HookHandler<AvailableHook>,
+          handler: lease ? gatedHook : (handler as HookHandler<AvailableHook>),
           mode: opts.mode,
         };
         registeredHooks.push(hook);
@@ -1607,32 +1976,38 @@ export function createExtensionContext(
     },
     ui: {
       view(id, render) {
-        uiReg.view(id, render);
+        const gated = typeof render === "function" ? gate(render, [uiViewKey(id)]) : render;
+        uiReg.view(id, gated);
         ledger.add({
           kind: "ui.view",
           key: id,
           dispose: async () => {
-            if (uiReg.views.get(id) === render) uiReg.views.delete(id);
+            if (uiReg.views.get(id) === gated) uiReg.views.delete(id);
           },
         });
       },
       action(id, handler) {
-        uiReg.action(id, handler);
+        const gated = typeof handler === "function" ? gate(handler, [uiViewKey(id)]) : handler;
+        uiReg.action(id, gated);
         ledger.add({
           kind: "ui.action",
           key: id,
           dispose: async () => {
-            if (uiReg.actions.get(id) === handler) uiReg.actions.delete(id);
+            if (uiReg.actions.get(id) === gated) uiReg.actions.delete(id);
           },
         });
       },
       query(id, handler) {
-        uiReg.query(id, handler);
+        const gated =
+          typeof handler === "function"
+            ? gate(handler, [`${UI_COMPONENT_KEY_PREFIX}${id}`])
+            : handler;
+        uiReg.query(id, gated);
         ledger.add({
           kind: "ui.query",
           key: id,
           dispose: async () => {
-            if (uiReg.queries.get(id) === handler) uiReg.queries.delete(id);
+            if (uiReg.queries.get(id) === gated) uiReg.queries.delete(id);
           },
         });
       },
@@ -1688,12 +2063,14 @@ export function createExtensionContext(
           `plugin ${name}: extension point ${extensionPoint} provided more than once`,
         );
       }
-      const served =
+      const checked =
         extensionPoint === FILE_PREVIEW_EXTENSION_POINT
           ? checkFilePreviewProvider(manifest, impl, uiResolution, deps.log)
           : extensionPoint === DEVICE_PROVIDER_EXTENSION_POINT
             ? checkDeviceProvider(name, impl, manifest.permissions?.dialIn)
             : impl;
+      // every call into the provider passes the gate of its provides key
+      const served = gateProvider(checked, extensionPoint);
       provided.set(extensionPoint, served);
       ledger.add({
         kind: "provide",
@@ -1704,7 +2081,8 @@ export function createExtensionContext(
       });
     },
     signal: lifecycle.signal,
-    // getter：hot 字段改动就地替换（C10），插件用时读到新值
+    // a getter: a hot field change replaces the value in place (C10), read when the extension
+    // uses it
     get config(): unknown {
       return live.value;
     },
@@ -1736,13 +2114,14 @@ export function createExtensionContext(
     sealTools() {
       toolsSealed = true;
       uiReg.seal();
-      if (lease?.enforced) withdraw(lease.refusedKeys());
+      if (lease) withdraw(lease.refusedKeys());
     },
     /** 幂等：重复 / 并发调用共享同一次关闭。 */
     close() {
       closing ??= (async () => {
         if (!lifecycle.signal.aborted) lifecycle.abort();
-        lease?.close();
+        // no revocation callback reaches an instance that is closing; its checks stay right
+        lease?.detach();
         await ledger.disposeAll((r, err) =>
           deps.log.warn("plugin registration dispose failed", {
             plugin: name,
@@ -1752,9 +2131,11 @@ export function createExtensionContext(
           }),
         );
         try {
+          // the queue jobs still finishing keep their permissions: the lease closes after them
           await queue.close();
           await Promise.allSettled([...audits]);
         } finally {
+          lease?.close();
           await identity.db?.destroy();
         }
       })();
