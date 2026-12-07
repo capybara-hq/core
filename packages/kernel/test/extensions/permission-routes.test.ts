@@ -7,6 +7,7 @@ import {
   grantPackageRevision,
   startTestPostgres,
   startTestRedis,
+  TEST_MASTER_KEY,
   type TestContainer,
 } from "@capybara-hq/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -34,7 +35,7 @@ import {
 } from "../../src/extensions/revision-grants.js";
 import { RevisionReviews } from "../../src/extensions/revision-review.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
-import { ReplicaStatusStore } from "../../src/extensions/sources.js";
+import { ReplicaStatusStore, replicaReportId } from "../../src/extensions/sources.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -1127,15 +1128,40 @@ describe("isolation status", () => {
       .execute();
     const status = await reader.replicas();
     expect(status.state).toBe("failing");
-    expect(status.replicas.map((r) => [r.replicaId, r.state, r.failedCheck])).toEqual(
-      [
-        [a, "available", null],
-        [b, "failing", "image"],
-      ].sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
+    expect(status.replicas).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          replicaId: replicaReportId(a, TEST_MASTER_KEY),
+          state: "available",
+          failedCheck: null,
+        }),
+        expect.objectContaining({
+          replicaId: replicaReportId(b, TEST_MASTER_KEY),
+          state: "failing",
+          failedCheck: "image",
+        }),
+      ]),
     );
-    expect(status.paused).toEqual([{ plugin: "iso-p", version: "1.0.0", replicas: [b] }]);
+    expect(status.replicas).toHaveLength(2);
+    expect(
+      status.replicas.find((r) => r.replicaId === replicaReportId(b, TEST_MASTER_KEY)),
+    ).not.toHaveProperty("message");
+    expect(status.paused).toEqual([
+      {
+        plugin: "iso-p",
+        version: "1.0.0",
+        replicas: [replicaReportId(b, TEST_MASTER_KEY)],
+        serving: "unknown",
+        servingVersions: [],
+      },
+    ]);
     expect((await reader.replicaPlacements()).get("iso-p")).toEqual([
-      { replicaId: b, version: "1.0.0", placement: "unavailable", host: "failing" },
+      {
+        replicaId: replicaReportId(b, TEST_MASTER_KEY),
+        version: "1.0.0",
+        placement: "unavailable",
+        host: "failing",
+      },
     ]);
     await db.deleteFrom("extension_replica_isolation").where("replica_id", "=", b).execute();
     expect(await reader.deployment()).toBe("available");
@@ -1190,7 +1216,7 @@ describe("the isolation rows each replica writes", () => {
     expect(await rowOf()).toEqual({
       state: "failing",
       failed_check: "postgres_socket",
-      message: "The isolated runtime requires a real local socket",
+      message: null,
     });
     await store.write(replica, { probe: { result: { ok: true }, at: new Date() }, placement: [] });
     expect(await rowOf()).toMatchObject({ state: "available", failed_check: null });

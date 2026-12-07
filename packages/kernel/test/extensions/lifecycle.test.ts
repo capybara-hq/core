@@ -3,7 +3,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ExtensionContext, SDK_VERSION, type ToolHandler } from "@capybara-hq/plugin-sdk";
-import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import {
+  startTestPostgres,
+  startTestRedis,
+  TEST_MASTER_KEY,
+  type TestContainer,
+} from "@capybara-hq/testing";
 import { sql } from "kysely";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -13,7 +18,7 @@ import { createDb } from "../../src/db/pool.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import type { ExtensionInstance } from "../../src/extensions/instance.js";
 import { readExtensionPackage } from "../../src/extensions/package.js";
-import { ReplicaStatusStore } from "../../src/extensions/sources.js";
+import { ReplicaStatusStore, replicaReportId } from "../../src/extensions/sources.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_BUS } from "../../src/infra/tokens.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
@@ -1141,8 +1146,8 @@ describe("停机：本副本的状态行删除（I6）", () => {
     );
     const a = await startKernel(cfg);
     let b: TestKernel | undefined = await startKernel(cfg);
-    const aId = a.app.get(ReplicaStatusStore).replicaId;
-    const bId = b.app.get(ReplicaStatusStore).replicaId;
+    const aId = replicaReportId(a.app.get(ReplicaStatusStore).replicaId, TEST_MASTER_KEY);
+    const bId = replicaReportId(b.app.get(ReplicaStatusStore).replicaId, TEST_MASTER_KEY);
     try {
       const root = await session(a, "root");
       const status = async () => {

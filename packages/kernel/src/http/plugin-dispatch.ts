@@ -6,6 +6,7 @@ import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from
 import FindMyWay from "find-my-way";
 import type { Route } from "../ctx/create-ctx.js";
 import { ApiError, ERROR_CODES, errorBody } from "../errors.js";
+import { ISOLATION_UNAVAILABLE_MESSAGE } from "../extensions/sources.js";
 import { ACCESS_COOKIE, REFRESH_COOKIE } from "../identity/cookies.js";
 import { bindRequestScope } from "../infra/database/org-scope.js";
 import { codeForStatus, redactPath } from "./error.filter.js";
@@ -46,6 +47,7 @@ export interface PluginRouteTable {
   routes(): Route[];
   revision(): number;
   unavailable(plugin: string): boolean | Promise<boolean>;
+  isolationBlock?(plugin: string): Promise<boolean>;
   /**
    * Notified when an extension's routes change: its instance activated, replaced or removed
    * (`instance`, also when `change` is absent), or its current instance withdrew registrations
@@ -182,6 +184,17 @@ export async function registerPluginDispatch(
   /** What `onRequest` established for a request the handler stage may serve. */
   const resolved = new WeakMap<FastifyRequest, { route: Route; caller: RouteCaller }>();
 
+  const unavailable = async (reply: FastifyReply, plugin: string, fallback: string) => {
+    const isolation = await getTable()
+      ?.isolationBlock?.(plugin)
+      .catch(() => false);
+    return reply
+      .code(503)
+      .send(
+        errorBody("extension.unavailable", isolation ? ISOLATION_UNAVAILABLE_MESSAGE : fallback),
+      );
+  };
+
   const authorize = async (req: FastifyRequest, reply: FastifyReply) => {
     const path = req.url.split("?")[0] as string;
     // the router matches decoded paths (`/plugins/%70/x` is `/plugins/p/x`), so the gate and the
@@ -194,9 +207,7 @@ export async function registerPluginDispatch(
     }
     const table = getTable();
     if (table && plugin !== undefined && (await table.unavailable(plugin))) {
-      return reply
-        .code(503)
-        .send(errorBody("extension.unavailable", `Extension ${plugin} is not available right now`));
+      return unavailable(reply, plugin, `Extension ${plugin} is not available right now`);
     }
     const match = table ? routerOf(table).find(req.method, path) : undefined;
     if (!match || catchesOrgMount(match.route, decoded)) {
@@ -223,11 +234,7 @@ export async function registerPluginDispatch(
     const { route, caller } = entry;
     // the route stopped being served while the body was read (onRequest matched it before)
     if (!servesNow(route)) {
-      return reply
-        .code(503)
-        .send(
-          errorBody("extension.unavailable", `Route ${req.method} ${path} is not available now`),
-        );
+      return unavailable(reply, route.plugin, `Route ${req.method} ${path} is not available now`);
     }
     // the org scope of everything the handler runs (RLS spec §5.1): its caller's org, platform
     // for a super admin's embed, none for a public route until the extension acts for an org

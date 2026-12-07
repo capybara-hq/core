@@ -8,7 +8,7 @@ import type {
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { ApiError } from "../../src/errors.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
@@ -64,6 +64,26 @@ const codeOf = async (p: Promise<unknown>): Promise<string | undefined> => {
 };
 
 describe("ProviderRegistry", () => {
+  it("explains a missing provider's isolation refusal only while the exact revision is authorized", async () => {
+    const isolationRefusesKey = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+    const registry = providerRegistryFor({ list: () => [] }, redis, undefined, {
+      replicas: { isolationRefusesKey },
+    });
+    const target = { provider: "isolated-provider", model: "chat" };
+    await expect(registry.resolve(ORG, target)).rejects.toMatchObject({
+      code: "agent.model_unavailable",
+      message: "This replica's isolation supervisor is unavailable",
+    });
+    await expect(registry.resolve(ORG, target)).rejects.toMatchObject({
+      code: "agent.model_unavailable",
+      message: "Model isolated-provider/chat is not available",
+    });
+    expect(isolationRefusesKey).toHaveBeenCalledWith(
+      target.provider,
+      "provides:model-provider@2",
+      ORG,
+    );
+  });
   it("list 列出每个供应商及其模型", async () => {
     const providers = await registry.list(ORG);
     expect(providers.map((p) => [p.provider, p.models.map((m) => m.id)])).toEqual([

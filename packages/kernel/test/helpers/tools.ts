@@ -8,6 +8,7 @@ import type { EventLog } from "../../src/conversations/event-log.js";
 import { ConversationLeakCheck } from "../../src/conversations/leak-check.js";
 import type { Keyring } from "../../src/ctx/secrets.js";
 import type { EffectiveConfigs } from "../../src/extensions/effective-config.js";
+import type { ReplicaStatusStore } from "../../src/extensions/sources.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import type { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { KernelEvents } from "../../src/infra/events/kernel-events.js";
@@ -188,6 +189,7 @@ export interface PipelineTestDeps {
   questions: Pick<QuestionsService, "ask" | "forCall">;
   config: () => unknown;
   log: Logger;
+  replicas?: Pick<ReplicaStatusStore, "isolationRefusesKey">;
   decidePolicy?: DecidePolicy;
   hooks?: ToolPipelineHooks;
   pluginHooks?: HookRunner;
@@ -303,5 +305,13 @@ export function pipelineFor(d: PipelineTestDeps): ToolPipeline {
     undefined,
     undefined,
     d.sandbox,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    d.replicas,
   );
 }

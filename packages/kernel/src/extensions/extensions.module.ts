@@ -34,7 +34,6 @@ import { HostReasonRetirement } from "./realm-retirement.js";
 import { ExtensionRegistryModule } from "./registry.js";
 import { ExtensionRevocations } from "./revocation.js";
 import { SingleProviderGuard } from "./single-provider.js";
-import { ReplicaStatusStore } from "./sources.js";
 import { ExtensionStateModule } from "./state.module.js";
 import { ExtensionAvailability } from "./unavailable.js";
 import { UsageSubscribersModule } from "./usage-subscribers.js";
@@ -78,7 +77,6 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     PluginDeploymentConfigLock,
     SingleProviderLock,
     SingleProviderGuard,
-    ReplicaStatusStore,
     ConfiguredExtensionDbIdentity,
     ExtensionHost,
     ExtensionEffects,
@@ -104,7 +102,6 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ExtensionRegistryModule,
     ExtensionStateModule,
     PluginInstallLock,
-    ReplicaStatusStore,
     ConfiguredExtensionDbIdentity,
     ExtensionHost,
     ExtensionEffects,

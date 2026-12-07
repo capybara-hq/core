@@ -1,7 +1,12 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import {
+  startTestPostgres,
+  startTestRedis,
+  TEST_MASTER_KEY,
+  type TestContainer,
+} from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PluginImport } from "../../src/catalog/plugin-import.js";
@@ -15,7 +20,7 @@ import { BootstrapFailedError, BootstrapService } from "../../src/extensions/boo
 import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
-import { ReplicaStatusStore } from "../../src/extensions/sources.js";
+import { ReplicaStatusStore, replicaReportId } from "../../src/extensions/sources.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
@@ -301,7 +306,10 @@ describe("single-provider extension points: one enabled provider", () => {
         const v = await view("sbx-a");
         return ids.every((id) =>
           v.replicas.some(
-            (r) => r.replicaId === id && r.state === "pending" && r.reason === "conflict",
+            (r) =>
+              r.replicaId === replicaReportId(id, TEST_MASTER_KEY) &&
+              r.state === "pending" &&
+              r.reason === "conflict",
           ),
         );
       },

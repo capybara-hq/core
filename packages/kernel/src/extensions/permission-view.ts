@@ -30,7 +30,7 @@ import {
   UI_COMPONENT_KEY_PREFIX,
   WARNINGS_KEY_PREFIX,
 } from "./permission-set.js";
-import type { ExtensionSource } from "./sources.js";
+import type { ExtensionSource, ReplicaServing } from "./sources.js";
 
 /**
  * The declared purpose of each permission key (inline purposes plus the raw egress
@@ -469,7 +469,8 @@ export interface AdminExtensionView {
   status: DeploymentExtensionStatus;
   /** 安装记录的期望状态；配置声明为 null（始终期望启用）。 */
   desired: { version: string; sha256: string; state: "enabled" | "disabled" } | null;
-  /** 各副本最近一次上报的加载结果。 */
+  serving: ReplicaServing;
+  /** Each replica's most recent load report. */
   replicas: {
     replicaId: string;
     version: string;

@@ -9,6 +9,7 @@ import {
   replicaOf,
   startTestPostgres,
   startTestRedis,
+  TEST_MASTER_KEY,
   type TestContainer,
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
@@ -16,6 +17,7 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { replicaReportId } from "../../src/extensions/sources.js";
 import { approveConfiguredFixture } from "../helpers/approve-configured-fixture.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -102,8 +104,24 @@ describe("插件生命周期双副本验收", () => {
     expect(r.status, `${method} ${path}: ${JSON.stringify(r.json)}`).toBeLessThan(300);
     return r.json;
   };
-  const view = async (i: 0 | 1 = 0) =>
-    (await ok(i, "GET", "/api/v1/admin/extensions/life")) as unknown as View;
+  const view = async (i: 0 | 1 = 0, name = "life") => {
+    const reported = (await ok(i, "GET", `/api/v1/admin/extensions/${name}`)) as unknown as View;
+    const rows = await db
+      .selectFrom("extension_replica_status")
+      .select("replica_id")
+      .where("plugin", "=", name)
+      .execute();
+    const localIds = new Map(
+      rows.map((r) => [replicaReportId(r.replica_id, TEST_MASTER_KEY), r.replica_id]),
+    );
+    return {
+      ...reported,
+      replicas: reported.replicas.map((r) => ({
+        ...r,
+        replicaId: localIds.get(r.replicaId) ?? "",
+      })),
+    };
+  };
   const upload = async (bytes: Uint8Array) =>
     (await ok(1, "POST", "/api/v1/admin/extensions/packages/file", bytes)) as { sha256: string };
   const approve = async () => {
@@ -136,6 +154,7 @@ describe("插件生命周期双副本验收", () => {
       redisUrl: rdc.url,
       extensionConfig: { life: { dir: gateDir }, "model-fake": { models: [{ id: "fake-1" }] } },
       config: {
+        masterKey: TEST_MASTER_KEY,
         auth: { cookieSecure: false },
         extensionPermissions: { autoApprove: false },
         extensionHost: { dir: pluginsDir, reconcileIntervalSeconds: 2, drainSeconds: 30 },
@@ -197,7 +216,7 @@ describe("插件生命周期双副本验收", () => {
     await approveConfiguredFixture(db, h.redisUrl, MODEL_FAKE);
     await waitFor(
       async () => {
-        const v = (await ok(1, "GET", "/api/v1/admin/extensions/model-fake")) as unknown as View;
+        const v = await view(1, "model-fake");
         return (
           v.status === "enabled" &&
           rowOf(v, 0)?.state === "loaded" &&

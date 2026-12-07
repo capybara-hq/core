@@ -15,7 +15,12 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { revisionKey, servingKeysOf } from "./approved-permissions.js";
+import {
+  freshReplica,
+  replicaStaleSeconds,
+  revisionKey,
+  servingKeysOf,
+} from "./approved-permissions.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { readExtensionDbLoginStates } from "./db-login-state.js";
 import { ExtensionDbLogins } from "./db-logins.js";
@@ -25,7 +30,7 @@ import { EffectiveConfigs } from "./effective-config.js";
 import { extensionOrgCountsQuery } from "./enabled.js";
 import { ExtensionHost } from "./host.js";
 import { type ExtensionInstallRow, ExtensionInstalls } from "./installs.js";
-import { ExtensionLifecycle, PLUGINS_CHANGED_TOPIC, STALE_RECONCILE_PERIODS } from "./lifecycle.js";
+import { ExtensionLifecycle, PLUGINS_CHANGED_TOPIC } from "./lifecycle.js";
 import { ExtensionPackageError, permissionSetOfPackage, readExtensionPackage } from "./package.js";
 import { buildPermissionSet, type PermissionSet, permissionKeys } from "./permission-set.js";
 import type { ExtensionOrgCounts } from "./permission-view.js";
@@ -43,7 +48,12 @@ import { pluginItemsOf, sourceFields } from "./plugin-items.js";
 import { parseProviderConflict } from "./resolve.js";
 import { ExtensionRevisionApprovals, type RevisionFacts } from "./revision-approvals.js";
 import { type SingleProviderBlock, SingleProviderGuard } from "./single-provider.js";
-import type { ExtensionSource } from "./sources.js";
+import {
+  type ExtensionSource,
+  ISOLATION_UNAVAILABLE,
+  replicaReportId,
+  replicaServing,
+} from "./sources.js";
 
 export { PLUGINS_CHANGED_TOPIC };
 
@@ -375,13 +385,12 @@ export class ExtensionAdmin {
       this.displayNames.many(names),
       this.icons.many(names, { kind: "admin" }),
     ]);
-    const staleSeconds =
-      STALE_RECONCILE_PERIODS * this.config.get().extensionHost.reconcileIntervalSeconds;
+    const staleSeconds = replicaStaleSeconds(this.config.get());
     const rows = await this.db
       .selectFrom("extension_replica_status")
       .selectAll()
       .where("plugin", "in", names)
-      .where("heartbeat_at", ">", sql<Date>`now() - make_interval(secs => ${staleSeconds})`)
+      .where((eb) => freshReplica(eb, "extension_replica_status", staleSeconds))
       .orderBy("replica_id")
       .execute();
     const items = await pluginItemsOf(this.db, names);
@@ -467,7 +476,8 @@ export class ExtensionAdmin {
             sha256: install.sha256,
             state: install.desiredState,
           },
-          replicas: replicas.map(replicaView),
+          replicas: replicas.map((r) => replicaView(r, this.config.get().masterKey)),
+          serving: replicaServing(replicas),
           permissions: [],
           added: [],
           addedItems: [],
@@ -521,7 +531,8 @@ export class ExtensionAdmin {
           sha256: install.sha256,
           state: install.desiredState,
         },
-        replicas: replicas.map(replicaView),
+        replicas: replicas.map((r) => replicaView(r, this.config.get().masterKey)),
+        serving: replicaServing(replicas),
         permissions,
         added,
         addedItems: permissionKeyItems(added),
@@ -720,12 +731,12 @@ type ReplicaRow = {
   heartbeat_at: Date;
 };
 
-const replicaView = (r: ReplicaRow): AdminExtensionView["replicas"][number] => ({
-  replicaId: r.replica_id,
+const replicaView = (r: ReplicaRow, masterKey: string): AdminExtensionView["replicas"][number] => ({
+  replicaId: replicaReportId(r.replica_id, masterKey),
   version: r.version,
   state: r.state,
   reason: r.reason,
-  detail: r.detail,
+  detail: r.reason === ISOLATION_UNAVAILABLE ? null : r.detail,
   servingVersion: r.serving_version,
   heartbeatAt: r.heartbeat_at.toISOString(),
 });

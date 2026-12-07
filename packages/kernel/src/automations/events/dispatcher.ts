@@ -2,6 +2,7 @@ import {
   type EventFilter,
   InboxError,
   matchesFilter,
+  TRIGGER_SOURCE_EXTENSION_POINT,
   type TriggerEventDeclaration,
   type TriggerSource,
 } from "@capybara-hq/plugin-sdk";
@@ -10,6 +11,7 @@ import { sql } from "kysely";
 import { conversationAncestors } from "../../conversations/tree.js";
 import { ExtensionsModule } from "../../extensions/extensions.module.js";
 import { ExtensionPointDefaults } from "../../extensions/point-defaults.js";
+import { ReplicaStatusStore } from "../../extensions/sources.js";
 import { InboxItemsModule, InboxItemsService } from "../../inbox/inbox-items.service.js";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
@@ -30,6 +32,8 @@ import { depthExceeded, isSelfTriggered } from "./guards.js";
 import { TriggerEventSweepJob } from "./sweep.job.js";
 
 export { TriggerSourceTimeout } from "./deadline.js";
+
+const ISOLATION_DEADLINE = sql<Date>`created_at + interval '2 minutes'`;
 
 /** One active event automation of the org that the event's source and type select. */
 interface Candidate {
@@ -74,6 +78,7 @@ export class TriggerDispatcher {
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(ExtensionPointDefaults)
     private readonly points: Pick<ExtensionPointDefaults, "providersFor">,
+    @Inject(ReplicaStatusStore) private readonly replicas: ReplicaStatusStore,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "info" | "warn">,
     @Inject(InboxItemsService) private readonly inbox: Pick<InboxItemsService, "post">,
@@ -89,7 +94,7 @@ export class TriggerDispatcher {
   async dispatch(
     data: TriggerDispatchJobData,
     opts: { finalAttempt?: boolean } = {},
-  ): Promise<void> {
+  ): Promise<{ deferUntil: number } | undefined> {
     const { orgId, eventId } = data;
     const db = this.kdb.db;
     const ev = await db
@@ -100,6 +105,11 @@ export class TriggerDispatcher {
       .executeTakeFirst();
     if (ev === undefined || ev.state !== "pending") return;
     const ctx = { orgId, eventId, plugin: ev.plugin, type: ev.type };
+    if (
+      data.waitingForIsolation === true &&
+      (await this.isolationBudget(orgId, eventId)) === undefined
+    )
+      return;
     const settings = await readAutomationSettings(db, this.config, orgId);
     if (depthExceeded(ev.depth, settings.maxEventDepth)) {
       this.log.warn("trigger event past the org's chain depth; not dispatched", {
@@ -125,10 +135,27 @@ export class TriggerDispatcher {
         // a transient read error: neither serving nor known to be off; the job retries
         throw new Error(`trigger source ${ev.plugin} status could not be read for org ${orgId}`);
       }
+      if (
+        await this.replicas.isolationRefusesKey(
+          ev.plugin,
+          `provides:${TRIGGER_SOURCE_EXTENSION_POINT}`,
+          orgId,
+        )
+      ) {
+        const budget = await this.isolationBudget(orgId, eventId);
+        if (budget === undefined) return;
+        const delay = Math.min(budget, 2_000 + Math.floor(Math.random() * 3_000));
+        return { deferUntil: Date.now() + delay };
+      }
       this.log.info("trigger event of a source that does not serve the org; undelivered", ctx);
       await this.setState(orgId, eventId, "undelivered");
       return;
     }
+    if (
+      data.waitingForIsolation === true &&
+      (await this.isolationBudget(orgId, eventId)) === undefined
+    )
+      return;
     const ms = this.config.get().tools.timeoutMs;
     const ask = async <T>(what: string, call: () => T | Promise<T>): Promise<T | undefined> => {
       try {
@@ -195,6 +222,33 @@ export class TriggerDispatcher {
       matching.filter((a) => admitted.has(a.accountId)).map((a) => a.id),
       { decl, cause, coalesceSeconds: settings.coalesceSeconds },
     );
+  }
+
+  /** Use the database clock for events that can move between replicas. */
+  private async isolationBudget(orgId: string, eventId: string): Promise<number | undefined> {
+    const row = await this.kdb.db
+      .selectFrom("trigger_events")
+      .select([
+        sql<boolean>`now() >= ${ISOLATION_DEADLINE}`.as("expired"),
+        sql<number>`ceil(extract(epoch from (${ISOLATION_DEADLINE} - now())) * 1000)::double precision`.as(
+          "remaining",
+        ),
+      ])
+      .select(({ exists, selectFrom }) =>
+        exists(
+          selectFrom("extension_installs")
+            .select("name")
+            .whereRef("name", "=", "trigger_events.plugin")
+            .where("desired_state", "=", "enabled"),
+        ).as("installEnabled"),
+      )
+      .where("org_id", "=", orgId)
+      .where("id", "=", eventId)
+      .where("state", "=", "pending")
+      .executeTakeFirst();
+    if (!row) return;
+    if (!row.expired && row.installEnabled) return row.remaining;
+    await this.setState(orgId, eventId, "undelivered");
   }
 
   /**

@@ -116,7 +116,12 @@ import {
   planAdmission,
   SERVING,
 } from "./admission.js";
-import { revisionKey, revisionsLiveReplicasServe, servingKeysOf } from "./approved-permissions.js";
+import {
+  approvedInstallForDiagnostic,
+  revisionKey,
+  revisionsLiveReplicasServe,
+  servingKeysOf,
+} from "./approved-permissions.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionBlobIntegrityError } from "./blobs.js";
 import { deploymentConfigHash } from "./config-hash.js";
@@ -215,8 +220,11 @@ import {
 import {
   type ExtensionLoadStatus,
   type ExtensionSource,
+  ISOLATION_UNAVAILABLE,
+  ISOLATION_UNAVAILABLE_MESSAGE,
   type PendingReason,
   ReplicaStatusStore,
+  replicaReportId,
 } from "./sources.js";
 import { PackageShaMismatchError, packageRootOf } from "./sync.js";
 
@@ -248,6 +256,7 @@ const CLOSED_DURING_LOAD = "plugin host closed during load";
 const CLOSE_LIFECYCLE_WAIT_MS = 2_000;
 /** 部署已知插件名（配置声明 / 安装记录）缓存的有效期：路由闸门 503 / 404 用，跨副本靠它收敛。 */
 const KNOWN_NAMES_TTL_MS = 5_000;
+const ISOLATION_DIAGNOSTIC_TTL_MS = 2_000;
 
 type HostAdmission = AdmissionGrant & {
   unavailable?: true;
@@ -636,7 +645,6 @@ export const GRANT_UNAVAILABLE = "grant_unavailable";
  * (plan task 1.5a). It fails closed on this replica only: never an in-process fallback, and the
  * replicas whose supervisor is ready keep serving it.
  */
-export const ISOLATION_UNAVAILABLE = "isolation_unavailable";
 
 /** The pending detail of a revision whose grant does not cover what its realms force. */
 function pendingReviewDetail(placement: RevisionPlacement): string {
@@ -1812,7 +1820,12 @@ export class ExtensionHost {
       if (this.unavailableLogged.has(name)) continue;
       this.log.error(
         "isolation supervisor failing: this replica does not serve an extension that runs isolated",
-        { plugin: name, host },
+        {
+          plugin: name,
+          host,
+          reason: ISOLATION_UNAVAILABLE,
+          replica: replicaReportId(this.status.replicaId, this.config.get().masterKey),
+        },
       );
     }
     this.unavailableLogged = new Set(unavailable.keys());
@@ -1889,6 +1902,13 @@ export class ExtensionHost {
       });
     }
     this.placements = recorded;
+    this.routeIsolationTargets = new Map(
+      recorded.flatMap((p) => {
+        const target = byName.get(p.plugin);
+        return p.placement === "unavailable" && target ? [[p.plugin, target] as const] : [];
+      }),
+    );
+    this.routeIsolationChecks.clear();
   }
 
   /**
@@ -2172,10 +2192,7 @@ export class ExtensionHost {
           continue;
         }
         if (placement.placement === "unavailable") {
-          isolationUnavailable.set(
-            d.name,
-            "This replica's isolation supervisor is failing; the extension runs on the replicas where it is ready",
-          );
+          isolationUnavailable.set(d.name, ISOLATION_UNAVAILABLE_MESSAGE);
           continue;
         }
         const server = placement.decision.server.mode;
@@ -4252,8 +4269,46 @@ export class ExtensionHost {
       routes: () => this.routes(),
       revision: () => this.registry.revision(),
       unavailable: (plugin) => this.unavailable(plugin),
+      isolationBlock: (plugin) => this.routeIsolationBlock(plugin),
       onChange: (listener) => this.registry.onChange(listener),
     };
+  }
+
+  private routeIsolationTargets = new Map<string, Pick<DesiredExtension, "sha256" | "version">>();
+  private readonly routeIsolationChecks = new Map<
+    string,
+    { expiresAt: number; authorized: Promise<boolean> }
+  >();
+
+  /**
+   * Only a locally refused revision can reach the grant read. A short single-flight cache keeps
+   * repeated unauthenticated requests off the database. The answer controls error text only.
+   */
+  private async routeIsolationBlock(plugin: string): Promise<boolean> {
+    const target = this.routeIsolationTargets.get(plugin);
+    if (!target || this.registry.current(plugin) || this.hostIsolation() !== "failing") {
+      return false;
+    }
+    const now = performance.now();
+    let check = this.routeIsolationChecks.get(plugin);
+    if (!check || check.expiresAt <= now) {
+      check = {
+        expiresAt: now + ISOLATION_DIAGNOSTIC_TTL_MS,
+        authorized: approvedInstallForDiagnostic(kernelDb(this.deps.db), {
+          plugin,
+          sha256: target.sha256,
+          version: target.version,
+        }).catch(() => false),
+      };
+      this.routeIsolationChecks.set(plugin, check);
+    }
+    return (
+      (await check.authorized) &&
+      check.expiresAt > performance.now() &&
+      this.routeIsolationTargets.get(plugin) === target &&
+      this.hostIsolation() === "failing" &&
+      !this.registry.current(plugin)
+    );
   }
 
   /** 所有插件注册的 HTTP 路由（路径已带 `/plugins/<name>` 前缀）。 */

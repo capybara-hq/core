@@ -7,6 +7,7 @@ import {
   fakeExtensionDir,
   type Harness,
   replicaOf,
+  TEST_MASTER_KEY,
 } from "@capybara-hq/testing";
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
@@ -15,6 +16,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { EvalResultView, EvalRunView } from "../../src/evals/runs.service.js";
+import { replicaReportId } from "../../src/extensions/sources.js";
 import { USAGE_REPORT_QUEUE } from "../../src/runtime/usage-report.js";
 import { hookDeniedText } from "../../src/tools/pipeline.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
@@ -121,8 +123,24 @@ describe("M7 segment 2: plugin hooks and usage.report (dual replica)", () => {
     expect(r.status, `${method} ${path}: ${JSON.stringify(r.json)}`).toBeLessThan(300);
     return r.json;
   };
-  const view = async (name: string, i: 0 | 1 = 0) =>
-    (await ok(i, "GET", `/api/v1/admin/extensions/${name}`)) as unknown as View;
+  const view = async (name: string, i: 0 | 1 = 0) => {
+    const reported = (await ok(i, "GET", `/api/v1/admin/extensions/${name}`)) as unknown as View;
+    const rows = await db
+      .selectFrom("extension_replica_status")
+      .select("replica_id")
+      .where("plugin", "=", name)
+      .execute();
+    const localIds = new Map(
+      rows.map((r) => [replicaReportId(r.replica_id, TEST_MASTER_KEY), r.replica_id]),
+    );
+    return {
+      ...reported,
+      replicas: reported.replicas.map((r) => ({
+        ...r,
+        replicaId: localIds.get(r.replicaId) ?? "",
+      })),
+    };
+  };
   const approve = async (i: 0 | 1, name: string) => {
     const review = await ok(i, "GET", reviewUrl(name));
     await ok(i, "POST", approveUrl(name), approveBody(review as never));
@@ -185,6 +203,7 @@ describe("M7 segment 2: plugin hooks and usage.report (dual replica)", () => {
       extensions: [],
       extensionConfig: { "model-fake": { models: [{ id: "fake-1" }] } },
       config: {
+        masterKey: TEST_MASTER_KEY,
         auth: { cookieSecure: false },
         extensionPermissions: { autoApprove: false },
         extensionHost: { dir: pluginsDir, reconcileIntervalSeconds: 2 },

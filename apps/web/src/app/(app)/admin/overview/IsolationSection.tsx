@@ -97,7 +97,6 @@ export function IsolationSection({ poll }: { poll: boolean }) {
                         replica: replica.replicaId,
                         check: t(`checks.${replica.failedCheck ?? "unknown"}`),
                       })}
-                      {...(replica.message !== null && { detail: replica.message })}
                     />
                   )}
                   {replica.probedAt !== null && (
@@ -111,13 +110,24 @@ export function IsolationSection({ poll }: { poll: boolean }) {
               <Subsection title={t("paused")} variant="divided">
                 <Stack gap={8}>
                   {status.paused.map((plugin) => (
-                    <Text key={`${plugin.plugin}/${plugin.version}`} variant="prose">
-                      {t("pausedPlugin", {
-                        plugin: plugin.plugin,
-                        version: versionLabel(plugin.version),
-                        replicas: plugin.replicas.join(", "),
-                      })}
-                    </Text>
+                    <Stack key={`${plugin.plugin}/${plugin.version}`} gap={4}>
+                      <Text variant="prose">
+                        {t("pausedPlugin", {
+                          plugin: plugin.plugin,
+                          version: versionLabel(plugin.version),
+                          replicas: plugin.replicas.join(", "),
+                        })}
+                      </Text>
+                      {plugin.serving === "serving" ? (
+                        <Text tone="muted">
+                          {t("servingVersions", {
+                            versions: plugin.servingVersions.map(versionLabel).join(", "),
+                          })}
+                        </Text>
+                      ) : (
+                        <Text tone="warn">{t(`serving.${plugin.serving}`)}</Text>
+                      )}
+                    </Stack>
                   ))}
                 </Stack>
               </Subsection>

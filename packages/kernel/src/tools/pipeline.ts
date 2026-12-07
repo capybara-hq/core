@@ -10,6 +10,7 @@ import {
   type InputRequired,
   type Logger,
   type NetworkBlockedHost,
+  parseToolKey,
   type ServiceBlockedHost,
   type SiteAccessApproval,
   type ToolCallContext,
@@ -67,6 +68,7 @@ import {
   RegistrationWithdrawnError,
 } from "../extensions/inflight.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
+import { ISOLATION_UNAVAILABLE_MESSAGE, ReplicaStatusStore } from "../extensions/sources.js";
 import { audit } from "../identity/audit.js";
 import { sha256Hex } from "../identity/hash.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -1559,6 +1561,9 @@ export class ToolPipeline {
     @Optional()
     @Inject(ExtensionRegistry)
     private readonly extensions?: Pick<ExtensionRegistry, "current">,
+    @Optional()
+    @Inject(ReplicaStatusStore)
+    private readonly replicas?: Pick<ReplicaStatusStore, "isolationRefusesKey">,
   ) {
     this.deps = {
       // the builtins that enter a device on the managed operation route (common.ts
@@ -1929,6 +1934,20 @@ export class ToolPipeline {
         resolved.unavailable.find((u) => u.ref === call.name) ??
         resolved.hidden?.find((u) => covers(u.ref));
       if (why) return fail(unavailableText(call.name, why.reason));
+      const parsed = parseToolKey(call.name);
+      if (
+        this.replicas &&
+        parsed?.kind === "extension" &&
+        (await this.sentTools(ctx, true))?.has(call.name)
+      ) {
+        const isolation = await this.isolatedToolUnavailable(
+          ctx,
+          call.name,
+          parsed.plugin,
+          parsed.tool,
+        );
+        if (isolation !== undefined) return fail(isolation);
+      }
       let keys = resolved.tools.map((t) => t.key);
       // ToolSearch 模式：目录可能很大，只列内置工具与发出本次调用的请求里带了定义的工具
       if (resolved.toolSearch === true) {
@@ -4679,12 +4698,33 @@ export class ToolPipeline {
       attachments.storeRead(ctx.orgId, ctx.conversationId, ctx.accountId || null, file);
   }
 
+  private async isolatedToolUnavailable(
+    ctx: ToolStepContext,
+    toolKey: string,
+    plugin: string,
+    name: string,
+  ): Promise<string | undefined> {
+    const replicas = this.replicas;
+    if (
+      !replicas ||
+      !(await replicas
+        .isolationRefusesKey(plugin, `permissions.tools:${name}`, ctx.orgId)
+        .catch(() => false))
+    )
+      return undefined;
+    return unavailableText(toolKey, ISOLATION_UNAVAILABLE_MESSAGE.toLowerCase());
+  }
+
   /**
-   * 发出本步调用的请求里带了完整定义的工具 key：本步最后一次尝试的 `model_call.request.tools`
-   * （`assistant_message` 来自最后一次尝试）。该请求不在 ToolSearch 模式（没有 `catalog`，工具全部发送）
-   * 或找不到 model_call 时返回 null（不做加载检查）。已加载集合由此从日志得出，不放进程内存。
+   * Tool keys with full definitions in the final model request for this step. A missing request
+   * returns null. ToolSearch callers normally skip the load check for a full request (one without
+   * a catalog). Dispatch diagnostics can request the recorded keys in that case as well. The
+   * event log is the source of the recorded keys.
    */
-  private async sentTools(ctx: ToolStepContext): Promise<Set<string> | null> {
+  private async sentTools(
+    ctx: ToolStepContext,
+    includeFullRequest = false,
+  ): Promise<Set<string> | null> {
     // attempts can reach MAX_STEP_MODEL_CALLS after reactive overflow fix-ups; the assistant_message
     // comes from the last attempt, so scan from the top
     for (let attempt = MAX_STEP_MODEL_CALLS; attempt >= 1; attempt--) {
@@ -4694,7 +4734,9 @@ export class ToolPipeline {
       );
       if (e?.type !== "model_call") continue;
       const { tools, catalog } = e.payload.request;
-      return catalog === undefined ? null : new Set((tools ?? []).map((t) => t.key));
+      return catalog === undefined && !includeFullRequest
+        ? null
+        : new Set((tools ?? []).map((t) => t.key));
     }
     return null;
   }
@@ -4913,7 +4955,13 @@ export class ToolPipeline {
       return this.executeConnector(tool, tool.source, input, ctx, resume);
     }
     const handler = this.deps.registry.handler(tool.source);
-    if (!handler) return { kind: "error", message: `Tool ${tool.key} is no longer available.` };
+    if (!handler) {
+      const isolation =
+        tool.source.kind === "plugin"
+          ? await this.isolatedToolUnavailable(ctx, tool.key, tool.source.plugin, tool.source.name)
+          : undefined;
+      return { kind: "error", message: isolation ?? `Tool ${tool.key} is no longer available.` };
+    }
     if (
       siteAccess !== undefined &&
       (tool.source.kind !== "plugin" ||
@@ -5004,7 +5052,17 @@ export class ToolPipeline {
         const gate = await extensionCallGate(this.deps, ctx.orgId, tool.key, tool.source, {
           checkEnabled: (orgId, plugin) => isExtensionEnabled(this.deps.db, orgId, plugin),
         });
-        if (!gate.ok) return { kind: "error", message: gate.message };
+        if (!gate.ok) {
+          const isolation = gate.transient
+            ? await this.isolatedToolUnavailable(
+                ctx,
+                tool.key,
+                tool.source.plugin,
+                tool.source.name,
+              )
+            : undefined;
+          return { kind: "error", message: isolation ?? gate.message };
+        }
         config = { config: gate.config };
       }
       const r = await this.bounded(

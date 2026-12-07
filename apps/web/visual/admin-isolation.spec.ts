@@ -50,6 +50,7 @@ for (const [locale, messages] of [
         if (state === "failing") {
           await expect(section.getByText(copy.paused, { exact: true })).toBeVisible();
           await expect(section.getByText(/team-reports v1\.2\.0/)).toBeVisible();
+          await expect(section.getByText(copy.serving.none)).toBeVisible();
           await expect(
             section.getByText(copy.replicaNotConfigured.replace("{replica}", "gateway-1")),
           ).toBeVisible();

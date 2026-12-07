@@ -615,7 +615,7 @@ describe("trigger event dispatch", () => {
     const e1 = await emit();
     await dispatch(e1);
     const e2 = await emit();
-    let late: Promise<void> | undefined;
+    let late: ReturnType<typeof dispatch> | undefined;
     const host = k.app.get(TransactionHost);
     // the flush's transaction stays open until the dispatch waits on the automation row
     await host.run(async () => {

@@ -842,7 +842,22 @@ describe("/admin 概览（OverviewPage）", () => {
                 probedAt: "2026-11-10T08:30:00.000Z",
               },
             ],
-            paused: [{ plugin: "example", version: "1.2.3", replicas: ["worker-2"] }],
+            paused: [
+              {
+                plugin: "example",
+                version: "1.2.3",
+                replicas: ["worker-2"],
+                serving: "none",
+                servingVersions: [],
+              },
+              {
+                plugin: "rolling-example",
+                version: "2.0.0",
+                replicas: ["worker-2"],
+                serving: "serving",
+                servingVersions: ["1.2.3"],
+              },
+            ],
             privateEndpointGaps: [],
           }),
       }),
@@ -852,6 +867,8 @@ describe("/admin 概览（OverviewPage）", () => {
     await screen.findByText(labels.states.failing);
     const card = within(section(labels.title));
     expect(card.getByText(/example v1\.2\.3 · worker-2/)).toBeTruthy();
+    expect(card.getByText(labels.serving.none)).toBeTruthy();
+    expect(card.getByText(labels.servingVersions.replace("{versions}", "v1.2.3"))).toBeTruthy();
     expect(card.getByText(`副本 worker-2 · ${labels.checks.postgres_socket}`)).toBeTruthy();
     expect(card.queryByText("PostgreSQL refused the probe.")).toBeNull();
   });

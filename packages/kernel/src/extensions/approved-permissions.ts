@@ -414,6 +414,42 @@ export async function admittedApprovalCovers(
 }
 
 /**
+ * Whether the exact enabled install has a live grant and serves the requested key, if specified. The install must still
+ * point at the package this replica tried to load. With an org, require its current intent and
+ * membership of the grant generation as well.
+ */
+export async function approvedInstallForDiagnostic(
+  db: KernelSchemaDb,
+  target: { plugin: string; sha256: string; version: string; orgId?: string },
+  key?: string,
+): Promise<boolean> {
+  const { plugin, sha256, version, orgId } = target;
+  let query = grants(db)
+    .innerJoin("extension_packages as p", (join) =>
+      join
+        .onRef("p.name", "=", "g.plugin")
+        .onRef("p.version", "=", "g.version")
+        .onRef("p.sha512", "=", "g.sha512"),
+    )
+    .innerJoin("extension_installs as i", (join) =>
+      join.onRef("i.sha256", "=", "p.sha256").onRef("i.name", "=", "g.plugin"),
+    )
+    .select("g.plugin")
+    .where("g.plugin", "=", plugin)
+    .where("g.version", "=", version)
+    .where("p.sha256", "=", sha256)
+    .where("i.desired_state", "=", "enabled")
+    .where((eb) => liveGrant(eb as unknown as ExpressionBuilder<GrantsDb, "g">));
+  if (key !== undefined) query = query.where(servesKey(key));
+  if (orgId !== undefined) {
+    query = query
+      .where((eb) => grantReachesOrg(eb as unknown as ExpressionBuilder<GrantsDb, "g">, orgId))
+      .where(({ exists }) => exists(enabledExtensionsQuery(db, orgId, plugin)));
+  }
+  return (await query.limit(1).executeTakeFirst()) !== undefined;
+}
+
+/**
  * Whether the install `installAlias` (an `extension_installs` row of the caller's query) runs a
  * revision with a live grant: its package's exact revision (version and sha512).
  */

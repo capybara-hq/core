@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
-import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import {
+  startTestPostgres,
+  startTestRedis,
+  TEST_MASTER_KEY,
+  type TestContainer,
+} from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -12,7 +17,7 @@ import { createDb } from "../../src/db/pool.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { reviewHash } from "../../src/extensions/permission-view.js";
 import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
-import { ReplicaStatusStore } from "../../src/extensions/sources.js";
+import { ReplicaStatusStore, replicaReportId } from "../../src/extensions/sources.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { truncateTables } from "../helpers/db.js";
 import { blobsFor } from "../helpers/extensions.js";
@@ -285,7 +290,7 @@ describe("Deployment extension views", () => {
     });
     expect(d.replicas).toEqual([
       expect.objectContaining({
-        replicaId: k.app.get(ReplicaStatusStore).replicaId,
+        replicaId: replicaReportId(k.app.get(ReplicaStatusStore).replicaId, TEST_MASTER_KEY),
         state: "pending",
         reason: "approval",
       }),
