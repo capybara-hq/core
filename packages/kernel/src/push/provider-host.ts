@@ -1,5 +1,9 @@
 import { PUSH_PROVIDER_EXTENSION_POINT, type PushProvider } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module } from "@nestjs/common";
+import {
+  PlatformCapabilityPolicy,
+  PlatformCapabilityPolicyModule,
+} from "../extensions/platform-capability-policy.js";
 import { ExtensionRegistry, ExtensionRegistryModule } from "../extensions/registry.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
@@ -20,6 +24,8 @@ export class PushProviderHost {
   constructor(
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
+    @Inject(PlatformCapabilityPolicy)
+    private readonly policy: Pick<PlatformCapabilityPolicy, "allows">,
   ) {}
 
   /** The `@1` provider of `plugin`, or null when it provides none (or is not loaded). */
@@ -30,6 +36,11 @@ export class PushProviderHost {
     return entry === undefined ? null : (entry.impl as PushProvider);
   }
 
+  /** The deployment policy gate. The caller still checks registration and app coverage. */
+  allows(plugin: string): Promise<boolean> {
+    return this.policy.allows("push-provider", plugin);
+  }
+
   /** Whether `plugin`'s credentials cover `appId`; a throwing `apps()` counts as not covered. */
   covers(plugin: string, appId: string): boolean {
     const provider = this.provider(plugin);
@@ -38,10 +49,9 @@ export class PushProviderHost {
   }
 
   /** Every covered app id with its providers, sorted by app id, then provider name. */
-  coverage(): PushCoverage[] {
+  async coverage(): Promise<PushCoverage[]> {
     const byApp = new Map<string, Set<string>>();
-    for (const entry of this.registry.list("push-provider")) {
-      if (entry.capability !== PUSH_PROVIDER_EXTENSION_POINT) continue;
+    for (const entry of await this.availableEntries()) {
       for (const appId of this.appsOf(entry.plugin, entry.impl as PushProvider, "debug")) {
         const set = byApp.get(appId) ?? new Set<string>();
         set.add(entry.plugin);
@@ -55,11 +65,17 @@ export class PushProviderHost {
     }));
   }
 
-  /** Whether any push provider is loaded (the fanout gate). */
-  any(): boolean {
-    return this.registry
+  /** Whether any loaded push provider can receive new work. */
+  async any(): Promise<boolean> {
+    return (await this.availableEntries()).length > 0;
+  }
+
+  private async availableEntries() {
+    const entries = this.registry
       .list("push-provider")
-      .some((e) => e.capability === PUSH_PROVIDER_EXTENSION_POINT);
+      .filter((entry) => entry.capability === PUSH_PROVIDER_EXTENSION_POINT);
+    const allowed = await Promise.all(entries.map((entry) => this.allows(entry.plugin)));
+    return entries.filter((_, index) => allowed[index]);
   }
 
   /**
@@ -82,7 +98,7 @@ export class PushProviderHost {
 
 /** {@link PushProviderHost}: below the extension host, imported by the domains that push. */
 @Module({
-  imports: [ExtensionRegistryModule],
+  imports: [ExtensionRegistryModule, PlatformCapabilityPolicyModule],
   providers: [PushProviderHost],
   exports: [PushProviderHost],
 })

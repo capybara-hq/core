@@ -19,7 +19,7 @@ import { pushTriggerOf } from "./triggers.js";
  * Owes the push fanout of a trigger event in the event's own transaction (mobile app spec §9.4):
  * one `push-fanout` outbox row per event, under `push-fanout-<eventId>`, naming the event by id
  * only (recipients are resolved when the job runs). Nothing is written while no `push-provider`
- * is loaded (plan decision 10), for an eval conversation, or for a run's end outside a chat
+ * is available (plan decision 10), for an eval conversation, or for a run's end outside a chat
  * conversation.
  */
 @Injectable()
@@ -46,7 +46,7 @@ export class PushOwed {
       const t = pushTriggerOf(e);
       return t !== null && (t.category !== "replies" || kind === "chat");
     });
-    if (owed.length === 0 || !this.host.any()) return;
+    if (owed.length === 0 || !(await this.host.any())) return;
     await this.outbox.addMany(
       owed.map((e) =>
         fanoutJob(conversationEventId(conversationId, e.seq), orgId, {
@@ -64,7 +64,7 @@ export class PushOwed {
    */
   @Transactional({ propagation: "mandatory" })
   async oweAutomationRun(taskRunId: string, orgId: string): Promise<void> {
-    if (!this.host.any()) return;
+    if (!(await this.host.any())) return;
     await this.outbox.add(
       fanoutJob(automationRunEventId(taskRunId), orgId, { kind: "automation", taskRunId }),
     );
@@ -73,7 +73,7 @@ export class PushOwed {
   /** The fanout of a personal inbox item just posted, in the caller's transaction. */
   @Transactional({ propagation: "mandatory" })
   async oweInboxItem(itemId: string, orgId: string): Promise<void> {
-    if (!this.host.any()) return;
+    if (!(await this.host.any())) return;
     await this.outbox.add(fanoutJob(inboxItemEventId(itemId), orgId, { kind: "inbox", itemId }));
   }
 }

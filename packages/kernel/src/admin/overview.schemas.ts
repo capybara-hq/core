@@ -14,5 +14,6 @@ export const OVERVIEW_ROUTES: readonly RouteSchemas[] = [
   { route: "GET /api/v1/admin/overview" },
   { route: "GET /api/v1/admin/overview/attention" },
   { route: "GET /api/v1/admin/overview/health" },
+  { route: "GET /api/v1/admin/overview/storage" },
   { route: "GET /api/v1/admin/overview/usage", query: UsageQuery },
 ];

@@ -3,6 +3,7 @@ import type { z } from "zod";
 import { SuperAdmin } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZQuery } from "../infra/validation/zod-params.js";
+import { type StorageStatus, StorageStatusService } from "../storage/storage.service.js";
 import { type AdminHealth, AdminHealthService } from "./health.service.js";
 import { UsageQuery } from "./overview.schemas.js";
 import {
@@ -26,6 +27,7 @@ export class AdminOverviewController {
     @Inject(AdminOverviewService) private readonly overview: AdminOverviewService,
     @Inject(AdminHealthService) private readonly health: AdminHealthService,
     @Inject(AdminUsageService) private readonly usage: AdminUsageService,
+    @Inject(StorageStatusService) private readonly storage: StorageStatusService,
   ) {}
 
   /** The numbers: orgs, accounts and everything waiting for a super admin. */
@@ -47,6 +49,11 @@ export class AdminOverviewController {
   @Get("health")
   readHealth(): Promise<AdminHealth> {
     return this.health.read();
+  }
+
+  @Get("storage")
+  readStorage(): StorageStatus {
+    return this.storage.status();
   }
 
   /**

@@ -1,6 +1,6 @@
 import { Module } from "@nestjs/common";
 import { ExtensionRegistryModule } from "../extensions/registry.js";
-import { StorageService } from "./storage.service.js";
+import { StorageService, StorageStatusService } from "./storage.service.js";
 
 /**
  * Object storage (`object-store@1` with the kernel's key prefixes): the one {@link StorageService}
@@ -8,7 +8,7 @@ import { StorageService } from "./storage.service.js";
  */
 @Module({
   imports: [ExtensionRegistryModule],
-  providers: [StorageService],
-  exports: [StorageService],
+  providers: [StorageService, StorageStatusService],
+  exports: [StorageService, StorageStatusService],
 })
 export class StorageModule {}

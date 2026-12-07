@@ -82,7 +82,8 @@ export class PushDelivery {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
-    @Inject(PushProviderHost) private readonly host: Pick<PushProviderHost, "provider" | "covers">,
+    @Inject(PushProviderHost)
+    private readonly host: Pick<PushProviderHost, "allows" | "provider" | "covers">,
     @Inject(PushTokenStore) private readonly tokens: Pick<PushTokenStore, "open">,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     /** This process's replica id (its own `extension_replica_status` rows). */
@@ -124,6 +125,13 @@ export class PushDelivery {
       return "dropped";
     }
     const plugin = row.provider;
+    if (!(await this.host.allows(plugin))) {
+      this.log.info("push delivery skipped: the platform paused its provider", {
+        ...fields,
+        plugin,
+      });
+      return "dropped";
+    }
     const provider = this.host.provider(plugin);
     if (provider === null) {
       if (await this.loadedElsewhere(plugin)) {

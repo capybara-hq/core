@@ -23,6 +23,7 @@ import { ProvidersModule } from "../runtime/providers.js";
 import { SetupModule } from "../setup/setup.module.js";
 import { SharesModule } from "../shares/shares.module.js";
 import { SkillsModule } from "../skills/skills.module.js";
+import { StorageModule } from "../storage/storage.module.js";
 import { ThemesModule } from "../themes/themes.module.js";
 import { ToolsModule } from "../tools/tools.module.js";
 import { AccountsOperations } from "./ops/accounts.ops.js";
@@ -159,6 +160,7 @@ export const PLATFORM_OPERATION_PROVIDERS = [
     AutomationsModule,
     SharesModule,
     PushModule,
+    StorageModule,
   ],
   providers: [...PLATFORM_OPERATION_PROVIDERS],
 })
