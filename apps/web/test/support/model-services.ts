@@ -15,6 +15,7 @@ export function modelServiceExtension(
     status: "enabled",
     desired: { version: "1.0.0", sha256, state: "enabled" },
     replicas: [],
+    serving: "unknown",
     permissions: [
       { category: "provides", sensitive: false, entries: [], items: ["model-provider@2"] },
     ],

@@ -871,9 +871,7 @@ function Replicas({ extension: p }: { extension: AdminExtension }) {
     return status !== undefined ? t(`status.${status}`) : r.state;
   };
   const servingIssue =
-    p.desired?.state !== "disabled" && p.serving !== undefined && p.serving !== "serving"
-      ? p.serving
-      : undefined;
+    p.desired?.state !== "disabled" && p.serving !== "serving" ? p.serving : undefined;
   if (p.replicas.length === 0 && servingIssue === undefined) return null;
   const versionsDiffer = p.replicas.some(
     (r) => r.version !== p.version || Boolean(r.servingVersion),

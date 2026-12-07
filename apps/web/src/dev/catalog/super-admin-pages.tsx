@@ -328,6 +328,7 @@ const extension = (name: string, label: string, over: Partial<AdminExtension>): 
     sha256: "a".repeat(64),
     status: "enabled",
     desired: { version: "1.2.0", sha256: "a".repeat(64), state: "enabled" },
+    serving: "serving",
     replicas: [
       {
         replicaId: "api-1",
