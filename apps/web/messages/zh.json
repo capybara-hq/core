@@ -319,6 +319,7 @@
       "permission_review_stale": "权限审阅已过期：版本、它的批准、主机隔离或范围有变化，请重新审阅。",
       "permission_review_unavailable": "这个扩展的权限审阅暂不可用（包摘要尚未记录，或包无法读取）。",
       "permission_keys_unknown": "其中有权限不属于这个版本的批准，或不能单独撤回。",
+      "containment_outside_report": "所选项目与暴露报告不符。请重新打开报告，并选择其中列出的账号、令牌和分享。",
       "permission_grant_not_found": "这个版本没有可撤回的批准。",
       "not_pending": "这个扩展不需要批准。",
       "package_unavailable": "扩展包读不到（可能已损坏或超过大小上限）。",

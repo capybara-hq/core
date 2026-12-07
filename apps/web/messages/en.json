@@ -319,6 +319,7 @@
       "permission_review_stale": "The permission review is out of date: the revision, its approval, the host isolation or the scope changed. Review it again.",
       "permission_review_unavailable": "This extension's permission review is not available right now (its package digest is not recorded yet, or the package cannot be read).",
       "permission_keys_unknown": "Some of these permissions are not part of this revision's approval, or cannot be revoked on their own.",
+      "containment_outside_report": "This selection does not match the exposure report. Reopen the report and select the accounts, tokens, and shares it lists.",
       "permission_grant_not_found": "This revision has no approval to revoke.",
       "not_pending": "This extension does not need approval.",
       "package_unavailable": "The extension package cannot be read (it may be corrupt or over the size limit).",
