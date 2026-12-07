@@ -126,6 +126,13 @@ export interface FakeChannelPost {
   at: number;
 }
 
+export interface FakeChannelInboundResult {
+  connectionId: string;
+  messageId: string;
+  accepted: boolean;
+  pid: number;
+}
+
 export interface FakeChannelServerOptions {
   /**
    * `/send` 是否按 `(appId, idempotencyKey)` 去重（默认 true，像飞书的 `uuid`）。
@@ -137,6 +144,7 @@ export interface FakeChannelServerOptions {
 export interface FakeChannelServer {
   url: string;
   streams: FakeChannelStream[];
+  inboundResults: FakeChannelInboundResult[];
   /** 平台上真实出现的消息（去重后）。 */
   sent: FakeChannelSent[];
   /** 机器人对已发消息的更新（`messageId` 为被更新的消息）。 */
@@ -237,6 +245,7 @@ export async function startFakeChannelServer(
   const duplicateFiles: FakeChannelSentFile[] = [];
   const posts: FakeChannelPost[] = [];
   const checks: FakeChannelCheckCall[] = [];
+  const inboundResults: FakeChannelInboundResult[] = [];
   let checkHold: Promise<void> | null = null;
   const users = new Map<string, FakeChannelUser>();
   const books = new Map<string, FakeDirectoryBook>();
@@ -456,6 +465,11 @@ export async function startFakeChannelServer(
       const u = new URL(req.url ?? "/", "http://x");
       const route = `${req.method} ${u.pathname}`;
       if (route === "GET /connect") return connect(req, res, u);
+      if (route === "POST /inbound-result") {
+        const result = JSON.parse(await readBody(req)) as Omit<FakeChannelInboundResult, "pid">;
+        inboundResults.push({ ...result, pid: pidOf(req) });
+        return json(res, 200, {});
+      }
       if (route === "POST /send" || route === "POST /update" || route === "POST /send-file") {
         return sendOrUpdate(req, res, u.pathname);
       }
@@ -510,6 +524,7 @@ export async function startFakeChannelServer(
   return {
     url: base,
     streams,
+    inboundResults,
     sent,
     updated,
     duplicateSends,

@@ -88,7 +88,7 @@ export function channelSupervisorFor(d: {
     d.redis,
     d.bus,
     d.locks ?? new LockService(d.redis, quiet),
-    d.connections,
+    { assertProviderAvailable: async () => {}, ...d.connections },
     {
       list: () => d.localPlugins().map((plugin) => ({ plugin, capability: "channel@1" })) as never,
     },

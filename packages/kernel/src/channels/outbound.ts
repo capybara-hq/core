@@ -473,6 +473,7 @@ export class ChannelOutbound {
     try {
       await this.inbound.handle(connectionId, event);
     } catch (err) {
+      if (err instanceof ApiError && err.code === "channel.provider_paused") return;
       if (err instanceof ApiError && err.code === "extension.not_found") {
         return this.pluginPending(job, token, "inbound event");
       }
@@ -947,6 +948,11 @@ class Delivery {
       }
       return await this.loop();
     } catch (err) {
+      if (err instanceof ApiError && err.code === "channel.provider_paused") {
+        // Leave last_seq in place. The next conversation event after resuming owes delivery
+        // again, including replies held during the pause.
+        return { kind: "done" };
+      }
       if (err instanceof DeliveryLostError) return { kind: "lost" };
       if (err instanceof DeliveryShutdownError) return { kind: "shutdown" };
       if (isChannelSendError(err) && !err.retryable) {
@@ -2210,6 +2216,7 @@ class Delivery {
       this.progressRetry = undefined;
       return true;
     } catch (err) {
+      if (err instanceof ApiError && err.code === "channel.provider_paused") throw err;
       if (!isChannelSendError(err) || err.retryable) {
         // the card catches up at the next interval; the delivery goes on
         this.progressDirty = true;

@@ -466,7 +466,7 @@ export class AdminOperations implements OnModuleInit {
       defineOperation({
         id: "login-sources.list",
         description:
-          "The third-party sign-in methods of the login page (super admin): every loaded identity-source extension and every stored entry, the enabled ones first in login page order. Each item has plugin, label, tenant (what a tenant id is for this platform: label, pattern, placeholder, neverTrusted), enabled (offered on the login page), signUp (link: an unlinked external account goes to the link page to sign in with a password; create: it creates a new account), trustedTenants (tenants whose verified emails link to the existing account with that email), available (the extension is loaded), needsConfig (its deployment config is incomplete, so it cannot be turned on) and callbackUrl (the redirect URI to register at the identity provider; null while the deployment's public URL is unset).",
+          "The third-party sign-in methods of the login page (super admin): registered identity sources, the enabled ones first in login page order. Each item has plugin, label, tenant (what a tenant id is for this platform: label, pattern, placeholder, neverTrusted), enabled (offered on the login page), signUp (link: an unlinked external account goes to the link page to sign in with a password; create: it creates a new account), trustedTenants (tenants whose verified emails link to the existing account with that email), available (the extension is loaded), needsConfig (its deployment config is incomplete, so it cannot be turned on) and callbackUrl (the redirect URI to register at the identity provider; null while the deployment's public URL is unset).",
         input: z.object({}).strict(),
         example: {},
         authz: { superAdmin: true },
@@ -514,7 +514,7 @@ export class AdminOperations implements OnModuleInit {
       defineOperation({
         id: "login-sources.reorder",
         description:
-          "Set the order of the sign-in buttons on the login page (super admin): plugins lists every enabled sign-in method exactly once (login-sources.list shows them), first shown first.",
+          "Set the order of the sign-in buttons on the login page (super admin): plugins lists every registered, enabled sign-in method exactly once (login-sources.list shows them), first shown first.",
         input: LoginSourcesOrderBody.strict(),
         example: { plugins: ["slack", "google"] },
         authz: { superAdmin: true },
@@ -523,7 +523,7 @@ export class AdminOperations implements OnModuleInit {
         errors: [
           {
             code: "validation_failed",
-            next: "List every enabled sign-in method exactly once (the enabled items of login-sources.list).",
+            next: "List every registered, enabled sign-in method exactly once (the enabled items of login-sources.list).",
           },
         ],
         summary: (i) => {

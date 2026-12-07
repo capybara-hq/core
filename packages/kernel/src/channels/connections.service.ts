@@ -18,6 +18,7 @@ import { configFields, getPath, secretScalars, secretValues } from "../config/fi
 import { queryEnabledPlugins } from "../ctx/create-ctx.js";
 import { createSecrets, type Keyring } from "../ctx/secrets.js";
 import { ApiError } from "../errors.js";
+import { CapabilityAvailability } from "../extensions/capability-availability.js";
 import { toIssues } from "../extensions/config-issues.js";
 import {
   configMessages,
@@ -138,7 +139,7 @@ export interface ChannelConnectionRow {
   status: ChannelStatus;
   inboundMode: InboundMode;
   tenantId: string | null;
-  /** 插件此刻在该组织启用。 */
+  /** The extension is enabled in the org and the platform allows its channel capability. */
   pluginEnabled: boolean;
 }
 
@@ -320,6 +321,7 @@ export class ChannelConnections implements OnApplicationShutdown {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** The setup guide acks (spec 2026-11-09-setup-guides-v2-design.md §11). */
     @Inject(PluginGuides) private readonly guides: Pick<PluginGuides, "currentAck" | "ackDrifted">,
+    @Inject(CapabilityAvailability) private readonly availability: CapabilityAvailability,
   ) {
     this.unsubscribe = [
       // a deleted org's channel connections drop their long connections at once
@@ -357,6 +359,16 @@ export class ChannelConnections implements OnApplicationShutdown {
       throw new ApiError(
         "extension.not_enabled",
         `Extension ${plugin} is not enabled for this organization`,
+      );
+    }
+  }
+
+  /** Refuse a new channel effect while the platform has paused this provider. */
+  async assertProviderAvailable(plugin: string): Promise<void> {
+    if (!(await this.availability.platformAllows("channel", plugin))) {
+      throw new ApiError(
+        "channel.provider_paused",
+        `The platform has paused channels from ${plugin}; ask a super admin to resume the provider`,
       );
     }
   }
@@ -746,6 +758,7 @@ export class ChannelConnections implements OnApplicationShutdown {
   ): Promise<ChannelConnectionView> {
     const channel = this.channel(input.plugin);
     await this.assertEnabled(orgId, input.plugin);
+    await this.assertProviderAvailable(input.plugin);
     const schema = channel.connectionSchema;
     const full = this.parse(input.plugin, schema, input.config);
     const mode = input.inboundMode ?? "long_connection";
@@ -794,6 +807,8 @@ export class ChannelConnections implements OnApplicationShutdown {
     // the member rules again under the org lock: a demotion or the switch turned off since the
     // request's first check wins
     await this.assertCanCreate(orgId, input, { accountId: actorAccountId, role });
+    await this.assertEnabled(orgId, input.plugin);
+    await this.assertProviderAvailable(input.plugin);
     if (Object.keys(a.secrets).length > 0) {
       await createSecrets(this.db.db, this.keyring, SECRETS_NAMESPACE).set(
         orgId,
@@ -847,6 +862,7 @@ export class ChannelConnections implements OnApplicationShutdown {
   ): Promise<void> {
     this.channel(input.plugin);
     await this.assertEnabled(orgId, input.plugin);
+    await this.assertProviderAvailable(input.plugin);
     if (input.inboundMode === "webhook") this.assertWebhookAvailable(input.plugin);
     await this.assertAgent(orgId, input.agentId);
   }
@@ -889,8 +905,11 @@ export class ChannelConnections implements OnApplicationShutdown {
     let verifySkipped = false;
     if (patch.config !== undefined) {
       const channel = this.channel(current.plugin);
-      // 插件在该组织停用时也允许轮换（泄露的密钥要能立刻换掉），但不调用插件 verify：重新启用后长连接按新凭据连接
-      const enabled = (await queryEnabledPlugins(this.db.db, orgId)).has(current.plugin);
+      // Credential rotation remains available during a pause. Verification calls the provider
+      // only when both the org's extension and the platform's channel capability allow it.
+      const enabled =
+        (await queryEnabledPlugins(this.db.db, orgId)).has(current.plugin) &&
+        (await this.availability.platformAllows("channel", current.plugin));
       const schema = channel.connectionSchema;
       const before = await this.readSecrets(orgId, id);
       const next = structuredClone(patch.config);
@@ -1164,8 +1183,8 @@ export class ChannelConnections implements OnApplicationShutdown {
   }
 
   /**
-   * 运行时读连接行：连接未删除且所属组织未删除（组织软删除后它的机器人什么都不做）；不存在返回 undefined。
-   * `pluginEnabled` 为插件此刻是否在该组织启用（入站与卡片操作每次都实时复核）。
+   * Reads a live connection and its current extension and capability gates. Webhook, inbound
+   * jobs and card actions recheck this result on every event, including with a cached runtime.
    */
   async row(id: string): Promise<ChannelConnectionRow | undefined> {
     const db = this.db.db;
@@ -1197,7 +1216,9 @@ export class ChannelConnections implements OnApplicationShutdown {
         status: r.status,
         inboundMode: r.inbound_mode,
         tenantId: r.tenant_id,
-        pluginEnabled: Boolean(r.plugin_enabled),
+        pluginEnabled:
+          Boolean(r.plugin_enabled) &&
+          (await this.availability.platformAllows("channel", r.plugin)),
       }
     );
   }
@@ -1263,8 +1284,8 @@ export class ChannelConnections implements OnApplicationShutdown {
    * The extension implementation and full config a connection needs to run (decrypted secrets
    * included, validated against `connectionSchema`). Connection missing / deleted ->
    * `channel.not_found`; extension not loaded -> `extension.not_found`; not enabled in the org ->
-   * `extension.not_enabled`; the stored config no longer satisfies the schema (after an extension
-   * upgrade) -> `extension.config_invalid`. Never echoed into responses or logs.
+   * `extension.not_enabled`; a platform capability pause -> `channel.provider_paused`; an invalid
+   * stored config -> `extension.config_invalid`. Config values stay out of responses and logs.
    */
   async runtime(id: string): Promise<{
     row: ChannelConnectionRow;
@@ -1278,9 +1299,10 @@ export class ChannelConnections implements OnApplicationShutdown {
   }> {
     const row = await this.row(id);
     if (!row) throw notFound();
+    if (!row.pluginEnabled) await this.assertProviderAvailable(row.plugin);
     const entry = this.channelEntry(row.plugin);
     const channel = entry.impl as Channel;
-    await this.assertEnabled(row.orgId, row.plugin);
+    if (!row.pluginEnabled) await this.assertEnabled(row.orgId, row.plugin);
     const stored = await this.db
       .selectFrom("channel_connections")
       .select("config")
@@ -1308,38 +1330,48 @@ export class ChannelConnections implements OnApplicationShutdown {
     // when the caller gives it (IM language is per person, run context spec §3.4), else the org's
     const { locale } = await readOrgSettings(this.db.db, row.orgId);
     const sendFile = channel.features.files !== undefined ? channel.sendFile : undefined;
+    const effect = async <T>(run: () => Promise<T>): Promise<T> => {
+      await this.assertProviderAvailable(row.plugin);
+      return run();
+    };
     return {
       ...(sendFile !== undefined && {
         sendFile: (target, file, idempotencyKey, to = locale) =>
-          sendFile.call(channel, {
-            config,
-            target: adaptTarget(channel.features, target),
-            file,
-            signal: AbortSignal.timeout(FILE_CALL_TIMEOUT_MS),
-            locale: to,
-            ...(idempotencyKey !== undefined && { idempotencyKey }),
-          }),
+          effect(() =>
+            sendFile.call(channel, {
+              config,
+              target: adaptTarget(channel.features, target),
+              file,
+              signal: AbortSignal.timeout(FILE_CALL_TIMEOUT_MS),
+              locale: to,
+              ...(idempotencyKey !== undefined && { idempotencyKey }),
+            }),
+          ),
       }),
       row,
       features: channel.features,
       redact: createRedactor(secretValues(channel.connectionSchema, config), 4),
       send: (target, message, idempotencyKey, to = locale) =>
-        channel.send({
-          config,
-          ...adaptToFeatures(channel.features, target, message, to),
-          signal: AbortSignal.timeout(PLUGIN_CALL_TIMEOUT_MS),
-          locale: to,
-          ...(idempotencyKey !== undefined && { idempotencyKey }),
-        }),
+        effect(() =>
+          channel.send({
+            config,
+            ...adaptToFeatures(channel.features, target, message, to),
+            signal: AbortSignal.timeout(PLUGIN_CALL_TIMEOUT_MS),
+            locale: to,
+            ...(idempotencyKey !== undefined && { idempotencyKey }),
+          }),
+        ),
       update: (target, messageId, message, idempotencyKey, to = locale) =>
-        channel.update({
-          config,
-          ...adaptToFeatures(channel.features, target, message, to),
-          messageId,
-          signal: AbortSignal.timeout(PLUGIN_CALL_TIMEOUT_MS),
-          locale: to,
-          ...(idempotencyKey !== undefined && { idempotencyKey }),
-        }),
+        effect(() =>
+          channel.update({
+            config,
+            ...adaptToFeatures(channel.features, target, message, to),
+            messageId,
+            signal: AbortSignal.timeout(PLUGIN_CALL_TIMEOUT_MS),
+            locale: to,
+            ...(idempotencyKey !== undefined && { idempotencyKey }),
+          }),
+        ),
     };
   }
 

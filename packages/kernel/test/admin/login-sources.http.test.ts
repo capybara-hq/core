@@ -1,14 +1,20 @@
 import { fileURLToPath } from "node:url";
+import { defineExtension, SDK_VERSION, staticManifestOf } from "@capybara-hq/plugin-sdk";
 import {
   seedLoginSources,
   startTestPostgres,
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
+import { OFFICIAL_MARKETPLACE_ID } from "../../src/catalog/publisher-policy.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
+import { type DesiredExtension, ExtensionInstalls } from "../../src/extensions/installs.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { LOGIN_SOURCES_SETTING } from "../../src/identity/login-sources.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
@@ -50,6 +56,7 @@ beforeAll(async () => {
       extensionConfig: { "fake-idp": { tenant: "t1", clientSecret: "s3cret" } },
       extensionPermissions: { autoApprove: true },
     }),
+    { [KERNEL_FIXTURE_TRUST]: { config: true, installDigests: [] } },
   );
   raw = createDb(pgc.url, 3);
   db = kernelDb(raw);
@@ -106,7 +113,7 @@ describe("login sources admin routes", () => {
   it("lists loaded identity sources with callbackUrl", async () => {
     await seedLoginSources(db, [{ plugin: "gone-idp", enabled: false }]);
     const items = await list();
-    expect(items.map((i) => i.plugin)).toEqual(["fake-idp", "gone-idp", "idp-tenant"]);
+    expect(items.map((i) => i.plugin)).toEqual(["fake-idp", "idp-tenant"]);
     const fake = items[0] as Item;
     expect(fake).toMatchObject({
       label: { en: "Fake IdP" },
@@ -117,11 +124,96 @@ describe("login sources admin routes", () => {
       needsConfig: false,
       callbackUrl: `${PUBLIC}/api/v1/auth/sso/fake-idp/callback`,
     });
-    expect(items[1]).toMatchObject({
-      label: { zh: "gone-idp", en: "gone-idp" },
-      available: false,
+    expect(items[1]?.tenant?.pattern).toBe("^T[A-Z0-9]+$");
+  });
+
+  it("hides an unloaded login source and restores its saved preference and order", async () => {
+    await seedLoginSources(db, [
+      { plugin: "idp-tenant", enabled: true },
+      { plugin: "fake-idp", enabled: true, signUp: "create", trustedTenants: ["t1"] },
+    ]);
+    const host = k.app.get(ExtensionHost);
+    await host.unload("fake-idp");
+    try {
+      expect((await list()).map((item) => item.plugin)).toEqual(["idp-tenant"]);
+      expect(await loginPage()).toEqual(["idp-tenant"]);
+      const reorder = await root({
+        method: "PUT",
+        url: `${URL_LIST}/order`,
+        payload: { plugins: ["idp-tenant"] },
+      });
+      expect(reorder.statusCode, reorder.body).toBe(200);
+    } finally {
+      await host.reload("fake-idp");
+    }
+    expect(await loginPage()).toEqual(["idp-tenant", "fake-idp"]);
+    expect((await list())[1]).toMatchObject({
+      plugin: "fake-idp",
+      enabled: true,
+      signUp: "create",
+      trustedTenants: ["t1"],
     });
-    expect(items[2]?.tenant?.pattern).toBe("^T[A-Z0-9]+$");
+  });
+
+  it("keeps a Slack-like revision that fails publisher trust admission out of capability projections", async () => {
+    const name = "slack-trust-fixture";
+    const version = "1.0.0";
+    const revision: DesiredExtension = {
+      name,
+      version,
+      sha256: "a".repeat(64),
+      sha512: null,
+      catalogItemId: null,
+      source: "catalog",
+      marketplaceId: OFFICIAL_MARKETPLACE_ID,
+      required: false,
+      migratedSha: null,
+      section: {
+        entry: "./dist/index.mjs",
+        manifest: staticManifestOf(
+          defineExtension({
+            name,
+            version,
+            sdk: `^${SDK_VERSION}`,
+            provides: ["identity-source@1", "channel@1", "directory@1"],
+            setup() {},
+          }),
+        ),
+      },
+      catalogEvidence: {
+        marketplaceId: OFFICIAL_MARKETPLACE_ID,
+        npmName: "@capybara-hq/plugin-slack-test",
+        version,
+        source: "marketplace",
+        integrity: null,
+        proof: null,
+      },
+    };
+    await seedLoginSources(db, [{ plugin: name, enabled: true, signUp: "create" }]);
+    const desired = vi.spyOn(k.app.get(ExtensionInstalls), "desired").mockResolvedValue([revision]);
+    try {
+      await k.app.get(ExtensionHost).converge();
+      const status = await db
+        .selectFrom("extension_replica_status")
+        .select(["state", "detail"])
+        .where("plugin", "=", name)
+        .executeTakeFirstOrThrow();
+      expect(status).toMatchObject({
+        state: "failed",
+        detail: expect.stringContaining("Publisher proof missing"),
+      });
+      expect((await list()).map((item) => item.plugin)).not.toContain(name);
+      expect(await loginPage()).not.toContain(name);
+      const channels = await root({
+        method: "GET",
+        url: "/api/v1/admin/capability-availability/channel",
+      });
+      expect(channels.statusCode, channels.body).toBe(200);
+      expect(channels.json()).toEqual({ providers: [] });
+      expect(k.app.get(ExtensionRegistry).list("directory")).toEqual([]);
+    } finally {
+      desired.mockRestore();
+    }
   });
 
   it("non super admin gets 403", async () => {

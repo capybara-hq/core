@@ -286,7 +286,9 @@ export class ChannelWebhooks {
       if (err instanceof WebhookDeadline) throw err;
       if (
         err instanceof ApiError &&
-        (err.code === "channel.not_found" || err.code === "extension.not_enabled")
+        (err.code === "channel.not_found" ||
+          err.code === "extension.not_enabled" ||
+          err.code === "channel.provider_paused")
       ) {
         return notFound();
       }

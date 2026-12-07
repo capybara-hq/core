@@ -267,8 +267,8 @@ export class LoginSourcesService {
   }
 
   /**
-   * Sets the login page order: `plugins` must name every enabled stored entry exactly once
-   * (available or not); the disabled entries follow in their stored order.
+   * Sets the order of the registered, enabled login methods. Hidden entries keep their slots
+   * so a provider that returns can recover its saved place.
    */
   @Transactional()
   async reorder(
@@ -277,7 +277,7 @@ export class LoginSourcesService {
     via: AuditVia = {},
   ): Promise<LoginSourceSettings[]> {
     const current = await this.lockedList();
-    const enabled = current.filter((e) => e.enabled);
+    const enabled = current.filter((e) => e.enabled && this.loadedSource(e.plugin));
     const byPlugin = new Map(enabled.map((e) => [e.plugin, e]));
     if (
       plugins.length !== enabled.length ||
@@ -286,7 +286,7 @@ export class LoginSourcesService {
     ) {
       throw new ApiError(
         "validation_failed",
-        "The order must list every enabled login source exactly once",
+        "The order must list every registered, enabled login source exactly once",
         [
           {
             path: "plugins",
@@ -295,9 +295,14 @@ export class LoginSourcesService {
         ],
       );
     }
+    const reordered = plugins.map((plugin) => byPlugin.get(plugin) as LoginSourceSettings).values();
     const list = [
-      ...plugins.map((p) => byPlugin.get(p) as LoginSourceSettings),
-      ...current.filter((e) => !e.enabled),
+      ...current
+        .filter((entry) => entry.enabled)
+        .map((entry) => {
+          return byPlugin.has(entry.plugin) ? (reordered.next().value ?? entry) : entry;
+        }),
+      ...current.filter((entry) => !entry.enabled),
     ];
     await writeLoginSources(this.db.db, list, actorAccountId);
     await audit(this.db.db, {
@@ -314,8 +319,8 @@ export class LoginSourcesService {
   }
 
   /**
-   * The admin overview: every loaded identity source and every stored entry, the enabled ones
-   * first in login page order, then the rest by plugin name.
+   * The admin overview: registered identity sources, enabled ones first in login page order
+   * and the rest by plugin name. Stored entries for absent sources stay in the settings row.
    */
   async overview(): Promise<LoginSourceView[]> {
     const stored = await this.list();
@@ -324,10 +329,12 @@ export class LoginSourcesService {
       .list("identity-source")
       .filter((e) => e.capability === IDENTITY_SOURCE_EXTENSION_POINT)
       .map((e) => e.plugin);
-    const rest = [...new Set([...stored.filter((e) => !e.enabled).map((e) => e.plugin), ...loaded])]
-      .filter((p) => byPlugin.get(p)?.enabled !== true)
-      .sort();
-    const plugins = [...stored.filter((e) => e.enabled).map((e) => e.plugin), ...rest];
+    const registered = new Set(loaded);
+    const enabled = stored
+      .filter((e) => e.enabled && registered.has(e.plugin))
+      .map((e) => e.plugin);
+    const rest = loaded.filter((p) => byPlugin.get(p)?.enabled !== true).sort();
+    const plugins = [...enabled, ...rest];
     return Promise.all(plugins.map((p) => this.viewOf(p, byPlugin.get(p))));
   }
 

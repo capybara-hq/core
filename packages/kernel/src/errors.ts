@@ -577,6 +577,7 @@ export const ERROR_CODES = {
   /** The link page's browser binding cookie does not match the sign-in that made the ticket. */
   "sso.session_mismatch": 403,
   "channel.not_found": 404,
+  "channel.provider_paused": 409,
   "channel.verify_failed": 502,
   "channel.webhook_not_found": 404,
   "channel.webhook_unavailable": 409,

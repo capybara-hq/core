@@ -6,9 +6,11 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
+import type { Expression } from "kysely";
 import { secretValues } from "../config/fields.js";
 import type { KernelConfig } from "../config/schema.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { ReplicaStatusStore } from "../extensions/sources.js";
@@ -28,6 +30,14 @@ import {
 import { ChannelInbound } from "./inbound.js";
 import { GATEWAY_CHECK_JOB } from "./job-ids.js";
 import { DELIVERY_ERROR_PREFIX } from "./outbound.js";
+
+function pausedChannelProvider(db: KernelSchemaDb, plugin: Expression<string>) {
+  return db
+    .selectFrom("platform_capability_denials")
+    .select("point")
+    .where("point", "=", "channel")
+    .where("extension", "=", plugin);
+}
 
 /** 长连接租约键（内核锁）：值为持有方的随机 token。 */
 export const channelLeaseKey = (connectionId: string) => `capk:channel-lease:${connectionId}`;
@@ -205,7 +215,8 @@ export class ChannelSupervisor {
     @Inject(REDIS) private readonly redis: Redis,
     @Inject(KERNEL_BUS) private readonly bus: ExtensionContext["bus"],
     @Inject(LockService) private readonly locks: Pick<LockService, "hold">,
-    @Inject(ChannelConnections) private readonly connections: Pick<ChannelConnections, "runtime">,
+    @Inject(ChannelConnections)
+    private readonly connections: Pick<ChannelConnections, "runtime" | "assertProviderAvailable">,
     /** The channel extensions loaded in this process (`channel@1` providers). */
     @Inject(ExtensionRegistry) private readonly registry: Pick<ExtensionRegistry, "list">,
     /** Events from a plugin's `connect` (dedupe and enqueue; ack after it resolves). */
@@ -433,6 +444,9 @@ export class ChannelSupervisor {
             ),
           ),
         )
+        .where(({ exists, not, ref }) =>
+          not(exists(pausedChannelProvider(db, ref("channel_connections.plugin")))),
+        )
         .select([
           "channel_connections.id",
           "channel_connections.org_id",
@@ -550,7 +564,13 @@ export class ChannelSupervisor {
         await rt.channel.connect({
           connectionId: id,
           config: rt.config,
-          onEvent: (e) => this.track(this.inbound.onEvent(id, e)),
+          onEvent: (e) =>
+            this.track(
+              (async () => {
+                await this.connections.assertProviderAvailable(rt.row.plugin);
+                await this.inbound.onEvent(id, e);
+              })(),
+            ),
           signal: abort.signal,
         });
         if (!abort.signal.aborted) throw new Error("connect returned before it was aborted");
@@ -582,6 +602,7 @@ export class ChannelSupervisor {
 
   /** 记录失败：`last_error`、连续失败计数与退避标记（都跨副本可见）。 */
   private async failed(id: string, err: unknown, redact?: (s: string) => string): Promise<void> {
+    if (err instanceof ApiError && err.code === "channel.provider_paused") return;
     const raw = errMsg(err);
     const message = (redact ? redact(raw) : raw).slice(0, MAX_ERROR_CHARS);
     this.log.warn("channel connection failed", { connectionId: id, error: message });
@@ -764,6 +785,9 @@ export async function checkGatewayPresence(deps: {
             ref("channel_connections.plugin"),
           ),
         ),
+      )
+      .where(({ exists, not, ref }) =>
+        not(exists(pausedChannelProvider(deps.db, ref("channel_connections.plugin")))),
       )
       .select(["channel_connections.plugin", (eb) => eb.fn.countAll<string>().as("n")])
       .where("channel_connections.status", "=", "active")

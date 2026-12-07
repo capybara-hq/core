@@ -89,8 +89,7 @@ export function LoginMethodsSection() {
   const order = (moving ?? saved).filter((p) => byPlugin.has(p));
   const others = items.filter((s) => !s.enabled);
   const label = (s: LoginSource) => s.label[lang];
-  const stateOf = (s: LoginSource) =>
-    s.needsConfig ? t("needsConfig") : !s.available ? t("unavailable") : t("off");
+  const stateOf = (s: LoginSource) => (s.needsConfig ? t("needsConfig") : t("off"));
 
   const move = (key: string, to: number) => {
     const next = movedTo(order, key, to);

@@ -226,6 +226,10 @@ export class ChannelsOperations implements OnModuleInit {
             next: "Switch the extension on in the org first (plugins.set-enabled).",
           },
           {
+            code: "channel.provider_paused",
+            next: "Ask a super admin to resume the provider with PUT /api/v1/admin/capability-availability/channel/{extension}.",
+          },
+          {
             code: "extension.config_invalid",
             next: "Read the form with channels.schema and correct values (the error's details name the fields); fields required in webhook mode come from inboundMode, secret ones are asked with askPerson.",
           },

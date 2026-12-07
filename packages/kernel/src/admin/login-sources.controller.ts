@@ -29,7 +29,7 @@ class LoginSourcesOrderBodyDto extends createZodDto(
 export class AdminLoginSourcesController {
   constructor(@Inject(LoginSourcesService) private readonly sources: LoginSourcesService) {}
 
-  /** Every loaded identity source and every stored entry: enabled first in order, then by name. */
+  /** Registered identity sources: enabled first in order, then by name. */
   @Get()
   async list(): Promise<{ items: LoginSourceView[] }> {
     return { items: await this.sources.overview() };
@@ -37,7 +37,7 @@ export class AdminLoginSourcesController {
 
   /**
    * Sets the login page order (declared before `:plugin`; the router also prefers the static
-   * segment): every enabled entry exactly once, else 400 `validation_failed`.
+   * segment): every registered, enabled entry exactly once, else 400 `validation_failed`.
    */
   @Put("order")
   async reorder(

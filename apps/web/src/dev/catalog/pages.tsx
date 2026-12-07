@@ -36,6 +36,7 @@ import { maybeMeQuery, meQuery } from "../../lib/query/shell";
 import type { Me } from "../../lib/session";
 import { COMMANDS } from "./fixtures";
 import { PERMISSION_REVIEW_FIXTURE, PermissionReviewCatalog } from "./permission-review";
+import { RefHydrating } from "./ref-block";
 import type { PageRoute } from "./routes";
 import { sidebarProps } from "./shell-fixture";
 
@@ -399,6 +400,7 @@ function AppReauthenticationCatalog() {
   });
   return (
     <QueryClientProvider client={client}>
+      <RefHydrating readyTestId="app-reauthentication-ready" />
       <AppAuthorizeView
         query={{
           client: "desktop",

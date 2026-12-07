@@ -6,6 +6,7 @@ import type { KernelConfig } from "../config/schema.js";
 import { ConversationsModule } from "../conversations/conversations.module.js";
 import { EventLogModule } from "../conversations/event-log.js";
 import { DevicesModule } from "../devices/devices.module.js";
+import { CapabilityAvailabilityModule } from "../extensions/capability-availability.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { LibraryFilesModule } from "../files/library.module.js";
 import { IdentityModule } from "../identity/identity.module.js";
@@ -48,6 +49,7 @@ const CHANNEL_QUEUE_MODULE = QueueModule.registerQueue(CHANNEL_QUEUE_NAME);
     DevicesModule,
     EventLogModule,
     ExtensionsModule,
+    CapabilityAvailabilityModule,
     IdentityModule,
     OrgLockModule,
     OrgsModule,

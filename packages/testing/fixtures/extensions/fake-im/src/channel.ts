@@ -32,6 +32,7 @@ export const FakeImConnection = z.object({
   webhookToken: ui(secret(z.string().min(1).optional()), { inboundModes: ["webhook"] }),
   /** 被中止后拖这么久才返回（模拟不及时退出的插件）。 */
   lingerMs: z.number().int().nonnegative().default(0),
+  reportInbound: z.boolean().default(false),
 });
 type ConnConfig = z.infer<typeof FakeImConnection>;
 
@@ -89,7 +90,11 @@ async function post(c: ConnConfig, path: string, body: unknown, signal: AbortSig
 }
 
 /** 读一条 NDJSON 长连接直到平台关闭；每行一个入站事件。 */
-async function pump(body: ReadableStream<Uint8Array>, onEvent: (e: InboundEvent) => Promise<void>) {
+async function pump(
+  body: ReadableStream<Uint8Array>,
+  onEvent: (e: InboundEvent) => Promise<void>,
+  report: (event: InboundEvent, accepted: boolean) => Promise<void>,
+) {
   const reader = body.getReader();
   const dec = new TextDecoder();
   let buf = "";
@@ -102,11 +107,15 @@ async function pump(body: ReadableStream<Uint8Array>, onEvent: (e: InboundEvent)
       const line = buf.slice(0, nl).trim();
       buf = buf.slice(nl + 1);
       if (line !== "") {
+        const event = JSON.parse(line) as InboundEvent;
+        let accepted = false;
         try {
-          await onEvent(JSON.parse(line) as InboundEvent);
+          await onEvent(event);
+          accepted = true;
         } catch {
-          // 处理失败：真实平台会因未确认而重投；测试里由平台手动重推
+          // The test platform can redeliver events the kernel refused.
         }
+        await report(event, accepted);
       }
       nl = buf.indexOf("\n");
     }
@@ -198,7 +207,16 @@ export const makeFakeImChannel = (
           await res.body?.cancel();
           throw new Error(`connect failed with status ${res.status}`);
         }
-        await pump(res.body, onEvent);
+        await pump(res.body, onEvent, async (event, accepted) => {
+          if (!c.reportInbound || event.type !== "message") return;
+          const response = await post(
+            c,
+            "/inbound-result",
+            { connectionId, messageId: event.messageId, accepted },
+            signal,
+          );
+          await response.body?.cancel();
+        });
       } catch (e) {
         if (signal.aborted) {
           // the signal is already aborted: linger without it
