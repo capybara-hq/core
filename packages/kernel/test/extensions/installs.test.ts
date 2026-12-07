@@ -1030,4 +1030,49 @@ describe("引导插件（取代内置插件）", () => {
       .executeTakeFirstOrThrow();
     expect(kept).toEqual({ version: "0.1.0", source: "bootstrap" });
   });
+
+  it("enables an unapproved revision as pending_approval and loads it once approved", async () => {
+    await stopAll();
+    const k = await boot({
+      extensions: [MODEL_FAKE],
+      extensionPermissions: { autoApprove: false },
+    });
+    const pendingName = "pending-before-approve";
+    const bytes = await pluginTgz({
+      manifest: { name: pendingName, version: "1.0.0" },
+      extension: {
+        manifest: { provides: [], permissions: { secrets: true } },
+        entry: [
+          'import { defineExtension } from "@capybara-hq/plugin-sdk";',
+          `export default defineExtension({ name: ${JSON.stringify(pendingName)}, version: "1.0.0", sdk: "^0.1.0-rc.0", provides: [], permissions: { secrets: true }, setup() {} });`,
+        ].join("\n"),
+      },
+    });
+    const review = await asPlatform("ingest unapproved fixture", () =>
+      k.app.get(ExtensionInstalls).ingest(null, bytes, { source: "file", ref: "pending" }),
+    );
+    const ops = k.app.get(ExtensionAdminOps);
+    await asPlatform("install unapproved fixture", () =>
+      ops.install(pendingName, review.sha256, null),
+    );
+    const enabled = await asPlatform("enable unapproved fixture before approval", () =>
+      ops.enable(pendingName, null),
+    );
+    expect(enabled.desired?.state).toBe("enabled");
+    expect(enabled.status).toBe("pending_approval");
+    await k.app.get(ExtensionHost).converge();
+    expect(k.app.get(ExtensionHost).current(pendingName)).toBeUndefined();
+    expect(
+      await db
+        .selectFrom("extension_replica_status")
+        .select(["state", "detail"])
+        .where("plugin", "=", pendingName)
+        .execute(),
+    ).toEqual([expect.objectContaining({ state: "pending" })]);
+
+    // Once approved, converging loads the enabled revision automatically.
+    await grantInstalledRevision(db, bytes);
+    await k.app.get(ExtensionHost).converge();
+    expect(k.app.get(ExtensionHost).current(pendingName)?.version).toBe("1.0.0");
+  });
 });

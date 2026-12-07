@@ -169,6 +169,13 @@ type InstallOptions = {
   verifiedEvidence?: InstallVerifiedEvidence;
 };
 
+type EnableOptions = {
+  /** The bootstrap manifest being applied (see `InstallOptions.bootstrapManifest`). */
+  bootstrapManifest?: LoadedBootstrapManifest;
+  /** Freshly verified publisher proof or reviewed grant the caller commits right after enable. */
+  verifiedEvidence?: InstallVerifiedEvidence;
+};
+
 @Injectable()
 export class ExtensionAdminOps {
   constructor(
@@ -515,37 +522,10 @@ export class ExtensionAdminOps {
     const catalogItemId = opts.catalogItemId ?? row?.catalog_item_id ?? null;
     // Install-time trust admission: reuse the exact `installedExtensionTier` + `assertIsolatedSection`
     // rules the host enforces before mutating `extension_installs`, so a refused revision keeps
-    // the serving one.
-    const catalogItem =
-      catalogItemId === null
-        ? undefined
-        : catalogItemId === opts.catalogItemId
-          ? lockedItem
-          : await db
-              .selectFrom("catalog_items")
-              .select(["marketplace_id", "package_name"])
-              .where("id", "=", catalogItemId)
-              .executeTakeFirst();
-    const suppliedProof = opts.verifiedEvidence?.proof;
-    const verifiedProof =
-      suppliedProof !== undefined &&
-      catalogRevision !== undefined &&
-      catalogItem?.package_name != null &&
-      suppliedProof.revision.name === catalogItem.package_name &&
-      suppliedProof.revision.version === catalogRevision.version &&
-      suppliedProof.revision.integrity === catalogRevision.integrity
-        ? suppliedProof
-        : undefined;
-    const suppliedGrant = opts.verifiedEvidence?.reviewedGrant?.();
-    const pendingGrant =
-      suppliedGrant !== undefined &&
-      pkg.sha512 !== null &&
-      suppliedGrant.revision.plugin === name &&
-      suppliedGrant.revision.version === pkg.version &&
-      suppliedGrant.revision.sha512 === pkg.sha512
-        ? suppliedGrant
-        : undefined;
-    const candidate: DesiredExtension = {
+    // the serving one. A new or disabled install stays disabled until reviewed/approved (e.g. a
+    // browser full-access grant is only recorded after install), and a verified extra-manifest
+    // bootstrap pin awaits `capybara bootstrap approve` for its trusted grant.
+    await this.assertRevisionAdmitted({
       name,
       sha256,
       version: pkg.version,
@@ -556,69 +536,14 @@ export class ExtensionAdminOps {
       catalogItemId,
       blobStore: pkg.blob_store,
       section: target.section,
-      marketplaceId: catalogItem?.marketplace_id ?? null,
-      ...(catalogRevision !== undefined && {
-        catalogEvidence: {
-          marketplaceId: catalogItem?.marketplace_id ?? null,
-          npmName: catalogItem?.package_name ?? null,
-          version: catalogRevision.version,
-          source: catalogRevision.source,
-          integrity: catalogRevision.integrity,
-          proof: catalogRevision.source_detail?.publisherProof ?? verifiedProof,
-        },
-      }),
-    };
-    const manifestForBootstrap = () =>
-      preloadedManifest !== undefined
-        ? Promise.resolve(preloadedManifest)
-        : this.bootstrapManifest(opts.bootstrapManifest);
-    const tier = await installedExtensionTier(
-      candidate,
-      manifestForBootstrap,
-      { get: async () => bytes },
-      true,
-      this.pinOnlyAdmission(pendingGrant),
-      this.reviewedGrants,
-    );
-    if (tier === "refused") {
-      throw await this.admissionRefused(candidate);
-    }
-    const fixtures = this.appOptions?.[KERNEL_FIXTURE_TRUST];
-    const fixtureTrusted = fixtures === true || fixtures?.installDigests.includes(sha256) === true;
-    let isVerifiedExtraBootstrapPin = false;
-    if (candidate.source === "bootstrap") {
-      const manifest = await manifestForBootstrap();
-      isVerifiedExtraBootstrapPin =
-        manifest.extra?.plugins.includes(name) === true &&
-        manifest.plugins.some(
-          (entry) =>
-            entry.name === name &&
-            entry.source === "npm" &&
-            entry.version === pkg.version &&
-            `sha512-${createHash("sha512").update(bytes).digest("base64")}` === entry.integrity,
-        );
-    }
-    // Advancing an already-enabled install into the isolated tier notifies replicas immediately;
-    // refuse revisions the host's `assertIsolatedSection` would reject so the serving revision
-    // stays up. A new or disabled install stays disabled until reviewed/approved (e.g. a browser
-    // full-access grant is only recorded after install), and a verified extra-manifest bootstrap
-    // pin awaits `capybara bootstrap approve` for its trusted grant.
-    if (
-      tier === "isolated" &&
-      !fixtureTrusted &&
-      !isVerifiedExtraBootstrapPin &&
-      row?.desired_state === "enabled"
-    ) {
-      const grant = (await readGrantSurfaceBySha256(db, sha256)) ?? pendingGrant;
-      try {
-        assertIsolatedSection(candidate.section, isolatedSectionGrant(candidate, grant));
-      } catch (err) {
-        throw new ApiError(
-          "extension.admission_refused",
-          `Extension ${name} ${pkg.version} cannot run in the isolated tier: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
+      catalogRevision,
+      lookupCatalogRevision: false,
+      lockedItem: catalogItemId === opts.catalogItemId ? lockedItem : undefined,
+      preloadedBytes: { sha256, bytes },
+      preloadedManifest,
+      verifiedEvidence: opts.verifiedEvidence,
+      enforceIsolatedSection: row?.desired_state === "enabled",
+    });
     const sourceIntent =
       row &&
       opts.catalogItemId !== undefined &&
@@ -789,9 +714,13 @@ export class ExtensionAdminOps {
 
   /**
    * Enable on the deployment (audit `extension.enabled`); no change when already enabled. Org
-   * enablement is unchanged. Another enabled extension providing one of its single-provider
-   * extension points -> 409 `extension.single_provider_enabled` (the super admin disables that one
-   * first; checked under the point's lock, see {@link SingleProviderGuard}).
+   * enablement is unchanged. Checks `installedExtensionTier` and refuses revisions that fail hard
+   * trust admission (`tier === "refused"`, e.g. missing official publisher proof, integrity
+   * mismatch, or invalid bootstrap pin) with `409 extension.admission_refused` without mutating
+   * state; revisions awaiting approval still enable and stay pending until approved. Another
+   * enabled extension providing one of its single-provider extension points -> 409
+   * `extension.single_provider_enabled` (the super admin disables that one first; checked under the
+   * point's lock, see {@link SingleProviderGuard}).
    */
   enable(
     name: string,
@@ -800,8 +729,9 @@ export class ExtensionAdminOps {
     owner?: ExtensionOpsOwner,
     /** Merged into the audit detail (a write made through the Platform tool). */
     auditDetail?: Record<string, unknown>,
+    opts?: EnableOptions,
   ): Promise<AdminExtensionView> {
-    return this.setState(name, "enabled", actor, actorTokenId, owner, auditDetail);
+    return this.setState(name, "enabled", actor, actorTokenId, owner, auditDetail, opts);
   }
 
   /**
@@ -814,9 +744,10 @@ export class ExtensionAdminOps {
     actor: string | null,
     actorTokenId?: string,
     owner?: ExtensionOpsOwner,
+    opts?: EnableOptions,
   ): Promise<{ enabled: true } | { enabled: false; refusal: ApiError; note: SingleProviderNote }> {
     try {
-      await this.enable(name, actor, actorTokenId, owner);
+      await this.enable(name, actor, actorTokenId, owner, undefined, opts);
       return { enabled: true };
     } catch (e) {
       if (e instanceof ApiError && isSingleProviderCode(e.code)) {
@@ -906,9 +837,55 @@ export class ExtensionAdminOps {
     actorTokenId: string | undefined,
     owner?: ExtensionOpsOwner,
     auditDetail?: Record<string, unknown>,
+    enableOpts?: EnableOptions,
   ): Promise<AdminExtensionView> {
     this.assertInstallable(name);
-    const result = await this.writeState(name, state, actor, actorTokenId, owner, auditDetail);
+    let preloadedSha: string | undefined;
+    let preloadedBytes: { sha256: string; bytes: Uint8Array } | undefined;
+    let preloadedManifest: LoadedBootstrapManifest | undefined;
+    if (state === "enabled") {
+      // Preload package bytes and bootstrap manifest outside the transaction only when trust
+      // admission needs them, so no storage or filesystem I/O runs inside `@Transactional()` and
+      // a missing/invalid `bootstrap.extraManifest` never breaks non-bootstrap enables.
+      const current = await this.db
+        .selectFrom("extension_installs")
+        .leftJoin("catalog_items", "catalog_items.id", "extension_installs.catalog_item_id")
+        .select([
+          "extension_installs.sha256",
+          "extension_installs.source",
+          "extension_installs.desired_state",
+          "catalog_items.marketplace_id",
+        ])
+        .where("extension_installs.name", "=", name)
+        .executeTakeFirst();
+      if (current && current.desired_state !== "enabled") {
+        preloadedSha = current.sha256;
+        if (current.source === "bootstrap") {
+          preloadedManifest = await this.bootstrapManifest(enableOpts?.bootstrapManifest);
+        }
+        if (
+          current.source === "bootstrap" ||
+          (current.source === "catalog" && current.marketplace_id === OFFICIAL_MARKETPLACE_ID)
+        ) {
+          preloadedBytes = {
+            sha256: current.sha256,
+            bytes: await this.blobs.get(current.sha256),
+          };
+        }
+      }
+    }
+    const result = await this.writeState(
+      name,
+      state,
+      actor,
+      actorTokenId,
+      owner,
+      auditDetail,
+      enableOpts,
+      preloadedSha,
+      preloadedBytes,
+      preloadedManifest,
+    );
     return this.viewAfterCommit(name, {
       version: result.row.version,
       sha256: result.row.sha256,
@@ -924,6 +901,10 @@ export class ExtensionAdminOps {
     actorTokenId: string | undefined,
     owner?: ExtensionOpsOwner,
     auditDetail?: Record<string, unknown>,
+    enableOpts?: EnableOptions,
+    preloadedSha?: string,
+    preloadedBytes?: { sha256: string; bytes: Uint8Array },
+    preloadedManifest?: LoadedBootstrapManifest,
   ) {
     const db = this.db;
     await this.authorize(actor, owner);
@@ -932,6 +913,29 @@ export class ExtensionAdminOps {
     if (state === "disabled" && row.required) throw required(name);
     if (row.desired_state === state) return { row, changed: false };
     if (state === "enabled") {
+      if (preloadedSha !== undefined && preloadedSha !== row.sha256) {
+        throw new ApiError(
+          "conflict",
+          `Extension ${name} changed while checking trust admission; retry the operation`,
+        );
+      }
+      await this.assertRevisionAdmitted({
+        name,
+        sha256: row.sha256,
+        version: row.version,
+        source: row.source,
+        required: row.required,
+        migratedSha: row.migrated_sha,
+        sha512: row.sha512,
+        catalogItemId: row.catalog_item_id,
+        blobStore: row.blob_store,
+        section: row.section as PluginExtensionSection,
+        lookupCatalogRevision: row.source === "catalog",
+        preloadedBytes,
+        preloadedManifest,
+        verifiedEvidence: enableOpts?.verifiedEvidence,
+        enforceIsolatedSection: false,
+      });
       await this.singleProvider.assertFree(name, providesOf(row.section));
     }
     await db
@@ -1015,6 +1019,169 @@ export class ExtensionAdminOps {
     }
   }
 
+  /**
+   * Trust-admission gate shared by {@link writeInstall} and {@link writeState} (`state === "enabled"`):
+   * reuses `installedExtensionTier` and (when `enforceIsolatedSection` is true) `assertIsolatedSection`
+   * with the revision's live grant (or caller-verified pending grant). Throws
+   * `409 extension.admission_refused` before any state change.
+   */
+  @Transactional({ propagation: "mandatory" })
+  private async assertRevisionAdmitted(input: {
+    name: string;
+    sha256: string;
+    version: string;
+    source: "npm" | "file" | "catalog" | "bootstrap";
+    required: boolean;
+    migratedSha: string | null;
+    sha512: string | null;
+    catalogItemId: string | null;
+    blobStore: "pg" | "object";
+    section: PluginExtensionSection;
+    catalogRevision?:
+      | {
+          version: string;
+          source: "npm" | "file" | "marketplace" | "bootstrap" | "git";
+          integrity: string | null;
+          source_detail: { publisherProof?: unknown } | null;
+        }
+      | undefined;
+    lookupCatalogRevision: boolean;
+    lockedItem?: { marketplace_id: string | null; package_name: string | null } | undefined;
+    preloadedBytes?: { sha256: string; bytes: Uint8Array } | undefined;
+    preloadedManifest?: LoadedBootstrapManifest | undefined;
+    verifiedEvidence?: InstallVerifiedEvidence | undefined;
+    enforceIsolatedSection: boolean;
+  }): Promise<void> {
+    const db = this.db;
+    const {
+      name,
+      sha256,
+      version,
+      source,
+      required,
+      migratedSha,
+      sha512,
+      catalogItemId,
+      blobStore,
+      section,
+    } = input;
+    const catalogRevision =
+      input.catalogRevision !== undefined
+        ? input.catalogRevision
+        : input.lookupCatalogRevision && catalogItemId !== null
+          ? await db
+              .selectFrom("catalog_item_versions")
+              .select(["version", "source", "integrity", "source_detail"])
+              .where("item_id", "=", catalogItemId)
+              .where("version", "=", version)
+              .where("extension_sha256", "=", sha256)
+              .executeTakeFirst()
+          : undefined;
+    const catalogItem =
+      catalogItemId === null
+        ? undefined
+        : input.lockedItem !== undefined
+          ? input.lockedItem
+          : await db
+              .selectFrom("catalog_items")
+              .select(["marketplace_id", "package_name"])
+              .where("id", "=", catalogItemId)
+              .executeTakeFirst();
+    const suppliedProof = input.verifiedEvidence?.proof;
+    const verifiedProof =
+      suppliedProof !== undefined &&
+      catalogRevision !== undefined &&
+      catalogItem?.package_name != null &&
+      suppliedProof.revision.name === catalogItem.package_name &&
+      suppliedProof.revision.version === catalogRevision.version &&
+      suppliedProof.revision.integrity === catalogRevision.integrity
+        ? suppliedProof
+        : undefined;
+    const suppliedGrant = input.verifiedEvidence?.reviewedGrant?.();
+    const pendingGrant =
+      suppliedGrant !== undefined &&
+      sha512 !== null &&
+      suppliedGrant.revision.plugin === name &&
+      suppliedGrant.revision.version === version &&
+      suppliedGrant.revision.sha512 === sha512
+        ? suppliedGrant
+        : undefined;
+    const candidate: DesiredExtension = {
+      name,
+      sha256,
+      version,
+      source,
+      required,
+      migratedSha,
+      sha512,
+      catalogItemId,
+      blobStore,
+      section,
+      marketplaceId: catalogItem?.marketplace_id ?? null,
+      ...(catalogRevision !== undefined && {
+        catalogEvidence: {
+          marketplaceId: catalogItem?.marketplace_id ?? null,
+          npmName: catalogItem?.package_name ?? null,
+          version: catalogRevision.version,
+          source: catalogRevision.source,
+          integrity: catalogRevision.integrity,
+          proof: catalogRevision.source_detail?.publisherProof ?? verifiedProof,
+        },
+      }),
+    };
+    const revisionChanged = () =>
+      new ApiError(
+        "conflict",
+        `Extension ${name} changed while checking trust admission; retry the operation`,
+      );
+    const readBytes = async () => {
+      if (input.preloadedBytes?.sha256 !== sha256) throw revisionChanged();
+      return input.preloadedBytes.bytes;
+    };
+    const manifestForBootstrap = async () => {
+      if (input.preloadedManifest === undefined) throw revisionChanged();
+      return input.preloadedManifest;
+    };
+    const tier = await installedExtensionTier(
+      candidate,
+      manifestForBootstrap,
+      { get: readBytes },
+      true,
+      this.pinOnlyAdmission(pendingGrant),
+      this.reviewedGrants,
+    );
+    if (tier === "refused") {
+      throw await this.admissionRefused(candidate);
+    }
+    if (!input.enforceIsolatedSection) return;
+    const fixtures = this.appOptions?.[KERNEL_FIXTURE_TRUST];
+    const fixtureTrusted = fixtures === true || fixtures?.installDigests.includes(sha256) === true;
+    if (tier !== "isolated" || fixtureTrusted) return;
+    if (candidate.source === "bootstrap") {
+      const manifest = await manifestForBootstrap();
+      const bytes = await readBytes();
+      const isVerifiedExtraBootstrapPin =
+        manifest.extra?.plugins.includes(name) === true &&
+        manifest.plugins.some(
+          (entry) =>
+            entry.name === name &&
+            entry.source === "npm" &&
+            entry.version === version &&
+            `sha512-${createHash("sha512").update(bytes).digest("base64")}` === entry.integrity,
+        );
+      if (isVerifiedExtraBootstrapPin) return;
+    }
+    const grant = (await readGrantSurfaceBySha256(db, sha256)) ?? pendingGrant;
+    try {
+      assertIsolatedSection(candidate.section, isolatedSectionGrant(candidate, grant));
+    } catch (err) {
+      throw new ApiError(
+        "extension.admission_refused",
+        `Extension ${name} ${version} cannot run in the isolated tier: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
   /** 按插件名串行（`PluginInstallLock`，覆盖「还没有行」的新装），再锁住已有的安装记录行。 */
   @Transactional({ propagation: "mandatory" })
   private async lockRow(name: string) {
@@ -1030,6 +1197,8 @@ export class ExtensionAdminOps {
         "extension_installs.catalog_item_id",
         "extension_installs.required",
         "extension_installs.migrated_sha",
+        "extension_packages.sha512",
+        "extension_packages.blob_store",
         "extension_packages.package_name",
         "extension_packages.section",
       ])
