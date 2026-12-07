@@ -471,6 +471,23 @@ function describeReview(
   review: Awaited<ReturnType<ExtensionCli["permissions"]["review"]>>,
 ): string[] {
   const { display, consent, acknowledge, hash } = review.review;
+  const silent = display.rows.filter((row) => row.family === "permissions.tools.silent");
+  const other = display.rows.filter((row) => row.family !== "permissions.tools.silent");
+  const rows = other.map(
+    (row) => `  ${CHANGE_MARK[row.change] ?? " "} ${row.key} [${row.risk ?? "unknown"}]: ${row.en}`,
+  );
+  if (silent.length > 0) {
+    const afterTools = other.findLastIndex((row) => row.family === "permissions.tools") + 1;
+    rows.splice(
+      afterTools,
+      0,
+      "Runs without asking",
+      ...silent.map((row) => {
+        const name = row.key.slice(row.key.indexOf(":") + 1);
+        return `  ${CHANGE_MARK[row.change] ?? " "} ${name} [${row.risk}]: ${row.en} ${row.reason ?? ""}`.trimEnd();
+      }),
+    );
+  }
   const lines = [
     `${review.plugin} ${review.revision.version} (sha512 ${review.revision.sha512.slice(0, 16)}…), publisher evidence: ${display.publisher.evidence}`,
     consent.kind === "review"
@@ -478,10 +495,7 @@ function describeReview(
       : consent.kind === "continuity"
         ? "Continues the approved grant (same verified publisher, nothing new)"
         : `Already granted (generation ${consent.generation})`,
-    ...display.rows.map(
-      (row) =>
-        `  ${CHANGE_MARK[row.change] ?? " "} ${row.key} [${row.risk ?? "unknown"}]: ${row.en}`,
-    ),
+    ...rows,
     ...display.removed.map((key) => `  - ${key}`),
     ...display.missingPurposes.map((key) => `  ? ${key} (no purpose)`),
     ...review.privateEndpoints.declared.map(

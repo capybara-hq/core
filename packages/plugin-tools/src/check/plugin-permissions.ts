@@ -15,7 +15,7 @@ export type { Finding };
 const REVOCABLE_CAPABILITIES = ["kv", "lock", "bus", "queue", "outbox"] as const;
 type RevocableCapability = (typeof REVOCABLE_CAPABILITIES)[number];
 
-const MARKER = "capybara:allow-dynamic-permission";
+export const DYNAMIC_PERMISSION_MARKER = "capybara:allow-dynamic-permission";
 
 const WRAPPERS = new Set([
   "ParenthesizedExpression",
@@ -84,13 +84,13 @@ function resolve(n: Node, decls: Map<string, Node>): Node {
   return e;
 }
 
-/** 找行尾或紧邻上一行（独占一行）的豁免注释。 */
-function findMarker(f: ParsedFile, at: Node): { reason: string } | undefined {
+/** Read a marker on the same line or alone on the preceding line. */
+export function findMarker(f: ParsedFile, at: Node): { reason: string } | undefined {
   const first = f.lineOf(at.start);
   const last = f.lineOf(at.end);
   for (const c of f.comments) {
     if (c.type !== "Line") continue;
-    const m = new RegExp(`^\\s*${MARKER}(?:\\s+(.*\\S))?\\s*$`).exec(c.value);
+    const m = new RegExp(`^\\s*${DYNAMIC_PERMISSION_MARKER}(?:\\s+(.*\\S))?\\s*$`).exec(c.value);
     if (!m) continue;
     const line = f.lineOf(c.start);
     const ownLine = f.lineText(line).trimStart().startsWith("//");
@@ -106,6 +106,7 @@ interface Manifest {
   secrets: boolean;
   http: Set<string>;
   tools: Set<string>;
+  silentTools: string[];
   /**
    * permissions.ui.views and permissions.ui.components: ctx.ui.view / action may only use these
    * ids (a component may have a server view, client extensions spec §5.2).
@@ -194,6 +195,7 @@ function readManifest(obj: Node, decls: Map<string, Node>): Manifest {
     secrets: false,
     http: new Set(),
     tools: new Set(),
+    silentTools: [],
     uiViews: new Set(),
     uiComponents: new Set(),
     hooks: new Set(),
@@ -251,6 +253,7 @@ function readManifest(obj: Node, decls: Map<string, Node>): Manifest {
     m.conversations = flagged("conversations", "subjects");
     m.people = flagged("people", "read");
     for (const t of strings(prop(pe, "tools")?.value as Node | undefined, decls)) m.tools.add(t);
+    m.silentTools = strings(prop(pe, "silentTools")?.value as Node | undefined, decls);
     for (const h of strings(prop(pe, "hooks")?.value as Node | undefined, decls)) m.hooks.add(h);
     for (const h of strings(prop(pe, "policyHooks")?.value as Node | undefined, decls)) {
       m.policyHooks.add(h);
@@ -354,8 +357,8 @@ function scanContext(
       at,
       rule,
       marker
-        ? `// ${MARKER} must be followed by a reason (not empty)`
-        : `Cannot statically confirm ${what}. Use a string literal (or a same-file const), or add // ${MARKER} <reason>`,
+        ? `// ${DYNAMIC_PERMISSION_MARKER} must be followed by a reason (not empty)`
+        : `Cannot statically confirm ${what}. Use a string literal (or a same-file const), or add // ${DYNAMIC_PERMISSION_MARKER} <reason>`,
     );
   };
 
@@ -678,14 +681,11 @@ function scanContext(
   return out;
 }
 
-function scanFile(
+function visitManifests(
   f: ParsedFile,
-  onTool?: (r: ToolRegistration) => void,
-  onCall?: (area: string, method: string | undefined) => void,
-  lookup?: SourceLookup,
-): Finding[] {
+  visit: (manifest: Manifest, decls: Map<string, Node>, node: Node) => void,
+): void {
   const decls = buildDecls(f);
-  const out: Finding[] = [];
   walk(f.program, (n) => {
     if (n.type !== "CallExpression") return;
     const callee = unwrap(n.callee as Node);
@@ -693,7 +693,28 @@ function scanFile(
     const arg = (n.arguments as Node[])[0];
     const obj = arg ? resolve(arg, decls) : undefined;
     if (obj?.type !== "ObjectExpression") return;
-    out.push(...scanContext(f, readManifest(obj, decls), decls, onTool, onCall, lookup));
+    visit(readManifest(obj, decls), decls, obj);
+  });
+}
+
+/** The names in static silent-tool declarations, with the manifest location for warnings. */
+export function silentToolDeclarations(f: ParsedFile): { name: string; line: number }[] {
+  const out: { name: string; line: number }[] = [];
+  visitManifests(f, (manifest, _decls, node) => {
+    for (const name of manifest.silentTools) out.push({ name, line: f.lineOf(node.start) });
+  });
+  return out;
+}
+
+function scanFile(
+  f: ParsedFile,
+  onTool?: (r: ToolRegistration) => void,
+  onCall?: (area: string, method: string | undefined) => void,
+  lookup?: SourceLookup,
+): Finding[] {
+  const out: Finding[] = [];
+  visitManifests(f, (manifest, decls) => {
+    out.push(...scanContext(f, manifest, decls, onTool, onCall, lookup));
   });
   return out;
 }

@@ -37,6 +37,15 @@ export default defineExtension({
   sdk: "^0.1.0-rc.0",
   provides: [],
   permissions: {
+    silentTools: [
+      {
+        value: "read_note",
+        purpose: {
+          zh: "无需确认即可读取测试会话存储的笔记。",
+          en: "Read the stored note without pausing the test run.",
+        },
+      },
+    ],
     tools: [
       {
         covers: ["note", "read_note"],

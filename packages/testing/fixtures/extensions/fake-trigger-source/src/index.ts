@@ -125,6 +125,15 @@ export default defineExtension({
   ],
   ui: [{ id: "requests", title: { zh: "请求", en: "Requests" }, slot: "org.page", kind: "view" }],
   permissions: {
+    silentTools: [
+      {
+        value: "emit_item_event",
+        purpose: {
+          zh: "无需确认即可发送测试事件以驱动自动化。",
+          en: "Emit fixture events without pausing the test automation.",
+        },
+      },
+    ],
     outbox: {
       purpose: {
         en: "Stage fixture effects in a database transaction to test durable delivery.",

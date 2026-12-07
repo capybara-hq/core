@@ -9,6 +9,8 @@ import {
   walk,
 } from "./source.js";
 
+import { SilentToolCheck } from "./tool-silent.js";
+
 export type { Finding };
 
 const MIN_DESCRIPTION = 20;
@@ -148,15 +150,15 @@ const MSG_ERR_DYNAMIC =
 const MSG_ERR_ACTION =
   "ToolError 的消息要让模型知道下一步怎么做：必须含建议动词之一（use / call / retry / check / ask / pass / provide / read）";
 
-/** 取一个 spec 表达式对应的对象字面量（直接写，或经本文件内的常量引用）。 */
-function specObject(n: Node, env: Env): Node | undefined {
+/** Resolve a literal directly or through a same-file constant. */
+function resolveExpression(n: Node, env: Env): Node {
   let e = unwrap(n);
   for (let i = 0; i < 5 && e.type === "Identifier"; i++) {
     const init = env.decls.get(e.name as string);
-    if (!init) return undefined;
+    if (!init) break;
     e = unwrap(init);
   }
-  return e.type === "ObjectExpression" ? e : undefined;
+  return e;
 }
 
 function checkSpec(f: ParsedFile, at: Node, spec: Node | undefined, out: Finding[]): void {
@@ -170,9 +172,17 @@ function checkSpec(f: ParsedFile, at: Node, spec: Node | undefined, out: Finding
   else if (CJK.test(value)) add(at, MSG_DESC_CJK);
 }
 
-function scanFile(f: ParsedFile): Finding[] {
+function scanFile(f: ParsedFile, silent?: SilentToolCheck): Finding[] {
   const out: Finding[] = [];
   const env = buildEnv(f);
+  const resolve = (node: Node) => resolveExpression(node, env);
+  const visitSpec = (at: Node, expression: Node | undefined) => {
+    const object = expression ? resolve(expression) : undefined;
+    const spec = object?.type === "ObjectExpression" ? object : undefined;
+    checkSpec(f, at, spec, out);
+    silent?.spec(f, at, spec, resolve);
+  };
+  silent?.manifest(f);
   walk(f.program, (n) => {
     // ctx.tools.register(spec, handler)
     if (n.type === "CallExpression") {
@@ -188,14 +198,14 @@ function scanFile(f: ParsedFile): Finding[] {
           (o.type === "Identifier" && o.name === "tools");
         if (isTools) {
           const first = (n.arguments as Node[])[0];
-          checkSpec(f, n, first ? specObject(first, env) : undefined, out);
+          visitSpec(n, first);
         }
       }
     }
-    // BuiltinTool 对象字面量：同时有 spec 与 run
+    // A BuiltinTool object literal has both spec and run.
     if (n.type === "ObjectExpression" && prop(n, "spec") && prop(n, "run")) {
       const sp = prop(n, "spec") as Node;
-      checkSpec(f, sp, specObject(sp.value as Node, env), out);
+      visitSpec(sp, sp.value as Node);
     }
     // throw new ToolError(...)，也包括 return new ToolError(...)
     if (n.type === "NewExpression") {
@@ -225,9 +235,13 @@ function scanFile(f: ParsedFile): Finding[] {
  * 已知缺口：从别的文件导入的消息常量 / 函数不追踪；非 ToolError 类的错误不查；运行时拼出的 spec 不查。
  * 扫描：传入目录下的非测试源码。
  */
-export function checkToolDesign(dirs: string[]): Finding[] {
+export function checkToolDesign(
+  dirs: string[],
+  opts: { pluginPermissions?: boolean } = {},
+): Finding[] {
   const findings: Finding[] = [];
   for (const dir of dirs) {
+    const silent = opts.pluginPermissions ? new SilentToolCheck() : undefined;
     for (const { file, isTest } of listSourceFiles(dir)) {
       if (isTest) continue;
       const parsed = parseFile(file);
@@ -235,8 +249,9 @@ export function checkToolDesign(dirs: string[]): Finding[] {
         findings.push(parsed);
         continue;
       }
-      findings.push(...scanFile(parsed).sort((a, b) => a.line - b.line));
+      findings.push(...scanFile(parsed, silent).sort((a, b) => a.line - b.line));
     }
+    if (silent) findings.push(...silent.findings());
   }
   return findings;
 }

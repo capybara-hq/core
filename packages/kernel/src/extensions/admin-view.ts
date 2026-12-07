@@ -416,7 +416,7 @@ export class ExtensionAdmin {
     }
     const { clients, reports } = await this.clientsOf(subjects, rows);
     const logins = this.dbLogins.split ? await readExtensionDbLoginStates(this.db, names) : null;
-    const { admitted, approvedKeys } = await this.admitted(subjects);
+    const { admitted, approvedKeys, revisionKeys } = await this.admitted(subjects);
     return subjects.map((s) => {
       const of = items.get(s.name);
       const login = logins?.get(s.name);
@@ -497,7 +497,7 @@ export class ExtensionAdmin {
           error: s.broken,
         };
       }
-      const permissions = permissionGroups(s.set);
+      const permissions = permissionGroups(s.set, new Set(revisionKeys.get(s.name)));
       const status = deriveExtensionStatus({
         source: s.source,
         desired: install && { sha256: install.sha256, state: install.desiredState },
@@ -560,9 +560,11 @@ export class ExtensionAdmin {
    * Also the keys each subject's permissions are compared with (`added` / `removed`): its own live
    * grant's serving keys, else the live grant of the install's approved revision; none: all added.
    */
-  private async admitted(
-    subjects: Subject[],
-  ): Promise<{ admitted: Map<string, boolean>; approvedKeys: Map<string, string[]> }> {
+  private async admitted(subjects: Subject[]): Promise<{
+    admitted: Map<string, boolean>;
+    approvedKeys: Map<string, string[]>;
+    revisionKeys: Map<string, string[]>;
+  }> {
     const admitted = new Map<string, boolean>();
     const approvedKeys = new Map<string, string[]>();
     const installs = subjects.filter((s) => s.install !== null && s.broken === undefined);
@@ -632,11 +634,15 @@ export class ExtensionAdmin {
       const keys = approvedOnes.get(revisionKey(r));
       if (keys) approvedKeys.set(r.plugin, keys);
     }
+    const revisionKeys = new Map<string, string[]>();
     for (const r of own) {
       const keys = ownKeys.get(revisionKey(r));
-      if (keys) approvedKeys.set(r.plugin, keys);
+      if (keys) {
+        approvedKeys.set(r.plugin, keys);
+        revisionKeys.set(r.plugin, keys);
+      }
     }
-    return { admitted, approvedKeys };
+    return { admitted, approvedKeys, revisionKeys };
   }
 
   /**

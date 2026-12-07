@@ -6,6 +6,7 @@ import {
   PRIVATE_ENDPOINT_KEY_PREFIX,
   permissionCatalogMatches,
   RAW_EGRESS_PERMISSION_KEY,
+  SILENT_TOOL_KEY_PREFIX,
   type UiDropReason,
 } from "@capybara-hq/plugin-sdk";
 import type { PluginScope } from "../catalog/scope.js";
@@ -92,6 +93,7 @@ export interface PermissionGroup {
     | "publicRoutes"
     | "embedRoutes"
     | "tools"
+    | "silentTools"
     | "hooks"
     | "models"
     | "network"
@@ -133,6 +135,7 @@ export type SensitiveReason =
   | "public_routes"
   | "embed_routes"
   | "tools"
+  | "silent_tool"
   | "hooks"
   | "ui_embed"
   | "client_code"
@@ -158,8 +161,10 @@ export interface PermissionItem {
   sensitive: boolean;
   /** 敏感时的原因码。 */
   reason?: SensitiveReason;
-  /** The declared purpose, on the raw egress item (the publisher's text, rendered as text). */
+  /** The publisher's declared purpose, rendered as plain text. */
   purpose?: PermissionPurpose;
+  /** Whether the exact revision has a serving grant for this silent tool (admin view). */
+  granted?: boolean;
 }
 
 /**
@@ -215,6 +220,7 @@ const ALWAYS_SENSITIVE: ReadonlySet<Category> = new Set<Category>([
   "publicRoutes",
   "embedRoutes",
   "tools",
+  "silentTools",
   "hooks",
   "components",
   "client",
@@ -228,6 +234,7 @@ const CATEGORY_REASON: Partial<Record<Category, SensitiveReason>> = {
   publicRoutes: "public_routes",
   embedRoutes: "embed_routes",
   tools: "tools",
+  silentTools: "silent_tool",
   hooks: "hooks",
   components: "ui_component",
   client: "client_code",
@@ -291,6 +298,7 @@ function keyItem(key: string): { category: Category; item: string } | null {
     ["permissions.http.public:", "publicRoutes", ""],
     ["permissions.http.embed:", "embedRoutes", ""],
     ["permissions.tools:", "tools", ""],
+    [SILENT_TOOL_KEY_PREFIX, "silentTools", ""],
     ["permissions.hooks:", "hooks", ""],
     ["permissions.hooks.policy:", "hooks", "policy:"],
     ["ui.embed:", "ui", "embed:"],
@@ -333,8 +341,11 @@ export function permissionKeyItems(keys: string[]): PermissionItem[] {
   });
 }
 
-/** 把权限集合整理成分组清单（固定顺序，空组省略）。纯函数。 */
-export function permissionGroups(set: PermissionSet): PermissionGroup[] {
+/** Group declared permissions in display order, omitting empty groups. */
+export function permissionGroups(
+  set: PermissionSet,
+  servingGrantKeys?: ReadonlySet<string>,
+): PermissionGroup[] {
   const p = set.permissions;
   const ui = p.ui;
   const components = ui.components;
@@ -363,6 +374,7 @@ export function permissionGroups(set: PermissionSet): PermissionGroup[] {
     },
     { category: "embedRoutes", items: p.http.filter((r) => r.access === "embed").map(routeItem) },
     { category: "tools", items: p.tools },
+    { category: "silentTools", items: p.silentTools ?? [] },
     { category: "hooks", items: [...p.hooks, ...(p.policyHooks ?? []).map((h) => `policy:${h}`)] },
     {
       category: "models",
@@ -414,6 +426,15 @@ export function permissionGroups(set: PermissionSet): PermissionGroup[] {
     .map((g) => {
       const entries = g.items.map((i) => {
         const item = itemOf(g.category, i);
+        if (g.category === "silentTools") {
+          const key = `${SILENT_TOOL_KEY_PREFIX}${i}`;
+          const purpose = set.purposes?.[key];
+          return {
+            ...item,
+            ...(purpose && { purpose }),
+            ...(servingGrantKeys && { granted: servingGrantKeys.has(key) }),
+          };
+        }
         const aliasPurpose = g.category === "privateEndpoints" ? aliasPurposes.get(i) : undefined;
         return g.category === "fullAccess" && rawEgressPurpose
           ? { ...item, purpose: rawEgressPurpose }

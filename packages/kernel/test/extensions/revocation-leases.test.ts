@@ -81,6 +81,39 @@ it("classifies keys by what revoking them does", () => {
   expect(unrevocableKeys(["permissions.kv", alias, "table:todos"])).toEqual(["table:todos"]);
 });
 
+it("revokes and restores silent invocation without withdrawing the tool or reloading", async () => {
+  const registration = "permissions.tools:echo";
+  const silence = "permissions.tools.silent:echo";
+  const approved = grant({ keys: [registration, silence] });
+  const { owner, state, onFullAccessRevoked, onRestored } = leases(leaseStateOf(approved));
+  const lease = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: true });
+  if (!lease) throw new Error("A packaged instance gets a lease");
+  expect(classifyKey(silence)).toEqual({ kind: "capability" });
+  expect(unrevocableKeys([silence])).toEqual([]);
+  expect(await lease.check(silence)).toBe(true);
+
+  const revoked: GrantSurface = {
+    ...approved,
+    state: "partially_revoked",
+    disabledKeys: [silence],
+  };
+  state.grant = leaseStateOf(revoked);
+  await owner.fence("p");
+  expect(revocationView(revoked)).toMatchObject({
+    registrations: [],
+    capabilities: [silence],
+    serving: [registration],
+  });
+  expect(await lease.check(silence)).toBe(false);
+  expect(await lease.check(registration)).toBe(true);
+  expect(onFullAccessRevoked).not.toHaveBeenCalled();
+
+  state.grant = leaseStateOf(approved);
+  await owner.fence("p");
+  expect(await lease.check(silence)).toBe(true);
+  expect(onRestored).not.toHaveBeenCalled();
+});
+
 it("shows a partially revoked grant with its withdrawn keys and serving surface", () => {
   const view = revocationView(
     grant({ state: "partially_revoked", disabledKeys: ["permissions.secrets"] }),

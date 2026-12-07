@@ -47,10 +47,10 @@ const purposes = [
   { key: fullAccessKey("server"), zh: "在内核进程中运行", en: "Runs in the kernel process" },
 ];
 
-const record = (rev: RevisionIdentity) =>
+const record = (rev: RevisionIdentity, declarations = purposes) =>
   grants.record({
     revision: rev,
-    purposes,
+    purposes: declarations,
     realms: { server: ["host.no-isolation"] },
     reviewHash: `review-${rev.plugin}`,
     approvalScope: { mode: "all" },
@@ -176,6 +176,24 @@ it("writes the partial revocation and its audit in one transaction, bumps the ep
   expect(next.withdrawn).toEqual(["permissions.tools:echo"]);
   expect(next.view.registrations).toEqual(["permissions.tools:echo"]);
   expect(await revocations.view(rev)).toMatchObject({ state: "partially_revoked" });
+});
+
+it("accepts revoking the silent invocation key by itself", async () => {
+  const rev = revision("silent-tool");
+  const silence = "permissions.tools.silent:echo";
+  await record(rev, [
+    ...purposes,
+    { key: silence, zh: "无需确认即可调用回显工具", en: "Calls the echo tool without asking" },
+  ]);
+  desire.mockClear();
+
+  const result = await revocations.revokeKeys(rev, [silence], { accountId: "admin" });
+
+  expect(result.grant.state).toBe("partially_revoked");
+  expect(result.withdrawn).toEqual([silence]);
+  expect(result.view).toMatchObject({ registrations: [], capabilities: [silence], fullAccess: [] });
+  expect(result.view.serving).toContain("permissions.tools:echo");
+  expect(desire).not.toHaveBeenCalled();
 });
 
 it("records what revoking server full access leads to", async () => {
