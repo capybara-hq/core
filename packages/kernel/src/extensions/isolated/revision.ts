@@ -47,6 +47,7 @@ import { IsolatedDbCredential, refusalWarnings } from "./gate-credential.js";
 import {
   type Invocation,
   type IsolatedExtensionQuota,
+  type IsolatedLaneOptions,
   IsolatedLanes,
   IsolatedRejection,
   type ServingRole,
@@ -197,6 +198,7 @@ interface RevisionOptions {
   onGateRefusal?: ((reason: GateRefusal, suppressed: number) => void) | undefined;
   onCrash?: ((retryAfterMs: number, cause: "exited" | "start_failed") => void) | undefined;
   onLanes?: ((lanes: IsolatedLanes) => void) | undefined;
+  onStartFailure?: IsolatedLaneOptions["onStartFailure"];
   /** Metrics and usage counters of this revision. */
   observer?: IsolationObserver | undefined;
   rls: RlsMode;
@@ -281,6 +283,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         quota: options.quota,
         cleanupFault: options.cleanupFault,
         ...(options.onCrash && { onCrash: options.onCrash }),
+        ...(options.onStartFailure && { onStartFailure: options.onStartFailure }),
         ...(gateRefusal && { onGateRefusal: gateRefusal }),
         observer: options.observer,
         broker: createIsolatedBroker({

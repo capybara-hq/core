@@ -83,12 +83,34 @@ function dbFor(init: ChildInit, plugin: string, token: () => Promise<string>, po
   });
 }
 
+/** The longest error message a start failure summary keeps. */
+const SUMMARY_MESSAGE_CHARS = 300;
+
+/**
+ * One line naming why the start failed: the error's class and its message, cut and stripped of
+ * control characters. A start runs before any call, so no org data has reached the process yet.
+ */
+export function startFailureSummary(error: unknown): string {
+  const name =
+    error instanceof Error ? (error.constructor?.name ?? error.name) || "Error" : typeof error;
+  const raw = error instanceof Error ? error.message : "";
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is removed
+  const flat = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  const message =
+    flat.length > SUMMARY_MESSAGE_CHARS ? `${flat.slice(0, SUMMARY_MESSAGE_CHARS)}…` : flat;
+  return `isolated extension start failed: ${name.slice(0, 64)}${message ? `: ${message}` : ""}\n`;
+}
+
 /** Dispatches only parent-issued calls and retains no live broker authority once a call settles. */
 export function createChildSession(
   root: string,
   send: ChildBrokerCall,
-  // tests only: where the gate socket is (the sandbox mounts it at POSTGRES_DIR)
-  options: { postgresDir?: string } = {},
+  options: {
+    // tests only: where the gate socket is (the sandbox mounts it at POSTGRES_DIR)
+    postgresDir?: string;
+    /** Where a failed start is summarized (the child's stderr, read by the host while it starts). */
+    report?: (line: string) => void;
+  } = {},
 ) {
   const scope = new AsyncLocalStorage<Invocation>();
   const lifecycle = new AbortController();
@@ -204,6 +226,37 @@ export function createChildSession(
     }
   }
 
+  /** The database a call may use now: only inside an invocation, only in an org lane. */
+  function liveDb(): Kysely<unknown> {
+    const state = scope.getStore();
+    if (!state?.active)
+      throw new Error(
+        "ctx.db is usable only while the extension handles a call; keep the handle from setup and query it in the handler",
+      );
+    state.signal.throwIfAborted();
+    if (!database)
+      throw new Error(
+        mode === "setupCheck"
+          ? "ctx.db is unavailable during a setup check"
+          : "ctx.db is unavailable in this isolated call: it runs without an organization, and the database is org-scoped",
+      );
+    return database;
+  }
+
+  /**
+   * `ctx.db` handed out in setup. Every member access resolves the live database, so a handle
+   * kept by setup works in later calls and fails clearly outside one. Not a thenable.
+   */
+  const deferredDb = new Proxy(Object.create(null) as Kysely<unknown>, {
+    get(_target, prop) {
+      if (prop === "then") return undefined;
+      return Reflect.get(liveDb(), prop);
+    },
+    has(_target, prop) {
+      return Reflect.has(liveDb(), prop);
+    },
+  });
+
   function buildContext(): ExtensionContext {
     const capability = ledger.runners();
     const noGroup = () => unsupported();
@@ -221,10 +274,8 @@ export function createChildSession(
       get signal() {
         return scope.getStore()?.signal ?? lifecycle.signal;
       },
-      get db() {
-        invocation();
-        return database ?? unsupported();
-      },
+      // Captured in setup like the in-process handle; resolved on each use inside a call.
+      db: deferredDb,
       get http() {
         return noGroup();
       },
@@ -342,6 +393,15 @@ export function createChildSession(
   async function initialize(value: unknown, remoteSignal: AbortSignal): Promise<ChildRegistration> {
     if (initialized) throw new Error("The isolated process was already initialized");
     initialized = true;
+    try {
+      return await start(value, remoteSignal);
+    } catch (error) {
+      options.report?.(startFailureSummary(error));
+      throw error;
+    }
+  }
+
+  async function start(value: unknown, remoteSignal: AbortSignal): Promise<ChildRegistration> {
     const signal = AbortSignal.any([lifecycle.signal, remoteSignal]);
     signal.throwIfAborted();
     const init = childInitSchema.parse(value);

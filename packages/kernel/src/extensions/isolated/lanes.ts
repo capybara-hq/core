@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Readable } from "node:stream";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-presets.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
@@ -7,6 +8,7 @@ import type {
   CallLabels,
   IsolationObserver,
   LaneExitReason,
+  LaneMode,
   LaneSnapshot,
   LaneStartFailure,
   LaneStartReason,
@@ -86,6 +88,14 @@ export interface IsolatedLaneOptions {
    */
   onCrash?: ((retryAfterMs: number, cause: "exited" | "start_failed") => void) | undefined;
   cleanupFault: () => void;
+  /**
+   * A lane failed to start (not for capacity or cancellation). `stderr` is the bounded tail the
+   * child wrote before it was ready, decoded and stripped of control characters: no call has run
+   * in it yet, so it holds no org data.
+   */
+  onStartFailure?:
+    | ((report: { mode: LaneMode; failure: LaneStartFailure; stderr: string }) => void)
+    | undefined;
   /** The lane's gate refused an upstream login (host warning log; the reason only). */
   onGateRefusal?: ((reason: GateRefusal) => void) | undefined;
   /** Metrics and usage counters of this revision; absent in tests that do not measure. */
@@ -371,6 +381,36 @@ interface ControlAdmission {
   resolve(lane: Lane | Promise<Lane>): void;
   reject(error: IsolatedRpcError): void;
   cleanup(): void;
+}
+
+/** The most stderr bytes a starting lane keeps for its failure report. */
+const START_STDERR_BYTES = 4096;
+
+type StartErrTail = { text(): string };
+
+/**
+ * Keeps the last bytes the child writes to stderr until it is ready, then drains the rest unread:
+ * once calls run, stderr may carry org data, so nothing after the start is retained.
+ */
+function startErrTail(stream: Readable, ready: () => boolean): StartErrTail {
+  let tail = Buffer.alloc(0);
+  stream.on("data", (chunk: Buffer) => {
+    if (ready()) {
+      tail = Buffer.alloc(0);
+      return;
+    }
+    const joined = Buffer.concat([tail, chunk]);
+    tail = joined.subarray(Math.max(0, joined.length - START_STDERR_BYTES));
+  });
+  stream.on("error", () => {});
+  return {
+    text: () =>
+      tail
+        .toString("utf8")
+        // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is removed
+        .replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, " ")
+        .trim(),
+  };
 }
 
 /** Why a lane start failed, for the start failure metric. */
@@ -915,6 +955,7 @@ export class IsolatedLanes {
     const nonce = randomUUID();
     const invocations = new Map<string, Invocation>();
     let close: ((reason?: LaneExitReason) => Promise<void>) | undefined;
+    let startErr: StartErrTail | undefined;
     let gate: PostgresGate | undefined;
     let closing: Promise<void> | undefined;
     let exitReason: LaneExitReason | undefined;
@@ -1055,7 +1096,7 @@ export class IsolatedLanes {
         return closing;
       };
       end.addEventListener("abort", tearDown, { once: true });
-      sandbox.stderr.resume();
+      startErr = startErrTail(sandbox.stderr, () => initialized);
       void sandbox.exited.then(unexpectedExit, unexpectedExit);
       const response = envelope(
         await rpc.call(
@@ -1095,6 +1136,14 @@ export class IsolatedLanes {
     } catch (error) {
       const failure = startFailure(error, admission);
       this.options.observer?.laneStartFailed(labels, failure);
+      const report = () => {
+        if (failure === "engine_capacity" || failure === "cancelled") return;
+        try {
+          this.options.onStartFailure?.({ mode, failure, stderr: startErr?.text() ?? "" });
+        } catch {
+          // Diagnostics must leave lane teardown and backoff intact.
+        }
+      };
       // The guard refusing a launch for lack of capacity is not a crash: no backoff.
       if (failure !== "engine_capacity") crash("start_failed");
       if (close) await close().catch(() => this.options.cleanupFault());
@@ -1109,6 +1158,8 @@ export class IsolatedLanes {
         }
         removed();
       }
+      // After the close: the sandbox's stderr has ended, so the tail is complete.
+      report();
       throw error;
     }
   }

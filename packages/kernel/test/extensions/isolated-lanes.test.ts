@@ -8,6 +8,7 @@ import {
   type BrokerCall,
   type Invocation,
   IsolatedExtensionQuota,
+  type IsolatedLaneOptions,
   IsolatedLanes,
   type ServingRole,
 } from "../../src/extensions/isolated/lanes.js";
@@ -56,7 +57,9 @@ const gateCredential: GateCredentialSource = {
 };
 const supervisors: IsolatedLanes[] = [];
 let handleInvocation: RpcHandler;
-let beforeInitialize: ((orgId: string | undefined) => Promise<void> | undefined) | undefined;
+let beforeInitialize:
+  | ((orgId: string | undefined, stderr: PassThrough) => Promise<void> | undefined)
+  | undefined;
 
 function supervisor(
   quota = new IsolatedExtensionQuota(),
@@ -67,6 +70,7 @@ function supervisor(
     role: invocation.role,
   }),
   observer?: IsolationObserver,
+  extra: Partial<IsolatedLaneOptions> = {},
 ) {
   const lanes = new IsolatedLanes({
     entry: "index.js",
@@ -92,6 +96,7 @@ function supervisor(
     cleanupFault: () => {},
     broker,
     observer,
+    ...extra,
   });
   supervisors.push(lanes);
   return lanes;
@@ -138,7 +143,7 @@ beforeEach(() => {
             init: payload as Record<string, unknown>,
             ...(init.orgId !== undefined ? { org: init.orgId } : {}),
           });
-          await beforeInitialize?.(init.orgId);
+          await beforeInitialize?.(init.orgId, stderr);
           return { nonce: init.nonce, manifest, callbacks: [] };
         }
         return handleInvocation(method, payload, signal);
@@ -630,6 +635,24 @@ it("rejects excess ingress on its own lane and preserves another organization's 
     org: "b",
     role: "api",
   });
+});
+
+it("reports a failed start with the bounded, cleaned tail of the child's stderr", async () => {
+  const onStartFailure = vi.fn();
+  const lanes = supervisor(undefined, "revision-a", undefined, undefined, undefined, {
+    onStartFailure,
+  });
+  beforeInitialize = async (_orgId, stderr) => {
+    stderr.write("x".repeat(5000));
+    stderr.write("\nisolated extension start failed: TypeError: boom\u0007\n");
+    throw new Error("setup failed");
+  };
+  await expect(lanes.register()).rejects.toMatchObject({ code: "failed" });
+  expect(onStartFailure).toHaveBeenCalledOnce();
+  const report = onStartFailure.mock.calls[0]?.[0];
+  expect(report).toMatchObject({ mode: "registration", failure: "error" });
+  expect(report.stderr).toMatch(/^x+\nisolated extension start failed: TypeError: boom$/);
+  expect(report.stderr.length).toBeLessThanOrEqual(4096);
 });
 
 it("backs off registration failures across attempts of the same revision", async () => {

@@ -1,0 +1,23 @@
+{
+  "$comment": "Published official plugins whose server code the execution decision places in isolated lanes. extensions/isolated-official-setup.test.ts runs each one's setup in the isolated child runtime. Pins are exact versions and npm integrity, like bootstrap.json: bump them when a release changes these plugins, and add every new isolatable official plugin.",
+  "plugins": [
+    {
+      "name": "collab",
+      "npm": "@capybara-hq/plugin-collab",
+      "version": "0.1.0-rc.15",
+      "integrity": "sha512-DCJmb6Vp0ldpU/PJcx9EmJHq6XCK0Rv2qQn+o0pOWm9/2N3LB6stxO2AcnLwYhgeaQL+VAMV9udW10uYrPoGwA=="
+    },
+    {
+      "name": "theme-cyberpunk",
+      "npm": "@capybara-hq/plugin-theme-cyberpunk",
+      "version": "0.1.0-rc.22",
+      "integrity": "sha512-wICHAos+qCdwNJYK7IEEPYy/esarp05Ss4mQ/RMP6xVJ7/c2HbACygv+3FD8Gmlfw0L9krKhTyKVCCWDz2CwVA=="
+    },
+    {
+      "name": "todo",
+      "npm": "@capybara-hq/plugin-todo",
+      "version": "0.1.0-rc.21",
+      "integrity": "sha512-pPPTHJ6cheUNS8kS11jK9lfkpZgmrmp+LuEgWvX+O3rrEcU175pf3YozQEUb6Jmx1axw8jiRUrNV9SHFa8/odg=="
+    }
+  ]
+}
