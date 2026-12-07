@@ -56,7 +56,7 @@ export const WEB_FETCH_SPEC: ToolSpec = {
 /** Why the tool is unavailable in an org (web tools spec §3.4; English, actionable). */
 function unavailableText(reason: "none" | "ambiguous"): string {
   if (reason === "none") {
-    return "No web fetch provider is enabled in this organization; ask an org admin to enable one.";
+    return "No web fetch provider is available in this organization. Ask an org admin or a super admin to check provider availability.";
   }
   return "Several web fetch providers are enabled and none is the default; ask an org admin to choose one in the organization settings.";
 }

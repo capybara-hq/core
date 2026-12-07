@@ -346,11 +346,26 @@ describe("WebFetch: fetching", () => {
     );
   });
 
+  it("dispatches WebFetch through a provider whose WebSearch is paused", async () => {
+    await enable(orgId, "fake-web");
+    const policy = k.app.get(CapabilityAvailability);
+    await policy.setPlatform("web-search", "fake-web", false, ownerId);
+    try {
+      const url = unique();
+      const got: Extracted[] = [];
+      await tool(got).run({ url, prompt: "p" }, callCtx());
+      expect(callsOf(url, "fake-web")).toBe(1);
+      expect(got[0]?.page.markdown).toContain("Fetched " + url + " with fake-web.");
+    } finally {
+      await policy.setPlatform("web-search", "fake-web", true, ownerId);
+    }
+  });
+
   it("no provider / ambiguous → unavailable with the exact reason", async () => {
     const t = tool();
     const unavailable = () => withOrgScope(orgId, () => t.unavailable?.({ orgId }));
     expect(await unavailable()).toBe(
-      "No web fetch provider is enabled in this organization; ask an org admin to enable one.",
+      "No web fetch provider is available in this organization. Ask an org admin or a super admin to check provider availability.",
     );
     await enable(orgId, "fake-web");
     expect(await unavailable()).toBeNull();

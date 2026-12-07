@@ -102,11 +102,13 @@ afterAll(async () => {
 });
 
 it("scopes reads and writes to the acting org and rejects member or platform scope escape", async () => {
-  // This point's consumer ships later. Seed only the stored preference through the DB.
-  await kernelDb(raw)
-    .insertInto("org_capability_denials")
-    .values({ org_id: org, point: "context", extension: "fake-context" })
-    .execute();
+  for (const [req, orgId] of [
+    [owner, org],
+    [other, otherOrg],
+  ] as const) {
+    await ok(req, "PUT", `/api/v1/orgs/${orgId}/extensions/fake-context`, { enabled: true });
+  }
+  await set(owner, orgPolicy(org), "context", "fake-context", false);
   const availability = kernel.app.get(CapabilityAvailability);
   expect(
     await withOrgScope(otherOrg, () => availability.orgAllows(org, "context", "fake-context")),
@@ -273,6 +275,20 @@ it("rolls back the stored preference and audit when queuing the after-commit hin
   }
   expect(await ok(superAdmin, "GET", `${platform}/web-search`)).toEqual(webRow(true));
   expect(await auditRows()).toEqual(before);
+});
+
+it("requires a browser session to save a platform default", async () => {
+  const { token } = await kernel.app.get(ApiTokenService).createPersonal(adminId, {
+    name: "web-default-cli",
+  });
+  const res = await kernel.http.inject({
+    method: "PUT",
+    url: "/api/v1/admin/extension-points/web-search/default",
+    headers: { authorization: `Bearer ${token}` },
+    payload: { extension: "fake-web" },
+  });
+  expect(res.statusCode, res.body).toBe(403);
+  expect(res.json()).toMatchObject({ error: { code: "auth.session_required" } });
 });
 
 it("keeps paused platform defaults diagnostic only and restores them on re-enable", async () => {

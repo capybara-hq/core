@@ -592,6 +592,9 @@ describe("extension tools and point defaults in the org", () => {
 
   it("point defaults read; a non-candidate is refused before the card", async () => {
     const boss = ctxOf(env.bossId);
+    expect(
+      await run("extensions.org-provider-availability", { point: "context" }, boss),
+    ).toMatchObject({ providers: expect.any(Array) });
     const list = (await run("extensions.point-defaults", {}, boss)) as {
       points: { point: string }[];
     };
@@ -606,7 +609,11 @@ describe("extension tools and point defaults in the org", () => {
         { point: "web-search", extension: "fake-connector" },
         boss,
       ),
-    ).toMatchObject({ ok: false, code: "validation_failed" });
+    ).toMatchObject({
+      ok: false,
+      code: "validation_failed",
+      message: expect.stringContaining("not registered on this deployment"),
+    });
     expect(
       await precheck("extensions.set-point-default", { point: "nope", extension: "x" }, boss),
     ).toMatchObject({ ok: false, code: "validation_failed" });

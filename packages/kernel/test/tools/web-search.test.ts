@@ -47,7 +47,7 @@ import {
 
 const TIMEOUT_MS = 2000;
 const NONE_REASON =
-  "No web search provider is enabled in this organization; ask an org admin to enable one.";
+  "No web search provider is available in this organization. Ask an org admin or a super admin to check provider availability.";
 const AMBIGUOUS_REASON =
   "Several web search providers are enabled and none is the default; ask an org admin to choose one in the organization settings.";
 const AUTH_TEXT =

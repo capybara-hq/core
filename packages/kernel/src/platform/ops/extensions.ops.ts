@@ -481,7 +481,7 @@ export class ExtensionsOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.point-defaults",
         description:
-          "List the extension points where this org picks a default provider (org admins), such as web search: each point's candidate extensions, the stored default and the provider a call uses now.",
+          "List the extension points where this org picks a default provider (org admins), such as web search: each point's candidate extensions, the stored default, the provider a call uses now and how it was chosen (org_default, platform_default, or sole_candidate).",
         input: NoInput,
         example: {},
         authz: { orgAction: "org.extensions.manage" },
@@ -521,21 +521,14 @@ export class ExtensionsOperations implements OnModuleInit {
           },
         ],
         precheck: async (i, ctx) => {
-          const p = (await this.pointDefaults.list(ctx.orgId)).find((x) => x.point === i.point);
-          if (p === undefined) {
-            return {
-              ok: false,
-              code: "validation_failed",
-              message: `${i.point} is not an extension point with an organization default`,
-            };
-          }
-          return p.candidates.includes(i.extension)
+          const message = await this.pointDefaults.defaultSelectionProblem(
+            ctx.orgId,
+            i.point,
+            i.extension,
+          );
+          return message === null
             ? { ok: true }
-            : {
-                ok: false,
-                code: "validation_failed",
-                message: `Extension ${i.extension} does not provide ${i.point} or is not enabled in this organization`,
-              };
+            : { ok: false, code: "validation_failed", message };
         },
         summary: async (i) => {
           const x = await this.nameOf(i.extension);

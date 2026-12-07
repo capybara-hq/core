@@ -872,7 +872,8 @@ export class AutomationsService {
 
   /**
    * The trigger sources that serve the org now (`trigger-source@1` providers enabled in it with a
-   * valid config) and the org has not switched off (`eventSourcesOff`), each with its extension's
+   * valid config, admitted by platform policy) and the org has not switched off (`eventSourcesOff`),
+   * each with its extension's
    * display name and event declarations: what the automation form builds its event picker and
    * filter rows from. A source whose `events()` fails or does not answer within `tools.timeoutMs`
    * is left out (logged), so one broken source does not take the others' list down.
@@ -931,7 +932,7 @@ export class AutomationsService {
     const provider = providers.find((p) => p.extension === source);
     if (provider === undefined || settings.eventSourcesOff.includes(source)) {
       throw eventSourceUnavailable(
-        `${source} is not an event source of this organization (it must be an enabled extension that provides trigger events, and not switched off in the automation settings)`,
+        `${source} is not an event source of this organization (the extension must provide trigger events and be available on the platform and in this organization)`,
       );
     }
     let declared: TriggerEventDeclaration[];

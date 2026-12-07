@@ -257,6 +257,7 @@ export interface ExtensionPointDefault {
   candidates: string[];
   default: string | null;
   effective: string | null;
+  effectiveSource: "org_default" | "platform_default" | "sole_candidate" | null;
 }
 
 const pointsBase = (orgId: string) => `/api/v1/orgs/${encodeURIComponent(orgId)}/extension-points`;

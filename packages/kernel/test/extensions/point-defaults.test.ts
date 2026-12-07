@@ -7,6 +7,7 @@ import {
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { CapabilityAvailability } from "../../src/extensions/capability-availability.js";
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { OrgOverrides } from "../../src/extensions/org-overrides.js";
@@ -285,6 +286,29 @@ describe("ExtensionPointDefaults.setDefault", () => {
   );
 
   it(
+    "reports why the requested provider cannot be selected",
+    inOrg(async () => {
+      const save = (extension: string) =>
+        points.setDefault(orgId, "web-search", extension, ownerId);
+      await expect(save("missing-web")).rejects.toThrow(/not registered/);
+      await expect(save("fake-web")).rejects.toThrow(/not enabled in this organization/);
+      await enable("fake-web");
+      await expect(save("fake-web")).rejects.toThrow(
+        /no valid configuration for this organization/,
+      );
+      await enable("fake-web", "a");
+      const policy = k.app.get(CapabilityAvailability);
+      await policy.setPlatform("web-search", "fake-web", false, ownerId);
+      try {
+        await expect(save("fake-web")).rejects.toThrow(/paused by the platform/);
+      } finally {
+        await policy.setPlatform("web-search", "fake-web", true, ownerId);
+      }
+      await expect(save("fake-web")).resolves.toBeUndefined();
+    }),
+  );
+
+  it(
     "upserts the default and writes an audit row",
     inOrg(async () => {
       await enable("fake-web", "a");
@@ -320,8 +344,20 @@ describe("ExtensionPointDefaults.list", () => {
       await enable("fake-web", "a");
       await enable("fake-web-2");
       expect(await points.list(orgId)).toEqual([
-        { point: "web-search", candidates: ["fake-web"], default: null, effective: "fake-web" },
-        { point: "web-fetch", candidates: ["fake-web"], default: null, effective: "fake-web" },
+        {
+          point: "web-search",
+          candidates: ["fake-web"],
+          default: null,
+          effective: "fake-web",
+          effectiveSource: "sole_candidate",
+        },
+        {
+          point: "web-fetch",
+          candidates: ["fake-web"],
+          default: null,
+          effective: "fake-web",
+          effectiveSource: "sole_candidate",
+        },
       ]);
       await enable("fake-web-2", "b");
       await points.setDefault(orgId, "web-fetch", "fake-web-2", ownerId);
@@ -331,12 +367,14 @@ describe("ExtensionPointDefaults.list", () => {
           candidates: ["fake-web", "fake-web-2"],
           default: null,
           effective: null,
+          effectiveSource: null,
         },
         {
           point: "web-fetch",
           candidates: ["fake-web", "fake-web-2"],
           default: "fake-web-2",
           effective: "fake-web-2",
+          effectiveSource: "org_default",
         },
       ]);
     }),
@@ -359,9 +397,17 @@ describe("web platform defaults", () => {
           expect(await points.resolve(orgId, other)).toEqual({ ok: false, reason: "ambiguous" });
           expect(await points.resolve(orgId, point)).toMatchObject({ extension: "fake-web" });
           await points.setDefault(orgId, point, "fake-web-2", ownerId);
+          expect((await points.list(orgId)).find((p) => p.point === point)).toMatchObject({
+            effective: "fake-web-2",
+            effectiveSource: "org_default",
+          });
           expect(await points.resolve(orgId, point)).toMatchObject({ extension: "fake-web-2" });
           await breakCopy("fake-web-2");
           expect(await points.resolve(orgId, point)).toMatchObject({ extension: "fake-web" });
+          expect((await points.list(orgId)).find((p) => p.point === point)).toMatchObject({
+            effective: "fake-web",
+            effectiveSource: "platform_default",
+          });
           await points.setPlatformDefault(point, null, ownerId);
           expect(await points.resolve(orgId, point)).toMatchObject({ extension: "fake-web" });
           expect((await points.list(orgId)).find((p) => p.point === point)).toEqual({
@@ -369,6 +415,7 @@ describe("web platform defaults", () => {
             candidates: ["fake-web"],
             default: "fake-web-2",
             effective: "fake-web",
+            effectiveSource: "sole_candidate",
           });
           expect((await points.available(orgId)).find((p) => p.point === point)?.available).toBe(
             true,

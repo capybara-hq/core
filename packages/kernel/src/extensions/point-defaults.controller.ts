@@ -10,7 +10,11 @@ import {
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
-import { ExtensionPointDefaults, type OrgPointDefaultView } from "./point-defaults.js";
+import {
+  ExtensionPointDefaults,
+  type OrgPointDefaultView,
+  type PointDefaultView,
+} from "./point-defaults.js";
 
 import {
   ExtensionPointDefaultBody as DefaultBody,
@@ -24,7 +28,7 @@ class ExtensionPointDefaultBodyDto extends createZodDto(DefaultBody, "ExtensionP
 /**
  * The org default provider of `org-default` extension points (web tools spec §6):
  * - `GET /api/v1/orgs/:orgId/extension-points` (`org.extensions.manage`) → `{ points }`: each
- *   point with its candidate providers, the stored default and the effective provider;
+ *   point with its candidate providers, the stored default, the effective provider and its source;
  * - `PUT /api/v1/orgs/:orgId/extension-points/:point/default` `{ extension }`
  *   (`org.extensions.manage`) → 204;
  * - `GET /api/v1/orgs/:orgId/extension-points/available` (`agents.use`) → `{ points }`: whether
@@ -73,7 +77,7 @@ export class PlatformPointDefaultsController {
   constructor(@Inject(ExtensionPointDefaults) private readonly points: ExtensionPointDefaults) {}
 
   @Get()
-  async list(): Promise<{ points: OrgPointDefaultView[] }> {
+  async list(): Promise<{ points: PointDefaultView[] }> {
     return { points: await this.points.listPlatform() };
   }
 

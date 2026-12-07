@@ -45,8 +45,9 @@ starting. The seeded `/dev/ui/pages/proto-cap-*` views are the layout reference 
   redirects and fragment links in the spec.
 - Preserve configured child choices through parent toggles. An org can narrow what the platform
   permits. Do not rewrite or clean up item intent when a package or extension becomes unavailable.
-- Every new write is transactional and audited. Use outbox rows for owed invalidation work, with
-  stable keys where dedupe is required. Deployment-wide reads use marked platform scope. A new org
+- Every new write is transactional and audited. Capability invalidation uses after-commit hints.
+  Reads are fresh, so a missed hint only delays a view refresh. Deployment-wide reads use marked
+  platform scope. A new org
   table has enabled and forced RLS in its creating migration. Use platform operation parity for
   new routes, including exclusions for human-only actions or writes through interactive gates.
 - Keep the platform-only login gate, admin-only mutating views and their matching prefetch gates.
