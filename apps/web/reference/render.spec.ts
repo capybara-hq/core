@@ -115,6 +115,7 @@ const PAGES = [
   // the mobile and foldable layout: the list-detail region, the sheet drag states
   "list-detail",
   "sheet",
+  "dialog",
 ];
 const THEMES = ["dark", "light"] as const;
 const BLOCK_ID = /^[a-z-]+-[a-z0-9-]+$/;
