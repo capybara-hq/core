@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import { deriveKeyForPurpose } from "../ctx/secrets.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
@@ -25,9 +26,13 @@ export function newReplicaId(): string {
   return `${hostname()}-${process.pid}-${randomBytes(3).toString("hex")}`;
 }
 
-/** A report identifier shared by the status and placement views, without the host or process ID. */
+/**
+ * An opaque identifier shared by replica status, placement and logs.
+ * Rotating the active deployment master key changes the reported identifier.
+ */
 export function replicaReportId(replicaId: string, masterKey: string): string {
-  return createHmac("sha256", Buffer.from(masterKey, "base64"))
+  const reportKey = deriveKeyForPurpose(Buffer.from(masterKey, "base64"), "replica-report-id/v1");
+  return createHmac("sha256", reportKey)
     .update("capybara:replica-report-id:")
     .update(replicaId)
     .digest("hex")

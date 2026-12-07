@@ -16,6 +16,7 @@ import {
 import { extensionLoginName } from "../../src/db/extension-login-name.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { replicaReportId } from "../../src/extensions/sources.js";
 import { createLogger } from "../../src/log.js";
 import { databaseHandles } from "../helpers/database.js";
 
@@ -66,6 +67,15 @@ describe("createKeyring", () => {
 });
 
 describe("Keyring.deriveKey", () => {
+  it("uses a dedicated derived key for replica report IDs and changes them on rotation", () => {
+    const replica = "replica-host-123-abcdef";
+    const current = Buffer.alloc(32, 7).toString("base64");
+    const rotated = Buffer.alloc(32, 11).toString("base64");
+
+    expect(replicaReportId(replica, current)).toBe("c22b3fe6a3e85139");
+    expect(replicaReportId(replica, rotated)).toBe("6388a2bc2f2a38ee");
+  });
+
   it("同 info 稳定、不同 info 不同；轮换后 byId(旧id) 等于旧环的 current", () => {
     const ring = createKeyring(k1, []);
     const a = ring.deriveKey("access-token/v1");
