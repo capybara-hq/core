@@ -169,6 +169,7 @@ import {
 } from "./isolated/sandbox.js";
 import type { ReplicaIsolationRecord } from "./isolated/status.js";
 import {
+  assertPlacementFits,
   type ExtensionTier,
   GrantReadError,
   isolatedSectionGrant,
@@ -2100,6 +2101,8 @@ export class ExtensionHost {
     const awaitingReview = new Map<string, string>();
     /** Revisions whose grant could not be read: they wait for the next convergence. */
     const grantUnavailable = new Set<string>();
+    /** Revisions without a live grant when this convergence read them: not activated in it. */
+    const awaitingGrant = new Set<string>();
     /** Revisions that run isolated while this replica's supervisor fails (fail closed here). */
     const isolationUnavailable = new Map<string, string>();
     /** The trust tier each placed revision was admitted with (verified with its bytes below). */
@@ -2159,17 +2162,23 @@ export class ExtensionHost {
         const placed: ExtensionTier =
           server === "full-access" ? "trusted" : server === "isolated" ? "isolated" : tier;
         if (!live) {
-          // No live grant yet (a new install, an upgrade whose permissions changed): nothing to
-          // check its isolated section against. Its admission marks it pending approval, and
-          // the revision serving here keeps serving in its own tier meanwhile
+          // No live grant yet (a new install, an upgrade whose permissions changed): its
+          // admission waits for the grant (pending approval; autoApprove records it there), and
+          // the revision serving here keeps serving in its own tier meanwhile. When that tier is
+          // not the one the decision gives it, it is not activated in this convergence even if a
+          // grant lands before the activation (it would start in a tier the grant did not
+          // decide): the convergence its approval triggers places it
           const current = this.registry.current(d.name);
-          tiers.set(d.name, (current && this.executionTier.get(d.name)) ?? placed);
+          const serving = current ? this.executionTier.get(d.name) : undefined;
+          tiers.set(d.name, serving ?? placed);
           admittedTiers.set(d.name, tier);
+          if (current && current.sha256 !== d.sha256 && serving !== placed) {
+            awaitingGrant.add(d.name);
+          }
           continue;
         }
-        if (placed === "isolated") {
-          assertIsolatedSection(d.section, isolatedSectionGrant(d, grant));
-        }
+        // the same check the install path runs (one function: they never differ)
+        assertPlacementFits(d, tier, host, grant);
         tiers.set(d.name, placed);
         admittedTiers.set(d.name, tier);
       } catch (error) {
@@ -2319,6 +2328,18 @@ export class ExtensionHost {
         const removed = await this.doUnload(d.name, drainMs, null);
         if (removed) changed.push(...removed.manifest.provides);
       } else if (current?.sha256 === d.sha256) {
+        continue;
+      }
+      if (awaitingGrant.has(d.name)) {
+        await this.writeStatus({
+          plugin: d.name,
+          version: d.version,
+          sha256: d.sha256,
+          source: "install",
+          state: "pending",
+          reason: "approval",
+          detail: "The revision has no live grant yet; it is placed once a review grants it",
+        });
         continue;
       }
       // a trusted or pin-only revision (no publisher proof) is verified with its bytes against the

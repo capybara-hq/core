@@ -403,6 +403,88 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
     expect(after.stdout).not.toMatch(/^life\t/m);
   }, 180_000);
 
+  it("installs an upgrade that needs a new review; the serving revision keeps serving until it is granted (#1504)", async () => {
+    const name = "iso-gate";
+    const v1Path = join(work, "iso-gate-1.0.0.tgz");
+    const v2Path = join(work, "iso-gate-2.0.0.tgz");
+    await writeFile(v1Path, await lifePkg({ name, version: "1.0.0" }));
+    // v2 adds a policy hook: server full access its review must acknowledge
+    await writeFile(v2Path, await lifePkg({ name, version: "2.0.0", policy: true }));
+    const approve = async (version: string) => {
+      const review = await cli(["extensions", "review"]);
+      expect(review.code, review.stderr).toBe(0);
+      const block = review.stdout.slice(review.stdout.indexOf(`${name} ${version} (sha512 `));
+      const reviewHash = /Review hash: (review:v1:[0-9a-f]{64})/.exec(block)?.[1];
+      expect(reviewHash, review.stdout).toBeDefined();
+      // the review asks for server full access (in the kernel process on this host)
+      expect(block).toMatch(/server/);
+      const approved = await cli([
+        "extensions",
+        "approve",
+        name,
+        "--yes",
+        "--review-hash",
+        reviewHash as string,
+        "--acknowledge-full-access",
+        "server",
+      ]);
+      expect(approved.code, approved.stderr).toBe(0);
+    };
+    const statusOf = async (version: string) => {
+      const raw = createDb(pg.url, 1);
+      try {
+        return await kernelDb(raw)
+          .selectFrom("extension_replica_status")
+          .select(["state", "reason"])
+          .where("plugin", "=", name)
+          .where("version", "=", version)
+          .executeTakeFirst();
+      } finally {
+        await raw.destroy();
+      }
+    };
+    try {
+      expect((await cli(["extensions", "install", v1Path, "--yes"])).code).toBe(0);
+      await approve("1.0.0");
+      expect((await cli(["extensions", "enable", name])).code).toBe(0);
+      await waitFor(
+        () => k.app.get(ExtensionHost).current(name)?.version === "1.0.0",
+        "kernel loaded iso-gate 1.0.0",
+      );
+
+      // the upgrade installs: no grant yet, nothing to refuse it for
+      const installed = await cli(["extensions", "install", v2Path, "--yes"]);
+      expect(installed.code, installed.stderr).toBe(0);
+      // the kernel keeps serving v1 while v2 waits for its review (never failed, never unloaded)
+      await waitFor(
+        async () => (await statusOf("2.0.0"))?.reason === "approval",
+        "iso-gate 2.0.0 pending approval",
+      );
+      expect(k.app.get(ExtensionHost).current(name)?.version).toBe("1.0.0");
+      expect(await statusOf("2.0.0")).toEqual({ state: "pending", reason: "approval" });
+
+      // approved with its server full access acknowledged: it runs in the kernel process
+      await approve("2.0.0");
+      await waitFor(
+        () => k.app.get(ExtensionHost).current(name)?.version === "2.0.0",
+        "kernel loaded iso-gate 2.0.0",
+      );
+      expect(
+        k.app
+          .get(ExtensionHost)
+          .shadowExecutions()
+          .find((e) => e.plugin === name)?.would,
+      ).toBe("in_process");
+    } finally {
+      await cli(["extensions", "disable", name]);
+      await waitFor(
+        () => k.app.get(ExtensionHost).current(name) === undefined,
+        "kernel unloaded iso-gate",
+      );
+      await cli(["extensions", "uninstall", name]);
+    }
+  }, 120_000);
+
   it("refuses a revision without permission purposes even with full-access acknowledgement", async () => {
     const name = "life-without-purposes";
     const path = join(work, `${name}.tgz`);

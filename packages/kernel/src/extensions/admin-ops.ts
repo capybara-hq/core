@@ -44,16 +44,14 @@ import { ExtensionBlobs } from "./blobs.js";
 import { type LoadedBootstrapManifest, loadBootstrapManifest } from "./bootstrap-extra.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import type { DesiredExtension } from "./installs.js";
-import { assertIsolatedSection } from "./isolated/admission.js";
 import {
+  assertPlacementFits,
   installedExtensionTier,
-  isolatedSectionGrant,
   type PinOnlyAdmission,
   publisherProofMissing,
   publisherProofRefusal,
   REVIEWED_GRANTS,
   type ReviewedGrants,
-  shadowExecutionOf,
 } from "./isolated/tier.js";
 import { ExtensionLifecycle, PLUGINS_CHANGED_TOPIC } from "./lifecycle.js";
 import { PluginInstallLock } from "./locks.js";
@@ -1157,8 +1155,8 @@ export class ExtensionAdminOps {
     if (!input.enforceIsolatedSection) return;
     const fixtures = this.appOptions?.[KERNEL_FIXTURE_TRUST];
     const fixtureTrusted = fixtures === true || fixtures?.installDigests.includes(sha256) === true;
-    if (tier !== "isolated" || fixtureTrusted) return;
-    if (candidate.source === "bootstrap") {
+    if (fixtureTrusted) return;
+    if (tier === "isolated" && candidate.source === "bootstrap") {
       const manifest = await manifestForBootstrap();
       const bytes = await readBytes();
       const isVerifiedExtraBootstrapPin =
@@ -1177,12 +1175,10 @@ export class ExtensionAdminOps {
     // binds: without a live grant the revision waits for its review (nothing to check yet), and
     // one the decision runs in the kernel process under a grant covering every forcing key needs
     // no isolated section
-    if (!grant || (grant.state !== "approved" && grant.state !== "partially_revoked")) return;
     const host = this.config.get().extensionHost.isolation ? "available" : "not_configured";
-    const placement = shadowExecutionOf(candidate, tier, host, grant);
-    if (placement.would === "in_process") return;
     try {
-      assertIsolatedSection(candidate.section, isolatedSectionGrant(candidate, grant));
+      // the host's own placement check, whatever the trust tier (one function: they never differ)
+      assertPlacementFits(candidate, tier, host, grant);
     } catch (err) {
       throw new ApiError(
         "extension.admission_refused",

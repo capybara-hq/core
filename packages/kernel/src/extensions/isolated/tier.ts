@@ -23,6 +23,7 @@ import {
 } from "../revision-grants.js";
 import type { GrantSurface } from "../revocation-leases.js";
 import {
+  assertIsolatedSection,
   deploymentConfigIsolatable,
   type IsolatedSectionGrant,
   isTrustedPublisherRevision,
@@ -453,6 +454,39 @@ export function shadowExecutionOf(
     host,
     grant,
   });
+}
+
+/**
+ * The one placement check of a revision under a live grant (plan task 1.5a), shared by the host's
+ * convergence and the install / enable path so they never disagree: whatever the trust tier, a
+ * revision the execution decision runs in the kernel process (its grant covering every forcing
+ * key) needs nothing more, and one it places isolated must fit the isolated tier
+ * ({@link assertIsolatedSection}, its browser realm by the grant); a live grant that does not
+ * cover what this host forces does not fit (it would wait for a review). Without a live grant
+ * there is nothing to check yet: the revision waits for its review. Throws when it does not fit.
+ */
+export function assertPlacementFits(
+  extension: Pick<DesiredExtension, "name" | "version" | "section">,
+  tier: Exclude<ExtensionTier, "refused">,
+  host: HostIsolation,
+  grant: GrantSurface | undefined,
+): void {
+  if (!grant || !isLive(grant.state)) return;
+  const placement = shadowExecutionOf(extension, tier, host, grant);
+  if (placement.would === "in_process") return;
+  if (placement.would === "pending_review") {
+    // its live grant does not cover what this host forces: it would wait for a new review (and
+    // the revision serving now would stop), so it does not fit until reviewed again
+    const uncovered = Object.entries(placement.uncovered)
+      .map(([realm, keys]) => `${realm} (${(keys ?? []).join(", ")})`)
+      .join(", ");
+    throw new Error(
+      `its grant does not cover full access for ${uncovered} on this host; review the revision again`,
+    );
+  }
+  if (placement.decision.server.mode === "isolated") {
+    assertIsolatedSection(extension.section, isolatedSectionGrant(extension, grant));
+  }
 }
 
 /**

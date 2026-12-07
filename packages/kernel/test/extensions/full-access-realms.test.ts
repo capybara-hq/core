@@ -10,6 +10,7 @@ import { HOST_NO_ISOLATION_KEY } from "../../src/extensions/execution-realm.js";
 import type { DesiredExtension } from "../../src/extensions/installs.js";
 import { assertIsolatedSection } from "../../src/extensions/isolated/admission.js";
 import {
+  assertPlacementFits,
   GrantReadError,
   installedExtensionTier,
   isolatedSectionGrant,
@@ -385,5 +386,69 @@ describe("serving revisions when the grant cannot be read", () => {
     // a revision this replica does not serve (a new one, an upgrade) is not admitted: fail closed
     expect(keepsServingAdmission({ serving: undefined })).toBe(false);
     expect(keepsServingAdmission({ serving: "refused" })).toBe(false);
+  });
+});
+
+describe("one placement check for the host and the install path (plan task 1.5a)", () => {
+  /** Whether the check admits the revision, for a trust tier. */
+  const fits = (
+    section: PluginExtensionSection,
+    tier: "trusted" | "isolated",
+    host: "available" | "not_configured",
+    g: GrantSurface | undefined,
+  ) => {
+    try {
+      assertPlacementFits(install(section), tier, host, g);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const policy = sectionOf({
+    permissions: { kv: true, hooks: ["tool.preExecute"], policyHooks: ["tool.preExecute"] },
+  });
+  const cases: [
+    string,
+    PluginExtensionSection,
+    "available" | "not_configured",
+    GrantSurface | undefined,
+    boolean,
+  ][] = [
+    ["an isolatable server under its grant", kvOnly, "available", grant({}), true],
+    ["no live grant yet: nothing to check", withClient, "available", undefined, true],
+    [
+      "client code without its browser grant",
+      withClient,
+      "available",
+      grant({ server: [HOST_NO_ISOLATION_KEY] }),
+      false,
+    ],
+    [
+      "client code under its browser grant",
+      withClient,
+      "available",
+      grant({ browser: ["permissions.client"] }),
+      true,
+    ],
+    [
+      "a policy hook whose grant does not cover this host's forcing keys",
+      policy,
+      "not_configured",
+      grant({ server: ["permissions.hooks.policy:tool.preExecute"] }),
+      false,
+    ],
+    [
+      "a policy hook in process under its server grant",
+      policy,
+      "not_configured",
+      grant({ server: [HOST_NO_ISOLATION_KEY, "permissions.hooks.policy:tool.preExecute"] }),
+      true,
+    ],
+  ];
+  it.each(cases)("%s: the same answer whatever the trust tier", (_, section, host, g, expected) => {
+    // the install path and the host's convergence call the same function, for every tier: the
+    // trust tier refuses or admits a package, it never changes where it is placed
+    expect(fits(section, "trusted", host, g)).toBe(expected);
+    expect(fits(section, "isolated", host, g)).toBe(expected);
   });
 });

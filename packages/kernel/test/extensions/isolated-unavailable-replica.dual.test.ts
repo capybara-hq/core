@@ -171,17 +171,12 @@ async function startIsolatedReplicas(o: {
       .where("plugin", "=", name)
       .orderBy("state")
       .execute();
-  return {
-    apps,
-    hosts,
-    served,
-    errors,
-    name,
-    install,
-    statusRows,
-    close,
-    setStarting: (n: number) => (starting = n),
-  };
+  /** Records the grant a review on the isolation profile would. */
+  const grant = (bytes: Uint8Array) =>
+    asPlatform("grant the revision", () =>
+      grantPackageRevision(cli.app as never, bytes, { host: "available" }),
+    );
+  return { apps, hosts, served, errors, name, install, grant, statusRows, close };
 }
 
 const UNAVAILABLE_LOG =
@@ -296,6 +291,63 @@ it("keeps a plugin with client code serving while its upgrade waits for a grant"
       expect.objectContaining({ sha256: v2Sha, state: "pending", reason: "approval" }),
     );
     expect(rows.some((row) => row.state === "failed")).toBe(false);
+  } finally {
+    await r.close();
+  }
+});
+
+it("never starts an upgrade approved between its grant read and its activation in a tier the grant did not decide", async () => {
+  const name = "race-upgrade";
+  // v1 reads secrets (server full access, in process under its grant); v2 drops them: its
+  // decision is isolated. Both modules load in process only if placed there.
+  const pkg = (version: string, permissions: Record<string, unknown>) =>
+    pluginTgz({
+      manifest: { name, version },
+      extension: {
+        manifest: { permissions },
+        entry: [
+          'import { defineExtension } from "@capybara-hq/plugin-sdk";',
+          `export default defineExtension({ name: ${JSON.stringify(name)}, version: ${JSON.stringify(version)}, sdk: "^0.1.0-rc.0", provides: [], permissions: ${JSON.stringify(permissions)}, setup() {} });`,
+        ].join("\n"),
+      },
+    });
+  const v1 = await pkg("1.0.0", { secrets: true });
+  const r = await startIsolatedReplicas({ readiness: [true], bytes: v1, name });
+  try {
+    const [host] = r.hosts as [ExtensionHost];
+    expect(host.current(name)?.version).toBe("1.0.0");
+    expect(r.served).toHaveLength(0);
+
+    const v2 = await pkg("2.0.0", {});
+    const v2Sha = await r.install(v2, false);
+    // the super admin approves v2 right after this convergence read its (missing) grant
+    const read = (host as unknown as { grantSurfaces: (d: unknown) => Promise<unknown> })
+      .grantSurfaces;
+    const spy = vi
+      .spyOn(
+        host as unknown as { grantSurfaces: (d: unknown) => Promise<unknown> },
+        "grantSurfaces",
+      )
+      .mockImplementationOnce(async function (this: unknown, desired) {
+        const surfaces = await read.call(host, desired);
+        await r.grant(v2);
+        return surfaces;
+      });
+    await host.converge();
+    spy.mockRestore();
+    // not activated in this convergence: v1 keeps serving, v2 is pending, nothing started v2
+    expect(host.current(name)?.version).toBe("1.0.0");
+    expect(r.served).toHaveLength(0);
+    const rows = await r.statusRows();
+    expect(rows).toContainEqual(
+      expect.objectContaining({ sha256: v2Sha, state: "pending", reason: "approval" }),
+    );
+    expect(rows.some((row) => row.state === "failed")).toBe(false);
+
+    // the next convergence (the one the approval triggers) places v2 by its grant: isolated
+    await host.converge();
+    expect(host.current(name)?.version).toBe("2.0.0");
+    expect(r.served).toHaveLength(1);
   } finally {
     await r.close();
   }
