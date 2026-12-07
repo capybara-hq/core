@@ -128,10 +128,16 @@ describe("/dev/ui/reference (the reference-set blocks, spec §9.2)", () => {
     for (const r of REFERENCE_ROUTES) expect(CATALOG_ROUTES as readonly string[]).not.toContain(r);
   });
 
-  it.each(REFERENCE_ROUTES)("%s renders", (route) => {
-    const { container } = renderRoute(route);
-    expect(container.textContent?.length ?? 0).toBeGreaterThan(0);
-  });
+  // An accepted component's page is rendered and checked by its own case below (it also asserts
+  // the page has content); only the reference pages not accepted yet render here, so no page is
+  // rendered twice (#1582: the sidebar page alone is about 0.6-0.9 s of CPU per render).
+  it.each(REFERENCE_ROUTES.filter((r) => !ACCEPTED.includes(r.slice("reference/".length))))(
+    "%s renders",
+    (route) => {
+      const { container } = renderRoute(route);
+      expect(container.textContent?.length ?? 0).toBeGreaterThan(0);
+    },
+  );
 
   // Every accepted component's reference page, one case each: it renders the page once and checks
   // both of what the visual specs measure there. The two whole-catalog cases this replaces each
@@ -149,14 +155,20 @@ describe("/dev/ui/reference (the reference-set blocks, spec §9.2)", () => {
     "reference/%s renders a block for every listed state and the part of every size-table row",
     (c) => {
       const { container } = renderRoute(`reference/${c}`);
-      const ids = [...container.querySelectorAll("[data-ref-block]")].map(
-        (b) => b.getAttribute("data-ref-block") ?? "",
+      expect(container.textContent?.length ?? 0).toBeGreaterThan(0);
+      // every block once, by id: a document-wide attribute query per size-table row cost about
+      // 7 ms each on the largest page (113 rows over 4,000 nodes for the sidebar, #1582)
+      const blocks = new Map(
+        [...container.querySelectorAll<HTMLElement>("[data-ref-block]")].map((b) => [
+          b.getAttribute("data-ref-block") ?? "",
+          b,
+        ]),
       );
-      expect(missingStates(stateLists, ids, [c])).toEqual([]);
+      expect(missingStates(stateLists, [...blocks.keys()], [c])).toEqual([]);
       const missing: string[] = [];
       for (const r of sizeTables.find((t) => t.component === c)?.rows ?? []) {
         if (c.startsWith("file-") && AFTER_IMAGE_LOAD.has(r.part)) continue;
-        const block = container.querySelector(`[data-ref-block="${c}-${r.state}"]`);
+        const block = blocks.get(`${c}-${r.state}`) ?? null;
         const sel = partSelector(r.part.replace("[data-ref-forced=true]", ""));
         const el = block === null ? null : sel === ":scope" ? block : block.querySelector(sel);
         if (el === null) missing.push(`${c}-${r.state} ${r.part} (spec.md:${r.line})`);
