@@ -141,7 +141,7 @@ function Consent({
       return;
     }
     handledReturn.current = reauthAttempt;
-    const pending = takeReauthContinuation(reauthAttempt, accountId, here);
+    const pending = takeReauthContinuation(reauthAttempt, { accountId, returnTo: here });
     router.replace(here);
     if (pending && reauthSucceeded) void answer(false, true);
     else if (pending) setError(tr("ssoFailed"));
@@ -234,7 +234,7 @@ function Consent({
             setReauthMethods(undefined);
             void answer(false, true);
           }}
-          prepareSsoReturn={() => saveReauthContinuation(account.id, here)}
+          prepareSsoReturn={() => saveReauthContinuation({ accountId: account.id, returnTo: here })}
           onSsoFailure={clearReauthContinuation}
         />
       )}

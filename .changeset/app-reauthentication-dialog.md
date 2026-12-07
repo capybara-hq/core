@@ -3,4 +3,4 @@
 ---
 
 Let users verify their identity again with a password or linked single sign-on method
-when an app requests sign-in from an older browser session.
+when authorizing an app or creating an organization service token from an older session.

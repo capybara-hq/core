@@ -34,31 +34,40 @@ export function startSsoReauthentication(
   });
 }
 
-/** The consent request is already in this site's URL. Store only its binding and expiry. */
-export function saveReauthContinuation(accountId: string, returnTo: string): string {
+type ContinuationScope = { accountId: string; returnTo: string; orgId?: string };
+
+/** Stores the binding and any draft fields needed to resume the operation in this tab. */
+export function saveReauthContinuation(scope: ContinuationScope, draft?: unknown): string {
   const id = crypto.randomUUID();
   sessionStorage.setItem(
     CONTINUATION,
-    JSON.stringify({ id, accountId, returnTo, expiresAt: Date.now() + CONTINUATION_MAX_AGE_MS }),
+    JSON.stringify({ id, ...scope, draft, expiresAt: Date.now() + CONTINUATION_MAX_AGE_MS }),
   );
-  return `${returnTo}${returnTo.includes("?") ? "&" : "?"}reauthAttempt=${id}`;
+  return `${scope.returnTo}${scope.returnTo.includes("?") ? "&" : "?"}reauthAttempt=${id}`;
 }
 
-export function takeReauthContinuation(id: string, accountId: string, returnTo: string): boolean {
+export function takeReauthContinuation(
+  id: string,
+  scope: ContinuationScope,
+): { draft: unknown } | undefined {
   try {
     const raw = sessionStorage.getItem(CONTINUATION);
-    if (raw === null) return false;
+    if (raw === null) return undefined;
     const state = JSON.parse(raw);
-    if (state?.id !== id) return false;
+    if (state?.id !== id) return undefined;
     sessionStorage.removeItem(CONTINUATION);
-    return (
-      state.accountId === accountId &&
-      state.returnTo === returnTo &&
-      typeof state.expiresAt === "number" &&
-      state.expiresAt > Date.now()
-    );
+    if (
+      state.accountId !== scope.accountId ||
+      state.returnTo !== scope.returnTo ||
+      state.orgId !== scope.orgId ||
+      typeof state.expiresAt !== "number" ||
+      state.expiresAt <= Date.now()
+    ) {
+      return undefined;
+    }
+    return { draft: state.draft };
   } catch {
-    return false;
+    return undefined;
   }
 }
 
