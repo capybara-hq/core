@@ -824,19 +824,51 @@ describe("an extension waiting for its deployment config", () => {
         expect(p).not.toHaveProperty(k);
       }
     }
-    // the org 扩展 page reads the same state and reason, never a config value or field
-    const http = await env.mem({ method: "GET", url: `/api/v1/orgs/${env.orgId}/extensions` });
-    expect(http.statusCode, http.body).toBe(200);
-    const view = (http.json() as { extensions: Record<string, unknown>[] }).extensions.find(
-      (e) => e.plugin === NAME,
-    );
-    expect(view).toMatchObject({
-      available: false,
-      status: "pending_config",
+    // Org admins receive the blocker, members receive the generic availability state.
+    const url = `/api/v1/orgs/${env.orgId}/extensions`;
+    for (const [caller, admin] of [
+      [env.boss, true],
+      [env.mem, false],
+    ] as const) {
+      const http = await caller({ method: "GET", url });
+      expect(http.statusCode, http.body).toBe(200);
+      const view = (http.json() as { extensions: Record<string, unknown>[] }).extensions.find(
+        (entry) => entry.plugin === NAME,
+      );
+      expect(view).toMatchObject({ available: false, pluginUsable: false });
+      if (admin) {
+        expect(view).toMatchObject({ status: "pending_config", reason: "needs_deployment_config" });
+      } else {
+        expect(view).not.toHaveProperty("status");
+        expect(view).not.toHaveProperty("reason");
+        expect(view).not.toHaveProperty("overrideState");
+      }
+      expect(JSON.stringify(view)).not.toContain("apiKey");
+    }
+  });
+
+  it("extensions.list redacts an in-scope blocker from members, including a super admin in that org role", async () => {
+    await env.db
+      .updateTable("catalog_items")
+      .set({ scope: "all" })
+      .where("id", "=", itemId)
+      .execute();
+    const read = async (ctx: OperationContext) => {
+      const out = (await run("extensions.list", {}, ctx)) as { items: Row[] };
+      return out.items.find((row) => row.id === NAME);
+    };
+    expect(await read(ctxOf(env.bossId))).toMatchObject({
+      state: "unavailable",
       reason: "needs_deployment_config",
-      pluginUsable: false,
     });
-    expect(JSON.stringify(view)).not.toContain("apiKey");
+    for (const role of ["member", "superAdmin"] as const) {
+      const row = await read({ ...ctxOf(env.memId), errorRole: role });
+      expect(row).toMatchObject({
+        state: "unavailable",
+        next: "Ask an org admin to check this extension.",
+      });
+      expect(row).not.toHaveProperty("reason");
+    }
   });
 
   it("plugins.set-enabled as the super admin is denied before the card, naming the admin console path", async () => {

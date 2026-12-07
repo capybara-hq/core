@@ -257,7 +257,16 @@ describe.skipIf(benchmark)("org extension HTTP", () => {
     const list = (a.json() as { extensions: Record<string, unknown>[] }).extensions;
     expect(list.map((e) => e.plugin)).toEqual(["fixture", "orgcfg", "fake-web"]);
     for (const e of list) {
-      for (const f of ["config", "secrets", "orgConfigSchema", "permissions", "toolDefaults"])
+      for (const f of [
+        "config",
+        "secrets",
+        "orgConfigSchema",
+        "permissions",
+        "toolDefaults",
+        "status",
+        "reason",
+        "overrideState",
+      ])
         expect(e).not.toHaveProperty(f);
       // the extension point names only: what the 扩展 page sorts by capability
       expect(e.provides).toEqual(expect.any(Array));

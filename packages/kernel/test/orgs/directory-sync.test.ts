@@ -1548,6 +1548,7 @@ describe("directory sync state: interrupted runs and secrets", () => {
     const directory = directorySyncFor(k, {
       lockService: lostLock,
       states: {
+        get: real.get.bind(real),
         markStarted: async (o: string, p: string, t: DirectorySyncTrigger) => {
           const started = await real.markStarted(o, p, t, new Date(Date.now() - 1_000));
           // a newer run takes the lock while this one still runs
@@ -1574,6 +1575,7 @@ describe("directory sync state: interrupted runs and secrets", () => {
     let calls = 0;
     const directory = directorySyncFor(k, {
       states: {
+        get: real.get.bind(real),
         markStarted: real.markStarted.bind(real),
         markFinished: async (...args: Parameters<DirectorySyncStates["markFinished"]>) => {
           calls++;
@@ -1645,7 +1647,7 @@ describe("directory sync state routes (multi-capability extension pages spec §3
     const url = `/api/v1/orgs/${orgId}/extensions/dir-mini/directory`;
     const before = await ownerReq({ method: "GET", url });
     expect(before.statusCode, before.body).toBe(200);
-    expect(before.json()).toEqual({ state: null });
+    expect(before.json()).toEqual({ state: null, availability: "ready" });
     await seedState(orgId, "failed", "directory returned 500");
     const res = await ownerReq({ method: "GET", url });
     expect(res.statusCode, res.body).toBe(200);
@@ -1661,6 +1663,30 @@ describe("directory sync state routes (multi-capability extension pages spec §3
       consecutiveFailures: 1,
       people: 0,
     });
+  });
+
+  it("reports a pause and keeps the historical org state", async () => {
+    const orgId = await orgWithDirectory("Paused directory status", true);
+    await seedState(orgId, "synced", null);
+    const url = `/api/v1/orgs/${orgId}/extensions/dir-mini/directory`;
+    const get = () => ownerReq({ method: "GET", url });
+    const baseline = await get();
+    expect(baseline.statusCode, baseline.body).toBe(200);
+    expect(baseline.json().availability).toBe("ready");
+    const policy = "/api/v1/admin/capability-availability/directory/dir-mini";
+    const paused = await rootReq({ method: "PUT", url: policy, payload: { enabled: false } });
+    expect(paused.statusCode, paused.body).toBe(200);
+    try {
+      const response = await get();
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json()).toEqual({ state: baseline.json().state, availability: "paused" });
+      const denied = await ownerReq({ method: "POST", url: `${url}/sync` });
+      expect(denied.statusCode, denied.body).toBe(409);
+    } finally {
+      await rootReq({ method: "PUT", url: policy, payload: { enabled: true } });
+    }
+    const resumed = await get();
+    expect(resumed.json()).toEqual(baseline.json());
   });
 
   it("member gets 403", async () => {
