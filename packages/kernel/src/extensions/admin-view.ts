@@ -534,6 +534,10 @@ export class ExtensionAdmin {
         replicas: replicas.map((r) => replicaView(r, this.config.get().masterKey)),
         serving: replicaServing(replicas),
         permissions,
+        ...(target !== null &&
+          permissions.some(({ category }) => category === "silentTools") && {
+            toolDefaults: this.host.toolDefaultPolicies(s.name, target),
+          }),
         added,
         addedItems: permissionKeyItems(added),
         removed,

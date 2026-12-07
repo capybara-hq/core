@@ -490,7 +490,7 @@ function GroupList({
                     );
                   }
                   const text = (
-                    <Text key={key} variant="small" tone="faint">
+                    <Text key={key} variant="small" tone="faint" pre>
                       {key}
                     </Text>
                   );
@@ -544,7 +544,7 @@ function PrivateEndpointLines({
       })}
       {/* how to configure, once per list: the per-alias rows stay one line each */}
       {missing.length > 0 && (
-        <Text variant="prose" tone="muted">
+        <Text variant="prose" tone="muted" pre>
           {t("configKey", { example: missing[0] ?? "", plugin: plugin ?? "" })}
         </Text>
       )}

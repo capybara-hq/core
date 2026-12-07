@@ -11,7 +11,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import enCatalog from "../messages/en.json";
 import zhCatalog from "../messages/zh.json";
 import { defaultSlug, slugOf } from "../src/components/CatalogInstallWizard";
-import { PackagePermissions } from "../src/components/plugins/PackagePermissions";
 import { PERMISSION_REVIEW_FIXTURE } from "../src/dev/catalog/permission-review";
 import { SuperAdminPageCatalog } from "../src/dev/catalog/super-admin-pages";
 import { withProductName } from "../src/i18n/product";
@@ -7139,22 +7138,14 @@ describe("dev catalog: the Plugins surface's detail pages draw from the seeded c
   });
 });
 
-it("discloses a silent grant and a withdrawn grant separately on the package permissions tab", () => {
-  renderPage(
-    <PackagePermissions
-      audience="platform"
-      version="1.0.0"
-      realms={[]}
-      declared={[{ category: "silentTools", items: ["lookup", "write"], sensitive: true }]}
-      toolDefaults={
-        new Map([
-          ["lookup", "allow"],
-          ["write", "ask"],
-        ])
-      }
-    />,
-    { locale: "en" },
-  );
-  expect(screen.getByText("lookup").parentElement?.textContent).toContain("Runs without asking");
-  expect(screen.getByText("write").parentElement?.textContent).toContain("Asks each time");
+it("shows the reviewed platform default even when a tool registered ask with a silent grant", async () => {
+  renderPage(<SuperAdminPageCatalog page="plugin-permissions" />, { locale: "en" });
+  const group = await screen.findByRole("region", { name: en.packagePermissions.declared.title });
+  for (const [tool, status] of [
+    ["list_models", en.packagePermissions.toolSilent],
+    ["inspect_model", en.packagePermissions.toolAsksEachTime],
+    ["refresh_models", en.packagePermissions.toolAsksEachTime],
+  ] as const) {
+    expect(within(group).getByText(tool).parentElement?.textContent).toContain(status);
+  }
 });

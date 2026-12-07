@@ -4389,9 +4389,9 @@ export class ExtensionHost {
   }
 
   /** Reviewed defaults for the tools registered by this extension's active revision. */
-  toolDefaultPolicies(plugin: string): Record<string, "allow" | "ask"> {
+  toolDefaultPolicies(plugin: string, sha256?: string): Record<string, "allow" | "ask"> {
     const instance = this.registry.current(plugin);
-    if (!instance) return {};
+    if (!instance || (sha256 !== undefined && instance.sha256 !== sha256)) return {};
     return Object.fromEntries(
       instance.tools.map(({ spec }) => [
         spec.name,

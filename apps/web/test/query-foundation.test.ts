@@ -7,7 +7,7 @@ import {
   QueryObserver,
   useQuery,
 } from "@tanstack/react-query";
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode, StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { ApiClientError } from "../src/lib/api";
@@ -23,6 +23,7 @@ import {
 import { defineQuery } from "../src/lib/query/define";
 import { FRESHNESS } from "../src/lib/query/freshness";
 import { keys } from "../src/lib/query/keys";
+import { useAppMutation } from "../src/lib/query/mutation";
 import { dehydrateFor } from "../src/lib/server/query";
 
 vi.mock("server-only", () => ({}));
@@ -241,8 +242,40 @@ describe("what an extension change invalidates in the org", () => {
       k.contributions(),
       k.extensionPages(),
       k.orgFilePreviewers(),
+      k.orgSecurity(),
     ]) {
       expect(has(list, key), JSON.stringify(key)).toBe(true);
     }
+  });
+
+  it("refetches the cached org tool policy pages after restoring a silent grant", async () => {
+    const client = makeQueryClient();
+    const firstPage = k.orgSecurityPage({ page: 1, size: 20 });
+    const pages = [firstPage, k.orgSecurityPage({ page: 2, size: 20 })];
+    const otherOrg = keys.org("o2").orgSecurityPage({ page: 1, size: 20 });
+    for (const key of [...pages, otherOrg]) {
+      client.setQueryData(key, { defaultPolicy: "ask" });
+    }
+    const queryFn = vi.fn(async () => ({ defaultPolicy: "allow" }));
+    const fetchPage = (queryKey: readonly unknown[]) =>
+      client.fetchQuery({ queryKey, queryFn, staleTime: FRESHNESS.orgConfig });
+    expect(await fetchPage(firstPage)).toEqual({ defaultPolicy: "ask" });
+    expect(queryFn).not.toHaveBeenCalled();
+
+    const { result } = renderHook(
+      () =>
+        useAppMutation({
+          fn: async (_: undefined) => ({}),
+          invalidates: () => extensionChangeKeys("o1"),
+        }),
+      { wrapper: ({ children }) => createElement(QueryClientProvider, { client }, children) },
+    );
+    await act(() => result.current.mutateAsync(undefined));
+
+    for (const page of pages) {
+      expect(await fetchPage(page)).toEqual({ defaultPolicy: "allow" });
+    }
+    expect(await fetchPage(otherOrg)).toEqual({ defaultPolicy: "ask" });
+    expect(queryFn).toHaveBeenCalledTimes(2);
   });
 });

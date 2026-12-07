@@ -184,6 +184,7 @@ export function PackagePermissions({
   revisions = [],
   approvedVersion,
   toolDefaults,
+  silentGrants,
 }: {
   audience: "platform" | "org";
   /** The version whose declarations are shown. */
@@ -196,6 +197,7 @@ export function PackagePermissions({
   /** The org: the revision the platform approved, when it says so. */
   approvedVersion?: string;
   toolDefaults?: ReadonlyMap<string, "allow" | "ask"> | undefined;
+  silentGrants?: ReadonlySet<string> | undefined;
 }) {
   const t = useTranslations("packagePermissions");
   const te = useTranslations("extensions");
@@ -217,7 +219,13 @@ export function PackagePermissions({
           const policy = toolDefaults?.get(x);
           const status =
             audience === "platform" && g.category === "silentTools"
-              ? t(policy === "allow" ? "toolSilent" : "toolAsksEachTime")
+              ? t(
+                  policy === "allow"
+                    ? "toolSilent"
+                    : policy === undefined && silentGrants?.has(x)
+                      ? "silentGrantOnly"
+                      : "toolAsksEachTime",
+                )
               : audience === "org" && g.category === "tools" && policy !== undefined
                 ? t(policy === "allow" ? "toolSilent" : "toolAsks")
                 : null;
@@ -281,6 +289,12 @@ export function PackagePermissions({
           <Text tone="muted">{t("declared.none")}</Text>
         ) : (
           <Stack gap={12}>
+            {audience === "platform" &&
+              attention.some(({ category }) => category === "silentTools") && (
+                <Text variant="prose" tone="muted">
+                  {t("toolDefaultScope")}
+                </Text>
+              )}
             {attention.length > 0 && <KeyValue keyWidth="12ch" rows={attention.map(row)} />}
             {quiet.length > 0 && (
               <Disclosure summary={t("declared.quiet", { n: quietCount })}>
@@ -355,15 +369,15 @@ export function PlatformPackagePermissions({
   const name = release.manifest.extension?.manifest.name;
   const entry =
     name === undefined ? undefined : inventory.data?.entries.find((e) => e.plugin === name);
-  const grants =
+  const installed =
     release.extensionSha256 !== null && extension?.sha256 === release.extensionSha256
-      ? extension.permissions.find(({ category }) => category === "silentTools")?.entries
+      ? extension
       : undefined;
+  const grants = installed?.permissions.find(({ category }) => category === "silentTools")?.entries;
   return (
     <PackagePermissions
-      toolDefaults={
-        new Map(grants?.map(({ value, granted }) => [value, granted ? "allow" : "ask"]))
-      }
+      toolDefaults={new Map(Object.entries(installed?.toolDefaults ?? {}))}
+      silentGrants={new Set(grants?.filter(({ granted }) => granted).map(({ value }) => value))}
       audience="platform"
       version={release.version}
       declared={declared}

@@ -8743,6 +8743,8 @@
     }
   },
   "packagePermissions": {
+    "silentGrantOnly": "已授予静默调用权限",
+    "toolDefaultScope": "工具默认值会先应用，组织和会话策略仍可要求确认。",
     "silentToolGroup": "静默调用",
     "toolSilent": "无需确认即可运行",
     "toolAsks": "询问",

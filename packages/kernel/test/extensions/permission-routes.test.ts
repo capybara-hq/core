@@ -1269,7 +1269,7 @@ describe("catalog: the org disclosure and the scope edit", () => {
   const servingPackage = (name: string, version: string) => {
     const permissions = {
       http: [{ method: "GET", path: "/ping", access: "member" }],
-      tools: ["ping"],
+      tools: ["ping", "ask_ping"],
       silentTools: [
         {
           value: "ping",
@@ -1277,6 +1277,10 @@ describe("catalog: the org disclosure and the scope edit", () => {
             en: "Run the fixture's scope probe without asking.",
             zh: "无需确认即可探测夹具的组织范围。",
           },
+        },
+        {
+          value: "ask_ping",
+          purpose: { en: "Probe the fixture scope.", zh: "探测夹具的组织范围。" },
         },
       ],
       ui: { views: ["scope"] },
@@ -1301,6 +1305,11 @@ describe("catalog: the org disclosure and the scope edit", () => {
                 name: "ping", description: "Replies with pong.", inputSchema: { type: "object" },
                 annotations: { readOnlyHint: true },
               }, async () => ({ content: [{ type: "text", text: "pong" }] }));
+              ctx.tools.register({
+                name: "ask_ping", description: "Replies with pong after approval.",
+                inputSchema: { type: "object" }, defaultPolicy: "ask",
+                annotations: { readOnlyHint: true },
+              }, async () => ({ content: [{ type: "text", text: "pong" }] }));
             },
           });
         `,
@@ -1315,6 +1324,22 @@ describe("catalog: the org disclosure and the scope edit", () => {
       await servingPackage(servingPlugin, "1.0.0"),
     );
     await waitFor(async () => k.app.get(ExtensionHost).current(servingPlugin) !== undefined);
+    const installed = await admin({
+      method: "GET",
+      url: `/api/v1/admin/extensions/${servingPlugin}`,
+    });
+    expect(installed.statusCode, installed.body).toBe(200);
+    expect(installed.json()).toMatchObject({
+      toolDefaults: { ping: "allow", ask_ping: "ask" },
+      permissions: expect.arrayContaining([
+        expect.objectContaining({
+          category: "silentTools",
+          entries: expect.arrayContaining([
+            expect.objectContaining({ value: "ask_ping", granted: true }),
+          ]),
+        }),
+      ]),
+    });
     await db.updateTable("catalog_items").set({ scope: "all" }).where("id", "=", id).execute();
     const token = async (req: Req) => {
       const response = await req({

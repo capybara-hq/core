@@ -203,12 +203,13 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
       key: "tool",
       header: t("tools"),
       compact: "title",
+      wrap: true,
       cell: (row) =>
         row.defaultPolicy === undefined ? (
-          row.toolKey
+          <Text pre>{row.toolKey}</Text>
         ) : (
           <Stack gap={4}>
-            <Text>{row.toolKey}</Text>
+            <Text pre>{row.toolKey}</Text>
             <Text variant="small" tone="muted">
               {t(row.defaultPolicy === "allow" ? "toolDefaultAllow" : "toolDefaultAsk")}
             </Text>

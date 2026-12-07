@@ -8755,6 +8755,8 @@
     }
   },
   "packagePermissions": {
+    "silentGrantOnly": "Silent invocation granted",
+    "toolDefaultScope": "Tool defaults apply before organization and session policies.",
     "silentToolGroup": "Silent tools",
     "toolSilent": "Runs without asking",
     "toolAsks": "Asks",

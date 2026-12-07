@@ -97,7 +97,9 @@ Writing requirements beyond the checks:
   request rule. They default to `allow` only when their name is declared in
   `permissions.silentTools` with a bilingual purpose and the revision's confirmed grant serves
   `permissions.tools.silent:<name>`. With no serving permission they default to `ask`.
-  Revocation changes subsequent decisions without withdrawing the tool or stopping its current calls.
+  Revocation changes subsequent decisions while the tool stays registered. A callback that has
+  already started can continue. A silent call that fails its final lease check returns a retryable
+  tool-unavailable result.
 - A connector tool's baseline comes from its annotations or connector template and is stored in
   `connector_tools.default_policy`. The organization can tighten any tool's policy in Settings → Security.
 - Request `allow` only for a tool with no side effects or with effects confined to the

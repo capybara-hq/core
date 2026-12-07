@@ -2,6 +2,7 @@
 
 import { AppShell, PageLevelContext } from "@capybara-hq/design";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useLocale } from "next-intl";
 import { useState } from "react";
 import EvalSetView from "../../app/(app)/evals/[setId]/view";
 import EvalRunView from "../../app/(app)/evals/runs/[runId]/view";
@@ -18,6 +19,7 @@ import SecuritySettingsView from "../../app/(app)/settings/security/view";
 import TokensView from "../../app/(app)/settings/tokens/view";
 import TrajectoriesView from "../../app/(app)/trajectories/view";
 import { pathLevel } from "../../components/shell/levels";
+import { useNav } from "../../components/shell/nav";
 import { type Session, SessionContext } from "../../components/shell/session";
 import type { AuditEvent, AuditPage } from "../../lib/admin";
 import { AUDIT_BLANK } from "../../lib/audit-filters";
@@ -486,7 +488,13 @@ function seededAdmin(page: AdminPage): QueryClient {
   const lark = PLUGIN_CATALOG.find((i) => i.id === DETAIL_ITEM);
   if (lark !== undefined) {
     const detail: OrgCatalogDetail = {
-      item: { ...lark, description: "Chat with your agents in Lark groups and direct messages." },
+      item: {
+        ...lark,
+        description: "Chat with your agents in Lark groups and direct messages.",
+        ...(page === "plugin-permissions" && {
+          descriptionZh: "在群聊和私聊中与智能体对话。",
+        }),
+      },
       hasIcon: false,
       extension: "lark",
       templates: [],
@@ -602,6 +610,9 @@ function Page({ page }: { page: AdminPage }) {
 /** An org admin page in the workspace shell. */
 export function AdminPageCatalog({ page }: { page: AdminPage }) {
   const [client] = useState(() => seededAdmin(page));
+  const zh = useLocale().startsWith("zh");
+  const { primary, more, inbox, commands } = useNav();
+  const localizeShell = page === "plugin-permissions" || page === "security";
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
     { active: "settings", level: "guest" },
     () => "#",
@@ -609,7 +620,32 @@ export function AdminPageCatalog({ page }: { page: AdminPage }) {
   return (
     <QueryClientProvider client={client}>
       <SessionContext.Provider value={SESSION}>
-        <AppShell sidebar={sidebar} commands={COMMANDS}>
+        <AppShell
+          sidebar={
+            localizeShell && sidebar.context.kind === "work"
+              ? {
+                  ...sidebar,
+                  context: {
+                    ...sidebar.context,
+                    primary,
+                    more,
+                    inbox,
+                    moreExtensions: [],
+                    org: sidebar.context.org && {
+                      ...sidebar.context.org,
+                      name: zh ? "示例组织" : "Example organization",
+                      initial: zh ? "示" : "E",
+                      role: zh ? "组织管理员" : "Organization admin",
+                    },
+                  },
+                  ...(sidebar.conversations && {
+                    conversations: { ...sidebar.conversations, groups: [] },
+                  }),
+                }
+              : sidebar
+          }
+          commands={localizeShell ? commands : COMMANDS}
+        >
           {/* the page's real route's navigation level, as the app frame sets it */}
           <PageLevelContext.Provider value={pathLevel(ROUTE[page])}>
             <Page page={page} />

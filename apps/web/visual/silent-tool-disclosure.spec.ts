@@ -14,6 +14,7 @@ for (const [locale, messages] of [
         [
           ["list_models", messages.packagePermissions.toolSilent],
           ["inspect_model", messages.packagePermissions.toolAsksEachTime],
+          ["refresh_models", messages.packagePermissions.toolAsksEachTime],
         ],
       ],
       [
@@ -45,6 +46,29 @@ for (const [locale, messages] of [
             .locator("..")
             .filter({ has: page.getByText(state, { exact: true }) });
           await expect(row).toBeVisible();
+        }
+        if (surface === "platform-plugin-permissions") {
+          await expect(
+            page.getByRole("heading", {
+              name: locale === "en" ? "Polaris" : "北辰模型",
+              exact: true,
+            }),
+          ).toBeVisible();
+        }
+        if (surface === "org-security") {
+          for (const [tool] of states) {
+            expect(
+              await page.getByText(tool, { exact: true }).evaluate((element) => {
+                const cell = element.closest("td") ?? element.parentElement;
+                if (!cell) return false;
+                const text = document.createRange();
+                text.selectNodeContents(element);
+                return Array.from(text.getClientRects()).every(
+                  (line) => line.right <= cell.getBoundingClientRect().right + 1,
+                );
+              }),
+            ).toBe(true);
+          }
         }
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
           width,

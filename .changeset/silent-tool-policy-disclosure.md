@@ -2,4 +2,4 @@
 "@capybara-hq/kernel": patch
 ---
 
-Expose an extension tool's reviewed default policy on organization tool lists and security settings.
+Expose reviewed tool defaults in platform plugin permissions, organization plugin permissions, and organization security settings.
