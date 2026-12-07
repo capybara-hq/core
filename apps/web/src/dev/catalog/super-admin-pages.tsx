@@ -8,13 +8,25 @@ import AdminAgentView from "../../app/(app)/admin/agents/[id]/view";
 import AdminAgentTemplateView from "../../app/(app)/admin/agents/templates/[id]/view";
 import AdminAgentTemplatesView from "../../app/(app)/admin/agents/templates/view";
 import AdminAuditView from "../../app/(app)/admin/audit/view";
+import {
+  PlatformLoginMethodsView,
+  PlatformProvidersView,
+  PlatformWebToolsView,
+} from "../../app/(app)/admin/capabilities/[section]/view";
+import AdminModelProviderView from "../../app/(app)/admin/capabilities/models/[plugin]/view";
+import AdminModelsView from "../../app/(app)/admin/capabilities/view";
+import SourcesView from "../../app/(app)/admin/marketplace/sources/view";
+import MarketplaceView from "../../app/(app)/admin/marketplace/view";
 import AdminOrgsView from "../../app/(app)/admin/orgs/view";
 import PluginDetailView from "../../app/(app)/admin/plugins/[itemId]/view";
 import AdminDeploymentExtensionView from "../../app/(app)/admin/plugins/extensions/[name]/view";
+import PlatformExtensions from "../../app/(app)/admin/plugins/extensions/view";
 import PermissionInventoryView from "../../app/(app)/admin/plugins/inventory/view";
 import PendingView from "../../app/(app)/admin/plugins/pending/view";
 import AdminPluginsView from "../../app/(app)/admin/plugins/view";
+import PushView from "../../app/(app)/admin/push/view";
 import AdminSettingsView from "../../app/(app)/admin/settings/view";
+import PlatformStorageView from "../../app/(app)/admin/storage/view";
 import { ADMIN_PAGES as NAV } from "../../components/admin-nav";
 import { LoginMethodSheet } from "../../components/LoginMethodSheet";
 import { pathLevel } from "../../components/shell/levels";
@@ -25,16 +37,25 @@ import type { AdminExtension, DeploymentConfigView } from "../../lib/admin-exten
 import type { AdminAgentDetail } from "../../lib/admin-items";
 import type { PermissionInventory, PermissionStatus } from "../../lib/admin-permission-inventory";
 import { PLATFORM_AUDIT_BLANK } from "../../lib/audit-filters";
-import type { CatalogItem, CatalogItemDetail } from "../../lib/catalog";
+import type { PlatformCapabilityPoint } from "../../lib/capability-policy";
+import type {
+  CatalogItem,
+  CatalogItemDetail,
+  Marketplace,
+  MarketplaceEntry,
+} from "../../lib/catalog";
 import type { ComponentVersion, PlatformComponent } from "../../lib/components";
 import type { LoginSource } from "../../lib/login-sources";
+import type { AdminModels } from "../../lib/models";
 import { pagedArgsOf, pagedUrlOf } from "../../lib/paged-url";
 import {
   adminExtensionOrgCountsQuery,
   adminExtensionQuery,
   adminExtensionsQuery,
+  adminModelsQuery,
   adminOrgsPageQuery,
   adminOrgsQuery,
+  adminPurposesQuery,
   browserKillQuery,
   browserKillsQuery,
   catalogItemQuery,
@@ -45,6 +66,7 @@ import {
   extensionConfigQuery,
   extensionOrgOverridesQuery,
   loginSourcesQuery,
+  marketplaceEntriesQuery,
   marketplacesQuery,
   pendingPluginsQuery,
   permissionInventoryQuery,
@@ -52,6 +74,11 @@ import {
   platformAuditQuery,
 } from "../../lib/query/admin";
 import { adminAgentQuery } from "../../lib/query/admin-items";
+import {
+  platformCapabilityQuery,
+  platformPointDefaultsQuery,
+  platformStorageQuery,
+} from "../../lib/query/capability-admin";
 import { adminComponentsQuery, componentVersionsQuery } from "../../lib/query/components";
 import { platformDirectoryOrgsQuery } from "../../lib/query/directory";
 import { deploymentGuidesQuery } from "../../lib/query/setup";
@@ -581,6 +608,152 @@ const MODEL_INVENTORY_ENTRY = {
 /** The pages that show the model package's grant. */
 const MODEL_PAGES: readonly SuperAdminPage[] = ["plugin", "plugin-permissions", "extension"];
 
+const CAPABILITY_PAGES: readonly SuperAdminPage[] = [
+  "extensions-list",
+  "marketplace",
+  "marketplace-sources",
+  "capability-models",
+  "capability-model-detail",
+  "capability-web-tools",
+  "capability-directory",
+  "capability-login",
+  "push",
+  "storage",
+];
+
+/** The canonical platform views share actual query data and run their production templates. */
+function seedCapabilityPages(qc: QueryClient, page: SuperAdminPage) {
+  const provider = (point: PlatformCapabilityPoint, extension: string, enabled = true) =>
+    qc.setQueryData(platformCapabilityQuery(point).queryKey, {
+      providers: [{ point, extension, enabled, effective: enabled }],
+    });
+  provider("model-provider", MODEL_EXT);
+  provider("directory", SLACK, false);
+  provider("web-search", "jina");
+  provider("push-provider", "push-apns", false);
+  qc.setQueryData(platformPointDefaultsQuery().queryKey, {
+    points: [
+      { point: "web-search", candidates: ["jina"], default: "legacy-search", effective: "jina" },
+    ],
+  });
+  qc.setQueryData(platformStorageQuery().queryKey, {
+    extension: "blob-store",
+    configurationHref: "/admin/plugins/extensions/blob-store",
+  });
+  qc.setQueryData(adminExtensionsQuery().queryKey, {
+    extensions: [
+      ...EXTENSIONS,
+      extension("blob-store", "对象存储", { provides: ["object-store@1"] }),
+      extension("push-apns", "Apple 推送", { provides: ["push-provider@1"] }),
+      extension("jina", "Jina 网页工具", { provides: ["web-search@1", "web-fetch@1"] }),
+      extension("bedrock", "Amazon Bedrock", {
+        status: "pending_config",
+        provides: ["model-provider@2"],
+      }),
+    ],
+    drainSeconds: 30,
+  });
+  qc.setQueryData(adminPurposesQuery().queryKey, { purposes: [] });
+  qc.setQueryData<AdminModels>(adminModelsQuery().queryKey, {
+    currency: "USD",
+    providers: [
+      {
+        plugin: MODEL_EXT,
+        provider: MODEL_EXT,
+        status: "ok",
+        models: [
+          {
+            id: "polaris-3",
+            displayName: "Polaris 3",
+            contextWindow: 128_000,
+            parameters: [],
+            capabilities: { tools: true, vision: true, reasoning: true },
+          },
+          {
+            id: "polaris-mini",
+            displayName: "Polaris Mini",
+            contextWindow: 32_000,
+            parameters: [],
+            disabled: true,
+            capabilities: { tools: true, vision: false, reasoning: false },
+          },
+        ],
+      },
+    ],
+    prices: [
+      {
+        provider: MODEL_EXT,
+        model: "polaris-3",
+        inputPerMTok: 2,
+        outputPerMTok: 8,
+        cacheReadPerMTok: null,
+        cacheWritePerMTok: null,
+      },
+    ],
+  });
+  const source: Marketplace = {
+    id: "official",
+    name: "Capybara",
+    url: "https://market.example.com/index.json",
+    form: "http",
+    ref: null,
+    lastCommit: null,
+    mirrors: [],
+    builtin: true,
+    enabled: true,
+    disabledByConfig: false,
+    hasToken: false,
+    username: null,
+    managed: null,
+    lastRefreshedAt: RECENT,
+    lastStatus: "ok",
+    lastError: null,
+    entryCount: 2,
+  };
+  qc.setQueryData(marketplacesQuery().queryKey, { items: [source], offline: false });
+  const first: MarketplaceEntry = {
+    sourceId: "official",
+    sourceName: source.name,
+    name: MODEL_EXT,
+    version: "1.2.0",
+    summary: {
+      en: "Models for general purpose and reasoning tasks.",
+      zh: "为通用任务与推理任务提供模型。",
+    },
+    displayName: { en: "Polaris Models", zh: "北辰模型" },
+    minKernel: null,
+    homepage: null,
+    permissions: { keys: ["provides:model-provider@2"], sensitive: [] },
+    source: { npm: { package: "@example/polaris-models", version: "1.2.0", integrity: "fixture" } },
+    compatible: true,
+    importable: true,
+    adopted: { itemId: MODEL_ITEM, versions: ["1.2.0"] },
+    newerAvailable: false,
+    contentChanged: false,
+    icon: PLUGIN_ICON_FIXTURE,
+  };
+  qc.setQueryData(marketplaceEntriesQuery("", "").queryKey, {
+    items:
+      page === "marketplace"
+        ? [
+            first,
+            {
+              ...first,
+              name: "jina",
+              displayName: { en: "Jina Web", zh: "Jina 网页工具" },
+              summary: { en: "Search and read web pages.", zh: "搜索和读取网页。" },
+              permissions: {
+                keys: ["provides:web-search@1", "provides:web-fetch@1"],
+                sensitive: [],
+              },
+              adopted: null,
+              icon: null,
+            },
+          ]
+        : [],
+  });
+}
+
 function seededSuper(page: SuperAdminPage): QueryClient {
   const qc = seeded();
   qc.setQueryData(meQuery().queryKey, SUPER_ME);
@@ -733,6 +906,7 @@ function seededSuper(page: SuperAdminPage): QueryClient {
   qc.setQueryData(browserKillQuery(MODEL_EXT, browserKillReport.id).queryKey, browserKillReport);
   qc.setQueryData(channelSummaryQuery(SLACK).queryKey, SLACK_CHANNEL_SUMMARY);
   qc.setQueryData(platformDirectoryOrgsQuery(SLACK).queryKey, SLACK_DIRECTORY_ORGS);
+  if (CAPABILITY_PAGES.includes(page)) seedCapabilityPages(qc, page);
   return qc;
 }
 
@@ -754,6 +928,16 @@ const ROUTE: Record<SuperAdminPage, string> = {
   "slack-login-sheet": "/admin/settings",
   audit: "/admin/audit",
   orgs: "/admin/orgs",
+  "extensions-list": "/admin/plugins/extensions",
+  marketplace: "/admin/marketplace",
+  "marketplace-sources": "/admin/marketplace/sources",
+  "capability-models": "/admin/capabilities/models",
+  "capability-model-detail": `/admin/capabilities/models/${MODEL_EXT}`,
+  "capability-web-tools": "/admin/capabilities/web-tools",
+  "capability-directory": "/admin/capabilities/directory",
+  "capability-login": "/admin/capabilities/login-methods",
+  push: "/admin/push",
+  storage: "/admin/storage",
 };
 
 function Page({ page }: { page: SuperAdminPage }) {
@@ -796,6 +980,26 @@ function Page({ page }: { page: SuperAdminPage }) {
       return <AdminAuditView initial={AUDIT_FILTERED} />;
     case "orgs":
       return <AdminOrgsView initial={ORGS_PAGE} />;
+    case "extensions-list":
+      return <PlatformExtensions />;
+    case "marketplace":
+      return <MarketplaceView sourceId="" q="" />;
+    case "marketplace-sources":
+      return <SourcesView />;
+    case "capability-models":
+      return <AdminModelsView />;
+    case "capability-model-detail":
+      return <AdminModelProviderView plugin={MODEL_EXT} />;
+    case "capability-web-tools":
+      return <PlatformWebToolsView initial="search" />;
+    case "capability-directory":
+      return <PlatformProvidersView section="directory" />;
+    case "capability-login":
+      return <PlatformLoginMethodsView />;
+    case "push":
+      return <PushView />;
+    case "storage":
+      return <PlatformStorageView />;
   }
 }
 

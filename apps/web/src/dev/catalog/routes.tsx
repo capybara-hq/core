@@ -114,6 +114,16 @@ export const PAGE_ROUTES = [
   "pages/platform-audit",
   // the orgs table: a head without tabs whose search stands alone above the table
   "pages/platform-orgs",
+  "pages/platform-extensions-list",
+  "pages/platform-marketplace",
+  "pages/platform-marketplace-sources",
+  "pages/platform-capability-models",
+  "pages/platform-capability-model-detail",
+  "pages/platform-capability-web-tools",
+  "pages/platform-capability-directory",
+  "pages/platform-capability-login",
+  "pages/platform-push",
+  "pages/platform-storage",
   // the collab plugin redesign prototype (`collab-prototype.tsx`), no visual spec
   "pages/collab-projects",
   "pages/collab-project",

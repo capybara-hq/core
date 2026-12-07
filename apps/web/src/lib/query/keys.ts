@@ -850,6 +850,10 @@ export const keys = {
       platformTheme: (): readonly unknown[] => [...all, "platformTheme"],
       /** The providers with their models and the price table. */
       adminModels: (): readonly unknown[] => [...all, "adminModels"],
+      /** Stored and effective default providers for platform-selected extension points. */
+      platformPointDefaults: (): readonly unknown[] => [...all, "capabilityProviders", "defaults"],
+      /** Registration of the selected object store on the answering replica. */
+      storageStatus: (): readonly unknown[] => [...all, "capabilityProviders", "storageStatus"],
       /** The purposes' deployment defaults. */
       adminPurposes: (): readonly unknown[] => [...all, "adminPurposes"],
       /** The deployment's extensions (with the drain time limit). */

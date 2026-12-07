@@ -11,6 +11,7 @@ import {
   dayIn,
   rangeBounds,
 } from "../automation-calendar";
+import type { CapabilityProviderView } from "../capability-policy";
 import { canReadOrgSurface } from "../capability-routes";
 import {
   type CatalogItem,
@@ -39,6 +40,10 @@ import { INVITES_PREFIX, MEMBER_BLANK, myRole, type OrgRole, roleAtLeast } from 
 import { canEditAgent } from "../org-settings";
 import { NO_FILTERS, pagedArgsOf, pagedUrlOf } from "../paged-url";
 import { targetApprovalScope } from "../permission-review";
+import {
+  PLATFORM_PROVIDER_POINTS,
+  platformCapabilitySection,
+} from "../platform-capability-sections";
 import { libraryDraftFileIds } from "../routes";
 import type { Me } from "../session";
 import {
@@ -117,6 +122,11 @@ import {
   eventSourcesQuery,
   grantableToolsQuery,
 } from "./automations";
+import {
+  platformCapabilityQuery,
+  platformPointDefaultsQuery,
+  platformStorageQuery,
+} from "./capability-admin";
 import { orgCatalogItemQuery, orgCatalogQuery, orgMarketplaceEntriesQuery } from "./catalog";
 import {
   channelQuery,
@@ -381,6 +391,16 @@ async function prefetchPlatformExtensionTab(
  * Every `page.tsx` under `app/(app)` and `app/(auth)`, one entry each (a test walks the app dir).
  * Patterns are string literals: the query checks read them statically.
  */
+function platformModelCapabilityQueries() {
+  return [
+    q(adminModelsQuery()),
+    q(adminPurposesQuery()),
+    q(adminExtensionsQuery()),
+    q(marketplaceEntriesQuery("", "")),
+    q(platformCapabilityQuery("model-provider")),
+  ];
+}
+
 const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/account/connections",
@@ -529,6 +549,87 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     pattern: "/admin/inbox",
     // Super admins (no org needed): what waits on the platform.
     queries: ({ me }) => (superAdmin(me) ? [q(adminInboxQuery())] : []),
+  },
+  {
+    pattern: "/admin/capabilities",
+    queries: ({ me }) => (superAdmin(me) ? platformModelCapabilityQueries() : []),
+  },
+  {
+    pattern: "/admin/capabilities/models/[plugin]",
+    queries: ({ me }) =>
+      superAdmin(me)
+        ? [q(adminModelsQuery()), q(adminExtensionsQuery()), q(adminPurposesQuery())]
+        : [],
+  },
+  {
+    pattern: "/admin/capabilities/[section]",
+    queries: ({ me, params, search }) => {
+      const section = platformCapabilitySection(params.section);
+      if (!superAdmin(me) || section === undefined) return [];
+      if (section === "models") return platformModelCapabilityQueries();
+      if (section === "loginMethods") return [q(loginSourcesQuery())];
+      if (section === "webTools")
+        return [
+          q(platformCapabilityQuery(search.get("tab") === "fetch" ? "web-fetch" : "web-search")),
+          q(platformPointDefaultsQuery()),
+          q(adminExtensionsQuery()),
+        ];
+      return [
+        q(platformCapabilityQuery(PLATFORM_PROVIDER_POINTS[section])),
+        q(adminExtensionsQuery()),
+      ];
+    },
+    // biome-ignore lint/suspicious/noThenProperty: RouteEntry's dependent prefetch step
+    then: async ({ me, params }, qc) => {
+      if (!superAdmin(me)) return;
+      const section = platformCapabilitySection(params.section);
+      if (section !== "channels" && section !== "directory") return;
+      const point = PLATFORM_PROVIDER_POINTS[section];
+      const read = (extension: string) =>
+        section === "channels"
+          ? q(channelSummaryQuery(extension))
+          : q(platformDirectoryOrgsQuery(extension));
+      const providers =
+        qc.getQueryData<{ providers: CapabilityProviderView[] }>(
+          platformCapabilityQuery(point).queryKey,
+        )?.providers ?? [];
+      await Promise.all(
+        providers.map(({ extension }) => qc.prefetchQuery({ ...read(extension), retry: false })),
+      );
+    },
+  },
+  {
+    pattern: "/admin/marketplace",
+    queries: ({ me, search }) =>
+      superAdmin(me)
+        ? [
+            q(
+              marketplaceEntriesQuery(search.get("sourceId") ?? "", (search.get("q") ?? "").trim()),
+            ),
+            q(marketplacesQuery()),
+          ]
+        : [],
+  },
+  {
+    pattern: "/admin/marketplace/sources",
+    queries: ({ me }) => (superAdmin(me) ? [q(marketplacesQuery())] : []),
+  },
+  {
+    pattern: "/admin/plugins/extensions",
+    queries: ({ me }) =>
+      superAdmin(me) ? [q(adminExtensionsQuery()), q(catalogItemsQuery())] : [],
+  },
+  {
+    pattern: "/admin/push",
+    queries: ({ me }) =>
+      superAdmin(me)
+        ? [q(platformCapabilityQuery("push-provider")), q(adminExtensionsQuery())]
+        : [],
+  },
+  {
+    pattern: "/admin/storage",
+    queries: ({ me }) =>
+      superAdmin(me) ? [q(platformStorageQuery()), q(adminExtensionsQuery())] : [],
   },
   {
     pattern: "/admin/models",
