@@ -138,6 +138,8 @@ export class KernelConfigService {
   private current: KernelConfig;
   private readonly env: NodeJS.ProcessEnv;
   private readonly listeners = new Set<ConfigChangeListener>();
+  /** The fallbacks of the config in use: see {@link configFallbacks}. */
+  private fallbacks: readonly string[];
 
   constructor(
     @Inject(KERNEL_CONFIG_INPUT) input: KernelConfigInput,
@@ -150,19 +152,30 @@ export class KernelConfigService {
     this.env = input.env ?? process.env;
     log.setLevel(input.config.log.level);
     log.addSecrets(secretValues(KernelConfigSchema, input.config));
-    this.warnFallbacks();
+    this.fallbacks = this.takeFallbacks();
   }
 
   /**
    * Fields whose invalid value fell back (capacity to its preset, `metrics.*` to its default) and
    * unknown capacity keys that were dropped while the config was parsed: never fatal, never
-   * silent. Logged at startup and after each reload that produced any.
+   * silent. Logged at startup and after each reload that produced any; returned sorted.
    */
-  private warnFallbacks(): void {
-    const keys = takeConfigFallbacks();
+  private takeFallbacks(): string[] {
+    const keys = takeConfigFallbacks().sort();
     if (keys.length > 0) {
       this.log.warn("invalid config values fell back to their preset or default", { keys });
     }
+    return keys;
+  }
+
+  /**
+   * The dotted paths of this replica's config in use whose invalid value fell back to the preset
+   * or the default, and unknown capacity keys that were dropped, sorted (#1466): the startup
+   * config's, replaced by each reload that is applied (a rejected reload keeps the config and
+   * these). The admin health page and `capybara config check` show them.
+   */
+  configFallbacks(): readonly string[] {
+    return this.fallbacks;
   }
 
   get(): KernelConfig {
@@ -202,11 +215,11 @@ export class KernelConfigService {
     try {
       next = resolveConfig(raw, this.env, this.current);
     } catch (e) {
+      this.takeFallbacks();
       log.error("config reload rejected; keeping current config", { error: errMsg(e) });
       return;
-    } finally {
-      this.warnFallbacks();
     }
+    this.fallbacks = this.takeFallbacks();
     log.addSecrets(secretValues(KernelConfigSchema, next));
     const changed = changedPaths(KernelConfigSchema, this.current, next);
     if (changed.length === 0) return;

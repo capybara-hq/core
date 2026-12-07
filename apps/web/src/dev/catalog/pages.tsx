@@ -183,6 +183,7 @@ const QUEUE = (name: string, over: Partial<AdminHealthQueue> = {}): AdminHealthQ
 const HEALTH: AdminHealth = {
   retentionBlockers: [],
   privateEndpointGaps: [],
+  configFallbacks: [],
   kernel: { version: "0.1.0" },
   replicas: [
     { id: "kernel-7f9c2", roles: ["api"], version: "0.1.0", startedAt: T, httpReplicaId: "a" },

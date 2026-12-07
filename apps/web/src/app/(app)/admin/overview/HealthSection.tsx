@@ -158,6 +158,9 @@ export function HealthSection({ poll = true }: { poll?: boolean }) {
         )}
       </Subsection>
       <ConnectionsGroup health={health} t={t} />
+      {health.configFallbacks && health.configFallbacks.length > 0 && (
+        <ConfigFallbacks keys={health.configFallbacks} t={t} />
+      )}
       {health.privateEndpointGaps && health.privateEndpointGaps.length > 0 && (
         <PrivateEndpointGaps gaps={health.privateEndpointGaps} t={t} />
       )}
@@ -165,6 +168,20 @@ export function HealthSection({ poll = true }: { poll?: boolean }) {
         <RetentionBlockers rows={health.retentionBlockers} t={t} />
       )}
     </OverviewSection>
+  );
+}
+
+/** Config values of this replica that were invalid and fell back to the preset or default. */
+function ConfigFallbacks({ keys, t }: { keys: string[]; t: T }) {
+  return (
+    <Subsection title={t("configFallbacks.title")} variant="divided">
+      <Stack gap={8}>
+        <Text tone="warn" icon="circle-alert">
+          {t("configFallbacks.hint")}
+        </Text>
+        <CodeBlock text={keys.join("\n")} copyable />
+      </Stack>
+    </Subsection>
   );
 }
 

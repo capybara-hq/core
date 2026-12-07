@@ -4668,6 +4668,10 @@
           "worker": "worker",
           "gateway": "gateway"
         },
+        "configFallbacks": {
+          "title": "Invalid config values",
+          "hint": "These config values are invalid, so this replica fell back to the preset or default for them (an unknown capacity key is ignored). Fix them in the config file or Nacos; capybara config check lists them before a deploy."
+        },
         "privateEndpoints": {
           "title": "Private endpoints",
           "kind": {

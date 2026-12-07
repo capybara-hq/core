@@ -56,6 +56,7 @@ export type Command =
   | { command: "plugins-list" }
   | { command: "plugins-import"; target: string; yes: boolean }
   | { command: "secrets-rewrap" }
+  | { command: "config-check" }
   | {
       command: "doctor-isolation";
       /** Options forwarded verbatim to `docker/isolation-host/setup.sh precheck`. */
@@ -157,6 +158,10 @@ export const USAGE = `Usage:
                                                key in masterKeyPrevious with masterKey (in
                                                batches; a re-run does nothing); prints counts,
                                                never a key. See docs/deploy/README.md
+  capybara config check                        Load the config as start does (file or Nacos, plus
+                                               the environment), without the database or Redis;
+                                               exit 1 if it is invalid or a value fell back to
+                                               its preset or default (each path is listed)
   capybara doctor isolation [--compose-dir <dir>] [--pg-socket <path>] [--pg-container <name>]
                          [--bundled-postgres] [--any-os] [...]
                                                Run the read-only host isolation precheck
@@ -410,6 +415,17 @@ export function parseCli(argv: string[]): Command {
       if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
     }
     return { command: "secrets-rewrap" };
+  }
+  if (command === "config") {
+    const [sub, ...extra] = rest;
+    if (sub === undefined) throw new UsageError("missing config command (expected check)");
+    if (sub !== "check") throw new UsageError(`unknown config command "${sub}"`);
+    if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
+    if (v.role !== undefined) throw new UsageError("--role is only valid for start");
+    for (const opt of ADMIN_CREATE_OPTIONS) {
+      if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
+    }
+    return { command: "config-check" };
   }
   if (command === "admin") {
     const [sub, ...extra] = rest;

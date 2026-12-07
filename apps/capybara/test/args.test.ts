@@ -116,6 +116,15 @@ describe("parseCli", () => {
     expect(() => parseCli(["admin", "grant", "a", "--yes"])).toThrow(UsageError);
   });
 
+  it("config check takes no argument or option", () => {
+    expect(parseCli(["config", "check"])).toEqual({ command: "config-check" });
+    expect(() => parseCli(["config"])).toThrow(/missing config command/);
+    expect(() => parseCli(["config", "show"])).toThrow(/unknown config command "show"/);
+    expect(() => parseCli(["config", "check", "x"])).toThrow(/unexpected argument "x"/);
+    expect(() => parseCli(["config", "check", "--yes"])).toThrow(/--yes is only valid/);
+    expect(() => parseCli(["config", "check", "--role", "api"])).toThrow(/only valid for start/);
+  });
+
   it("secrets rewrap takes no argument or option", () => {
     expect(parseCli(["secrets", "rewrap"])).toEqual({ command: "secrets-rewrap" });
     expect(() => parseCli(["secrets"])).toThrow(/missing secrets command/);

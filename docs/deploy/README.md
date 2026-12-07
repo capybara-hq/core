@@ -319,6 +319,15 @@ services:
 
 Compose merges these entries into each service's existing `environment`.
 
+An invalid value of a field that has a preset or a default (`extensionHost.capacity.*`,
+`metrics.*`) does not stop the kernel: it falls back and logs a warning, and the admin overview's
+health section lists the paths. To check a config before a deploy, run the same check without the
+database or Redis; it exits 1 when the config is invalid or a value fell back, and lists each path:
+
+```sh
+docker compose run --rm --no-deps api node /app/bin/capybara.mjs config check
+```
+
 ## Prepare separate PostgreSQL logins
 
 Docker Compose runs split roles with `db.rls` enforce by default: the quickstart's `.env` holds

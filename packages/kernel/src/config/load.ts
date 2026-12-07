@@ -1,6 +1,7 @@
 import { webhookBaseUrlProblem } from "../channels/webhook-url.js";
 import { privateEndpointEngineProblem } from "../net/private-endpoints.js";
 import { autoApproveRefusal, isOfficialImage } from "./auto-approve.js";
+import { takeConfigFallbacks } from "./capacity-presets.js";
 import { envOverrides } from "./env.js";
 import { fileSource } from "./file-source.js";
 import { createNacosSource, type NacosSourceOptions } from "./nacos-source.js";
@@ -171,6 +172,25 @@ export function resolveConfig(
 /** 选来源 → 深合并环境变量覆盖（优先级最高）→ 校验。 */
 export async function loadConfig(env: NodeJS.ProcessEnv): Promise<KernelConfig> {
   return resolveConfig(await selectConfigSource(env).load(), env);
+}
+
+/**
+ * `capybara config check` (#1466): loads the config as {@link loadConfig} does (the config source
+ * the environment selects, file or Nacos, with the environment overrides), read-only. Throws a
+ * {@link ConfigError} for an invalid config (the kernel would not start); otherwise returns the
+ * source and the sorted dotted paths whose invalid value fell back to the preset or the default
+ * (and unknown capacity keys that were dropped): the kernel starts, but not with what was written.
+ */
+export async function checkConfig(
+  env: NodeJS.ProcessEnv,
+): Promise<{ source: "file" | "nacos"; fallbacks: string[] }> {
+  takeConfigFallbacks();
+  try {
+    await loadConfig(env);
+    return { source: configSourceKind(env), fallbacks: takeConfigFallbacks().sort() };
+  } finally {
+    takeConfigFallbacks();
+  }
 }
 
 /**
