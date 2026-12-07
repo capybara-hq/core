@@ -114,50 +114,47 @@ function estimateOf(f: EvalFixture): number {
   return "skip" in out ? 0 : out.estimate;
 }
 
-describe("in-context boundary eval fixtures", () => {
+// Keep each large synthetic conversation in its own case, with its seed in the test name.
+describe.each(EVAL_SEEDS)("in-context boundary eval fixtures, seed %i", (seed) => {
   it("plants every codeword on its side of the plan's boundary and builds every request", () => {
-    for (const seed of EVAL_SEEDS) {
-      const f = fixture(seed);
-      const plan = evalPlan(f);
-      expect(plan, `seed ${seed}`).not.toBeNull();
-      const covers = plan?.coversUpToSeq ?? 0;
-      const firstKept = f.events.find((e) => e.type === "user_message" && e.seq > covers);
-      expect(firstKept?.seq, `seed ${seed}: boundary`).toBe(f.firstKeptSeq);
-      expect(Object.keys(f.codeSeqs).sort()).toEqual([...f.headCodes, ...f.tailCodes].sort());
-      for (const code of f.headCodes) expect(f.codeSeqs[code], code).toBeLessThanOrEqual(covers);
-      for (const code of f.tailCodes) expect(f.codeSeqs[code], code).toBeGreaterThan(covers);
-      for (const code of f.headCodes) expect(plan?.transcript).toContain(code);
-      for (const code of f.tailCodes) expect(plan?.transcript).not.toContain(code);
+    const f = fixture(seed);
+    const plan = evalPlan(f);
+    expect(plan, `seed ${seed}`).not.toBeNull();
+    const covers = plan?.coversUpToSeq ?? 0;
+    const firstKept = f.events.find((e) => e.type === "user_message" && e.seq > covers);
+    expect(firstKept?.seq, `seed ${seed}: boundary`).toBe(f.firstKeptSeq);
+    expect(Object.keys(f.codeSeqs).sort()).toEqual([...f.headCodes, ...f.tailCodes].sort());
+    for (const code of f.headCodes) expect(f.codeSeqs[code], code).toBeLessThanOrEqual(covers);
+    for (const code of f.tailCodes) expect(f.codeSeqs[code], code).toBeGreaterThan(covers);
+    for (const code of f.headCodes) expect(plan?.transcript).toContain(code);
+    for (const code of f.tailCodes) expect(plan?.transcript).not.toContain(code);
 
-      const out = inContextOut(f, "marked", false);
-      if ("skip" in out) throw new Error(`seed ${seed}: skipped: ${out.skip}`);
-      expect(out.estimate, `seed ${seed}: size`).toBeGreaterThanOrEqual(60_000);
-      expect(out.estimate, `seed ${seed}: size`).toBeLessThanOrEqual(150_000);
-      // the instruction (the anchor quote included) names no codeword
-      const last = out.request.messages.at(-1);
-      const instruction = last?.role === "user" ? last.content.at(-1) : undefined;
-      expect(instruction?.type === "text" && /ZQ-/.test(instruction.text)).toBe(false);
-    }
+    const out = inContextOut(f, "marked", false);
+    if ("skip" in out) throw new Error(`seed ${seed}: skipped: ${out.skip}`);
+    expect(out.estimate, `seed ${seed}: size`).toBeGreaterThanOrEqual(60_000);
+    expect(out.estimate, `seed ${seed}: size`).toBeLessThanOrEqual(150_000);
+    // the instruction (the anchor quote included) names no codeword
+    const last = out.request.messages.at(-1);
+    const instruction = last?.role === "user" ? last.content.at(-1) : undefined;
+    expect(instruction?.type === "text" && /ZQ-/.test(instruction.text)).toBe(false);
   });
 
   it('gives both "all" forms the same span: every event, every codeword, no kept tail', () => {
-    for (const seed of EVAL_SEEDS) {
-      const f = fixture(seed);
-      const all = evalPlan(f, 0);
-      const lastSeq = Math.max(...f.events.map((e) => e.seq));
-      expect(all?.coversUpToSeq, `seed ${seed}`).toBe(lastSeq);
-      for (const code of [...f.headCodes, ...f.tailCodes]) expect(all?.transcript).toContain(code);
-      for (const retry of [false, true]) {
-        const req = requests(f, "all", retry);
-        const text = JSON.stringify(req.inContext.messages);
-        for (const code of [...f.headCodes, ...f.tailCodes]) expect(text).toContain(code);
-        const noted = (m: ModelRequest["messages"][number] | undefined) => {
-          const b = m?.role === "user" ? m.content.at(-1) : undefined;
-          return b?.type === "text" && b.text.includes("output token limit");
-        };
-        expect(noted(req.inContext.messages.at(-1))).toBe(retry);
-        expect(noted(req.transcript.messages[0])).toBe(retry);
-      }
+    const f = fixture(seed);
+    const all = evalPlan(f, 0);
+    const lastSeq = Math.max(...f.events.map((e) => e.seq));
+    expect(all?.coversUpToSeq, `seed ${seed}`).toBe(lastSeq);
+    for (const code of [...f.headCodes, ...f.tailCodes]) expect(all?.transcript).toContain(code);
+    for (const retry of [false, true]) {
+      const req = requests(f, "all", retry);
+      const text = JSON.stringify(req.inContext.messages);
+      for (const code of [...f.headCodes, ...f.tailCodes]) expect(text).toContain(code);
+      const noted = (m: ModelRequest["messages"][number] | undefined) => {
+        const b = m?.role === "user" ? m.content.at(-1) : undefined;
+        return b?.type === "text" && b.text.includes("output token limit");
+      };
+      expect(noted(req.inContext.messages.at(-1))).toBe(retry);
+      expect(noted(req.transcript.messages[0])).toBe(retry);
     }
   });
 });
