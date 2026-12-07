@@ -63,6 +63,9 @@ Rules that the schema cannot show:
   tables are listed on the migration declaration. Overlapping rows are invalid.
   The packer retains the inline declarations, and the catalog derives the reviewed keys.
   Missing purposes are warnings during rollout.
+- `permissions.silentTools` lists registered tool names that need to run without asking.
+  Every name must also appear in `permissions.tools` and have a bilingual purpose via
+  `value` or `covers`. The super admin reviews each name as a separate sensitive permission.
 - `permissions.fullAccess.rawEgress` uses the same `{ purpose: { zh, en } }` form.
   Legacy kernels on the current approval path refuse a package that declares full access.
 - `permissions.net.privateEndpoints: [{ alias, purpose: { zh, en } }]` names the
