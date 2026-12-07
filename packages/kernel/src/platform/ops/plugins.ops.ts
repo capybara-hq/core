@@ -11,8 +11,7 @@ import { PlatformPluginUpdater } from "../../catalog/plugin-upgrade.js";
 import { OrgExtensionConfigs, type OrgExtensionView } from "../../extensions/org-config.js";
 import { ExtensionAvailability } from "../../extensions/unavailable.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
-import type { ErrorRole } from "../errors.js";
-import { defineOperation } from "../operation.js";
+import { defineOperation, type OperationContext } from "../operation.js";
 import { PlatformOperations } from "../registry.js";
 import { viaAgent } from "./errors.js";
 import { assertNotOtherOrgs, otherOrgItems } from "./other-orgs.js";
@@ -50,20 +49,13 @@ export const needsOrgConfig = (extension: string): string =>
 /** The English name of a plugin as next steps and messages name it. */
 const enName = (i: OrgCatalogItem): string => localized(i.displayName, i.name).en;
 
-/** The item with the reason its extension stopped loading (state unchanged), when it has one. */
-const withStopped = (
-  i: OrgCatalogItem,
-  stopped: ReadonlyMap<string, PluginUnavailableReason>,
-): OrgCatalogItem => {
-  const reason = i.reason ?? stopped.get(i.name);
-  return reason === undefined ? i : { ...i, reason };
-};
+type BlockerView = ReturnType<typeof unavailableFields>;
 
 /**
  * An org's view of a plugin (`plugins.get`): the state, and when unavailable the reason and the
  * actor's next step (spec §14.2 problem 4: one call decides it).
  */
-const brief = (i: OrgCatalogItem, role: ErrorRole) => ({
+const brief = (i: OrgCatalogItem, blocker: BlockerView | undefined) => ({
   id: i.id,
   name: i.name,
   displayName: i.displayName,
@@ -71,7 +63,7 @@ const brief = (i: OrgCatalogItem, role: ErrorRole) => ({
   scope: i.scope,
   state: i.state,
   ...(i.setup !== undefined && { setup: i.setup }),
-  ...unavailableFields(i.reason, enName(i), role),
+  ...blocker,
   switchable: i.switchable,
   builtin: i.builtin,
   notDeployed: i.notDeployed,
@@ -83,12 +75,12 @@ const brief = (i: OrgCatalogItem, role: ErrorRole) => ({
 });
 
 /** A plugin as `plugins.list` shows it: a compact row; the rest comes from `plugins.get`. */
-const row = (i: OrgCatalogItem, role: ErrorRole) => ({
+const row = (i: OrgCatalogItem, blocker: BlockerView | undefined) => ({
   id: i.id,
   name: i.name,
   state: i.state,
   ...(i.setup !== undefined && { setup: i.setup }),
-  ...unavailableFields(i.reason, enName(i), role),
+  ...blocker,
   displayName: i.displayName,
   switchable: i.switchable,
   request: i.request,
@@ -144,12 +136,39 @@ export class PluginsOperations implements OnModuleInit {
     return out;
   }
 
+  /** Deployment blockers are visible to org admins even when the error audience differs. */
+  private async readBlockers(
+    items: readonly OrgCatalogItem[],
+    ctx: OperationContext,
+  ): Promise<Map<string, BlockerView>> {
+    const manage = await this.orgCatalog.isOrgAdmin(ctx.orgId, ctx.actorAccountId);
+    const [role, stopped] = manage
+      ? await Promise.all([roleFor(this.kdb.db, ctx), this.stopped(items)])
+      : (["member", new Map<string, PluginUnavailableReason>()] as const);
+    return new Map(
+      items.map((item) => {
+        const reason = manage
+          ? (item.reason ?? stopped.get(item.name))
+          : item.reason === "plugin_disabled"
+            ? item.reason
+            : undefined;
+        const blocker =
+          reason !== undefined
+            ? unavailableFields(reason, enName(item), role)
+            : item.state === "unavailable"
+              ? { next: "Ask an org admin to check this plugin." }
+              : {};
+        return [item.id, blocker];
+      }),
+    );
+  }
+
   onModuleInit(): void {
     this.registry.register([
       defineOperation({
         id: "plugins.list",
         description:
-          "List the plugins this org can see, one compact row each: the state here (on, off, needs_config, unavailable, not_offered), why an unavailable one cannot be used (reason) and your next step (next; an installed plugin whose extension stopped running keeps its state and carries them too), whether an org admin can switch it, and the org's pending request. Details come from plugins.get. Pages by 50: pass the returned next as params.cursor.",
+          "List the plugins this org can see, one compact row each: the state here (on, off, needs_config, unavailable, not_offered), an unavailable plugin’s next step (next), and org-admin diagnostics when its extension has stopped (reason), whether an org admin can switch it, and the org's pending request. Details come from plugins.get. Pages by 50: pass the returned next as params.cursor.",
         input: z.object({ cursor: Cursor.optional() }).strict(),
         example: {},
         authz: { orgAction: "catalog.read" },
@@ -157,13 +176,10 @@ export class PluginsOperations implements OnModuleInit {
         extras: ["cursor"],
         confirm: "read",
         run: async (input, ctx) => {
-          const [all, role] = await Promise.all([
-            this.orgCatalog.list(ctx.orgId, ctx.actorAccountId),
-            roleFor(this.kdb.db, ctx),
-          ]);
-          const stopped = await this.stopped(all);
+          const items = await this.orgCatalog.list(ctx.orgId, ctx.actorAccountId);
+          const blockers = await this.readBlockers(items, ctx);
           return pageOf(
-            all.map((i) => row(withStopped(i, stopped), role)),
+            items.map((item) => row(item, blockers.get(item.id))),
             startOf(input.cursor),
             PAGE,
           );
@@ -172,7 +188,7 @@ export class PluginsOperations implements OnModuleInit {
       defineOperation({
         id: "plugins.get",
         description:
-          "Read one plugin as this org sees it: its state (with the reason and your next step when it is unavailable, or installed but its extension stopped running), extension, connector templates (presets only, never credentials), dependencies, skills and agent templates.",
+          "Read one plugin as this org sees it: its state (with your next step when unavailable and the deployment blocker for org admins), extension, connector templates (presets only, never credentials), dependencies, skills and agent templates.",
         input: z.object({ itemId: ItemId }).strict(),
         example: { itemId: "3f1c2a9e-5b7d-4e21-9c0a-1d2e3f4a5b6c" },
         authz: { orgAction: "catalog.read" },
@@ -182,11 +198,9 @@ export class PluginsOperations implements OnModuleInit {
           { code: "catalog.item_not_found", next: "Check the plugin id with plugins.list." },
         ],
         run: async (input, ctx) => {
-          const [d, role] = await Promise.all([
-            this.orgCatalog.detail(ctx.orgId, ctx.actorAccountId, input.itemId),
-            roleFor(this.kdb.db, ctx),
-          ]);
-          return { ...d, item: brief(withStopped(d.item, await this.stopped([d.item])), role) };
+          const d = await this.orgCatalog.detail(ctx.orgId, ctx.actorAccountId, input.itemId);
+          const blockers = await this.readBlockers([d.item], ctx);
+          return { ...d, item: brief(d.item, blockers.get(d.item.id)) };
         },
       }),
       defineOperation({
@@ -340,7 +354,10 @@ export class PluginsOperations implements OnModuleInit {
               ? configStillNeeded(r.item, await this.extensions.list(ctx.orgId))
               : null;
             return {
-              item: brief(r.item, await roleFor(this.kdb.db, ctx)),
+              item: brief(
+                r.item,
+                unavailableFields(r.item.reason, enName(r.item), await roleFor(this.kdb.db, ctx)),
+              ),
               ...(configNeeded !== null && { configNeeded }),
             };
           }

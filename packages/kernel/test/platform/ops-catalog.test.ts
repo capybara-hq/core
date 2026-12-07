@@ -891,22 +891,79 @@ describe("an extension waiting for its deployment config", () => {
     expect(p?.denyReason).not.toContain("apiKey");
   });
 
-  it("a member reads the reason and asks an org admin: no admin console path, no field names", async () => {
-    for (const id of ["plugins.list"]) {
-      const out = (await run(id, {}, ctxOf(env.memId))) as { items: Row[] };
-      const row = out.items.find((r) => r.id === itemId);
-      expect(row).toMatchObject({ state: "unavailable", reason: "needs_deployment_config" });
-      expect(row?.next).toContain("org admin");
-      expect(JSON.stringify(row)).not.toContain("admin console");
-      expect(JSON.stringify(row)).not.toContain("apiKey");
-    }
-  });
+  async function installStoppedPackage() {
+    await setScope(env, itemId, "all");
+    const { latest_version } = await env.db
+      .selectFrom("catalog_items")
+      .select("latest_version")
+      .where("id", "=", itemId)
+      .executeTakeFirstOrThrow();
+    await env.db
+      .insertInto("plugin_installs")
+      .values({
+        id: randomUUID(),
+        org_id: env.orgId,
+        item_id: itemId,
+        version: latest_version,
+        status: "on",
+        installed_by: env.bossId,
+      })
+      .execute();
+  }
+
+  it.each(["list", "detail"] as const)(
+    "HTTP catalog diagnostics on %s stay org-admin-only",
+    async (view) => {
+      await installStoppedPackage();
+      const base = `/api/v1/orgs/${env.orgId}/catalog`;
+      const url = view === "detail" ? `${base}/${itemId}` : base;
+      for (const [caller, admin] of [
+        [env.boss, true],
+        [env.mem, false],
+      ] as const) {
+        const response = await caller({ method: "GET", url });
+        expect(response.statusCode, response.body).toBe(200);
+        const data = response.json() as { items?: Row[]; item?: Row };
+        const row = view === "detail" ? data.item : data.items?.find((item) => item.id === itemId);
+        expect(row).toMatchObject({ id: itemId, name: NAME, scope: "all", state: "unavailable" });
+        if (admin) expect(row).toHaveProperty("reason", "needs_deployment_config");
+        else expect(row).not.toHaveProperty("reason");
+      }
+    },
+  );
+
+  it.each(["list", "get"] as const)(
+    "Platform catalog diagnostics on plugins.%s stay org-admin-only",
+    async (view) => {
+      await installStoppedPackage();
+      const read = async (ctx: OperationContext) => {
+        const input = view === "get" ? { itemId } : {};
+        const data = (await run(`plugins.${view}`, input, ctx)) as { items?: Row[]; item?: Row };
+        return view === "get" ? data.item : data.items?.find((item) => item.id === itemId);
+      };
+      expect(await read(ctxOf(env.bossId))).toMatchObject({
+        id: itemId,
+        name: NAME,
+        state: "unavailable",
+        reason: "needs_deployment_config",
+      });
+      for (const errorRole of ["member", "superAdmin"] as const) {
+        const row = await read({ ...ctxOf(env.memId), errorRole });
+        expect(row).toMatchObject({ id: itemId, name: NAME, state: "unavailable" });
+        expect(row).not.toHaveProperty("reason");
+        expect(row?.next).toContain("org admin");
+        expect(JSON.stringify(row)).not.toContain("admin console");
+      }
+    },
+  );
 
   it("one call decides it: plugins.get carries the state, the reason and the role's next step", async () => {
     const asRoot = (await run("plugins.get", { itemId }, ctxOf(env.rootId))) as { item: Row };
     expect(asRoot.item).toMatchObject({ state: "unavailable", reason: "needs_deployment_config" });
     expect(asRoot.item.next).toContain(ADMIN_PATH);
     const asMember = (await run("plugins.get", { itemId }, ctxOf(env.memId))) as { item: Row };
+    expect(asMember.item).toMatchObject({ state: "unavailable" });
+    expect(asMember.item).not.toHaveProperty("reason");
     expect(asMember.item.next).toContain("org admin");
     expect(asMember.item.next).not.toContain("admin console");
   });
