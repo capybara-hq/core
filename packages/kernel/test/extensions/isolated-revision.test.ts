@@ -106,6 +106,7 @@ async function fixture(
 ) {
   let current = true;
   let handler: ToolHandler | undefined;
+  let registered: ToolSpec | undefined;
   let setupCheck: SetupCheckDefinition | undefined;
   let queue: ((data: unknown) => unknown) | undefined;
   let source: TriggerSource | undefined;
@@ -116,7 +117,8 @@ async function fixture(
     log: createLogger("info", { write: (line) => logs.push(line) }),
     ledger: { add: () => {} },
     tools: {
-      register(_tool: ToolSpec, run: ToolHandler) {
+      register(tool: ToolSpec, run: ToolHandler) {
+        registered = tool;
         handler = run;
       },
     },
@@ -187,6 +189,7 @@ async function fixture(
       current = false;
     },
     tool: (meta = call) => handler?.({}, meta),
+    registered: () => registered,
     effective,
     queue: () => withOrgScope("org-a", () => queue?.({ job: "id" })),
     source: () => source,
@@ -209,16 +212,54 @@ beforeEach(() => {
 });
 
 it.each([
-  { name: "unreviewed" },
-  { annotations: { readOnlyHint: "false" } },
-  { annotations: { unknownHint: true } },
-  { defaultPolicy: "allow" },
-  { defaultPolicy: "not-a-policy" },
-  { annotations: { readOnlyHint: true } },
-])("refuses unreviewed or invalid tool metadata %j", async (change) => {
-  transport.register.mockResolvedValue([{ ...tool, spec: { ...spec, ...change } }]);
+  { change: { name: "unreviewed" }, rule: "tool not in permissions.tools" },
+  { change: { annotations: { readOnlyHint: "false" } }, rule: "schema spec.annotations" },
+  { change: { annotations: { unknownHint: true } }, rule: "schema spec.annotations" },
+  { change: { defaultPolicy: "not-a-policy" }, rule: "schema spec.defaultPolicy" },
+  { change: { inputSchema: { type: "string" } }, rule: "input schema outside the isolated subset" },
+])(
+  "refuses unreviewed or invalid tool metadata $change and logs the rule",
+  async ({ change, rule }) => {
+    transport.register.mockResolvedValue([{ ...tool, spec: { ...spec, ...change } }]);
+    const adapter = await fixture();
+    await expect(adapter.setup()).rejects.toMatchObject({ code: "refused" });
+    const line = adapter.logs.find((entry) => entry.includes("registration refused"));
+    expect(JSON.parse(line ?? "{}")).toMatchObject({
+      plugin: "isolated",
+      descriptor: "#0 tool",
+      rule: expect.stringContaining(rule),
+    });
+    // nothing the child chose is logged: not the tool name, not the callback id
+    expect(line).not.toContain("tool:check");
+  },
+);
+
+it("names a descriptor of an unknown kind by its index only", async () => {
+  transport.register.mockResolvedValue([tool, { kind: "secret-kind-org-a", id: "org-a-data" }]);
   const adapter = await fixture();
   await expect(adapter.setup()).rejects.toMatchObject({ code: "refused" });
+  const line = adapter.logs.find((entry) => entry.includes("registration refused")) ?? "";
+  expect(JSON.parse(line)).toMatchObject({ descriptor: "#1 unknown" });
+  expect(line).not.toContain("org-a");
+});
+
+// collab and todo (rc.181): review grants the name only, so the caller's administrator decides
+// silent invocation; such a tool is registered with ask instead of refusing the whole plugin
+it.each([
+  { change: { defaultPolicy: "allow" }, rule: "default_policy_allow" },
+  {
+    change: { defaultPolicy: "allow", annotations: { readOnlyHint: true } },
+    rule: "default_policy_allow",
+  },
+  { change: { annotations: { readOnlyHint: true } }, rule: "read_only_hint_without_ask" },
+])("registers a tool that asks to run silently with ask: $change", async ({ change, rule }) => {
+  transport.register.mockResolvedValue([{ ...tool, spec: { ...spec, ...change } }]);
+  const adapter = await fixture();
+  await adapter.setup();
+  expect(adapter.registered()).toMatchObject({ name: "check", defaultPolicy: "ask" });
+  const line = adapter.logs.find((entry) => entry.includes("default policy ask"));
+  expect(JSON.parse(line ?? "{}")).toMatchObject({ plugin: "isolated", tool: "check", rule });
+  await expect(adapter.tool()).resolves.toEqual({ content: [] });
 });
 
 it("keeps reviewed read-only hints when the tool explicitly requires approval", async () => {

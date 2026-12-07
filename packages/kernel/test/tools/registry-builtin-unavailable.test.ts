@@ -81,3 +81,34 @@ describe("BuiltinTool.specFor", () => {
     expect(specFor).not.toHaveBeenCalled();
   });
 });
+
+describe("extension tools of an isolated instance", () => {
+  it("are marked for untrusted input validation, in-process tools are not", async () => {
+    const tool = (plugin: string, isolated: boolean) => ({
+      plugin,
+      spec: { name: "run", description: "Run it.", inputSchema: { type: "object" } },
+      handler: async () => ({ content: [] }),
+      inflight: {} as never,
+      ...(isolated && { isolated: true as const }),
+    });
+    const registry = new ToolRegistry(
+      noRowsDb(),
+      {
+        tools: () => [tool("boxed", true), tool("local", false)],
+        enabledPlugins: async () => new Set(["boxed", "local"]),
+      },
+      { list: () => [] },
+      { list: () => [] },
+      { get: async () => ({ ok: true, config: {}, source: "platform" }) },
+      { offKeys: async () => new Set() },
+      { orgInputs: async () => new Map() },
+    );
+    const { tools } = await registry.forAgent(ORG_A, { ...def, source: "web" });
+    expect(
+      Object.fromEntries(tools.map((t) => [t.source.kind === "plugin" && t.source.plugin, t])),
+    ).toMatchObject({
+      boxed: { untrustedSchema: true },
+      local: expect.not.objectContaining({ untrustedSchema: true }),
+    });
+  });
+});

@@ -14,6 +14,7 @@ import {
   publisherProofMissing,
   publisherProofRefusal,
 } from "../../src/extensions/isolated/tier.js";
+import { validateInput } from "../../src/tools/validate.js";
 
 it("only trusts publisher evidence for the exact approved official version", () => {
   const integrity = `sha512-${Buffer.alloc(64).toString("base64")}`;
@@ -65,12 +66,6 @@ it("refuses executable or recursive tool schema features before kernel registrat
   expect(() =>
     assertIsolatedToolSchema({
       type: "object",
-      properties: { plain: { type: "string", pattern: "word" } },
-    }),
-  ).toThrow("Unsupported isolated extension tool schema");
-  expect(() =>
-    assertIsolatedToolSchema({
-      type: "object",
       properties: { nested: { $ref: "#" } },
     }),
   ).toThrow("Unsupported isolated extension tool schema");
@@ -80,6 +75,100 @@ it("refuses executable or recursive tool schema features before kernel registrat
       properties: { name: { type: "string", minLength: 1 } },
     }),
   ).not.toThrow();
+});
+
+const toolSchema = (field: unknown) => ({ type: "object", properties: { field } });
+
+it("accepts a primitive or structured type made nullable in a tool schema, in either order", () => {
+  for (const type of [
+    ["string", "null"],
+    ["null", "integer"],
+    ["object", "null"],
+  ]) {
+    expect(() => assertIsolatedToolSchema(toolSchema({ type }))).not.toThrow();
+  }
+  for (const type of [
+    ["string", "number"],
+    ["string", "null", "number"],
+    ["null", "null"],
+    "any",
+  ]) {
+    expect(() => assertIsolatedToolSchema(toolSchema({ type }))).toThrow(
+      "Unsupported isolated extension tool schema",
+    );
+  }
+  // the deployment config gate keeps its own subset
+  expect(() => isolatedDeploymentSchema(toolSchema({ type: ["string", "null"] }))).toThrow(
+    "Unsupported isolated extension config schema",
+  );
+});
+
+it("accepts numeric exclusive bounds in a tool schema", () => {
+  expect(() =>
+    assertIsolatedToolSchema(
+      toolSchema({ type: "number", exclusiveMinimum: 0, exclusiveMaximum: 720 }),
+    ),
+  ).not.toThrow();
+  // draft-04 boolean bounds are not a number
+  expect(() =>
+    assertIsolatedToolSchema(toolSchema({ type: "integer", exclusiveMinimum: true })),
+  ).toThrow("Unsupported isolated extension tool schema");
+  expect(() =>
+    isolatedDeploymentSchema(toolSchema({ type: "number", exclusiveMinimum: 0 })),
+  ).toThrow("Unsupported isolated extension config schema");
+});
+
+it("refuses a tool schema over the untrusted validation size instead of skipping validation", () => {
+  const properties = (count: number, size: number) =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, i) => [
+        `field${i}`,
+        { type: "string", description: "d".repeat(size) },
+      ]),
+    );
+  // 100 fields is the subset's own limit: make each one large instead
+  expect(() =>
+    assertIsolatedToolSchema({ type: "object", properties: properties(100, 500) }),
+  ).not.toThrow();
+  expect(() =>
+    assertIsolatedToolSchema({ type: "object", properties: properties(100, 700) }),
+  ).toThrow("Unsupported isolated extension tool schema");
+});
+
+it("takes a tool schema pattern as bounded data and never compiles it", () => {
+  // an invalid expression and a catastrophic one: compiling would throw or hang
+  for (const pattern of ["(", "^(a+)+$", "^[A-Z][A-Z0-9]{1,9}$", "x".repeat(1024)]) {
+    expect(() => assertIsolatedToolSchema(toolSchema({ type: "string", pattern }))).not.toThrow();
+  }
+  for (const pattern of ["x".repeat(1025), 42, null, ["a"]]) {
+    expect(() => assertIsolatedToolSchema(toolSchema({ type: "string", pattern }))).toThrow(
+      "Unsupported isolated extension tool schema",
+    );
+  }
+  expect(() => isolatedDeploymentSchema(toolSchema({ type: "string", pattern: "a" }))).toThrow(
+    "Unsupported isolated extension config schema",
+  );
+});
+
+// what the pipeline then runs on an isolated tool's input (untrusted, like a connector tool)
+it("validates an isolated tool's input without its pattern but with nulls and exclusive bounds", () => {
+  const spec = {
+    name: "create",
+    description: "Create a project.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        key: { type: "string", pattern: "^[A-Z]+$" },
+        agent: { type: ["string", "null"] },
+        hours: { type: "number", exclusiveMinimum: 0 },
+      },
+      additionalProperties: false,
+    },
+  };
+  const check = (input: unknown) => validateInput("p__create", spec, input, { untrusted: true });
+  expect(check({ key: "lower case", agent: null, hours: 1 })).toBeNull();
+  expect(check({ key: "CAP", agent: 7 })).toContain("Invalid arguments");
+  expect(check({ key: "CAP", hours: 0 })).toContain("Invalid arguments");
 });
 
 it("requires array secrets to be marked on the reachable field", () => {

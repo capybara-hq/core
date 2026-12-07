@@ -1982,9 +1982,10 @@ export class ToolPipeline {
       if (e instanceof ToolError) return fail(e.message, outKey);
       throw e;
     }
-    // 连接器工具的 schema 来自连接器（不受信任）：去掉有风险的关键字并限制大小 / 层数
+    // A connector tool's schema comes from the connector and an isolated extension tool's from its
+    // child (both untrusted): risky keywords are stripped and size and depth are bounded.
     const invalid = validateInput(tool.key, tool.spec, input, {
-      untrusted: tool.source.kind === "connector",
+      untrusted: tool.source.kind === "connector" || tool.untrustedSchema === true,
       log: this.deps.log,
     });
     if (invalid !== null) return fail(invalid, outKey);

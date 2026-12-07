@@ -317,6 +317,11 @@ export interface ResolvedTool {
     | { kind: "connector"; connectorId: string; name: string; resources?: true };
   /** 存储 / 注册时的定义（`name` 为来源内的原名，description 与 inputSchema 原样）；模型可见名用 `key`。 */
   spec: ToolSpec;
+  /**
+   * The input schema comes from an untrusted source other than a connector (an isolated
+   * extension's child): validation strips its executable keywords, like a connector tool's.
+   */
+  untrustedSchema?: true;
   /** sha256(canonical spec) 前 16 位。 */
   specHash: string;
   defaultPolicy: ToolPolicy;
@@ -911,6 +916,7 @@ export class ToolRegistry {
           key,
           source: { kind: "plugin", plugin: t.plugin, name: t.spec.name },
           spec: t.spec,
+          ...(t.isolated && { untrustedSchema: true as const }),
           specHash: specHash(t.spec),
           defaultPolicy: t.spec.defaultPolicy ?? policyFromAnnotations(t.spec.annotations),
           ...pluginToolTimeout(t.spec),

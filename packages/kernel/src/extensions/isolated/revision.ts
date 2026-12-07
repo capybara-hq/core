@@ -59,23 +59,20 @@ import { type ExtensionSandboxOptions, SANDBOX_POSTGRES_DIR } from "./sandbox.js
 
 const key = z.string().min(1).max(256);
 const setupPlace = z.enum(["extension-deployment", "extension-org", "channel-connection"]);
-const toolSpec = z
-  .looseObject({
-    name: key,
-    annotations: z
-      .strictObject({
-        readOnlyHint: z.boolean().optional(),
-        destructiveHint: z.boolean().optional(),
-        idempotentHint: z.boolean().optional(),
-        openWorldHint: z.boolean().optional(),
-        requiresUserInteraction: z.boolean().optional(),
-      })
-      .optional(),
-    defaultPolicy: z.literal("ask").optional(),
-  })
-  // Review grants the tool name only. The caller's administrator controls silent invocation.
-  .refine((spec) => spec.defaultPolicy === "ask" || spec.annotations?.readOnlyHint !== true);
-const endpoints = z.union([
+const toolSpec = z.looseObject({
+  name: key,
+  annotations: z
+    .strictObject({
+      readOnlyHint: z.boolean().optional(),
+      destructiveHint: z.boolean().optional(),
+      idempotentHint: z.boolean().optional(),
+      openWorldHint: z.boolean().optional(),
+      requiresUserInteraction: z.boolean().optional(),
+    })
+    .optional(),
+  defaultPolicy: z.enum(["ask", "allow"]).optional(),
+});
+const endpoints = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("tool"),
     id: key,
@@ -115,21 +112,86 @@ const endpoints = z.union([
   z.strictObject({ kind: z.literal("bus"), id: key, topic: key }),
 ]);
 
-function callbackList(value: unknown, tools: readonly string[]): ChildCallback[] {
+/** What the kernel did with a child's callback list, for the host log (names and rules only). */
+export interface RegistrationReport {
+  /** A tool asked to run without approval: it gets the org's default policy (`ask`) instead. */
+  downgraded(tool: string, rule: "default_policy_allow" | "read_only_hint_without_ask"): void;
+  /** The list was refused: the offending descriptor (`#index kind`) and the rule. */
+  refused(descriptor: string, rule: string): void;
+}
+
+const KINDS = new Set([
+  "tool",
+  "ui.view",
+  "ui.action",
+  "ui.query",
+  "setup.check",
+  "queue",
+  "hook.observe",
+  "trigger-source",
+  "bus",
+]);
+
+/**
+ * A descriptor as the refusal log names it: its index and kind. Nothing the child chose (ids,
+ * names, other strings) is logged; an unknown kind is logged as `unknown`.
+ */
+function descriptorLabel(value: unknown, index: number): string {
+  const kind = typeof value === "object" && value !== null && (value as { kind?: unknown }).kind;
+  return `#${index} ${typeof kind === "string" && KINDS.has(kind) ? kind : "unknown"}`;
+}
+
+/**
+ * Validates the callback list a registration lane returned, in the shape the bindings use.
+ *
+ * Review grants a tool its name only, so silent invocation stays the caller's administrator's
+ * choice: a tool that declares `defaultPolicy: "allow"`, or a read-only hint (which defaults to
+ * allow) without `ask`, is registered with `defaultPolicy: "ask"` and reported, not refused.
+ */
+export function registeredCallbacks(
+  value: unknown,
+  tools: readonly string[],
+  report: RegistrationReport,
+): ChildCallback[] {
+  const refuse = (descriptor: string, rule: string, code: "refused" | "overloaded" = "refused") => {
+    report.refused(descriptor, rule);
+    return new IsolatedRpcError(code);
+  };
   const checked = z.array(endpoints).max(ISOLATED_MAX_CALLBACKS).safeParse(value);
-  if (!checked.success) throw new IsolatedRpcError("refused");
-  const queues = checked.data.filter((endpoint) => endpoint.kind === "queue");
-  if (
-    queues.length > 8 ||
-    queues.reduce((total, endpoint) => total + (endpoint.concurrency ?? 1), 0) > 32 ||
-    checked.data.filter((endpoint) => endpoint.kind === "bus").length > 16
-  ) {
-    throw new IsolatedRpcError("overloaded");
+  if (!checked.success) {
+    const issue = checked.error.issues[0];
+    const [index, ...path] = issue?.path ?? [];
+    const descriptor =
+      typeof index === "number" && Array.isArray(value)
+        ? descriptorLabel(value[index], index)
+        : "list";
+    throw refuse(
+      descriptor,
+      `schema ${path.join(".") || "descriptor"}: ${issue?.code ?? "invalid"}`,
+    );
   }
+  const queues = checked.data.filter((endpoint) => endpoint.kind === "queue");
+  if (queues.length > 8) throw refuse("list", "more than 8 queues", "overloaded");
+  if (queues.reduce((total, endpoint) => total + (endpoint.concurrency ?? 1), 0) > 32)
+    throw refuse("list", "queue concurrency above 32", "overloaded");
+  if (checked.data.filter((endpoint) => endpoint.kind === "bus").length > 16)
+    throw refuse("list", "more than 16 bus subscriptions", "overloaded");
   const ids = new Set<string>();
-  for (const endpoint of checked.data) {
-    if (endpoint.kind === "tool" && !tools.includes(endpoint.spec.name)) {
-      throw new IsolatedRpcError("refused");
+  for (const [index, endpoint] of checked.data.entries()) {
+    const label = descriptorLabel(endpoint, index);
+    if (endpoint.kind === "tool") {
+      if (!tools.includes(endpoint.spec.name)) throw refuse(label, "tool not in permissions.tools");
+      try {
+        assertIsolatedToolSchema(endpoint.spec.inputSchema);
+      } catch {
+        throw refuse(label, "input schema outside the isolated subset");
+      }
+      const spec = endpoint.spec;
+      if (spec.defaultPolicy === "allow") report.downgraded(spec.name, "default_policy_allow");
+      else if (spec.defaultPolicy !== "ask" && spec.annotations?.readOnlyHint === true)
+        report.downgraded(spec.name, "read_only_hint_without_ask");
+      if (spec.defaultPolicy === "allow" || spec.annotations?.readOnlyHint === true)
+        spec.defaultPolicy = "ask";
     }
     const additional =
       endpoint.kind === "tool"
@@ -139,7 +201,7 @@ function callbackList(value: unknown, tools: readonly string[]): ChildCallback[]
           : [];
     for (const id of [endpoint.id, ...additional]) {
       if (id === undefined) continue;
-      if (ids.has(id)) throw new IsolatedRpcError("refused");
+      if (ids.has(id)) throw refuse(label, "duplicate callback id");
       ids.add(id);
     }
   }
@@ -314,9 +376,23 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         dispose: () => instance.close().finally(() => credential.close()),
       });
       credential.open();
-      const descriptors = callbackList(
+      const descriptors = registeredCallbacks(
         await instance.register(),
         manifest.permissions?.tools ?? [],
+        {
+          downgraded: (tool, rule) =>
+            ctx.log.info("Isolated extension tool registered with the default policy ask", {
+              plugin: manifest.name,
+              tool,
+              rule,
+            }),
+          refused: (descriptor, rule) =>
+            ctx.log.warn("Isolated extension registration refused", {
+              plugin: manifest.name,
+              descriptor,
+              rule,
+            }),
+        },
       );
       for (const descriptor of descriptors) {
         await bind(
@@ -451,7 +527,6 @@ async function bind(
   const id = descriptor.id;
   switch (descriptor.kind) {
     case "tool": {
-      assertIsolatedToolSchema(descriptor.spec.inputSchema);
       const handler: ToolHandler = (input, meta) =>
         send(id, [input, serializable(meta)], meta, false, meta);
       const watchId = descriptor.watchId;

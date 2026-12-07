@@ -6,6 +6,7 @@ import {
 import { z } from "zod";
 import { unreachableSecrets } from "../../config/fields.js";
 import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
+import { UNTRUSTED_SCHEMA_MAX_BYTES } from "../../tools/validate.js";
 
 const publisherProof = z.object({
   checked: z.literal(true),
@@ -76,7 +77,34 @@ function limits(raw: Record<string, unknown>, min: string, max: string, count: b
   });
 }
 
-function fields(raw: Record<string, unknown>, depth: number) {
+/**
+ * What a schema may use beyond the config subset. A tool input schema (`tool`) also takes a
+ * nullable primitive, exclusive number bounds and `pattern`: the kernel validates an isolated
+ * tool's input with the untrusted pipeline mode, which strips `pattern` and `format` before
+ * compiling, so a pattern is a hint for the model that the extension enforces in its handler.
+ */
+type Subset = { tool: boolean };
+
+/** The longest `pattern` a tool schema may carry; it is never compiled by the kernel. */
+const MAX_PATTERN = 1024;
+
+const TOOL_KEYWORDS: Record<string, readonly string[]> = {
+  string: ["pattern"],
+  number: ["exclusiveMinimum", "exclusiveMaximum"],
+  integer: ["exclusiveMinimum", "exclusiveMaximum"],
+};
+
+/** `type: [T, "null"]` (either order), one primitive or object/array type and null only. */
+function nullableType(type: unknown, subset: Subset): string | undefined {
+  if (!subset.tool || !Array.isArray(type) || type.length !== 2 || !type.includes("null"))
+    return undefined;
+  const base = type.find((t) => t !== "null");
+  return typeof base === "string" && base !== "null" && Object.hasOwn(KEYWORDS, base)
+    ? base
+    : undefined;
+}
+
+function fields(raw: Record<string, unknown>, depth: number, subset: Subset) {
   const entries = Object.entries(raw.properties === undefined ? {} : object(raw.properties));
   if (entries.length > 100) return unsupported();
   const required = z
@@ -91,7 +119,7 @@ function fields(raw: Record<string, unknown>, depth: number) {
     if (["__proto__", "constructor", "prototype"].includes(name) || name.includes(".")) {
       return unsupported();
     }
-    const schema = compile(child, depth + 1);
+    const schema = compile(child, depth + 1, subset);
     shape[name] = required.data.includes(name) ? schema : schema.optional();
   }
   if (raw.additionalProperties === false) return z.strictObject(shape);
@@ -100,23 +128,24 @@ function fields(raw: Record<string, unknown>, depth: number) {
   return unsupported();
 }
 
-function compile(input: unknown, depth: number): z.ZodType {
+function compile(input: unknown, depth: number, subset: Subset): z.ZodType {
   if (depth > 12) return unsupported();
   const raw = object(input);
-  const type = raw.type;
+  const nullable = nullableType(raw.type, subset);
+  const type = nullable ?? raw.type;
   if (typeof type !== "string" || !Object.hasOwn(KEYWORDS, type)) return unsupported();
-  const accepted = KEYWORDS[type] ?? [];
+  const accepted = [...(KEYWORDS[type] ?? []), ...(subset.tool ? (TOOL_KEYWORDS[type] ?? []) : [])];
   if (Object.keys(raw).some((key) => !ANNOTATIONS.has(key) && !accepted.includes(key))) {
     return unsupported();
   }
   let schema: z.ZodType;
   switch (type) {
     case "object":
-      schema = fields(raw, depth);
+      schema = fields(raw, depth, subset);
       break;
     case "array": {
       const [min, max] = limits(raw, "minItems", "maxItems", true);
-      let array = z.array(compile(raw.items, depth + 1));
+      let array = z.array(compile(raw.items, depth + 1, subset));
       if (min !== undefined) array = array.min(min);
       if (max !== undefined) array = array.max(max);
       schema = array;
@@ -131,15 +160,24 @@ function compile(input: unknown, depth: number): z.ZodType {
       if (max !== undefined) string = string.max(max);
       const options = z.array(z.string()).min(1).max(100).safeParse(raw.enum);
       if (raw.enum !== undefined && !options.success) return unsupported();
+      // data only: never compiled here, and stripped before the pipeline validates the input
+      if (
+        raw.pattern !== undefined &&
+        (typeof raw.pattern !== "string" || raw.pattern.length > MAX_PATTERN)
+      )
+        return unsupported();
       schema = options.success ? string.pipe(z.enum(options.data)) : string;
       break;
     }
     case "number":
     case "integer": {
       const [min, max] = limits(raw, "minimum", "maximum", false);
+      const [above, below] = limits(raw, "exclusiveMinimum", "exclusiveMaximum", false);
       let number = type === "integer" ? z.number().int() : z.number();
       if (min !== undefined) number = number.min(min);
       if (max !== undefined) number = number.max(max);
+      if (above !== undefined) number = number.gt(above);
+      if (below !== undefined) number = number.lt(below);
       schema = number;
       break;
     }
@@ -152,6 +190,7 @@ function compile(input: unknown, depth: number): z.ZodType {
     default:
       return unsupported();
   }
+  if (nullable) schema = schema.nullable();
   if (Object.hasOwn(raw, "default") && raw["x-secret"] !== true && raw.secret !== true) {
     const baseline = schema.safeParse(raw.default);
     if (!baseline.success) return unsupported();
@@ -167,16 +206,27 @@ function compile(input: unknown, depth: number): z.ZodType {
 
 /** Compile the deliberately bounded, executable-code-free subset used for kernel config gates. */
 export function isolatedDeploymentSchema(input: unknown): z.ZodType {
+  return boundedSchema(input, { tool: false });
+}
+
+function boundedSchema(input: unknown, subset: Subset): z.ZodType {
   if (object(input).type !== "object") return unsupported();
-  const schema = compile(input, 0);
+  const schema = compile(input, 0, subset);
   if (unreachableSecrets(schema).length > 0) return unsupported();
   return schema;
 }
 
-/** The kernel must never compile executable or unbounded schema features from a child. */
+/**
+ * The kernel must never compile executable or unbounded schema features from a child. A tool
+ * schema takes the tool subset ({@link Subset}): its `pattern` is checked as bounded data only.
+ */
 export function assertIsolatedToolSchema(input: unknown): void {
   try {
-    isolatedDeploymentSchema(input);
+    // Over the untrusted validation size the pipeline would skip validating the input: refuse
+    // the registration instead (the subset's 12 schema levels stay under its depth bound).
+    const bytes = Buffer.byteLength(JSON.stringify(input) ?? "", "utf8");
+    if (bytes > UNTRUSTED_SCHEMA_MAX_BYTES) unsupported();
+    boundedSchema(input, { tool: true });
   } catch {
     throw new Error("Unsupported isolated extension tool schema");
   }
