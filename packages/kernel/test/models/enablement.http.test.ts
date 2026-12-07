@@ -698,6 +698,17 @@ it("explains why a paused provider is unavailable and keeps its model inventory 
   const path = "/api/v1/admin/capability-availability/model-provider/model-fake";
   await ok(ent, "PUT", path, { enabled: false });
   try {
+    const availability = await ent({
+      method: "GET",
+      url: "/api/v1/admin/capability-availability/model-provider",
+    });
+    expect(availability.statusCode, availability.body).toBe(200);
+    expect(availability.json().providers).toContainEqual({
+      point: "model-provider",
+      extension: "model-fake",
+      enabled: false,
+      effective: false,
+    });
     const [readiness, inventory] = await Promise.all([
       admin({ method: "GET", url: `/api/v1/orgs/${org1}/readiness` }),
       ent({ method: "GET", url: "/api/v1/admin/models" }),

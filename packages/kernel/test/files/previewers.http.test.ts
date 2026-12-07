@@ -554,6 +554,17 @@ it("hides a paused platform provider from list and dispatch and restores saved p
 
   await setAvailable(false);
   try {
+    const availability = await platformAdmin({
+      method: "GET",
+      url: "/api/v1/admin/capability-availability/file-preview",
+    });
+    expect(availability.statusCode, availability.body).toBe(200);
+    expect(availability.json().providers).toContainEqual({
+      point: "file-preview",
+      extension: "preview-fake",
+      enabled: false,
+      effective: false,
+    });
     const read = await other({ method: "GET", url });
     expect(read.statusCode, read.body).toBe(200);
     expect(read.json()).toEqual({ items: [] });
