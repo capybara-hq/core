@@ -172,6 +172,13 @@ afterAll(async () => {
 });
 
 describe("checkConfigClassification", () => {
+  it("allows org-overridable config for a counter reporting provider", async () => {
+    const counter = fileURLToPath(
+      new URL("../../../testing/fixtures/extensions/isolation-load-counter", import.meta.url),
+    );
+    expect(await checkConfigClassification([counter])).toEqual([]);
+  });
+
   it("plugin-config-unbound: an overridable field with no org-bound entry is an error", () => {
     const f = found.get("config-unbound") ?? [];
     expect(f).toHaveLength(1);

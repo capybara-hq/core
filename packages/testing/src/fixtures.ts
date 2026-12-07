@@ -33,6 +33,7 @@ import { fileURLToPath } from "node:url";
  * | `fake-trigger-source` | `trigger-source@1`: declares `item.created`, `item.updated`, `item.assigned` (directed) in `permissions.triggers.emit`, facts `status` / `priority` / `labels` / `projectKey` (all filterable); tool `emit_item_event` emits its input through `ctx.triggers.emit` with `cause: { call }` and returns `{ eventId, duplicate }` (or `{ error: <code> }`); `visible()` admits `globalThis.__fakeTriggerSource.visible` (every account when unset); the probe (`fakeTriggerSourceProbe`) also carries the extension's `ctx.triggers.emit` and `ctx.inbox` (`permissions.inbox`); `org.page` view `requests` whose UI action records `{ actionId, accountId, role, payload }` on the probe's `actions` (action `fail` throws); observes `run.lifecycle` into the probe's `lifecycle` |
  * | `fake-conversation-target` | `conversation-target@1`: one target `echo` on the devices `setFakeTargetDevices` sets (none by default); `start` and `send` set the conversation `running`, append an `external_message` `echo: <text>` and an `external_turn` `ended`, then set it `idle`; `answer` appends `answered <optionId>`; every call is recorded (`fakeTargetCalls()`; `setFakeTargetOnCall`, `setFakeTargetFail`, `fakeTargetConversations` for tests) |
  * | `fake-config-form` | display name 表单样例 / Form sample; no extension point: an openai-compatible-shaped deployment config (endpoints with a preset menu, an API key per endpoint in the secret record `apiKeys`, model rows, advanced fields, localized custom issues) carrying the config form hints of the extension config forms spec §6, for the web form e2e |
+ * | `isolation-load-counter` | `counter@1` reporting with an org-configurable count and scenarios for empty, malformed and slow reports |
  * | `isolation-load-model` / `isolation-load-channel` / `isolation-load-connector` | the isolation-load harness's workloads (`src/isolation-load`), each one tool whose I/O has the shape of a model provider (`stream`: paced server-sent deltas from `startFakeModelServer`), a channel (`relay`: a card and its updates on `startFakeChannelServer`) or a connector (`lookup`: `ctx.kv`, a counter table through `ctx.db` and one `tools/call` to `startFakeMcpServer`), all through `ctx.net`; each returns its wall-clock timings as JSON text |
  */
 export const FAKE_EXTENSIONS = [
@@ -63,6 +64,7 @@ export const FAKE_EXTENSIONS = [
   "isolation-load-model",
   "isolation-load-channel",
   "isolation-load-connector",
+  "isolation-load-counter",
 ] as const;
 
 /**

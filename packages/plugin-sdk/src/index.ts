@@ -99,4 +99,5 @@ export * from "./ui.js";
 export * from "./ui-parts.js";
 export * from "./ui-resolve.js";
 export * from "./ui-slots.js";
+export * from "./usage-counter.js";
 export * from "./web.js";

@@ -924,6 +924,28 @@ describe("ctx 按权限清单构造", () => {
       },
     );
 
+    it("awaits the grant for a counter reporting method that returns a promise", async () => {
+      const { leases } = setup();
+      const ctx = createExtensionContext(
+        { ...deps, leases },
+        mf({ provides: ["counter@1"] }),
+        {},
+        undefined,
+        { sha256: "a".repeat(64) },
+      );
+      const readUsageCounters = vi.fn(() => Promise.resolve([]));
+      ctx.provide("counter@1", { readUsageCounters });
+      const served = ctx.provided.get("counter@1") as {
+        readUsageCounters: typeof readUsageCounters;
+      };
+      try {
+        await expect(served.readUsageCounters()).resolves.toEqual([]);
+        expect(readUsageCounters).toHaveBeenCalledOnce();
+      } finally {
+        await ctx.close();
+      }
+    });
+
     it("refuses the withdrawn key in a partially revoked admission before revalidation", async () => {
       const { leases, world } = setup();
       world.hang = true;

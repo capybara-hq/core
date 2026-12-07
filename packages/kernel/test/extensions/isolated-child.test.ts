@@ -84,6 +84,76 @@ it("registers callback descriptors and scopes broker calls to one invocation", a
   );
 });
 
+it("runs a counter provider in the org child with the invocation's effective config", async () => {
+  const { handle } = await fixture(
+    `
+    export default {
+      name: "test-counter", version: "1.0.0", sdk: "*", provides: ["counter@1"],
+      setup(ctx) {
+        ctx.provide("counter@1", {
+          readUsageCounters({orgId, days, config, signal}) {
+            signal.throwIfAborted();
+            return [{ day: days[0].day, metric: "messages", unit: "count",
+              count: orgId === "org-a" ? config.count : 0, observedAt: days[0].from }];
+          }
+        });
+      }
+    };
+  `,
+    undefined,
+    { postgresDir: "/gate" },
+  );
+  expect(
+    await handle(
+      "initialize",
+      {
+        ...initialize,
+        mode: "org",
+        orgId: "org-a",
+        db: { login: "counter", url: "postgresql://counter@localhost/db?host=%2Fgate" },
+      },
+      signal,
+    ),
+  ).toMatchObject({ callbacks: [{ kind: "usage-counter", id: "usage-counter.read" }] });
+  const first = {
+    day: "2026-12-08",
+    from: "2026-12-08T00:00:00.000Z",
+    to: "2026-12-09T00:00:00.000Z",
+  };
+  expect(
+    await handle(
+      "invoke",
+      {
+        callback: "usage-counter.read",
+        invocation: "counter-ticket",
+        args: [{ orgId: "org-a", tz: "UTC", days: [first] }],
+        config: { count: 12 },
+      },
+      signal,
+    ),
+  ).toEqual([
+    {
+      day: first.day,
+      metric: "messages",
+      unit: "count",
+      count: 12,
+      observedAt: first.from,
+    },
+  ]);
+  await expect(
+    handle(
+      "invoke",
+      {
+        callback: "usage-counter.read",
+        invocation: "different-org-ticket",
+        args: [{ orgId: "org-b", tz: "UTC", days: [first] }],
+        config: { count: 20 },
+      },
+      signal,
+    ),
+  ).rejects.toThrow("does not match the organization lane");
+});
+
 it("keeps bootstrap separate from invocation and rejects writable setup capabilities", async () => {
   const { handle, broker } = await fixture(`
     export default {

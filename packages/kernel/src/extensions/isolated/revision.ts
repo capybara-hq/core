@@ -16,6 +16,8 @@ import {
   type UiQueryArgs,
   type UiRenderArgs,
   type UiView,
+  USAGE_COUNTER_EXTENSION_POINT,
+  type UsageCounterProvider,
 } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
 import { z } from "zod";
@@ -34,6 +36,10 @@ import type { RlsMode } from "../../infra/database/scoped-dialect.js";
 import { createRedactor } from "../../log.js";
 import { logContext } from "../../log-context.js";
 import { packagePath } from "../../packages/tgz.js";
+import {
+  InvalidUsageCounterObservations,
+  usageCounterObservations,
+} from "../usage-counter-observations.js";
 import {
   assertIsolatedSection,
   assertIsolatedToolSchema,
@@ -109,6 +115,7 @@ const endpoints = z.discriminatedUnion("kind", [
     visibleId: z.literal("trigger-source.visible"),
     subjectLinkId: z.literal("trigger-source.subjectLink").optional(),
   }),
+  z.strictObject({ kind: z.literal("usage-counter"), id: z.literal("usage-counter.read") }),
   z.strictObject({ kind: z.literal("bus"), id: key, topic: key }),
 ]);
 
@@ -127,6 +134,7 @@ const KINDS = new Set([
   "queue",
   "hook.observe",
   "trigger-source",
+  "usage-counter",
   "bus",
 ]);
 
@@ -427,7 +435,9 @@ async function bind(
   const requested =
     descriptor.kind === "queue"
       ? "worker"
-      : descriptor.kind.startsWith("ui.") || descriptor.kind === "setup.check"
+      : descriptor.kind.startsWith("ui.") ||
+          descriptor.kind === "setup.check" ||
+          descriptor.kind === "usage-counter"
         ? "api"
         : undefined;
   const send = async <T>(
@@ -559,6 +569,23 @@ async function bind(
         await send(id, [event], { orgId, signal, ...(config && { config: config.config }) });
       };
       ctx.hooks.on(descriptor.mount, observe, { mode: "observe" });
+      break;
+    }
+    case "usage-counter": {
+      const point: UsageCounterProvider = {
+        readUsageCounters: async ({ orgId, tz, days, signal }) => {
+          const scope = currentScope();
+          if (scope?.kind !== "org" || scope.orgId !== orgId || days.length > 7) {
+            throw new IsolatedRpcError("refused");
+          }
+          // Re-resolve config for the selected org inside the broker, before admitting the call.
+          const result = await send(id, [{ orgId, tz, days }], { orgId, signal });
+          const checked = usageCounterObservations.safeParse(result);
+          if (!checked.success) throw new InvalidUsageCounterObservations();
+          return checked.data;
+        },
+      };
+      ctx.provide(USAGE_COUNTER_EXTENSION_POINT, point);
       break;
     }
     case "trigger-source": {

@@ -790,6 +790,12 @@ export const keys = {
       adminHealth: (): readonly unknown[] => [...all, "adminHealth"],
       /** The admin overview's 用量 in the reader's zone (the days are calendar days in it). */
       adminUsage: (tz: string): readonly unknown[] => [...all, "adminUsage", tz],
+      adminUsageCounters: (orgId: string, tz: string): readonly unknown[] => [
+        ...all,
+        "adminUsageCounters",
+        orgId,
+        tz,
+      ],
       /** Every page of the platform audit log (an invalidation prefix). */
       platformAuditAll: (): readonly unknown[] => [...all, "platformAudit"],
       /** A page of the platform audit log: its number, size, snapshot and filters (`orgId` too). */

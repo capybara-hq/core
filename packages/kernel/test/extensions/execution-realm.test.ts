@@ -60,6 +60,18 @@ describe("executionDecision: spec rows", () => {
     expect(d.server).toEqual({ mode: "isolated" });
   });
 
+  it("allows reporting counters in isolation without admitting an unbrokered dependency", () => {
+    for (const [key, mode] of [
+      ["provides:counter@1", "isolated"],
+      ["requires:counter@1", "full-access"],
+      ["optional:counter@1", "full-access"],
+    ] as const) {
+      expect(executionDecision({ keys: [key], server: true, host: "available" }).server.mode).toBe(
+        mode,
+      );
+    }
+  });
+
   it("host configured without isolation: server full access forced by host.no-isolation", () => {
     const d = executionDecision({ keys: ISOLATED_KEYS, server: true, host: "not_configured" });
     expect(d.server).toEqual({ mode: "full-access", forcingKeys: [HOST_NO_ISOLATION_KEY] });

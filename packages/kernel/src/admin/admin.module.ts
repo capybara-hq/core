@@ -12,6 +12,7 @@ import { EvalsModule } from "../evals/evals.module.js";
 import { ExtensionDbReconcileQueueModule } from "../extensions/db-login-jobs.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { LifecycleHooksModule } from "../extensions/lifecycle-hooks.js";
+import { ExtensionPointServingModule } from "../extensions/point-serving.js";
 import { IdentityModule } from "../identity/identity.module.js";
 import { InboxModule } from "../inbox/inbox.module.js";
 import { ModelsModule } from "../models/models.module.js";
@@ -34,6 +35,7 @@ import { AdminOverviewService } from "./overview.service.js";
 import { SetupService } from "./setup.service.js";
 import { SetupLockModule } from "./setup-lock.js";
 import { AdminUsageService } from "./usage.service.js";
+import { UsageCountersService } from "./usage-counters.service.js";
 
 /**
  * Deployment administration: the setup wizard, the audit log reader (the platform's and each
@@ -50,6 +52,7 @@ import { AdminUsageService } from "./usage.service.js";
     OrgsModule,
     SetupLockModule,
     ExtensionsModule,
+    ExtensionPointServingModule,
     CatalogModule,
     ProvidersModule,
     InboxModule,
@@ -85,6 +88,7 @@ import { AdminUsageService } from "./usage.service.js";
     AdminOverviewService,
     AdminHealthService,
     AdminUsageService,
+    UsageCountersService,
     OutboxDeadService,
     OrgNetworkAdmin,
   ],
@@ -96,6 +100,7 @@ import { AdminUsageService } from "./usage.service.js";
     AdminOverviewService,
     AdminHealthService,
     AdminUsageService,
+    UsageCountersService,
     OutboxDeadService,
     OrgNetworkAdmin,
   ],

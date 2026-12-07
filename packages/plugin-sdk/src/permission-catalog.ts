@@ -510,7 +510,10 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
  * only by its mark task, on runtime evidence (extension permission model plan, "Isolatable is
  * marked per point"); until then its {@link PROVIDER_CONTRACTS} forcing key applies.
  */
-export const ISOLATED_EXTENSION_POINTS: readonly string[] = Object.freeze(["trigger-source@1"]);
+export const ISOLATED_EXTENSION_POINTS: readonly string[] = Object.freeze([
+  "trigger-source@1",
+  "counter@1",
+]);
 
 /**
  * Whether the kernel provides the isolated client realm (the remote-rendering bridge, plan phase

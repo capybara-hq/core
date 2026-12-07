@@ -1,10 +1,11 @@
 "use client";
 
-import { OverviewPage } from "@capybara-hq/design";
+import { OverviewPage, Stack } from "@capybara-hq/design";
 import { NoAccess } from "../../../../components/NoAccess";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useAdmin } from "../../../../lib/query/workspace";
 import { UsageSection } from "../overview/UsageSection";
+import { CounterSection } from "./CounterSection";
 
 export default function AdminUsageView() {
   const gate = useAdmin();
@@ -14,7 +15,10 @@ export default function AdminUsageView() {
   if (gate.kind === "noAccess") return <NoAccess need={gate.need} />;
   return (
     <OverviewPage header={{ path, title: usage.label }}>
-      <UsageSection showSources />
+      <Stack gap={16}>
+        <UsageSection showSources />
+        <CounterSection />
+      </Stack>
     </OverviewPage>
   );
 }

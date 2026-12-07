@@ -10,6 +10,7 @@ import { resetNavigation } from "./support/navigation";
 import { ME, renderPage, testQueryClient } from "./support/render";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
+vi.mock("next/navigation", () => import("./support/navigation"));
 
 const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, embedding: 0 };
 const cost = { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 0 };
@@ -33,6 +34,8 @@ const report: AdminUsageWeek = {
   otherOrgs: { count: 0, runs: 0, tokens: 0, images: 0, cost },
 };
 const t = en.admin.overview.usage;
+const counters = en.admin.counterUsage;
+const orgDirectory = () => json(200, { orgs: [{ id: "org-a", name: "Org A" }] });
 
 function renderUsage(isSuperAdmin = true) {
   const client = testQueryClient();
@@ -43,18 +46,25 @@ function renderUsage(isSuperAdmin = true) {
   return renderPage(<AdminUsagePage />, { client });
 }
 
-beforeEach(() => resetNavigation("/admin/usage"));
+beforeEach(() => {
+  resetNavigation("/admin/usage");
+  window.history.replaceState(null, "", "/admin/usage");
+});
 afterEach(cleanup);
 
 describe("/admin/usage", () => {
   it("uses the browser's zone and identifies the sources of an empty report", async () => {
-    const calls = stubApi({ "GET /api/v1/admin/overview/usage": () => json(200, report) });
+    const calls = stubApi({
+      "GET /api/v1/admin/overview/usage": () => json(200, report),
+      "GET /api/v1/admin/orgs/directory": orgDirectory,
+    });
     renderUsage();
 
     expect(await screen.findByText(t.empty)).toBeTruthy();
     expect(screen.queryByRole("table", { name: t.ranking.title })).toBeNull();
     expect(await screen.findByText("Run history and recorded model usage.")).toBeTruthy();
-    expect(screen.getByText("No extension counter sources.")).toBeTruthy();
+    expect(await screen.findByText(counters.chooseOrg, { selector: "p" })).toBeTruthy();
+    expect(calls.some((call) => call.url.includes("/usage-counters"))).toBe(false);
     const request = calls.find((call) => call.url.includes("/admin/overview/usage"));
     expect(new URL(request?.url ?? "", "http://local").searchParams.get("tz")).toBe(
       new Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -64,6 +74,7 @@ describe("/admin/usage", () => {
   it("shows when the report is unavailable and retries", async () => {
     let fail = true;
     stubApi({
+      "GET /api/v1/admin/orgs/directory": orgDirectory,
       "GET /api/v1/admin/overview/usage": () =>
         fail
           ? json(503, { error: { code: "admin.usage_unavailable", message: "Usage timed out" } })
@@ -78,12 +89,62 @@ describe("/admin/usage", () => {
     expect(await screen.findByText(t.empty)).toBeTruthy();
   });
 
+  it("shows observations and diagnostics only for the selected organization", async () => {
+    window.history.replaceState(null, "", "/admin/usage?orgId=org-a");
+    const calls = stubApi({
+      "GET /api/v1/admin/overview/usage": () => json(200, report),
+      "GET /api/v1/admin/orgs/directory": orgDirectory,
+      "GET /api/v1/admin/overview/usage-counters": () =>
+        json(200, {
+          orgId: "org-a",
+          tz: "America/New_York",
+          days: [],
+          computedAt: report.computedAt,
+          truncated: false,
+          sources: [
+            {
+              extension: "audit-counter",
+              status: "ready",
+              latestObservationAt: report.computedAt,
+              observations: [
+                {
+                  day: "2026-03-10",
+                  metric: "documents",
+                  unit: "files",
+                  count: 43,
+                  observedAt: report.computedAt,
+                },
+              ],
+            },
+            {
+              extension: "empty-counter",
+              status: "empty",
+              latestObservationAt: null,
+              observations: [],
+            },
+          ],
+        }),
+    });
+    renderUsage();
+
+    expect(await screen.findByText(counters.status.empty)).toBeTruthy();
+    await userEvent.setup().click(screen.getByText("Observations (1)"));
+    const table = screen.getByRole("table", { name: "Observations from audit-counter" });
+    expect(within(table).getByText("documents")).toBeTruthy();
+    expect(within(table).getAllByRole("row")).toHaveLength(2);
+    expect(screen.getByText(t.empty)).toBeTruthy();
+    const request = calls.find((call) => call.url.includes("/usage-counters"));
+    const params = new URL(request?.url ?? "", "http://local").searchParams;
+    expect(params.get("organizationId")).toBe("org-a");
+    expect(params.get("tz")).toBe(new Intl.DateTimeFormat().resolvedOptions().timeZone);
+  });
+
   it("does not read a deployment report for an org admin", async () => {
     const calls = stubApi({
       "GET /api/v1/admin/overview/usage": () => json(200, report),
     });
     renderUsage(false);
     expect(await screen.findByText(en.roles.noAccess.title)).toBeTruthy();
-    expect(calls.some((call) => call.url.includes("/admin/overview/usage"))).toBe(false);
+    expect(calls.some((call) => call.url.includes("/admin/"))).toBe(false);
   });
 });

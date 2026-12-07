@@ -21,6 +21,7 @@ const ORG_BOUND_POINTS = [
   "web-fetch",
   "directory",
   "file-preview",
+  "counter",
 ] as const;
 
 /** A string field whose key says it holds a URL. */
@@ -346,7 +347,7 @@ function declaration(files: ParsedFile[], field: Field, fallback: string): [stri
  *
  * - `plugin-config-unbound`: the extension has an overridable field but registers no tool
  *   (`ctx.tools.register`), no `ctx.ui` view or action and no hook, and provides none of
- *   `model-provider`, `web-search`, `web-fetch`, `directory` or `file-preview`. Only those entries
+ *   `model-provider`, `web-search`, `web-fetch`, `directory`, `file-preview` or `counter`. Those entries
  *   carry an org's effective config, so the org's value could never take effect: mark the fields
  *   `platformOnly`. The finding points at `src/index.ts`.
  * - `plugin-org-url-net`: every URL under an overridable key (JSON Schema `format: "uri"`, which

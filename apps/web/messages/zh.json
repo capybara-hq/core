@@ -4567,6 +4567,32 @@
     }
   },
   "admin": {
+    "counterUsage": {
+      "title": "扩展计数",
+      "description": "扩展计数单独展示，与平台用量汇总分开。",
+      "organization": "组织",
+      "chooseOrg": "选择组织",
+      "orgsFailed": "无法加载组织。",
+      "failed": "无法加载扩展计数。",
+      "noSources": "该组织暂无计数来源。",
+      "truncated": "仅显示前 16 个来源。",
+      "latest": "最新观测 {date}",
+      "observations": "观测记录（{count}）",
+      "sourceObservations": "{source} 的观测记录",
+      "day": "日期",
+      "metric": "指标",
+      "unit": "单位",
+      "count": "计数",
+      "observedAt": "观测时间",
+      "status": {
+        "ready": "可用",
+        "empty": "暂无观测",
+        "unavailable": "来源不可用",
+        "unsupported": "不支持报表",
+        "invalid": "观测数据无效",
+        "timed_out": "来源响应超时"
+      }
+    },
     "title": "概览",
     "nav": {
       "groups": {
@@ -4820,9 +4846,7 @@
           "window": "统计区间为 {from} 至 {to}（{zone}），不含结束时刻。",
           "computedAt": "报表生成于 {date}。",
           "platformSource": "平台汇总",
-          "platformSources": "运行记录和已记录的模型用量。",
-          "extensionCounters": "扩展计数",
-          "noCounterSources": "尚无扩展计数来源。"
+          "platformSources": "运行记录和已记录的模型用量。"
         },
         "ranking": {
           "title": "组织排行",

@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "name": "isolation-load-counter",
+  "version": "0.1.0",
+  "publisher": "Capybara",
+  "description": "Test fixture for organization-scoped usage counter reports"
+}

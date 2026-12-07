@@ -220,7 +220,6 @@ function UsageWeek({ week, t, showSources }: { week: AdminUsageWeek; t: T; showS
             )}
             <ItemList label={t("page.sources")} inset="flush">
               <ItemListItem title={t("page.platformSource")} meta={t("page.platformSources")} />
-              <ItemListItem title={t("page.extensionCounters")} meta={t("page.noCounterSources")} />
             </ItemList>
           </Stack>
         </Subsection>

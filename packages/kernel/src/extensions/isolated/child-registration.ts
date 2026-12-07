@@ -2,8 +2,11 @@ import {
   type ExtensionContext,
   TRIGGER_SOURCE_EXTENSION_POINT,
   type TriggerSource,
+  USAGE_COUNTER_EXTENSION_POINT,
+  type UsageCounterRequest,
   validateToolSpec,
 } from "@capybara-hq/plugin-sdk";
+import { isUsageCounterProvider } from "../usage-counter-observations.js";
 import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
 
 type Handler = (
@@ -108,6 +111,22 @@ export class ChildRegistrationLedger {
         },
       },
       provide: (point, impl) => {
+        if (point === USAGE_COUNTER_EXTENSION_POINT) {
+          if (!isUsageCounterProvider(impl)) {
+            throw new Error("The isolated counter provider must implement readUsageCounters");
+          }
+          const id = "usage-counter.read" as const;
+          this.add({ kind: "usage-counter", id }, [
+            [
+              id,
+              ([arg], signal, config) =>
+                impl.readUsageCounters(
+                  ChildRegistrationLedger.withCall<UsageCounterRequest>(arg, signal, config),
+                ),
+            ],
+          ]);
+          return;
+        }
         if (point !== TRIGGER_SOURCE_EXTENSION_POINT)
           throw new Error("This extension point requires a trusted extension");
         const source = impl as TriggerSource;

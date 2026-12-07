@@ -436,6 +436,12 @@ export function createChildSession(
     const call = childInvokeSchema.parse(value);
     if ((mode === "setupCheck") !== call.callback.startsWith("setup.check:"))
       throw new Error("This callback is unavailable in the isolated lane");
+    if (
+      call.callback === "usage-counter.read" &&
+      (mode !== "org" || (call.args[0] as { orgId?: unknown } | null)?.orgId !== orgId)
+    ) {
+      throw new Error("The counter request does not match the organization lane");
+    }
     const run = ledger.handler(call.callback);
     const signal = AbortSignal.any([lifecycle.signal, remoteSignal]);
     signal.throwIfAborted();
