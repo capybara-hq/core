@@ -115,7 +115,17 @@ describe("GET /admin/overview/usage", () => {
     expect(res.statusCode, res.body).toBe(200);
     const week = res.json() as AdminUsageWeek;
     expect(Object.keys(week).sort()).toEqual(
-      ["cost", "days", "from", "orgs", "otherOrgs", "retentionCoverage", "to", "tz"].sort(),
+      [
+        "computedAt",
+        "cost",
+        "days",
+        "from",
+        "orgs",
+        "otherOrgs",
+        "retentionCoverage",
+        "to",
+        "tz",
+      ].sort(),
     );
     expect(week.tz).toBe("UTC");
     expect(week.retentionCoverage).toEqual({
@@ -151,7 +161,7 @@ describe("GET /admin/overview/usage", () => {
     const other = await usage(rootB, "UTC");
     expect(other.statusCode, other.body).toBe(200);
     expect(other.json()).toEqual(week);
-    const keys = await redis.keys("cache:admin-usage-retention-coverage:UTC:*");
+    const keys = await redis.keys("cache:admin-usage-snapshot:UTC:*");
     expect(keys).toHaveLength(1);
   });
 
@@ -203,7 +213,7 @@ describe("GET /admin/overview/usage", () => {
       release();
       await holder;
     }
-    expect(await redis.keys("cache:admin-usage-retention-coverage:Europe/Paris:*")).toEqual([]);
+    expect(await redis.keys("cache:admin-usage-snapshot:Europe/Paris:*")).toEqual([]);
     expect((await usage(rootA, "Europe/Paris")).statusCode).toBe(200);
   });
 });

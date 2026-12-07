@@ -4805,6 +4805,16 @@
         "runsIncomplete": "Run history is incomplete from {date} due to data retention or deletion.",
         "historicalUnknownTokens": "{count, number} tokens with unknown historical prices",
         "images": "{count, plural, one {# image generated} other {# images generated}}",
+        "page": {
+          "title": "Usage",
+          "sources": "Counter sources",
+          "window": "Reporting window {from} to {to} ({zone}). The end is exclusive.",
+          "computedAt": "Report computed at {date}.",
+          "platformSource": "Platform totals",
+          "platformSources": "Run history and recorded model usage.",
+          "extensionCounters": "Extension counters",
+          "noCounterSources": "No extension counter sources."
+        },
         "ranking": {
           "title": "Top organizations",
           "org": "Organization",

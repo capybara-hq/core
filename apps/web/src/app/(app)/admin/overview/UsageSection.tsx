@@ -5,6 +5,8 @@ import {
   DataTable,
   formatCompact,
   formatDateTime,
+  ItemList,
+  ItemListItem,
   OverviewSection,
   Stack,
   Subsection,
@@ -73,7 +75,7 @@ type RankRow =
  * in the chart's table. The total and org ranking show the recorded currency subtotals and
  * indicate incomplete pricing. The section reads in the browser's time zone.
  */
-export function UsageSection() {
+export function UsageSection({ showSources = false }: { showSources?: boolean } = {}) {
   const t = useTranslations("admin.overview.usage");
   const errorMessage = useErrorMessage();
   const read = useAdminUsage();
@@ -106,12 +108,12 @@ export function UsageSection() {
   }
   return (
     <OverviewSection title={title} actions={actions} state="ready">
-      <UsageWeek week={read.data} t={t} />
+      <UsageWeek week={read.data} t={t} showSources={showSources} />
     </OverviewSection>
   );
 }
 
-function UsageWeek({ week, t }: { week: AdminUsageWeek; t: T }) {
+function UsageWeek({ week, t, showSources }: { week: AdminUsageWeek; t: T; showSources: boolean }) {
   const locale = useLocale();
   const zone = useTimeZone();
   const compact = (n: number) => formatCompact(n, locale);
@@ -199,6 +201,30 @@ function UsageWeek({ week, t }: { week: AdminUsageWeek; t: T }) {
           />
         </Subsection>
       ) : null}
+      {showSources && (
+        <Subsection title={t("page.sources")} variant="divided">
+          <Stack gap={8}>
+            <Text variant="prose" tone="muted">
+              {t("page.window", {
+                from: formatDateTime(week.from, "full", week.tz),
+                to: formatDateTime(week.to, "full", week.tz),
+                zone: week.tz,
+              })}
+            </Text>
+            {week.computedAt && (
+              <Text variant="prose" tone="muted">
+                {t("page.computedAt", {
+                  date: formatDateTime(week.computedAt, "full", week.tz),
+                })}
+              </Text>
+            )}
+            <ItemList label={t("page.sources")} inset="flush">
+              <ItemListItem title={t("page.platformSource")} meta={t("page.platformSources")} />
+              <ItemListItem title={t("page.extensionCounters")} meta={t("page.noCounterSources")} />
+            </ItemList>
+          </Stack>
+        </Subsection>
+      )}
     </Stack>
   );
 }

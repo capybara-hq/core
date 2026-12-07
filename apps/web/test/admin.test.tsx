@@ -873,18 +873,24 @@ describe("/admin 概览（OverviewPage）", () => {
     expect(card.queryByText("PostgreSQL refused the probe.")).toBeNull();
   });
 
-  it("the /dev/ui page the visual spec shoots draws the overview from its seeded cache, no box in a box", async () => {
+  async function renderOverviewCatalog() {
+    await act(async () => {
+      renderPage(<Catalog route="pages/admin-overview" />, { locale: "zh" });
+      await import("../src/dev/catalog/pages");
+    });
+  }
+
+  it("the /dev/ui overview draws from its seeded cache without nested boxes", async () => {
     const calls = stubApi({});
-    renderPage(<Catalog route="pages/admin-overview" />, { locale: "zh" });
+    await renderOverviewCatalog();
     const o = zh.admin.overview;
-    expect(await screen.findByText("v1.2.0 → v1.3.0")).toBeTruthy();
+    expect(screen.getByText("v1.2.0 → v1.3.0")).toBeTruthy();
     expect(section(o.audit.title).hasAttribute("data-state")).toBe(false);
     expect(section(o.health.title).hasAttribute("data-state")).toBe(false);
     expect(within(section(o.health.title)).getByText(o.health.queues.runs)).toBeTruthy();
-    expect(section(o.usage.title).hasAttribute("data-state")).toBe(false);
-    expect(
-      within(section(o.usage.title)).getByRole("table", { name: o.usage.ranking.title }),
-    ).toBeTruthy();
+    const usage = section(o.usage.title);
+    expect(await within(usage).findByRole("table", { name: o.usage.ranking.title })).toBeTruthy();
+    expect(usage.hasAttribute("data-state")).toBe(false);
     expect(screen.getByText(o.footnote)).toBeTruthy();
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     expect(calls).toEqual([]);
@@ -1218,8 +1224,8 @@ describe("/admin 概览（OverviewPage）", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const calls = stubApi({});
-      renderPage(<Catalog route="pages/admin-overview" />, { locale: "zh" });
-      expect(await screen.findByText("v1.2.0 → v1.3.0")).toBeTruthy();
+      await renderOverviewCatalog();
+      expect(screen.getByText("v1.2.0 → v1.3.0")).toBeTruthy();
       await vi.advanceTimersByTimeAsync(65_000);
       expect(calls).toEqual([]);
     } finally {

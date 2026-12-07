@@ -260,6 +260,8 @@ export interface AdminUsageOrg {
  * that used the most tokens, the rest summed in `otherOrgs`.
  */
 export interface AdminUsageWeek {
+  /** When the kernel computed the snapshot. Seeded views may omit it. */
+  computedAt?: string;
   retentionCoverage: { usageIncompleteSince: string | null; runsIncompleteSince: string | null };
   from: string;
   to: string;
