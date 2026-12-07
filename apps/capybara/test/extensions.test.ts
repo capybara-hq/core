@@ -469,12 +469,18 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
         () => k.app.get(ExtensionHost).current(name)?.version === "2.0.0",
         "kernel loaded iso-gate 2.0.0",
       );
-      expect(
+      // The placement record is committed when the convergence that loaded 2.0.0 has finished
+      // (after the provider cascade), later than the instance swap waited for above.
+      const placement = () =>
         k.app
           .get(ExtensionHost)
           .replicaPlacements()
-          .find((e) => e.plugin === name)?.placement,
-      ).toBe("in_process");
+          .find((e) => e.plugin === name);
+      await waitFor(
+        () => placement()?.placement === "in_process",
+        "iso-gate 2.0.0 recorded in the kernel process",
+      );
+      expect(placement()).toMatchObject({ version: "2.0.0", placement: "in_process" });
     } finally {
       await cli(["extensions", "disable", name]);
       await waitFor(
