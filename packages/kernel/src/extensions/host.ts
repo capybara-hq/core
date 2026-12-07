@@ -3806,15 +3806,15 @@ export class ExtensionHost {
               )
               .catch(() => {});
           },
-          onStartFailure: ({ mode, orgId, failure, stderr }) => {
-            // The child's start output, before any call: the plugin's own error summary.
+          onStartFailure: ({ mode, orgId, failure, category, isolationCheck }) => {
             this.laneStartWarnings(name, (suppressed) =>
               this.log.warn("Isolated extension lane failed to start", {
                 plugin: name,
                 mode,
                 ...(orgId !== undefined && { orgId }),
                 failure,
-                ...(stderr && { stderr: this.log.redact(stderr) }),
+                ...(category !== undefined && { category }),
+                ...(isolationCheck !== undefined && { isolationCheck }),
                 suppressed,
               }),
             );

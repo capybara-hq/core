@@ -15,6 +15,8 @@ const messages = {
   cancelled: "Isolated RPC call cancelled",
   refused: "Isolated RPC call refused",
   failed: "Isolated RPC handler failed",
+  initialization_failed: "Isolated extension initialization failed",
+  setup_failed: "Isolated extension setup failed",
 } as const;
 
 export type IsolatedRpcErrorCode = keyof typeof messages;

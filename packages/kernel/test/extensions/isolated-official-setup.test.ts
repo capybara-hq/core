@@ -78,24 +78,20 @@ describe.each(pins.plugins)("$name $version in the isolated runtime", (pin) => {
       },
     ];
     for (const lane of lanes) {
-      const reports: string[] = [];
       const session = createChildSession(
         root,
         async () => {
           throw new Error("setup made a broker call");
         },
-        { postgresDir: "/gate", report: (line) => reports.push(line) },
+        { postgresDir: "/gate" },
       );
       try {
         const ready = await session
           .handle("initialize", { entry, nonce: `smoke-${lane.mode}`, ...lane }, signal)
           .catch((error: unknown) => {
-            throw new Error(
-              `${pin.name} setup failed in a ${lane.mode} lane: ${reports.join("")}`,
-              {
-                cause: error,
-              },
-            );
+            throw new Error(`${pin.name} setup failed in a ${lane.mode} lane`, {
+              cause: error,
+            });
           });
         expect(ready).toMatchObject({ nonce: `smoke-${lane.mode}` });
         if (lane.mode !== "registration") continue;

@@ -6,59 +6,165 @@ const USER = 10001;
 const MEMORY = 192 * 1024 * 1024;
 const SCRATCH = 16 * 1024 * 1024;
 const WORKER = "/app/dist/extensions/isolated/child.js";
+/** The most characters of observed values a failed check reports. */
+const OBSERVED_CHARS = 240;
 
 const read = (path) => readFileSync(path, "utf8").trim();
+const READ_FAILURES = new Set(["ENOENT", "EACCES", "EPERM", "EIO"]);
+const readFailure = (error) =>
+  `read failed: ${READ_FAILURES.has(error?.code) ? error.code : "unavailable"}`;
+const scalar = (value, pattern) =>
+  value === undefined ? "absent" : pattern.test(value) ? value : "invalid";
+const count = (value) => scalar(value, /^(?:[0-9]{1,20}|max|unlimited)$/);
 
-function assert(ok) {
-  if (!ok) throw new Error("A mandatory isolation control was not applied");
+/** A file several checks share, read under the name of the first check that needs it. */
+function readFor(name, path) {
+  try {
+    return read(path);
+  } catch (error) {
+    throw new IsolationCheckError(name, readFailure(error));
+  }
+}
+
+/**
+ * A failed control, named with what the sandbox observed: sandbox-local facts only (ids, limits,
+ * mount flags, counts), never a path or value from outside the sandbox.
+ */
+class IsolationCheckError extends Error {
+  constructor(check, observed) {
+    super(check);
+    this.check = check;
+    this.observed = observed;
+  }
+}
+
+/** Runs one named check; a read that throws fails the check with its error code. */
+function check(name, verify) {
+  let result;
+  try {
+    result = verify();
+  } catch (error) {
+    if (error instanceof IsolationCheckError) throw error;
+    throw new IsolationCheckError(name, readFailure(error));
+  }
+  if (!result.ok) throw new IsolationCheckError(name, result.observed);
+}
+
+const statusLine = (status, field) =>
+  scalar(
+    new RegExp(`^${field}:[ \t]+([^\n]*)$`, "m").exec(status)?.[1]?.trim(),
+    /^[0-9a-f]{1,16}$/,
+  );
+const limitLine = (limits, name) => {
+  const values = new RegExp(String.raw`^${name}[ \t]+(\S+)[ \t]+(\S+)`, "m").exec(limits);
+  return values === null ? "absent" : `${count(values[1])}/${count(values[2])}`;
+};
+
+function mountOptionsOf(mountinfo) {
+  return new Map(
+    mountinfo.split("\n").map((line) => {
+      const fields = line.split(" ");
+      const separator = fields.indexOf("-", 6);
+      if (!fields[4] || !fields[5] || separator < 6 || fields.length < separator + 4) {
+        throw new IsolationCheckError("read_only_mounts", "malformed mountinfo");
+      }
+      return [fields[4], fields[5].split(",")];
+    }),
+  );
 }
 
 function verifySandbox() {
-  const identity = read("/proc/self/uid_map")
-    .split("\n")
-    .map((line) => line.trim().split(/\s+/).map(Number));
-  const mapping = identity.find(([guest, , count]) => guest <= USER && USER < guest + count);
-  assert(process.pid === 1 && process.getuid() === USER && mapping && mapping[0] !== mapping[1]);
-
-  const status = read("/proc/self/status");
-  assert(/^CapEff:\s+0+$/m.test(status) && /^CapBnd:\s+0+$/m.test(status));
-  assert(/^NoNewPrivs:\s+1$/m.test(status) && /^Seccomp:\s+2$/m.test(status));
-  assert(
-    Object.values(networkInterfaces())
-      .flat()
-      .every((info) => info.internal),
-  );
-
-  const mountOptions = new Map(
-    read("/proc/self/mountinfo")
+  check("user_namespace", () => {
+    const identity = read("/proc/self/uid_map")
       .split("\n")
-      .map((line) => {
-        const fields = line.split(" ");
-        return [fields[4], fields[5].split(",")];
-      }),
-  );
-  assert(
-    mountOptions.get("/")?.includes("ro") && mountOptions.get("/app/extension")?.includes("ro"),
-  );
-  assert(["noexec", "nosuid", "nodev"].every((flag) => mountOptions.get("/tmp")?.includes(flag)));
-  const fs = statfsSync("/tmp");
-  assert(fs.type === 0x01021994 && fs.bsize * fs.blocks <= SCRATCH);
+      .map((line) => line.trim().split(/\s+/).map(Number));
+    const mapping = identity.find(([guest, , count]) => guest <= USER && USER < guest + count);
+    return {
+      ok: process.pid === 1 && process.getuid() === USER && mapping && mapping[0] !== mapping[1],
+      observed: `pid=${process.pid} uid=${process.getuid()} remapped=${Boolean(mapping && mapping[0] !== mapping[1])}`,
+    };
+  });
 
-  const maxMemory = Number(read("/sys/fs/cgroup/memory.max"));
-  const maxProcesses = Number(read("/sys/fs/cgroup/pids.max"));
-  const [quota, period] = read("/sys/fs/cgroup/cpu.max").split(/\s+/).map(Number);
-  assert(maxMemory > 0 && maxMemory <= MEMORY && read("/sys/fs/cgroup/memory.swap.max") === "0");
-  assert(maxProcesses > 1 && maxProcesses <= 32 && quota > 0 && period > 0 && quota * 2 <= period);
-  const limits = read("/proc/self/limits");
-  assert(/^Max open files\s+128\s+128\s+files\s*$/m.test(limits));
-  assert(/^Max core file size\s+0\s+0\s+bytes\s*$/m.test(limits));
+  const status = readFor("capabilities", "/proc/self/status");
+  check("capabilities", () => ({
+    ok: /^CapEff:\s+0+$/m.test(status) && /^CapBnd:\s+0+$/m.test(status),
+    observed: `CapEff=${statusLine(status, "CapEff")} CapBnd=${statusLine(status, "CapBnd")}`,
+  }));
+  check("no_new_privs_seccomp", () => ({
+    ok: /^NoNewPrivs:\s+1$/m.test(status) && /^Seccomp:\s+2$/m.test(status),
+    observed: `NoNewPrivs=${statusLine(status, "NoNewPrivs")} Seccomp=${statusLine(status, "Seccomp")}`,
+  }));
+  check("network", () => {
+    const external = Object.values(networkInterfaces())
+      .flat()
+      .filter((info) => !info.internal);
+    return { ok: external.length === 0, observed: `external addresses=${external.length}` };
+  });
+
+  const mountOptions = mountOptionsOf(readFor("read_only_mounts", "/proc/self/mountinfo"));
+  const mode = (point) => {
+    const flags = mountOptions.get(point);
+    return flags === undefined ? "absent" : flags.includes("ro") ? "ro" : "not-ro";
+  };
+  check("read_only_mounts", () => ({
+    ok: mountOptions.get("/")?.includes("ro") && mountOptions.get("/app/extension")?.includes("ro"),
+    observed: `/=${mode("/")} /app/extension=${mode("/app/extension")}`,
+  }));
+  check("tmp_mount", () => {
+    const fs = statfsSync("/tmp");
+    const flags = mountOptions.get("/tmp") ?? [];
+    const required = ["noexec", "nosuid", "nodev"];
+    return {
+      ok:
+        required.every((flag) => flags.includes(flag)) &&
+        fs.type === 0x01021994 &&
+        fs.bsize * fs.blocks <= SCRATCH,
+      observed:
+        `${required.map((flag) => `${flag}=${flags.includes(flag)}`).join(" ")} ` +
+        `tmpfs=${fs.type === 0x01021994} bytes=${count(String(fs.bsize * fs.blocks))}`,
+    };
+  });
+
+  check("memory_limit", () => {
+    const max = read("/sys/fs/cgroup/memory.max");
+    const swap = read("/sys/fs/cgroup/memory.swap.max");
+    const bytes = Number(max);
+    return {
+      ok: bytes > 0 && bytes <= MEMORY && swap === "0",
+      observed: `memory.max=${count(max)} memory.swap.max=${count(swap)}`,
+    };
+  });
+  check("process_limit", () => {
+    const max = read("/sys/fs/cgroup/pids.max");
+    const processes = Number(max);
+    return { ok: processes > 1 && processes <= 32, observed: `pids.max=${count(max)}` };
+  });
+  check("cpu_limit", () => {
+    const raw = read("/sys/fs/cgroup/cpu.max");
+    const [rawQuota, rawPeriod] = raw.split(/\s+/);
+    const quota = Number(rawQuota);
+    const period = Number(rawPeriod);
+    return {
+      ok: quota > 0 && period > 0 && quota * 2 <= period,
+      observed: `cpu.max=${count(rawQuota)} ${count(rawPeriod)}`,
+    };
+  });
+  const limits = readFor("open_files", "/proc/self/limits");
+  check("open_files", () => ({
+    ok: /^Max open files\s+128\s+128\s+files\s*$/m.test(limits),
+    observed: `nofile=${limitLine(limits, "Max open files")}`,
+  }));
+  check("core_size", () => ({
+    ok: /^Max core file size\s+0\s+0\s+bytes\s*$/m.test(limits),
+    observed: `core=${limitLine(limits, "Max core file size")}`,
+  }));
 }
 
 function supervise() {
   verifySandbox();
   const child = spawn(process.execPath, [WORKER], {
     env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/tmp", TMPDIR: "/tmp" },
-    // Plugin diagnostics use the filtered log RPC. Discard raw stderr even before registration.
+    // A worker can access startup config and connection data before it answers initialize.
     stdio: ["pipe", "pipe", "ignore"],
   });
   // PID 1 exits on transport loss, so a child cannot keep its namespace alive by ignoring EOF.
@@ -81,7 +187,13 @@ function supervise() {
 
 try {
   supervise();
-} catch {
-  process.stderr.write("The extension sandbox failed its mandatory Linux isolation check.\n");
+} catch (error) {
+  const detail =
+    error instanceof IsolationCheckError
+      ? `: ${error.check}${error.observed ? ` (${String(error.observed).slice(0, OBSERVED_CHARS)})` : ""}`
+      : ": startup_check (unavailable)";
+  process.stderr.write(
+    `The extension sandbox failed its mandatory Linux isolation check${detail}.\n`,
+  );
   process.exitCode = 78;
 }

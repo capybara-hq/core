@@ -38,7 +38,7 @@ import {
 } from "./child-protocol.js";
 import { ChildRegistrationLedger } from "./child-registration.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
-import { RpcByteChunk } from "./rpc.js";
+import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 
 type Invocation = {
   id: string;
@@ -83,39 +83,6 @@ function dbFor(init: ChildInit, plugin: string, token: () => Promise<string>, po
   });
 }
 
-/** The longest error message a start failure summary keeps. */
-const SUMMARY_MESSAGE_CHARS = 300;
-
-/**
- * One line naming why the start failed: the error's class and its message, cut and stripped of
- * control characters. A start runs before any call, so no org data has reached the process yet.
- */
-export function startFailureSummary(error: unknown): string {
-  const name =
-    error instanceof Error
-      ? (error.constructor?.name ?? error.name) || "Error"
-      : error === null
-        ? "null"
-        : typeof error === "object"
-          ? `thrown ${error.constructor?.name || "object"}`
-          : `thrown ${typeof error}`;
-  const raw =
-    error instanceof Error
-      ? error.message
-      : typeof error === "object" && error !== null
-        ? typeof (error as { message?: unknown }).message === "string"
-          ? (error as { message: string }).message
-          : ""
-        : error === undefined || error === null
-          ? ""
-          : String(error);
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is removed
-  const flat = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
-  const message =
-    flat.length > SUMMARY_MESSAGE_CHARS ? `${flat.slice(0, SUMMARY_MESSAGE_CHARS)}…` : flat;
-  return `isolated extension start failed: ${name.slice(0, 64)}${message ? `: ${message}` : ""}\n`;
-}
-
 /** Dispatches only parent-issued calls and retains no live broker authority once a call settles. */
 export function createChildSession(
   root: string,
@@ -123,8 +90,6 @@ export function createChildSession(
   options: {
     // tests only: where the gate socket is (the sandbox mounts it at POSTGRES_DIR)
     postgresDir?: string;
-    /** Where a failed start is summarized (the child's stderr, read by the host while it starts). */
-    report?: (line: string) => void;
   } = {},
 ) {
   const scope = new AsyncLocalStorage<Invocation>();
@@ -415,8 +380,10 @@ export function createChildSession(
     try {
       return await start(value, remoteSignal);
     } catch (error) {
-      options.report?.(startFailureSummary(error));
-      throw error;
+      if (error instanceof IsolatedRpcError && error.code === "setup_failed") {
+        throw new IsolatedRpcError("setup_failed");
+      }
+      throw new IsolatedRpcError("initialization_failed");
     }
   }
 
@@ -448,9 +415,9 @@ export function createChildSession(
     try {
       await manifest.setup(context);
       signal.throwIfAborted();
-    } catch (error) {
+    } catch {
       await destroyPool();
-      throw error;
+      throw new IsolatedRpcError("setup_failed");
     } finally {
       ledger.seal();
     }

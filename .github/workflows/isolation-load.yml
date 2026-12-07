@@ -19,6 +19,7 @@ on:
       - 'packages/testing/src/isolation-load/**'
       - 'packages/testing/fixtures/extensions/isolation-load-*/**'
       - 'packages/testing/test/isolation-load*.ts'
+      - 'packages/testing/test/isolation-sandbox-entry.container.test.ts'
       - 'packages/testing/test/extension-engine-proxy.container.test.ts'
       - 'docker/extension-engine-proxy/**'
       - 'docker/compose.extension-isolation.yaml'
@@ -137,6 +138,7 @@ jobs:
         run: >-
           pnpm exec vitest run --project testing-container
           packages/testing/test/isolation-load.container.test.ts
+          packages/testing/test/isolation-sandbox-entry.container.test.ts
           packages/testing/test/extension-engine-proxy.container.test.ts
 
       # Exit 0 on a completed run whatever the budgets say, 1 when the harness produced no data.

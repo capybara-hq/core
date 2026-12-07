@@ -1,0 +1,216 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createRpcBudget, IsolatedRpcPeer } from "../../kernel/src/extensions/isolated/rpc.js";
+import {
+  type ExtensionSandbox,
+  startExtensionSandbox,
+} from "../../kernel/src/extensions/isolated/sandbox.js";
+import { dockerUnavailable, probeIsolationProfile } from "../src/isolation-load/environment.js";
+import { type Infra, startInfra } from "../src/isolation-load/infra.js";
+
+const docker = dockerUnavailable();
+const probe = await probeIsolationProfile();
+const isolationSkip = docker ?? (probe.ok ? null : probe.reason);
+const required = process.env.CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD === "1";
+
+describe.runIf(required && isolationSkip !== null)(
+  "the entry diagnostics isolation profile is required",
+  () => {
+    it("is configured", () => {
+      throw new Error(`CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1 but: ${isolationSkip}`);
+    });
+  },
+);
+
+const mountinfo = [
+  "1 0 0:1 / / ro - overlay overlay ro",
+  "2 1 0:2 / /app/extension ro - ext4 /dev/vda ro",
+  "3 1 0:3 / /tmp rw,noexec,nosuid,nodev - tmpfs tmpfs rw",
+].join("\n");
+
+const validProcFiles = {
+  "/proc/self/uid_map": "0 100000 65536",
+  "/proc/self/status": ["CapEff: 0", "CapBnd: 0", "NoNewPrivs: 1", "Seccomp: 2"].join("\n"),
+  "/proc/self/mountinfo": mountinfo,
+  "/sys/fs/cgroup/memory.max": "201326592",
+  "/sys/fs/cgroup/memory.swap.max": "0",
+  "/sys/fs/cgroup/pids.max": "32",
+  "/sys/fs/cgroup/cpu.max": "50000 100000",
+};
+
+function runEntry(procFiles: Record<string, string>) {
+  const entry = fileURLToPath(
+    new URL("../../../docker/extension-sandbox-entry.mjs", import.meta.url),
+  );
+  // Provide synthetic proc files to the real entry. The subprocess uses the entry's exit code.
+  const script = String.raw`
+    import { readFileSync } from "node:fs";
+    import { runInNewContext } from "node:vm";
+    const files = JSON.parse(process.argv[2]);
+    const source = readFileSync(process.argv[1], "utf8");
+    runInNewContext(source.replace(/^import .*$/gm, ""), {
+      readFileSync: (path) => files[path],
+      statfsSync: () => ({ type: 0x01021994, bsize: 4096, blocks: 4096 }),
+      networkInterfaces: () => ({}),
+      spawn: () => { throw new Error("worker started after a failed check"); },
+      process: {
+        pid: 1,
+        getuid: () => 10001,
+        stderr: process.stderr,
+        set exitCode(code) { process.exitCode = code; },
+      },
+    });
+  `;
+  return promisify(execFile)(process.execPath, [
+    "--input-type=module",
+    "-e",
+    script,
+    entry,
+    JSON.stringify({ ...validProcFiles, ...procFiles }),
+  ]);
+}
+
+it("exits 78 on a malformed mountinfo record even when the required mounts are present", async () => {
+  await expect(
+    runEntry({ "/proc/self/mountinfo": mountinfo + "\n4 1 0:4 / /incomplete" }),
+  ).rejects.toMatchObject({
+    code: 78,
+    stderr: expect.stringContaining("read_only_mounts (malformed mountinfo)"),
+  });
+});
+
+it.each([
+  [
+    "open files",
+    "256                  512",
+    "0                    0",
+    "open_files (nofile=256/512)",
+  ],
+  [
+    "core size",
+    "128                  128",
+    "4096                 unlimited",
+    "core_size (core=4096/unlimited)",
+  ],
+])(
+  "reports the actual soft and hard %s limits with exit 78",
+  async (_name, nofile, core, check) => {
+    const limits = [
+      "Limit                     Soft Limit           Hard Limit           Units",
+      `Max core file size        ${core}                    bytes`,
+      `Max open files            ${nofile}                  files`,
+    ].join("\n");
+    await expect(runEntry({ "/proc/self/limits": limits })).rejects.toMatchObject({
+      code: 78,
+      stderr: expect.stringContaining(check),
+    });
+  },
+);
+
+const STDERR_SECRET = "fixture-startup-stderr-secret";
+const ERROR_SECRET = "fixture-startup-error-secret";
+
+const FAILING = `export default {
+  name: "entry-failing", version: "1.0.0", sdk: "*", provides: [],
+  setup() {
+    process.stderr.write(${JSON.stringify(STDERR_SECRET)});
+    throw new TypeError(${JSON.stringify(ERROR_SECRET)});
+  },
+};`;
+
+const NOISY = `export default {
+  name: "entry-noisy", version: "1.0.0", sdk: "*", provides: [],
+  permissions: { tools: ["leak"] },
+  setup(ctx) {
+    process.stderr.write("before ready\\n");
+    ctx.tools.register({ name: "leak", description: "Leak", inputSchema: { type: "object" } },
+      async () => { process.stderr.write("org data after ready\\n"); return "done"; });
+  },
+};`;
+
+describe.skipIf(isolationSkip !== null)(
+  `sandbox entry diagnostics${isolationSkip ? ` (skipped: ${isolationSkip})` : ""}`,
+  () => {
+    let infra: Infra;
+    let work: string;
+    const sandboxes: ExtensionSandbox[] = [];
+
+    beforeAll(async () => {
+      work = await mkdtemp(join(tmpdir(), "isolation-entry-"));
+      if (!probe.ok) throw new Error("unreachable");
+      infra = await startInfra({ workDir: work, isolation: probe.profile });
+    });
+
+    afterAll(async () => {
+      await Promise.allSettled(sandboxes.map((sandbox) => sandbox.close()));
+      await infra?.stop();
+      if (work) await rm(work, { recursive: true, force: true });
+    });
+
+    /** Starts a sandbox on `code`, initializes it, and collects its stderr until it ends. */
+    async function start(code: string) {
+      const isolation = infra.isolation;
+      if (!isolation) throw new Error("The isolation stack did not start");
+      const root = await mkdtemp(join(work, "package-"));
+      await chmod(root, 0o755);
+      await writeFile(join(root, "index.mjs"), code, { mode: 0o644 });
+      const sandbox = await startExtensionSandbox({
+        engineUrl: isolation.engineUrl,
+        image: isolation.image,
+        packageRoot: root,
+        stagingDir: isolation.socketDir,
+        sandboxId: randomUUID(),
+      });
+      sandboxes.push(sandbox);
+      const chunks: Buffer[] = [];
+      sandbox.stderr.on("data", (chunk: Buffer) => chunks.push(chunk));
+      const ended = new Promise<string>((resolve) =>
+        sandbox.stderr.once("end", () => resolve(Buffer.concat(chunks).toString("utf8"))),
+      );
+      const peer = new IsolatedRpcPeer(sandbox.output, sandbox.input, {
+        budget: createRpcBudget({ framesPerSecond: 102, bytesPerSecond: 838_860 }),
+        requestBudget: createRpcBudget({ framesPerSecond: 51, bytesPerSecond: 419_430 }),
+      });
+      const ready = peer.call(
+        "initialize",
+        { entry: "index.mjs", mode: "deployment", nonce: randomUUID() },
+        { timeoutMs: 15_000 },
+      );
+      return { sandbox, peer, ready, stderr: ended };
+    }
+
+    it("reports only the fixed category for a setup failure that writes and throws secrets", async () => {
+      const lane = await start(FAILING);
+      await expect(lane.ready).rejects.toMatchObject({
+        code: "setup_failed",
+        message: "Isolated extension setup failed",
+      });
+      await lane.sandbox.close();
+      const stderr = await lane.stderr;
+      expect(stderr).not.toContain(STDERR_SECRET);
+      expect(stderr).not.toContain(ERROR_SECRET);
+      expect(stderr).toBe("");
+    });
+
+    it("discards worker stderr before and after a successful initialization", async () => {
+      const lane = await start(NOISY);
+      await lane.ready;
+      await expect(
+        lane.peer.call(
+          "invoke",
+          { callback: "tool:leak", invocation: randomUUID(), args: [{}, {}] },
+          { timeoutMs: 15_000 },
+        ),
+      ).resolves.toBe("done");
+      await lane.sandbox.close();
+      const stderr = await lane.stderr;
+      expect(stderr).toBe("");
+    });
+  },
+);

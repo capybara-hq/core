@@ -155,6 +155,8 @@ export default defineConfig({
         test: {
           name: "testing-container",
           include: testingContainerTests,
+          // The isolation stack tests each hold the same host Engine guard port until teardown.
+          fileParallelism: false,
           testTimeout: 240_000,
           hookTimeout: 300_000,
         },

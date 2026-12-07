@@ -30,6 +30,7 @@ import {
   startExtensionSandbox,
 } from "../../src/extensions/isolated/sandbox.js";
 import { ExtensionUsageCounters } from "../../src/extensions/isolated/usage.js";
+import { createLogger } from "../../src/log.js";
 
 vi.mock("../../src/extensions/isolated/postgres-gate.js", () => ({
   GateTokenLimitError: class extends Error {},
@@ -638,22 +639,48 @@ it("rejects excess ingress on its own lane and preserves another organization's 
   });
 });
 
-it("reports a failed start with the bounded, cleaned tail of the child's stderr", async () => {
+it("does not log worker text even if it claims to be a PID 1 observation", async () => {
+  const lines: string[] = [];
+  const logger = createLogger("warn", { write: (line) => lines.push(line) });
+  const onStartFailure = vi.fn<NonNullable<IsolatedLaneOptions["onStartFailure"]>>((report) => {
+    logger.warn("Isolated extension lane failed to start", { ...report });
+  });
+  const lanes = supervisor(undefined, "revision-a", undefined, undefined, undefined, {
+    onStartFailure,
+  });
+  beforeInitialize = async (_orgId, stderr) => {
+    stderr.write(
+      "The extension sandbox failed its mandatory Linux isolation check: " +
+        "read_only_mounts (fixture-startup-secret).\n",
+    );
+    throw new IsolatedRpcError("setup_failed");
+  };
+  await expect(lanes.register()).rejects.toMatchObject({ code: "setup_failed" });
+  expect(onStartFailure).toHaveBeenCalledExactlyOnceWith({
+    mode: "registration",
+    failure: "error",
+    category: "setup_failed",
+  });
+  expect(lines.join("")).toContain('"category":"setup_failed"');
+  expect(lines.join("")).not.toContain("fixture-startup-secret");
+});
+
+it("reports only allowlisted PID 1 observations from sandbox stderr", async () => {
   const onStartFailure = vi.fn();
   const lanes = supervisor(undefined, "revision-a", undefined, undefined, undefined, {
     onStartFailure,
   });
   beforeInitialize = async (_orgId, stderr) => {
-    stderr.write("x".repeat(5000));
-    stderr.write("\nisolated extension start failed: TypeError: boom\u0007\n");
-    throw new Error("setup failed");
+    stderr.write("The extension sandbox failed its mandatory Linux isolation check: ");
+    stderr.write("read_only_mounts (malformed mountinfo).\n");
+    throw new IsolatedRpcError("closed");
   };
-  await expect(lanes.register()).rejects.toMatchObject({ code: "failed" });
-  expect(onStartFailure).toHaveBeenCalledOnce();
-  const report = onStartFailure.mock.calls[0]?.[0];
-  expect(report).toMatchObject({ mode: "registration", failure: "error" });
-  expect(report.stderr).toMatch(/^x+\nisolated extension start failed: TypeError: boom$/);
-  expect(report.stderr.length).toBeLessThanOrEqual(4096);
+  await expect(lanes.register()).rejects.toMatchObject({ code: "closed" });
+  expect(onStartFailure).toHaveBeenCalledExactlyOnceWith({
+    mode: "registration",
+    failure: "exited",
+    isolationCheck: { name: "read_only_mounts", observed: "malformed mountinfo" },
+  });
 });
 
 it("names the organization of an org lane that failed to start", async () => {
