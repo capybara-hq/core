@@ -225,6 +225,8 @@ const detailRoutes = (
     // the running state's org counts
     "GET /api/v1/admin/extensions/counts/orgs": () =>
       json(200, { counts: [{ name: "theme-neon", enabledOrgs: 0 }] }),
+    [`GET /api/v1/admin/extension-permissions/${String(view.name)}/kills`]: () =>
+      json(200, { kills: [] }),
     [`GET /api/v1/admin/extensions/${String(view.name)}/guides`]: () => json(200, { guides: [] }),
     [`GET /api/v1/admin/extensions/${String(view.name)}/config`]: () =>
       json(200, {

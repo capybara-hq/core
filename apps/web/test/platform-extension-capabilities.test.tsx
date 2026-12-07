@@ -54,6 +54,7 @@ function routes(
     "GET /api/v1/admin/extensions/counts/orgs": () =>
       json(200, { counts: [{ name: "slack", enabledOrgs: 3 }] }),
     [`GET ${API}`]: () => json(200, ext),
+    "GET /api/v1/admin/extension-permissions/slack/kills": () => json(200, { kills: [] }),
     [`GET ${API}/guides`]: () => json(200, { guides: [] }),
     [`GET ${API}/config`]: () => json(200, over.config ?? SLACK_CONFIG),
     [`GET ${API}/org-overrides`]: () => json(200, { overrides: [] }),
@@ -356,6 +357,7 @@ describe("the extension page skeleton of an extension the web does not know", ()
       "GET /api/v1/admin/extensions/counts/orgs": () =>
         json(200, { counts: [{ name: "acme-thing", enabledOrgs: 1 }] }),
       [`GET ${ACME}`]: () => json(200, ext),
+      "GET /api/v1/admin/extension-permissions/acme-thing/kills": () => json(200, { kills: [] }),
       [`GET ${ACME}/guides`]: () => json(200, { guides }),
       [`GET ${ACME}/guides/setup/checks`]: () => json(200, { results: {} }),
       [`GET ${ACME}/guides/other/checks`]: () => json(200, { results: {} }),

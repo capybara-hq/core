@@ -123,6 +123,7 @@ function routes(extra: Record<string, (c: Call) => Response> = {}) {
       json(200, { counts: [{ name: "slack", enabledOrgs: 3 }] }),
     [`GET ${API}`]: () => json(200, ext),
     [`GET ${API}/guides`]: () => json(200, { guides: [] }),
+    "GET /api/v1/admin/extension-permissions/slack/kills": () => json(200, { kills: [] }),
     [`GET ${API}/config`]: () => json(200, SLACK_CONFIG),
     [`GET ${API}/org-overrides`]: () => json(200, { overrides: [] }),
     [`GET ${API}/channel-connections/summary`]: () => json(200, SLACK_CHANNEL_SUMMARY),

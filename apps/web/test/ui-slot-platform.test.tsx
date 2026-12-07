@@ -241,6 +241,7 @@ describe("UI left out, on the extension page", () => {
     stubApi({
       [`GET ${ADMIN}/extensions`]: () =>
         json(200, { extensions: [ext(uiDropped)], drainSeconds: 30 }),
+      [`GET ${ADMIN}/extension-permissions/demo/kills`]: () => json(200, { kills: [] }),
       [`GET ${ADMIN}/extensions/demo/guides`]: () => json(200, { guides: [] }),
       [`GET ${ADMIN}/extensions/counts/orgs`]: () => json(200, { counts: [] }),
       [`GET ${ADMIN}/extension-permissions`]: () => json(200, { entries: [], missingRequired: [] }),

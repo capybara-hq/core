@@ -4,10 +4,10 @@ import {
   Badge,
   Button,
   Callout,
-  ContentSection,
   DataTable,
   DateTime,
   Dialog,
+  FormSection,
   Icon,
   IconButton,
   Menu,
@@ -175,25 +175,30 @@ function BrowserKills({
   }
 
   return (
-    <ContentSection
+    <FormSection
+      id="extension-browser-kills"
       title={t("title")}
       description={t("description")}
-      actions={
-        revocable !== undefined && (
-          <Menu
-            items={[
-              { label: t("revokeGrant"), danger: true, onSelect: () => setRevoke(revocable) },
-            ]}
-            trigger={
-              <IconButton label={t("actions")} icon={<Icon name="more-horizontal" size={14} />} />
-            }
-          />
-        )
-      }
+      flush
     >
       <Stack gap={8}>
         {reauthFailed && <Callout tone="fail">{tr("ssoFailed")}</Callout>}
         <DataTable
+          toolbarEnd={
+            revocable !== undefined && (
+              <Menu
+                items={[
+                  { label: t("revokeGrant"), danger: true, onSelect: () => setRevoke(revocable) },
+                ]}
+                trigger={
+                  <IconButton
+                    label={t("actions")}
+                    icon={<Icon name="more-horizontal" size={14} />}
+                  />
+                }
+              />
+            )
+          }
           label={t("title")}
           rows={paged.rows}
           rowKey={(row) => row.id}
@@ -251,6 +256,6 @@ function BrowserKills({
           onClose={() => setRevoke(undefined)}
         />
       )}
-    </ContentSection>
+    </FormSection>
   );
 }

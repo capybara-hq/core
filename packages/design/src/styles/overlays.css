@@ -109,8 +109,9 @@
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  padding-inline: var(--cb-inset-left) var(--cb-inset-right);
-  padding-block-start: var(--cb-inset-top);
+  padding-left: var(--cb-inset-left);
+  padding-right: var(--cb-inset-right);
+  padding-top: var(--cb-inset-top);
 }
 .cb-dialog[data-compact-form="fullscreen"][data-reference] {
   position: absolute;

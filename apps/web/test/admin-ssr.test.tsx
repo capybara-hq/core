@@ -249,6 +249,7 @@ const ROUTES: Routes = {
   "GET /api/v1/admin/extensions/counts/orgs": () =>
     json(200, { counts: [{ name: "demo", enabledOrgs: 1 }] }),
   "GET /api/v1/admin/extensions/demo/config": () => json(200, CONFIG),
+  "GET /api/v1/admin/extension-permissions/demo/kills": () => json(200, { kills: [] }),
   "GET /api/v1/admin/extensions/demo/guides": () => json(200, { guides: [] }),
   "GET /api/v1/admin/inbox": () =>
     json(200, {
@@ -888,10 +889,32 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(browser).toEqual([]);
   });
 
-  it("/admin/plugins/extensions/[name]: the extension and its config, with no browser read", async () => {
+  it("/admin/plugins/extensions/[name]: the extension, config and browser kills with no browser read", async () => {
     const browser = expectNoFirstPaintFetch();
-    await renderRouteWithCache("/admin/plugins/extensions/demo", ROUTES);
+    const { calls } = await renderRouteWithCache("/admin/plugins/extensions/demo", {
+      ...ROUTES,
+      "GET /api/v1/admin/extension-permissions/demo/kills": () =>
+        json(200, {
+          kills: [
+            {
+              id: "307e6395-11ec-4a54-9cd5-16f1180d0fe4",
+              plugin: "demo",
+              version: "0.9.0",
+              sha512: "a".repeat(128),
+              generation: 1,
+              builds: ["b".repeat(64)],
+              suspectedCompromise: false,
+              windowStart: T,
+              windowEnd: T,
+              computedAt: T,
+            },
+          ],
+        }),
+    });
     expect((screen.getByLabelText("region") as HTMLInputElement).value).toBe("eu-1");
+    const kills = screen.getByRole("table", { name: en.admin.extensions.browserKills.title });
+    expect(within(kills).getByText("v0.9.0")).toBeTruthy();
+    expect(calls.filter((c) => c.url.endsWith("/demo/kills"))).toHaveLength(1);
     await settle();
     expect(browser).toEqual([]);
   });
