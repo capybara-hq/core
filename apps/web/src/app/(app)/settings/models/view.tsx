@@ -9,6 +9,7 @@ import {
 } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
+import type { ComponentProps, ReactNode } from "react";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { NoAccess } from "../../../../components/NoAccess";
 import {
@@ -16,6 +17,7 @@ import {
   moreModelPluginsIn,
   OrgModelProviders,
 } from "../../../../components/OrgModelProviders";
+import { useOrgCapabilityNav } from "../../../../components/org-capabilities/navigation";
 import { usePurposeDrafts } from "../../../../components/PurposeEditor";
 import { useOrgSettingsNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
@@ -39,12 +41,38 @@ import { useWorkspace } from "../../../../lib/query/workspace";
 import { useUrlTab } from "../../../../lib/url-tab";
 import NotFound from "../../not-found";
 
+type RenderSettings = (props: ComponentProps<typeof SettingsPage>) => ReactNode;
+
 /** The organization model services and purpose defaults. */
+function ModelSettingsFrame({ header, ...props }: ComponentProps<typeof SettingsPage>) {
+  return <SettingsPage {...props} header={{ ...header, path: header.path }} />;
+}
+
 export default function OrgModelsView({ tab = "models" }: { tab?: ModelsTab }) {
+  return <OrgModelsRoute tab={tab} render={ModelSettingsFrame} />;
+}
+
+export function OrgModelsRoute({
+  tab,
+  capability = false,
+  render,
+}: {
+  tab: ModelsTab;
+  capability?: boolean;
+  render: RenderSettings;
+}) {
   const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <OrgModels orgId={ws.orgId} superAdmin={ws.me.account.isSuperAdmin} initialTab={tab} />;
+  return (
+    <OrgModels
+      orgId={ws.orgId}
+      superAdmin={ws.me.account.isSuperAdmin}
+      initialTab={tab}
+      capability={capability}
+      render={render}
+    />
+  );
 }
 
 /**
@@ -72,23 +100,32 @@ function OrgModels({
   orgId,
   superAdmin,
   initialTab,
+  capability,
+  render: Frame,
 }: {
   orgId: string;
   superAdmin: boolean;
   initialTab: ModelsTab;
+  capability: boolean;
+  render: RenderSettings;
 }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("models");
-  const nav = useOrgSettingsNav();
+  const settingsNav = useOrgSettingsNav();
+  const capabilityNav = useOrgCapabilityNav();
+  const nav = capability ? capabilityNav : settingsNav;
+  const tc = useTranslations("capabilityEntry");
   const purposes = usePageQuery(orgPurposesQuery(orgId));
   const models = usePageQuery(allModelsQuery(orgId));
   const catalog = usePageQuery(modelsCatalogQuery(orgId));
   const extensions = usePageQuery(orgExtensionsQuery(orgId));
   const [tab, setTab] = useUrlTab(initialTab, parseModelsTab, "models");
   const header: Header = {
-    path: [...scope, pw("settings", "/settings/organization"), pw("models")],
-    title: t("org.pageTitle"),
+    path: capability
+      ? [...scope, { label: tc("customize"), href: "/capabilities" }, pw("models")]
+      : [...scope, pw("settings", "/settings/organization"), pw("models")],
+    title: capability ? tc("customize") : t("org.pageTitle"),
     tabs: (["models", "purposes"] as const).map((id) => ({
       id,
       label: t(`tabs.${id}`),
@@ -107,16 +144,16 @@ function OrgModels({
     extensions.kind !== "ready"
   ) {
     return tab === "models" ? (
-      <SettingsPage header={header} nav={nav} activeNav="models">
+      <Frame header={header} nav={nav} activeNav="models">
         <FormSection
           id="providers"
           title={t("org.providers.title")}
           description={t("org.providers.description")}
           loading={{ items: LOADING_PROVIDERS }}
         />
-      </SettingsPage>
+      </Frame>
     ) : (
-      <SettingsPage
+      <Frame
         header={header}
         nav={nav}
         activeNav="models"
@@ -127,6 +164,9 @@ function OrgModels({
   return (
     <ModelsBody
       orgId={orgId}
+      capability={capability}
+      nav={nav}
+      render={Frame}
       superAdmin={superAdmin}
       header={header}
       purposes={purposes.data.purposes}
@@ -141,6 +181,9 @@ function ModelsBody({
   orgId,
   superAdmin,
   header,
+  capability,
+  render: Frame,
+  nav,
   purposes,
   providers,
   catalog,
@@ -149,13 +192,15 @@ function ModelsBody({
   orgId: string;
   superAdmin: boolean;
   header: Header;
+  capability: boolean;
+  render: RenderSettings;
+  nav: ReturnType<typeof useOrgSettingsNav>;
   purposes: PurposeView[];
   providers: ProviderModels[];
   catalog: OrgModelProvider[];
   extensions: OrgExtension[];
 }) {
   const t = useTranslations("models");
-  const nav = useOrgSettingsNav();
   const qc = useQueryClient();
   const key = orgPurposesQuery(orgId).queryKey;
   // The answer is the saved purpose: it replaces that purpose in the cache (a functional update:
@@ -183,58 +228,68 @@ function ModelsBody({
     // The drafts live in this component: a switch to the models tab and back keeps them. One section per
     // purpose (a SettingsPage always stacks them: its sub-nav is the title column).
     return (
-      <SettingsPage
+      <Frame
         header={header}
         nav={nav}
         activeNav="models"
         {...(actionRow !== undefined ? { actionRow } : {})}
       >
         {sections.length > 0 ? sections : <EmptyState text={t("purpose.none")} />}
-      </SettingsPage>
+      </Frame>
     );
   }
 
-  const services = modelProvidersOf(extensions);
-  const morePlugins = moreModelPluginsIn(extensions);
+  const services = modelProvidersOf(extensions).filter(
+    (extension) => !capability || catalog.some((provider) => provider.plugin === extension.plugin),
+  );
+  const morePlugins =
+    moreModelPluginsIn(extensions) ||
+    (capability &&
+      services.length === 0 &&
+      extensions.some((extension) => extension.provides.includes("model-provider@2")));
   if (services.length === 0 && morePlugins) {
     // Offered but not installed here: the Plugins page enables them
     return (
-      <SettingsPage header={header} nav={nav} activeNav="models">
+      <Frame header={header} nav={nav} activeNav="models">
         <EmptyState
           text={t("org.noInstalledProviders")}
           action={<LinkButton href="/plugins">{t("org.toPlugins")}</LinkButton>}
         />
-      </SettingsPage>
+      </Frame>
     );
   }
   if (services.length === 0) {
     // Nothing to turn on here: a super admin deploys a model service first (only they get the link)
     return (
-      <SettingsPage header={header} nav={nav} activeNav="models">
+      <Frame header={header} nav={nav} activeNav="models">
         <EmptyState
           text={t("org.noProviders")}
           {...(superAdmin
             ? {
                 action: (
-                  <LinkButton href="/admin/models" variant="primary">
+                  <LinkButton
+                    href={capability ? "/admin/capabilities/models" : "/admin/models"}
+                    variant="primary"
+                  >
                     {t("org.toAdminModels")}
                   </LinkButton>
                 ),
               }
             : {})}
         />
-      </SettingsPage>
+      </Frame>
     );
   }
   return (
-    <SettingsPage header={header} nav={nav} activeNav="models">
+    <Frame header={header} nav={nav} activeNav="models">
       <OrgModelProviders
         orgId={orgId}
         superAdmin={superAdmin}
         providers={services}
         catalog={catalog}
         morePlugins={morePlugins}
+        capability={capability}
       />
-    </SettingsPage>
+    </Frame>
   );
 }

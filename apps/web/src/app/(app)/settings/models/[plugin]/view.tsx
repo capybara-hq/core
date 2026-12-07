@@ -15,6 +15,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { notFound } from "next/navigation";
 import { useTranslations } from "next-intl";
+import type { ComponentProps, ReactNode } from "react";
 import { ErrorFrame } from "../../../../../components/ErrorFrame";
 import { ModelCatalog } from "../../../../../components/ModelCatalog";
 import { useModelDisabling } from "../../../../../components/ModelDisabling";
@@ -34,19 +35,58 @@ import { usePageQuery } from "../../../../../lib/query/page-query";
 import { modelsCatalogQuery, orgPurposesQuery } from "../../../../../lib/query/settings";
 import { useWorkspace } from "../../../../../lib/query/workspace";
 
+type RenderDetail = (props: ComponentProps<typeof DetailPage>) => ReactNode;
+
+function ModelDetailFrame({ header, ...props }: ComponentProps<typeof DetailPage>) {
+  return <DetailPage {...props} header={{ ...header, path: header.path }} />;
+}
+
 export default function OrgModelProviderView({ plugin }: { plugin: string }) {
+  return <OrgModelProviderRoute plugin={plugin} render={ModelDetailFrame} />;
+}
+
+export function OrgModelProviderRoute({
+  plugin,
+  capability = false,
+  render,
+}: {
+  plugin: string;
+  capability?: boolean;
+  render: RenderDetail;
+}) {
   const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <OrgModelServiceDetail key={plugin} plugin={plugin} orgId={ws.orgId} />;
+  return (
+    <OrgModelServiceDetail
+      key={plugin}
+      plugin={plugin}
+      orgId={ws.orgId}
+      capability={capability}
+      render={render}
+    />
+  );
 }
 
-function OrgModelServiceDetail({ plugin, orgId }: { plugin: string; orgId: string }) {
+function OrgModelServiceDetail({
+  plugin,
+  orgId,
+  capability,
+  render: Frame,
+}: {
+  plugin: string;
+  orgId: string;
+  capability: boolean;
+  render: RenderDetail;
+}) {
   const pw = usePathWord("org");
+  const tc = useTranslations("capabilityEntry");
   const path = usePagePath(
     "org",
-    pw("settings", "/settings/organization"),
-    pw("models", "/settings/models"),
+    capability
+      ? { label: tc("customize"), href: "/capabilities" }
+      : pw("settings", "/settings/organization"),
+    pw("models", capability ? "/capabilities/models" : "/settings/models"),
   );
   const t = useTranslations("models");
   const extensions = usePageQuery(orgExtensionsQuery(orgId));
@@ -61,7 +101,7 @@ function OrgModelServiceDetail({ plugin, orgId }: { plugin: string; orgId: strin
   if (catalog.kind === "error") return <ErrorFrame reset={catalog.retry} />;
   if (catalog.kind === "loading" || row === undefined) {
     return (
-      <DetailPage
+      <Frame
         header={{
           path: [...path, { label: plugin }],
           title: "",
@@ -73,6 +113,7 @@ function OrgModelServiceDetail({ plugin, orgId }: { plugin: string; orgId: strin
   }
 
   const provider = catalog.data.providers.find((entry) => entry.plugin === plugin);
+  if (capability && provider === undefined) notFound();
   const name = row.label;
   // Configuration lives on the extension's tab of the Plugins surface
   const configHref = extensionHref(row.ext);
@@ -131,7 +172,7 @@ function OrgModelServiceDetail({ plugin, orgId }: { plugin: string; orgId: strin
   }
 
   return (
-    <DetailPage
+    <Frame
       header={{
         path: [...path, { label: name }],
         title: name,
@@ -140,12 +181,16 @@ function OrgModelServiceDetail({ plugin, orgId }: { plugin: string; orgId: strin
         ...(row.overrides
           ? { actions: [{ label: configure, variant: "primary", href: configHref }] }
           : {}),
-        controls: (
-          <Stack direction="row" gap={8} align="center">
-            <Text variant="small">{t("org.detail.enable")}</Text>
-            <OrgModelServiceSwitch row={row} actions={actions} />
-          </Stack>
-        ),
+        ...(capability
+          ? {}
+          : {
+              controls: (
+                <Stack direction="row" gap={8} align="center">
+                  <Text variant="small">{t("org.detail.enable")}</Text>
+                  <OrgModelServiceSwitch row={row} actions={actions} />
+                </Stack>
+              ),
+            }),
       }}
     >
       <Stack gap={16}>
@@ -153,7 +198,7 @@ function OrgModelServiceDetail({ plugin, orgId }: { plugin: string; orgId: strin
         {content}
       </Stack>
       {actions.switchOffDialog}
-    </DetailPage>
+    </Frame>
   );
 }
 

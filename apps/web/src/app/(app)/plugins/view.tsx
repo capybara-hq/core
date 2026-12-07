@@ -7,74 +7,37 @@ import {
   DesktopOnly,
   initialOf,
   ListPage,
-  type MenuItem,
-  ObjectCard,
   Stack,
-  Switch,
   Text,
   versionLabel,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
-import { useCatalogErrorLines } from "../../../components/CatalogParts";
 import { ErrorFrame } from "../../../components/ErrorFrame";
 import { NoAccess } from "../../../components/NoAccess";
 import { OrgPluginUploadDialog } from "../../../components/OrgPluginUploadDialog";
+import { useOrgCapabilityNav } from "../../../components/org-capabilities/navigation";
 import { useComponentsLabel } from "../../../components/PluginsHead";
-import { PointDefaultsSection } from "../../../components/PointDefaultsSection";
-import { usePersonalizeNav } from "../../../components/personalize-nav";
-import { useExtensionAvailability } from "../../../components/plugins/ExtensionTab";
 import { PluginStatusText, usePluginStatus } from "../../../components/plugins/PluginStatus";
 import { navLevelOf } from "../../../components/shell/nav";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
-import {
-  type OrgExtensionRow,
-  useOrgExtensionActions,
-} from "../../../components/useOrgExtensionActions";
 import { useRouter } from "../../../i18n/navigation";
-import { issueLines } from "../../../lib/api";
-import {
-  displayNameOf,
-  entryDeprecated,
-  groupMarketplaceEntries,
-  type MarketplaceEntry,
-  type MarketplacePlugin,
-  type OrgCatalogItem,
-  ownedBy,
-  requestMarketplaceEntry,
-} from "../../../lib/catalog";
+import { displayNameOf, type OrgCatalogItem, ownedBy } from "../../../lib/catalog";
 import { useClientPaging } from "../../../lib/client-paging";
 import { matchesSearch } from "../../../lib/extension-capabilities";
-import { listedInOrg, type OrgExtension } from "../../../lib/extensions";
+import type { OrgExtension } from "../../../lib/extensions";
 import { useHashItem } from "../../../lib/hash-item";
 import { canonicalItemOf, extensionHref } from "../../../lib/plugin-surface";
-import { orgCatalogQuery, orgMarketplaceEntriesQuery } from "../../../lib/query/catalog";
+import { orgCatalogQuery } from "../../../lib/query/catalog";
 import { orgExtensionsQuery } from "../../../lib/query/channels";
 import { retryOnMountOf } from "../../../lib/query/client";
-import { useAppMutation } from "../../../lib/query/mutation";
 import { usePageQuery } from "../../../lib/query/page-query";
 import { useWorkspace } from "../../../lib/query/workspace";
 import type { Me } from "../../../lib/session";
-import { useErrorMessage } from "../../../lib/use-error-message";
 import NotFound from "../not-found";
 
-/**
- * `/plugins`: the org's one Plugins surface (org usability spec "One Plugins management
- * surface"): org admins manage it, members read it (a row opens the plugin's page, read-only;
- * no upload, market or admin sections), guests get the no-access state and the route table
- * prefetches nothing for them. A record list (ListPage + DataTable) of the plugins the platform offers this org: Package
- * (icon, name, what it brings), Availability (built in, all organizations, the organization's
- * choice, this organization's upload) and Status (a builtin row's disabled switch, "Built in · locked on";
- * Enabled / Off; Setup failed links to the detail with the error; a pending request). A row opens
- * the plugin's page, which owns the plugin's switch; the extension's switch is on its own page. Under it, Deployment extensions: the extensions without a single canonical plugin
- * (declared in the startup configuration, or shipped by several plugins), each opening its own page
- * (`/plugins/extensions/<name>`); then the org's default providers (its file previewers are on Org settings › Appearance). The
- * head keeps Upload and the Marketplace tab (spec §5.1; left out while the deployment keeps the entries from orgs). An old link to
- * an extension (`#plugin=<name>`, the retired `/extensions` page's Sheet, which redirects here)
- * goes on to that extension's page. From the query cache (the layout prefetched the catalog, the
- * extensions and the entries on a first load).
- */
+/** The org's package inventory, with read-only access for members. */
 export default function PluginsView({ staging }: { staging: string | null }) {
   // members read the list (workspace nav spec §4.2); management stays the org admins'
   const ws = useWorkspace({ min: "member", setup: "step" });
@@ -88,55 +51,18 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
   const pw = usePathWord("org");
   const t = useTranslations("plugins");
   const manage = navLevelOf(me) === "admin";
-  const personalize = usePersonalizeNav();
+  const personalize = useOrgCapabilityNav();
   const sectionNav = { nav: personalize, active: "plugins" };
-  const [tab, setTab] = useState<"plugins" | "market">("plugins");
   const [search, setSearch] = useState("");
   const [uploading, setUploading] = useState(staging !== null);
   const list = usePageQuery(orgCatalogQuery(orgId));
   const eq = orgExtensionsQuery(orgId);
   const extensions = useQuery({ ...eq, retryOnMount: retryOnMountOf(eq.queryKey) });
   useExtensionHashRedirect(extensions.data?.extensions);
-  const [source, setSource] = useState("");
-  // The entries (the Marketplace tab). The unfiltered read gives the count and the source options;
-  // the grid reads the chosen source.
-  const mq = orgMarketplaceEntriesQuery(orgId, "", "");
-  // the Marketplace tab is the admins' (catalog.decide)
-  const market = useQuery({
-    ...mq,
-    retry: false,
-    retryOnMount: retryOnMountOf(mq.queryKey),
-    enabled: manage,
-  });
-  // The sources the entries come from, by name; the filter shows with two or more. A chosen
-  // source that is no longer among them reads as all.
-  const sources = market.data === undefined ? [] : sourcesOf(market.data.items);
-  const chosen = sources.length > 1 && sources.some((o) => o.id === source) ? source : "";
-  const fq = orgMarketplaceEntriesQuery(orgId, chosen, "");
-  const filtered = useQuery({ ...fq, enabled: chosen !== "", retry: false });
   const columns = useColumnHeaders();
   if (list.kind === "notFound") return <NotFound />;
   if (list.kind === "error") return <ErrorFrame reset={list.retry} />;
   const items = list.kind === "ready" ? list.data.items : [];
-  // One row per plugin of a marketplace, at its latest version
-  const entries =
-    market.data === undefined ? undefined : groupMarketplaceEntries(market.data.items);
-  // The grid of a chosen source is that source's read: loading or failed, never the unfiltered list
-  const marketStatus: "ready" | "loading" | "error" =
-    chosen === ""
-      ? "ready"
-      : filtered.isError
-        ? "error"
-        : filtered.data === undefined
-          ? "loading"
-          : "ready";
-  const shown =
-    chosen !== "" && filtered.data !== undefined
-      ? groupMarketplaceEntries(filtered.data.items)
-      : entries;
-  const showMarket = manage && entries !== undefined;
-  const active = showMarket && tab === "market" ? "market" : "plugins";
-
   const header = {
     path: [...scope, pw("plugins")],
     title: t("title"),
@@ -155,28 +81,7 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
           ],
         }
       : {}),
-    ...(active === "plugins"
-      ? { search: { label: t("search"), value: search, onChange: setSearch } }
-      : {}),
-    ...(showMarket
-      ? {
-          tabs: [
-            {
-              id: "plugins",
-              label: t("tabs.plugins"),
-              count: items.length,
-              onSelect: () => setTab("plugins"),
-            },
-            {
-              id: "market",
-              label: t("tabs.market"),
-              count: entries.length,
-              onSelect: () => setTab("market"),
-            },
-          ],
-          activeTab: active,
-        }
-      : {}),
+    search: { label: t("search"), value: search, onChange: setSearch },
   };
   if (list.kind === "loading")
     return (
@@ -194,24 +99,6 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
       onClose={() => setUploading(false)}
     />
   );
-  if (active === "market") {
-    return (
-      <>
-        <Market
-          orgId={orgId}
-          header={header}
-          sectionNav={sectionNav}
-          entries={shown ?? []}
-          sources={sources}
-          source={chosen}
-          status={marketStatus}
-          loadError={filtered.error}
-          onSource={setSource}
-        />
-        {upload}
-      </>
-    );
-  }
   return (
     <>
       <PluginList
@@ -347,13 +234,6 @@ function PluginList({
       },
     },
   ];
-  // Extensions without a single canonical plugin in this list
-  const listed = new Set(items.map((i) => i.id));
-  const deployment = (extensions ?? []).filter((e) => {
-    if (!listedInOrg(e)) return false;
-    const item = canonicalItemOf(e);
-    return item === null || !listed.has(item);
-  });
   return (
     <ListPage header={header} sectionNav={sectionNav}>
       <Stack gap={24}>
@@ -372,306 +252,7 @@ function PluginList({
             ? { noResults: { description: t("noResults", { query }), onClear: clearSearch } }
             : {})}
         />
-        {manage && deployment.length > 0 && (
-          <DeploymentExtensions orgId={orgId} extensions={deployment} search={query} />
-        )}
-        {manage && query === "" && (
-          // the org's defaults are configuration: absent on a touch device (§6.72)
-          <DesktopOnly>
-            <PointDefaultsSection orgId={orgId} />
-          </DesktopOnly>
-        )}
       </Stack>
-    </ListPage>
-  );
-}
-
-/** The address prefix of the deployment extensions table (`extensionsPage`, `extensionsSize`). */
-const DEPLOYMENT_PREFIX = "extensions";
-
-/**
- * Deployment extensions (a subordinate block: its heading and one DataTable): the extensions
- * without a single canonical plugin, with where they come from and their state; a locked one says
- * it is managed in the deployment's settings. A row opens the extension's own page.
- */
-function DeploymentExtensions({
-  orgId,
-  extensions,
-  search,
-}: {
-  orgId: string;
-  extensions: OrgExtension[];
-  search: string;
-}) {
-  const t = useTranslations("plugins");
-  const tc = useTranslations("plugins.columns");
-  const router = useRouter();
-  const availabilityOf = useExtensionAvailability();
-  const { rows } = useOrgExtensionActions({ orgId, canEdit: true, extensions, onOpen: () => {} });
-  const shown = rows.filter((r) => matchesSearch(search, r.label, r.ext.plugin));
-  // its own address names beside the plugin table's
-  const paged = useClientPaging(shown, { prefix: DEPLOYMENT_PREFIX, resetKey: search });
-  if (shown.length === 0) return null;
-  const columns: Column<OrgExtensionRow>[] = [
-    {
-      key: "package",
-      header: tc("package"),
-      width: 320,
-      cell: (r) => (
-        <CellTitle
-          title={r.label}
-          initial={initialOf(r.label)}
-          image={r.ext.icon ?? null}
-          description={`${r.ext.plugin} · ${versionLabel(r.ext.version)}`}
-          mono
-        />
-      ),
-    },
-    { key: "availability", header: tc("availability"), cell: (r) => availabilityOf(r.ext) },
-    {
-      key: "status",
-      header: tc("status"),
-      // a locked one is managed by the deployment, unless the org has to configure it here
-      cell: (r) =>
-        r.locked && !r.unavailable && !r.needsConfig ? (
-          <Text tone="muted">{t("status.managed")}</Text>
-        ) : (
-          <Text tone={r.state.tone}>{r.state.label}</Text>
-        ),
-    },
-  ];
-  return (
-    <Stack gap={8}>
-      <Text variant="h2" as="h2">
-        {t("deployment.title")}
-      </Text>
-      <Text variant="prose" tone="muted">
-        {t("deployment.description")}
-      </Text>
-      <DataTable<OrgExtensionRow>
-        label={t("deployment.title")}
-        columns={columns}
-        rows={paged.rows}
-        paging={paged.paging}
-        rowKey={(r) => r.ext.plugin}
-        rowLabel={(r) => r.label}
-        rowHeight="roomy"
-        onOpen={(r) => router.push(extensionHref({ plugin: r.ext.plugin }))}
-        empty={{ title: t("deployment.title") }}
-      />
-    </Stack>
-  );
-}
-
-/** The distinct sources of the entries, sorted by name. */
-const sourcesOf = (items: MarketplaceEntry[]) =>
-  [...new Map(items.map((e) => [e.sourceId, e.sourceName])).entries()]
-    .map(([id, name]) => ({ id, name }))
-    .sort((a, b) => a.name.localeCompare(b.name));
-
-/** One entry's key: an entry is one version of a plugin in one marketplace. */
-const keyOf = (e: MarketplaceEntry) => `${e.sourceId}/${e.name}/${e.version ?? ""}`;
-
-/**
- * The Marketplace tab (org admins, spec §5.1 rule 3): the marketplaces' plugins, one row per plugin of a
- * marketplace at its latest version, read-only; Request install asks the super admin to bring the
- * latest in (approving runs the import review with this org as the scope), and the row menu's
- * Other versions asks for another version (a deprecated one reads Deprecated and cannot be asked for;
- * prereleases sit there while a stable version can be asked for). A version asked for in this
- * visit reads Requested (the latest) or Requested <version>; a plugin the deployment
- * has imported reads Installed.
- */
-function Market({
-  orgId,
-  header,
-  sectionNav,
-  entries,
-  sources,
-  source,
-  status,
-  loadError,
-  onSource,
-}: {
-  orgId: string;
-  header: Parameters<typeof ListPage>[0]["header"];
-  sectionNav: NonNullable<Parameters<typeof ListPage>[0]["sectionNav"]>;
-  entries: MarketplacePlugin[];
-  sources: { id: string; name: string }[];
-  source: string;
-  /** The chosen source's read (`ready` without one). */
-  status: "ready" | "loading" | "error";
-  loadError: unknown;
-  onSource(id: string): void;
-}) {
-  const t = useTranslations("plugins");
-  const tc = useTranslations("catalog.admin.entries");
-  const locale = useLocale();
-  const errorMessage = useErrorMessage();
-  const catalogLines = useCatalogErrorLines();
-  const [asked, setAsked] = useState<Set<string>>(() => new Set());
-  const [busy, setBusy] = useState<string>();
-  const [error, setError] = useState<{ message: string; extra: string[] }>();
-  const ask = useAppMutation({
-    fn: (e: MarketplaceEntry) =>
-      requestMarketplaceEntry(
-        orgId,
-        { marketplaceId: e.sourceId, name: e.name, version: e.version ?? "" },
-        "",
-      ),
-    invalidates: () => [],
-  });
-  const request = async (e: MarketplaceEntry) => {
-    if (busy !== undefined) return;
-    setBusy(keyOf(e));
-    setError(undefined);
-    try {
-      await ask.mutateAsync(e);
-      setAsked((s) => new Set(s).add(keyOf(e)));
-    } catch (err) {
-      setError({ message: errorMessage(err), extra: [...issueLines(err), ...catalogLines(err)] });
-    } finally {
-      setBusy(undefined);
-    }
-  };
-  const summaryOf = (e: MarketplaceEntry) =>
-    locale === "zh" && e.summary.zh !== undefined ? e.summary.zh : e.summary.en;
-  /** 已废弃 with the marketplace's reason when it gives one. */
-  const deprecatedLabel = (e: MarketplaceEntry) => {
-    const version = e.version === null ? tc("noVersion") : versionLabel(e.version);
-    const reason = e.deprecated?.reason ?? null;
-    return reason !== null
-      ? t("market.deprecatedReason", { version, reason })
-      : t("market.deprecated", { version });
-  };
-  const stateOf = ({ latest: e, others }: MarketplacePlugin) => {
-    if (asked.has(keyOf(e))) return { label: t("state.requested"), tone: "muted" as const };
-    const other = others.find((o) => asked.has(keyOf(o)));
-    if (other?.version != null) {
-      return {
-        label: t("market.requestedVersion", { version: versionLabel(other.version) }),
-        tone: "muted" as const,
-      };
-    }
-    return e.adopted !== null
-      ? { label: t("market.adopted"), tone: "ok" as const }
-      : entryDeprecated(e)
-        ? { label: deprecatedLabel(e), tone: "warn" as const }
-        : !e.compatible || !e.importable
-          ? { label: t("market.unavailable"), tone: "muted" as const }
-          : undefined;
-  };
-  const requestable = (e: MarketplaceEntry) =>
-    !asked.has(keyOf(e)) &&
-    e.adopted === null &&
-    e.compatible &&
-    e.importable &&
-    !entryDeprecated(e) &&
-    e.version !== null;
-  /**
-   * 其他版本: 申请安装 each other version that can be asked for (asked ones read 已申请); a
-   * deprecated version reads 已废弃 (with the reason) and cannot be asked for.
-   */
-  const menuOf = ({ others }: MarketplacePlugin): MenuItem[] => {
-    const items = others.flatMap((o): MenuItem[] => {
-      if (o.version === null) return [];
-      const version = versionLabel(o.version);
-      if (entryDeprecated(o)) {
-        return [{ label: deprecatedLabel(o), disabled: true, onSelect: () => {} }];
-      }
-      if (asked.has(keyOf(o))) {
-        return [
-          {
-            label: t("market.requestedVersion", { version }),
-            disabled: true,
-            onSelect: () => {},
-          },
-        ];
-      }
-      return requestable(o)
-        ? [
-            {
-              label: t("market.requestVersion", { version }),
-              onSelect: () => void request(o),
-              desktopOnly: true,
-            },
-          ]
-        : [];
-    });
-    return items.length > 0 ? [{ label: t("market.otherVersions"), submenu: items }] : [];
-  };
-  const shownError =
-    error ??
-    (status === "error"
-      ? { message: errorMessage(loadError), extra: catalogLines(loadError) }
-      : undefined);
-  return (
-    <ListPage
-      header={header}
-      sectionNav={sectionNav}
-      variant="cards"
-      listLabel={t("market.title")}
-      {...(status === "loading" ? { loading: true as const } : {})}
-      {...(sources.length > 1
-        ? {
-            scope: {
-              label: t("market.source"),
-              value: source,
-              options: [
-                { value: "", label: t("market.allSources") },
-                ...sources.map((o) => ({ value: o.id, label: o.name })),
-              ],
-              onChange: onSource,
-            },
-          }
-        : {})}
-      {...(shownError !== undefined
-        ? {
-            callout: {
-              tone: "fail" as const,
-              children: (
-                <Stack gap={4}>
-                  <Text tone="fail">{shownError.message}</Text>
-                  {shownError.extra.map((m) => (
-                    <Text key={m} variant="small" tone="fail">
-                      {m}
-                    </Text>
-                  ))}
-                </Stack>
-              ),
-            },
-          }
-        : {})}
-      {...(status === "ready" && entries.length === 0
-        ? { empty: { text: t("market.empty") } }
-        : {})}
-    >
-      {(status === "error" ? [] : entries).map((plugin) => {
-        const e = plugin.latest;
-        const state = stateOf(plugin);
-        const name = displayNameOf(e, locale);
-        return (
-          <ObjectCard
-            key={plugin.key}
-            // the imported plugin's icon (when this org sees it), else the marketplace's
-            avatar={{ image: e.icon ?? null }}
-            title={name}
-            mono={e.displayName === null}
-            description={summaryOf(e)}
-            meta={[e.sourceName, ...(e.version !== null ? [versionLabel(e.version)] : [])]}
-            {...(state !== undefined ? { state } : {})}
-            menu={menuOf(plugin)}
-            {...(requestable(e)
-              ? {
-                  primary: {
-                    label: t("action.requestImport"),
-                    onSelect: () => void request(e),
-                    desktopOnly: true,
-                  },
-                }
-              : {})}
-          />
-        );
-      })}
     </ListPage>
   );
 }

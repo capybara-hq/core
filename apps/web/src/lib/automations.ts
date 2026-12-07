@@ -368,6 +368,18 @@ export interface EventSource {
 export const listEventSources = (orgId: string) =>
   apiFetch<{ items: EventSource[] }>(`${base(orgId)}/event-sources`);
 
+/** The org administrator's trigger-source settings, including saved scope intent. */
+export const listEventSourceSettings = (orgId: string, signal: AbortSignal) =>
+  apiFetch<{
+    items: {
+      source: string;
+      name: { zh: string; en: string };
+      enabled: boolean;
+      platformAllowed: boolean;
+    }[];
+    off: string[];
+  }>(`${base(orgId)}/event-sources/settings`, { signal });
+
 /** My rule for one source that assigns work (`GET …/automations/acceptance`). */
 export interface AcceptanceRule {
   source: string;

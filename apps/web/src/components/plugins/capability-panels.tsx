@@ -41,6 +41,7 @@ import {
   directoryStateQuery,
   platformDirectoryOrgsQuery,
 } from "../../lib/query/directory";
+import { useErrorMessage } from "../../lib/use-error-message";
 import {
   LoginCallback,
   LoginSettings,
@@ -479,16 +480,54 @@ function PlatformDirectoryPanel(parts: CapabilityParts) {
  */
 function OrgDirectoryPanel(parts: OrgCapabilityParts) {
   const t = useTranslations("extensionCapability.directory.org");
-  const te = useTranslations("extensions");
+  const { state, status } = useOrgDirectoryStatus({
+    orgId: parts.orgId,
+    plugin: parts.ext.plugin,
+    label: parts.label,
+    active: parts.active,
+    onSync: parts.onSync,
+    syncing: parts.syncing,
+    busy: parts.busy,
+  });
+  return (
+    <OrgFrame parts={parts} marks={parts.active ? <DirectoryMark state={state} /> : undefined}>
+      {status}
+      {parts.fields !== null && (
+        <Subsection title={t("configTitle", { title: parts.title })} description={t("configHint")}>
+          {parts.fields}
+        </Subsection>
+      )}
+    </OrgFrame>
+  );
+}
+
+/** The status and polling are shared by the extension settings and the Members tab. */
+export function useOrgDirectoryStatus({
+  orgId,
+  plugin,
+  label,
+  active,
+  onSync,
+  syncing,
+  busy,
+}: {
+  orgId: string;
+  plugin: string;
+  label: string;
+  active: boolean;
+  onSync(): Promise<boolean>;
+  syncing: boolean;
+  busy: boolean;
+}) {
+  const t = useTranslations("extensions");
+  const tc = useTranslations("common");
+  const errorMessage = useErrorMessage();
   const qc = useQueryClient();
-  const q = directoryStateQuery(parts.orgId, parts.ext.plugin);
-  // A sync the kernel queued (202) but no read shows yet: when it was asked for and how many
-  // reads the state had then. The state is read again until the run shows (running, or started
-  // after the click), at most DIRECTORY_QUEUED_POLLS times.
+  const q = directoryStateQuery(orgId, plugin);
   const [queued, setQueued] = useState<{ at: number; reads: number } | null>(null);
   const read = useQuery({
     ...q,
-    enabled: parts.active,
+    enabled: active,
     retryOnMount: retryOnMountOf(q.queryKey),
     refetchInterval: (query) => {
       const data = query.state.data;
@@ -502,41 +541,31 @@ function OrgDirectoryPanel(parts: OrgCapabilityParts) {
     },
   });
   const state = read.data ?? null;
-  const onSync = async () => {
+  const queue = async () => {
     const at = Date.now();
     const reads = qc.getQueryState(q.queryKey)?.dataUpdateCount ?? 0;
-    if (await parts.onSync()) setQueued({ at, reads });
+    if (await onSync()) setQueued({ at, reads });
   };
   const sync = (
     <Button
-      loading={parts.syncing}
-      disabled={parts.busy || state?.running === true}
-      aria-label={te("syncLabel", { plugin: parts.label })}
-      onClick={() => void onSync()}
+      loading={syncing}
+      disabled={busy || state?.running === true}
+      aria-label={t("syncLabel", { plugin: label })}
+      onClick={() => void queue()}
     >
-      {te("sync")}
+      {t("sync")}
     </Button>
   );
-  return (
-    <OrgFrame parts={parts} marks={parts.active ? <DirectoryMark state={state} /> : undefined}>
-      {parts.active &&
-        (read.data === undefined && read.isPending ? (
-          <Skeleton rows={3} />
-        ) : (
-          <DirectoryState
-            state={state}
-            sync={sync}
-            onSync={() => void onSync()}
-            busy={parts.busy}
-          />
-        ))}
-      {parts.fields !== null && (
-        <Subsection title={t("configTitle", { title: parts.title })} description={t("configHint")}>
-          {parts.fields}
-        </Subsection>
-      )}
-    </OrgFrame>
+  const status = !active ? null : read.data === undefined && read.isError ? (
+    <Callout tone="fail" action={{ label: tc("retry"), onSelect: () => void read.refetch() }}>
+      {errorMessage(read.error)}
+    </Callout>
+  ) : read.data === undefined && read.isPending ? (
+    <Skeleton rows={3} />
+  ) : (
+    <DirectoryState state={state} sync={sync} onSync={() => void queue()} busy={busy} />
   );
+  return { state, status };
 }
 
 /** The head's state word of the org's directory. */
