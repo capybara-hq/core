@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "marketplace": {
     "url": "https://github.com/capybara-hq/plugins.git",
-    "commit": "10aec5c6b73016a8469f992ca29ce91f948384ec"
+    "commit": "05bf79c6202d167147973c0f597ac98b1d82751b"
   },
   "plugins": [
     {
@@ -26,8 +26,8 @@
       "name": "anthropic",
       "source": "npm",
       "npm": "@capybara-hq/plugin-anthropic",
-      "version": "0.1.0-rc.17",
-      "integrity": "sha512-z7PotZoQTlyDXOuTERcySto2lkPCayc8SviW6rEGMqY3sVAjRIGoQM6p8jdqjYNWkWoAuG+Ia+OwqoKrJRYnUw==",
+      "version": "0.1.0-rc.18",
+      "integrity": "sha512-GgHJIdsGQyElwsbOLoSYYZQKj9dGCRpdTe9W25lHJ232o9hq9aG7unm8EvhlxUzA89MP+tB/2YfzMYU0n1Umpg==",
       "required": false
     },
     {
@@ -50,8 +50,8 @@
       "name": "bailian",
       "source": "npm",
       "npm": "@capybara-hq/plugin-bailian",
-      "version": "0.1.0-rc.20",
-      "integrity": "sha512-4vwFYcHzaKgH/nIVOBQdTPEOPKyx94UiVRQOzgDR7++Xt2wBgeZ6PivgrSea5ZoljV7uqNK5C1NNimG6p2SfQQ==",
+      "version": "0.1.0-rc.21",
+      "integrity": "sha512-mXk13tfhIU/ewUOdga7TQlPWA8J9HcpXfH8lDPtZ1TSbjxwKgAOTs07pEvelqPNHyLrM/RvFYE63/RRrUq8SZQ==",
       "required": false
     },
     {
@@ -98,8 +98,8 @@
       "name": "device-local",
       "source": "npm",
       "npm": "@capybara-hq/plugin-device-local",
-      "version": "0.1.0-rc.25",
-      "integrity": "sha512-ovAHzMqufnkq+S7eTfdybGvPtK5uq96DM2sYrWI8Ew2P6EA3vSRxaZYLFr00TiEp5ImYW7cjjTOWJoupzHIH8w==",
+      "version": "0.1.0-rc.26",
+      "integrity": "sha512-GK22CPH9fbeDSApfXqXayh4k3PFo+XXf6hfF4Qefg9IEi2JWdJFzLCf+5sw/17foViC7BnT+PWh4MH/tkkf9FA==",
       "required": false,
       "scope": "all"
     },
@@ -107,8 +107,8 @@
       "name": "todo",
       "source": "npm",
       "npm": "@capybara-hq/plugin-todo",
-      "version": "0.1.0-rc.21",
-      "integrity": "sha512-pPPTHJ6cheUNS8kS11jK9lfkpZgmrmp+LuEgWvX+O3rrEcU175pf3YozQEUb6Jmx1axw8jiRUrNV9SHFa8/odg==",
+      "version": "0.1.0-rc.22",
+      "integrity": "sha512-SGmz4v0rsJ0v8ZhuBSIsi/H2BH25cWLWahtLRb3/Wadwq8xRE7WD1WhRm5g/bIpg/TJtDQ97U2o08i6wnAvg4A==",
       "required": false
     },
     {
