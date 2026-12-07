@@ -4,6 +4,6 @@ export default {
   version: "1.2.3",
   sdk: "^0.1.0-rc.0",
   provides: [],
-  permissions: { client: true },
+  permissions: { client: { purpose: { en: "Loads the plugin styles", zh: "加载插件样式" } } },
   setup() {},
 };

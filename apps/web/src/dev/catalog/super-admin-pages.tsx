@@ -615,14 +615,23 @@ function seededSuper(page: SuperAdminPage): QueryClient {
   // the Plugins surface: the installed plugins, the deployment's extensions, one plugin's detail
   qc.setQueryData(catalogItemsQuery().queryKey, { items: PLUGINS, nextOffset: null });
   qc.setQueryData(pendingPluginsQuery().queryKey, { items: [], nextOffset: null });
+  const inventoryEntry = MODEL_PAGES.includes(page)
+    ? MODEL_INVENTORY_ENTRY
+    : page === "deployment-extension"
+      ? {
+          ...inventoryBase,
+          plugin: DIRECTORY_EXT,
+          source: "config",
+          status: "granted" as const,
+          decision: decision("granted", true),
+          grant: { serving: ["provides:identity-source@1"], withdrawn: [] },
+        }
+      : undefined;
   qc.setQueryData(
     permissionInventoryQuery().queryKey,
-    MODEL_PAGES.includes(page)
-      ? {
-          ...PERMISSION_INVENTORY,
-          entries: [...PERMISSION_INVENTORY.entries, MODEL_INVENTORY_ENTRY],
-        }
-      : PERMISSION_INVENTORY,
+    inventoryEntry === undefined
+      ? PERMISSION_INVENTORY
+      : { ...PERMISSION_INVENTORY, entries: [...PERMISSION_INVENTORY.entries, inventoryEntry] },
   );
   qc.setQueryData(deploymentRequestsQuery().queryKey, { requests: [] });
   qc.setQueryData(marketplacesQuery().queryKey, { offline: false, items: [] });
