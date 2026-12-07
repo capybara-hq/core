@@ -368,8 +368,8 @@ export class AutomationFirer {
       ) {
         return skip("target_gone");
       }
-      // the org switched the channel's extension off: the task stays active and recovers when it
-      // is switched on again (unlike a target that is gone)
+      // The org disabled the extension or the platform paused the channel provider. The task
+      // stays active and can fire again when the provider is available.
       if (!conn.pluginEnabled) return skip("plugin_disabled");
       if (chat.chatType === "group") {
         // a group has no current conversation: each run starts its own thread at its first post

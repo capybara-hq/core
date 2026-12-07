@@ -411,6 +411,7 @@
     "channel": {
       "not_found": "The channel does not exist or has been deleted.",
       "verify_failed": "The platform rejected the bot credentials. Check them and try again.",
+      "provider_paused": "The platform has paused this channel provider. A super admin can resume it.",
       "webhook_unavailable": "Webhooks are not available for this channel: the extension does not support them or the deployment has no webhook address.",
       "webhook_not_found": "No webhook is registered at this address.",
       "webhook_retry": "The event could not be accepted; retry later.",

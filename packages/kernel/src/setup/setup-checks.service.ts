@@ -102,6 +102,10 @@ const REASONS = {
       `The ${plugin} extension is not running on this server; check its status and deployment config on this page.`,
       `扩展 ${plugin} 没有在这台服务器上运行；请在本页面查看它的状态和部署配置。`,
     ),
+  channelPaused: text(
+    "The platform has paused this channel provider. Ask a super admin to resume it.",
+    "平台已暂停此渠道提供方。请联系超级管理员恢复。",
+  ),
   needsConfig: (plugin: string) =>
     text(
       `The ${plugin} plugin needs configuration in this organization; an org admin configures it under Plugins.`,
@@ -824,6 +828,9 @@ export class SetupChecksService {
       try {
         rt = await this.channels.runtime(p.target.id);
       } catch (err) {
+        if (err instanceof ApiError && err.code === "channel.provider_paused") {
+          return { result: { status: "unknown", reason: REASONS.channelPaused } };
+        }
         if (err instanceof ApiError && err.code === "extension.config_invalid") {
           return { result: { status: "unknown", reason: REASONS.targetGone } };
         }

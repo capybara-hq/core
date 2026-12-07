@@ -16,6 +16,7 @@ import { ExtensionRegistry, ExtensionRegistryModule } from "./registry.js";
 
 // Add points in the same change that enforces the switch at dispatch.
 const platformPoints = new Set([
+  "channel",
   "context",
   "conversation-target",
   "file-preview",
