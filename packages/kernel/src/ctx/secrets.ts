@@ -33,8 +33,10 @@ export interface DerivedKeys {
   byId(id: string): Buffer | undefined;
 }
 
-const derive = (key: Buffer, info: string) =>
-  Buffer.from(hkdfSync("sha256", key, Buffer.alloc(0), `capybara:${info}`, KEY_LEN));
+/** Derives a 32-byte key in the Capybara namespace for one kernel purpose. */
+export function deriveKeyForPurpose(key: Buffer, info: string): Buffer {
+  return Buffer.from(hkdfSync("sha256", key, Buffer.alloc(0), `capybara:${info}`, KEY_LEN));
+}
 
 const keyId = (key: Buffer) =>
   createHash("sha256").update(key).digest().subarray(0, 8).toString("hex");
@@ -83,7 +85,7 @@ export function createKeyring(current: Buffer, previous: Buffer[]): Keyring {
     has: (id: string) => keys.has(id),
     deriveKey(info: string): DerivedKeys {
       const derived = new Map<string, Buffer>();
-      for (const [id, k] of keys) derived.set(id, derive(k, info));
+      for (const [id, k] of keys) derived.set(id, deriveKeyForPurpose(k, info));
       const current = derived.get(currentId) as Buffer;
       return {
         currentId,
