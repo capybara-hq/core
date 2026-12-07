@@ -57,6 +57,24 @@ for (const [locale, messages] of [
         }
         if (surface === "org-security") {
           for (const [tool] of states) {
+            for (const policy of [
+              messages.orgSecurity.policy,
+              messages.orgSecurity.unattendedPolicy,
+            ]) {
+              const control = page.getByRole("combobox", {
+                name: messages.orgSecurity.toolPolicy
+                  .replace("{tool}", tool)
+                  .replace("{policy}", policy),
+                exact: true,
+              });
+              const label = control.locator('[data-part="select-label"][data-current="true"]');
+              const expected = tool === "plugin__lark__list_messages" ? "allow" : "ask";
+              await expect(label).toBeVisible();
+              await expect(label).toHaveText(messages.orgSecurity[expected]);
+              await expect
+                .poll(() => label.evaluate((element) => element.scrollWidth - element.clientWidth))
+                .toBeLessThanOrEqual(0);
+            }
             expect(
               await page.getByText(tool, { exact: true }).evaluate((element) => {
                 const cell = element.closest("td") ?? element.parentElement;

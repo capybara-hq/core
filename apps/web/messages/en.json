@@ -8240,7 +8240,7 @@
     "unattendedPolicy": "Unattended",
     "toolPolicy": "{tool} — {policy}",
     "allow": "Allow",
-    "ask": "Require one-time human approval",
+    "ask": "Ask each time",
     "deny": "Deny",
     "builtin": "Built-in",
     "connector": "Connector",

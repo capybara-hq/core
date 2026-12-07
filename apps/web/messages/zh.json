@@ -8228,7 +8228,7 @@
     "unattendedPolicy": "无人值守策略",
     "toolPolicy": "{tool} — {policy}",
     "allow": "允许",
-    "ask": "要求人工单次批准",
+    "ask": "每次询问",
     "deny": "拒绝",
     "builtin": "内置",
     "connector": "连接器",

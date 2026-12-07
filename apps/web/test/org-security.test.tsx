@@ -64,7 +64,7 @@ describe("organization security controls", () => {
     expect(screen.queryByText("Approve for me")).toBeNull();
 
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Bash — Policy" }), { key: "ArrowUp" });
-    fireEvent.click(screen.getByRole("option", { name: "Require one-time human approval" }));
+    fireEvent.click(screen.getByRole("option", { name: "Ask each time" }));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       const patch = calls.find((call) => call.method === "PATCH");

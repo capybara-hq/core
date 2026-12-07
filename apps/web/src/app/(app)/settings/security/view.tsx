@@ -220,12 +220,14 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
     {
       key: "policy",
       header: t("policy"),
+      width: 152,
       compact: "meta",
       cell: (row) => policyCell(row, "policy"),
     },
     {
       key: "unattendedPolicy",
       header: t("unattendedPolicy"),
+      width: 152,
       compact: "meta",
       cell: (row) => policyCell(row, "unattendedPolicy"),
     },
