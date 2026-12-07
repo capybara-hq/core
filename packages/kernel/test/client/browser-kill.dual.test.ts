@@ -17,7 +17,7 @@ import { importGrantedClientPlugin, type Person, signIn } from "./client-env.js"
 
 /**
  * The browser kill switch (extension permission model plan task 1.5b) on two replicas sharing the
- * deployment (PostgreSQL, Redis, object store), enforced through the `REVOCATION_ENFORCEMENT` seam.
+ * deployment (PostgreSQL, Redis, object store), enforced on every replica.
  * The revocation commits on replica A (api and worker); replica B (api only) drops the revocation
  * hint, so only the grant epoch reaches its permission lease. Revoking the revision's browser
  * full access:
