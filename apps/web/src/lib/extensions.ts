@@ -29,6 +29,7 @@ export type SensitiveReason =
   | "device_host_service"
   | "raw_egress"
   | "private_endpoint"
+  | "silent_tool"
   | "context"
   | "migration_warnings";
 
@@ -37,7 +38,7 @@ export interface PermissionItem {
   value: string;
   sensitive: boolean;
   reason?: SensitiveReason;
-  /** The declared purpose (the raw egress item); plain text. */
+  /** The declared purpose, as plain text. */
   purpose?: { zh: string; en: string };
   /** Whether the reviewed revision has the permission. */
   granted?: boolean;
@@ -78,6 +79,8 @@ export interface OrgExtension {
   enabled: boolean;
   configurable: boolean;
   permissions: PermissionGroup[];
+  /** Reviewed defaults of the active extension tools, visible to org admins. */
+  toolDefaults?: Record<string, "allow" | "ask">;
   /**
    * Org admins only: the plugin's suggested appearance (client extensions spec §6.5), null without
    * one; members never get it (they cannot apply it).
@@ -187,8 +190,8 @@ export const listedInOrg = (e: Pick<OrgExtension, "pluginUsable" | "enabled">): 
 
 const base = (orgId: string) => `/api/v1/orgs/${encodeURIComponent(orgId)}/extensions`;
 
-/** The field a member's list leaves out (kernel `OrgExtensionMemberItem`). */
-type AdminOnlyField = "permissions";
+/** Fields excluded from the member projection (kernel `OrgExtensionMemberItem`). */
+type AdminOnlyField = "permissions" | "toolDefaults" | "suggestedAppearance" | "client";
 
 export const listOrgExtensions = (orgId: string) =>
   apiFetch<{

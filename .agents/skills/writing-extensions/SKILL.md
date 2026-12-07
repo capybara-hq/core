@@ -247,9 +247,12 @@ Isolated registration also has a 15-second RPC deadline and runs without decrypt
 config or a database login. Org lanes receive effective configuration per call. The supervisor
 terminates a lane after EOF or a missed deadline. Trusted setup uses the existing lifecycle.
 The kernel checks the registered callback list (`registeredCallbacks` in `isolated/revision.ts`)
-and logs a refusal with the descriptor and rule. An isolated tool's `defaultPolicy: "allow"` (or a
-read-only hint without `ask`) is registered as `ask` and logged at info: review grants the name
-only. Its input schema takes the tool subset of `isolated/admission.ts` (also `[T, "null"]`,
+and logs a refusal with the descriptor and rule. For both execution tiers, `defaultPolicy: "allow"`
+and a read-only hint without an explicit `ask` request silent invocation. A tool defaults to
+`allow` only when its name is declared in `permissions.silentTools` with a bilingual purpose and
+the revision's confirmed grant serves `permissions.tools.silent:<name>`. Without that permission,
+the tool remains registered and defaults to `ask`. An isolated tool's input schema uses the subset
+of `isolated/admission.ts` (also `[T, "null"]`,
 `exclusiveMinimum` / `exclusiveMaximum`, `pattern` as a string of at most 1024 characters) and
 the pipeline validates its input as untrusted, like a connector tool's: **an isolated plugin's
 `pattern` and `format` are checked by the plugin in its handler**, the kernel never compiles them.

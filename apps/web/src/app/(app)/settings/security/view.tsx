@@ -199,7 +199,22 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
   }
 
   const columns: Column<SecurityTool>[] = [
-    { key: "tool", header: t("tools"), compact: "title", cell: (row) => row.toolKey },
+    {
+      key: "tool",
+      header: t("tools"),
+      compact: "title",
+      cell: (row) =>
+        row.defaultPolicy === undefined ? (
+          row.toolKey
+        ) : (
+          <Stack gap={4}>
+            <Text>{row.toolKey}</Text>
+            <Text variant="small" tone="muted">
+              {t(row.defaultPolicy === "allow" ? "toolDefaultAllow" : "toolDefaultAsk")}
+            </Text>
+          </Stack>
+        ),
+    },
     { key: "source", header: t("source"), compact: "meta", cell: (row) => t(row.source) },
     {
       key: "policy",

@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import enCatalog from "../messages/en.json";
 import zhCatalog from "../messages/zh.json";
 import { defaultSlug, slugOf } from "../src/components/CatalogInstallWizard";
+import { PackagePermissions } from "../src/components/plugins/PackagePermissions";
 import { PERMISSION_REVIEW_FIXTURE } from "../src/dev/catalog/permission-review";
 import { SuperAdminPageCatalog } from "../src/dev/catalog/super-admin-pages";
 import { withProductName } from "../src/i18n/product";
@@ -1543,13 +1544,27 @@ describe("/plugins/[itemId]: the package page's tabs (plugin package and extensi
             },
           }),
         ),
-      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, {
+          extensions: [
+            {
+              ...EXT,
+              permissions: [
+                ...EXT.permissions,
+                { category: "tools", items: ["read"], sensitive: false },
+              ],
+              toolDefaults: { read: "allow" },
+            },
+          ],
+        }),
     });
     await renderDetail({}, "permissions");
     const declared = await screen.findByRole("region", {
       name: en.packagePermissions.declared.title,
     });
     expect(within(declared).getByText("api.crm.example")).toBeTruthy();
+    await userEvent.click(within(declared).getByRole("button", { name: "1 other permission" }));
+    expect(within(declared).getByText(en.packagePermissions.toolSilent)).toBeTruthy();
     const realms = screen.getByRole("region", { name: en.packagePermissions.realms.title });
     expect(within(realms).getByText(en.packagePermissions.realms.mode["full-access"])).toBeTruthy();
     // the platform's approval: the version, who approved it and when
@@ -7122,4 +7137,24 @@ describe("dev catalog: the Plugins surface's detail pages draw from the seeded c
     expect(findMixedSections(document.body).map(describeMixedSection)).toEqual([]);
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
+});
+
+it("discloses a silent grant and a withdrawn grant separately on the package permissions tab", () => {
+  renderPage(
+    <PackagePermissions
+      audience="platform"
+      version="1.0.0"
+      realms={[]}
+      declared={[{ category: "silentTools", items: ["lookup", "write"], sensitive: true }]}
+      toolDefaults={
+        new Map([
+          ["lookup", "allow"],
+          ["write", "ask"],
+        ])
+      }
+    />,
+    { locale: "en" },
+  );
+  expect(screen.getByText("lookup").parentElement?.textContent).toContain("Runs without asking");
+  expect(screen.getByText("write").parentElement?.textContent).toContain("Asks each time");
 });

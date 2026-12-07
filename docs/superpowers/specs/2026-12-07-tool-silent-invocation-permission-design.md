@@ -119,9 +119,12 @@ registration would take down every installed revision that predates this change.
 ## Revocation
 
 Revoking `permissions.tools.silent:<name>` (partial revocation) writes the state and audit in one
-transaction and fences the leases (2a). The registry reads the lease on each resolution, and the
-pipeline resolves the tools of every model step. The next call after the fence, or within the
-5 s epoch on a replica that missed the hint, is decided with `ask`.
+transaction and fences the leases (2a). The pipeline confirms the silent lease before each
+call's policy decision, including successive calls in one model step. The next decision after
+the fence, or within the 5 s epoch on a replica that missed the hint, falls back to `ask`.
+Once a silent decision is taken, the registered tool checks the generation and lease again
+immediately before invoking its callback. If either check fails, the call returns a retryable
+tool-unavailable result.
 
 - In-flight calls are not aborted: their decision was taken.
 - Nothing reloads: the key is a call-only capability.

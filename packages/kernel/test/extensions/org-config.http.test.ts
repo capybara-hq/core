@@ -257,7 +257,7 @@ describe.skipIf(benchmark)("org extension HTTP", () => {
     const list = (a.json() as { extensions: Record<string, unknown>[] }).extensions;
     expect(list.map((e) => e.plugin)).toEqual(["fixture", "orgcfg", "fake-web"]);
     for (const e of list) {
-      for (const f of ["config", "secrets", "orgConfigSchema", "permissions"])
+      for (const f of ["config", "secrets", "orgConfigSchema", "permissions", "toolDefaults"])
         expect(e).not.toHaveProperty(f);
       // the extension point names only: what the 扩展 page sorts by capability
       expect(e.provides).toEqual(expect.any(Array));
@@ -276,6 +276,7 @@ describe.skipIf(benchmark)("org extension HTTP", () => {
     expect(full.some((e) => (e.provides as string[]).length > 0)).toBe(true);
     expect(full.find((e) => e.plugin === "orgcfg")).toMatchObject({
       permissions: expect.any(Array),
+      toolDefaults: {},
       configurable: true,
     });
 

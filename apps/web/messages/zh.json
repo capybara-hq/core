@@ -3562,6 +3562,7 @@
       "publicRoutes": "公开路由（无需登录）",
       "embedRoutes": "嵌入页路由（嵌入令牌）",
       "tools": "智能体工具",
+      "silentTools": "无需确认即可运行",
       "hooks": "Hook",
       "models": "模型",
       "network": "网络访问",
@@ -3595,6 +3596,7 @@
       "removed": "减少的权限",
       "none": "没有声明任何权限。",
       "reason": {
+        "silent_tool": "允许工具无需确认即可运行。",
         "secrets": "可以读写密钥",
         "public_routes": "这些路由不需要登录就能访问",
         "embed_routes": "嵌入页带令牌即可访问（成员身份由内核校验）",
@@ -4008,6 +4010,7 @@
         "cost": "成本（估算）",
         "params": "参数",
         "tools": "工具",
+
         "started": "开始"
       },
       "tool": {
@@ -6594,6 +6597,7 @@
           "browser": "浏览器",
           "device": "设备"
         },
+        "silentToolReason": "工具可以无需确认即可运行。组织和智能体策略仍可要求确认。",
         "family": {
           "provides": "提供扩展点",
           "provides_standard": "提供标准扩展点",
@@ -6613,6 +6617,7 @@
           "permissions_outbox": "事务发件箱",
           "permissions_http": "HTTP 路由",
           "permissions_tools": "工具",
+          "permissions_tools_silent": "无需确认即可运行",
           "permissions_hooks_observe": "观察钩子",
           "permissions_hooks_sensitive": "敏感钩子",
           "permissions_hooks_policy": "策略钩子",
@@ -8216,6 +8221,8 @@
   "orgSecurity": {
     "title": "组织安全",
     "tools": "工具",
+    "toolDefaultAllow": "无需确认即可运行",
+    "toolDefaultAsk": "询问",
     "source": "来源",
     "policy": "策略",
     "unattendedPolicy": "无人值守策略",
@@ -8736,6 +8743,9 @@
     }
   },
   "packagePermissions": {
+    "toolSilent": "无需确认即可运行",
+    "toolAsks": "询问",
+    "toolAsksEachTime": "每次询问",
     "realms": {
       "title": "运行位置",
       "description": "{version} 的代码在哪里运行、是否隔离。",

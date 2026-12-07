@@ -13,10 +13,11 @@ import {
   Stack,
   Subsection,
   Text,
+  TextLink,
   versionLabel,
 } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 import {
   type ExtensionPermissionReview,
   type ForcingReason,
@@ -34,7 +35,11 @@ import {
   type ReviewRealm,
   type RevisionPermissionReview,
   type RiskTier,
+  shortKey,
 } from "../../../lib/permission-review";
+
+const TOOLS_FAMILY = "permissions.tools";
+const SILENT_TOOLS_FAMILY = "permissions.tools.silent";
 
 type ReviewProps = {
   review: RevisionPermissionReview;
@@ -119,6 +124,15 @@ function usePermissionReviewParts({
   const zh = useLocale().startsWith("zh");
   const { display } = review;
   const model = permissionReviewModel(review, placement);
+  const anchor = useId();
+  const activeRows = display.rows.filter(({ change }) => change !== "withdrawn");
+  const hasSilentTools = activeRows.some(({ family }) => family === SILENT_TOOLS_FAMILY);
+  const toolLinks = {
+    anchor,
+    names: new Set(
+      activeRows.filter(({ family }) => family === TOOLS_FAMILY).map(({ key }) => shortKey(key)),
+    ),
+  };
   const diff = permissionUpgradeDiff(display);
   const purpose = (row: Pick<PermissionReviewRow, "zh" | "en">) => (zh ? row.zh : row.en);
   const familyLabel = (family: string | null) =>
@@ -238,6 +252,7 @@ function usePermissionReviewParts({
                 familyLabel={familyLabel}
                 zh={zh}
                 privateEndpoints={privateEndpoints}
+                toolLinks={toolLinks}
                 plugin={plugin}
               />
             </Subsection>
@@ -252,24 +267,38 @@ function usePermissionReviewParts({
       title: model.attention.length > 0 ? t("otherTitle") : t("permissionsTitle"),
       body: (
         <Stack gap={8}>
-          {model.quiet.map((tier) => (
-            <Disclosure
-              key={tier.risk}
-              defaultOpen={model.attention.length === 0}
-              summary={t("tierSummary", {
-                tier: tierTitle(tier),
-                count: tier.count,
-                purposes: tier.purposes,
-              })}
-            >
+          {model.quiet.map((tier) => {
+            const label = tierTitle(tier);
+            const list = (
               <GroupList
-                label={tierTitle(tier)}
+                label={label}
                 groups={tier.groups}
                 familyLabel={familyLabel}
                 zh={zh}
+                toolLinks={toolLinks}
               />
-            </Disclosure>
-          ))}
+            );
+            if (hasSilentTools && tier.groups.some(({ family }) => family === TOOLS_FAMILY)) {
+              return (
+                <Subsection key={tier.risk} title={label} count={tier.count}>
+                  {list}
+                </Subsection>
+              );
+            }
+            return (
+              <Disclosure
+                key={tier.risk}
+                defaultOpen={model.attention.length === 0}
+                summary={t("tierSummary", {
+                  tier: label,
+                  count: tier.count,
+                  purposes: tier.purposes,
+                })}
+              >
+                {list}
+              </Disclosure>
+            );
+          })}
         </Stack>
       ),
     });
@@ -413,11 +442,13 @@ function GroupList({
   zh,
   privateEndpoints,
   plugin,
+  toolLinks,
 }: {
   label: string;
   groups: PurposeGroup[];
   familyLabel: (family: string | null) => string;
   zh: boolean;
+  toolLinks: { anchor: string; names: ReadonlySet<string> };
   privateEndpoints?: PrivateEndpointReview | undefined;
   plugin?: string | undefined;
 }) {
@@ -432,11 +463,15 @@ function GroupList({
         >
           <Stack gap={4}>
             <Text variant="prose">{zh ? group.zh : group.en}</Text>
-            {!zh && group.reason && (
+            {group.family === SILENT_TOOLS_FAMILY ? (
+              <Text variant="prose" tone="muted">
+                {t("silentToolReason")}
+              </Text>
+            ) : !zh && group.reason ? (
               <Text variant="prose" tone="muted">
                 {group.reason}
               </Text>
-            )}
+            ) : null}
             {group.family === PRIVATE_ENDPOINT_FAMILY && privateEndpoints !== undefined ? (
               <PrivateEndpointLines
                 aliases={group.keys}
@@ -445,11 +480,28 @@ function GroupList({
               />
             ) : (
               <Stack direction="row" gap={8} wrap>
-                {group.keys.map((key) => (
-                  <Text key={key} variant="small" tone="faint">
-                    {key}
-                  </Text>
-                ))}
+                {group.keys.map((key) => {
+                  const id = `${toolLinks.anchor}-tool-${key}`;
+                  if (group.family === SILENT_TOOLS_FAMILY && toolLinks.names.has(key)) {
+                    return (
+                      <TextLink key={key} href={`#${id}`}>
+                        {key}
+                      </TextLink>
+                    );
+                  }
+                  const text = (
+                    <Text key={key} variant="small" tone="faint">
+                      {key}
+                    </Text>
+                  );
+                  return group.family === TOOLS_FAMILY ? (
+                    <span key={key} id={id}>
+                      {text}
+                    </span>
+                  ) : (
+                    text
+                  );
+                })}
               </Stack>
             )}
           </Stack>

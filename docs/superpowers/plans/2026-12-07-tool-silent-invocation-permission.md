@@ -9,9 +9,10 @@ Decision: #1622 (option C). Tracking: #1519. Starts after #1631 is merged (it to
 Tasks in a wave have disjoint files and run in parallel. Each wave has one batched review.
 
 - **Wave 1:** T1 (SDK contract).
-- **Wave 2:** T2, T3, T5, T7, in parallel.
-- **Wave 3:** T4, alone. It touches the trust boundary and multi-replica behaviour, so it gets
-  its own review on the most capable model.
+- **Wave 2:** T2, T3, T7, in parallel.
+- **Wave 3:** T4 and T5 land together so the registry enforces the revision grant as soon as
+  isolated registrations preserve the requested policy. This change gets its own review on the
+  most capable model because it touches the trust boundary and multi-replica behavior.
 - **Wave 4:** T6 (web; needs T2's view rows), then T8 (docs).
 - **Release:** kernel, SDK and plugin-tools first. Then T9 (plugins repository), T10 (core pins),
   and T11 (prod).
@@ -52,7 +53,7 @@ Files: `packages/kernel/src/extensions/revocation-leases.ts` and its tests.
 - **Tests:** `classifyKey` returns capability. A partial revocation of the key alone is accepted
   (not `unenforced`) and does not reload the instance.
 
-## T4: Effective default in the registry (wave 3, reviewed alone)
+## T4: Effective default in the registry (wave 3, reviewed with T5)
 
 Files: `packages/kernel/src/extensions/{host,instance}.ts` (`tools()`),
 `packages/kernel/src/tools/registry.ts`, and tests. `create-ctx.ts` is untouched: #1522 works
@@ -77,7 +78,7 @@ there.
 - **In-process and isolated:** the same test matrix runs for an in-process fixture and an
   isolated one (the isolated adapter registers through `ctx.tools.register`, so one code path).
 
-## T5: Remove the #1631 stopgap (wave 2)
+## T5: Remove the #1631 stopgap (wave 3, with T4)
 
 Files: `packages/kernel/src/extensions/isolated/revision.ts`, `isolated-revision.test.ts`,
 `isolated-official-setup.test.ts`.

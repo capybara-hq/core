@@ -76,6 +76,8 @@ export interface OrgExtensionView {
   configurable: boolean;
   /** 插件要用的权限，按类别分组并标出敏感项（密钥、公开路由、工具、hook）。 */
   permissions: PermissionGroup[];
+  /** Reviewed defaults of the active extension tools, visible to org admins. */
+  toolDefaults?: Record<string, "allow" | "ask">;
   /**
    * 插件此刻在部署上可用（已加载）。false：已安装但在部署上停用（或尚未加载），组织页显示「不可用」，
    * 组织的启用开关保留不变（不能修改），其余字段为空。
@@ -751,6 +753,7 @@ export class OrgExtensionConfigs {
       enabled,
       configurable,
       permissions: permissionGroups(this.permissionsOf(m.name)),
+      ...(enabled && { toolDefaults: this.host.toolDefaultPolicies(m.name) }),
       available: true,
       status: "enabled",
       required,

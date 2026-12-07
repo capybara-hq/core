@@ -36,6 +36,15 @@ export const PERMISSION_REVIEW_FIXTURE: RevisionPermissionReview = {
         reason: null,
         change: "purpose_changed",
       },
+      {
+        key: "permissions.tools.silent:list_events",
+        family: "permissions.tools.silent",
+        en: "List upcoming events without interrupting a calendar search.",
+        zh: "查看即将开始的日程时无需确认，以便继续搜索日历。",
+        risk: "sensitive",
+        reason: "Lets the model run this tool without asking the person first.",
+        change: "added",
+      },
       ...["list_events", "create_event", "update_event"].map((tool) => ({
         key: `permissions.tools:${tool}`,
         family: "permissions.tools",

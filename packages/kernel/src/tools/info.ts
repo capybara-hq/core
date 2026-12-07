@@ -19,7 +19,7 @@ import { BUILTIN_TOOL_KINDS, SANDBOX_TOOL_NAMES } from "./builtin-names.js";
 import { pluginDisplayNames } from "./display-names.js";
 import { toolKeyIssue } from "./naming.js";
 import { OrgToolSwitches } from "./org-tool-switches.js";
-import { policyFromAnnotations, ToolRegistry } from "./registry.js";
+import { ToolRegistry } from "./registry.js";
 
 /**
  * Tool presentation metadata for the conversation page (UI refresh B, design spec §6.16.9): the
@@ -299,7 +299,7 @@ export interface ExtensionToolOffer {
   /** The first non-empty line of the tool's description (English, model-facing text). */
   description: string;
   annotations: ToolAnnotations;
-  /** The tool's default policy: its `defaultPolicy`, else derived from the annotations. */
+  /** The tool default under the revision's confirmed grant. */
   defaultPolicy: "allow" | "ask";
   /**
    * The org turned this tool off (layering spec A §7): still listed, so the form shows it as
@@ -350,7 +350,7 @@ export class OrgExtensionTools {
         title: display(t.spec).title,
         description: firstLine(t.spec.description),
         annotations: { ...(t.spec.annotations ?? {}) },
-        defaultPolicy: t.spec.defaultPolicy ?? policyFromAnnotations(t.spec.annotations),
+        defaultPolicy: t.defaultPolicy,
         switchedOff: off.has(key),
       });
       groups.set(t.plugin, tools);

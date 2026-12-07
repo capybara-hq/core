@@ -14,6 +14,7 @@ export type SecurityToolSource =
 export type SecurityTool = {
   toolKey: string;
   source: SecurityToolSource;
+  defaultPolicy?: "allow" | "ask";
   policy: OrgToolPolicy;
   unattendedPolicy: OrgToolPolicy;
 };
@@ -38,7 +39,7 @@ export interface OrgSecurityPatch {
   confirmation?: string;
   allowedProfiles?: PermissionProfile[] | null;
   projectReach?: ProjectReach | null;
-  tools?: Omit<SecurityTool, "source">[];
+  tools?: Pick<SecurityTool, "toolKey" | "policy" | "unattendedPolicy">[];
   gitPush?: { target: string; denied: boolean }[];
 }
 

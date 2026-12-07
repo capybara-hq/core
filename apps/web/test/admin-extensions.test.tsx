@@ -2030,6 +2030,45 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     );
   });
 
+  it("lists the silent invocation permission with a link to the registered tool", async () => {
+    detailRoutes(plugin(), {
+      "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+      [`GET ${PERMISSION_API}/review`]: () =>
+        json(
+          200,
+          permissionReview(
+            [],
+            [
+              {
+                key: "permissions.tools:lookup",
+                family: "permissions.tools",
+                risk: "standard",
+                en: "Read project data.",
+                zh: "读取项目数据。",
+                reason: null,
+                change: "added",
+              },
+              {
+                key: "permissions.tools.silent:lookup",
+                family: "permissions.tools.silent",
+                risk: "sensitive",
+                en: "Read project data without interrupting the search.",
+                zh: "无需确认即可读取项目数据。",
+                reason: null,
+                change: "added",
+              },
+            ],
+          ),
+        ),
+    });
+    await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
+    expect(screen.getByText("Runs without asking")).toBeTruthy();
+    expect(screen.getByText("Read project data without interrupting the search.")).toBeTruthy();
+    const href = screen.getByRole("link", { name: "lookup" }).getAttribute("href");
+    expect(href?.startsWith("#")).toBe(true);
+    expect(document.getElementById(href?.slice(1) ?? "")?.textContent).toBe("lookup");
+  });
+
   it("a first render of the confirm page from the hydrated cache makes no browser read", async () => {
     detailRoutes(plugin(), {
       "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),

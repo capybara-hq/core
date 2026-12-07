@@ -13,6 +13,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
+import type { AdminExtension } from "../../lib/admin-extensions";
 import {
   hasUnsupportedHost,
   isPendingRevision,
@@ -182,6 +183,7 @@ export function PackagePermissions({
   realms,
   revisions = [],
   approvedVersion,
+  toolDefaults,
 }: {
   audience: "platform" | "org";
   /** The version whose declarations are shown. */
@@ -193,6 +195,7 @@ export function PackagePermissions({
   revisions?: RevisionGrant[];
   /** The org: the revision the platform approved, when it says so. */
   approvedVersion?: string;
+  toolDefaults?: ReadonlyMap<string, "allow" | "ask"> | undefined;
 }) {
   const t = useTranslations("packagePermissions");
   const te = useTranslations("extensions");
@@ -210,11 +213,32 @@ export function PackagePermissions({
     v: (
       <Stack gap={4}>
         {g.sensitive && <Badge tone="warn">{te("sensitive")}</Badge>}
-        {g.items.map((x) => (
-          <Text key={x} variant="small" tone="muted">
-            {x}
-          </Text>
-        ))}
+        {g.items.map((x) => {
+          const policy = toolDefaults?.get(x);
+          const status =
+            audience === "platform" && g.category === "silentTools"
+              ? t(policy === "allow" ? "toolSilent" : "toolAsksEachTime")
+              : audience === "org" && g.category === "tools" && policy !== undefined
+                ? t(policy === "allow" ? "toolSilent" : "toolAsks")
+                : null;
+          if (status === null) {
+            return (
+              <Text key={x} variant="small" tone="muted">
+                {x}
+              </Text>
+            );
+          }
+          return (
+            <Stack key={x} direction="row" gap={8} wrap>
+              <Text variant="small" tone="muted">
+                {x}
+              </Text>
+              <Text variant="small" tone="muted">
+                {status}
+              </Text>
+            </Stack>
+          );
+        })}
       </Stack>
     ),
   });
@@ -312,8 +336,10 @@ export function PackagePermissions({
  */
 export function PlatformPackagePermissions({
   release,
+  extension,
 }: {
   release: CatalogItemVersion | undefined;
+  extension?: AdminExtension | undefined;
 }) {
   const t = useTranslations("packagePermissions");
   const iq = permissionInventoryQuery();
@@ -329,8 +355,15 @@ export function PlatformPackagePermissions({
   const name = release.manifest.extension?.manifest.name;
   const entry =
     name === undefined ? undefined : inventory.data?.entries.find((e) => e.plugin === name);
+  const grants =
+    release.extensionSha256 !== null && extension?.sha256 === release.extensionSha256
+      ? extension.permissions.find(({ category }) => category === "silentTools")?.entries
+      : undefined;
   return (
     <PackagePermissions
+      toolDefaults={
+        new Map(grants?.map(({ value, granted }) => [value, granted ? "allow" : "ask"]))
+      }
       audience="platform"
       version={release.version}
       declared={declared}

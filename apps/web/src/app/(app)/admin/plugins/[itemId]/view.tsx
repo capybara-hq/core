@@ -547,7 +547,7 @@ function PluginDetail({
               <ComponentsTab detail={detail} catalog={catalog} extension={own ?? shared} />
             </>
           ) : tab === "permissions" ? (
-            <PlatformPackagePermissions release={platformRelease} />
+            <PlatformPackagePermissions release={platformRelease} extension={own ?? shared} />
           ) : tab === "scope" ? (
             <OrgsTab item={item} />
           ) : (

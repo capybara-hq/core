@@ -3574,6 +3574,7 @@
       "publicRoutes": "Public routes (no sign-in)",
       "embedRoutes": "Embed routes (embed token)",
       "tools": "Agent tools",
+      "silentTools": "Runs without asking",
       "hooks": "Hooks",
       "models": "Models",
       "network": "Network access",
@@ -3607,6 +3608,7 @@
       "removed": "Removed permissions",
       "none": "No permissions declared.",
       "reason": {
+        "silent_tool": "Lets the tool run without asking first.",
         "secrets": "can read and write secrets",
         "public_routes": "these routes are reachable without signing in",
         "embed_routes": "reachable by embedded pages holding an embed token (membership checked by the kernel)",
@@ -4020,6 +4022,7 @@
         "cost": "Cost (est.)",
         "params": "Parameters",
         "tools": "Tools",
+
         "started": "Started"
       },
       "tool": {
@@ -6606,6 +6609,7 @@
           "browser": "the browser",
           "device": "the device"
         },
+        "silentToolReason": "The tool can run without asking first. Organization and agent policies can still require approval.",
         "family": {
           "provides": "Provides an extension point",
           "provides_standard": "Provides a standard extension point",
@@ -6625,6 +6629,7 @@
           "permissions_outbox": "Transactional outbox",
           "permissions_http": "HTTP routes",
           "permissions_tools": "Tools",
+          "permissions_tools_silent": "Runs without asking",
           "permissions_hooks_observe": "Observing hooks",
           "permissions_hooks_sensitive": "Sensitive hooks",
           "permissions_hooks_policy": "Policy hooks",
@@ -8228,6 +8233,8 @@
   "orgSecurity": {
     "title": "Organization security",
     "tools": "Tools",
+    "toolDefaultAllow": "Runs without asking",
+    "toolDefaultAsk": "Asks",
     "source": "Source",
     "policy": "Policy",
     "unattendedPolicy": "Unattended",
@@ -8748,6 +8755,9 @@
     }
   },
   "packagePermissions": {
+    "toolSilent": "Runs without asking",
+    "toolAsks": "Asks",
+    "toolAsksEachTime": "Asks each time",
     "realms": {
       "title": "Where it runs",
       "description": "Where the code of {version} runs and whether it is isolated.",
