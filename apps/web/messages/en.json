@@ -59,7 +59,14 @@
       "empty": "No eligible extensions provide trigger events.",
       "extensions": "Open Extensions"
     },
+    "models": {
+      "none": "No model providers can serve this organization right now.",
+      "extensions": "Open Extensions"
+    },
     "directory": {
+      "paused": "The platform has paused this directory’s sync.",
+      "needs_config": "Configure the directory to resume syncing.",
+      "unavailable": "This directory cannot sync right now.",
       "title": "Directory sync",
       "empty": "No directory extensions are available to this organization.",
       "extension": "Open extension"

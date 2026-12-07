@@ -208,6 +208,7 @@ describe("hintKeys", () => {
         k.capabilityProviders(),
         k.extensionPointDefaults(),
         k.extensionPointsAvailable(),
+        k.directoryState(),
         d.capabilityProviders(),
       ]),
     );
@@ -301,6 +302,7 @@ describe("useInvalidationStream", () => {
         k.capabilityProviders(),
         k.extensionPointDefaults(),
         k.extensionPointsAvailable(),
+        k.directoryState(),
         keys.deployment().capabilityProviders(),
       ]
         .map((x) => JSON.stringify(x))

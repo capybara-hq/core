@@ -277,7 +277,8 @@ export const keys = {
         name,
       ],
       /** The org's directory sync state of one extension. */
-      directoryState: (name: string): readonly unknown[] => [...all, "directoryState", name],
+      directoryState: (name?: string): readonly unknown[] =>
+        name === undefined ? [...all, "directoryState"] : [...all, "directoryState", name],
       /** The org's `org-default` extension points: candidates, stored and effective default. */
       extensionPointDefaults: (): readonly unknown[] => [...all, "extensionPointDefaults"],
       /** Whether each `org-default` point has a provider for the org now (the web tools). */

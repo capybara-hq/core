@@ -1975,6 +1975,11 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
 export const DESKTOP_ONLY_PREFIXES = [
   "/plugins/[itemId]",
   "/plugins/extensions",
+  "/capabilities/models",
+  "/capabilities/web-tools",
+  "/capabilities/context",
+  "/capabilities/trigger-sources",
+  "/capabilities/file-previews",
   "/settings",
   "/evals",
   "/trajectories",
@@ -1993,6 +1998,7 @@ export const MEMBER_READABLE_ON_TOUCH = [
   "/plugins/[itemId]",
   "/plugins/extensions",
   "/plugins/extensions/[name]",
+  "/capabilities/file-previews",
 ] as const;
 
 /** The route table: every entry, the ones under {@link DESKTOP_ONLY_PREFIXES} flagged. */

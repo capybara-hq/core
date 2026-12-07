@@ -594,7 +594,7 @@ describe("/plugins: the org admin's table of plugins", () => {
     expect(browser.filter(surface)).toEqual([]);
   });
 
-  it("org admins: a 市场 row's mark is the icon the kernel gives, else the initial", async () => {
+  it("external discovery shows the source icon or the package initial", async () => {
     const p = en.plugins;
     const base = {
       sourceId: "official",
@@ -682,7 +682,7 @@ describe("/plugins: the org admin's table of plugins", () => {
   });
 
   it.each(LOCALES)(
-    "org admins: a 市场 row shows the display name, else the name, and the summary in the UI language (%s)",
+    "external discovery localizes the display name and summary (%s)",
     async (locale) => {
       const p = msgs[locale].plugins;
       const entry = (over: Record<string, unknown>) => ({
@@ -724,7 +724,7 @@ describe("/plugins: the org admin's table of plugins", () => {
     },
   );
 
-  it("org admins: the 市场 tab has one row per plugin, the latest version; 其他版本 requests an older one", async () => {
+  it("external discovery offers the newest version and can request older versions", async () => {
     const p = en.plugins;
     const entry = (version: string) => ({
       sourceId: "official",
@@ -776,7 +776,7 @@ describe("/plugins: the org admin's table of plugins", () => {
     );
   });
 
-  it("org admins: a deprecated version reads 已废弃 in 其他版本 and cannot be requested; prereleases fold there", async () => {
+  it("external discovery labels deprecated versions and allows requests for eligible prereleases", async () => {
     const p = en.plugins;
     const entry = (version: string, deprecated: { reason: string | null } | null = null) => ({
       sourceId: "official",

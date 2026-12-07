@@ -351,6 +351,7 @@ export const orgExtensionChangeKeys = (orgId: string): (readonly unknown[])[] =>
     k.connectorKinds(),
     k.extensionPages(),
     k.capabilityProviders(),
+    k.directoryState(),
     k.automationEventSources(),
     k.orgFilePreviewers(),
     k.extensionPointDefaults(),

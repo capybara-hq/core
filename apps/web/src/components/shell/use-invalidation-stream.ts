@@ -36,6 +36,7 @@ export function hintKeys(orgId: string, kind: HintKind): (readonly unknown[])[] 
         k.capabilityProviders(),
         k.extensionPointDefaults(),
         k.extensionPointsAvailable(),
+        k.directoryState(),
         d.capabilityProviders(),
       ];
     case "platform-inbox":

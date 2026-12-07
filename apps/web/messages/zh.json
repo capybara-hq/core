@@ -59,7 +59,14 @@
       "empty": "暂无可提供触发事件的扩展。",
       "extensions": "打开扩展"
     },
+    "models": {
+      "none": "当前没有可为本组织提供服务的模型提供方。",
+      "extensions": "打开扩展"
+    },
     "directory": {
+      "paused": "平台已暂停此通讯录的同步。",
+      "needs_config": "配置通讯录后可恢复同步。",
+      "unavailable": "此通讯录当前无法同步。",
       "title": "通讯录同步",
       "empty": "本组织暂无可用的通讯录扩展。",
       "extension": "打开扩展"
