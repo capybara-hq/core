@@ -191,6 +191,72 @@ const use = <T>(at: SandboxUseContext, fn: Parameters<typeof managedUseOn<T>>[3]
   managedUseOn(k, raw, at, fn, ctl());
 
 describe("devices API", () => {
+  it("pauses provisioning without changing the stored default or a bound device", async () => {
+    await accountsFor(db).createLocal({
+      login: "device-admin",
+      password: PW,
+      displayName: "Device Admin",
+      superAdmin: true,
+    });
+    const admin = await session(k, "device-admin");
+    const existing = await member();
+    const device = await create(existing.req, "Existing");
+    const at = await useOf(existing.id, device.id);
+    const newcomer = await member();
+    const point = "/api/v1/admin/capability-availability/device-provider";
+    const providers = await admin({ method: "GET", url: point });
+    expect(providers.statusCode, providers.body).toBe(200);
+    expect(providers.json().providers).toContainEqual({
+      point: "device-provider",
+      extension: "device-fake",
+      enabled: true,
+      effective: true,
+    });
+    const setCapability = async (enabled: boolean) => {
+      const res = await admin({
+        method: "PUT",
+        url: `${point}/device-fake`,
+        payload: { enabled },
+      });
+      expect(res.statusCode, res.body).toBe(200);
+    };
+
+    await setCapability(false);
+    try {
+      const paused = await list(newcomer.req);
+      expect(paused.providers.map((provider) => provider.plugin)).toEqual(["device-fake-b"]);
+      expect(paused.defaultProvider).toBeNull();
+      expect(paused.items).toEqual([]);
+      for (const provider of [undefined, "device-fake"]) {
+        const res = await newcomer.req({
+          method: "POST",
+          url: base(),
+          payload: { name: "Refused", ...(provider === undefined ? {} : { provider }) },
+        });
+        expect(errCode(res)).toBe(
+          provider === undefined ? "device.provider_required" : "validation_failed",
+        );
+      }
+      expect(await countDevices(newcomer.id)).toBe(0);
+      const bound = await existing.req({ method: "GET", url: `${base()}/${device.id}` });
+      expect(bound.json()).toMatchObject({ device: { provider: "device-fake", available: true } });
+      const before = new Set(await fakeFileSystems(root));
+      await use(at, async () => {});
+      const files = (await fakeFileSystems(root)).find((id) => !before.has(id));
+      expect(files).toBeDefined();
+      const removed = await existing.req({ method: "DELETE", url: `${base()}/${device.id}` });
+      expect(removed.statusCode, removed.body).toBe(202);
+      await waitFor(
+        async () => !(await fakeFileSystems(root)).includes(files as string),
+        10_000,
+        "bound device files removed",
+      );
+    } finally {
+      await setCapability(true);
+    }
+    expect((await list(newcomer.req)).defaultProvider).toBe("device-fake");
+  });
+
   it("create, list, rename, delete a personal device", async () => {
     const m = await member();
     const env = await create(m.req, "  Repo  ");

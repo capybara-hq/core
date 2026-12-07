@@ -644,6 +644,7 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
     return new ToolError(SANDBOX_CONNECTION_DROPPED_TEXT, { kind: "unavailable" });
   }
   if (e instanceof ApiError) {
+    if (e.code === "sandbox.provider_paused") return new ToolError(PROVIDER_PAUSED_TEXT);
     if (e.code === "sandbox.busy") return new ToolError(BUSY_TEXT);
     if (e.code === "sandbox.unavailable") {
       const reason = (e.details?.[0] as { reason?: unknown } | undefined)?.reason;
@@ -900,9 +901,13 @@ export async function sandboxUsable(
   return deps.devices.usableNow ? deps.devices.usableNow(orgId, conversationId) : true;
 }
 
+const PROVIDER_PAUSED_TEXT =
+  "The platform has paused new devices. Ask a super admin to resume a device provider.";
+
 /** The model-facing text of each {@link DeviceUnusableReason}. */
 const UNUSABLE_TEXT: Record<DeviceUnusableReason, string> = {
   "provider-off": ENV_UNAVAILABLE_TEXT,
+  "provider-paused": PROVIDER_PAUSED_TEXT,
   "no-device": NO_DEVICE_TEXT,
   none: NO_SANDBOX_TEXT,
 };
@@ -935,6 +940,7 @@ export async function sandboxUnusableError(
   const reason = await sandboxUnusableReason(deps, orgId, conversationId);
   if (reason === null) return null;
   if (reason === "provider-off") return new ToolError(ENV_UNAVAILABLE_TEXT);
+  if (reason === "provider-paused") return new ToolError(PROVIDER_PAUSED_TEXT);
   if (reason === "no-device") return new ToolError(NO_DEVICE_TEXT);
   return noSandboxError();
 }

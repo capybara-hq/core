@@ -48,9 +48,10 @@ export const noDeviceToBind = (): ApiError =>
 /**
  * Why a sandbox tool call cannot run ({@link ConversationDevices.unusableReason}): the bound
  * device's provider is off (`provider-off`), no device to bind while providers are on
- * (`no-device`), or no device provider on in the org (`none`).
+ * (`no-device`), only paused providers (`provider-paused`), or no device provider on in the org
+ * (`none`).
  */
-export type DeviceUnusableReason = "provider-off" | "no-device" | "none";
+export type DeviceUnusableReason = "provider-off" | "provider-paused" | "no-device" | "none";
 
 /** How a new conversation picks its device. */
 export interface NewConversationDevice {
@@ -110,7 +111,7 @@ export class ConversationDevices {
     @Inject(DeviceProviderSelection)
     private readonly selection: Pick<
       DeviceProviderSelection,
-      "onInOrg" | "isOnInOrg" | "defaultFor"
+      "provisioningFor" | "isOnInOrg" | "defaultFor"
     >,
     @Inject(DeviceAccess) private readonly access: Pick<DeviceAccess, "usable">,
     @Inject(DevicesService)
@@ -268,9 +269,15 @@ export class ConversationDevices {
       const im = await this.isImThread(rootConversationId);
       const chosen = await this.defaultFor(orgId, conv.account_id, im);
       if (chosen === null) {
-        throw (await this.selection.onInOrg(orgId)).length > 0
-          ? noDeviceToBind()
-          : sandboxUnavailable();
+        const reason = await this.unboundReason(orgId);
+        if (reason === "no-device") throw noDeviceToBind();
+        if (reason === "provider-paused") {
+          throw new ApiError(
+            "sandbox.provider_paused",
+            "The platform has paused new devices. Ask a super admin to resume a device provider.",
+          );
+        }
+        throw sandboxUnavailable();
       }
       deviceId = await withTransactionFencePrelude(
         () => this.ceilings.lock({ orgId, deviceId: chosen, rootConversationId }, "root"),
@@ -303,7 +310,8 @@ export class ConversationDevices {
     rootConversationId?: string,
   ): Promise<DeviceUnusableReason | null> {
     if (rootConversationId === undefined) {
-      return (await this.selection.onInOrg(orgId)).length > 0 ? null : "none";
+      const reason = await this.unboundReason(orgId);
+      return reason === "no-device" ? null : reason;
     }
     const conv = await this.db
       .selectFrom("conversations")
@@ -337,7 +345,13 @@ export class ConversationDevices {
     // a dial-in default provider makes no default device (DevicesService.ensureDefault)
     const fallback = await this.selection.defaultFor(orgId);
     if (fallback !== undefined && !servesDialIn(fallback)) return null;
-    return (await this.selection.onInOrg(orgId)).length > 0 ? "no-device" : "none";
+    return this.unboundReason(orgId);
+  }
+
+  private async unboundReason(orgId: string): Promise<"no-device" | "provider-paused" | "none"> {
+    const providers = await this.selection.provisioningFor(orgId);
+    if (providers.some(({ paused }) => !paused)) return "no-device";
+    return providers.length > 0 ? "provider-paused" : "none";
   }
 
   /** The device of `orgId` has its provider on in the org now. */

@@ -70,8 +70,12 @@ describe("通讯录同步（双副本）", () => {
     queue = new Queue(MAINTENANCE_QUEUE_NAME, { connection: queueConn });
 
     let cookie = "";
-    const call = async (method: string, path: string, body?: unknown) => {
-      const res = await harness.request(path, {
+    const call = async (method: string, path: string, body?: unknown, replica?: 0 | 1) => {
+      const request =
+        replica === undefined
+          ? harness.request.bind(harness)
+          : harness.requestTo.bind(harness, replica);
+      const res = await request(path, {
         method,
         headers: {
           "x-capybara-csrf": "1",
@@ -94,7 +98,12 @@ describe("通讯录同步（双副本）", () => {
       };
     };
 
-    await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" });
+    await accountsFor(db).createLocal({
+      login: "owner",
+      password: PW,
+      displayName: "O",
+      superAdmin: true,
+    });
     expect(
       (await call("POST", "/api/v1/auth/login", { login: "owner", password: PW })).status,
     ).toBe(200);
@@ -177,5 +186,88 @@ describe("通讯录同步（双副本）", () => {
       .where("source", "=", "directory:dir-mini")
       .execute();
     expect(rows).toHaveLength(2);
+
+    const statusPath = path.replace(/\/sync$/, "");
+    const previous = (await call("GET", statusPath, undefined, 1)).json;
+    const policyPath = "/api/v1/admin/capability-availability/directory/dir-mini";
+    let resumedStatus: number;
+    await queue.pause();
+    try {
+      book.members = [person("new-after-pause")];
+      const pending = await call("POST", path, undefined, 1);
+      expect(pending.status).toBe(202);
+      expect(await queue.getJobState(pending.json.jobId as string)).toBe("waiting");
+      const paused = await call("PUT", policyPath, { enabled: false }, 0);
+      expect(paused.status).toBe(200);
+      await queue.resume();
+      await waitFor(() => completed(pending.json.jobId as string), 15_000, "queued sync settled");
+
+      expect(book.starts()).toBe(2);
+      expect((await call("GET", statusPath, undefined, 1)).json).toEqual(previous);
+      expect(await syncedRows()).toHaveLength(2);
+      const manual = await call("POST", path, undefined, 1);
+      expect(manual.status).toBe(409);
+      expect(manual.json).toMatchObject({ error: { code: "directory.paused" } });
+    } finally {
+      await queue.resume();
+      resumedStatus = (await call("PUT", policyPath, { enabled: true }, 0)).status;
+    }
+    expect(resumedStatus).toBe(200);
+
+    const members = () =>
+      db
+        .selectFrom("memberships")
+        .select("account_id")
+        .where("org_id", "=", orgId)
+        .where("source", "=", "directory:dir-mini")
+        .orderBy("account_id")
+        .execute();
+    const existing = await members();
+    let releasePage = () => {};
+    book.hold = new Promise<void>((resolve) => {
+      releasePage = resolve;
+    });
+    let enabledAfterPage: number;
+    try {
+      const running = await call("POST", path, undefined, 1);
+      expect(running.status).toBe(202);
+      const listing = await waitFor(
+        async () => book.requests.filter(({ page }) => page === 0)[2],
+        15_000,
+        "directory provider is listing members",
+      );
+      const writer = listing.pid === harness.replicas[0].pid ? 1 : 0;
+      expect(listing.pid).toBe(harness.replicas[1 - writer]?.pid);
+      const paused = await call("PUT", policyPath, { enabled: false }, writer);
+      expect(paused.status).toBe(200);
+      releasePage();
+      await waitFor(
+        () => completed(running.json.jobId as string),
+        15_000,
+        "in-flight pause settled",
+      );
+      expect(await members()).toEqual(existing);
+      expect((await call("GET", statusPath, undefined, 1)).json).toMatchObject({
+        state: { lastOutcome: "partial", lastErrorCode: "no_longer_eligible", people: 2 },
+      });
+      expect((await syncedRows()).at(-1)?.detail).toMatchObject({
+        added: 0,
+        removed: 0,
+        partial: true,
+      });
+    } finally {
+      releasePage();
+      book.hold = null;
+      enabledAfterPage = (await call("PUT", policyPath, { enabled: true }, 0)).status;
+    }
+    expect(enabledAfterPage).toBe(200);
+    book.members = [person("d-1"), person("d-2"), person("new-after-pause")];
+    const resumed = await call("POST", path, undefined, 1);
+    expect(resumed.status).toBe(202);
+    await waitFor(() => completed(resumed.json.jobId as string), 15_000, "directory sync resumed");
+    expect(await members()).toHaveLength(3);
+    expect((await call("GET", statusPath, undefined, 1)).json).toMatchObject({
+      state: { lastOutcome: "synced", people: 3 },
+    });
   });
 });

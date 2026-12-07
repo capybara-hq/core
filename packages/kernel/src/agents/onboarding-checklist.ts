@@ -24,6 +24,7 @@ export interface OptionalReadiness {
 export interface OnboardingStatus {
   optional: OptionalReadiness;
   checklistDismissed: boolean;
+  sandboxPaused?: true;
 }
 
 const EMPTY_OPTIONAL: OptionalReadiness = {
@@ -61,11 +62,12 @@ export class OnboardingChecklist {
     const [personal, org, sandbox, skills] = await Promise.all([
       this.personalSteps(orgId, viewer),
       admin ? this.adminSteps(orgId, viewer) : undefined,
-      admin ? this.sandboxReady(orgId) : false,
+      admin ? this.sandboxReadiness(orgId) : "missing",
       can(membership.role, "skills.read") && this.skillsReady(orgId),
     ]);
     return {
-      optional: { ...EMPTY_OPTIONAL, ...org, ...personal, sandbox, skills },
+      optional: { ...EMPTY_OPTIONAL, ...org, ...personal, sandbox: sandbox === "ready", skills },
+      ...(sandbox === "paused" && { sandboxPaused: true }),
       checklistDismissed: membership.checklist_dismissed,
     };
   }
@@ -97,25 +99,25 @@ export class OnboardingChecklist {
     return agentSkill !== undefined || hasNonBuiltinSkill(db, orgId);
   }
 
-  private async sandboxReady(orgId: string): Promise<boolean> {
-    const providers = await this.devices.onInOrg(orgId);
-    if (providers.some((provider) => !servesDialIn(provider))) return true;
-    if (providers.length === 0) return false;
+  private async sandboxReadiness(orgId: string): Promise<"ready" | "paused" | "missing"> {
+    const providers = await this.devices.provisioningFor(orgId);
+    if (providers.some(({ entry, paused }) => !paused && !servesDialIn(entry))) return "ready";
+    if (providers.length === 0) return "missing";
 
-    return (
-      (await this.db
-        .selectFrom("devices")
-        .select("id")
-        .where("org_id", "=", orgId)
-        .where(
-          "provider",
-          "in",
-          providers.map(({ plugin }) => plugin),
-        )
-        .where("deleted_at", "is", null)
-        .limit(1)
-        .executeTakeFirst()) !== undefined
-    );
+    const device = await this.db
+      .selectFrom("devices")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where(
+        "provider",
+        "in",
+        providers.map(({ entry }) => entry.plugin),
+      )
+      .where("deleted_at", "is", null)
+      .limit(1)
+      .executeTakeFirst();
+    if (device) return "ready";
+    return providers.every(({ paused }) => paused) ? "paused" : "missing";
   }
 
   private personalSteps(orgId: string, viewer: string) {

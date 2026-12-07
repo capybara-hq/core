@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { sql } from "kysely";
 import type { DirectorySyncCountsJson } from "../db/kernel-schema.js";
+import { CapabilityAvailability } from "../extensions/capability-availability.js";
 import { enabledExtensionsByOrg } from "../extensions/enabled.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
@@ -124,6 +125,8 @@ export class DirectorySyncStates {
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(REDIS) private readonly redis: Pick<Redis, "exists">,
+    @Inject(CapabilityAvailability)
+    private readonly availability: Pick<CapabilityAvailability, "listPlatform">,
   ) {}
 
   /**
@@ -285,6 +288,9 @@ export class DirectorySyncStates {
     plugin: string,
     opts: { cursor?: string | undefined; attention?: boolean; limit?: number } = {},
   ): Promise<{ items: DirectorySyncOrgRow[]; next: string | null }> {
+    const providers = await this.availability.listPlatform("directory");
+    if (!providers.some((provider) => provider.extension === plugin))
+      return { items: [], next: null };
     const limit = opts.limit ?? DIRECTORY_ORG_PAGE_SIZE;
     const after = opts.cursor === undefined ? null : decodeDirectoryOrgCursor(opts.cursor);
     const source = `directory:${plugin}`;

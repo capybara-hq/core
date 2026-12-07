@@ -12,8 +12,8 @@ import {
 } from "../attribution/platform-attribution.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { DeviceProviderName } from "../devices/default-provider-setting.js";
+import type { DeviceProviderSelection } from "../devices/device-provider-selection.js";
 import { ApiError } from "../errors.js";
-import type { ExtensionPointDefaults } from "../extensions/point-defaults.js";
 import { blobUnreferenced } from "../files/blob-references.js";
 import { audit } from "../identity/audit.js";
 import {
@@ -664,7 +664,7 @@ export class OrgSettingsService {
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
     @Optional() @Inject(KERNEL_LOGGER) private readonly log?: KernelLogger,
     /**
-     * Finds {@link ExtensionPointDefaults} (`deviceDefaultProvider` is checked against the
+     * Finds {@link DeviceProviderSelection} (`deviceDefaultProvider` is checked against the
      * providers on in the org) at the time of use: the extensions module cannot be imported here
      * without a module cycle.
      */
@@ -672,9 +672,9 @@ export class OrgSettingsService {
     @Inject(ModuleRef)
     private readonly modules?: {
       get(
-        token: typeof ExtensionPointDefaults,
+        token: typeof DeviceProviderSelection,
         opts: { strict: false },
-      ): Pick<ExtensionPointDefaults, "providersFor">;
+      ): Pick<DeviceProviderSelection, "provisioningFor">;
     },
     @Optional() @Inject(CacheService) private readonly budgetCache?: CacheService,
   ) {}
@@ -1021,16 +1021,18 @@ export class OrgSettingsService {
     const name = patch.deviceDefaultProvider;
     if (name === undefined || name === null) return;
     // loaded here, not at the top: the extension host imports this file's settings readers
-    const { ExtensionPointDefaults } = await import("../extensions/point-defaults.js");
-    const points = this.modules?.get(ExtensionPointDefaults, { strict: false });
-    const { providers } = (await points?.providersFor(orgId, "device-provider")) ?? {
-      providers: [],
-    };
-    if (providers.some((p) => p.extension === name)) return;
+    const { DeviceProviderSelection } = await import("../devices/device-provider-selection.js");
+    const selection = this.modules?.get(DeviceProviderSelection, { strict: false });
+    const entries = (await selection?.provisioningFor(orgId)) ?? [];
+    const chosen = entries.find(({ entry }) => entry.plugin === name);
+    if (chosen && !chosen.paused) return;
+    const providers = entries.filter(({ paused }) => !paused).map(({ entry }) => entry.plugin);
     throw new ApiError(
       "org.device_provider_not_available",
-      `The device provider ${name} is not on in this organization; switch it on first or choose another`,
-      [{ path: "deviceDefaultProvider", providers: providers.map((p) => p.extension) }],
+      chosen?.paused
+        ? `The platform has paused new devices from ${name}. Ask a super admin to resume it or choose another provider.`
+        : `The device provider ${name} is not on in this organization; switch it on first or choose another`,
+      [{ path: "deviceDefaultProvider", providers }],
     );
   }
 

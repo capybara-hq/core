@@ -25,6 +25,7 @@ export interface DeviceProviderChoice {
   plugin: string;
   displayName: LocalizedName;
   devices: { id: string; name: string }[];
+  canCreate?: false;
 }
 
 /** Confirm into an existing device of the provider (`deviceId`) or a new one (`name`). */

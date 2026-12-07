@@ -200,6 +200,7 @@ export function useSetupSteps(me: Me, r: OrgReadiness) {
     state: r.optional?.[id] === true ? "done" : "todo",
     optional: true,
     ...OPTIONAL_STEPS[id],
+    ...(id === "sandbox" && r.sandboxPaused && { reason: t("sandboxPaused") }),
   });
   const optionalIds: OptionalStepId[] = canUpdateOrg(me)
     ? ["members", "sandbox", "connectors", "channels", "skills"]
@@ -376,7 +377,7 @@ export function SetupHome({
                   mark={done ? { icon: "check", tone: "ok" } : { icon: s.icon }}
                   name={s.label}
                   href={s.href}
-                  description={t(`home.setup.laterHint.${s.id}`)}
+                  description={s.reason ?? t(`home.setup.laterHint.${s.id}`)}
                   state={{
                     label: t(done ? "home.setup.laterDone" : "home.setup.laterAction"),
                     tone: done ? "ok" : "muted",

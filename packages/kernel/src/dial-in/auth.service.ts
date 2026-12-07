@@ -98,6 +98,7 @@ export interface DialInProviderChoice {
   plugin: string;
   displayName: LocalizedName;
   devices: { id: string; name: string }[];
+  canCreate?: false;
 }
 
 interface CodeInfo {
@@ -354,13 +355,16 @@ export class DialInAuthService {
         .execute(),
     ]);
     return {
-      providers: plugins.map((plugin) => ({
-        plugin,
-        displayName: names.get(plugin) ?? { en: plugin, zh: plugin },
-        devices: rows
-          .filter((r) => r.provider === plugin)
-          .map((r) => ({ id: r.id, name: r.name ?? "" })),
-      })),
+      providers: served
+        .map(({ plugin, canCreate }) => ({
+          plugin,
+          displayName: names.get(plugin) ?? { en: plugin, zh: plugin },
+          devices: rows
+            .filter((r) => r.provider === plugin)
+            .map((r) => ({ id: r.id, name: r.name ?? "" })),
+          ...(!canCreate && { canCreate: false as const }),
+        }))
+        .filter(({ canCreate, devices }) => canCreate !== false || devices.length > 0),
     };
   }
 

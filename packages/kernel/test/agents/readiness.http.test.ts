@@ -352,6 +352,27 @@ describe("org readiness", () => {
         expect((await readiness(req, orgId)).optional.sandbox).toBe(true);
         expect((await readiness(req, otherOrg)).optional.sandbox).toBe(false);
 
+        await accounts.createLocal({
+          login: "provider-pause-admin",
+          password: PW,
+          displayName: "Provider admin",
+          superAdmin: true,
+        });
+        const admin = await session(k, "provider-pause-admin");
+        const policy = `/api/v1/admin/capability-availability/device-provider/${local}`;
+        const setEnabled = (enabled: boolean) =>
+          admin({ method: "PUT", url: policy, payload: { enabled } });
+        expect((await setEnabled(false)).statusCode).toBe(200);
+        try {
+          expect(await readiness(req, orgId)).toMatchObject({ optional: { sandbox: true } });
+          expect(await readiness(req, otherOrg)).toMatchObject({
+            optional: { sandbox: false },
+            sandboxPaused: true,
+          });
+        } finally {
+          await setEnabled(true);
+        }
+
         await db
           .updateTable("devices")
           .set({ deleted_at: new Date() })

@@ -796,6 +796,7 @@ async function loadProjectSkill(
 const SKILL_NO_DEVICE_CAUSE: Record<DeviceUnusableReason, string> = {
   "provider-off":
     "This conversation's device runs on a device provider that is off in this organization or not installed",
+  "provider-paused": "The platform has paused new devices",
   "no-device":
     "This conversation has no device (its owner has no default device and the organization has no default device provider)",
   none: "No device provider is on in this organization",

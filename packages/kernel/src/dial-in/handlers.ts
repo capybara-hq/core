@@ -33,7 +33,7 @@ export class DialInHandlers {
     @Inject(DeviceProviders)
     private readonly providers: Pick<DeviceProviders, "forDevice" | "loaded">,
     @Inject(DeviceProviderSelection)
-    private readonly selection: Pick<DeviceProviderSelection, "isOnInOrg" | "onInOrg">,
+    private readonly selection: Pick<DeviceProviderSelection, "isOnInOrg" | "provisioningFor">,
     @Inject(ExtensionRegistry) private readonly registry: Pick<ExtensionRegistry, "current">,
   ) {}
 
@@ -57,15 +57,16 @@ export class DialInHandlers {
   }
 
   /**
-   * The dial-in providers that serve `orgId` now, each with the protocol its machines speak: the
-   * extensions {@link DeviceProviderSelection.onInOrg} lists that declare `permissions.dialIn` and
-   * implement `DeviceProvider.dialIn`, in extension-name order. Read at every call.
+   * The dial-in providers admitted in this org, their protocol and whether new devices may
+   * be created. A provisioning pause leaves re-pairing an existing device available.
    */
-  async onInOrg(orgId: string): Promise<{ plugin: string; protocol: string }[]> {
-    const out: { plugin: string; protocol: string }[] = [];
-    for (const e of await this.selection.onInOrg(orgId)) {
-      const protocol = this.protocolOf(e);
-      if (protocol !== undefined) out.push({ plugin: e.plugin, protocol });
+  async onInOrg(
+    orgId: string,
+  ): Promise<{ plugin: string; protocol: string; canCreate: boolean }[]> {
+    const out: { plugin: string; protocol: string; canCreate: boolean }[] = [];
+    for (const { entry, paused } of await this.selection.provisioningFor(orgId)) {
+      const protocol = this.protocolOf(entry);
+      if (protocol !== undefined) out.push({ plugin: entry.plugin, protocol, canCreate: !paused });
     }
     return out;
   }

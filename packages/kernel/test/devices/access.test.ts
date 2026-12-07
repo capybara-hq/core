@@ -123,10 +123,11 @@ async function newMember(prefix: string): Promise<{ id: string; req: Req }> {
 const selectionOf = (
   on: string[],
   defaultProvider?: string,
-): Pick<DeviceProviderSelection, "onInOrg" | "isOnInOrg" | "defaultFor"> => {
+  paused = false,
+): Pick<DeviceProviderSelection, "provisioningFor" | "isOnInOrg" | "defaultFor"> => {
   const entry = (plugin: string) => ({ plugin, version: "1.0.0", impl: {} as never });
   return {
-    onInOrg: async () => on.map(entry),
+    provisioningFor: async () => on.map((plugin) => ({ entry: entry(plugin), paused })),
     isOnInOrg: async (_org, plugin) => on.includes(plugin),
     defaultFor: async () =>
       defaultProvider !== undefined && on.includes(defaultProvider)
@@ -639,18 +640,25 @@ describe("dial-in devices", () => {
       k.app.get(DevicesService).createDialIn(orgId, me.id, DIAL_IN, "rig-2"),
     );
     const kdb = k.app.get(KernelDb);
-    const make = (selection: ReturnType<typeof selectionOf>) =>
+    const make = (
+      selection: ReturnType<typeof selectionOf>,
+      devices: Pick<DevicesService, "ensureDefault" | "modeLevel"> = k.app.get(DevicesService),
+    ) =>
       new ConversationDevices(
         kdb,
         k.app.get(TransactionHost),
         selection,
         new DeviceAccess(kdb, selection),
-        k.app.get(DevicesService),
+        devices,
         k.app.get(PermissionFacts),
         k.app.get(PermissionCeilingWrites),
       );
     const registered = make(selectionOf([DIAL_IN]));
     const unregistered = make(selectionOf([]));
+    const paused = make(selectionOf([DIAL_IN], undefined, true), {
+      ensureDefault: async () => null,
+      modeLevel: k.app.get(DevicesService).modeLevel.bind(k.app.get(DevicesService)),
+    });
     const cloud = make(selectionOf([DIAL_IN, "device-fake"], "device-fake"));
     const agentId = randomUUID();
     await sql`INSERT INTO capybara.agents (id, org_id, owner_account_id, visibility, current_version)
@@ -670,6 +678,14 @@ describe("dial-in devices", () => {
     expect(await withOrgScope(orgId, () => registered.usableNow(orgId, bound))).toBe(true);
     expect(await withOrgScope(orgId, () => unregistered.usableNow(orgId, bound))).toBe(false);
     expect(await withOrgScope(orgId, () => registered.usableNow(orgId, unbound))).toBe(false);
+    expect(await withOrgScope(orgId, () => paused.usableNow(orgId, bound))).toBe(true);
+    expect(await withOrgScope(orgId, () => paused.unusableReason(orgId, unbound))).toBe(
+      "provider-paused",
+    );
+    await expect(withOrgScope(orgId, () => paused.forTool(orgId, unbound))).rejects.toMatchObject({
+      code: "sandbox.provider_paused",
+      message: expect.stringContaining("platform has paused"),
+    });
     // an unbound IM thread: its owner's IM default, when there is one
     await sql`DELETE FROM capybara.device_defaults
       WHERE org_id = ${orgId} AND account_id = ${me.id}`.execute(raw);

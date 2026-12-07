@@ -310,6 +310,8 @@ export const ERROR_CODES = {
    */
   "client.not_found": 404,
   "directory.not_configured": 409,
+  /** A manual sync named a directory provider the platform has paused. */
+  "directory.paused": 409,
   /** A manual directory sync could not read the extension's state for the org (transient). */
   "directory.unavailable": 503,
   "catalog.item_disabled": 403,
@@ -615,6 +617,8 @@ export const ERROR_CODES = {
   "file.type_not_allowed": 415,
   "file.too_many_pending": 429,
   "sandbox.unavailable": 503,
+  /** Provisioning is paused for every device provider admitted in the org. */
+  "sandbox.provider_paused": 503,
   "sandbox.busy": 409,
   /** A cloud sandbox provider refused an instance with the open public network. */
   "sandbox.open_network_refused": 409,

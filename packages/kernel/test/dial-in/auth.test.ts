@@ -971,6 +971,42 @@ describe("the sign-in chooses a dial-in provider", () => {
     expect(errCode(res)).toBe("validation_failed");
   });
 
+  it("keeps existing devices available for re-pairing while the platform blocks new devices", async () => {
+    const m = await member();
+    const original = await login(m.req, "Existing");
+    await accountsFor(db).createLocal({
+      login: "dial-pause-admin",
+      password: PW,
+      displayName: "Dial-in admin",
+      superAdmin: true,
+    });
+    const admin = await session(k, "dial-pause-admin");
+    const policy = "/api/v1/admin/capability-availability/device-provider/fake-dial-in";
+    const setPaused = (paused: boolean) =>
+      admin({ method: "PUT", url: policy, payload: { enabled: !paused } });
+    expect((await setPaused(true)).statusCode).toBe(200);
+    try {
+      const a = await authorize(MACHINE);
+      const listed = await providers(m.req, { orgId, userCode: a.userCode });
+      expect(listed.json()).toMatchObject({
+        providers: [
+          { plugin: "fake-dial-in", canCreate: false, devices: [{ id: original.deviceId }] },
+        ],
+      });
+      const refused = await confirm(m.req, { userCode: a.userCode, name: "New" });
+      expect(refused.statusCode).toBe(403);
+      expect(refused.body).toContain("paused");
+      const paired = await confirm(m.req, { userCode: a.userCode, deviceId: original.deviceId });
+      expect(paired.statusCode, paired.body).toBe(200);
+      const grant = (await token(a.deviceCode)).json() as Granted;
+      expect(grant.deviceId).toBe(original.deviceId);
+      expect(await authenticate(grant.credential)).toBeDefined();
+      expect(await authenticate(original.credential)).toBeNull();
+    } finally {
+      await setPaused(false);
+    }
+  });
+
   it("lists only providers on in the org that declare the machine's protocol", async () => {
     const m = await memberWithCookie();
     const fake = await authorize({ ...MACHINE, protocol: FAKE_DIAL_IN_PROTOCOL });

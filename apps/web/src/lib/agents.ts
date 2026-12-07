@@ -569,6 +569,7 @@ export interface OrgReadiness {
   agents: number;
   optional: Record<OptionalStepId, boolean>;
   checklistDismissed: boolean;
+  sandboxPaused?: true;
 }
 
 /** Whether a conversation can start: a loaded model provider and an agent the viewer can see. */

@@ -3,6 +3,7 @@ import { CatalogModule } from "../catalog/catalog.module.js";
 import { EventLogModule } from "../conversations/event-log.js";
 import { ErasureModule } from "../erasure/erasure.module.js";
 import { EvalBudgetModule } from "../evals/budget.js";
+import { CapabilityAvailabilityModule } from "../extensions/capability-availability.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { LifecycleHooksModule } from "../extensions/lifecycle-hooks.js";
 import { IdentityModule } from "../identity/identity.module.js";
@@ -43,6 +44,7 @@ import { OrgSettingsModule } from "./settings.service.js";
     OrgSettingsModule,
     PlatformModule,
     ExtensionsModule,
+    CapabilityAvailabilityModule,
     // offboarding and the org delete record lifecycle hook deliveries
     LifecycleHooksModule,
     // offboarding clears credentials and cancels approvals and questions

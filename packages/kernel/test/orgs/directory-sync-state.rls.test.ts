@@ -55,7 +55,11 @@ beforeAll(async () => {
   enforce = createDb(db.url, 2, () => {}, { rls: "enforce" });
   const h = handlesFor(enforce);
   // no lock is ever held here
-  states = new DirectorySyncStates(h.db, h.txHost, { exists: async () => 0 } as never);
+  states = new DirectorySyncStates(h.db, h.txHost, { exists: async () => 0 } as never, {
+    listPlatform: async () => [
+      { point: "directory", extension: "dir", enabled: true, effective: true },
+    ],
+  });
 });
 
 afterAll(async () => {
