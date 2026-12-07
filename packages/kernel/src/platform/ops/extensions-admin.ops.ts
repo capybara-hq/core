@@ -527,7 +527,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
           },
           {
             code: "extension.admission_refused",
-            next: "Trust admission refused this extension revision (missing official publisher proof, invalid bootstrap pin, or isolated-tier capability restriction). Upgrade from the owning marketplace or install a revision that satisfies trust admission before enabling.",
+            next: "Trust admission refused this extension revision. Review and approve the revision (including any required full-access realms), or import a verified release from the owning marketplace before enabling.",
           },
         ],
         precheck: async (i, ctx) => {

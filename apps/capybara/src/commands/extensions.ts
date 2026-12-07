@@ -382,9 +382,6 @@ export async function runExtensionsState(
       io.stdout.write(
         `${opts.action === "enable" ? "Enabled" : "Disabled"} ${opts.name} ${view.version} (${statusText(view)}).\n`,
       );
-      if (opts.action === "enable" && view.status === "pending_approval") {
-        io.stdout.write(`It loads after approval: capybara extensions approve ${opts.name}\n`);
-      }
       return 0;
     });
   } catch (e) {

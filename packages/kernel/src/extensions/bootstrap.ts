@@ -145,6 +145,11 @@ import type { SingleProviderNote } from "./single-provider.js";
  * pass after the extensions load imports).
  */
 
+/** Why a bootstrap entry was installed (or kept) disabled instead of enabled. */
+export type BootstrapLeftDisabled =
+  | SingleProviderNote
+  | { code: "extension.admission_refused"; message: string };
+
 /** What the bootstrap step did with one entry (or one install record that left the manifest). */
 export interface BootstrapEntryResult {
   name: string;
@@ -152,10 +157,11 @@ export interface BootstrapEntryResult {
   /** The version installed / imported now, or the version kept. */
   version: string;
   /**
-   * An optional entry installed (or upgraded) but left disabled: another enabled extension holds
-   * a single-provider extension point it provides. (A required entry fails instead.)
+   * An entry installed (or kept) disabled: either another enabled extension holds a
+   * single-provider extension point it provides (for optional entries; required entries fail
+   * instead), or trust admission refused enabling it (leaving the start gate to decide).
    */
-  leftDisabled?: SingleProviderNote;
+  leftDisabled?: BootstrapLeftDisabled;
   /**
    * The entry came from the extra manifest (absent otherwise, and in rows written before this
    * flag): a later process without an extra manifest that finds it in the last run refuses to run
@@ -756,7 +762,7 @@ export class BootstrapService {
       return { name: e.name, action: "kept", version: e.version };
     }
     let result: BootstrapEntryResult;
-    let leftDisabled: SingleProviderNote | undefined;
+    let leftDisabled: BootstrapLeftDisabled | undefined;
     if (!row) {
       leftDisabled = await this.deploy(e, bytes, source, true, imports, git, at.manifest);
       result = { name: e.name, action: "installed", version: e.version };
@@ -1065,7 +1071,7 @@ export class BootstrapService {
     imports: BootstrapImports,
     git: GitEntryImport | undefined,
     manifest: MergedBootstrapManifest,
-  ): Promise<SingleProviderNote | undefined> {
+  ): Promise<BootstrapLeftDisabled | undefined> {
     let staged: Awaited<ReturnType<BootstrapImports["prepare"]>>;
     try {
       // A git plugin with an extension is packed again from these files: the verified bytes
@@ -1108,7 +1114,7 @@ export class BootstrapService {
     ref: string,
     enable: boolean,
     manifest: MergedBootstrapManifest,
-  ): Promise<SingleProviderNote | undefined> {
+  ): Promise<BootstrapLeftDisabled | undefined> {
     const review = await this.installs.ingest(
       null,
       bytes,
@@ -1146,16 +1152,29 @@ export class BootstrapService {
 
   /**
    * Enables a bootstrap extension unless another enabled extension provides one of its
-   * single-provider extension points (see {@link leftDisabled}).
+   * single-provider extension points (see {@link leftDisabled}) or trust admission refuses the
+   * installed revision (reported via `leftDisabled` without aborting startup; the start gate
+   * decides how to handle required plugins).
    */
   private async enableOrWarn(
     e: MergedBootstrapEntry,
     manifest: MergedBootstrapManifest,
-  ): Promise<SingleProviderNote | undefined> {
-    const r = await this.ops.enableUnlessOccupied(e.name, null, undefined, undefined, {
-      bootstrapManifest: manifest,
-    });
-    return r.enabled ? undefined : this.leftDisabled(e, r.note);
+  ): Promise<BootstrapLeftDisabled | undefined> {
+    try {
+      const r = await this.ops.enableUnlessOccupied(e.name, null, undefined, undefined, {
+        bootstrapManifest: manifest,
+      });
+      return r.enabled ? undefined : this.leftDisabled(e, r.note);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "extension.admission_refused") {
+        this.log.warn(`bootstrap: the plugin is installed disabled; ${err.message}`, {
+          plugin: e.name,
+          required: e.required,
+        });
+        return { code: "extension.admission_refused", message: err.message };
+      }
+      throw err;
+    }
   }
 
   /**

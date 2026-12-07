@@ -13,13 +13,14 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PluginImport } from "../../src/catalog/plugin-import.js";
 import { PlatformPluginUpdater } from "../../src/catalog/plugin-upgrade.js";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { ApiError } from "../../src/errors.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import {
   BOOTSTRAP_LOCK_TTL,
@@ -2019,6 +2020,57 @@ describe("config-declared names and the lock", () => {
     } finally {
       await holder.del("lock:bootstrap");
       holder.disconnect();
+    }
+  });
+
+  it("reports admission_refused during enableOrWarn as leftDisabled instead of aborting bootstrap", async () => {
+    await reset();
+    const fx = await fixture([{ bytes: await lifePkg({ name: "alpha", version: "1.0.0" }) }]);
+    const k = await boot(fx);
+    // Simulate a required plugin left disabled whose enable is refused by trust admission, and
+    // clear `bootstrap_runs` so the bootstrap run re-evaluates the entry instead of returning early.
+    await db.deleteFrom("bootstrap_runs").execute();
+    await db
+      .updateTable("extension_installs")
+      .set({ desired_state: "disabled", enabled_at: null })
+      .where("name", "=", "alpha")
+      .execute();
+    const ops = k.app.get(ExtensionAdminOps);
+    const spy = vi
+      .spyOn(ops, "enableUnlessOccupied")
+      .mockRejectedValueOnce(
+        new ApiError(
+          "extension.admission_refused",
+          "Extension alpha 1.0.0 did not pass trust admission",
+        ),
+      );
+    try {
+      const r = await k.app.get(BootstrapService).run({
+        dir: fx.dir,
+        manifest: fx.manifest,
+        imports: k.app.get(PluginImport),
+        updater: k.app.get(PlatformPluginUpdater),
+      });
+      expect(r.results).toEqual([
+        {
+          name: "alpha",
+          action: "kept",
+          version: "1.0.0",
+          leftDisabled: {
+            code: "extension.admission_refused",
+            message: "Extension alpha 1.0.0 did not pass trust admission",
+          },
+        },
+      ]);
+      expect(
+        await db
+          .selectFrom("extension_installs")
+          .select("desired_state")
+          .where("name", "=", "alpha")
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ desired_state: "disabled" });
+    } finally {
+      spy.mockRestore();
     }
   });
 });

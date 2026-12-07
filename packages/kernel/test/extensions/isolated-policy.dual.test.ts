@@ -12,6 +12,7 @@ import { closeKernelApp, KERNEL_FIXTURE_TRUST, startKernelApp } from "../../src/
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
+import { ExtensionAdmin } from "../../src/extensions/admin-view.js";
 import { ExtensionBlobs } from "../../src/extensions/blobs.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
@@ -143,37 +144,31 @@ it("both replicas enforce an approved policy through startup, reclassification a
     });
     const firstReplica = apps[0];
     if (!firstReplica) throw new Error("Expected first replica");
-    // `enable` commits `desired_state = "enabled"` before its post-commit admin view reads blobs
-    // (which shares `firstReplica`'s spied `ExtensionBlobs`); wait for the commit before converging
-    // both replicas, then resume `ready` so both `enabling` and `warming` complete together.
-    const enabling = asPlatform("enable policy while replicas load it", () =>
-      firstReplica.get(ExtensionAdminOps).enable(name, null),
-    );
-    let warming: Promise<unknown> | undefined;
+    // Skip only the discarded post-commit admin view on `firstReplica` (which shares its spied
+    // `ExtensionBlobs`), so `enable` returns right after committing `desired_state = "enabled"`
+    // and `sync` records only each replica's `ExtensionHost` load.
+    const adminView = vi
+      .spyOn(firstReplica.get(ExtensionAdmin), "get")
+      .mockResolvedValueOnce({} as never);
     try {
-      await vi.waitFor(
-        async () => {
-          const row = await db
-            .selectFrom("extension_installs")
-            .select("desired_state")
-            .where("name", "=", name)
-            .executeTakeFirst();
-          expect(row?.desired_state).toBe("enabled");
-        },
-        { timeout: 10_000 },
+      await asPlatform("enable policy while replicas load it", () =>
+        firstReplica.get(ExtensionAdminOps).enable(name, null),
       );
-      warming = converge();
-      await vi.waitFor(
-        () => {
-          expect(sync[0]?.mock.calls.length ?? 0).toBeGreaterThanOrEqual(2);
-          expect(sync[1]).toHaveBeenCalled();
-        },
-        { timeout: 10_000 },
-      );
-      await assertUnavailable();
+      const warming = converge();
+      try {
+        await vi.waitFor(
+          () => {
+            for (const call of sync) expect(call).toHaveBeenCalled();
+          },
+          { timeout: 10_000 },
+        );
+        await assertUnavailable();
+      } finally {
+        resumeSync();
+        await warming;
+      }
     } finally {
-      resumeSync();
-      await Promise.all([enabling, warming]);
+      adminView.mockRestore();
       for (const call of sync) call.mockRestore();
     }
     for (const result of await outcomes()) {

@@ -541,7 +541,6 @@ export class ExtensionAdminOps {
       lockedItem: catalogItemId === opts.catalogItemId ? lockedItem : undefined,
       preloadedBytes: { sha256, bytes },
       preloadedManifest,
-      bootstrapManifest: opts.bootstrapManifest,
       verifiedEvidence: opts.verifiedEvidence,
       enforceIsolatedSection: row?.desired_state === "enabled",
     });
@@ -840,6 +839,7 @@ export class ExtensionAdminOps {
     enableOpts?: EnableOptions,
   ): Promise<AdminExtensionView> {
     this.assertInstallable(name);
+    let preloadedSha: string | undefined;
     let preloadedBytes: { sha256: string; bytes: Uint8Array } | undefined;
     let preloadedManifest: LoadedBootstrapManifest | undefined;
     if (state === "enabled") {
@@ -858,6 +858,7 @@ export class ExtensionAdminOps {
         .where("extension_installs.name", "=", name)
         .executeTakeFirst();
       if (current && current.desired_state !== "enabled") {
+        preloadedSha = current.sha256;
         if (current.source === "bootstrap") {
           preloadedManifest = await this.bootstrapManifest(enableOpts?.bootstrapManifest);
         }
@@ -880,6 +881,7 @@ export class ExtensionAdminOps {
       owner,
       auditDetail,
       enableOpts,
+      preloadedSha,
       preloadedBytes,
       preloadedManifest,
     );
@@ -899,6 +901,7 @@ export class ExtensionAdminOps {
     owner?: ExtensionOpsOwner,
     auditDetail?: Record<string, unknown>,
     enableOpts?: EnableOptions,
+    preloadedSha?: string,
     preloadedBytes?: { sha256: string; bytes: Uint8Array },
     preloadedManifest?: LoadedBootstrapManifest,
   ) {
@@ -909,6 +912,12 @@ export class ExtensionAdminOps {
     if (state === "disabled" && row.required) throw required(name);
     if (row.desired_state === state) return { row, changed: false };
     if (state === "enabled") {
+      if (preloadedSha !== undefined && preloadedSha !== row.sha256) {
+        throw new ApiError(
+          "conflict",
+          `Extension ${name} changed while checking trust admission; retry the operation`,
+        );
+      }
       await this.assertRevisionAdmitted({
         name,
         sha256: row.sha256,
@@ -923,7 +932,6 @@ export class ExtensionAdminOps {
         lookupCatalogRevision: row.source === "catalog",
         preloadedBytes,
         preloadedManifest,
-        bootstrapManifest: enableOpts?.bootstrapManifest,
         verifiedEvidence: enableOpts?.verifiedEvidence,
         enforceIsolatedSection: true,
       });
@@ -1040,7 +1048,6 @@ export class ExtensionAdminOps {
     lockedItem?: { marketplace_id: string | null; package_name: string | null } | undefined;
     preloadedBytes?: { sha256: string; bytes: Uint8Array } | undefined;
     preloadedManifest?: LoadedBootstrapManifest | undefined;
-    bootstrapManifest?: LoadedBootstrapManifest | undefined;
     verifiedEvidence?: InstallVerifiedEvidence | undefined;
     enforceIsolatedSection: boolean;
   }): Promise<void> {
@@ -1121,12 +1128,19 @@ export class ExtensionAdminOps {
         },
       }),
     };
-    const readBytes = async () =>
-      input.preloadedBytes?.sha256 === sha256 ? input.preloadedBytes.bytes : this.blobs.get(sha256);
-    const manifestForBootstrap = () =>
-      input.preloadedManifest !== undefined
-        ? Promise.resolve(input.preloadedManifest)
-        : this.bootstrapManifest(input.bootstrapManifest);
+    const revisionChanged = () =>
+      new ApiError(
+        "conflict",
+        `Extension ${name} changed while checking trust admission; retry the operation`,
+      );
+    const readBytes = async () => {
+      if (input.preloadedBytes?.sha256 !== sha256) throw revisionChanged();
+      return input.preloadedBytes.bytes;
+    };
+    const manifestForBootstrap = async () => {
+      if (input.preloadedManifest === undefined) throw revisionChanged();
+      return input.preloadedManifest;
+    };
     const tier = await installedExtensionTier(
       candidate,
       manifestForBootstrap,
@@ -1162,7 +1176,7 @@ export class ExtensionAdminOps {
     } catch (err) {
       throw new ApiError(
         "extension.admission_refused",
-        `Extension ${name} ${version} cannot run in the isolated tier: ${err instanceof Error ? err.message : String(err)}`,
+        `Extension ${name} ${version} cannot run in the isolated tier: ${err instanceof Error ? err.message : String(err)}. Review and approve this revision first (capybara extensions approve ${name} --review-hash <hash>).`,
       );
     }
   }

@@ -341,7 +341,7 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
 
     const enable = await cli(["extensions", "enable", "life"]);
     expect(enable.code, enable.stderr).toBe(0);
-    expect(enable.stdout).toContain("capybara extensions approve life");
+    expect(enable.stdout).not.toContain("capybara extensions approve life");
     // a review that cannot be read (the package digest not recorded yet): nothing recorded
     const digestDb = createDb(pg.url, 1);
     try {
@@ -480,6 +480,7 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
       const enSecrets = await cli(["extensions", "enable", secretsName]);
       expect(enSecrets.code).toBe(1);
       expect(enSecrets.stderr).toContain("cannot run in the isolated tier");
+      expect(enSecrets.stderr).toContain(`capybara extensions approve ${secretsName}`);
       expect(
         await db
           .selectFrom("extension_installs")

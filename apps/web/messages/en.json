@@ -325,7 +325,7 @@
       "package_not_found": "The extension package no longer exists. Upload it again.",
       "name_mismatch": "The extension name in the package does not match.",
       "downgrade_unsupported": "Cannot downgrade to this version: it has migrations that were never run.",
-      "admission_refused": "This extension revision did not pass trust admission and cannot be installed. Import a verified release from the marketplace instead.",
+      "admission_refused": "This extension revision did not pass trust admission. Review and approve the revision, or import a verified release from the marketplace.",
       "not_disabled": "Disable the extension before uninstalling it.",
       "db_login_not_ready": "The extension's database login is not ready yet.",
       "db_login_unavailable": "Database logins are managed only in split database mode.",

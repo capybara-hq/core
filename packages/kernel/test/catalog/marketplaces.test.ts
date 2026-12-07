@@ -1364,6 +1364,41 @@ describe("从清单引入", () => {
         .where("name", "=", name)
         .executeTakeFirstOrThrow(),
     ).toEqual({ desired_state: "enabled" });
+
+    // Preload race: if the install row moves to a different revision between outside-transaction
+    // preload and acquiring the install lock, enable fails with retryable 409 conflict without
+    // reading blobs inside the transaction.
+    await asPlatform("disable for preload race test", () => ops.disable(name, actor.id));
+    const v2Bytes = await pluginTgz({
+      packageName: npmName,
+      manifest: { name, version: "2.0.0" },
+      extension: { manifest: { provides: [] } },
+    });
+    const v2Pkg = await asPlatform("ingest v2 for preload race", () =>
+      installs.ingest(actor.id, v2Bytes, {
+        source: "catalog",
+        ref: `catalog:official:${npmName}@2.0.0`,
+      }),
+    );
+    const blobs = k.app.get(ExtensionBlobs);
+    const origGet = blobs.get.bind(blobs);
+    const blobsSpy = vi.spyOn(blobs, "get").mockImplementationOnce(async (sha) => {
+      const result = await origGet(sha);
+      await db
+        .updateTable("extension_installs")
+        .set({ sha256: v2Pkg.sha256, version: "2.0.0" })
+        .where("name", "=", name)
+        .execute();
+      return result;
+    });
+    try {
+      await expect(
+        asPlatform("enable during concurrent revision swap", () => ops.enable(name, actor.id)),
+      ).rejects.toMatchObject({ code: "conflict", status: 409 });
+      expect(blobsSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      blobsSpy.mockRestore();
+    }
   });
 
   it("admits a pin-only official platform update when the update passes its freshly reviewed grant (#1504)", async () => {
