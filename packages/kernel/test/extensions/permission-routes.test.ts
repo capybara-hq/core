@@ -1209,7 +1209,7 @@ describe("the isolation rows each replica writes", () => {
     expect(await rowOf()).toEqual({
       state: "failing",
       failed_check: "postgres_socket",
-      message: "The isolated runtime requires a real local socket",
+      message: null,
     });
     await store.write(replica, { probe: { result: { ok: true }, at: new Date() }, placement: [] });
     expect(await rowOf()).toMatchObject({ state: "available", failed_check: null });
