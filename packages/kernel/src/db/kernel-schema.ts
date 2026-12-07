@@ -156,7 +156,10 @@ export interface AccountsTable {
   avatar: ColumnType<AccountAvatar | null, string | null | undefined, string | null>;
   /** 0195: the person's idle compaction opt-out; null follows the org (idle compaction spec §6.3). */
   idle_compaction: ColumnType<"off" | null, "off" | null | undefined, "off" | null>;
-  /** 0249: cutoff for an account-scoped embed token. */
+  /**
+   * 0249: account-scoped embed cutoff, stored at database precision. Verification rounds it down
+   * to the signed issue second and refuses tokens from earlier seconds.
+   */
   credentials_not_before: NullableTs;
 }
 
