@@ -132,6 +132,7 @@ An interrupted synchronous call is never replayed across replicas.
 
 ## AGENTS.md rules touched
 
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
 - Preserve org RLS at job entry, exact revision grants, grant freshness and
   fail-closed placement. Operator diagnostics remain super-admin only.
 - Preserve transactional event/outbox writes, deterministic jobs and
