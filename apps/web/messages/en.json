@@ -5124,6 +5124,7 @@
         "extensionOrgOverrideSaved": "Saved the organization's extension settings",
         "extensionOrgOverrideTaken": "Took over the extension settings for the organization",
         "extensionToolSwitched": "Switched an extension tool on or off",
+        "extensionPointAvailabilitySet": "Set capability provider availability",
         "extensionPointDefaultSet": "Set the default provider of an extension point",
         "gitFetch": "Fetched from a git repository",
         "gitPush": "Pushed to a git repository",

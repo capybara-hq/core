@@ -68,6 +68,7 @@ describe("audit action labels", () => {
     expect(auditActionScope("deployment.settings.updated")).toBe("platform");
     expect(auditActionScope("org.member.added")).toBe("org");
     expect(auditActionScope("catalog.scope_changed")).toBe("both");
+    expect(auditActionScope("extension_point.availability_set")).toBe("both");
     const org = auditActionAreas("org");
     const platform = auditActionAreas("platform");
     const areas = (l: typeof org) => l.map((a) => a.area);
