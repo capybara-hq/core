@@ -42,6 +42,7 @@ import {
   type AutomationNextRun,
   AutomationsService,
   type ChatTarget,
+  type EventSourceSetting,
   type EventSourceView,
   type GrantableTool,
 } from "./automations.service.js";
@@ -159,6 +160,15 @@ export class AutomationsController {
     @ZQuery(AutomationEventSourcesQueryDto) _q: z.infer<typeof AutomationEventSourcesQuery>,
   ): Promise<{ items: EventSourceView[] }> {
     return { items: await this.tasks.eventSources(org.orgId) };
+  }
+
+  @Get("event-sources/settings")
+  @OrgAction("automations.manage")
+  async eventSourceSettings(
+    @CurrentOrg() org: OrgContext,
+    @ZQuery(AutomationEventSourcesQueryDto) _q: z.infer<typeof AutomationEventSourcesQuery>,
+  ): Promise<{ items: EventSourceSetting[]; off: string[] }> {
+    return this.tasks.eventSourceSettings(org.orgId);
   }
 
   @Post()

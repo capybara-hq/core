@@ -217,6 +217,42 @@ describe("GET event-sources", () => {
   });
 });
 
+describe("GET event-sources/settings", () => {
+  it("keeps the org preference visible through a platform pause, for org admins only", async () => {
+    const url = `${base()}/event-sources/settings`;
+    for (const caller of [alice, guest]) {
+      expect((await caller({ method: "GET", url })).statusCode).toBe(403);
+    }
+    const saved = await owner({
+      method: "PATCH",
+      url: `/api/v1/orgs/${orgId}/settings`,
+      payload: { automations: { eventSourcesOff: [PLUGIN] } },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const row = { source: PLUGIN, name: { zh: PLUGIN, en: PLUGIN }, enabled: false };
+    const settings = () => owner({ method: "GET", url });
+    const before = await settings();
+    expect(before.statusCode, before.body).toBe(200);
+    expect(before.json()).toEqual({ items: [{ ...row, platformAllowed: true }], off: [PLUGIN] });
+    await sql`INSERT INTO capybara.platform_capability_denials (point, extension)
+      VALUES ('trigger-source', ${PLUGIN})`.execute(raw);
+    try {
+      const paused = await settings();
+      expect(paused.statusCode, paused.body).toBe(200);
+      expect(paused.json()).toEqual({ items: [{ ...row, platformAllowed: false }], off: [PLUGIN] });
+      const authoring = await alice({ method: "GET", url: `${base()}/event-sources` });
+      expect(authoring.json()).toEqual({ items: [] });
+    } finally {
+      await sql`DELETE FROM capybara.platform_capability_denials
+        WHERE point = 'trigger-source' AND extension = ${PLUGIN}`.execute(raw);
+    }
+    await sql`UPDATE capybara.component_org_switches SET enabled = false
+      WHERE kind = 'extension' AND org_id = ${orgId} AND component_id = ${PLUGIN}`.execute(raw);
+    const stopped = await settings();
+    expect(stopped.json()).toEqual({ items: [], off: [PLUGIN] });
+  });
+});
+
 describe("create an event automation", () => {
   it("stores the event trigger with no tick, no zone and the chosen unattendedAsk", async () => {
     const t = await createOk({
