@@ -9,7 +9,7 @@ import {
 } from "../../src/config/capacity-presets.js";
 import { envName } from "../../src/config/docs.js";
 import { configFields } from "../../src/config/fields.js";
-import { resolveConfig } from "../../src/config/load.js";
+import { checkConfig, resolveConfig } from "../../src/config/load.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 
@@ -176,6 +176,73 @@ describe("config fallback warnings", () => {
       {
         keys: ["metrics.orgLabelMinMembers"],
       },
+    );
+  });
+
+  it("are kept as the config in use's fallbacks: replaced by an applied reload, kept by a rejected one", async () => {
+    const log = {
+      warn: vi.fn(),
+      info: vi.fn(),
+      error: vi.fn(),
+      setLevel: vi.fn(),
+      addSecrets: vi.fn(),
+    };
+    takeConfigFallbacks();
+    const config = KernelConfigSchema.parse({
+      ...base,
+      extensionHost: { capacity: { preset: "huge", callsPerLane: -1 } },
+    });
+    const service = new KernelConfigService({ config, env: {} }, log as never);
+    expect(service.configFallbacks()).toEqual([
+      "extensionHost.capacity.callsPerLane",
+      "extensionHost.capacity.preset",
+    ]);
+    // a rejected reload keeps the config, and with it the fallbacks
+    await service.apply({
+      ...base,
+      db: { url: 7 },
+      metrics: { orgLabelMinMembers: 0 },
+    });
+    expect(log.error).toHaveBeenCalled();
+    expect(service.configFallbacks()).toEqual([
+      "extensionHost.capacity.callsPerLane",
+      "extensionHost.capacity.preset",
+    ]);
+    await service.apply({ ...base, metrics: { orgLabelMinMembers: 0 } });
+    expect(service.configFallbacks()).toEqual(["metrics.orgLabelMinMembers"]);
+    await service.apply({ ...base });
+    expect(service.configFallbacks()).toEqual([]);
+  });
+});
+
+describe("checkConfig", () => {
+  const env = {
+    CAPYBARA_DB__URL: base.db.url,
+    CAPYBARA_REDIS__URL: base.redis.url,
+    CAPYBARA_MASTER_KEY: base.masterKey,
+  };
+
+  it("names the source and no fallback for a clean config", async () => {
+    expect(await checkConfig(env)).toEqual({ source: "file", fallbacks: [] });
+  });
+
+  it("returns the sorted fallbacks of this check only, and leaves none behind", async () => {
+    expect(
+      await checkConfig({
+        ...env,
+        CAPYBARA_EXTENSION_HOST__CAPACITY__PRESET: "huge",
+        CAPYBARA_METRICS__ORG_LABEL_MIN_MEMBERS: "0",
+      }),
+    ).toEqual({
+      source: "file",
+      fallbacks: ["extensionHost.capacity.preset", "metrics.orgLabelMinMembers"],
+    });
+    expect(takeConfigFallbacks()).toEqual([]);
+  });
+
+  it("throws a ConfigError for an invalid config", async () => {
+    await expect(checkConfig({ ...env, CAPYBARA_CONFIG_SOURCE: "consul" })).rejects.toThrow(
+      /unknown config source/,
     );
   });
 });

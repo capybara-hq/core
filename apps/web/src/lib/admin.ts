@@ -185,6 +185,12 @@ export interface AdminRetentionBlocker {
 export interface AdminHealth {
   retentionBlockers: AdminRetentionBlocker[] | null;
   privateEndpointGaps: AdminPrivateEndpointGap[] | null;
+  /**
+   * Dotted config paths of this replica whose invalid value fell back to the preset or default
+   * (and unknown capacity keys that were dropped), sorted; empty when the config is clean. Absent
+   * from a kernel older than the web app (a rolling upgrade).
+   */
+  configFallbacks?: string[];
   kernel: { version: string };
   /** Live replicas, oldest start first. */
   replicas: AdminHealthReplica[] | null;

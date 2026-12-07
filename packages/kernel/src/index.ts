@@ -50,6 +50,7 @@ export { fileSource } from "./config/file-source.js";
 export {
   ConfigError,
   type ConfigSource,
+  checkConfig,
   loadConfig,
   loadConfigWithSources,
   resolveConfig,

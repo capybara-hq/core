@@ -4656,6 +4656,10 @@
           "worker": "worker（后台任务）",
           "gateway": "gateway（长连接）"
         },
+        "configFallbacks": {
+          "title": "无效的配置值",
+          "hint": "以下配置值无效，当前副本已改用预设或默认值（未知的容量键会被忽略）。请在配置文件或 Nacos 中修正；部署前可用 capybara config check 列出它们。"
+        },
         "privateEndpoints": {
           "title": "内网端点",
           "kind": {

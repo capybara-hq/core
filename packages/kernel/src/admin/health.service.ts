@@ -146,6 +146,12 @@ export interface AdminHealth {
         env: string;
       }[]
     | null;
+  /**
+   * The dotted config paths of this replica whose invalid value fell back to the preset or the
+   * default, and unknown capacity keys that were dropped, sorted (#1466): the kernel runs, but not
+   * with what was written. Empty when the config is clean.
+   */
+  configFallbacks: string[];
   unavailable: AdminHealthSource[];
 }
 
@@ -189,7 +195,8 @@ export class AdminHealthService {
     @Inject(REDIS) private readonly redis: Pick<Redis, "zcount" | "status">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
     @Inject(DeviceProviders) private readonly providers: Pick<DeviceProviders, "forDevice">,
-    @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
+    @Inject(KernelConfigService)
+    private readonly config: Pick<KernelConfigService, "get" | "configFallbacks">,
     @Inject(getQueueToken(RUN_QUEUE_NAME)) runs: Queue,
     @Inject(getQueueToken(SUBAGENT_RUN_QUEUE_NAME)) subagentRuns: Queue,
     @Inject(getQueueToken(CHANNEL_QUEUE_NAME)) channels: Queue,
@@ -333,6 +340,7 @@ export class AdminHealthService {
       sandboxes,
       retentionBlockers: db?.retentionBlockers ?? null,
       privateEndpointGaps: g.status === "fulfilled" ? g.value : null,
+      configFallbacks: [...this.config.configFallbacks()],
       unavailable,
     };
   }

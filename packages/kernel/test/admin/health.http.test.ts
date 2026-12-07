@@ -64,6 +64,7 @@ describe("GET /api/v1/admin/overview/health", () => {
     const h = res.json() as Record<string, unknown>;
     expect(Object.keys(h).sort()).toEqual([
       "channels",
+      "configFallbacks",
       "devices",
       "kernel",
       "privateEndpointGaps",
@@ -82,6 +83,7 @@ describe("GET /api/v1/admin/overview/health", () => {
       sandboxes: { running: 0, suspended: 0, byProvider: [] },
       retentionBlockers: [],
       privateEndpointGaps: [],
+      configFallbacks: [],
       unavailable: [],
     });
     expect(h.replicas).toEqual([

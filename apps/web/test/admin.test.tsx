@@ -192,6 +192,7 @@ const HEALTH = {
       { provider: "sandbox-e2b", running: 1 },
     ],
   },
+  configFallbacks: [],
   unavailable: [],
 };
 /** The five token kinds of a day summing to `n` (the chart's Token is their sum). */
@@ -1230,6 +1231,31 @@ describe("/admin 概览（OverviewPage）", () => {
     expect(within(table).getByRole("link", { name: "work-456" }).getAttribute("href")).toBe(
       "/admin/erasure-requests/work-456",
     );
+  });
+
+  it("lists the config values that fell back to the preset or default, none when clean", async () => {
+    stubApi(
+      overviewRoutes({
+        "GET /api/v1/admin/overview/health": () =>
+          json(200, {
+            ...HEALTH,
+            configFallbacks: ["capacity.unknownKey", "metrics.port"],
+          }),
+      }),
+    );
+    await renderRouteWithCache("/admin", lastStubRoutes(), { locale: "zh" });
+    const labels = zh.admin.overview.health.configFallbacks;
+    const box = within(await healthBox(zh.admin.overview.health.title));
+    expect(await box.findByText(labels.title)).toBeTruthy();
+    expect(box.getByText(labels.hint)).toBeTruthy();
+    expect(box.getByText(/capacity\.unknownKey\s+metrics\.port/)).toBeTruthy();
+  });
+
+  it("shows no invalid config values when the config is clean", async () => {
+    stubApi(overviewRoutes({}));
+    await renderRouteWithCache("/admin", lastStubRoutes(), { locale: "zh" });
+    const box = within(await healthBox(zh.admin.overview.health.title));
+    expect(box.queryByText(zh.admin.overview.health.configFallbacks.title)).toBeNull();
   });
 
   it("shows a bootstrap plugin's private endpoint that needs a net.privateEndpoints alias", async () => {
