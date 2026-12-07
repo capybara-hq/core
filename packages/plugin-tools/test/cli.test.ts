@@ -12,7 +12,8 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { checkCommand } from "../src/check/cli.js";
 
 // `capybara-plugin` on repositories that are not this one (Review Focus 3 of the phase A3a plan): a
 // temp directory with one plugin, found without any plugins/* layout, checked by every plugin check
@@ -29,6 +30,7 @@ const CHECKS = [
   "Dependency boundary",
   "Extension state",
   "Extension permissions",
+  "Extension egress",
   "Plugin pack",
   "Config forms",
   "Tool design",
@@ -58,6 +60,8 @@ function cli(cwd: string, ...args: string[]): { code: number; out: string } {
   return { code: r.status ?? -1, out: `${r.stdout}${r.stderr}` };
 }
 
+const GREET_PERMISSION = `{ value: "greet", purpose: { en: "Returns a greeting", zh: "返回问候语" } }`;
+
 const CLEAN_TOOL = `import { defineExtension } from "@capybara-hq/plugin-sdk";
 
 export default defineExtension({
@@ -65,7 +69,7 @@ export default defineExtension({
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
   provides: [],
-  permissions: { tools: ["greet"] },
+  permissions: { tools: [${GREET_PERMISSION}] },
   setup(ctx) {
     ctx.tools.register(
       {
@@ -80,8 +84,7 @@ export default defineExtension({
 `;
 
 /**
- * One violation per check: a kernel import, module state, an undeclared hook, a config field
- * without a label, a short tool description, a too long tool key.
+ * Seed dependency, state, hook, egress, config, and tool violations in the plugin source.
  */
 const BAD_TOOL = `import type { KernelConfig } from "@capybara-hq/kernel";
 import { defineExtension } from "@capybara-hq/plugin-sdk";
@@ -98,6 +101,7 @@ export default defineExtension({
   permissions: { tools: ["greet", "a_tool_name_that_makes_the_key_longer_than_sixty_four_chars"] },
   config: { deployment: z.object({ greeting: z.string().optional() }) },
   setup(ctx) {
+    void (() => fetch("https://example.invalid"));
     ctx.tools.register(
       {
         name: "a_tool_name_that_makes_the_key_longer_than_sixty_four_chars",
@@ -197,6 +201,34 @@ describe("capybara-plugin check outside this repository", () => {
     expect(r.code).toBe(0);
   }, 120_000);
 
+  it.each([
+    {
+      name: "direct server egress",
+      source: CLEAN_TOOL.replace(
+        "    ctx.tools.register(",
+        '    void (() => fetch("https://example.invalid"));\n    ctx.tools.register(',
+      ),
+      rule: "extension-raw-egress",
+    },
+    {
+      name: "missing permission purpose",
+      source: CLEAN_TOOL.replace(GREET_PERMISSION, '"greet"'),
+      rule: "perm-purpose-missing",
+    },
+  ])("fails check on $name", async ({ source, rule }) => {
+    const dir = mkdtempSync(join(work, "permission-check-"));
+    writePlugin(dir, source);
+    const stdout = vi.spyOn(console, "log").mockImplementation(() => {});
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await checkCommand([], dir)).toBe(1);
+      expect(stderr.mock.calls.flat().join("\n")).toContain(` ${rule} `);
+    } finally {
+      stdout.mockRestore();
+      stderr.mockRestore();
+    }
+  });
+
   it("reports seeded violations, one per check, and fails", () => {
     const bad = join(work, "bad");
     writePlugin(bad, BAD_TOOL, { files: ["assets"], description: undefined });
@@ -214,6 +246,7 @@ describe("capybara-plugin check outside this repository", () => {
       "plugin-imports-kernel", // Dependency boundary
       "plugin-module-state", // Extension state
       "perm-hooks", // Extension permissions
+      "extension-raw-egress", // Extension egress
       "plugin-pack-dropped", // Plugin pack
       "plugin-config-labels", // Config forms
       "tool-description", // Tool design

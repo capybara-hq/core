@@ -93,8 +93,6 @@ describe("the other plugin checks on core", () => {
   it("core fakes pack into valid self-contained packages", async () => {
     const findings = await checkPluginPack([fake("fake-dep-provider"), fake("fake-tools-ui")]);
     // the permission review's informational warnings are covered by plugin-tools' own tests
-    expect(
-      findings.filter((f) => f.rule !== "perm-purpose-missing" && f.rule !== "perm-execution"),
-    ).toEqual([]);
+    expect(findings.filter((f) => f.rule !== "perm-execution")).toEqual([]);
   }, 60_000);
 });

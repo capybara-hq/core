@@ -120,8 +120,8 @@ Spec: [extension permission model](../../../docs/superpowers/specs/2026-12-04-ex
 - **Purposes.** Every declared key needs a bilingual purpose: inline `{ value, purpose }` (or
   `purpose` on a flag) in the manifest, `.meta({ purpose })` on a config field, and
   `{ dir, tables: [{ value, purpose }] }` for migration tables. A full-access-risk declaration
-  without one fails `capybara-plugin check` (`perm-full-access`); other missing purposes warn
-  (`perm-purpose-missing`) and the revision waits as **Republish with purposes** (no grant).
+  without one fails `capybara-plugin check` (`perm-full-access`). Other missing purposes fail with
+  `perm-purpose-missing`. The revision waits as **Republish with purposes** without a grant.
 - **Execution decision** (`extensions/execution-realm.ts`, the catalog's realm fit): a revision
   runs isolated, or needs full access per realm, each with its forcing keys: a declaration without
   an isolated contract, `execution.provider.unsupported:<point>` for a provided point,

@@ -12,6 +12,9 @@ export default {
       kind: "component",
     },
   ],
-  permissions: { client: true, ui: { components: ["hud"] } },
+  permissions: {
+    client: { purpose: { en: "Loads the status panel", zh: "加载状态面板" } },
+    ui: { components: [{ value: "hud", purpose: { en: "Shows status", zh: "显示状态" } }] },
+  },
   setup() {},
 };

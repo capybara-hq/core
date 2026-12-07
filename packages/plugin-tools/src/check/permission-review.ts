@@ -23,8 +23,8 @@ const FIXTURE_PURPOSE_ZH = /^\s*测试夹具：/;
  *   ambiguous scope);
  * - `perm-full-access` (error): a declaration of full-access risk without a purpose: full access
  *   is never reviewed without saying why;
- * - `perm-purpose-missing` (warning until the enforcing cutover, task 1.5a): a declaration without
- *   a bilingual purpose; the revision would wait as "Republish with purposes";
+ * - `perm-purpose-missing` (error): a declaration without a bilingual purpose. The
+ *   revision waits as "Republish with purposes".
  * - `perm-purpose-fixture` (error, published packages only): a purpose generated for test fixtures
  *   (`@capybara-hq/testing`'s `withFixturePurposes`, "Test fixture: …" or its Chinese form) in a
  *   package that is not private: it would reach a real review;
@@ -110,7 +110,7 @@ export function reviewSetFindings(
   for (const warning of warnings) {
     const key = warning.replace(/^Missing permission purpose: /, "");
     if (permissionCatalogMatches(key)[0]?.risk === "fullAccess") continue;
-    out.push(finding("perm-purpose-missing", warning, "warning"));
+    out.push(finding("perm-purpose-missing", warning));
   }
   if (opts.published !== false) {
     for (const [key, purpose] of purposes) {

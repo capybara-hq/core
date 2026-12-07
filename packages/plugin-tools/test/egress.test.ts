@@ -176,13 +176,12 @@ describe("extension egress", () => {
     );
   });
 
-  it("warns in plugin repositories during rollout and errors in core", async () => {
+  it("reports the same errors in plugin repositories and in core", async () => {
     const external = await findings("blocked");
     const core = await findings("blocked", true);
     expect(external.length).toBeGreaterThan(0);
-    expect(core).toHaveLength(external.length);
-    expect(external.every(({ severity }) => severity === "warning")).toBe(true);
-    expect(core.every(({ severity }) => severity === undefined)).toBe(true);
+    expect(external).toEqual(core);
+    expect(external.every(({ severity }) => severity !== "warning")).toBe(true);
   });
 
   it.each([
