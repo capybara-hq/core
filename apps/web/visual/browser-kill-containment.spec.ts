@@ -74,6 +74,8 @@ for (const [locale, messages] of [
       const challenge = page.getByRole("dialog", { name: messages.reauthentication.title });
       const password = challenge.getByLabel(messages.reauthentication.password);
       await expect(password).toBeVisible();
+      // On compact screens the previous button can leave the pointer over the new Cancel button.
+      await page.mouse.move(0, 0);
       await expect(page).toHaveScreenshot(image("step-up"));
       await password.fill("test-password");
       await challenge.getByRole("button", { name: messages.reauthentication.verify }).click();
