@@ -370,6 +370,7 @@ export const orgExtensionChangeKeys = (orgId: string): (readonly unknown[])[] =>
  * the current org (the only one cached) its extensions and {@link orgExtensionChangeKeys}.
  */
 export const extensionChangeKeys = (orgId: string | null): (readonly unknown[])[] => [
+  keys.deployment().capabilityProviders(),
   keys.deployment().permissionInventory(),
   keys.deployment().adminOverview(),
   keys.deployment().adminInbox(),

@@ -616,6 +616,7 @@ const CAPABILITY_PAGES: readonly SuperAdminPage[] = [
   "capability-model-detail",
   "capability-web-tools",
   "capability-directory",
+  "capability-channels",
   "capability-login",
   "push",
   "storage",
@@ -629,6 +630,7 @@ function seedCapabilityPages(qc: QueryClient, page: SuperAdminPage) {
     });
   provider("model-provider", MODEL_EXT);
   provider("directory", SLACK, false);
+  provider("channel", SLACK);
   provider("web-search", "jina");
   provider("push-provider", "push-apns", false);
   qc.setQueryData(platformPointDefaultsQuery().queryKey, {
@@ -935,6 +937,7 @@ const ROUTE: Record<SuperAdminPage, string> = {
   "capability-model-detail": `/admin/capabilities/models/${MODEL_EXT}`,
   "capability-web-tools": "/admin/capabilities/web-tools",
   "capability-directory": "/admin/capabilities/directory",
+  "capability-channels": "/admin/capabilities/channels",
   "capability-login": "/admin/capabilities/login-methods",
   push: "/admin/push",
   storage: "/admin/storage",
@@ -992,6 +995,8 @@ function Page({ page }: { page: SuperAdminPage }) {
       return <AdminModelProviderView plugin={MODEL_EXT} />;
     case "capability-web-tools":
       return <PlatformWebToolsView initial="search" />;
+    case "capability-channels":
+      return <PlatformProvidersView section="channels" />;
     case "capability-directory":
       return <PlatformProvidersView section="directory" />;
     case "capability-login":

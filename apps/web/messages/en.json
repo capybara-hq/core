@@ -21,6 +21,7 @@
     "storage": "Storage"
   },
   "platformCapability": {
+    "modelDetails": "Models and prices",
     "providers": "Providers",
     "providerToggle": "Allow {name}",
     "available": "Available",
@@ -47,7 +48,7 @@
       "search": "Web search",
       "fetch": "Web reading",
       "clearDefault": "Clear default",
-      "unavailableDefault": "The saved platform default is unavailable. It will apply again when the provider is eligible.",
+      "unavailableDefault": "The saved platform default, {name}, is unavailable. It will apply again when the provider is eligible.",
       "default": "Platform default",
       "effective": "Effective provider",
       "setDefaultLabel": "Set {name} as default",
@@ -67,6 +68,7 @@
       "sources": "Sources"
     },
     "inventory": {
+      "packageUnknown": "Package name unavailable",
       "usageCounter": "Usage counter",
       "description": "Review the run state, capabilities, and packages of platform extensions.",
       "search": "Search extensions, plugins or capabilities",

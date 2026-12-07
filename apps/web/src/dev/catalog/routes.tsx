@@ -121,6 +121,7 @@ export const PAGE_ROUTES = [
   "pages/platform-capability-model-detail",
   "pages/platform-capability-web-tools",
   "pages/platform-capability-directory",
+  "pages/platform-capability-channels",
   "pages/platform-capability-login",
   "pages/platform-push",
   "pages/platform-storage",

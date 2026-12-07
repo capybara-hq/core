@@ -21,6 +21,7 @@
     "storage": "存储"
   },
   "platformCapability": {
+    "modelDetails": "模型与价格",
     "providers": "提供方",
     "providerToggle": "允许 {name}",
     "available": "可用",
@@ -47,7 +48,7 @@
       "search": "网页搜索",
       "fetch": "网页读取",
       "clearDefault": "清除默认项",
-      "unavailableDefault": "已保存的平台默认项当前不可用。提供方恢复可用后将重新生效。",
+      "unavailableDefault": "已保存的平台默认项 {name} 当前不可用。提供方恢复可用后将重新生效。",
       "default": "平台默认",
       "effective": "当前生效",
       "setDefaultLabel": "将 {name} 设为默认",
@@ -67,6 +68,7 @@
       "sources": "来源"
     },
     "inventory": {
+      "packageUnknown": "插件包名称不可用",
       "usageCounter": "用量计数器",
       "description": "查看平台扩展的运行状态、能力和所属插件包。",
       "search": "搜索扩展、插件包或能力",

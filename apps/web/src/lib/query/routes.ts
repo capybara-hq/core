@@ -41,9 +41,13 @@ import { canEditAgent } from "../org-settings";
 import { NO_FILTERS, pagedArgsOf, pagedUrlOf } from "../paged-url";
 import { targetApprovalScope } from "../permission-review";
 import {
+  firstPlatformParam,
   PLATFORM_PROVIDER_POINTS,
   platformCapabilitySection,
+  platformMarketplaceFilters,
+  platformWebTab,
 } from "../platform-capability-sections";
+import { missingExtensionSources } from "../platform-extension-sources";
 import { libraryDraftFileIds } from "../routes";
 import type { Me } from "../session";
 import {
@@ -396,7 +400,6 @@ function platformModelCapabilityQueries() {
     q(adminModelsQuery()),
     q(adminPurposesQuery()),
     q(adminExtensionsQuery()),
-    q(marketplaceEntriesQuery("", "")),
     q(platformCapabilityQuery("model-provider")),
   ];
 }
@@ -570,7 +573,13 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
       if (section === "loginMethods") return [q(loginSourcesQuery())];
       if (section === "webTools")
         return [
-          q(platformCapabilityQuery(search.get("tab") === "fetch" ? "web-fetch" : "web-search")),
+          q(
+            platformCapabilityQuery(
+              platformWebTab(firstPlatformParam(search, "tab")) === "fetch"
+                ? "web-fetch"
+                : "web-search",
+            ),
+          ),
           q(platformPointDefaultsQuery()),
           q(adminExtensionsQuery()),
         ];
@@ -600,15 +609,11 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/admin/marketplace",
-    queries: ({ me, search }) =>
-      superAdmin(me)
-        ? [
-            q(
-              marketplaceEntriesQuery(search.get("sourceId") ?? "", (search.get("q") ?? "").trim()),
-            ),
-            q(marketplacesQuery()),
-          ]
-        : [],
+    queries: ({ me, search }) => {
+      if (!superAdmin(me)) return [];
+      const { sourceId, q: searchText } = platformMarketplaceFilters(search);
+      return [q(marketplaceEntriesQuery(sourceId, searchText)), q(marketplacesQuery())];
+    },
   },
   {
     pattern: "/admin/marketplace/sources",
@@ -618,6 +623,23 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     pattern: "/admin/plugins/extensions",
     queries: ({ me }) =>
       superAdmin(me) ? [q(adminExtensionsQuery()), q(catalogItemsQuery())] : [],
+    // biome-ignore lint/suspicious/noThenProperty: The package IDs come from the extension result.
+    then: async ({ me }, qc) => {
+      if (!superAdmin(me)) return;
+      const extensions =
+        qc.getQueryData<{ extensions: AdminExtension[] }>(adminExtensionsQuery().queryKey)
+          ?.extensions ?? [];
+      const items =
+        qc.getQueryData<{ items: CatalogItem[] }>(catalogItemsQuery().queryKey)?.items ?? [];
+      const missing = missingExtensionSources(extensions, items);
+      for (let at = 0; at < missing.length; at += 8) {
+        await Promise.all(
+          missing
+            .slice(at, at + 8)
+            .map((id) => qc.prefetchQuery({ ...catalogItemQuery(id), retry: false })),
+        );
+      }
+    },
   },
   {
     pattern: "/admin/push",
@@ -891,19 +913,17 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/admin/plugins/market",
-    // The entries of the address's source and search, the marketplaces (the source tabs) and the
-    // head's counts.
-    queries: ({ me, search }) =>
-      superAdmin(me)
-        ? [
-            q(
-              marketplaceEntriesQuery(search.get("sourceId") ?? "", (search.get("q") ?? "").trim()),
-            ),
-            q(marketplacesQuery()),
-            q(catalogItemsQuery()),
-            ...pluginsHead(),
-          ]
-        : [],
+    // The initial entry filter, marketplaces and the legacy plugins head's counts.
+    queries: ({ me, search }) => {
+      if (!superAdmin(me)) return [];
+      const { sourceId, q: searchText } = platformMarketplaceFilters(search);
+      return [
+        q(marketplaceEntriesQuery(sourceId, searchText)),
+        q(marketplacesQuery()),
+        q(catalogItemsQuery()),
+        ...pluginsHead(),
+      ];
+    },
   },
   {
     pattern: "/admin/plugins/pending",
