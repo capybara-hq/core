@@ -296,7 +296,11 @@ it("runs a full-access-granted uploaded policy revision in process and enforces 
     const uploaded = await lifePkg({ name, version: "2.0.0", policy: true });
     await asPlatform("install the granted policy revision", async () => {
       const review = await cli.installs.ingest(null, uploaded, { source: "file", ref: "policy" });
-      // its grant covers server full access with host.no-isolation (no isolation on this host)
+      // A reviewed catalog import reserves the package's name before granting that revision.
+      await db
+        .insertInto("extension_name_owners")
+        .values({ name, package_name: "@test/plugin-granted-policy" })
+        .execute();
       await grantPackageRevision(cli.app as never, uploaded, { host: "not_configured" });
       // the install follows the decision: no isolated-section refusal for an in-process revision
       await cli.ops.install(name, review.sha256, null);
@@ -315,7 +319,7 @@ it("runs a full-access-granted uploaded policy revision in process and enforces 
     app = await startKernelApp(config, { logger: log, env: {} }, { signals: new EventEmitter() });
     const host = app.get(ExtensionHost);
     expect(host.current(name)?.version).toBe("2.0.0");
-    expect(host.shadowExecutions().find((e) => e.plugin === name)?.would).toBe("in_process");
+    expect(host.replicaPlacements().find((e) => e.plugin === name)?.placement).toBe("in_process");
     // its policy hook runs in process and decides (it denies this input)
     const outcome = await withOrgScope(orgId, () =>
       host.hooks.run(

@@ -36,7 +36,7 @@ export class ExtensionPermissionOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.permission-inventory",
         description:
-          "List every installed extension's permission state on the platform (super admin): its revision, the shadow decision (granted, partially revoked, missing a grant, waiting for an acknowledged review, needs republishing with purposes...), its revision grant with the serving and withdrawn keys and full-access realms, the approved and candidate revisions, and where each replica would run it. Other orgs' own extensions are only counted.",
+          "List every installed extension's permission state on the platform (super admin): its revision, the admission decision (granted, partially revoked, missing a grant, waiting for an acknowledged review, needs republishing with purposes...), its revision grant with the serving and withdrawn keys and full-access realms, the approved and candidate revisions, and where each replica placed it. Other orgs' own extensions are only counted.",
         input: z.object({}).strict(),
         example: {},
         authz: { superAdmin: true },

@@ -920,9 +920,8 @@ Rollout steps: [release.md](release.md#permission-model-rollout).
 - **Approving.** In the admin console, the plugin's Extension tab shows the review and approves it
   (`POST /api/v1/admin/extension-permissions/:name/approve` with the review hash); full access is
   acknowledged per realm. The import and upgrade confirmation records the grant the same way.
-  The grant and the legacy approval are written in one transaction. Approval is a human security
-  consent: the Platform tool can show the review (`extensions.permission-review`, which hands off
-  to that page) but never approves. From the CLI:
+  Approval records the revision grant as human security consent. The Platform tool can show the
+  review and link to its page (`extensions.permission-review`). From the CLI:
 
   ```bash
   docker compose exec api node /app/bin/capybara.mjs extensions review

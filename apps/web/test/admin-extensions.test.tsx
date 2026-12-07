@@ -244,7 +244,6 @@ const catalogItem = (over: View = {}): View => ({
   shownToOthers: true,
   enabledOrgs: 0,
   pending: false,
-
   latestVersion: "1.0.0",
   versions: ["1.0.0"],
   installs: 2,
@@ -1021,7 +1020,6 @@ describe("/admin/plugins/extensions/[name]: the extension page's content", () =>
     const tt = en.admin.extensions.tab;
     const pending = plugin({
       status: "pending_approval",
-
       ...addedOf(["echo"], { echo: "tools" }),
     });
     detailRoutes(pending);
@@ -1211,7 +1209,7 @@ describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own
             grant: null,
             approved: { version: "1.0.0", sha512: "b".repeat(128), generation: 1 },
             candidate: { version: "1.1.0", sha512: "a".repeat(128) },
-            executions: [],
+            placements: [],
           },
         ],
       },
@@ -1274,21 +1272,18 @@ describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own
       status: "granted",
       decision: {
         status: "granted",
-        legacy: "approved",
         wouldServe: true,
-        diverges: false,
         missingPurposes: [],
       },
       grant: null,
       approved: null,
       candidate: null,
-      executions: [
+      placements: [
         {
           replicaId: "web-1-111-aaaaaa",
           version: "1.0.0",
           host: "available",
-          would: "isolated",
-          diverges: false,
+          placement: "isolated",
           uncovered: {},
           hostReasonRetired: false,
         },
@@ -1559,7 +1554,7 @@ function servingGrantRoute(plugin: string, version: string, source: "file" | "bo
             grant: null,
             approved: { ...revision, generation: 1 },
             candidate: null,
-            executions: [],
+            placements: [],
           },
         ],
       }),

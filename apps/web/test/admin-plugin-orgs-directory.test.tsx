@@ -57,7 +57,6 @@ const ITEM = {
   shownToOthers: true,
   enabledOrgs: 21,
   pending: false,
-
   latestVersion: "1.4.0",
   versions: ["1.4.0"],
   installs: 21,

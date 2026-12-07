@@ -74,7 +74,6 @@ export interface CatalogItem {
   enabledOrgs: number;
   /** Its extension waits for a person's confirmation (`POST items/:id/confirm`). */
   pending: boolean;
-  /** The digest to send with the confirmation; null unless `pending` and the package is readable. */
   latestVersion: string;
   versions: string[];
   installs: number;

@@ -756,7 +756,6 @@ describe("admin plugin detail: components and the platform update", () => {
     shownToOthers: true,
     enabledOrgs: 2,
     pending: false,
-
     latestVersion: "1.3.0",
     versions: ["1.3.0", "1.2.0"],
     installs: 2,

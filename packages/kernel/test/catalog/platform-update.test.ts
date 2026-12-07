@@ -10,7 +10,9 @@ import {
 } from "../../src/catalog/plugin-upgrade.js";
 import { PluginScopeSync } from "../../src/catalog/scope-sync.js";
 import { TEMPLATE_CONNECTORS_QUEUE } from "../../src/catalog/template-connector-jobs.js";
+import { ApiError } from "../../src/errors.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { ExtensionPermissions } from "../../src/extensions/permissions.service.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -1053,6 +1055,19 @@ describe("platform plugin update: the extension (fix round 1)", () => {
       needsApproval: true,
       review: expect.objectContaining({ consent: { kind: "review", reason: expect.any(String) } }),
     });
+    const unreadableReview = vi
+      .spyOn(env.k.app.get(ExtensionPermissions), "reviewTarget")
+      .mockRejectedValueOnce(
+        new ApiError("extension.package_unavailable", "Target review unavailable"),
+      );
+    try {
+      const { extension } = await previewOk(item, "2.0.0");
+      expect(extension).toMatchObject({ needsApproval: true });
+      expect(extension).not.toHaveProperty("review");
+      expect(unreadableReview).toHaveBeenCalledOnce();
+    } finally {
+      unreadableReview.mockRestore();
+    }
     autoApprove = true;
     expect((await previewOk(item, "2.0.0")).extension?.needsApproval).toBe(true);
     autoApprove = false;

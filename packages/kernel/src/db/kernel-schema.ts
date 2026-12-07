@@ -1967,13 +1967,13 @@ export interface ExtensionUsageBatchesTable {
   flushed_at: Generated<Date>;
 }
 
-/** 0239: each replica's isolation supervisor readiness and shadow placements (plan task 1.4j). */
+/** Each replica's isolation supervisor readiness and revision placements (0239, 0247). */
 export interface ExtensionReplicaIsolationTable {
   replica_id: string;
   state: "available" | "failing" | "not_configured";
   failed_check: "guard_reachability" | "engine_runtime" | "image" | "postgres_socket" | null;
   message: string | null;
-  shadow: ColumnType<unknown[], string | undefined, string>;
+  placement: ColumnType<unknown[], string | undefined, string>;
   http_replica_id: string | null;
   probed_at: TsNullable;
   heartbeat_at: Generated<Date>;

@@ -24,7 +24,6 @@ export function modelServiceExtension(
     reviewHash: "review",
     sensitive: false,
     warnings: [],
-
     provides: ["model-provider@2"],
     configurable: true,
     configValid: true,

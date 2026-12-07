@@ -115,16 +115,15 @@ function AdmissionDetail({ row, t }: { row: PermissionInventoryEntry; t: T }) {
   return (
     <Stack gap={4}>
       <Text>{t(row.decision.wouldServe ? "admitted" : "admissionBlocked")}</Text>
-      {row.executions.map((execution) => (
+      {row.placements.map((execution) => (
         <Stack key={execution.replicaId} gap={4}>
           <Text tone="muted">
             {t("replica", {
               replica: execution.replicaId,
               version: versionLabel(execution.version),
-              placement: t(`placement.${execution.would}`),
+              placement: t(`placement.${execution.placement}`),
             })}
           </Text>
-          {execution.diverges && <Text tone="warn">{t("placementDiffers")}</Text>}
           {execution.hostReasonRetired && <Text tone="warn">{t("hostReasonRetired")}</Text>}
           {Object.entries(execution.uncovered).map(([realm, keys]) => (
             <Stack key={realm} gap={4}>

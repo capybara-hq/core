@@ -16,8 +16,8 @@ import {
   isolatedSectionGrant,
   keepsServingAdmission,
   type PinOnlyAdmission,
+  revisionPlacementOf,
   sha512HexOfIntegrity,
-  shadowExecutionOf,
 } from "../../src/extensions/isolated/tier.js";
 import {
   fullAccessKey,
@@ -27,7 +27,7 @@ import {
 import type { GrantSurface } from "../../src/extensions/revocation-leases.js";
 
 /**
- * Full-access realms in shadow mode (plan task 1.3b): the shadow execution decision per spec row,
+ * Full-access realm placement for each execution decision in the specification,
  * the isolated admission reading the catalog's isolated points and a browser full-access grant,
  * and pin-only admission of a proofless official revision under its human-reviewed grant (#1368).
  */
@@ -82,34 +82,32 @@ const withClient = sectionOf({ permissions: { kv: true, client: true } }, {
   client: { entry: "./dist/client.mjs" },
 } as never);
 
-describe("shadow execution decisions per spec row", () => {
+describe("revision placements by execution decision", () => {
   it("every server declaration isolatable and the supervisor available: isolated", () => {
-    const e = shadowExecutionOf(install(kvOnly), "isolated", "available", undefined);
-    expect(e).toMatchObject({ would: "isolated", diverges: false, uncovered: {} });
+    const e = revisionPlacementOf(install(kvOnly), "available", undefined);
+    expect(e).toMatchObject({ placement: "isolated", uncovered: {} });
   });
 
   it("host without isolation: in process only under a grant covering host.no-isolation", () => {
-    const covered = shadowExecutionOf(
+    const covered = revisionPlacementOf(
       install(kvOnly),
-      "trusted",
       "not_configured",
       grant({ server: [HOST_NO_ISOLATION_KEY] }),
     );
-    expect(covered).toMatchObject({ would: "in_process", diverges: false, uncovered: {} });
+    expect(covered).toMatchObject({ placement: "in_process", uncovered: {} });
     expect(covered.decision.fullAccess).toEqual({ server: [HOST_NO_ISOLATION_KEY] });
 
     // computed and shown, never refused: the legacy tier still governs
-    const missing = shadowExecutionOf(install(kvOnly), "trusted", "not_configured", undefined);
+    const missing = revisionPlacementOf(install(kvOnly), "not_configured", undefined);
     expect(missing).toMatchObject({
-      would: "pending_review",
-      diverges: true,
+      placement: "pending_review",
       uncovered: { server: [HOST_NO_ISOLATION_KEY] },
     });
   });
 
   it("supervisor configured but failing: isolation unavailable, never an in-process fallback", () => {
-    const e = shadowExecutionOf(install(kvOnly), "trusted", "failing", undefined);
-    expect(e).toMatchObject({ would: "unavailable", diverges: true });
+    const e = revisionPlacementOf(install(kvOnly), "failing", undefined);
+    expect(e).toMatchObject({ placement: "unavailable" });
     expect(e.decision.server).toEqual({ mode: "unavailable", reason: "isolation_unavailable" });
   });
 
@@ -117,25 +115,25 @@ describe("shadow execution decisions per spec row", () => {
     const section = sectionOf({ provides: ["model-provider@2"] });
     const forcing = "execution.provider.unsupported:model-provider@2";
     expect(
-      shadowExecutionOf(install(section), "trusted", "available", grant({ server: [forcing] })),
-    ).toMatchObject({ would: "in_process", diverges: false });
-    expect(shadowExecutionOf(install(section), "trusted", "available", undefined)).toMatchObject({
-      would: "pending_review",
+      revisionPlacementOf(install(section), "available", grant({ server: [forcing] })),
+    ).toMatchObject({ placement: "in_process" });
+    expect(revisionPlacementOf(install(section), "available", undefined)).toMatchObject({
+      placement: "pending_review",
       uncovered: { server: [forcing] },
     });
   });
 
   it("a client entry beside an isolated server needs a browser grant", () => {
-    const covered = shadowExecutionOf(
+    const covered = revisionPlacementOf(
       install(withClient),
-      "isolated",
       "available",
       grant({ browser: ["permissions.client"] }),
     );
-    expect(covered).toMatchObject({ would: "isolated", uncovered: {} });
-    expect(
-      shadowExecutionOf(install(withClient), "isolated", "available", undefined),
-    ).toMatchObject({ would: "pending_review", uncovered: { browser: ["permissions.client"] } });
+    expect(covered).toMatchObject({ placement: "isolated", uncovered: {} });
+    expect(revisionPlacementOf(install(withClient), "available", undefined)).toMatchObject({
+      placement: "pending_review",
+      uncovered: { browser: ["permissions.client"] },
+    });
   });
 
   it("a revoked server realm no longer covers its forcing keys", () => {
@@ -143,20 +141,19 @@ describe("shadow execution decisions per spec row", () => {
       { server: [HOST_NO_ISOLATION_KEY] },
       { disabledKeys: [fullAccessKey("server")], state: "partially_revoked" },
     );
-    expect(shadowExecutionOf(install(kvOnly), "trusted", "not_configured", g)).toMatchObject({
-      would: "pending_review",
+    expect(revisionPlacementOf(install(kvOnly), "not_configured", g)).toMatchObject({
+      placement: "pending_review",
       uncovered: { server: [HOST_NO_ISOLATION_KEY] },
     });
   });
 
   it("the supervisor available with a host reason still granted: retirement is due", () => {
-    const e = shadowExecutionOf(
+    const e = revisionPlacementOf(
       install(kvOnly),
-      "trusted",
       "available",
       grant({ server: [HOST_NO_ISOLATION_KEY] }),
     );
-    expect(e).toMatchObject({ retireHostReason: true, would: "isolated", diverges: true });
+    expect(e).toMatchObject({ retireHostReason: true, placement: "isolated" });
   });
 
   it("a later loss of isolation never restores a retired host reason", () => {
@@ -168,14 +165,14 @@ describe("shadow execution decisions per spec row", () => {
       },
     );
     for (const host of ["not_configured", "failing"] as const) {
-      const e = shadowExecutionOf(install(kvOnly), "trusted", host, retired);
+      const e = revisionPlacementOf(install(kvOnly), host, retired);
       expect(e.retireHostReason).toBe(false);
       expect(e.hostReasonRetired).toBe(host === "not_configured");
-      expect(e.would).toBe(host === "not_configured" ? "pending_review" : "unavailable");
+      expect(e.placement).toBe(host === "not_configured" ? "pending_review" : "unavailable");
     }
     // with the supervisor back the revision runs isolated, nothing is due
-    expect(shadowExecutionOf(install(kvOnly), "trusted", "available", retired)).toMatchObject({
-      would: "isolated",
+    expect(revisionPlacementOf(install(kvOnly), "available", retired)).toMatchObject({
+      placement: "isolated",
       retireHostReason: false,
       hostReasonRetired: false,
     });
@@ -187,8 +184,8 @@ describe("shadow execution decisions per spec row", () => {
       { server: ["permissions.secrets", HOST_NO_ISOLATION_KEY] },
       { retiredForcing: { server: [HOST_NO_ISOLATION_KEY] } },
     );
-    expect(shadowExecutionOf(install(section), "trusted", "available", g)).toMatchObject({
-      would: "in_process",
+    expect(revisionPlacementOf(install(section), "available", g)).toMatchObject({
+      placement: "in_process",
       uncovered: {},
       retireHostReason: false,
     });
@@ -390,15 +387,14 @@ describe("serving revisions when the grant cannot be read", () => {
 });
 
 describe("one placement check for the host and the install path (plan task 1.5a)", () => {
-  /** Whether the check admits the revision, for a trust tier. */
+  /** Whether the revision fits under the host profile and its live grant. */
   const fits = (
     section: PluginExtensionSection,
-    tier: "trusted" | "isolated",
     host: "available" | "not_configured",
     g: GrantSurface | undefined,
   ) => {
     try {
-      assertPlacementFits(install(section), tier, host, g);
+      assertPlacementFits(install(section), host, g);
       return true;
     } catch {
       return false;
@@ -445,10 +441,7 @@ describe("one placement check for the host and the install path (plan task 1.5a)
       true,
     ],
   ];
-  it.each(cases)("%s: the same answer whatever the trust tier", (_, section, host, g, expected) => {
-    // the install path and the host's convergence call the same function, for every tier: the
-    // trust tier refuses or admits a package, it never changes where it is placed
-    expect(fits(section, "trusted", host, g)).toBe(expected);
-    expect(fits(section, "isolated", host, g)).toBe(expected);
+  it.each(cases)("%s", (_, section, host, g, expected) => {
+    expect(fits(section, host, g)).toBe(expected);
   });
 });

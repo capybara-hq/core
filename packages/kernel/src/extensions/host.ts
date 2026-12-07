@@ -170,15 +170,15 @@ import {
 import type { ReplicaIsolationRecord } from "./isolated/status.js";
 import {
   assertPlacementFits,
+  decidePlacement,
   type ExtensionTier,
   GrantReadError,
   isolatedSectionGrant,
   keepsServingAdmission,
   publisherProofMissing,
   publisherProofRefusal,
-  type ShadowExecution,
-  shadowExecution,
-  shadowExecutionOf,
+  type RevisionPlacement,
+  revisionPlacementOf,
 } from "./isolated/tier.js";
 import { ExtensionUsageCounters, ExtensionUsageFlusher } from "./isolated/usage.js";
 import { parseLoadGate } from "./org-levels.js";
@@ -633,7 +633,7 @@ export const GRANT_UNAVAILABLE = "grant_unavailable";
 export const ISOLATION_UNAVAILABLE = "isolation_unavailable";
 
 /** The pending detail of a revision whose grant does not cover what its realms force. */
-function pendingReviewDetail(placement: ShadowExecution): string {
+function pendingReviewDetail(placement: RevisionPlacement): string {
   const uncovered = Object.entries(placement.uncovered)
     .map(([realm, keys]) => `${realm} (${(keys ?? []).join(", ")})`)
     .join(", ");
@@ -1735,10 +1735,10 @@ export class ExtensionHost {
 
   /**
    * What this replica records for the isolation status projection (`ReplicaIsolationStore`): its
-   * last probe and the shadow placements of its last convergence.
+   * last probe and the placements of its last convergence.
    */
   isolationRecord(): ReplicaIsolationRecord {
-    return { probe: this.lastProbe, shadow: this.executions };
+    return { probe: this.lastProbe, placement: this.placements };
   }
 
   /**
@@ -1763,11 +1763,11 @@ export class ExtensionHost {
   /** The plugins this replica last reported unavailable (log de-duplication, not state). */
   private unavailableLogged = new Set<string>();
   /** Where the last convergence placed each admitted install on this replica (plan task 1.5a). */
-  private executions: ShadowExecution[] = [];
+  private placements: RevisionPlacement[] = [];
 
   /** This replica's placements of the installs it last converged (the isolation status page). */
-  shadowExecutions(): ShadowExecution[] {
-    return this.executions;
+  replicaPlacements(): RevisionPlacement[] {
+    return this.placements;
   }
 
   /**
@@ -1778,7 +1778,7 @@ export class ExtensionHost {
    */
   private recordPlacements(
     host: HostIsolation,
-    placements: ShadowExecution[],
+    placements: RevisionPlacement[],
     unavailable: ReadonlyMap<string, string>,
     awaitingReview: ReadonlyMap<string, string>,
     desired: readonly DesiredExtension[],
@@ -1798,7 +1798,7 @@ export class ExtensionHost {
   private placementDraft:
     | {
         host: HostIsolation;
-        placements: ShadowExecution[];
+        placements: RevisionPlacement[];
         unavailable: ReadonlyMap<string, string>;
         awaitingReview: ReadonlyMap<string, string>;
         desired: readonly DesiredExtension[];
@@ -1811,17 +1811,16 @@ export class ExtensionHost {
    * serve for a placement reason (pending review, isolation unavailable here). A revision not
    * loaded for another reason (a byte mismatch, a lost single-provider election, a grant awaited)
    * is not a placement and is left out. Config-declared extensions are recorded too: isolated
-   * from an isolated archive, otherwise in the kernel process (the operator's choice). `diverges`
-   * is always false: the legacy tier no longer places anything (the field goes in PR6).
+   * from an isolated archive, otherwise in the kernel process by the operator's choice.
    */
   private commitPlacements(): void {
     const draft = this.placementDraft;
     if (!draft) return;
     this.placementDraft = undefined;
     const byName = new Map(draft.desired.map((d) => [d.name, d]));
-    const recorded: ShadowExecution[] = [];
+    const recorded: RevisionPlacement[] = [];
     const seen = new Set<string>();
-    const actual = (name: string): ShadowExecution["would"] | undefined => {
+    const actual = (name: string): RevisionPlacement["placement"] | undefined => {
       const inst = this.registry.current(name);
       if (!inst) return undefined;
       return this.executionTier.get(name) === "isolated" ? "isolated" : "in_process";
@@ -1831,12 +1830,12 @@ export class ExtensionHost {
       const inst = this.registry.current(p.plugin);
       seen.add(p.plugin);
       if (d && inst?.sha256 === d.sha256) {
-        recorded.push({ ...p, would: actual(p.plugin) ?? p.would, diverges: false });
+        recorded.push({ ...p, placement: actual(p.plugin) ?? p.placement });
       } else if (
-        (p.would === "unavailable" && draft.unavailable.has(p.plugin)) ||
-        (p.would === "pending_review" && draft.awaitingReview.has(p.plugin))
+        (p.placement === "unavailable" && draft.unavailable.has(p.plugin)) ||
+        (p.placement === "pending_review" && draft.awaitingReview.has(p.plugin))
       ) {
-        recorded.push({ ...p, diverges: false });
+        recorded.push(p);
       }
     }
     // sent back to review by a revocation (no decision was placed for it)
@@ -1844,31 +1843,28 @@ export class ExtensionHost {
       const d = byName.get(name);
       if (!d || seen.has(name)) continue;
       recorded.push({
-        ...shadowExecutionOf(d, "isolated", draft.host, undefined),
+        ...revisionPlacementOf(d, draft.host, undefined),
         uncovered: {},
-        would: "pending_review",
-        diverges: false,
+        placement: "pending_review",
       });
     }
     for (const [name, info] of this.declaredInfo) {
-      const would = actual(name);
-      if (would === undefined || this.specs.get(name)?.source !== "config") continue;
+      const mode = actual(name);
+      if (mode === undefined || this.specs.get(name)?.source !== "config") continue;
       recorded.push({
-        ...shadowExecution({
+        ...decidePlacement({
           plugin: name,
           version: info.manifest.version,
-          legacy: would === "isolated" ? "isolated" : "trusted",
           section: info.facts.section as DesiredExtension["section"],
           keys: permissionKeys(info.facts.set),
           host: draft.host,
           grant: undefined,
         }),
         uncovered: {},
-        would,
-        diverges: false,
+        placement: mode,
       });
     }
-    this.executions = recorded;
+    this.placements = recorded;
   }
 
   /**
@@ -2107,7 +2103,7 @@ export class ExtensionHost {
     const isolationUnavailable = new Map<string, string>();
     /** The trust tier each placed revision was admitted with (verified with its bytes below). */
     const admittedTiers = new Map<string, ExtensionTier>();
-    const placements: ShadowExecution[] = [];
+    const placements: RevisionPlacement[] = [];
     const host = this.hostIsolation();
     const grantsBySha = await this.grantSurfaces(electAmong);
     for (const d of electAmong) {
@@ -2139,7 +2135,7 @@ export class ExtensionHost {
         // forcing key of each full-access realm, and a revision that runs isolated never falls
         // back to the kernel process when this replica's supervisor fails
         const grant = grantsBySha.get(d.sha256);
-        const placement = shadowExecutionOf(d, tier, host, grant);
+        const placement = revisionPlacementOf(d, host, grant);
         placements.push(placement);
         // A live grant that does not cover what the realms force waits for a review. A revision
         // without a live grant is placed by the decision alone: its admission waits for the
@@ -2147,11 +2143,11 @@ export class ExtensionHost {
         const live =
           grant !== undefined &&
           (grant.state === "approved" || grant.state === "partially_revoked");
-        if (placement.would === "pending_review" && live) {
+        if (placement.placement === "pending_review" && live) {
           awaitingReview.set(d.name, pendingReviewDetail(placement));
           continue;
         }
-        if (placement.would === "unavailable") {
+        if (placement.placement === "unavailable") {
           isolationUnavailable.set(
             d.name,
             "This replica's isolation supervisor is failing; the extension runs on the replicas where it is ready",
@@ -2178,7 +2174,7 @@ export class ExtensionHost {
           continue;
         }
         // the same check the install path runs (one function: they never differ)
-        assertPlacementFits(d, tier, host, grant);
+        assertPlacementFits(d, host, grant);
         tiers.set(d.name, placed);
         admittedTiers.set(d.name, tier);
       } catch (error) {
@@ -4363,12 +4359,12 @@ export class ExtensionHost {
         throw new GrantReadError(err);
       },
     );
-    const placement = shadowExecutionOf(revision, tier, this.hostIsolation(), surface);
+    const placement = revisionPlacementOf(revision, this.hostIsolation(), surface);
     const where = placement.decision.server.mode;
     const placed = where === "full-access" ? "trusted" : where === "isolated" ? "isolated" : tier;
     if (
-      placement.would === "unavailable" ||
-      placement.would === "pending_review" ||
+      placement.placement === "unavailable" ||
+      placement.placement === "pending_review" ||
       placed !== (spec.isolated ? "isolated" : "trusted")
     ) {
       throw new Error("The cached extension revision is no longer placed where it ran");
@@ -4399,7 +4395,7 @@ export class ExtensionHost {
     return this.serial(async () => {
       const spec = this.specs.get(plugin);
       const inst = this.registry.current(plugin);
-      if (!spec || spec.source !== "config" || !inst) return;
+      if (spec?.source !== "config" || !inst) return;
       const facts =
         this.declaredInfo.get(plugin)?.facts ??
         declaredRevisionFacts(spec.manifest, spec.permissions, spec.isolated);

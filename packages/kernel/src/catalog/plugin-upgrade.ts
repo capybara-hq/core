@@ -189,6 +189,10 @@ export type TargetReview = Pick<
   privateEndpoints: PrivateEndpointReview;
 };
 
+function reviewNeedsApproval(review: Pick<RevisionReview, "blocked" | "consent"> | undefined) {
+  return review === undefined || review.blocked !== undefined || review.consent.kind === "review";
+}
+
 /** `POST /api/v1/admin/catalog/items/:id/update/preview`. */
 export interface PlatformUpdatePreview {
   itemId: string;
@@ -516,14 +520,14 @@ export class PlatformPluginUpdater {
   async preview(itemId: string, version: string): Promise<PlatformUpdatePreview> {
     const d = await this.diff(itemId, version);
     const preview = await this.withGuideChanges(d);
+    if (preview.extension === null || !d.extension?.sha256) return preview;
     const review = await this.targetReview(itemId, d, await this.expectedPublisher(d.to));
-    if (review === undefined || preview.extension === null) return preview;
     return {
       ...preview,
       extension: {
         ...preview.extension,
-        needsApproval: review.blocked !== undefined || review.consent.kind === "review",
-        review,
+        needsApproval: reviewNeedsApproval(review),
+        ...(review !== undefined && { review }),
       },
     };
   }
@@ -889,7 +893,7 @@ export class PlatformPluginUpdater {
           );
         }
         if (ack !== undefined) acknowledgedReview = review;
-        if (ext !== null) ext.needsApproval = review.consent.kind === "review";
+        if (ext !== null) ext.needsApproval = reviewNeedsApproval(review);
       });
     await checkTargetConsent?.();
     const prepared = await this.platform.prepareSync(itemId, input.version);

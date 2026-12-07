@@ -74,7 +74,6 @@ export const slackAdminExtension = (over: Record<string, unknown> = {}) => ({
   removed: [],
   reviewHash: "0123456789abcdef",
   sensitive: false,
-
   configurable: true,
   configValid: true,
   removable: true,

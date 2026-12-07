@@ -5550,14 +5550,7 @@
         "done": "Approved; replicas are loading the extension.",
         "stale": "The package or its permissions changed after you reviewed them. Refresh and review again.",
         "refresh": "Refresh and review again",
-        "approved": "Approved: {version}, {at} ({source})",
         "notApproved": "Not approved yet.",
-        "via": {
-          "cli": "command line",
-          "auto": "auto-approved",
-          "web": "web",
-          "bootstrap": "bootstrap (npm)"
-        },
         "pendingShort": "Waiting for permission approval",
         "descriptionBlocked": "It cannot be approved until its purposes are added; what follows is for reading only.",
         "descriptionFullAccess": "This version needs full access. Read where it runs and the permissions to read, then confirm.",
@@ -6335,7 +6328,6 @@
         "admissionBlocked": "Admission blocked",
         "replica": "{replica} · {version} · {placement}",
         "replicaNoSupervisor": "{replica} has no isolation supervisor",
-        "placementDiffers": "Placement differs from the current runtime",
         "hostReasonRetired": "The previous approval to run without isolation was withdrawn. Review this revision again.",
         "uncovered": "{realm} permissions that need approval",
         "realm": {

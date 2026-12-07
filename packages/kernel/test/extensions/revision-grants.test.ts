@@ -834,7 +834,7 @@ describe("databases", () => {
     }
   });
 
-  it("drops snapshots without rewriting the live grant and approved install pointer", async () => {
+  it("drops snapshots, preserves grants and converts the replica placement report", async () => {
     const pg = await startTestPostgres();
     const db = createDb(pg.url, 2);
     const dir = await mkdtemp(join(tmpdir(), "cap-drop-permission-snapshots-"));
@@ -853,6 +853,11 @@ describe("databases", () => {
       const rev = revision("cutover", "1.0.0");
       const recorded = await store.record(grant(rev, { approvedBy: null }));
       await store.promote(rev);
+      await sql`INSERT INTO capybara.extension_replica_isolation (replica_id, state, shadow)
+        VALUES ('replica-a', 'not_configured', '[
+          {"plugin":"cutover","version":"1.0.0","would":"in_process","legacy":"trusted","diverges":false},
+          {"plugin":"next","version":"2.0.0","would":"pending_review","uncovered":{"server":["host.no-isolation"]}}
+        ]')`.execute(db);
 
       await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
       expect(await store.live(rev)).toEqual(recorded);
@@ -866,6 +871,33 @@ describe("databases", () => {
           'capybara.extension_permission_snapshots')::text AS relation`.execute(db)
         ).rows,
       ).toEqual([{ relation: null }]);
+      expect(
+        (
+          await sql<{
+            placement: unknown;
+          }>`SELECT placement FROM capybara.extension_replica_isolation
+          WHERE replica_id = 'replica-a'`.execute(db)
+        ).rows,
+      ).toEqual([
+        {
+          placement: [
+            { plugin: "cutover", version: "1.0.0", placement: "in_process" },
+            {
+              plugin: "next",
+              version: "2.0.0",
+              placement: "pending_review",
+              uncovered: { server: ["host.no-isolation"] },
+            },
+          ],
+        },
+      ]);
+      expect(
+        (
+          await sql`SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'capybara' AND table_name = 'extension_replica_isolation'
+            AND column_name = 'shadow'`.execute(db)
+        ).rows,
+      ).toEqual([]);
     } finally {
       await db.destroy();
       await pg.stop();

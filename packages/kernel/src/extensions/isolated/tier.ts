@@ -275,8 +275,7 @@ export async function installedExtensionTier(
 }
 
 /**
- * Where one installed revision would run under the execution-realm decision (plan task 1.3b), as
- * the enforcing path of task 1.5a would place it:
+ * Where the execution decision places an installed revision:
  * - `in_process`: server full access, every forcing key covered by its live grant;
  * - `isolated`: the server runs in the supervisor (a client beside it under its browser grant);
  * - `unavailable`: it would run isolated but this replica's supervisor is failing (fail closed,
@@ -284,7 +283,7 @@ export async function installedExtensionTier(
  * - `pending_review`: a full-access realm whose forcing keys its live grant does not cover;
  * - `client_only` / `declarative`: no server code.
  */
-export type ShadowPlacement =
+export type PlacementMode =
   | "in_process"
   | "isolated"
   | "unavailable"
@@ -292,11 +291,9 @@ export type ShadowPlacement =
   | "client_only"
   | "declarative";
 
-export interface ShadowExecution {
+export interface RevisionPlacement {
   plugin: string;
   version: string;
-  /** The legacy tier, which governs until task 1.5a. */
-  legacy: Exclude<ExtensionTier, "refused">;
   host: HostIsolation;
   decision: ExecutionDecision;
   /** The live grant's generation the coverage was read from. */
@@ -314,9 +311,7 @@ export interface ShadowExecution {
    * server realm: the lifecycle retires it (positive readiness signal only).
    */
   retireHostReason: boolean;
-  would: ShadowPlacement;
-  /** The legacy placement and {@link would} differ: what the cutover would change. */
-  diverges: boolean;
+  placement: PlacementMode;
 }
 
 /** The forcing keys each full-access realm of a live grant still covers. */
@@ -338,8 +333,7 @@ function coveredForcing(
 /**
  * Per full-access realm of a decision, the forcing keys a grant does not cover: its realm key must
  * still serve and each forcing key must be reviewed and not retired. Empty when the grant covers
- * every realm. The single realm-coverage rule (the shadow execution decision, and the revision
- * approvals' shadow decision of plan task 1.3a).
+ * every realm. Placement and revision admission use this shared coverage rule.
  */
 export function uncoveredForcing(
   decision: Pick<ExecutionDecision, "fullAccess">,
@@ -380,19 +374,16 @@ export function unreviewedForcing(
 }
 
 /**
- * The shadow execution decision of one installed revision (plan task 1.3b; rollout fence "shadow
- * mode until 1.5a"): computed and reported, never refused. `keys` are the revision's canonical
- * permission keys; `grant` is its newest grant generation (any state), if any.
+ * Place an installed revision from its canonical permission keys and newest grant generation.
  */
-export function shadowExecution(input: {
+export function decidePlacement(input: {
   plugin: string;
   version: string;
-  legacy: Exclude<ExtensionTier, "refused">;
   section: DesiredExtension["section"];
   keys: readonly string[];
   host: HostIsolation;
   grant: GrantSurface | undefined;
-}): ShadowExecution {
+}): RevisionPlacement {
   const { section, grant, host } = input;
   const decision = executionDecision({
     keys: input.keys,
@@ -413,40 +404,35 @@ export function shadowExecution(input: {
     host === "available" &&
     serverForcing.includes(HOST_NO_ISOLATION_KEY) &&
     !retiredServer.includes(HOST_NO_ISOLATION_KEY);
-  let would: ShadowPlacement;
-  if (decision.kind === "declarative") would = "declarative";
-  else if (decision.server.mode === "unavailable") would = "unavailable";
-  else if (Object.keys(uncovered).length > 0) would = "pending_review";
-  else if (decision.server.mode === "full-access") would = "in_process";
-  else if (decision.server.mode === "isolated") would = "isolated";
-  else would = "client_only";
-  const legacyPlacement: ShadowPlacement = input.legacy === "trusted" ? "in_process" : "isolated";
+  let placement: PlacementMode;
+  if (decision.kind === "declarative") placement = "declarative";
+  else if (decision.server.mode === "unavailable") placement = "unavailable";
+  else if (Object.keys(uncovered).length > 0) placement = "pending_review";
+  else if (decision.server.mode === "full-access") placement = "in_process";
+  else if (decision.server.mode === "isolated") placement = "isolated";
+  else placement = "client_only";
   return {
     plugin: input.plugin,
     version: input.version,
-    legacy: input.legacy,
     host,
     decision,
     ...(live && { generation: grant.generation }),
     uncovered,
     hostReasonRetired,
     retireHostReason,
-    would,
-    diverges: would !== legacyPlacement,
+    placement,
   };
 }
 
-/** {@link shadowExecution} for an installed revision, its keys read from its reviewed section. */
-export function shadowExecutionOf(
+/** {@link decidePlacement} for an installed revision, its keys read from its reviewed section. */
+export function revisionPlacementOf(
   extension: Pick<DesiredExtension, "name" | "version" | "section">,
-  legacy: Exclude<ExtensionTier, "refused">,
   host: HostIsolation,
   grant: GrantSurface | undefined,
-): ShadowExecution {
-  return shadowExecution({
+): RevisionPlacement {
+  return decidePlacement({
     plugin: extension.name,
     version: extension.version,
-    legacy,
     section: extension.section,
     // Migration-derived keys (own tables, warning digests) fit isolation, so the section's
     // declarations decide the realms without reading the migration SQL.
@@ -467,14 +453,13 @@ export function shadowExecutionOf(
  */
 export function assertPlacementFits(
   extension: Pick<DesiredExtension, "name" | "version" | "section">,
-  tier: Exclude<ExtensionTier, "refused">,
   host: HostIsolation,
   grant: GrantSurface | undefined,
 ): void {
   if (!grant || !isLive(grant.state)) return;
-  const placement = shadowExecutionOf(extension, tier, host, grant);
-  if (placement.would === "in_process") return;
-  if (placement.would === "pending_review") {
+  const placement = revisionPlacementOf(extension, host, grant);
+  if (placement.placement === "in_process") return;
+  if (placement.placement === "pending_review") {
     // its live grant does not cover what this host forces: it would wait for a new review (and
     // the revision serving now would stop), so it does not fit until reviewed again
     const uncovered = Object.entries(placement.uncovered)
@@ -498,10 +483,11 @@ export function isolatedSectionGrant(
   grant: GrantSurface | undefined,
 ): IsolatedSectionGrant {
   if (extension.section.client === undefined || !grant || !isLive(grant.state)) return {};
-  const shadow = shadowExecutionOf(extension, "isolated", "available", grant);
+  const placement = revisionPlacementOf(extension, "available", grant);
   return {
     browserFullAccess:
-      shadow.decision.browser.mode === "full-access" && shadow.uncovered.browser === undefined,
+      placement.decision.browser.mode === "full-access" &&
+      placement.uncovered.browser === undefined,
   };
 }
 

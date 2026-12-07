@@ -31,6 +31,7 @@ import {
   readBootstrapGitPlugin,
   resolveBootstrapPackages,
 } from "../../src/extensions/bootstrap-packages.js";
+import { BootstrapReviewService } from "../../src/extensions/bootstrap-review.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { packPackageTgz, unpackPackageTgz } from "../../src/packages/tgz.js";
@@ -266,11 +267,20 @@ describe("git entries of the extra bootstrap manifest", () => {
     const { commit, theme, ext } = await distCommit();
     // the branch moves on: the entry still reads its pinned commit
     await srv.commit("dist", { "README.md": "# moved\n" });
-    const manifest = manifestOf([
-      await gitEntry("theme-x", "dist", commit, theme),
-      await gitEntry("ext-x", "dist", commit, ext),
-    ]);
-    const r = await run(manifest);
+    const extension = await gitEntry("ext-x", "dist", commit, ext);
+    const manifest = manifestOf([await gitEntry("theme-x", "dist", commit, theme), extension]);
+    await syncMarketplaces(manifest.extra?.marketplaces ?? []);
+    await asPlatform("approve the pinned git extension", async () => {
+      const service = k.app.get(BootstrapReviewService);
+      const inputs = await service.collect({
+        manifest: manifestOf([extension]),
+        network: true,
+        declared: false,
+      });
+      const review = await service.review(inputs);
+      await service.approve(inputs, review.hash, "cli");
+    });
+    const r = await run(manifest, undefined, false);
     expect(r.results).toEqual([
       { name: "theme-x", action: "imported", version: "1.0.0", extra: true },
       { name: "ext-x", action: "installed", version: "1.0.0", extra: true },
@@ -283,6 +293,14 @@ describe("git entries of the extra bootstrap manifest", () => {
         .select(["name", "version", "source", "desired_state"])
         .execute(),
     ).toEqual([{ name: "ext-x", version: "1.0.0", source: "bootstrap", desired_state: "enabled" }]);
+    expect(
+      await db
+        .selectFrom("extension_revision_grants")
+        .select(["version", "state"])
+        .where("plugin", "=", "ext-x")
+        .where("state", "in", ["approved", "partially_revoked"])
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ version: "1.0.0", state: "approved" });
     // the extension package is the verified pack, kept in PG
     const pkg = await db
       .selectFrom("extension_packages")

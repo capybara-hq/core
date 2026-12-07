@@ -181,8 +181,6 @@ export function testHost(
   );
 }
 
-/** The legacy permission snapshots over `db` (read only). */
-
 /** The package store over `db` (object storage only when `storage` is given). */
 export function blobsFor(
   db: Kysely<any>,

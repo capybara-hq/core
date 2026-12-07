@@ -280,7 +280,6 @@ const plugin = (
     shownToOthers: true,
     enabledOrgs: 1,
     pending: false,
-
     latestVersion: "1.2.0",
     versions: ["1.2.0"],
     installs: 1,
@@ -367,7 +366,6 @@ const extension = (name: string, label: string, over: Partial<AdminExtension>): 
     reviewHash: "0123456789abcdef",
     sensitive: false,
     warnings: [],
-
     configurable: true,
     configValid: true,
     removable: true,
@@ -505,7 +503,7 @@ const inventoryBase = {
   approved: null,
   candidate: null,
   grant: null,
-  executions: [],
+  placements: [],
 };
 const PERMISSION_INVENTORY: PermissionInventory = {
   missingRequired: [],
@@ -521,13 +519,12 @@ const PERMISSION_INVENTORY: PermissionInventory = {
       plugin: "calendar-sync",
       status: "granted",
       decision: decision("granted", true),
-      executions: [
+      placements: [
         {
           replicaId: "gateway-1",
           version: "1.1.0",
           host: "not_configured",
-          would: "unavailable",
-          diverges: true,
+          placement: "unavailable",
           uncovered: { server: ["host.no-isolation"] },
           hostReasonRetired: true,
         },
@@ -566,12 +563,11 @@ const MODEL_INVENTORY_ENTRY = {
   source: "catalog",
   status: "granted",
   decision: decision("granted", true),
-  executions: ["api-1", "api-2"].map((replicaId) => ({
+  placements: ["api-1", "api-2"].map((replicaId) => ({
     replicaId,
     version: "1.2.0",
     host: "available",
-    would: "isolated",
-    diverges: false,
+    placement: "isolated",
     uncovered: {},
     hostReasonRetired: false,
   })),

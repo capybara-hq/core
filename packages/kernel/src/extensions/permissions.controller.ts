@@ -70,7 +70,7 @@ function requireScopeReviewSession(actor: ReturnType<typeof requireUser>): void 
 export class ExtensionPermissionsController {
   constructor(@Inject(ExtensionPermissions) private readonly permissions: ExtensionPermissions) {}
 
-  /** Every install record with its shadow decision, grants and shadow placements. */
+  /** Every install record with its admission decision, grants and placements. */
   @Get("extension-permissions")
   inventory(): Promise<PermissionInventory> {
     return this.permissions.inventory();

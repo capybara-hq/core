@@ -351,8 +351,8 @@ export interface ContinuationCandidate {
  * continuation, or undefined when it is. The continued surface is a subset of what still serves,
  * with identical purposes, no wider org scope, full access only where the source still covers it,
  * and the same verified publisher. A partially revoked source never resurrects its revoked or
- * retired keys. The store checks it under the source's share lock; the shadow decisions use it to
- * report why a revision would wait for review.
+ * retired keys. The store checks it under the source's share lock. Admission uses the result to
+ * report why a revision waits for review.
  */
 export function continuityProblem(
   source: RevisionGrant,

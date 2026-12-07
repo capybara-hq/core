@@ -1177,7 +1177,7 @@ export class ExtensionAdminOps {
     const host = this.config.get().extensionHost.isolation ? "available" : "not_configured";
     try {
       // the host's own placement check, whatever the trust tier (one function: they never differ)
-      assertPlacementFits(candidate, tier, host, grant);
+      assertPlacementFits(candidate, host, grant);
     } catch (err) {
       throw new ApiError(
         "extension.admission_refused",
