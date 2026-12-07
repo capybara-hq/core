@@ -1,5 +1,5 @@
 {
-  "$comment": "Published official plugins whose server code the execution decision places in isolated lanes. extensions/isolated-official-setup.test.ts runs each one's setup in the isolated child runtime. Pins are exact versions and npm integrity, like bootstrap.json: bump them when a release changes these plugins, and add every new isolatable official plugin.",
+  "$comment": "Published official plugins whose server code the execution decision places in isolated lanes. extensions/isolated-official-setup.test.ts runs each one's setup in the isolated child runtime. Pins are exact versions and npm integrity, like bootstrap.json; each published tarball is committed as isolated-official/NAME-VERSION.tgz (npm pack NPM@VERSION) and checked against its integrity. Bump them when a release changes these plugins, and add every new isolatable official plugin.",
   "plugins": [
     {
       "name": "collab",

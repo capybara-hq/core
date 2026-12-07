@@ -159,7 +159,7 @@ import {
   readConfiguredExtensionPackage,
   stageConfiguredExtensionPackage,
 } from "./isolated/configured-package.js";
-import { IsolatedExtensionQuota, type IsolatedLanes } from "./isolated/lanes.js";
+import { IsolatedExtensionQuota, type IsolatedLanes, warningWindow } from "./isolated/lanes.js";
 import { IsolationObserver, OrgLabels, observeGrantEpochLag } from "./isolated/metrics.js";
 import { isolatedRevision } from "./isolated/revision.js";
 import {
@@ -947,6 +947,8 @@ export class ExtensionHost {
   private readonly quota = new Map<string, IsolatedExtensionQuota>();
   private readonly isolatedAuthority = new WeakMap<ExtensionInstance, AbortController>();
   private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
+  /** Failed isolated lane starts: one warning per plugin per minute through a crash loop. */
+  private readonly laneStartWarnings = warningWindow(60_000);
   /** This replica's live `ctx.db` pools by extension, for the `extension-db-login-changed` hint. */
   private readonly dbPools = new Map<string, Set<ExtensionDbPoolControl>>();
   /** The `28P01` path's bound on this replica (per replica by design) and who is degraded here. */
@@ -3753,14 +3755,18 @@ export class ExtensionHost {
               )
               .catch(() => {});
           },
-          onStartFailure: ({ mode, failure, stderr }) => {
+          onStartFailure: ({ mode, orgId, failure, stderr }) => {
             // The child's start output, before any call: the plugin's own error summary.
-            this.log.warn("Isolated extension lane failed to start", {
-              plugin: name,
-              mode,
-              failure,
-              ...(stderr && { stderr: this.log.redact(stderr) }),
-            });
+            this.laneStartWarnings(name, (suppressed) =>
+              this.log.warn("Isolated extension lane failed to start", {
+                plugin: name,
+                mode,
+                ...(orgId !== undefined && { orgId }),
+                failure,
+                ...(stderr && { stderr: this.log.redact(stderr) }),
+                suppressed,
+              }),
+            );
           },
           onGateRefusal: (reason, suppressed) => {
             this.log.warn("Isolated PostgreSQL gate refused an upstream login", {

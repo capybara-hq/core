@@ -243,6 +243,67 @@ it("logs in upstream as the provisioned login for a child session that holds no 
   }
 });
 
+it("runs a transaction through the ctx.db handle that setup kept", async () => {
+  const pkg = join(root, "package-kept");
+  await mkdir(pkg);
+  await writeFile(
+    join(pkg, "index.mjs"),
+    `export default {
+      name: ${JSON.stringify(NAME)}, version: "1.0.0", sdk: "*", provides: [],
+      permissions: { tools: ["transact"] },
+      setup(ctx) {
+        const db = ctx.db;
+        ctx.tools.register({ name: "transact", description: "Transact", inputSchema: {} }, async () =>
+          db.transaction().execute(async (trx) => {
+            // now() is fixed for a transaction: equal values on one backend prove one transaction
+            const probe = () => trx
+              .selectNoFrom((eb) => [eb.fn("pg_backend_pid").as("pid"), eb.fn("now").as("at")])
+              .executeTakeFirstOrThrow();
+            const first = await probe();
+            await new Promise((resolve) => setImmediate(resolve));
+            const second = await probe();
+            return first.pid === second.pid && String(first.at) === String(second.at);
+          }));
+      },
+    };`,
+  );
+  const session = createChildSession(
+    pkg,
+    async (method) => {
+      if (method === "gate.token") return gate.issueToken();
+      throw new Error(`Unexpected broker call ${method}`);
+    },
+    { postgresDir: childDir },
+  );
+  try {
+    await session.handle(
+      "initialize",
+      {
+        entry: "index.mjs",
+        nonce: "kept-nonce",
+        mode: "org",
+        orgId: randomUUID(),
+        db: {
+          login: credential.login,
+          url: `postgresql://${credential.login}@localhost:5432/${database}?host=${encodeURIComponent(childDir)}`,
+        },
+        rls: "enforce",
+      },
+      signal,
+    );
+    expect(
+      await session.handle(
+        "invoke",
+        { callback: "tool:transact", invocation: "kept-call", args: [{}, {}] },
+        signal,
+      ),
+    ).toBe(true);
+  } finally {
+    await session.close();
+  }
+  await slotsAtMost(0);
+});
+
 it("keeps the lane working across a rotation: new logins use it, an open one finishes", async () => {
   const open = childClient();
   await open.connect();
