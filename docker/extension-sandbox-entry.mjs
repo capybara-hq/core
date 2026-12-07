@@ -56,7 +56,7 @@ const statusLine = (status, field) =>
     /^[0-9a-f]{1,16}$/,
   );
 const limitLine = (limits, name) => {
-  const values = new RegExp(`^${name}s+(S+)s+(S+)`, "m").exec(limits);
+  const values = new RegExp(String.raw`^${name}[ \t]+(\S+)[ \t]+(\S+)`, "m").exec(limits);
   return values === null ? "absent" : `${count(values[1])}/${count(values[2])}`;
 };
 

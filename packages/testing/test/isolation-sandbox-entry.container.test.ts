@@ -28,7 +28,23 @@ describe.runIf(required && isolationSkip !== null)(
   },
 );
 
-it("exits 78 on a malformed mountinfo record even when the required mounts are present", async () => {
+const mountinfo = [
+  "1 0 0:1 / / ro - overlay overlay ro",
+  "2 1 0:2 / /app/extension ro - ext4 /dev/vda ro",
+  "3 1 0:3 / /tmp rw,noexec,nosuid,nodev - tmpfs tmpfs rw",
+].join("\n");
+
+const validProcFiles = {
+  "/proc/self/uid_map": "0 100000 65536",
+  "/proc/self/status": ["CapEff: 0", "CapBnd: 0", "NoNewPrivs: 1", "Seccomp: 2"].join("\n"),
+  "/proc/self/mountinfo": mountinfo,
+  "/sys/fs/cgroup/memory.max": "201326592",
+  "/sys/fs/cgroup/memory.swap.max": "0",
+  "/sys/fs/cgroup/pids.max": "32",
+  "/sys/fs/cgroup/cpu.max": "50000 100000",
+};
+
+function runEntry(procFiles: Record<string, string>) {
   const entry = fileURLToPath(
     new URL("../../../docker/extension-sandbox-entry.mjs", import.meta.url),
   );
@@ -36,21 +52,13 @@ it("exits 78 on a malformed mountinfo record even when the required mounts are p
   const script = String.raw`
     import { readFileSync } from "node:fs";
     import { runInNewContext } from "node:vm";
-    const files = {
-      "/proc/self/uid_map": "0 100000 65536",
-      "/proc/self/status": ["CapEff: 0", "CapBnd: 0", "NoNewPrivs: 1", "Seccomp: 2"].join("\n"),
-      "/proc/self/mountinfo": [
-        "1 0 0:1 / / ro - overlay overlay ro",
-        "2 1 0:2 / /app/extension ro - ext4 /dev/vda ro",
-        "3 1 0:3 / /tmp rw,noexec,nosuid,nodev - tmpfs tmpfs rw",
-        "4 1 0:4 / /incomplete",
-      ].join("\n"),
-    };
+    const files = JSON.parse(process.argv[2]);
     const source = readFileSync(process.argv[1], "utf8");
     runInNewContext(source.replace(/^import .*$/gm, ""), {
       readFileSync: (path) => files[path],
+      statfsSync: () => ({ type: 0x01021994, bsize: 4096, blocks: 4096 }),
       networkInterfaces: () => ({}),
-      spawn: () => { throw new Error("worker started after malformed mountinfo"); },
+      spawn: () => { throw new Error("worker started after a failed check"); },
       process: {
         pid: 1,
         getuid: () => 10001,
@@ -59,13 +67,51 @@ it("exits 78 on a malformed mountinfo record even when the required mounts are p
       },
     });
   `;
+  return promisify(execFile)(process.execPath, [
+    "--input-type=module",
+    "-e",
+    script,
+    entry,
+    JSON.stringify({ ...validProcFiles, ...procFiles }),
+  ]);
+}
+
+it("exits 78 on a malformed mountinfo record even when the required mounts are present", async () => {
   await expect(
-    promisify(execFile)(process.execPath, ["--input-type=module", "-e", script, entry]),
+    runEntry({ "/proc/self/mountinfo": mountinfo + "\n4 1 0:4 / /incomplete" }),
   ).rejects.toMatchObject({
     code: 78,
     stderr: expect.stringContaining("read_only_mounts (malformed mountinfo)"),
   });
 });
+
+it.each([
+  [
+    "open files",
+    "256                  512",
+    "0                    0",
+    "open_files (nofile=256/512)",
+  ],
+  [
+    "core size",
+    "128                  128",
+    "4096                 unlimited",
+    "core_size (core=4096/unlimited)",
+  ],
+])(
+  "reports the actual soft and hard %s limits with exit 78",
+  async (_name, nofile, core, check) => {
+    const limits = [
+      "Limit                     Soft Limit           Hard Limit           Units",
+      `Max core file size        ${core}                    bytes`,
+      `Max open files            ${nofile}                  files`,
+    ].join("\n");
+    await expect(runEntry({ "/proc/self/limits": limits })).rejects.toMatchObject({
+      code: 78,
+      stderr: expect.stringContaining(check),
+    });
+  },
+);
 
 const STDERR_SECRET = "fixture-startup-stderr-secret";
 const ERROR_SECRET = "fixture-startup-error-secret";
