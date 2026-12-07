@@ -12,6 +12,7 @@ export type SensitiveReason =
   | "public_routes"
   | "embed_routes"
   | "tools"
+  | "silent_tool"
   | "hooks"
   | "ui_embed"
   | "client_code"
@@ -38,6 +39,8 @@ export interface PermissionItem {
   reason?: SensitiveReason;
   /** The declared purpose (the raw egress item); plain text. */
   purpose?: { zh: string; en: string };
+  /** Whether the reviewed revision has the permission. */
+  granted?: boolean;
 }
 
 /** 权限清单的一组（内核 `PermissionGroup`）：`sensitive` 为需要特别留意的类别，`entries` 与 `items` 一一对应。 */

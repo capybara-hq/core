@@ -174,6 +174,13 @@ export function stringValue(n: unknown): string | undefined {
   return undefined;
 }
 
+/** The static name in a member expression such as `x.name` or `x["name"]`. */
+export function memberName(m: Node): string | undefined {
+  const p = m.property as Node;
+  if (!m.computed) return p.type === "Identifier" ? (p.name as string) : undefined;
+  return stringValue(p);
+}
+
 export interface ImportRef {
   spec: string;
   start: number;

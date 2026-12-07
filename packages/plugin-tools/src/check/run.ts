@@ -77,7 +77,7 @@ export function pluginChecks(scope: PluginCheckScope): NamedCheck[] {
       name: "Tool design",
       run: () => [
         ...checkToolDesign(scope.toolDesignDirs ?? []),
-        ...checkToolDesign(plugins, { pluginPermissions: true }),
+        ...checkToolDesign(plugins, { checkSilentTools: true }),
       ],
     },
     { name: "Tool key length", run: () => checkPluginToolKeys(plugins) },

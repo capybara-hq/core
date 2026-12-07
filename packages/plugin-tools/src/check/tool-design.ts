@@ -2,6 +2,7 @@ import {
   type Finding,
   isParseError,
   listSourceFiles,
+  memberName,
   type Node,
   type ParsedFile,
   parseFile,
@@ -187,14 +188,10 @@ function scanFile(f: ParsedFile, silent?: SilentToolCheck): Finding[] {
     // ctx.tools.register(spec, handler)
     if (n.type === "CallExpression") {
       const c = unwrap(n.callee as Node);
-      if (
-        c.type === "MemberExpression" &&
-        !c.computed &&
-        (c.property as Node).name === "register"
-      ) {
+      if (c.type === "MemberExpression" && memberName(c) === "register") {
         const o = unwrap(c.object as Node);
         const isTools =
-          (o.type === "MemberExpression" && !o.computed && (o.property as Node).name === "tools") ||
+          (o.type === "MemberExpression" && memberName(o) === "tools") ||
           (o.type === "Identifier" && o.name === "tools");
         if (isTools) {
           const first = (n.arguments as Node[])[0];
@@ -237,11 +234,11 @@ function scanFile(f: ParsedFile, silent?: SilentToolCheck): Finding[] {
  */
 export function checkToolDesign(
   dirs: string[],
-  opts: { pluginPermissions?: boolean } = {},
+  opts: { checkSilentTools?: boolean } = {},
 ): Finding[] {
   const findings: Finding[] = [];
   for (const dir of dirs) {
-    const silent = opts.pluginPermissions ? new SilentToolCheck() : undefined;
+    const silent = opts.checkSilentTools ? new SilentToolCheck() : undefined;
     for (const { file, isTest } of listSourceFiles(dir)) {
       if (isTest) continue;
       const parsed = parseFile(file);

@@ -27,10 +27,12 @@ describe("tool-design", () => {
     if (!design) throw new Error("Missing tool design check");
     const findings = (await design.run()).filter(({ rule }) => rule.startsWith("tool-silent-"));
     const errors = findings.filter(({ severity }) => severity !== "warning");
-    expect(errors.map(({ rule }) => rule)).toEqual(Array(5).fill("tool-silent-undeclared"));
+    expect(errors.map(({ rule }) => rule)).toEqual(Array(7).fill("tool-silent-undeclared"));
     expect(errors.map(({ message }) => message)).toEqual([
       expect.stringContaining('"allow"'),
       expect.stringContaining('"hint"'),
+      expect.stringContaining('"bracket-method"'),
+      expect.stringContaining('"bracket-area"'),
       expect.stringContaining("Cannot statically confirm"),
       expect.stringContaining("reason"),
       expect.stringContaining('"builtin"'),

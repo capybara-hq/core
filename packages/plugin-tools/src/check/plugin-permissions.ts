@@ -3,6 +3,7 @@ import {
   type Finding,
   isParseError,
   listSourceFiles,
+  memberName,
   type Node,
   type ParsedFile,
   parseFile,
@@ -44,13 +45,6 @@ export const propName = (p: Node): string | undefined => {
 function prop(obj: Node, name: string): Node | undefined {
   for (const p of obj.properties as Node[]) if (propName(p) === name) return p;
   return undefined;
-}
-
-/** `x.name` / `x["name"]` 的属性名；动态属性返回 undefined。 */
-function memberName(m: Node): string | undefined {
-  const p = m.property as Node;
-  if (!m.computed) return p.type === "Identifier" ? (p.name as string) : undefined;
-  return stringValue(p);
 }
 
 const isFn = (n: Node): boolean =>
