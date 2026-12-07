@@ -30,6 +30,7 @@ import { getPlatformInbox, getPlatformInboxCount } from "../admin-inbox";
 import { getAdminIsolation } from "../admin-isolation";
 import { getPermissionInventory } from "../admin-permission-inventory";
 import { PLATFORM_AUDIT_BLANK, type PlatformAuditFilters } from "../audit-filters";
+import { getBrowserKill, listBrowserKills } from "../browser-kill";
 import {
   getCatalogItem,
   getCatalogPermissionReview,
@@ -55,6 +56,20 @@ import { keys } from "./keys";
 // `"deployment"` and they are fresh for `deployment` (web query cache spec §5).
 
 const d = () => keys.deployment();
+
+export const browserKillsQuery = (plugin: string) =>
+  defineQuery({
+    key: d().browserKills(plugin),
+    fn: () => listBrowserKills(plugin),
+    freshness: "live",
+  });
+
+export const browserKillQuery = (plugin: string, id: string) =>
+  defineQuery({
+    key: d().browserKill(plugin, id),
+    fn: () => getBrowserKill(plugin, id),
+    freshness: "live",
+  });
 
 export const permissionInventoryQuery = () =>
   defineQuery({

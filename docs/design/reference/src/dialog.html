@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>Full-screen compact Dialog · reference</title>
+<link rel="stylesheet" href="/design/styles/fonts.css">
+<link rel="stylesheet" href="/design/styles/tokens.css">
+<link rel="stylesheet" href="reference.css">
+</head>
+<body>
+<main class="r-page">
+<h1>Full-screen compact Dialog</h1>
+<div class="r-blocks">
+<section data-ref-block="dialog-compact-fullscreen" data-mobile-sizes style="width:390px;height:844px">
+  <div class="r-fullscreen-dialog" data-part="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+    <header class="r-fullscreen-dialog-head" data-part="dialog-head">
+      <h2 id="dialog-title">确认撤销访问权限</h2>
+      <button class="r-icon-btn" aria-label="关闭"><i data-icon="x" data-size="14"></i></button>
+    </header>
+    <div class="r-fullscreen-dialog-body" data-part="dialog-body">
+      <p class="r-prose">所选账号将无法继续访问。</p>
+    </div>
+    <footer class="r-fullscreen-dialog-foot" data-part="dialog-footer">
+      <button class="r-btn" data-variant="ghost" data-part="button">取消</button>
+      <button class="r-btn" data-variant="danger-solid" data-part="button">撤销访问权限</button>
+    </footer>
+  </div>
+</section>
+</div>
+</main>
+<script src="fill.js"></script>
+</body>
+</html>

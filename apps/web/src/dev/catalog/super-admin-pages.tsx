@@ -35,6 +35,8 @@ import {
   adminExtensionsQuery,
   adminOrgsPageQuery,
   adminOrgsQuery,
+  browserKillQuery,
+  browserKillsQuery,
   catalogItemQuery,
   catalogItemsQuery,
   channelSummaryQuery,
@@ -57,6 +59,7 @@ import { meQuery } from "../../lib/query/shell";
 import { OFF_RETENTION } from "../../lib/retention";
 import type { Me } from "../../lib/session";
 import { AUDIT } from "./admin-pages";
+import { browserKillReport, browserKillSummary } from "./browser-kill-fixture";
 import { COMMANDS, firstPage } from "./fixtures";
 import { ME, ORG, RECENT, seeded, T } from "./member-pages";
 import type { SuperAdminPage } from "./routes";
@@ -613,18 +616,25 @@ function seededSuper(page: SuperAdminPage): QueryClient {
   // the Plugins surface: the installed plugins, the deployment's extensions, one plugin's detail
   qc.setQueryData(catalogItemsQuery().queryKey, { items: PLUGINS, nextOffset: null });
   qc.setQueryData(pendingPluginsQuery().queryKey, { items: [], nextOffset: null });
-  const inventoryEntry = MODEL_PAGES.includes(page)
-    ? MODEL_INVENTORY_ENTRY
-    : page === "deployment-extension"
+  const inventoryEntry =
+    page === "browser-kills"
       ? {
-          ...inventoryBase,
-          plugin: DIRECTORY_EXT,
-          source: "config",
-          status: "granted" as const,
-          decision: decision("granted", true),
-          grant: { serving: ["provides:identity-source@1"], withdrawn: [] },
+          ...MODEL_INVENTORY_ENTRY,
+          revision: { version: "1.2.0", sha512: browserKillSummary.sha512 },
+          grant: { withdrawn: [], serving: ["execution.full-access:browser"] },
         }
-      : undefined;
+      : MODEL_PAGES.includes(page)
+        ? MODEL_INVENTORY_ENTRY
+        : page === "deployment-extension"
+          ? {
+              ...inventoryBase,
+              plugin: DIRECTORY_EXT,
+              source: "config",
+              status: "granted" as const,
+              decision: decision("granted", true),
+              grant: { serving: ["provides:identity-source@1"], withdrawn: [] },
+            }
+          : undefined;
   qc.setQueryData(
     permissionInventoryQuery().queryKey,
     inventoryEntry === undefined
@@ -706,6 +716,9 @@ function seededSuper(page: SuperAdminPage): QueryClient {
   qc.setQueryData(adminComponentsQuery("skill").queryKey, { components: [] });
   qc.setQueryData(adminComponentsQuery("connector_template").queryKey, { components: [] });
   for (const name of [MODEL_EXT, DIRECTORY_EXT, SLACK]) {
+    qc.setQueryData(browserKillsQuery(name).queryKey, {
+      kills: page === "browser-kills" && name === MODEL_EXT ? [browserKillSummary] : [],
+    });
     qc.setQueryData(
       extensionConfigQuery(name).queryKey,
       name === SLACK ? SLACK_CONFIG : config(name),
@@ -717,6 +730,7 @@ function seededSuper(page: SuperAdminPage): QueryClient {
     for (const locale of ["zh", "en"] as const)
       qc.setQueryData(deploymentGuidesQuery(name, locale).queryKey, []);
   }
+  qc.setQueryData(browserKillQuery(MODEL_EXT, browserKillReport.id).queryKey, browserKillReport);
   qc.setQueryData(channelSummaryQuery(SLACK).queryKey, SLACK_CHANNEL_SUMMARY);
   qc.setQueryData(platformDirectoryOrgsQuery(SLACK).queryKey, SLACK_DIRECTORY_ORGS);
   return qc;
@@ -734,6 +748,7 @@ const ROUTE: Record<SuperAdminPage, string> = {
   plugin: `/admin/plugins/${MODEL_ITEM}`,
   "plugin-permissions": `/admin/plugins/${MODEL_ITEM}`,
   extension: `/admin/plugins/extensions/${MODEL_EXT}`,
+  "browser-kills": `/admin/plugins/extensions/${MODEL_EXT}`,
   "deployment-extension": `/admin/plugins/extensions/${DIRECTORY_EXT}`,
   "slack-extension": `/admin/plugins/extensions/${SLACK}`,
   "slack-login-sheet": "/admin/settings",
@@ -761,6 +776,7 @@ function Page({ page }: { page: SuperAdminPage }) {
       return <PluginDetailView itemId={MODEL_ITEM} />;
     case "plugin-permissions":
       return <PluginDetailView itemId={MODEL_ITEM} tab="permissions" />;
+    case "browser-kills":
     case "extension":
       // the plugin's extension is configured on its own page (the plugin page has no extension tab)
       return <AdminDeploymentExtensionView name={MODEL_EXT} />;
@@ -802,17 +818,14 @@ export function SuperAdminPageCatalog({ page }: { page: SuperAdminPage }) {
     },
     (id) => NAV.find((p) => p.id === id)?.href ?? "#",
   );
+  const catalogSidebar =
+    (page === "browser-kills" || page === "plugin-permissions") && sidebar.context.kind === "admin"
+      ? { ...sidebar, context: { ...sidebar.context, groups: adminGroups } }
+      : sidebar;
   return (
     <QueryClientProvider client={client}>
       <SessionContext.Provider value={SESSION}>
-        <AppShell
-          sidebar={
-            page === "plugin-permissions" && sidebar.context.kind === "admin"
-              ? { ...sidebar, context: { ...sidebar.context, groups: adminGroups } }
-              : sidebar
-          }
-          commands={COMMANDS}
-        >
+        <AppShell sidebar={catalogSidebar} commands={COMMANDS}>
           {/* the page's real route's navigation level, as the app frame sets it */}
           <PageLevelContext.Provider value={pathLevel(ROUTE[page])}>
             <Page page={page} />

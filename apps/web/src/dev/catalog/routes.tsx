@@ -24,6 +24,7 @@ export const TEMPLATE_ROUTES = [
 
 export const OVERLAY_ROUTES = [
   "overlays/dialog",
+  "overlays/dialog-fullscreen",
   "overlays/danger",
   "overlays/sheet",
   "overlays/menu",
@@ -104,6 +105,7 @@ export const PAGE_ROUTES = [
   "pages/platform-plugin",
   "pages/platform-plugin-permissions",
   "pages/platform-extension",
+  "pages/platform-browser-kills",
   "pages/platform-deployment-extension",
   // Slack's capability sections (multi-capability extension pages spec §1) and its 登录 Sheet (english-comments-ok: zh UI label)
   "pages/platform-slack-extension",
@@ -301,6 +303,7 @@ export const REFERENCE_COMPONENTS = [
   "list-detail",
   // the follow-finger bottom sheet's drag states (spec §6.7; mobile layout spec §7.4)
   "sheet",
+  "dialog",
   // an object's actions on compact: the action sheet at rest (spec §6.61)
   "action-sheet",
   // the app icon on a light and a dark ground (spec §6.49; mobile layout spec §10.2.1)

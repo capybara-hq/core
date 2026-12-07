@@ -325,15 +325,28 @@ export function BottomSheetContent({
 export type BottomSheetProps = Omit<BottomSheetContentProps, "onDismiss"> & {
   open: boolean;
   onOpenChange(open: boolean): void;
+  closeBlocked?: boolean;
 };
 
 /** A controlled bottom sheet (a Filter sheet, the account sheet). */
-export function BottomSheet({ open, onOpenChange, ...content }: BottomSheetProps) {
+export function BottomSheet({
+  open,
+  onOpenChange,
+  closeBlocked = false,
+  ...content
+}: BottomSheetProps) {
   // Back closes an open sheet first on a compact touch window (mobile app plan Decision 25).
-  useOverlayHistory(open, () => onOpenChange(false));
+  useOverlayHistory(
+    open,
+    () => onOpenChange(false),
+    () => closeBlocked,
+  );
+  const changeOpen = (next: boolean) => {
+    if (next || !closeBlocked) onOpenChange(next);
+  };
   return (
-    <RD.Root open={open} onOpenChange={onOpenChange}>
-      <BottomSheetContent {...content} onDismiss={() => onOpenChange(false)} />
+    <RD.Root open={open} onOpenChange={changeOpen}>
+      <BottomSheetContent {...content} onDismiss={() => changeOpen(false)} />
     </RD.Root>
   );
 }

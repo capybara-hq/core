@@ -772,6 +772,13 @@ export const keys = {
         "outboxDead",
         after,
       ],
+      browserKills: (plugin: string): readonly unknown[] => [...all, "browserKills", plugin],
+      browserKill: (plugin: string, id: string): readonly unknown[] => [
+        ...all,
+        "browserKills",
+        plugin,
+        id,
+      ],
       permissionInventory: (): readonly unknown[] => [...all, "permissionInventory"],
       /** The admin overview's 运行状况 (polled while the page shows). */
       adminIsolation: (): readonly unknown[] => [...all, "adminIsolation"],

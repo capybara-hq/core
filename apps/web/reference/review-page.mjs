@@ -95,8 +95,8 @@ const GROUPS = [
     components: ["empty-state"],
   },
   {
-    title: "Mobile layout: list-detail, sheet drag states",
-    components: ["list-detail", "sheet"],
+    title: "Mobile layout: list-detail, sheet drag states and full-screen dialog",
+    components: ["list-detail", "sheet", "dialog"],
   },
 ];
 const COMPONENTS = GROUPS.flatMap((g) => g.components);

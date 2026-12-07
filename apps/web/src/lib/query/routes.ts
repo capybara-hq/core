@@ -62,6 +62,7 @@ import {
   adminOrgsQuery,
   adminOverviewQuery,
   adminPurposesQuery,
+  browserKillsQuery,
   catalogItemQuery,
   catalogItemsQuery,
   channelSummaryQuery,
@@ -329,8 +330,8 @@ async function prefetchMemberExtensionTab(qc: QueryClient, orgId: string, ext: O
 
 /**
  * What the platform extension page reads besides the extensions and the configuration: the
- * extension's org counts (its running state), the login methods for an identity source, its
- * platform setup guides with each guide's cached check states, and for client code the settings
+ * extension's org counts (its running state), browser kills, the login methods for an identity
+ * source, its platform setup guides with cached check states, and for client code the settings
  * (whether it is stopped) and the orgs its reports name.
  */
 async function prefetchPlatformExtensionTab(
@@ -342,6 +343,7 @@ async function prefetchPlatformExtensionTab(
   const guidesQuery = deploymentGuidesQuery(name, labelLocale(locale));
   await Promise.all([
     qc.prefetchQuery({ ...adminExtensionOrgCountsQuery([name]), retry: false }),
+    qc.prefetchQuery({ ...browserKillsQuery(name), retry: false }),
     // the revision's grant state: the callout leading to the confirm page (#1512)
     qc.prefetchQuery({ ...permissionInventoryQuery(), retry: false }),
     ...(pointsOf(ext.permissions).includes("identity-source")

@@ -99,6 +99,7 @@ function routes(
     ...Object.fromEntries(
       names.flatMap((n) => [
         [`GET /api/v1/admin/extensions/${n}/guides`, () => json(200, { guides: [] })],
+        [`GET /api/v1/admin/extension-permissions/${n}/kills`, () => json(200, { kills: [] })],
         [
           `GET /api/v1/admin/extensions/${n}/delete-data`,
           () => {

@@ -60,6 +60,17 @@ type TokenRequest = Parameters<typeof createServiceToken>[1];
 type TokenDraft = { request: TokenRequest; expiry: Expiry };
 const TOKENS_PATH = "/settings/tokens";
 
+/** Pagination is the only service-token page state that survives a reauthentication round trip. */
+function tokenContinuationSearch(search?: string): string {
+  const params = new URLSearchParams(search);
+  const allowed = new URLSearchParams();
+  for (const key of ["page", "size"]) {
+    const value = params.get(key);
+    if (value !== null) allowed.set(key, value);
+  }
+  return allowed.toString();
+}
+
 function readTokenDraft(value: unknown): TokenDraft | undefined {
   if (!value || typeof value !== "object") return undefined;
   const { request, expiry } = value as Partial<TokenDraft>;
@@ -113,14 +124,12 @@ function Tokens({ orgId, actor, accountId }: { orgId: string; actor: OrgRole; ac
   const params = useSearchParams();
   const reauthAttempt = params.get("reauthAttempt");
   const reauthSucceeded = params.get("reauth") === "ok" && !params.has("error");
-  const search = params.toString();
+  const search = tokenContinuationSearch(params.toString());
   useEffect(() => {
     if (reauthAttempt === null || handled.current === reauthAttempt) return;
     handled.current = reauthAttempt;
     const saved = takeReauthContinuation(reauthAttempt, { accountId, orgId, path: TOKENS_PATH });
-    const restored = new URLSearchParams(saved?.search);
-    for (const key of ["reauthAttempt", "reauth", "error"]) restored.delete(key);
-    const query = restored.toString();
+    const query = tokenContinuationSearch(saved?.search);
     router.replace(query === "" ? TOKENS_PATH : `${TOKENS_PATH}?${query}`);
     if (saved === undefined) return;
     const draft = readTokenDraft(saved.draft);

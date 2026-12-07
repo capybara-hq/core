@@ -117,6 +117,7 @@ describe("登录 on an identity source's extension page", () => {
       // the running state's org counts
       "GET /api/v1/admin/extensions/counts/orgs": () =>
         json(200, { counts: [{ name: ext.name, enabledOrgs: 0 }] }),
+      [`GET /api/v1/admin/extension-permissions/${ext.name}/kills`]: () => json(200, { kills: [] }),
       [`GET /api/v1/admin/extensions/${ext.name}/guides`]: () => json(200, { guides: [] }),
       [`GET /api/v1/admin/extensions/${ext.name}/config`]: () =>
         json(200, {

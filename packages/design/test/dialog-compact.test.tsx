@@ -188,6 +188,97 @@ describe("Dialog on compact (390)", () => {
   });
 });
 
+describe("Full-screen compact Dialog", () => {
+  function Confirmation({ pending = false }: { pending?: boolean }) {
+    const [open, setOpen] = useState(false);
+    const [phrase, setPhrase] = useState("");
+    return (
+      <DesignProvider locale="en">
+        <Button onClick={() => setOpen(true)}>Open containment</Button>
+        <Dialog
+          open={open}
+          onOpenChange={(next) => {
+            if (next || !pending) setOpen(next);
+          }}
+          closeBlocked={pending}
+          title="Confirm containment"
+          compactForm="fullscreen"
+          danger
+          initialFocus="cancel"
+          footer={
+            <>
+              <Button onClick={() => setOpen(false)}>Cancel</Button>
+              <Button variant="danger-solid">Confirm</Button>
+            </>
+          }
+        >
+          <Input
+            aria-label="Confirmation phrase"
+            value={phrase}
+            onChange={(e) => setPhrase(e.target.value)}
+          />
+        </Dialog>
+      </DesignProvider>
+    );
+  }
+
+  it("traps focus in the full-screen modal and returns it to the opener", async () => {
+    render(<Confirmation />);
+    const opener = screen.getByRole("button", { name: "Open containment" });
+    await userEvent.click(opener);
+    const dialog = screen.getByRole("dialog", { name: "Confirm containment" });
+    expect(dialog.getAttribute("data-compact-form")).toBe("fullscreen");
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    await userEvent.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Confirm" }));
+    await userEvent.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close" }));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+
+  it("preserves the caller's input on resize and closes on compact Back", async () => {
+    render(<Confirmation />);
+    const opener = screen.getByRole("button", { name: "Open containment" });
+    await userEvent.click(opener);
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(screen.getByRole("textbox"), "END");
+    await waitFor(() => expect(typeof markerOf()).toBe("string"));
+    act(() => win.resize(768));
+    await waitFor(() => expect(markerOf()).toBeUndefined());
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(dialog.hasAttribute("data-compact-form")).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("END");
+    act(() => win.resize(390));
+    await waitFor(() => expect(typeof markerOf()).toBe("string"));
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("END");
+    act(() => history.back());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+
+  it("keeps the compact history entry when a pending request blocks Back", async () => {
+    const view = render(<Confirmation pending />);
+    const opener = screen.getByRole("button", { name: "Open containment" });
+    await userEvent.click(opener);
+    await waitFor(() => expect(typeof markerOf()).toBe("string"));
+    const entry = markerOf();
+    const popped = new Promise<void>((resolve) => {
+      window.addEventListener("popstate", () => resolve(), { once: true });
+    });
+    act(() => history.back());
+    await popped;
+    expect(markerOf()).toBe(entry);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    view.rerender(<Confirmation />);
+    act(() => history.back());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+});
+
 /** A row whose action sheet's delete item opens the confirmation. */
 function Row() {
   const [actions, setActions] = useState(false);

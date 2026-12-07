@@ -23,6 +23,7 @@ import {
   useToast,
 } from "@capybara-hq/design";
 import { SHEET_FIXTURE } from "@capybara-hq/design/fixtures";
+import { FullscreenDialogReference } from "@capybara-hq/design/reference";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { COMMANDS, RERUN_IDS, RUN_MENU, SHEET_PROPS, STATUS_FILTERS } from "./fixtures";
 import { CatalogPage, Row, Section } from "./frame";
@@ -91,6 +92,50 @@ function DialogDemo() {
         </Stack>
       </Dialog>
     </Backdrop>
+  );
+}
+
+const fullDialogTitle = "确认撤销访问权限";
+function FullDialogContents() {
+  return <Text variant="prose">所选账号将无法继续访问。</Text>;
+}
+function fullDialogFooter(close: () => void) {
+  return (
+    <>
+      <Button variant="ghost" onClick={close}>
+        取消
+      </Button>
+      <Button variant="danger-solid" onClick={close}>
+        撤销访问权限
+      </Button>
+    </>
+  );
+}
+function FullDialogDemo() {
+  const [open, setOpen] = useState(true);
+  return (
+    <Backdrop label={fullDialogTitle} onOpen={() => setOpen(true)}>
+      <Dialog
+        open={open}
+        onOpenChange={setOpen}
+        title={fullDialogTitle}
+        compactForm="fullscreen"
+        danger
+        initialFocus="cancel"
+        footer={fullDialogFooter(() => setOpen(false))}
+      >
+        <FullDialogContents />
+      </Dialog>
+    </Backdrop>
+  );
+}
+function fullDialogBlocks() {
+  return (
+    <RefBlock id="dialog-compact-fullscreen" width={390} height={844} pad={false}>
+      <FullscreenDialogReference title={fullDialogTitle} footer={fullDialogFooter(noop)}>
+        <FullDialogContents />
+      </FullscreenDialogReference>
+    </RefBlock>
   );
 }
 
@@ -260,6 +305,7 @@ function actionSheetBlocks(): ReactNode {
 }
 
 export const SHEET_BLOCKS = {
+  dialog: fullDialogBlocks,
   sheet: sheetBlocks,
   "action-sheet": actionSheetBlocks,
 } as const;
@@ -401,6 +447,8 @@ export function OverlayCatalog({ route }: { route: OverlayRoute }) {
   switch (route) {
     case "overlays/dialog":
       return <DialogDemo />;
+    case "overlays/dialog-fullscreen":
+      return <FullDialogDemo />;
     case "overlays/danger":
       return <DangerDemo />;
     case "overlays/sheet":

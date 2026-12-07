@@ -42,13 +42,30 @@ type ContinuationScope = {
 };
 type Continuation = { search: string; draft?: unknown };
 
+function pruneReauthContinuations(now: number): void {
+  for (let index = sessionStorage.length - 1; index >= 0; index--) {
+    const key = sessionStorage.key(index);
+    if (key === null || !key.startsWith(CONTINUATION_PREFIX)) continue;
+    const raw = sessionStorage.getItem(key);
+    let expiresAt: unknown;
+    try {
+      expiresAt = raw === null ? undefined : JSON.parse(raw)?.expiresAt;
+    } catch {
+      expiresAt = undefined;
+    }
+    if (typeof expiresAt !== "number" || expiresAt <= now) sessionStorage.removeItem(key);
+  }
+}
+
 /** Keeps the original request in this tab and sends only a short callback URL to the kernel. */
 export function saveReauthContinuation(scope: ContinuationScope, continuation: Continuation) {
+  const now = Date.now();
+  pruneReauthContinuations(now);
   const id = crypto.randomUUID();
   const key = CONTINUATION_PREFIX + id;
   sessionStorage.setItem(
     key,
-    JSON.stringify({ ...scope, ...continuation, expiresAt: Date.now() + CONTINUATION_MAX_AGE_MS }),
+    JSON.stringify({ ...scope, ...continuation, expiresAt: now + CONTINUATION_MAX_AGE_MS }),
   );
   return {
     returnTo: `${scope.path}?reauthAttempt=${id}`,
@@ -67,6 +84,8 @@ export function takeReauthContinuation(
   scope: ContinuationScope,
 ): Continuation | undefined {
   try {
+    const now = Date.now();
+    pruneReauthContinuations(now);
     const key = CONTINUATION_PREFIX + id;
     const raw = sessionStorage.getItem(key);
     if (raw === null) return undefined;
@@ -78,9 +97,7 @@ export function takeReauthContinuation(
       state?.accountId !== scope.accountId ||
       state.path !== scope.path ||
       state.orgId !== scope.orgId ||
-      typeof state.search !== "string" ||
-      typeof state.expiresAt !== "number" ||
-      state.expiresAt <= Date.now()
+      typeof state.search !== "string"
     ) {
       return undefined;
     }

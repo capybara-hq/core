@@ -283,6 +283,12 @@ function listRoutes(extensions: View[], items: View[] = [catalogItem()]) {
     "GET /api/v1/admin/extensions": () => json(200, { extensions, drainSeconds: 30 }),
     ...Object.fromEntries(
       extensions.map((v) => [
+        `GET /api/v1/admin/extension-permissions/${String(v.name)}/kills`,
+        () => json(200, { kills: [] }),
+      ]),
+    ),
+    ...Object.fromEntries(
+      extensions.map((v) => [
         `GET /api/v1/admin/extensions/${String(v.name)}/guides`,
         () => json(200, { guides: [] }),
       ]),
@@ -1134,6 +1140,7 @@ describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own
           hasIcon: false,
         }),
       "GET /api/v1/admin/extension-permissions": () => json(200, inventory),
+      "GET /api/v1/admin/extension-permissions/crm-ext/kills": () => json(200, { kills: [] }),
       "GET /api/v1/admin/extensions": () =>
         json(200, { extensions: opts.extensions ?? [own], drainSeconds: 30 }),
       "GET /api/v1/admin/extensions/crm-ext": () => json(200, own),
@@ -1572,6 +1579,8 @@ function detailRoutes(
     "GET /api/v1/admin/extension-permissions": () =>
       json(200, { entries: [], missingRequired: [] }),
     // the detail page reads the deployment config on the server too
+    [`GET /api/v1/admin/extension-permissions/${String(view.name)}/kills`]: () =>
+      json(200, { kills: [] }),
     [`GET /api/v1/admin/extensions/${String(view.name)}/guides`]: () => json(200, { guides: [] }),
     [`GET /api/v1/admin/extensions/${String(view.name)}/config`]: () =>
       json(200, {
