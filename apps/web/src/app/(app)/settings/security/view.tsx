@@ -216,7 +216,13 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
           </Stack>
         ),
     },
-    { key: "source", header: t("source"), compact: "meta", cell: (row) => t(row.source) },
+    {
+      key: "source",
+      header: t("source"),
+      fit: true,
+      compact: "meta",
+      cell: (row) => t(row.source),
+    },
     {
       key: "policy",
       header: t("policy"),

@@ -56,6 +56,22 @@ for (const [locale, messages] of [
           ).toBeVisible();
         }
         if (surface === "org-security") {
+          if (width >= 768) {
+            const sources = page.getByRole("cell", {
+              name: messages.orgSecurity.extension,
+              exact: true,
+            });
+            await expect(sources).toHaveCount(states.length);
+            for (const source of await sources.all()) {
+              await expect
+                .poll(() =>
+                  source
+                    .locator(".cb-table-cell")
+                    .evaluate((element) => element.scrollWidth - element.clientWidth),
+                )
+                .toBeLessThanOrEqual(0);
+            }
+          }
           for (const [tool] of states) {
             for (const policy of [
               messages.orgSecurity.policy,
