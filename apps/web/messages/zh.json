@@ -4957,6 +4957,7 @@
         "accountCreated": "创建了账号",
         "accountUpdated": "修改了账号",
         "accountProfileUpdated": "修改了个人资料",
+        "accountReauthenticated": "尝试重新验证身份",
         "accountTokenCreated": "创建了个人访问令牌",
         "accountTokenRevoked": "撤销了个人访问令牌",
         "erasureExternalVerified": "已核验清除请求的外部清理情况",
