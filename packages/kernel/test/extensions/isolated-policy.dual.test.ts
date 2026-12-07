@@ -49,14 +49,19 @@ it("both replicas enforce an approved policy through startup, reclassification a
   try {
     const trusted = await lifePkg({ name, version: "1.0.0", policy: true });
     const isolated = await lifePkg({ name, version: "2.0.0", policy: true });
-    const install = async (artifact: Uint8Array) =>
+    const install = async (
+      artifact: Uint8Array,
+      host: "available" | "not_configured" = "not_configured",
+    ) =>
       asPlatform("test deployment policy installs", async () => {
         const review = await cli.installs.ingest(null, artifact, { source: "file", ref: "policy" });
         await cli.ops.install(name, review.sha256, null);
         // admission reads the revision's own grant
-        await grantPackageRevision(cli.app as never, artifact, { host: "not_configured" });
+        await grantPackageRevision(cli.app as never, artifact, { host });
       });
-    await install(isolated);
+    // the isolated revision was reviewed on a host with isolation: on this host (no isolation) its
+    // grant does not cover host.no-isolation, so it waits for a review and its policy fails closed
+    await install(isolated, "available");
     await asPlatform("test deployment policy enablement", () => cli.ops.enable(name, null));
     await db.insertInto("orgs").values({ id: orgId, name: "Policy org", slug: "policy" }).execute();
     await withOrgScope(orgId, () =>

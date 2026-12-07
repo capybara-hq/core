@@ -23,6 +23,12 @@ import { pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
 
 vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
+// the supervisor is ready on both replicas: an isolated revision is placed in a lane (a failing
+// one would leave it unavailable there, plan task 1.5a)
+vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
+  ...(await original<typeof import("../../src/extensions/isolated/sandbox.js")>()),
+  probeExtensionSandboxChecks: async () => ({ ok: true }),
+}));
 
 it("bounds a missed revocation and an epoch outage to 5 s on the sibling, and keeps other orgs serving", async () => {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);

@@ -5498,6 +5498,7 @@
           "setup_failed": "Extension setup failed",
           "migration_failed": "Extension migration failed",
           "grant_unavailable": "The revision's grant could not be read; retried at the next convergence",
+          "isolation_unavailable": "This replica's isolation supervisor is failing; the extension runs on the replicas where it is ready",
           "db_login": "Database login not ready"
         },
         "converging": "The replicas are switching to the new state; the page refreshes by itself",

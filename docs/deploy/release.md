@@ -366,6 +366,13 @@ When the enforcing release ships (plan row 1.5a), add:
   `ctx.queue`, `ctx.outbox`): from this release an undeclared one is refused. The plugins release
   with those declarations (checked by `capybara-plugin check`) and its pin bump land first.
 
+- Placement follows the execution decision (plan row 1.5a, part 2b). Before deploying, read each
+  replica's placement on the old image (the query in
+  `docs/superpowers/plans/2026-12-07-1.5a-2b-tier-impact.md`): a revision `pending_review` stops
+  serving until it is reviewed again, one `unavailable` stops serving on that replica while its
+  supervisor fails, and revisions with nothing forcing full access move into isolated lanes. Say
+  in the release notes that losing isolation later strands isolated revisions as pending review
+  until a new review on that host.
 - Verify the supervisor before moving traffic to isolated revisions. A deliberately
   non-isolated host needs a grant covering `host.no-isolation` for each in-process revision.
   A configured but failing supervisor fails closed. Drain to isolation and retire the host

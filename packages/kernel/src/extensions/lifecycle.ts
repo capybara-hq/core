@@ -10,6 +10,7 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { LockedInterval } from "../infra/schedule/locked-interval.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import type { HostIsolation } from "./execution-realm.js";
 import { ExtensionHost } from "./host.js";
 import { ExtensionInstalls } from "./installs.js";
 import type { IsolatedRevocation } from "./isolated/authorization.js";
@@ -217,6 +218,10 @@ export class ExtensionLifecycle {
 
   /** The first convergence on this replica checked host-reason retirement. */
   private retirementChecked = false;
+  /** The first run probed the isolation supervisor (later ones probe once per period). */
+  private probed = false;
+  /** The supervisor's state the last probe saw (what retirement and placement follow). */
+  private probedIsolation: HostIsolation | undefined;
   /** Consecutive readiness probes this replica saw `available` (reset by any other result). */
   private readyStreak = 0;
 
@@ -235,7 +240,8 @@ export class ExtensionLifecycle {
     // the first convergence and then every periodic one: a probe is a request to the Engine
     this.retirementChecked = true;
     try {
-      if ((await this.host.probeIsolation()) !== "available") {
+      // the state probed for this period's convergence ({@link run})
+      if (this.probedIsolation !== "available") {
         this.readyStreak = 0;
         return;
       }
@@ -276,6 +282,15 @@ export class ExtensionLifecycle {
     });
     // the isolation row too: a long convergence must not let it go stale (1.4j)
     await this.recordIsolation();
+    // the supervisor's state the placement follows (plan task 1.5a): probed once per period, before
+    // the convergence places isolated revisions (the load probed it for the first one)
+    if (reason === "periodic" || !this.probed) {
+      this.probed = true;
+      this.probedIsolation = await this.host.probeIsolation().catch((err: unknown) => {
+        this.log.error("Could not probe the isolation supervisor", { err });
+        return "failing" as const;
+      });
+    }
     try {
       await this.host.converge();
     } catch (err) {
