@@ -639,7 +639,6 @@ export const GRANT_UNAVAILABLE = "grant_unavailable";
  * (plan task 1.5a). It fails closed on this replica only: never an in-process fallback, and the
  * replicas whose supervisor is ready keep serving it.
  */
-export { ISOLATION_UNAVAILABLE } from "./sources.js";
 
 /** The pending detail of a revision whose grant does not cover what its realms force. */
 function pendingReviewDetail(placement: RevisionPlacement): string {
@@ -1815,7 +1814,7 @@ export class ExtensionHost {
       if (this.unavailableLogged.has(name)) continue;
       this.log.error(
         "isolation supervisor failing: this replica does not serve an extension that runs isolated",
-        { plugin: name, host },
+        { plugin: name, host, replica: replicaReportId(this.status.replicaId) },
       );
     }
     this.unavailableLogged = new Set(unavailable.keys());

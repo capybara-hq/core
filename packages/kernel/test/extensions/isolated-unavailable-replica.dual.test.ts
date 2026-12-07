@@ -17,10 +17,13 @@ import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdmin } from "../../src/extensions/admin-view.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
-import { ExtensionHost, ISOLATION_UNAVAILABLE } from "../../src/extensions/host.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import { IsolationStatusReader } from "../../src/extensions/isolated/status.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
+import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
+import { ISOLATION_UNAVAILABLE } from "../../src/extensions/sources.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
@@ -282,7 +285,14 @@ it("unloads a running isolated revision when the supervisor fails, and loads it 
       expect.objectContaining({ msg: UNAVAILABLE_LOG, plugin: r.name }),
     );
 
-    // ready again: the next period loads it isolated again (a new isolated setup)
+    const report = await asPlatform("read the isolation report", () =>
+      app?.get(IsolationStatusReader).replicas(),
+    );
+    expect(report?.paused).toMatchObject([{ plugin: r.name, serving: "none" }]);
+    expect(report?.replicas).toMatchObject([{ failedCheck: "engine_runtime" }]);
+    expect(JSON.stringify(report)).not.toContain("the Engine does not answer");
+
+    // Ready again: the next period loads it isolated again (a new isolated setup).
     supervisor.ready = true;
     await lifecycle.reconcile("periodic");
     expect(host.current(r.name)).toBeDefined();
@@ -452,11 +462,29 @@ it("delays a trigger event only for a confirmed isolation refusal of an authoriz
       return { eventId, jobId: triggerDispatchJobId(eventId) };
     };
 
+    const localSourceReason = () =>
+      withOrgScope(r.orgId, () =>
+        appA.get(ExtensionPointDefaults).triggerSourceIsolationReason(r.orgId, name),
+      );
+    await expect(localSourceReason()).resolves.toBe(
+      "This replica's isolation supervisor is unavailable",
+    );
+
+    const claimOnce = async (jobId: string) => {
+      const onActive = (job: { id?: string }) => {
+        if (job.id === jobId) void degraded.pause(true);
+      };
+      degraded.on("active", onActive);
+      try {
+        degraded.resume();
+        await vi.waitFor(async () => expect(await queue.getJobState(jobId)).toBe("delayed"));
+        await degraded.pause();
+      } finally {
+        degraded.off("active", onActive);
+      }
+    };
     const delayed = await enqueue();
-    degraded.once("active", () => void degraded.pause(true));
-    degraded.resume();
-    await vi.waitFor(async () => expect(await queue.getJobState(delayed.jobId)).toBe("delayed"));
-    await degraded.pause();
+    await claimOnce(delayed.jobId);
     expect(await stateOf(delayed.eventId)).toBe("pending");
     expect((await queue.getJob(delayed.jobId))?.attemptsMade).toBe(0);
     expect(events).not.toHaveBeenCalled();
@@ -474,12 +502,7 @@ it("delays a trigger event only for a confirmed isolation refusal of an authoriz
     await degraded.pause();
 
     const previouslyDelayed = await enqueue();
-    degraded.once("active", () => void degraded.pause(true));
-    degraded.resume();
-    await vi.waitFor(async () =>
-      expect(await queue.getJobState(previouslyDelayed.jobId)).toBe("delayed"),
-    );
-    await degraded.pause();
+    await claimOnce(previouslyDelayed.jobId);
     await r.db
       .updateTable("trigger_events")
       .set({ created_at: sql<Date>`now() - interval '2 minutes'` })
@@ -510,6 +533,7 @@ it("delays a trigger event only for a confirmed isolation refusal of an authoriz
         .where("replica_id", "=", local)
         .execute();
     await setLocalReason("config");
+    await expect(localSourceReason()).resolves.toBeUndefined();
     const ordinary = await enqueue();
     degraded.resume();
     await vi.waitFor(async () => expect(await stateOf(ordinary.eventId)).toBe("undelivered"));
@@ -526,6 +550,7 @@ it("delays a trigger event only for a confirmed isolation refusal of an authoriz
     await asPlatform("revoke the isolated source's grant", () =>
       appA.get(ExtensionRevisionGrants).revoke({ plugin: name, version, sha512 }, null),
     );
+    await expect(localSourceReason()).resolves.toBeUndefined();
     const revoked = await enqueue();
     degraded.resume();
     await vi.waitFor(async () => expect(await stateOf(revoked.eventId)).toBe("undelivered"));

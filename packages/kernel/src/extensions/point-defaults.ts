@@ -1,4 +1,4 @@
-import { EXTENSION_POINTS } from "@capybara-hq/plugin-sdk";
+import { EXTENSION_POINTS, TRIGGER_SOURCE_EXTENSION_POINT } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
@@ -11,6 +11,12 @@ import { enabledExtensionsQuery, isExtensionEnabled } from "./enabled.js";
 import { OrgExtensionConfigs } from "./org-config.js";
 import { type Candidate, ExtensionPointServing, type PointProvider } from "./point-serving.js";
 import { ExtensionRegistry } from "./registry.js";
+import {
+  ISOLATION_UNAVAILABLE,
+  ISOLATION_UNAVAILABLE_MESSAGE,
+  ReplicaStatusStore,
+  replicaReportId,
+} from "./sources.js";
 
 /**
  * The outcome of {@link ExtensionPointDefaults.resolve}: the provider with its effective deployment
@@ -63,6 +69,7 @@ export class ExtensionPointDefaults {
     @Inject(ExtensionPointServing)
     private readonly serving: Pick<ExtensionPointServing, "evaluate" | "serves" | "providerOf">,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
+    @Inject(ReplicaStatusStore) private readonly replicas: ReplicaStatusStore,
   ) {}
 
   /**
@@ -108,6 +115,23 @@ export class ExtensionPointDefaults {
       })),
       failed,
     };
+  }
+
+  /** Explains local isolation refusal for a known, currently authorized trigger-source provider. */
+  async triggerSourceIsolationReason(orgId: string, plugin: string): Promise<string | undefined> {
+    if (this.registry.list("trigger-source").some((e) => e.plugin === plugin)) return;
+    if (
+      !(await this.replicas
+        .isolationRefusesKey(plugin, `provides:${TRIGGER_SOURCE_EXTENSION_POINT}`, orgId)
+        .catch(() => false))
+    )
+      return;
+    this.log.warn("Trigger source unavailable on a replica without isolation", {
+      plugin,
+      replica: replicaReportId(this.replicas.replicaId),
+      reason: ISOLATION_UNAVAILABLE,
+    });
+    return ISOLATION_UNAVAILABLE_MESSAGE;
   }
 
   /** Every `org-default` point with its candidates, stored default and effective provider. */
