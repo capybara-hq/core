@@ -81,7 +81,7 @@ only for known, reviewed keys. [Current permission expansion](../../../packages/
 | --- | --- | --- |
 | Informational | Narrow, bounded presentation or probes. Show and record them in the approval. | Named schema views, sanitized CSS and themes, read-only setup checks. Show the rendered slot or probe target and audience. |
 | Standard | Scoped data or work. | Named tools and query/action IDs, own DB tables and migrations, namespaced KV/bus/queue/locks, storage prefixes and operations, durable inbox/trigger/outbox actions, `people.read`, agent and conversation metadata, purpose-scoped model calls. |
-| Sensitive | Private data, external side effects or security decisions. Show a specific risk sentence. | Rich identity fields, conversation content, personal credential use, secret reference or raw reads, network origins and private endpoints, HTTP method/path/audience, embeds, policy mounts, observe mounts on `model.request`, `model.response`, `tool.preExecute` and `tool.postExecute`, device or site access, model usage with sensitive input, risky migration operations. |
+| Sensitive | Private data, external side effects or security decisions. Show a specific risk sentence. | Rich identity fields, conversation content, personal credential use, secret reference or raw reads, network origins and private endpoints, HTTP method/path/audience, embeds, policy mounts, observe mounts on `model.request`, `model.response`, `tool.preExecute` and `tool.postExecute`, device or site access, model usage with sensitive input, risky migration operations, silent tool invocation (`permissions.tools.silent:<name>`, [amendment](2026-12-07-tool-silent-invocation-permission-design.md)). |
 | Custodian | The provider inherently sees or controls the resource it serves. | Provided point or `dialIn`, eligible orgs and the inherent data or authority listed below. Storage, model, channel, device, identity, directory and conversation providers can process sensitive records despite isolation. |
 | Full access | Host privileges in a named realm. Separate affirmative confirmation. | Kernel-generated `execution.full-access` for the reviewed server, browser or device realm, with the forcing keys, purposes and exact revision. Include `host.no-isolation` when applicable. Examples include `client.inPage`, `fullAccess.rawEgress` and an unsupported provider contract. |
 
@@ -674,7 +674,10 @@ in the same train.
 
 ### Tools, jobs, storage and durable effects
 
-Tools see their verified call context and inputs. Workers see jobs for their declared
+Tools see their verified call context and inputs. A tool runs without asking the person only
+under a granted `permissions.tools.silent:<name>` key, in both tiers; otherwise its default is
+`ask` ([silent tool invocation](2026-12-07-tool-silent-invocation-permission-design.md)). Workers
+see jobs for their declared
 namespace. Setup checks receive approved read-only probe data without member tokens or
 database writes. `ctx.storage` uses scoped prefixes. The kernel owns trigger and inbox identity
 and idempotency, and the delivery-time review still applies. Extensions never join a kernel
