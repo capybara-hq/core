@@ -1,3 +1,5 @@
+import { CAPABILITY_ROUTES } from "./capability-prototype-data";
+
 /**
  * `/dev/ui` 目录页的路由表（纯数据：服务端页面、jsdom 单测与 Playwright 截图共用，不得引入 React 组件）。
  * 模板路由与 `PAGE_TEMPLATES` 一一对应（单测核对），名称为组件名去掉 `Page` 后的 kebab 形式。
@@ -36,6 +38,7 @@ export const OVERLAY_ROUTES = [
  * `visual/schedules-calendar.spec.ts`), so they are not catalog routes.
  */
 export const PAGE_ROUTES = [
+  ...CAPABILITY_ROUTES.map((view) => `pages/proto-cap-${view}` as const),
   "pages/admin-overview",
   "pages/admin-overview-isolation-available",
   "pages/admin-overview-isolation-failing",
