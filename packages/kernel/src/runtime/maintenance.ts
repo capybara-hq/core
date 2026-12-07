@@ -1,6 +1,6 @@
 import { OnWorkerEvent, WorkerHost } from "@nestjs/bullmq";
 import { Inject, Injectable, Module } from "@nestjs/common";
-import type { Job, Worker } from "bullmq";
+import { DelayedError, type Job, type Worker } from "bullmq";
 import { EventCoalescer } from "../automations/events/coalesce.js";
 import { TriggerDispatcher, TriggerDispatchModule } from "../automations/events/dispatcher.js";
 import { AutomationFireModule, AutomationFirer } from "../automations/fire.js";
@@ -356,12 +356,23 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         await this.automations.settle(job.data as AutomationSettleJobData);
         return;
       // one stored trigger event's routing to the automations it fires (collaboration spec §4.2)
-      case TRIGGER_DISPATCH_JOB:
-        await this.triggers.dispatch(job.data as TriggerDispatchJobData, {
-          // a source that never answers leaves the event undelivered on the last attempt
+      case TRIGGER_DISPATCH_JOB: {
+        const data = job.data as TriggerDispatchJobData;
+        const dispatch = await this.triggers.dispatch(data, {
+          // A source that never answers leaves the event undelivered on the last attempt.
           finalAttempt: job.attemptsMade + 1 >= (job.opts?.attempts ?? 1),
         });
+        if (dispatch !== undefined) {
+          if (token === undefined)
+            throw new Error("Delaying a trigger job requires its worker lock");
+          if (data.waitingForIsolation !== true) {
+            await job.updateData({ ...data, waitingForIsolation: true });
+          }
+          await job.moveToDelayed(dispatch.deferUntil, token);
+          throw new DelayedError();
+        }
         return;
+      }
       // one coalescing window of an event automation's events for one subject (spec §4.7)
       case AUTOMATION_COALESCE_JOB:
         await this.coalescer.flush(job.data as AutomationCoalesceJobData);
@@ -440,6 +451,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
 
   @OnWorkerEvent("failed")
   failed(job: Job | undefined, err: Error): void {
+    if (err instanceof DelayedError) return;
     this.log.error("maintenance job failed", { name: job?.name, jobId: job?.id, err });
   }
 

@@ -4629,6 +4629,10 @@
         "lastChecked": "最近检查",
         "replicaFailure": "副本 {replica} · {check}",
         "paused": "已暂停的插件",
+        "serving": {
+          "none": "当前没有副本在运行此扩展。",
+          "unknown": "目前没有近期的副本报告可确认扩展正在运行。"
+        },
         "pausedPlugin": "{plugin} {version} · {replicas}",
         "postgres": "若 PostgreSQL 在 Compose 部署之外运行，请添加 {external}。若使用随部署提供的 PostgreSQL，请添加 {bundled}。",
         "preflight": "宿主机预检"
@@ -5470,6 +5474,10 @@
           "disabled": "停用",
           "always": "始终启用"
         },
+        "serving": {
+          "none": "当前没有副本在运行此扩展。",
+          "unknown": "目前没有近期的副本报告可确认扩展正在运行。"
+        },
         "replicasTitle": "各副本状态",
         "replicaColumns": {
           "replica": "副本",
@@ -5493,7 +5501,7 @@
           "setup_failed": "扩展初始化失败",
           "migration_failed": "扩展迁移失败",
           "grant_unavailable": "暂时读不到该版本的授权，下次收敛时重试",
-          "isolation_unavailable": "本副本的隔离检查失败；该扩展在隔离可用的副本上运行",
+          "isolation_unavailable": "此副本的隔离监督器不可用",
           "db_login": "数据库登录尚未就绪"
         },
         "converging": "各副本正在切换到新的状态，页面会自动刷新",

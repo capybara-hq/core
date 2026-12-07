@@ -320,15 +320,15 @@ export interface ReplicaIsolation {
   replicaId: string;
   /** `not_configured`: this replica runs without the supervisor (a mixed configuration). */
   state: "available" | "failing" | "not_configured";
-  /** The first check that failed (`failing` only); `message` is the kernel's English text. */
+  /** The first check that failed (`failing` only). */
   failedCheck: IsolationCheck | null;
-  message: string | null;
   /** When its last probe ran; null when not configured. */
   probedAt: string | null;
 }
 
 /** A plugin a failing supervisor keeps from running (it would run isolated). */
 export interface IsolationPausedPlugin {
+  serving: import("./sources.js").ReplicaServing;
   plugin: string;
   version: string;
   /** The replicas where it is paused. */

@@ -2,13 +2,14 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
+import { freshReplica, replicaStaleSeconds } from "../approved-permissions.js";
 import type { HostIsolation } from "../execution-realm.js";
-import { STALE_RECONCILE_PERIODS } from "../lifecycle-topics.js";
 import type {
   IsolationPausedPlugin,
   PermissionReplicaPlacement,
   ReplicaIsolation,
 } from "../permissions.schemas.js";
+import { replicaReportId, replicaServing } from "../sources.js";
 import type { SandboxProbe } from "./sandbox.js";
 import type { RevisionPlacement } from "./tier.js";
 
@@ -53,7 +54,7 @@ export class ReplicaIsolationStore {
           ? ("available" as const)
           : ("failing" as const),
       failed_check: probe && !probe.result.ok ? probe.result.check : null,
-      message: probe && !probe.result.ok ? probe.result.message : null,
+      message: null,
       placement: JSON.stringify(record.placement.map(placementRow)),
       http_replica_id: this.httpReplicaId(),
       probed_at: probe?.at ?? null,
@@ -134,12 +135,11 @@ export class IsolationStatusReader {
   }
 
   private async rows() {
-    const staleSeconds =
-      STALE_RECONCILE_PERIODS * this.config.get().extensionHost.reconcileIntervalSeconds;
+    const staleSeconds = replicaStaleSeconds(this.config.get());
     return this.kdb.db
       .selectFrom("extension_replica_isolation")
-      .selectAll()
-      .where("heartbeat_at", ">", sql<Date>`now() - make_interval(secs => ${staleSeconds})`)
+      .select(["replica_id", "state", "failed_check", "probed_at", "placement"])
+      .where((eb) => freshReplica(eb, "extension_replica_isolation", staleSeconds))
       .orderBy("replica_id")
       .execute();
   }
@@ -192,28 +192,42 @@ export class IsolationStatusReader {
     if (!this.deploymentConfigured(rows)) {
       return { state: "not_configured", replicas: [], paused: [] };
     }
-    const paused = new Map<string, IsolationPausedPlugin>();
+    const paused = new Map<string, Omit<IsolationPausedPlugin, "serving">>();
     for (const row of rows) {
       for (const e of placementsOf(row.placement)) {
         if (e.placement !== "unavailable") continue;
         const key = `${e.plugin}@${e.version}`;
         const entry = paused.get(key) ?? { plugin: e.plugin, version: e.version, replicas: [] };
-        entry.replicas.push(row.replica_id);
+        entry.replicas.push(replicaReportId(row.replica_id));
         paused.set(key, entry);
       }
     }
+    const plugins = [...new Set([...paused.values()].map((p) => p.plugin))];
+    const reports =
+      plugins.length === 0
+        ? []
+        : await this.kdb.db
+            .selectFrom("extension_replica_status as r")
+            .select(["r.plugin", "r.state", "r.serving_sha512"])
+            .where("r.plugin", "in", plugins)
+            .where((eb) => freshReplica(eb, "r", replicaStaleSeconds(this.config.get())))
+            .execute();
     return {
       state: deploymentOf(rows),
       replicas: rows.map((row) => ({
-        replicaId: row.replica_id,
+        replicaId: replicaReportId(row.replica_id),
         state: row.state,
         failedCheck: row.failed_check,
-        message: row.message,
         probedAt: row.probed_at?.toISOString() ?? null,
       })),
-      paused: [...paused.values()].sort((a, b) =>
-        a.plugin === b.plugin ? (a.version < b.version ? -1 : 1) : a.plugin < b.plugin ? -1 : 1,
-      ),
+      paused: [...paused.values()]
+        .map((p) => ({
+          ...p,
+          serving: replicaServing(reports.filter((r) => r.plugin === p.plugin)),
+        }))
+        .sort((a, b) =>
+          a.plugin === b.plugin ? (a.version < b.version ? -1 : 1) : a.plugin < b.plugin ? -1 : 1,
+        ),
     };
   }
 
@@ -226,7 +240,7 @@ export class IsolationStatusReader {
       for (const e of placementsOf(row.placement)) {
         const { plugin, ...placement } = e;
         const list = out.get(plugin) ?? [];
-        list.push({ replicaId: row.replica_id, ...placement });
+        list.push({ replicaId: replicaReportId(row.replica_id), ...placement });
         out.set(plugin, list);
       }
     }

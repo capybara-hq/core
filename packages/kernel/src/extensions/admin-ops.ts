@@ -1267,6 +1267,7 @@ function fallbackView(
         ? null
         : { version: known.version, sha256: known.sha256, state: known.state },
     replicas: [],
+    serving: "unknown",
     permissions: [],
     added: [],
     addedItems: [],

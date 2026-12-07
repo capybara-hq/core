@@ -15,7 +15,7 @@ import { BootstrapFailedError, BootstrapService } from "../../src/extensions/boo
 import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
-import { ReplicaStatusStore } from "../../src/extensions/sources.js";
+import { ReplicaStatusStore, replicaReportId } from "../../src/extensions/sources.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
@@ -301,7 +301,10 @@ describe("single-provider extension points: one enabled provider", () => {
         const v = await view("sbx-a");
         return ids.every((id) =>
           v.replicas.some(
-            (r) => r.replicaId === id && r.state === "pending" && r.reason === "conflict",
+            (r) =>
+              r.replicaId === replicaReportId(id) &&
+              r.state === "pending" &&
+              r.reason === "conflict",
           ),
         );
       },

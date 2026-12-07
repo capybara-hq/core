@@ -870,14 +870,22 @@ function Replicas({ extension: p }: { extension: AdminExtension }) {
     const status = REPLICA_STATUS[r.state];
     return status !== undefined ? t(`status.${status}`) : r.state;
   };
-  if (p.replicas.length === 0) return null;
+  const servingIssue =
+    p.desired?.state !== "disabled" && p.serving !== undefined && p.serving !== "serving"
+      ? p.serving
+      : undefined;
+  if (p.replicas.length === 0 && servingIssue === undefined) return null;
   const versionsDiffer = p.replicas.some(
     (r) => r.version !== p.version || Boolean(r.servingVersion),
   );
   const trouble =
     versionsDiffer || p.replicas.some((r) => r.state === "failed" || r.state === "pending");
   return (
-    <Disclosure summary={t("detail.replicasTitle")} defaultOpen={trouble}>
+    <Disclosure
+      summary={t("detail.replicasTitle")}
+      defaultOpen={trouble || servingIssue !== undefined}
+    >
+      {servingIssue !== undefined && <Text tone="warn">{t(`detail.serving.${servingIssue}`)}</Text>}
       <ItemList label={t("detail.replicasTitle")}>
         {p.replicas.map((r) => {
           const reason = reasonText(r.reason);

@@ -3,9 +3,14 @@ import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { TriggerSource } from "@capybara-hq/plugin-sdk";
 import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import { getQueueToken } from "@nestjs/bullmq";
+import type { Queue } from "bullmq";
+import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
+import { TRIGGER_DISPATCH_JOB, triggerDispatchJobId } from "../../src/automations/job-ids.js";
 import { ClientBuilds } from "../../src/client/client-builds.service.js";
 import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
@@ -15,9 +20,12 @@ import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost, ISOLATION_UNAVAILABLE } from "../../src/extensions/host.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
+import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
+import { MaintenanceProcessor } from "../../src/runtime/maintenance.js";
+import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { PrefixedStorage } from "../../src/storage/storage.service.js";
 import { clientPlugin } from "../client/client-env.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
@@ -46,6 +54,7 @@ async function startIsolatedReplicas(o: {
   /** The package to run (default: a plain server extension) and the plugin name. */
   bytes?: Uint8Array;
   name?: string;
+  source?: TriggerSource;
 }) {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-isolated-replicas-"));
@@ -65,7 +74,7 @@ async function startIsolatedReplicas(o: {
     {
       extensions: [],
       extensionPermissions: { autoApprove: false },
-      roles: ["api"],
+      roles: o.source === undefined ? ["api"] : ["api", "worker"],
       extensionHost: {
         dir: join(root, "cache"),
         isolation: {
@@ -91,7 +100,8 @@ async function startIsolatedReplicas(o: {
   });
   vi.mocked(isolatedRevision).mockImplementation(async ({ manifest, authorize }) => ({
     ...manifest,
-    setup() {
+    setup(ctx) {
+      if (o.source) ctx.provide("trigger-source@1", o.source);
       served.push({
         replica: starting,
         call: async () => {
@@ -158,6 +168,7 @@ async function startIsolatedReplicas(o: {
           { signals: new EventEmitter() },
         ),
       );
+      if (o.source) await apps[replica]?.get(MaintenanceProcessor).worker.pause();
     }
   } catch (err) {
     await close();
@@ -177,7 +188,7 @@ async function startIsolatedReplicas(o: {
     asPlatform("grant the revision", () =>
       grantPackageRevision(cli.app as never, bytes, { host: "available" }),
     );
-  return { apps, hosts, served, errors, name, install, grant, statusRows, close };
+  return { apps, hosts, served, errors, name, orgId, db, install, grant, statusRows, close };
 }
 
 const UNAVAILABLE_LOG =
@@ -220,7 +231,23 @@ it("fails closed only on the replica whose supervisor fails; the other one serve
     const status = await asPlatform("read the deployment extension status", () =>
       r.apps[1]?.get(ExtensionAdmin).get(r.name),
     );
+    const unavailable = await r.apps[0]
+      ?.getHttpAdapter()
+      .getInstance()
+      .inject({
+        method: "GET",
+        url: `/plugins/${r.name}/test`,
+      });
+    expect(unavailable?.statusCode).toBe(503);
+    expect(unavailable?.json().error).toMatchObject({
+      code: "extension.unavailable",
+      message: "This replica's isolation supervisor is unavailable",
+    });
     expect(status?.status).toBe("degraded");
+    expect(status?.serving).toBe("serving");
+    expect(status?.replicas).toContainEqual(
+      expect.objectContaining({ reason: ISOLATION_UNAVAILABLE, detail: null }),
+    );
     // the placement record of the isolation status page: unavailable on A, isolated on B
     expect(hostA.replicaPlacements().map((e) => [e.plugin, e.placement])).toEqual([
       [r.name, "unavailable"],
@@ -353,6 +380,156 @@ it("never starts an upgrade approved between its grant read and its activation i
     await host.converge();
     expect(host.current(name)?.version).toBe("2.0.0");
     expect(r.served).toHaveLength(1);
+  } finally {
+    await r.close();
+  }
+});
+
+it("delays a trigger event only for a confirmed isolation refusal of an authorized revision", async () => {
+  const name = "isolated-source";
+  const events = vi.fn<TriggerSource["events"]>(() => [
+    {
+      type: "item.created",
+      name: { en: "Item created", zh: "项目已创建" },
+      directed: false,
+      facts: {},
+    },
+  ]);
+  const bytes = await pluginTgz({
+    manifest: { name, version: "1.0.0" },
+    extension: {
+      manifest: { provides: ["trigger-source@1"] },
+      entry: [
+        'import { defineExtension } from "@capybara-hq/plugin-sdk";',
+        "throw new Error('Unexpected host import');",
+        `export default defineExtension({ name: "${name}", version: "1.0.0", sdk: "^0.1.0-rc.0", provides: ["trigger-source@1"], permissions: {}, setup() {} });`,
+      ].join("\n"),
+    },
+  });
+  const r = await startIsolatedReplicas({
+    readiness: [false, true],
+    bytes,
+    name,
+    source: { events, visible: async ({ accountIds }) => accountIds },
+  });
+  try {
+    const [appA, appB] = r.apps;
+    if (!appA || !appB) throw new Error("Both replicas are required");
+    const degraded = appA.get(MaintenanceProcessor).worker;
+    const ready = appB.get(MaintenanceProcessor).worker;
+    const queue = appA.get<Queue>(getQueueToken(MAINTENANCE_QUEUE_NAME));
+    const stateOf = async (id: string) =>
+      (
+        await r.db
+          .selectFrom("trigger_events")
+          .select("state")
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow()
+      ).state;
+    const enqueue = async (older = false) => {
+      const eventId = randomUUID();
+      await r.db
+        .insertInto("trigger_events")
+        .values({
+          id: eventId,
+          org_id: r.orgId,
+          plugin: name,
+          type: "item.created",
+          subject: JSON.stringify({ kind: "item", id: eventId, title: "Item" }),
+          summary: "An item was created.",
+          dedupe_key: eventId,
+          ...(older && { created_at: sql<Date>`now() - interval '2 minutes'` }),
+        })
+        .execute();
+      await queue.add(
+        TRIGGER_DISPATCH_JOB,
+        { orgId: r.orgId, eventId },
+        {
+          jobId: triggerDispatchJobId(eventId),
+          attempts: 1,
+        },
+      );
+      return { eventId, jobId: triggerDispatchJobId(eventId) };
+    };
+
+    const delayed = await enqueue();
+    degraded.once("active", () => void degraded.pause(true));
+    degraded.resume();
+    await vi.waitFor(async () => expect(await queue.getJobState(delayed.jobId)).toBe("delayed"));
+    await degraded.pause();
+    expect(await stateOf(delayed.eventId)).toBe("pending");
+    expect((await queue.getJob(delayed.jobId))?.attemptsMade).toBe(0);
+    expect(events).not.toHaveBeenCalled();
+    const job = await queue.getJob(delayed.jobId);
+    if (!job) throw new Error("The delayed job must still exist");
+    await job.promote();
+    ready.resume();
+    await vi.waitFor(async () => expect(await stateOf(delayed.eventId)).toBe("dispatched"));
+    await ready.pause();
+    expect(events).toHaveBeenCalledTimes(1);
+
+    const expired = await enqueue(true);
+    degraded.resume();
+    await vi.waitFor(async () => expect(await stateOf(expired.eventId)).toBe("undelivered"));
+    await degraded.pause();
+
+    const previouslyDelayed = await enqueue();
+    degraded.once("active", () => void degraded.pause(true));
+    degraded.resume();
+    await vi.waitFor(async () =>
+      expect(await queue.getJobState(previouslyDelayed.jobId)).toBe("delayed"),
+    );
+    await degraded.pause();
+    await r.db
+      .updateTable("trigger_events")
+      .set({ created_at: sql<Date>`now() - interval '2 minutes'` })
+      .where("id", "=", previouslyDelayed.eventId)
+      .execute();
+    const overdue = await queue.getJob(previouslyDelayed.jobId);
+    if (!overdue) throw new Error("The overdue job must still exist");
+    await overdue.promote();
+    ready.resume();
+    await vi.waitFor(async () =>
+      expect(await stateOf(previouslyDelayed.eventId)).toBe("undelivered"),
+    );
+    await ready.pause();
+
+    const local = (
+      await r.db
+        .selectFrom("extension_replica_status")
+        .select("replica_id")
+        .where("plugin", "=", name)
+        .where("reason", "=", ISOLATION_UNAVAILABLE)
+        .executeTakeFirstOrThrow()
+    ).replica_id;
+    const setLocalReason = (reason: string) =>
+      r.db
+        .updateTable("extension_replica_status")
+        .set({ reason })
+        .where("plugin", "=", name)
+        .where("replica_id", "=", local)
+        .execute();
+    await setLocalReason("config");
+    const ordinary = await enqueue();
+    degraded.resume();
+    await vi.waitFor(async () => expect(await stateOf(ordinary.eventId)).toBe("undelivered"));
+    await degraded.pause();
+
+    await setLocalReason(ISOLATION_UNAVAILABLE);
+    const revision = await r.db
+      .selectFrom("extension_packages")
+      .select(["version", "sha512"])
+      .where("name", "=", name)
+      .executeTakeFirstOrThrow();
+    const { sha512, version } = revision;
+    if (!sha512) throw new Error("The archive digest must be recorded");
+    await asPlatform("revoke the isolated source's grant", () =>
+      appA.get(ExtensionRevisionGrants).revoke({ plugin: name, version, sha512 }, null),
+    );
+    const revoked = await enqueue();
+    degraded.resume();
+    await vi.waitFor(async () => expect(await stateOf(revoked.eventId)).toBe("undelivered"));
+    expect(events).toHaveBeenCalledTimes(1);
   } finally {
     await r.close();
   }

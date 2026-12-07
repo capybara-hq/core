@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
@@ -6,6 +6,7 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { approvedInstallServesKey, freshReplica } from "./approved-permissions.js";
 
 /**
  * Where an extension comes from (C15 / C13):
@@ -22,6 +23,24 @@ export type ExtensionSource = "config" | "install";
 /** 副本（进程）id：`<hostname>-<pid>-<6 位随机>`，每个进程唯一（`http.replicaId` 可能跨重启不变或多副本相同）。 */
 export function newReplicaId(): string {
   return `${hostname()}-${process.pid}-${randomBytes(3).toString("hex")}`;
+}
+
+/** A report identifier shared by the status and placement views, without the host or process ID. */
+export function replicaReportId(replicaId: string): string {
+  return createHash("sha256").update(replicaId).digest("hex").slice(0, 16);
+}
+
+export const ISOLATION_UNAVAILABLE = "isolation_unavailable";
+export const ISOLATION_UNAVAILABLE_MESSAGE = "This replica's isolation supervisor is unavailable";
+
+/** A summary of fresh replica reports for one extension. */
+export type ReplicaServing = "serving" | "none" | "unknown";
+
+export function replicaServing(
+  rows: readonly { serving_sha512: string | null; state: string }[],
+): ReplicaServing {
+  if (rows.some((r) => r.state !== "unloaded" && r.serving_sha512 !== null)) return "serving";
+  return rows.length > 0 ? "none" : "unknown";
 }
 
 /**
@@ -86,6 +105,43 @@ export class ReplicaStatusStore {
   /** 打码后截断到 {@link MAX_DETAIL}。 */
   private cleanDetail(detail: string): string {
     return this.log.redact(detail).slice(0, MAX_DETAIL);
+  }
+
+  /** The failed attempt of this process for the currently enabled package, if still current. */
+  async isolationRefusal(plugin: string): Promise<{ sha256: string; version: string } | undefined> {
+    return this.db
+      .selectFrom("extension_replica_status as r")
+      .innerJoin("extension_replica_isolation as iso", "iso.replica_id", "r.replica_id")
+      .innerJoin("extension_installs as i", "i.name", "r.plugin")
+      .select(["i.sha256", "r.version"])
+      .where("r.plugin", "=", plugin)
+      .where("r.replica_id", "=", this.replicaId)
+      .where("r.source", "=", "install")
+      .where("r.state", "=", "pending")
+      .where("r.reason", "=", ISOLATION_UNAVAILABLE)
+      .where("i.desired_state", "=", "enabled")
+      .whereRef("r.sha256", "=", "i.sha256")
+      .where("iso.state", "=", "failing")
+      .where((eb) => freshReplica(eb, "r"))
+      .where((eb) => freshReplica(eb, "iso"))
+      .executeTakeFirst();
+  }
+
+  /** A local isolation refusal for a capability the exact revision is still authorized to serve. */
+  async isolationRefusesKey(plugin: string, key: string, orgId?: string): Promise<boolean> {
+    const refusal = await this.isolationRefusal(plugin);
+    return (
+      refusal !== undefined &&
+      approvedInstallServesKey(
+        this.db.db,
+        {
+          ...refusal,
+          plugin,
+          ...(orgId === undefined ? {} : { orgId }),
+        },
+        key,
+      )
+    );
   }
 
   /** 写入（覆盖）本副本该插件的一行，心跳取当前时间。 */

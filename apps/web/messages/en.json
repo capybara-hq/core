@@ -4641,6 +4641,10 @@
         "lastChecked": "Last checked",
         "replicaFailure": "Replica {replica} · {check}",
         "paused": "Paused plugins",
+        "serving": {
+          "none": "No replica is serving this extension.",
+          "unknown": "No fresh replica report confirms service."
+        },
         "pausedPlugin": "{plugin} {version} · {replicas}",
         "postgres": "For PostgreSQL outside the Compose stack, add {external}. For bundled PostgreSQL, add {bundled}.",
         "preflight": "Host preflight"
@@ -5482,6 +5486,10 @@
           "disabled": "Disabled",
           "always": "Always enabled"
         },
+        "serving": {
+          "none": "No replica is serving this extension.",
+          "unknown": "No fresh replica report confirms service."
+        },
         "replicasTitle": "Replica status",
         "replicaColumns": {
           "replica": "Replica",
@@ -5505,7 +5513,7 @@
           "setup_failed": "Extension setup failed",
           "migration_failed": "Extension migration failed",
           "grant_unavailable": "The revision's grant could not be read; retried at the next convergence",
-          "isolation_unavailable": "This replica's isolation supervisor is failing; the extension runs on the replicas where it is ready",
+          "isolation_unavailable": "This replica’s isolation supervisor is unavailable",
           "db_login": "Database login not ready"
         },
         "converging": "The replicas are switching to the new state; the page refreshes by itself",

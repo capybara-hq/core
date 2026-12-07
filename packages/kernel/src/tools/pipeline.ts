@@ -10,6 +10,7 @@ import {
   type InputRequired,
   type Logger,
   type NetworkBlockedHost,
+  parseToolKey,
   type ServiceBlockedHost,
   type SiteAccessApproval,
   type ToolCallContext,
@@ -67,6 +68,12 @@ import {
   RegistrationWithdrawnError,
 } from "../extensions/inflight.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
+import {
+  ISOLATION_UNAVAILABLE,
+  ISOLATION_UNAVAILABLE_MESSAGE,
+  ReplicaStatusStore,
+  replicaReportId,
+} from "../extensions/sources.js";
 import { audit } from "../identity/audit.js";
 import { sha256Hex } from "../identity/hash.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -1559,6 +1566,7 @@ export class ToolPipeline {
     @Optional()
     @Inject(ExtensionRegistry)
     private readonly extensions?: Pick<ExtensionRegistry, "current">,
+    @Optional() @Inject(ReplicaStatusStore) private readonly replicas?: ReplicaStatusStore,
   ) {
     this.deps = {
       // the builtins that enter a device on the managed operation route (common.ts
@@ -1929,6 +1937,24 @@ export class ToolPipeline {
         resolved.unavailable.find((u) => u.ref === call.name) ??
         resolved.hidden?.find((u) => covers(u.ref));
       if (why) return fail(unavailableText(call.name, why.reason));
+      const parsed = parseToolKey(call.name);
+      const replicas = this.replicas;
+      if (
+        parsed?.kind === "extension" &&
+        replicas &&
+        (await this.sentTools(ctx, true))?.has(call.name) &&
+        (await replicas
+          .isolationRefusesKey(parsed.plugin, `permissions.tools:${parsed.tool}`, ctx.orgId)
+          .catch(() => false))
+      ) {
+        this.deps.log.warn("Plugin tool refused on a replica without isolation", {
+          plugin: parsed.plugin,
+          replica: replicaReportId(replicas.replicaId),
+          reason: ISOLATION_UNAVAILABLE,
+          runId: ctx.runId,
+        });
+        return fail(unavailableText(call.name, ISOLATION_UNAVAILABLE_MESSAGE.toLowerCase()));
+      }
       let keys = resolved.tools.map((t) => t.key);
       // ToolSearch 模式：目录可能很大，只列内置工具与发出本次调用的请求里带了定义的工具
       if (resolved.toolSearch === true) {
@@ -4684,7 +4710,10 @@ export class ToolPipeline {
    * （`assistant_message` 来自最后一次尝试）。该请求不在 ToolSearch 模式（没有 `catalog`，工具全部发送）
    * 或找不到 model_call 时返回 null（不做加载检查）。已加载集合由此从日志得出，不放进程内存。
    */
-  private async sentTools(ctx: ToolStepContext): Promise<Set<string> | null> {
+  private async sentTools(
+    ctx: ToolStepContext,
+    includeFullRequest = false,
+  ): Promise<Set<string> | null> {
     // attempts can reach MAX_STEP_MODEL_CALLS after reactive overflow fix-ups; the assistant_message
     // comes from the last attempt, so scan from the top
     for (let attempt = MAX_STEP_MODEL_CALLS; attempt >= 1; attempt--) {
@@ -4694,7 +4723,9 @@ export class ToolPipeline {
       );
       if (e?.type !== "model_call") continue;
       const { tools, catalog } = e.payload.request;
-      return catalog === undefined ? null : new Set((tools ?? []).map((t) => t.key));
+      return catalog === undefined && !includeFullRequest
+        ? null
+        : new Set((tools ?? []).map((t) => t.key));
     }
     return null;
   }

@@ -8,7 +8,6 @@ interface ReplicaIsolation {
   replicaId: string;
   state: "available" | "failing" | "not_configured";
   failedCheck: IsolationCheck | null;
-  message: string | null;
   probedAt: string | null;
 }
 
@@ -16,6 +15,7 @@ interface PausedPlugin {
   plugin: string;
   version: string;
   replicas: string[];
+  serving: "serving" | "none" | "unknown";
 }
 
 export type AdminIsolationStatus =

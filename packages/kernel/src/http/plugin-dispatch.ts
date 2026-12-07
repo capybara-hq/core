@@ -6,6 +6,7 @@ import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from
 import FindMyWay from "find-my-way";
 import type { Route } from "../ctx/create-ctx.js";
 import { ApiError, ERROR_CODES, errorBody } from "../errors.js";
+import { ISOLATION_UNAVAILABLE, ISOLATION_UNAVAILABLE_MESSAGE } from "../extensions/sources.js";
 import { ACCESS_COOKIE, REFRESH_COOKIE } from "../identity/cookies.js";
 import { bindRequestScope } from "../infra/database/org-scope.js";
 import { codeForStatus, redactPath } from "./error.filter.js";
@@ -46,6 +47,7 @@ export interface PluginRouteTable {
   routes(): Route[];
   revision(): number;
   unavailable(plugin: string): boolean | Promise<boolean>;
+  isolationBlock?(plugin: string): Promise<string | undefined>;
   /**
    * Notified when an extension's routes change: its instance activated, replaced or removed
    * (`instance`, also when `change` is absent), or its current instance withdrew registrations
@@ -194,9 +196,25 @@ export async function registerPluginDispatch(
     }
     const table = getTable();
     if (table && plugin !== undefined && (await table.unavailable(plugin))) {
+      const replica = await table.isolationBlock?.(plugin).catch(() => undefined);
+      if (replica !== undefined) {
+        log.warn("Plugin route refused on a replica without isolation", {
+          plugin,
+          replica,
+          reason: ISOLATION_UNAVAILABLE,
+          requestId: req.id,
+        });
+      }
       return reply
         .code(503)
-        .send(errorBody("extension.unavailable", `Extension ${plugin} is not available right now`));
+        .send(
+          errorBody(
+            "extension.unavailable",
+            replica === undefined
+              ? `Extension ${plugin} is not available right now`
+              : ISOLATION_UNAVAILABLE_MESSAGE,
+          ),
+        );
     }
     const match = table ? routerOf(table).find(req.method, path) : undefined;
     if (!match || catchesOrgMount(match.route, decoded)) {

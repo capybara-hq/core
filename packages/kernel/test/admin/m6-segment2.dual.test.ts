@@ -20,6 +20,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { PLUGIN_UNLOADED_TOOL_ERROR } from "../../src/extensions/inflight.js";
+import { replicaReportId } from "../../src/extensions/sources.js";
 import { fakeSandboxMeta } from "../fixtures/plugins/device-fake/index.js";
 import { approveConfiguredFixture } from "../helpers/approve-configured-fixture.js";
 import { anonymousGuestsFor } from "../helpers/channels.js";
@@ -158,14 +159,17 @@ describe("M6 第二段双副本验收（管理后台与免重启插件生命周�
       (r) => r.state === "loaded" && (version === undefined || r.version === version),
     );
     const ids = new Set(rows.map((r) => r.replicaId));
-    return ids.has(bootIds.get(0) ?? "") && ids.has(bootIds.get(1) ?? "");
+    return (
+      ids.has(replicaReportId(bootIds.get(0) ?? "")) &&
+      ids.has(replicaReportId(bootIds.get(1) ?? ""))
+    );
   };
   /** 两个启动时的副本都把 `pending` 版本记为待批准（approval），同时仍在服务 `serving` 版本。 */
   const servingOnBoth = (v: View, serving: string, pending: string) =>
     [0, 1].every((i) =>
       v.replicas.some(
         (r) =>
-          r.replicaId === bootIds.get(i as 0 | 1) &&
+          r.replicaId === replicaReportId(bootIds.get(i as 0 | 1) ?? "") &&
           r.state === "pending" &&
           r.reason === "approval" &&
           r.version === pending &&
@@ -182,7 +186,11 @@ describe("M6 第二段双副本验收（管理后台与免重启插件生命周�
     return (
       v.status === "disabled" &&
       [0, 1].every((i) =>
-        v.replicas.some((r) => r.replicaId === bootIds.get(i as 0 | 1) && r.state === "unloaded"),
+        v.replicas.some(
+          (r) =>
+            r.replicaId === replicaReportId(bootIds.get(i as 0 | 1) ?? "") &&
+            r.state === "unloaded",
+        ),
       )
     );
   };

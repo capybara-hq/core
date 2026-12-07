@@ -124,6 +124,7 @@ export interface AdminExtension {
   status: ExtensionStatus;
   desired: { version: string; sha256: string; state: "enabled" | "disabled" } | null;
   replicas: ExtensionReplica[];
+  serving?: "serving" | "none" | "unknown";
   permissions: PermissionGroup[];
   added: string[];
   /** `added` 逐项的敏感标记与原因码（内核判定）。 */

@@ -24,6 +24,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { enabledExtensionsQuery, isExtensionEnabled } from "../../src/extensions/enabled.js";
+import { replicaReportId } from "../../src/extensions/sources.js";
 import { approveConfiguredFixture } from "../helpers/approve-configured-fixture.js";
 import { importReviewConfirmation } from "../helpers/catalog-review.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
@@ -245,7 +246,10 @@ describe("M6 第三段双副本验收（平台目录）", () => {
         .filter((r) => r.state === "loaded" && (version === undefined || r.version === version))
         .map((r) => r.replicaId),
     );
-    return loaded.has(bootIds.get(0) ?? "") && loaded.has(bootIds.get(1) ?? "") ? v : undefined;
+    return loaded.has(replicaReportId(bootIds.get(0) ?? "")) &&
+      loaded.has(replicaReportId(bootIds.get(1) ?? ""))
+      ? v
+      : undefined;
   };
 
   beforeAll(async () => {

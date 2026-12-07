@@ -215,8 +215,11 @@ import {
 import {
   type ExtensionLoadStatus,
   type ExtensionSource,
+  ISOLATION_UNAVAILABLE,
+  ISOLATION_UNAVAILABLE_MESSAGE,
   type PendingReason,
   ReplicaStatusStore,
+  replicaReportId,
 } from "./sources.js";
 import { PackageShaMismatchError, packageRootOf } from "./sync.js";
 
@@ -636,7 +639,7 @@ export const GRANT_UNAVAILABLE = "grant_unavailable";
  * (plan task 1.5a). It fails closed on this replica only: never an in-process fallback, and the
  * replicas whose supervisor is ready keep serving it.
  */
-export const ISOLATION_UNAVAILABLE = "isolation_unavailable";
+export { ISOLATION_UNAVAILABLE } from "./sources.js";
 
 /** The pending detail of a revision whose grant does not cover what its realms force. */
 function pendingReviewDetail(placement: RevisionPlacement): string {
@@ -2172,10 +2175,7 @@ export class ExtensionHost {
           continue;
         }
         if (placement.placement === "unavailable") {
-          isolationUnavailable.set(
-            d.name,
-            "This replica's isolation supervisor is failing; the extension runs on the replicas where it is ready",
-          );
+          isolationUnavailable.set(d.name, ISOLATION_UNAVAILABLE_MESSAGE);
           continue;
         }
         const server = placement.decision.server.mode;
@@ -4252,6 +4252,10 @@ export class ExtensionHost {
       routes: () => this.routes(),
       revision: () => this.registry.revision(),
       unavailable: (plugin) => this.unavailable(plugin),
+      isolationBlock: async (plugin) =>
+        (await this.status.isolationRefusal(plugin))
+          ? replicaReportId(this.status.replicaId)
+          : undefined,
       onChange: (listener) => this.registry.onChange(listener),
     };
   }

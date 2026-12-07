@@ -13,6 +13,7 @@ import { ExtensionRegistryModule } from "./registry.js";
 import { ExtensionRevisionApprovals } from "./revision-approvals.js";
 import { ExtensionRevisionGrants } from "./revision-grants.js";
 import { RevisionReviews } from "./revision-review.js";
+import { ReplicaStatusStore } from "./sources.js";
 
 /**
  * The extension state the model domain reads below the host: the install records with their
@@ -40,6 +41,7 @@ import { RevisionReviews } from "./revision-review.js";
     { provide: REVIEWED_GRANTS, useExisting: ExtensionRevisionApprovals },
     RevisionReviews,
     ReplicaIsolationStore,
+    ReplicaStatusStore,
     IsolationStatusReader,
     ExtensionDbLogins,
   ],
@@ -53,6 +55,7 @@ import { RevisionReviews } from "./revision-review.js";
     REVIEWED_GRANTS,
     RevisionReviews,
     ReplicaIsolationStore,
+    ReplicaStatusStore,
     IsolationStatusReader,
     ExtensionDbLogins,
   ],

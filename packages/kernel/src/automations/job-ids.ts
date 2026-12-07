@@ -161,6 +161,8 @@ export const TRIGGER_DISPATCH_JOB = "trigger-dispatch";
 export interface TriggerDispatchJobData {
   orgId: string;
   eventId: string;
+  /** The active job entered the bounded wait for a serving replica. */
+  waitingForIsolation?: true;
 }
 
 /** The dispatch job's id: `trigger-dispatch-<eventId>` (no `:`, event ids are UUIDs). */
