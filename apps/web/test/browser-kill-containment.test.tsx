@@ -6,6 +6,7 @@ import { BrowserKillsSection } from "../src/components/plugins/BrowserKillsSecti
 import type { BrowserKillReport } from "../src/lib/browser-kill";
 import { browserKillQuery, browserKillsQuery } from "../src/lib/query/admin";
 import { meQuery } from "../src/lib/query/shell";
+import { saveReauthContinuation } from "../src/lib/reauthentication";
 import { bodyOf, json, noContent, stubApi } from "./support/api";
 import { ME, renderPage, testQueryClient } from "./support/render";
 
@@ -13,6 +14,8 @@ vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  sessionStorage.clear();
+  window.history.replaceState(null, "", "/");
 });
 
 const plugin = "atlas";
@@ -72,10 +75,7 @@ describe("Browser kill containment", () => {
     const dialog = await openReview();
     const confirm = dialog.getByRole("button", { name: ui.confirm });
     expect(confirm).toHaveProperty("disabled", true);
-    expect(dialog.getByRole("checkbox", { name: "Ada Lin", exact: true })).toHaveProperty(
-      "checked",
-      false,
-    );
+    expect(dialog.getByRole("checkbox", { name: "Ada Lin" })).toHaveProperty("checked", false);
     expect(dialog.getByRole("checkbox", { name: /Review notes/ })).toHaveProperty("checked", false);
     expect(dialog.queryByRole("textbox")).toBeNull();
     fireEvent.click(dialog.getByRole("checkbox", { name: /token-a/ }));
@@ -87,6 +87,25 @@ describe("Browser kill containment", () => {
     ]);
   });
 
+  it("resumes the confirmed selection once on the extension page after SSO", async () => {
+    const confirmed = {
+      reportId: report.id,
+      accounts: ["person-a"],
+      tokens: [],
+      shares: ["share-a"],
+      embedNotBefore: true,
+    };
+    const path = "/admin/plugins/extensions/atlas";
+    const { returnTo } = saveReauthContinuation(
+      { accountId: ME.account.id, path },
+      { search: "", draft: confirmed },
+    );
+    window.history.replaceState(null, "", `${returnTo}&reauth=ok`);
+    const calls = mount(false);
+    await screen.findByText(ui.contained);
+    expect(calls.filter((call) => call.url === containPath).map(bodyOf)).toEqual([confirmed]);
+  });
+
   it("preselects a suspected report without submitting and uses the flag only when revoking", async () => {
     const calls = mount(true);
     await userEvent.click(await screen.findByRole("button", { name: ui.actions }));
@@ -96,10 +115,7 @@ describe("Browser kill containment", () => {
     fireEvent.click(revoke.getByRole("button", { name: ui.revokeGrant }));
     await screen.findByText(ui.revoked);
     const dialog = await openReview();
-    expect(dialog.getByRole("checkbox", { name: "Ada Lin", exact: true })).toHaveProperty(
-      "checked",
-      true,
-    );
+    expect(dialog.getByRole("checkbox", { name: "Ada Lin" })).toHaveProperty("checked", true);
     expect(dialog.getByRole("checkbox", { name: /token-a/ })).toHaveProperty("checked", true);
     expect(dialog.getByRole("checkbox", { name: /Review notes/ })).toHaveProperty("checked", true);
     expect(dialog.getByRole("button", { name: ui.confirm })).toHaveProperty("disabled", true);

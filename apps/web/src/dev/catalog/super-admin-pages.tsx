@@ -25,7 +25,6 @@ import type { AdminExtension, DeploymentConfigView } from "../../lib/admin-exten
 import type { AdminAgentDetail } from "../../lib/admin-items";
 import type { PermissionInventory, PermissionStatus } from "../../lib/admin-permission-inventory";
 import { PLATFORM_AUDIT_BLANK } from "../../lib/audit-filters";
-import type { BrowserKillReport } from "../../lib/browser-kill";
 import type { CatalogItem, CatalogItemDetail } from "../../lib/catalog";
 import type { ComponentVersion, PlatformComponent } from "../../lib/components";
 import type { LoginSource } from "../../lib/login-sources";
@@ -60,6 +59,7 @@ import { meQuery } from "../../lib/query/shell";
 import { OFF_RETENTION } from "../../lib/retention";
 import type { Me } from "../../lib/session";
 import { AUDIT } from "./admin-pages";
+import { browserKillReport, browserKillSummary } from "./browser-kill-fixture";
 import { COMMANDS, firstPage } from "./fixtures";
 import { ME, ORG, RECENT, seeded, T } from "./member-pages";
 import type { SuperAdminPage } from "./routes";
@@ -578,34 +578,6 @@ const MODEL_INVENTORY_ENTRY = {
   })),
 } as PermissionInventory["entries"][number];
 
-const browserKillSummary = {
-  id: "307e6395-11ec-4a54-9cd5-16f1180d0fe4",
-  plugin: MODEL_EXT,
-  version: "1.2.0",
-  sha512: "a".repeat(128),
-  generation: 4,
-  builds: ["d".repeat(64)],
-  suspectedCompromise: true,
-  windowStart: "2026-12-08T01:15:00Z",
-  windowEnd: "2026-12-08T02:42:00Z",
-  computedAt: "2026-12-08T02:43:00Z",
-};
-
-const browserKillReport: BrowserKillReport = {
-  ...browserKillSummary,
-  affectedOrgIds: [ORG],
-  people: [
-    { accountId: "loaded-person", name: "Ada Lin", evidence: "loaded" },
-    { accountId: "active-person", name: "Ken Chen", evidence: "active" },
-  ],
-  tokens: [{ id: "token-073fc08d", accountId: "loaded-person" }],
-  appSessions: [{ id: "session-184b722f", accountId: "active-person" }],
-  shares: [
-    { id: "share-36b70d21", accountId: "loaded-person", orgId: ORG, name: "Q4 design notes" },
-  ],
-  auditEvents: [{ id: "4821", accountId: "active-person", orgId: ORG }],
-};
-
 /** The pages that show the model package's grant. */
 const MODEL_PAGES: readonly SuperAdminPage[] = ["plugin", "plugin-permissions", "extension"];
 
@@ -846,17 +818,14 @@ export function SuperAdminPageCatalog({ page }: { page: SuperAdminPage }) {
     },
     (id) => NAV.find((p) => p.id === id)?.href ?? "#",
   );
+  const catalogSidebar =
+    (page === "browser-kills" || page === "plugin-permissions") && sidebar.context.kind === "admin"
+      ? { ...sidebar, context: { ...sidebar.context, groups: adminGroups } }
+      : sidebar;
   return (
     <QueryClientProvider client={client}>
       <SessionContext.Provider value={SESSION}>
-        <AppShell
-          sidebar={
-            page === "plugin-permissions" && sidebar.context.kind === "admin"
-              ? { ...sidebar, context: { ...sidebar.context, groups: adminGroups } }
-              : sidebar
-          }
-          commands={COMMANDS}
-        >
+        <AppShell sidebar={catalogSidebar} commands={COMMANDS}>
           {/* the page's real route's navigation level, as the app frame sets it */}
           <PageLevelContext.Provider value={pathLevel(ROUTE[page])}>
             <Page page={page} />

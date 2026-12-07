@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import en from "../messages/en.json" with { type: "json" };
 import zh from "../messages/zh.json" with { type: "json" };
+import { browserKillReport, browserKillSummary } from "../src/dev/catalog/browser-kill-fixture";
 import { openInteractive } from "./reference-page";
 
 for (const [locale, messages] of [
@@ -20,6 +21,13 @@ for (const [locale, messages] of [
       await page.setViewportSize({ width, height: 950 });
       const submitted: unknown[] = [];
       let verified = false;
+      await page.route("**/api/v1/admin/extension-permissions/*/kills", (route) =>
+        route.fulfill({ status: 200, json: { kills: [browserKillSummary] } }),
+      );
+      await page.route(
+        `**/api/v1/admin/extension-permissions/*/kills/${browserKillReport.id}`,
+        (route) => route.fulfill({ status: 200, json: browserKillReport }),
+      );
       await page.route("**/api/v1/auth/reauth", (route) => {
         verified = true;
         return route.fulfill({ status: 200, json: { ok: true } });
@@ -48,6 +56,10 @@ for (const [locale, messages] of [
       const report = page.getByRole("dialog", { name: ui.report, exact: true });
       await expect(report.getByText(ui.suspectedReport)).toBeVisible();
       await expect(page).toHaveScreenshot(image("report"));
+      if (width === 390) {
+        await report.getByRole("link", { name: ui.eventLink }).scrollIntoViewIfNeeded();
+        await expect(page).toHaveScreenshot(image("report-details"));
+      }
       await report.getByRole("button", { name: ui.reviewAction }).click();
       const confirm = page.getByRole("dialog", { name: ui.review, exact: true });
       const cancel = confirm.getByRole("button", { name: messages.common.cancel });
@@ -77,6 +89,16 @@ for (const [locale, messages] of [
         },
         submitted[0],
       ]);
+
+      await report.getByRole("button", { name: locale === "en" ? "Close" : "关闭" }).click();
+      await page.getByRole("button", { name: ui.actions }).click();
+      await page.getByRole("menuitem", { name: ui.revokeGrant }).click();
+      const revoke = page.getByRole("dialog", { name: ui.revokeTitle, exact: true });
+      const suspected = revoke.getByRole("switch", { name: ui.suspected });
+      await expect(suspected).not.toBeChecked();
+      await suspected.click();
+      await expect(suspected).toBeChecked();
+      await expect(page).toHaveScreenshot(image("revoke"));
     });
   }
 }

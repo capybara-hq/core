@@ -163,7 +163,15 @@ function BrowserKills({
     else setReauthFailed(true);
   }, [accountId, attempt, plugin, router, verified]);
 
-  if (revocable === undefined && rows.length === 0 && query.kind !== "error") return null;
+  if (
+    revocable === undefined &&
+    rows.length === 0 &&
+    opened === undefined &&
+    !reauthFailed &&
+    query.kind !== "error"
+  ) {
+    return null;
+  }
 
   return (
     <ContentSection
