@@ -70,6 +70,7 @@ export interface RevocationActor {
   accountId: string | null;
   tokenId?: string;
   reason?: string;
+  suspectedCompromise?: boolean;
 }
 
 export interface RevocationOutcome {
@@ -250,7 +251,13 @@ export class ExtensionRevocations {
    */
   private async killBrowser(after: RevisionGrant, by: RevocationActor): Promise<void> {
     const { plugin, version, sha512 } = after.revision;
-    const data: ClientKillJobData = { plugin, version, sha512, generation: after.generation };
+    const data: ClientKillJobData = {
+      plugin,
+      version,
+      sha512,
+      generation: after.generation,
+      ...(by.suspectedCompromise !== undefined && { suspectedCompromise: by.suspectedCompromise }),
+    };
     await audit(this.kdb.db, {
       actorAccountId: by.accountId,
       ...(by.tokenId !== undefined && { actorTokenId: by.tokenId }),

@@ -1,13 +1,18 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, type MockInstance, vi } from "vitest";
 import { BROWSER_FULL_ACCESS_KEY, CLIENT_KILL_JOB } from "../../src/client/browser-kill.js";
+import type { BrowserKillExposure } from "../../src/client/kill-exposure.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import type { PermissionRevokeResult } from "../../src/extensions/permissions.schemas.js";
 import type { RevisionIdentity } from "../../src/extensions/revision-grants.js";
-import { ExtensionRevocations, type RevocationOutcome } from "../../src/extensions/revocation.js";
+import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
-import { asPlatform } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { SharesService } from "../../src/shares/shares.service.js";
 import { type OrgEnv, startOrgEnv } from "../catalog/org-env.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { drainOutbox } from "../helpers/outbox.js";
@@ -43,7 +48,7 @@ let revision: RevisionIdentity;
 let entry: string;
 let streams: { a: SseClient; b: SseClient };
 let dropped: MockInstance;
-let outcome: RevocationOutcome;
+let outcome: PermissionRevokeResult;
 let revokedAt: number;
 let root: Person;
 let platformStream: SseClient;
@@ -159,9 +164,17 @@ describe("browser kill switch across replicas", () => {
     dropped = vi
       .spyOn(sibling.app.get(ExtensionHost), "fenceRevocation")
       .mockResolvedValue(undefined);
-    outcome = await env.k.app
-      .get(ExtensionRevocations)
-      .revokeKeys(revision, [BROWSER_FULL_ACCESS_KEY], { accountId: env.rootId });
+    const response = await root.req({
+      method: "POST",
+      url: `/api/v1/admin/extension-permissions/${KILL}/revoke`,
+      payload: {
+        revision: { version: revision.version, sha512: revision.sha512 },
+        keys: [BROWSER_FULL_ACCESS_KEY],
+        suspectedCompromise: true,
+      },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    outcome = response.json<PermissionRevokeResult>();
     revokedAt = performance.now();
     expect(outcome.withdrawn).toEqual([BROWSER_FULL_ACCESS_KEY]);
   });
@@ -224,6 +237,7 @@ describe("browser kill switch across replicas", () => {
       generation: outcome.grant.generation,
       keys: [BROWSER_FULL_ACCESS_KEY],
       via: "platform",
+      suspectedCompromise: true,
     });
   });
 
@@ -260,5 +274,186 @@ describe("browser kill switch across replicas", () => {
     expect((await query(mem.req, UP)).statusCode).toBe(200);
     // a build the plugin has no package of is refused
     expect((await query(mem.req, UP, "0".repeat(64))).statusCode).toBe(404);
+  });
+});
+
+it("contains only the selected incident evidence and signs out the account on both replicas", async () => {
+  const personalToken = async (person: Person, name: string) => {
+    const r = await person.req({
+      method: "POST",
+      url: "/api/v1/me/tokens",
+      payload: { name },
+    });
+    expect([200, 201], r.body).toContain(r.statusCode);
+    const { record, token } = r.json<{ record: { id: string }; token: string }>();
+    return { id: record.id, token };
+  };
+  const selected = await personalToken(mem, "Exposed credential");
+  const unrelated = await personalToken(mem, "Unrelated credential");
+  const adminToken = await personalToken(root, "Containment must refuse this token");
+  const shareId = randomUUID();
+  await withOrgScope(orgB, async () => {
+    await sql`INSERT INTO capybara.file_shares
+      (id, org_id, code, file_id, created_by, audience, name, content_type, size)
+      VALUES (${shareId}, ${orgB}, ${shareId}, ${randomUUID()}, ${env.rootId},
+              'internal', 'sample.txt', 'text/plain', 1)`.execute(env.db);
+  });
+
+  const report: BrowserKillExposure = {
+    affectedOrgIds: [env.orgId, orgB],
+    people: [
+      { accountId: env.memId, evidence: "loaded" },
+      { accountId: env.rootId, evidence: "active" },
+    ],
+    tokens: [{ id: selected.id, accountId: env.memId }],
+    appSessions: [],
+    shares: [{ id: shareId, accountId: env.rootId, orgId: orgB }],
+    auditEvents: [],
+  };
+  const reportId = randomUUID();
+  const path = (plugin = KILL, id = reportId) =>
+    `/api/v1/admin/extension-permissions/${plugin}/kills/${id}/contain`;
+  const payload = {
+    reportId,
+    accounts: [env.memId],
+    tokens: [selected.id],
+    shares: [shareId],
+    embedNotBefore: true,
+  };
+  const contain = (url: string, body = payload) => root.req({ method: "POST", url, payload: body });
+  const refuse = async (response: Awaited<ReturnType<typeof contain>>) => {
+    expect(response.statusCode, response.body).toBe(400);
+    expect(errorCode(response), response.body).toBe("extension.containment_outside_report");
+  };
+  const audits = () =>
+    asPlatform("Read containment audit copies in the test deployment", () =>
+      env.db
+        .selectFrom("audit_events")
+        .select(["org_id", "detail", "actor_account_id"])
+        .where("action", "=", "extension.browser_kill_contained")
+        .where("target", "=", KILL)
+        .execute(),
+    );
+  const tokenOnSibling = (token: string) =>
+    sibling.http.inject({
+      method: "GET",
+      url: "/api/v1/me",
+      headers: { authorization: `Bearer ${token}` },
+    });
+  const me = (req: Req) => req({ method: "GET", url: "/api/v1/me" });
+  const live = async () => {
+    expect((await me(onB)).statusCode).toBe(200);
+    expect((await tokenOnSibling(selected.token)).statusCode).toBe(200);
+    expect(await audits()).toEqual([]);
+    const row = await env.db
+      .selectFrom("accounts")
+      .select("credentials_not_before")
+      .where("id", "=", env.memId)
+      .executeTakeFirstOrThrow();
+    expect(row.credentials_not_before).toBeNull();
+  };
+  await refuse(await contain(path()));
+  const now = new Date();
+  await env.db
+    .insertInto("extension_kill_exposures")
+    .values({
+      id: reportId,
+      plugin: KILL,
+      version: revision.version,
+      sha512: revision.sha512,
+      generation: outcome.grant.generation,
+      builds: [build],
+      window_start: now,
+      window_end: now,
+      report: JSON.stringify(report),
+    })
+    .execute();
+
+  await refuse(await contain(path(WHOLE)));
+  await refuse(await contain(path(KILL, randomUUID())));
+  await refuse(await contain(path(), { ...payload, accounts: [env.memId, env.bossId] }));
+  await refuse(await contain(path(), { ...payload, tokens: [selected.id, unrelated.id] }));
+  await refuse(await contain(path(), { ...payload, shares: [shareId, randomUUID()] }));
+  const pat = await env.k.http.inject({
+    method: "POST",
+    url: path(),
+    payload,
+    headers: { authorization: `Bearer ${adminToken.token}` },
+  });
+  expect(pat.statusCode, pat.body).toBe(403);
+  expect(errorCode(pat)).toBe("auth.session_required");
+  expect((await mem.req({ method: "POST", url: path(), payload })).statusCode).toBe(403);
+  await live();
+
+  const failShare = vi
+    .spyOn(env.k.app.get(SharesService), "revokeForContainment")
+    .mockRejectedValueOnce(new Error("Containment share write failed"));
+  try {
+    const failed = await contain(path());
+    expect(failed.statusCode, failed.body).toBe(500);
+    expect(failShare).toHaveBeenCalledWith(orgB, env.rootId, shareId);
+    await live();
+  } finally {
+    failShare.mockRestore();
+  }
+
+  const accepted = await contain(path());
+  expect(accepted.statusCode, accepted.body).toBe(204);
+  for (const req of [mem.req, env.mem, onB]) {
+    expect((await me(req)).statusCode).toBe(401);
+  }
+  expect((await me(root.req)).statusCode).toBe(200);
+  expect((await tokenOnSibling(selected.token)).statusCode).toBe(401);
+  expect((await tokenOnSibling(unrelated.token)).statusCode).toBe(200);
+  expect(
+    await env.db
+      .selectFrom("accounts")
+      .select("credentials_not_before")
+      .where("id", "=", env.memId)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ credentials_not_before: expect.any(Date) });
+  const share = await withOrgScope(orgB, () =>
+    env.db
+      .selectFrom("file_shares")
+      .select(["revoked_at", "revoked_by", "revoke_reason"])
+      .where("org_id", "=", orgB)
+      .where("id", "=", shareId)
+      .executeTakeFirstOrThrow(),
+  );
+  expect(share).toEqual({
+    revoked_at: expect.any(Date),
+    revoked_by: env.rootId,
+    revoke_reason: "admin",
+  });
+  const rows = await audits();
+  expect(rows).toHaveLength(3);
+  expect(rows.find((row) => row.org_id === null)).toMatchObject({
+    actor_account_id: env.rootId,
+    detail: {
+      reportId,
+      accountIds: [env.memId],
+      tokenIds: [selected.id],
+      shareIds: [shareId],
+      revokedSessions: 2,
+      embedNotBefore: true,
+    },
+  });
+  expect(rows.find((row) => row.org_id === env.orgId)?.detail).toEqual({
+    via: "platform",
+    deploymentEventId: expect.any(String),
+    accountIds: [env.memId],
+    accountCount: 1,
+    shareIds: [],
+    shareCount: 0,
+    embedNotBefore: true,
+  });
+  expect(rows.find((row) => row.org_id === orgB)?.detail).toEqual({
+    via: "platform",
+    deploymentEventId: expect.any(String),
+    accountIds: [],
+    accountCount: 0,
+    shareIds: [shareId],
+    shareCount: 1,
+    embedNotBefore: false,
   });
 });

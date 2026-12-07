@@ -5004,6 +5004,7 @@
         "extensionFullAccessRetired": "撤除了扩展版本因主机无隔离而需的完全访问",
         "extensionFullAccessEnabled": "启用了以完全访问运行的插件",
         "extensionBrowserKilled": "停止了扩展在页面中运行的客户端代码（浏览器紧急停止）",
+        "extensionBrowserKillContained": "在停止扩展的浏览器代码后采取了遏制措施",
         "extensionPermissionsRestored": "恢复了扩展权限",
         "extensionPermissionKeysRestored": "恢复了启动扩展版本被撤销的权限",
         "extensionPermissionDenied": "扩展的调用因缺少权限被拒绝",

@@ -54,6 +54,7 @@ export const AUDIT_ACTION_KEYS: Readonly<Record<string, string>> = {
   "extension.full_access_retired": "extensionFullAccessRetired",
   "extension.full_access_enabled": "extensionFullAccessEnabled",
   "extension.browser_killed": "extensionBrowserKilled",
+  "extension.browser_kill_contained": "extensionBrowserKillContained",
   "extension.permissions_restored": "extensionPermissionsRestored",
   "extension.permission_keys_restored": "extensionPermissionKeysRestored",
   "extension.db_login.provisioned": "extensionDbLoginProvisioned",
@@ -299,6 +300,7 @@ export const AUDIT_ACTION_SCOPES: Readonly<Record<string, AuditActionScope>> = {
   // full-access events: the deployment audit and a copy in each affected org (plan task 1.4c)
   "extension.full_access_enabled": "both",
   "extension.browser_killed": "both",
+  "extension.browser_kill_contained": "both",
   "extension.permissions_restored": "platform",
   "extension.permission_keys_restored": "both",
   // the deployment's extension database logins (split mode): deployment-wide

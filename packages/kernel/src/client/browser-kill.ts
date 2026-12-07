@@ -46,6 +46,7 @@ export interface ClientKillJobData {
   version: string;
   sha512: string;
   generation: number;
+  suspectedCompromise?: boolean;
 }
 
 /** The deterministic job id (no `:`): one fan-out per killed grant generation. */

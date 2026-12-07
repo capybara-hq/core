@@ -134,6 +134,7 @@ export const ERROR_CODES = {
   "invitation.create_needs_approval": 409,
   /** No invitation link to show: read already, expired, or not a call the reader approved. */
   "invitation.link_unavailable": 404,
+  "extension.containment_outside_report": 400,
   "extension.not_found": 404,
   /** The extension registers no tool of that name (org tool switches, layering spec A §7). */
   "extension.tool_not_found": 404,

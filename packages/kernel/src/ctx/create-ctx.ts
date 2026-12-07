@@ -112,7 +112,7 @@ import type { HookRunner } from "../runtime/hook-calls.js";
 import type { DeviceReports } from "../sandbox/device-reports.js";
 import type { ShareLiveness } from "../shares/liveness.js";
 import { PrefixedStorage } from "../storage/storage.service.js";
-import type { EmbedTokens } from "../ui/embed-token.js";
+import { EMBED_TOKEN_TTL_SECONDS, type EmbedTokens } from "../ui/embed-token.js";
 import {
   canUseSlot,
   orgUiTopic,
@@ -466,8 +466,9 @@ export async function currentOrgRole(
   plugin: string,
   orgId: string,
   accountId: string,
+  embedIssuedAt?: Date,
 ): Promise<OrgRole | undefined> {
-  const row = await kernelDb(db)
+  let query = kernelDb(db)
     .selectFrom("memberships")
     .innerJoin("orgs", "orgs.id", "memberships.org_id")
     .innerJoin("accounts", "accounts.id", "memberships.account_id")
@@ -478,8 +479,16 @@ export async function currentOrgRole(
     .where("memberships.org_id", "=", orgId)
     .where("memberships.account_id", "=", accountId)
     .where("orgs.deleted_at", "is", null)
-    .where("accounts.status", "=", "active")
-    .executeTakeFirst();
+    .where("accounts.status", "=", "active");
+  if (embedIssuedAt !== undefined) {
+    query = query.where((eb) =>
+      eb.or([
+        eb("accounts.credentials_not_before", "is", null),
+        eb("accounts.credentials_not_before", "<=", embedIssuedAt),
+      ]),
+    );
+  }
+  const row = await query.executeTakeFirst();
   return row?.role;
 }
 
@@ -490,14 +499,23 @@ export async function currentOrgRole(
 export async function currentPlatformAccount(
   db: KernelDeps["db"],
   accountId: string,
+  embedIssuedAt?: Date,
 ): Promise<boolean> {
-  const row = await kernelDb(db)
+  let query = kernelDb(db)
     .selectFrom("accounts")
     .select("accounts.id")
     .where("accounts.id", "=", accountId)
     .where("accounts.status", "=", "active")
-    .where("accounts.is_super_admin", "=", true)
-    .executeTakeFirst();
+    .where("accounts.is_super_admin", "=", true);
+  if (embedIssuedAt !== undefined) {
+    query = query.where((eb) =>
+      eb.or([
+        eb("accounts.credentials_not_before", "is", null),
+        eb("accounts.credentials_not_before", "<=", embedIssuedAt),
+      ]),
+    );
+  }
+  const row = await query.executeTakeFirst();
   return row !== undefined;
 }
 
@@ -1651,9 +1669,10 @@ export function createExtensionContext(
     const claims = embedTokens.verify(token, name);
     if (claims === null) return null;
     const slot = uiSlots.get(claims.contribution);
+    const issuedAt = new Date((claims.exp - EMBED_TOKEN_TTL_SECONDS) * 1000);
     if (claims.scope === "platform") {
       if (slot?.id !== "platform.page") return null;
-      return (await currentPlatformAccount(deps.db, claims.accountId)) ? claims : null;
+      return (await currentPlatformAccount(deps.db, claims.accountId, issuedAt)) ? claims : null;
     }
     if (claims.scope === "share") {
       if (slot?.id !== "file.preview" || deps.shares === undefined) return null;
@@ -1664,7 +1683,9 @@ export function createExtensionContext(
     // current role still meets the slot's minRole (a demoted caller's token stops working)
     if (slot === undefined || slot.id === "platform.page") return null;
     const { orgId, accountId } = claims;
-    const role = await withOrgScope(orgId, () => currentOrgRole(deps.db, name, orgId, accountId));
+    const role = await withOrgScope(orgId, () =>
+      currentOrgRole(deps.db, name, orgId, accountId, issuedAt),
+    );
     if (role === undefined || !canUseSlot(slot, role)) return null;
     // a skill file's token: the current role must still read skills (the issuing route's check)
     if (claims.skillFile !== undefined && !can(role, "skills.read")) return null;

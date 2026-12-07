@@ -10,6 +10,7 @@ import {
   accountRootBatch,
   accountRootBlocker,
 } from "../../src/erasure/account-batches.js";
+import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
@@ -88,6 +89,10 @@ it("erases client entry loads and cascades them when the package is deleted", as
 
   await db.deleteFrom("extension_packages").where("sha256", "=", build).execute();
   expect(await loads()).toEqual([]);
+});
+
+it("recognizes the migrated erasure catalog after adding browser kill containment", async () => {
+  expect(await orgCatalogDrift(kernelDb(pool))).toBeUndefined();
 });
 
 it("erases nested audit attribution and exact connector credentials in a former org", async () => {
