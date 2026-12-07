@@ -14,6 +14,9 @@ import type { UserPrincipal } from "./principal.js";
 type BrowserSession = Extract<UserPrincipal, { via: "session" }>;
 type ReauthMethod = "password" | "sso";
 
+const browserRequired = () =>
+  new ApiError("auth.reauth_browser_required", "Sign in again through your browser to continue");
+
 /** Session freshness for durable credential issuance, shared by both authentication methods. */
 @Injectable()
 export class SessionStepUp {
@@ -25,9 +28,13 @@ export class SessionStepUp {
     @Inject(LoginSourcesService) private readonly sources: LoginSourcesService,
   ) {}
 
-  async requireRecent(user: UserPrincipal): Promise<void> {
+  async requireRecent(
+    user: UserPrincipal,
+    { browserOnly = false }: { browserOnly?: boolean } = {},
+  ): Promise<Date> {
     const session = await this.session(user);
-    if (session.recent) return;
+    if (browserOnly && session.source !== "browser") throw browserRequired();
+    if (session.recent) return session.authenticated_at;
     const methods: string[] = [];
     if (session.source === "browser") {
       if (await this.passwordHash(user.account.id)) methods.push("password");
@@ -40,21 +47,24 @@ export class SessionStepUp {
     throw new ApiError("auth.reauth_required", message, [{ methods }]);
   }
 
-  async verifyPassword(user: UserPrincipal, password: string): Promise<void> {
+  async requirePassword(user: UserPrincipal): Promise<string> {
     await this.requireBrowser(user);
-    const accountId = user.account.id;
-    const hash = await this.passwordHash(accountId);
+    const hash = await this.passwordHash(user.account.id);
     if (hash === undefined) {
       throw new ApiError(
         "auth.reauth_password_unavailable",
         "Verify your identity using single sign-on",
       );
     }
+    return hash;
+  }
+
+  async verifyPassword(user: UserPrincipal, password: string, hash: string): Promise<void> {
     if (!(await verifyPassword(hash, password))) {
       throw new ApiError("auth.invalid_credentials", "Current password is incorrect");
     }
     this.assertSession(user);
-    await this.stamp(user.sessionId, accountId, { method: "password", hash });
+    await this.stamp(user.sessionId, user.account.id, { method: "password", hash });
   }
 
   async requireSso(user: UserPrincipal, plugin: string): Promise<void> {
@@ -82,12 +92,7 @@ export class SessionStepUp {
 
   private async requireBrowser(user: UserPrincipal): Promise<void> {
     const session = await this.session(user);
-    if (session.source !== "browser") {
-      throw new ApiError(
-        "auth.reauth_browser_required",
-        "Sign in again through your browser to continue",
-      );
-    }
+    if (session.source !== "browser") throw browserRequired();
   }
 
   private assertSession(user: UserPrincipal): asserts user is BrowserSession {
@@ -98,13 +103,14 @@ export class SessionStepUp {
 
   private async session(
     user: UserPrincipal,
-  ): Promise<{ source: "browser" | "app"; recent: boolean }> {
+  ): Promise<{ source: "browser" | "app"; authenticated_at: Date; recent: boolean }> {
     this.assertSession(user);
     const seconds = this.config.get().auth.stepUpMaxAgeSeconds;
     const session = await this.db
       .selectFrom("sessions")
       .select([
         "source",
+        "authenticated_at",
         sql<boolean>`authenticated_at >= now() - make_interval(secs => ${seconds})`.as("recent"),
       ])
       .where("account_id", "=", user.account.id)

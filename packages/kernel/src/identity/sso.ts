@@ -225,7 +225,10 @@ export class SsoFlow {
       }
       return intent === "signin" ? this.loginError(code) : this.webUrl(withError(back, code));
     };
-    if (intent === "link" && sessionAccountId === undefined) {
+    if (
+      (intent === "link" && sessionAccountId === undefined) ||
+      (intent === "reauth" && (sessionAccountId === undefined || sessionId === undefined))
+    ) {
       return this.loginError("sso.session_mismatch");
     }
     const src = await this.provider(plugin);
@@ -306,11 +309,14 @@ export class SsoFlow {
     ) {
       return { ok: false, error: "sso.session_mismatch" };
     }
-    const fail = async (error: SsoLoginError | "identity.taken"): Promise<SsoCallbackResult> => {
+    const fail = async (
+      error: SsoLoginError | "identity.taken",
+      returnToStart = intent !== "signin",
+    ): Promise<SsoCallbackResult> => {
       if (intent === "reauth" && rec.sessionAccountId !== undefined) {
         await this.stepUp.record(rec.sessionAccountId, "sso", false);
       }
-      return { ok: false, error, ...(intent !== "signin" && { returnTo: rec.returnTo }) };
+      return { ok: false, error, ...(returnToStart && { returnTo: rec.returnTo }) };
     };
     if (
       intent === "reauth" &&
@@ -319,7 +325,7 @@ export class SsoFlow {
         rec.sessionAccountId === undefined ||
         rec.sessionAccountId !== sessionAccountId)
     ) {
-      return fail("sso.session_mismatch");
+      return fail("sso.session_mismatch", false);
     }
     if (query.error !== undefined) {
       return fail(query.error === "access_denied" ? "sso.access_denied" : "sso.provider_error");
@@ -361,13 +367,14 @@ export class SsoFlow {
     }
     if (intent === "reauth") {
       if (sessionId === undefined || sessionAccountId === undefined) {
-        return fail("sso.session_mismatch");
+        return fail("sso.session_mismatch", false);
       }
       try {
         await this.stepUp.verifySso(sessionId, sessionAccountId, identity);
       } catch (err) {
-        if (!(err instanceof ApiError)) throw err;
-        return fail("sso.session_mismatch");
+        if (!(err instanceof ApiError) || err.status >= 500) throw err;
+        // The session can end while the identity provider is answering.
+        return fail("sso.session_mismatch", err.code === "sso.session_mismatch");
       }
       return {
         ok: true,

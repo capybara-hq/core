@@ -179,13 +179,17 @@ Ids and timestamps only: no token values, share URLs, payloads or free text.
 
 ### 5.3 Step-up for durable credentials
 
-- **What counts as recent:** a new column `sessions.authenticated_at`, set at sign-in
-  (password, SSO, app-auth exchange) and at re-authentication, and unchanged by refresh. A session
-  counts as recent when `now - authenticated_at <= auth.stepUpMaxAgeSeconds`. That is a new
-  platform-only config field, default 300 and hot.
-- **Which routes:** `POST /api/v1/me/tokens` and `POST /api/v1/app-auth/authorize` require it.
-  Otherwise they answer 403 `auth.reauth_required` (a new error code), with the sign-in methods the
-  account has.
+- **What counts as recent:** a new column `sessions.authenticated_at`, set at browser sign-in
+  and re-authentication. Refresh and org switching preserve it. A session counts as recent when
+  `now - authenticated_at <= auth.stepUpMaxAgeSeconds`. The platform-only setting is hot and
+  defaults to 300 seconds.
+- **Which routes:** creating a personal token (`POST /api/v1/me/tokens`), creating an organization
+  service token (`POST /api/v1/orgs/:orgId/service-tokens`) and issuing an app sign-in code
+  (`POST /api/v1/app-auth/authorize`) require recent authentication. A stale session receives
+  403 `auth.reauth_required` with its available sign-in methods. Denying app consent stays available.
+- **App exchange:** only a browser session can issue an app sign-in code. The app session inherits
+  the browser's authentication time at consent and can expire earlier than the browser, never
+  later. An app session can't reauthenticate or authorize another app.
 - **How to re-authenticate:**
   - **Password:** `POST /api/v1/auth/reauth` (`@SessionOnly`; the password-change throttlers)
     checks the password and sets `authenticated_at` on the **current** session.
@@ -246,9 +250,9 @@ as ids and counts. Org copies are filtered to that org, as in §5.2.
   - a typed confirmation for ending sessions;
   - it submits the selected ids.
 - **Revoke:** the confirm gains a "Suspected compromise" switch.
-- **Step-up:** the `/apps/authorize` consent page catches `auth.reauth_required` and shows a
-  re-authentication dialog with a password field or "Continue with <SSO>". On success it retries the
-  consent request. Personal token creation is an API operation. After a step-up response the API
+- **Step-up:** the `/apps/authorize` consent page and the organization service tokens page catch
+  `auth.reauth_required` and show a re-authentication dialog with a password field or
+  "Continue with <SSO>". On success they retry the original request. Personal token creation is an API operation. After a step-up response the API
   caller can use `POST /api/v1/auth/reauth` when it has a password or sign in again.
 - **Size classes:** pages use design templates only.
 
@@ -278,7 +282,7 @@ Each implementation PR is reviewed separately: they touch sessions, tokens, audi
    - **3a, kernel:** migration `sessions.authenticated_at`, the config field, the error code,
      `POST /auth/reauth`, SSO `intent: "reauth"`, the checks on `/me/tokens` and
      `/app-auth/authorize`;
-   - **3b, web:** the re-auth dialog on the app consent page.
+   - **3b, web:** the re-auth dialog on the app consent and organization service token pages.
 4. **Containment** (kernel):
    - the contain route and its exclusion, `suspectedCompromise` on revoke;
    - migration `accounts.credentials_not_before` and the not-before check in embed token

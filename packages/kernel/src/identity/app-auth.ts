@@ -32,6 +32,8 @@ interface CodeGrant {
   accountId: string;
   /** The browser session that consented: the exchange fails once it signed out. */
   sessionId: string;
+  /** The most recent authentication the browser had when it consented. */
+  authenticatedAt: string;
   client: AppClient;
   redirectUri: string;
   codeChallenge: string;
@@ -121,11 +123,12 @@ export class AppAuthService {
         }),
       };
     }
-    await this.stepUp.requireRecent(principal);
+    const authenticatedAt = await this.stepUp.requireRecent(principal, { browserOnly: true });
     const code = CODE_PREFIX + randomBytes(32).toString("base64url");
     const grant: CodeGrant = {
       accountId: principal.account.id,
       sessionId: principal.sessionId,
+      authenticatedAt: authenticatedAt.toISOString(),
       client: body.client,
       redirectUri: body.redirectUri,
       codeChallenge: body.codeChallenge,
@@ -186,19 +189,25 @@ export class AppAuthService {
     if (row.status !== "active") throw new ApiError("auth.account_disabled", "Account is disabled");
     const consenting = await this.db
       .selectFrom("sessions")
-      .select("id")
+      .select(["authenticated_at", "expires_at"])
       .where("id", "=", grant.sessionId)
       .where("account_id", "=", grant.accountId)
+      .where("source", "=", "browser")
       .where("revoked_at", "is", null)
       .where("expires_at", ">", sql<Date>`now()`)
+      .forShare()
       .executeTakeFirst();
-    if (!consenting) throw codeInvalid();
+    const atConsent = Date.parse(grant.authenticatedAt);
+    if (!consenting || !Number.isFinite(atConsent)) throw codeInvalid();
     const account = await this.accounts.get(grant.accountId);
     if (!account) throw codeInvalid();
     const session = await this.sessions.create(
       grant.accountId,
       { userAgent: appUserAgent(grant, productName(this.config.get())), ip },
-      "app",
+      {
+        authenticatedAt: new Date(Math.min(atConsent, consenting.authenticated_at.getTime())),
+        expiresAt: consenting.expires_at,
+      },
     );
     await audit(this.db.db, {
       actorAccountId: grant.accountId,

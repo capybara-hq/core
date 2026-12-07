@@ -188,6 +188,7 @@ describe("Browser session step-up", () => {
     const events = await db
       .selectFrom("audit_events")
       .select("detail")
+      .where("actor_account_id", "=", alice.id)
       .where("action", "=", "account.reauthenticated")
       .execute();
     expect(events).toHaveLength(12);

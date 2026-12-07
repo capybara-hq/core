@@ -337,6 +337,32 @@ describe("token", () => {
     expect((await browser({ method: "GET", url: "/api/v1/me" })).statusCode).toBe(401);
   });
 
+  it("binds the app to the authentication at consent even if the browser reauthenticates", async () => {
+    const { id, browser } = await person();
+    const before = await db
+      .updateTable("sessions")
+      .set({ authenticated_at: sql<Date>`now() - interval '4 minutes'` })
+      .where("account_id", "=", id)
+      .returning("authenticated_at")
+      .executeTakeFirstOrThrow();
+    const { code, p } = await consent(browser);
+    const proof = await browser({
+      method: "POST",
+      url: "/api/v1/auth/reauth",
+      payload: { password: PW },
+    });
+    expect(proof.statusCode).toBe(200);
+    const result = await exchange({ code, codeVerifier: p.verifier, redirectUri: REDIRECT });
+    expect(result.res.statusCode).toBe(200);
+    const app = await db
+      .selectFrom("sessions")
+      .select("authenticated_at")
+      .where("account_id", "=", id)
+      .where("source", "=", "app")
+      .executeTakeFirstOrThrow();
+    expect(app.authenticated_at).toEqual(before.authenticated_at);
+  });
+
   it("refuses app reauthentication before consuming the password budget", async () => {
     const { id, browser } = await person();
     const { code, p } = await consent(browser);

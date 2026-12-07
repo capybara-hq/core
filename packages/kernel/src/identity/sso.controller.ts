@@ -206,7 +206,9 @@ export class SsoController {
       try {
         await this.stepUp.requireSso(p, plugin);
       } catch (error) {
-        await this.stepUp.record(p.account.id, "sso", false);
+        if (error instanceof ApiError && error.status < 500) {
+          await this.stepUp.record(p.account.id, "sso", false);
+        }
         throw error;
       }
     }

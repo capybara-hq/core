@@ -1236,12 +1236,13 @@ export const KernelConfigSchema = z.strictObject({
           .number()
           .int()
           .positive()
+          .max(365 * 86_400)
           .default(300)
           .meta(
             meta({
               hot: true,
               description:
-                "Maximum age of session authentication in seconds when issuing personal tokens or app sign-in codes",
+                "Maximum age of session authentication in seconds when issuing personal or organization service tokens or app sign-in codes",
             }),
           ),
       ),

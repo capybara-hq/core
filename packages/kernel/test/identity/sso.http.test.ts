@@ -218,6 +218,7 @@ describe("SSO reauthentication", () => {
     });
     expect(noPassword.statusCode).toBe(400);
     expect(errCode(noPassword)).toBe("auth.reauth_password_unavailable");
+    expect(await redis.keys("throttler:{cred:change-password}:*")).toEqual([]);
 
     const { reply, query } = await attempt(jar, "alice");
     expect(reply.headers.location).toBe(`${PUBLIC}${returnTo}&reauth=ok`);
@@ -239,16 +240,16 @@ describe("SSO reauthentication", () => {
 
   it("refuses a different external identity and a different session of the same account", async () => {
     const { jar } = await startAccount("alice");
-    await startAccount("bob");
+    const bob = await startAccount("bob");
     const otherSession = await startAccount("alice");
     const wrongIdentity = await attempt(jar, "bob");
     expect(wrongIdentity.reply.headers.location).toBe(
       `${PUBLIC}${returnTo}&error=sso.session_mismatch`,
     );
     const wrongSession = await attempt(jar, "alice", otherSession.jar);
-    expect(wrongSession.reply.headers.location).toBe(
-      `${PUBLIC}${returnTo}&error=sso.session_mismatch`,
-    );
+    expect(wrongSession.reply.headers.location).toBe(`${PUBLIC}/login?error=sso.session_mismatch`);
+    const switched = await attempt(jar, "alice", bob.jar);
+    expect(switched.reply.headers.location).toBe(`${PUBLIC}/login?error=sso.session_mismatch`);
     const events = await db
       .selectFrom("audit_events")
       .select("detail")
@@ -257,16 +258,87 @@ describe("SSO reauthentication", () => {
     expect(events).toEqual([
       { detail: { method: "sso", succeeded: false } },
       { detail: { method: "sso", succeeded: false } },
+      { detail: { method: "sso", succeeded: false } },
     ]);
   });
 
   it("refuses a callback after the initiating session is revoked", async () => {
     const { jar } = await startAccount("alice");
     const begun = await start(jar, returnTo, "reauth");
-    await db.updateTable("sessions").set({ revoked_at: sql<Date>`now()` }).execute();
-    const reply = await callback(jar, { state: begun.state, error: "access_denied" });
-    expect(reply.headers.location).toBe(`${PUBLIC}${returnTo}&error=sso.session_mismatch`);
+    const before = await db
+      .updateTable("sessions")
+      .set({ revoked_at: sql<Date>`now()` })
+      .returning(["id", "authenticated_at"])
+      .executeTakeFirstOrThrow();
+    const reply = await callback(jar, {
+      state: begun.state,
+      code: fakeIdpCode({ sub: "alice", nonce: begun.nonce, challenge: begun.challenge }),
+    });
+    expect(reply.headers.location).toBe(`${PUBLIC}/login?error=sso.session_mismatch`);
     expect(setCookies(reply).filter((cookie) => cookie.name !== "cap_sso")).toEqual([]);
+    const after = await db
+      .selectFrom("sessions")
+      .select("authenticated_at")
+      .where("id", "=", before.id)
+      .executeTakeFirstOrThrow();
+    expect(after.authenticated_at).toEqual(before.authenticated_at);
+  });
+
+  it("refuses reauthentication through a GET or native handoff", async () => {
+    const { jar } = await startAccount("alice");
+    const request = asUser(k.http, jar);
+    const get = await request({
+      method: "GET",
+      url: "/api/v1/auth/sso/fake-idp/start?intent=reauth",
+    });
+    expect(get.statusCode).toBe(302);
+    expect(get.headers.location).toBe(`${PUBLIC}/login?error=sso.session_mismatch`);
+    expect(setCookies(get)).toEqual([]);
+    const post = await request({
+      method: "POST",
+      url: "/api/v1/auth/sso/fake-idp/start",
+      payload: { intent: "reauth", handoff: {} },
+    });
+    expect(post.statusCode).toBe(400);
+    expect(errCode(post)).toBe("validation_failed");
+  });
+
+  it("excludes an IM binding and rejects it if the link changes during the round trip", async () => {
+    const { jar } = await startAccount("alice");
+    const begun = await start(jar, returnTo, "reauth");
+    await db
+      .updateTable("identities")
+      .set({ linked_via: "bind" })
+      .where("source", "=", "fake-idp:t1")
+      .where("external_id", "=", "alice")
+      .execute();
+    const before = await db
+      .updateTable("sessions")
+      .set({ authenticated_at: sql<Date>`now() - interval '10 minutes'` })
+      .returning("authenticated_at")
+      .executeTakeFirstOrThrow();
+    const issue = await asUser(
+      k.http,
+      jar,
+    )({
+      method: "POST",
+      url: "/api/v1/me/tokens",
+      payload: { name: "IM binding" },
+    });
+    expect(issue.json().error).toMatchObject({
+      code: "auth.reauth_required",
+      details: [{ methods: [] }],
+    });
+    const result = await callback(jar, {
+      state: begun.state,
+      code: fakeIdpCode({ sub: "alice", nonce: begun.nonce, challenge: begun.challenge }),
+    });
+    expect(result.headers.location).toBe(`${PUBLIC}${returnTo}&error=sso.session_mismatch`);
+    const after = await db
+      .selectFrom("sessions")
+      .select("authenticated_at")
+      .executeTakeFirstOrThrow();
+    expect(after.authenticated_at).toEqual(before.authenticated_at);
   });
 });
 

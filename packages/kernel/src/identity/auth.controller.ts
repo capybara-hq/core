@@ -91,11 +91,14 @@ export class AuthController {
     @Res({ passthrough: true }) reply: FastifyReply,
   ): Promise<{ ok: true }> {
     const user = requireUser(principal);
+    const hash = await this.stepUp.requirePassword(user);
+    await this.throttler.reserve(CHANGE_PASSWORD_THROTTLERS, req, reply);
     try {
-      await this.throttler.reserve(CHANGE_PASSWORD_THROTTLERS, req, reply);
-      await this.stepUp.verifyPassword(user, body.password);
+      await this.stepUp.verifyPassword(user, body.password, hash);
     } catch (error) {
-      await this.stepUp.record(user.account.id, "password", false);
+      if (error instanceof ApiError && error.status < 500) {
+        await this.stepUp.record(user.account.id, "password", false);
+      }
       throw error;
     }
     await this.throttler.succeeded(CHANGE_PASSWORD_THROTTLERS, req);
