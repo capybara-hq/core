@@ -1,3 +1,4 @@
+import { kernelPhaseProfile } from "./kernel-phase-profile.js";
 import { processMeter } from "./process-metrics.js";
 import {
   type ChildMessage,
@@ -20,6 +21,7 @@ async function start(config: WorkerStart) {
 }
 
 const meter = processMeter();
+let profile: ReturnType<typeof kernelPhaseProfile> | undefined;
 let running: ReturnType<typeof start> | undefined;
 let stopping: Promise<void> | undefined;
 
@@ -30,6 +32,7 @@ function send(message: ChildMessage) {
 function stop() {
   stopping ??= (async () => {
     meter.close();
+    profile?.close();
     // A parent can disappear during startup. Bound cleanup even if startup itself gets stuck.
     setTimeout(() => process.exit(1), 15_000).unref();
     try {
@@ -50,7 +53,15 @@ process.on(
 );
 
 async function call(request: Request): Promise<unknown> {
-  if (request.method === "phase") return meter.transition(request.argument.phase);
+  if (request.method === "phase") {
+    const { phase } = request.argument;
+    if (!profile) return meter.transition(phase);
+    // Keep profile export and initialization outside the measured phases.
+    const previous = meter.transition(null);
+    await profile.transition(phase);
+    meter.transition(phase);
+    return previous;
+  }
   const replica = (await running)?.replica;
   if (!replica) throw new Error("The command needs a started replica");
   switch (request.method) {
@@ -73,6 +84,9 @@ async function call(request: Request): Promise<unknown> {
 
 process.on("message", (message: Incoming) => {
   if ("config" in message) {
+    if (message.config.role === "replica" && message.config.profileDir) {
+      profile ??= kernelPhaseProfile(message.config.profileDir);
+    }
     running ??= start(message.config);
     void running.then(
       (worker) => send({ type: "ready", result: worker.ready }),
