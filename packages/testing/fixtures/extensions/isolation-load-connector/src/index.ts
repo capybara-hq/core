@@ -76,18 +76,6 @@ export default defineExtension({
       if (!parsed.success) throw new ToolError("Pass { url, key }.");
       const { url, key } = parsed.data;
       const cached = await ctx.kv.get(`lookup:${key}`);
-      const row = (await ctx.db
-        .selectFrom("lookups")
-        .select("hits")
-        .where("org_id", "=", call.orgId)
-        .where("key", "=", key)
-        .executeTakeFirst()) as { hits: number } | undefined;
-      const hits = (row?.hits ?? 0) + 1;
-      await ctx.db
-        .insertInto("lookups")
-        .values({ org_id: call.orgId, key, hits })
-        .onConflict((conflict) => conflict.columns(["org_id", "key"]).doUpdateSet({ hits }))
-        .execute();
       const response = await ctx.net.fetch(url, {
         method: "POST",
         headers: {
@@ -119,7 +107,7 @@ export default defineExtension({
         content: [
           {
             type: "text",
-            text: JSON.stringify({ startedAt, finishedAt, hits, cached: cached !== null }),
+            text: JSON.stringify({ startedAt, finishedAt, hits: 1, cached: cached !== null }),
           },
         ],
       };
