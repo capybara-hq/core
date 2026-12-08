@@ -470,6 +470,7 @@ export class ClientAccess {
       )
         continue;
       const build = { plugin: row.plugin, build: row.build, integrity: section.integrity };
+      // A standalone theme replaces the same-named executable build when the theme changes form.
       byPlugin.set(row.plugin, {
         plugin: row.plugin,
         build: row.build,

@@ -98,20 +98,25 @@ const utf8 = (data: Uint8Array): string | undefined => {
  * The design shell gives an org stylesheet one empty, non-interactive accent at fixed size.
  * Admit only that literal selector and passive background declarations. In particular, the
  * stylesheet cannot target a dialog, create text or move the accent over a control.
+ * Asset paths come from the validated manifest and are relative to the assets directory.
  */
-function orgAccentStylesheet(css: string): boolean {
+export function orgAccentStylesheet(css: string, assets: ReadonlySet<string>): boolean {
   const rule = /^@layer extensions \{([^{}]*)\{([^{}]*)\}\s*\}\s*$/.exec(css);
   const declarations = rule?.[2];
   if (rule?.[1]?.trim() !== ORG_CLIENT_ACCENT_SELECTOR || declarations === undefined) return false;
   return declarations.split(";").every((declaration) => {
     const value = declaration.trim();
-    return (
+    if (
       value === "" ||
       /^background-color\s*:\s*(?:transparent|#(?:[a-f0-9]{3,4}|[a-f0-9]{6}|[a-f0-9]{8}))$/i.test(
         value,
       ) ||
-      /^background-image\s*:\s*(?:none|url\(\.\.\/assets\/[a-z0-9._/-]+\))$/i.test(value)
-    );
+      /^background-image\s*:\s*none$/i.test(value)
+    ) {
+      return true;
+    }
+    const asset = /^background-image\s*:\s*url\(\.\.\/assets\/([a-z0-9._/-]+)\)$/i.exec(value)?.[1];
+    return asset !== undefined && assets.has(asset);
   });
 }
 
@@ -197,7 +202,7 @@ export function checkClientFiles(
       if (css === undefined) throw invalid(key, "the stylesheet is not valid UTF-8 text");
       const problem = clientCssProblem(css, assetPaths);
       if (problem !== undefined) throw invalid(key, problem);
-      if (orgOwned && !orgAccentStylesheet(css)) {
+      if (orgOwned && !orgAccentStylesheet(css, assetPaths)) {
         throw invalid(
           key,
           'an organization stylesheet may only set the background color or an asset image on [data-part="org-style-accent"]',
