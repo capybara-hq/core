@@ -187,6 +187,19 @@ export async function startArm(opts: {
     });
     const logDir = join(opts.workDir, "logs");
     if (kind === "isolated") {
+      const gateEvents: unknown[] = [];
+      const gate = channel("capybara.test.isolation-load.pg-gate");
+      const receiveGate = (sample: unknown) => {
+        gateEvents.push(sample);
+      };
+      gate.subscribe(receiveGate);
+      cleanup.push(async () => {
+        gate.unsubscribe(receiveGate);
+        await writeFile(
+          join(logDir, "isolated-pg-gate-lifecycle.json"),
+          JSON.stringify(gateEvents),
+        );
+      });
       const errors: unknown[] = [];
       const failure = channel("capybara.test.isolation-load.broker-error");
       const receive = (sample: unknown) => errors.push(sample);
@@ -317,6 +330,12 @@ export async function startArm(opts: {
             answer.serving = timing;
           }
           return answer;
+        } catch (error) {
+          const failure = (error as { fixtureFailure?: { laneId?: string } } | null)
+            ?.fixtureFailure;
+          const laneId = serving.get(callId)?.laneId;
+          if (failure && laneId) failure.laneId = laneId;
+          throw error;
         } finally {
           serving.delete(callId);
         }

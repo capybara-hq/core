@@ -6,6 +6,7 @@ import {
   randomUUID,
   timingSafeEqual,
 } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { chmod, lstat, realpath, rm } from "node:fs/promises";
 import { createConnection, createServer, type Socket } from "node:net";
@@ -537,6 +538,9 @@ class GateTokens {
 
 type CloseSession = () => Promise<void>;
 
+const gateLifecycle = channel("capybara.test.isolation-load.pg-gate");
+const wallNow = () => performance.timeOrigin + performance.now();
+
 /**
  * One child connection: its startup packet (one login and database, no options), its gate token
  * as a cleartext password, then the gate's own SCRAM login upstream, then a byte relay.
@@ -547,21 +551,38 @@ function forwardSession(
   tokens: GateTokens,
   closed: () => void,
 ): CloseSession {
+  const sessionId = randomUUID();
+  const startedAt = wallNow();
   let upstream: Socket | undefined;
+  const event = (kind: string, reason?: string) => {
+    gateLifecycle.publish({
+      laneId: options.sandboxId,
+      sessionId,
+      at: wallNow(),
+      ageMs: wallNow() - startedAt,
+      kind,
+      reason,
+      bytesFromChild: client.bytesRead,
+      bytesFromUpstream: upstream?.bytesRead,
+    });
+  };
+  event("accepted");
   let backendKey: Buffer | undefined;
   let closing: Promise<void> | undefined;
   const abandon = new AbortController();
-  const stop = () => {
-    void close().catch(() => undefined);
+  const stop = (reason = "protocol") => {
+    event("signal", reason);
+    void close(reason).catch(() => undefined);
   };
-  const age = setTimeout(stop, MAX_AGE_MS);
-  const auth = setTimeout(stop, AUTH_MS);
+  const age = setTimeout(() => stop("max-age"), MAX_AGE_MS);
+  const auth = setTimeout(() => stop("auth-timeout"), AUTH_MS);
   age.unref();
   auth.unref();
-  const close = () => {
+  const close = (reason = "gate-shutdown") => {
     closing ??= Promise.resolve().then(async () => {
       clearTimeout(age);
       clearTimeout(auth);
+      event("destroy", reason);
       abandon.abort();
       client.destroy();
       upstream?.destroy();
@@ -580,8 +601,8 @@ function forwardSession(
     client.end(response);
     client.resume();
   };
-  client.once("close", stop);
-  client.on("error", stop);
+  client.once("close", () => stop("client-close"));
+  client.on("error", (error) => stop(`client-error:${error.code ?? "unknown"}`));
   const login = (secret: GateSecret, signal = abandon.signal) =>
     loginUpstream(options.upstreamSocket, options.login, options.database, secret, signal);
   /** A login whose gate refusal is reported to the host and returned instead of thrown. */
@@ -638,10 +659,12 @@ function forwardSession(
     upstream = server;
     backendKey = result.backendKey;
     clearTimeout(auth);
-    server.once("close", stop);
-    server.on("error", stop);
-    client.setTimeout(IDLE_MS, stop);
-    server.setTimeout(IDLE_MS, stop);
+    event("authenticated");
+    server.once("end", () => event("upstream-end"));
+    server.once("close", () => stop("upstream-close"));
+    server.on("error", (error) => stop(`upstream-error:${error.code ?? "unknown"}`));
+    client.setTimeout(IDLE_MS, () => stop("client-idle"));
+    server.setTimeout(IDLE_MS, () => stop("upstream-idle"));
     client.write(Buffer.concat([authentication(AUTH_OK), result.startup]));
     server.pipe(client);
     client.pipe(server);
@@ -672,7 +695,7 @@ function forwardSession(
     void authenticated().catch(() => {
       // a failure the session did not cause by closing: the reason only, rate-limited by the host
       if (!closing) options.onRefusal?.("upstream_failed");
-      stop();
+      stop("upstream-auth-error");
     });
   };
   const receive = (bytes: Buffer) => {
@@ -716,6 +739,13 @@ export async function startPostgresGate(options: PostgresGateOptions): Promise<P
     sessions.add(close);
     options.onSlots?.(sessions.size);
   });
+  server.on("drop", () =>
+    gateLifecycle.publish({
+      laneId: options.sandboxId,
+      at: wallNow(),
+      kind: "server-dropped",
+    }),
+  );
   server.maxConnections = MAX_CONNECTIONS;
   let stopping: Promise<void> | undefined;
   const abort = () => {
