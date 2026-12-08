@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { EventEmitter } from "node:events";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, cp, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   AccountsService,
   asPlatform,
@@ -11,20 +13,25 @@ import {
   ExtensionHost,
   ExtensionInstalls,
   ExtensionRegistry,
+  ExtensionRevisionGrants,
+  ISOLATED_SERVING_DIAGNOSTICS,
+  type IsolatedServingDiagnostic,
   KernelConfigSchema,
   kernelAppHttp,
   startKernelApp,
   withOrgScope,
 } from "@capybara-hq/kernel";
-import { afterAll, describe, expect, it } from "vitest";
-import { packFixture } from "../src/fixtures.js";
+import { packPlugin } from "@capybara-hq/plugin-tools/pack";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { fakeExtensionDir, packFixture } from "../src/fixtures.js";
 import { startArm } from "../src/isolation-load/arm.js";
 import {
   dockerUnavailable,
   engineGet,
   probeIsolationProfile,
 } from "../src/isolation-load/environment.js";
-import { startInfra } from "../src/isolation-load/infra.js";
+import { installHostMetrics } from "../src/isolation-load/host-metrics.js";
+import { FIXTURE_NAMES, type Infra, startInfra, WORKLOADS } from "../src/isolation-load/infra.js";
 import { ciProfile } from "../src/isolation-load/profiles/index.js";
 import type { IsolationLoadReport } from "../src/isolation-load/report.js";
 import { runIsolationLoad } from "../src/isolation-load/run.js";
@@ -83,6 +90,166 @@ async function outDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "isolation-load-smoke-"));
   dirs.push(dir);
   return dir;
+}
+
+async function startCutoverFixture(
+  infra: Infra,
+  workDir: string,
+  servingLanes: number,
+  installedConnector?: Uint8Array,
+) {
+  const { isolation } = infra;
+  if (!isolation) throw new Error("No isolation profile");
+  const plugin = WORKLOADS.connector.plugin;
+  await registerTestExtensionNames(FIXTURE_NAMES);
+  const db = await prepareRlsTestDb({
+    ...KernelConfigSchema.shape.db.parse({ url: infra.pgAdminUrl }),
+    rls: "enforce",
+  });
+  const warnings: string[] = [];
+  const config = testKernelConfig(
+    { pg: db.url, redis: infra.redisUrl },
+    {
+      db,
+      roles: ["api"],
+      extensions: isolation.archives.filter(
+        (_, i) => !installedConnector || FIXTURE_NAMES[i] !== plugin,
+      ),
+      extensionHost: {
+        dir: join(workDir, "cutover-cache"),
+        capacity: { servingLanes, maxLanesPerGroup: 1 },
+        isolation: {
+          engineUrl: isolation.engineUrl,
+          image: isolation.image,
+          socketDir: isolation.socketDir,
+          postgresSocket: isolation.postgresSocket,
+        },
+      },
+    },
+  );
+  const app = await startKernelApp(
+    config,
+    {
+      env: {},
+      logger: createLogger("warn", {
+        write: (line) => {
+          warnings.push(line);
+        },
+      }),
+    },
+    { signals: new EventEmitter() },
+  );
+  const host = app.get(ExtensionHost);
+  const registry = app.get(ExtensionRegistry);
+  const owner = "cutover-admin";
+  const raw = createDb(infra.pgAdminUrl, 1);
+  const close = async () => {
+    try {
+      await closeKernelApp(app);
+    } finally {
+      await raw.destroy();
+    }
+  };
+  try {
+    const install = async (bytes: Uint8Array, upgrade = false) => {
+      await asPlatform("stage the isolation load connector install", async () => {
+        const archive = await app.get(ExtensionInstalls).ingest(null, bytes, {
+          source: "file",
+          ref: plugin,
+        });
+        const ops = app.get(ExtensionAdminOps);
+        // An enabled install reconciles as soon as its pointer moves. Review the upgrade first.
+        if (upgrade) await grantPackageRevision(app, bytes, { host: "available" });
+        await ops.install(plugin, archive.sha256, null);
+        if (!upgrade) await grantPackageRevision(app, bytes, { host: "available" });
+        await ops.enable(plugin, null);
+      });
+      await host.converge();
+    };
+    if (installedConnector) await install(installedConnector);
+    const account = await app.get(AccountsService).createLocal({
+      login: owner,
+      password: TEST_PASSWORD,
+      displayName: "Cutover admin",
+      superAdmin: true,
+    });
+    const req = await login({ http: kernelAppHttp(app) }, owner);
+    const orgId = await createOrg(req, "Cutover");
+    await enableOrgExtension(req, orgId, plugin);
+    const database = kernelDb(raw);
+    await asPlatform("allow the loopback MCP fixture", () =>
+      database
+        .insertInto("org_network_allowances")
+        .values({
+          id: randomUUID(),
+          org_id: orgId,
+          entry: new URL(infra.mcp.url).origin,
+        })
+        .execute(),
+    );
+    return {
+      app,
+      host,
+      registry,
+      database,
+      install,
+      close,
+      warnings,
+      async disableOrg() {
+        const result = await req({
+          method: "PUT",
+          url: `/api/v1/orgs/${orgId}/extensions/${plugin}`,
+          payload: { enabled: false },
+        });
+        expect(result.statusCode, result.body).toBe(200);
+      },
+      async invoke(): Promise<string | undefined> {
+        const tool = registry
+          .current(plugin)
+          ?.tools.find((entry) => entry.spec.name === WORKLOADS.connector.tool);
+        if (!tool) throw new Error("The fixture tool is not loaded");
+        const callId = randomUUID();
+        const diagnostics = channel(ISOLATED_SERVING_DIAGNOSTICS);
+        let laneId: string | undefined;
+        const observe = (event: unknown) => {
+          const sample = event as IsolatedServingDiagnostic;
+          if (sample.callId === callId) laneId = sample.laneId;
+        };
+        diagnostics.subscribe(observe);
+        try {
+          const result = await withOrgScope(orgId, () =>
+            tool.handler(
+              { url: infra.mcp.url, key: "cutover" },
+              {
+                orgId,
+                accountId: account.id,
+                agentId: "cutover-agent",
+                conversationId: "cutover-conversation",
+                rootConversationId: "cutover-conversation",
+                callId,
+                idempotencyKey: callId,
+                signal: AbortSignal.timeout(10_000),
+                config: undefined,
+                role: "member",
+              },
+            ),
+          );
+          const content = (result as { content?: { type?: string; text?: string }[] })
+            ?.content?.[0];
+          if (content?.type !== "text" || !content.text)
+            throw new Error("The fixture invocation was refused");
+          if (!Number.isFinite(JSON.parse(content.text).hits))
+            throw new Error("The fixture returned no hit count");
+          return laneId;
+        } finally {
+          diagnostics.unsubscribe(observe);
+        }
+      },
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 function expectShape(report: IsolationLoadReport, replicas = 2) {
@@ -245,6 +412,224 @@ describe.skipIf(isolationSkip !== null)(
           }
         } finally {
           await closeKernelApp(app);
+        }
+      } finally {
+        await infra.stop();
+      }
+    });
+
+    it.each([
+      ["warm", "prewarms an admitted replacement before switching"],
+      ["hint", "withdraws a revoked revision while cutover is at capacity"],
+      ["epoch", "withdraws a revoked revision without a revocation hint"],
+      ["partial", "withdraws a partially revoked revision on the grant epoch"],
+      ["org", "interrupts cutover and closes serving lanes on org revocation"],
+      ["disable", "does not block another reload or deployment disable while prewarming"],
+      ["timeout", "publishes the confirmed replacement when warm capacity times out"],
+    ] as const)("%s cutover: %s", async (action) => {
+      if (!probe.ok) throw new Error(probe.reason);
+      const dir = await outDir();
+      const telemetry = installHostMetrics();
+      const infra = await startInfra({ workDir: dir, isolation: probe.profile });
+      try {
+        const plugin = WORKLOADS.connector.plugin;
+        const original = action === "disable" ? await packFixture(plugin, dir) : undefined;
+        const replica = await startCutoverFixture(
+          infra,
+          dir,
+          action === "warm" ? 2 : 1,
+          original?.bytes,
+        );
+        const set = globalThis.setTimeout;
+        let expire: (() => void) | undefined;
+        // Keep sockets and the epoch poll on real time. Drive only the cutover deadline.
+        const timer = vi
+          .spyOn(globalThis, "setTimeout")
+          .mockImplementation((callback, ms, ...args) => {
+            if (ms === 120_000) expire = () => callback(...args);
+            return set(callback, ms, ...args);
+          });
+        try {
+          const previous = replica.registry.current(plugin);
+          if (!previous?.isolated) throw new Error("Expected an isolated connector");
+          const { invoke } = replica;
+          const first = await invoke();
+          expect(first).toBeDefined();
+          await waitFor(
+            async () => previous.confirmedForCutover(),
+            5_000,
+            "old grant confirmation",
+          );
+
+          const total = async (metric: string, reason?: string) =>
+            (await telemetry.collect()).reduce(
+              (count, point) =>
+                point.name === metric &&
+                point.attributes.plugin === plugin &&
+                (reason === undefined || point.attributes.reason === reason) &&
+                typeof point.value === "number"
+                  ? count + point.value
+                  : count,
+              0,
+            );
+          const cutovers = await total("capybara.isolation.lane_starts", "cutover");
+          const coldWaits = await total("capybara.isolation.cold_wait");
+          if (action === "epoch" || action === "partial") {
+            vi.spyOn(replica.host, "fenceRevocation").mockResolvedValue();
+            vi.spyOn(replica.host, "revokeIsolatedInvocations").mockImplementation(() => {});
+          }
+          const replacement = replica.host.reload(plugin);
+          const settled = replacement.catch(() => undefined);
+
+          if (action === "warm") {
+            await replacement;
+            const after = await invoke();
+            expect(after).toBeDefined();
+            expect(after).not.toBe(first);
+            expect(await total("capybara.isolation.lane_starts", "cutover")).toBe(cutovers + 1);
+            expect(await total("capybara.isolation.cold_wait")).toBe(coldWaits);
+            return;
+          }
+
+          await waitFor(async () => expire !== undefined, 10_000, "staged serving prewarm");
+          expect(replica.registry.current(plugin)).toBe(previous);
+
+          if (action === "timeout") {
+            const fallbacks = "capybara.isolation.cutover_cold_fallbacks";
+            const before = await total(fallbacks);
+            expect(expire).toBeTypeOf("function");
+            expire?.();
+            const next = await replacement;
+            expect(replica.registry.current(plugin)).toBe(next);
+            expect(next).not.toBe(previous);
+            expect(await total(fallbacks)).toBe(before + 1);
+            expect(
+              replica.warnings.some((line) =>
+                line.includes("Isolated cutover reached its prewarm deadline"),
+              ),
+            ).toBe(true);
+            return;
+          }
+
+          if (action === "disable") {
+            const other = WORKLOADS.channel.plugin;
+            const oldOther = replica.registry.current(other);
+            const reloadOther = replica.host.reload(other);
+            await waitFor(
+              async () => replica.registry.current(other) !== oldOther,
+              10_000,
+              "unrelated reload while the connector is staged",
+            );
+            expect(replica.registry.current(plugin)).toBe(previous);
+            const disabled = asPlatform("disable the staged connector", () =>
+              replica.app.get(ExtensionAdminOps).disable(plugin, null),
+            );
+            await waitFor(
+              async () => replica.registry.current(plugin) === undefined,
+              1_000,
+              "withdrawal of the disabled connector",
+            );
+            await disabled;
+            await reloadOther;
+          } else if (action === "org") {
+            await replica.disableOrg();
+          } else {
+            const grant = await asPlatform("find the cutover fixture grant", () =>
+              replica.database
+                .selectFrom("extension_revision_grants")
+                .select(["version", "sha512"])
+                .where("plugin", "=", plugin)
+                .where("state", "=", "approved")
+                .executeTakeFirstOrThrow(),
+            );
+            await asPlatform("revoke the staged connector grant", () => {
+              const grants = replica.app.get(ExtensionRevisionGrants);
+              const revision = { plugin, ...grant };
+              return action === "partial"
+                ? grants.revokeKeys(revision, ["permissions.kv"], null)
+                : grants.revoke(revision, null);
+            });
+            if (action === "hint") await replica.host.fenceRevocation(plugin);
+          }
+          await waitFor(
+            async () => replica.registry.current(plugin) !== previous,
+            5_000,
+            "revoked revision to be withdrawn",
+          );
+          await expect(invoke()).rejects.toThrow();
+          await settled;
+          await waitFor(
+            async () =>
+              (
+                await engineGet(
+                  probe.profile.engineSocket,
+                  `/containers/capybara-extension-${first}/json`,
+                )
+              ).status === 404,
+            5_000,
+            "old connector lanes to close",
+          );
+        } finally {
+          timer.mockRestore();
+          await replica.close();
+        }
+      } finally {
+        await infra.stop();
+      }
+    });
+
+    it("records cold waits for the first invocation after an installed SHA changes", async () => {
+      if (!probe.ok) throw new Error(probe.reason);
+      const dir = await outDir();
+      const plugin = WORKLOADS.connector.plugin;
+      const upgraded = join(dir, "upgraded");
+      await cp(fakeExtensionDir(plugin), upgraded, {
+        recursive: true,
+        filter: (path) => !path.endsWith("/node_modules"),
+      });
+      await symlink(
+        fileURLToPath(new URL("../node_modules", import.meta.url)),
+        join(upgraded, "node_modules"),
+      );
+      for (const relative of ["package.json", ".capybara-plugin/plugin.json", "src/index.ts"]) {
+        const path = join(upgraded, relative);
+        const before = await readFile(path, "utf8");
+        await writeFile(path, before.replace('"0.1.0"', '"0.1.1"'));
+      }
+      const archive = await packPlugin(upgraded, dir);
+      const telemetry = installHostMetrics();
+      const infra = await startInfra({ workDir: dir, isolation: probe.profile });
+      try {
+        const original = await packFixture(plugin, dir);
+        const replica = await startCutoverFixture(infra, dir, 1, original.bytes);
+        try {
+          const first = replica.registry.current(plugin);
+          expect(first).toMatchObject({ sha256: original.sha256, isolated: true });
+          await replica.invoke();
+          await replica.install(await readFile(archive.file), true);
+          expect(replica.registry.current(plugin)).toMatchObject({
+            sha256: archive.sha256,
+            isolated: true,
+          });
+          const coldCount = async () =>
+            (await telemetry.collect()).reduce(
+              (count, point) =>
+                count +
+                (point.name === "capybara.isolation.cold_wait" &&
+                point.attributes.plugin === plugin &&
+                typeof point.value === "number"
+                  ? point.value
+                  : 0),
+              0,
+            );
+          const before = await coldCount();
+          await replica.invoke();
+          const cold = (await coldCount()) - before;
+          console.info(
+            `Installed SHA cutover: ${cold}/1 post-cutover connector calls waited for a cold lane.`,
+          );
+        } finally {
+          await replica.close();
         }
       } finally {
         await infra.stop();
