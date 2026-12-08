@@ -110,6 +110,17 @@ const MAX_TOKEN_CHARS = 4096;
 export const MARKETPLACE_HEADS_MAX = 50;
 const HEADS_CONCURRENCY = 4;
 
+/**
+ * The label a marketplace shows wherever it is named (its list row, the source of its entries). A
+ * config-managed row's `name` is the manifest's key (the token's env name): it shows the owner its
+ * marketplace.json names once a refresh read one.
+ */
+const marketplaceLabel = (r: {
+  name: string;
+  managed: string | null;
+  owner_name: string | null;
+}): string => (r.managed === "config" ? (r.owner_name ?? r.name) : r.name);
+
 /** A marketplace's form: `http` (a marketplace.json URL) or `git` (a repository, spec §5.1). */
 export type MarketplaceForm = "http" | "git";
 
@@ -1930,6 +1941,8 @@ export class MarketplacesService {
         "e.tree_oid",
         "e.claude",
         "s.name as source_name",
+        "s.managed as source_managed",
+        "s.owner_name as source_owner_name",
         "s.form",
         "s.url",
         "s.last_commit",
@@ -2021,7 +2034,11 @@ export class MarketplacesService {
       const top = adopted?.versions[0];
       return {
         sourceId: r.source_id,
-        sourceName: r.source_name,
+        sourceName: marketplaceLabel({
+          name: r.source_name,
+          managed: r.source_managed,
+          owner_name: r.source_owner_name,
+        }),
         name: r.name,
         version,
         summary: e.summary,
@@ -2213,9 +2230,7 @@ export class MarketplacesService {
     const count = new Map(counts.map((c) => [c.source_id, Number(c.n)]));
     return rows.map((r) => ({
       id: r.id,
-      // A config-managed row's name is the manifest's key (`config:<name>`, the token's env name):
-      // it shows the owner its marketplace.json names once a refresh read it
-      name: r.managed === "config" ? (r.owner_name ?? r.name) : r.name,
+      name: marketplaceLabel(r),
       url: r.url,
       form: r.form,
       ref: r.ref,
