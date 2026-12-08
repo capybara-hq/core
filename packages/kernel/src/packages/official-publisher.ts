@@ -408,33 +408,47 @@ export async function fetchOfficialPublisher(
   revision: OfficialNpmRevision,
   signal?: AbortSignal,
 ): Promise<OfficialPublisherProof> {
-  const maxAttempts = cfg.retryIncompleteAttestations ? 3 : 1;
+  const backoffs = cfg.retryIncompleteAttestations ? [2_000, 4_000] : [];
+  const retrySignal = AbortSignal.any([
+    ...(signal ? [signal] : []),
+    ...(cfg.retryIncompleteAttestations ? [AbortSignal.timeout(30_000)] : []),
+  ]);
   for (let attempt = 1; ; attempt++) {
     const timeout = AbortSignal.timeout(PROVENANCE_TIMEOUT_MS);
-    let attestations: unknown;
+    let attestations: Awaited<ReturnType<typeof fetchNpmAttestations>>;
     try {
       attestations = await fetchNpmAttestations(
         cfg,
         revision.name,
         revision.version,
-        signal ? AbortSignal.any([signal, timeout]) : timeout,
+        AbortSignal.any([retrySignal, timeout]),
+        attempt,
       );
     } catch (e) {
       throw new OfficialPublisherError(e, isTransientAttestationsFailure(e));
     }
     try {
-      return verifyOfficialPublisher(attestations, revision);
+      return verifyOfficialPublisher(attestations.body, revision);
     } catch (e) {
-      if (!(e instanceof PublisherAttestationCountError && e.incomplete)) {
+      if (!(e instanceof PublisherAttestationCountError)) {
         throw new OfficialPublisherError(e, false);
       }
-      if (attempt === maxAttempts) {
-        const cause =
-          attempt === 1 ? e : new Error(`After ${attempt} attempts: ${e.message}`, { cause: e });
-        throw new OfficialPublisherError(cause, false);
+      const backoff = backoffs[attempt - 1];
+      if (e.incomplete && backoff !== undefined) {
+        await delay(backoff, undefined, { signal: retrySignal });
+        continue;
       }
+      const cache = ["age", "x-cache", "cf-cache-status"]
+        .map(
+          (key) => `${key}=${JSON.stringify(attestations.headers.get(key)?.slice(0, 128) ?? null)}`,
+        )
+        .join(", ");
+      const prefix = attempt === 1 ? "" : `After ${attempt} attempts: `;
+      throw new OfficialPublisherError(
+        new Error(`${prefix}${e.message}. Registry response cache headers: ${cache}`, { cause: e }),
+        false,
+      );
     }
-    await delay(250 * 2 ** (attempt - 1), undefined, { signal });
   }
 }
 

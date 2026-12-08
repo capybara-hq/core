@@ -105,7 +105,7 @@ export async function fetchProvenance(
 ): Promise<ProvenanceResult> {
   try {
     return parseAttestations(
-      await fetchNpmAttestations(cfg, name, version, signal),
+      (await fetchNpmAttestations(cfg, name, version, signal)).body,
       opts.integrity,
     );
   } catch (e) {
@@ -128,7 +128,7 @@ export async function fetchProvenanceWithBody(
 ): Promise<{ provenance: ProvenanceResult; body?: unknown; transient?: boolean }> {
   let body: unknown;
   try {
-    body = await fetchNpmAttestations(cfg, name, version, signal);
+    ({ body } = await fetchNpmAttestations(cfg, name, version, signal));
   } catch (e) {
     return {
       provenance: notChecked(
@@ -152,14 +152,23 @@ export async function fetchNpmAttestations(
   name: string,
   version: string,
   signal: AbortSignal,
-): Promise<unknown> {
+  attempt = 1,
+): Promise<{ body: unknown; headers: Headers }> {
   if (!NPM_NAME_RE.test(name) || name.length > 214 || !SEMVER_RE.test(version)) {
     throw new NpmAttestationsError("not a valid npm package name and version", false);
   }
   try {
     const registry = new URL(cfg.registry.endsWith("/") ? cfg.registry : `${cfg.registry}/`);
+    // npm's CDN can reuse a cache entry despite no-cache or a query string. The public
+    // registry accepts these scope separators as equivalent package names with distinct cache keys.
+    const scopeSeparator =
+      attempt > 1 && registry.origin === "https://registry.npmjs.org"
+        ? attempt === 2
+          ? "/"
+          : "%252f"
+        : "%2f";
     const url = new URL(
-      `-/npm/v1/attestations/${name.replace("/", "%2f")}@${encodeURIComponent(version)}`,
+      `-/npm/v1/attestations/${name.replace("/", scopeSeparator)}@${encodeURIComponent(version)}`,
       registry,
     );
     const res = await safeFetch(
@@ -167,6 +176,7 @@ export async function fetchNpmAttestations(
       {
         headers: {
           accept: "application/json",
+          ...(attempt > 1 && { "cache-control": "no-cache" }),
           ...(cfg.token !== undefined && { authorization: `Bearer ${cfg.token}` }),
         },
         signal,
@@ -188,7 +198,7 @@ export async function fetchNpmAttestations(
       MAX_ATTESTATION_BYTES,
       () => new AttestationsTooLarge("the attestations are too large"),
     );
-    return JSON.parse(raw.toString("utf8"));
+    return { body: JSON.parse(raw.toString("utf8")), headers: res.headers };
   } catch (e) {
     if (signal.aborted)
       throw new NpmAttestationsError("the registry did not answer in time", true, { cause: e });

@@ -154,8 +154,10 @@ finding): a check nobody can trace to a rule cannot be judged when it is merged 
   the bundled Sigstore root and npm publish keys, bound to the exact package, version and
   checked tarball SHA-512. Network and write modes print each verified evidence digest for
   pin review and fail on unavailable or invalid proof. A registry response with only one required
-  attestation gets up to three attempts with backoff. Both attestations must verify from a single
-  response. If the count check fails, the error lists the counts and observed predicate types.
+  attestation gets up to three attempts within 30 seconds, with 2- and 4-second backoffs.
+  Retries request cache revalidation and use alternate scoped package URL forms at the public npm
+  registry to avoid reusing its original CDN entry. Both attestations must verify from a single
+  response. A count failure reports the counts, observed predicate types and cache response headers.
   CI runs the network check by diff when pins, the verifier or bundled trust material change,
   and on every push to main. Plain `check:bootstrap` remains offline. Startup uses the reviewed
   pins without fetching publisher evidence.
