@@ -293,7 +293,10 @@ export function isAppPage(parts: readonly string[]): boolean {
     node = node.named.get(part) ?? node.param;
     if (node === undefined) return false;
   }
-  return node.page;
+  // A named model-detail folder shares its index with the dynamic capability section.
+  return (
+    node.page || PLATFORM_CAPABILITY_SECTIONS.some(({ href }) => href === `/${parts.join("/")}`)
+  );
 }
 
 /**

@@ -22,7 +22,7 @@ vi.mock("next/navigation", () => ({
 /**
  * The login methods in the admin console (login extensions spec §3): an identity source's sign-in
  * section on its extension page (the switch, unlinked accounts, trusted tenants checked by the
- * source's tenant declaration, the callback URL) and the login methods on `/admin/settings` (the
+ * source's tenant declaration, the callback URL) and the login methods on `/admin/capabilities/login-methods` (the
  * enabled methods reordered, each move saving the whole order; the others listed without reorder).
  */
 
@@ -260,16 +260,7 @@ describe("登录 on an identity source's extension page", () => {
   });
 });
 
-describe("登录方式 on /admin/settings", () => {
-  const SETTINGS = {
-    orgCreation: "anyone",
-    runConcurrencyOverrides: {},
-    priceCurrency: "USD",
-    sandboxLimitOverrides: {},
-    customConnectors: "allow",
-    customSkills: "allow",
-    clientExtensions: { enabled: true, disabled: [] as string[] },
-  };
+describe("Login methods in the capability hub", () => {
   const ITEMS = [
     source("slack", { enabled: true }),
     source("lark", { enabled: true }),
@@ -278,18 +269,10 @@ describe("登录方式 on /admin/settings", () => {
     source("okta", { needsConfig: true }),
   ];
 
-  /** The settings page's routes; the order route reorders what the list answers next. */
+  /** The capability page's routes; the order route reorders what the list answers next. */
   function routes(initial: Source[] = ITEMS) {
     let items = initial;
     return stubApi({
-      "GET /api/v1/admin/platform/icons": () => json(200, { icons: [] }),
-      "GET /api/v1/platform/theme": () => json(200, null),
-      "GET /api/v1/admin/settings": () => json(200, SETTINGS),
-      "GET /api/v1/admin/components?kind=theme": () => json(200, { components: [] }),
-      "GET /api/v1/admin/ui/arrangement": () => json(200, { slots: [] }),
-      "GET /api/v1/admin/extension-permissions": () =>
-        json(200, { entries: [], missingRequired: [] }),
-      "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
       "GET /api/v1/admin/login-sources": () => json(200, { items }),
       "PUT /api/v1/admin/login-sources/order": (c: Call) => {
         const { plugins } = bodyOf(c) as { plugins: string[] };
@@ -301,8 +284,10 @@ describe("登录方式 on /admin/settings", () => {
   }
 
   async function render() {
-    resetNavigation("/admin/settings");
-    const r = await renderRouteWithCache("/admin/settings", lastStubRoutes(), { locale: "en" });
+    resetNavigation("/admin/capabilities/login-methods");
+    const r = await renderRouteWithCache("/admin/capabilities/login-methods", lastStubRoutes(), {
+      locale: "en",
+    });
     const section = (await screen.findByRole("heading", { name: M.title })).closest(
       "section",
     ) as HTMLElement;

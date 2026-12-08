@@ -60,6 +60,8 @@ test("admin model pricing and eval defaults carry into organization settings", a
   await hydrated(page);
   await page
     .getByRole("list", { name: zh.platformCapability.providers })
+    .getByRole("listitem")
+    .filter({ has: page.getByRole("link", { name: MODEL_FAKE, exact: true }) })
     .getByRole("link", { name: zh.platformCapability.modelDetails, exact: true })
     .click();
   await expect(page).toHaveURL(new RegExp(`${ADMIN_MODELS}$`));

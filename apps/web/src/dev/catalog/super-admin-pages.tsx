@@ -382,8 +382,11 @@ const extension = (name: string, label: string, over: Partial<AdminExtension>): 
       {
         category: "provides",
         sensitive: false,
-        items: ["model-provider@2"],
-        entries: [{ value: "model-provider@2", sensitive: false }],
+        items: over.provides ?? ["model-provider@2"],
+        entries: (over.provides ?? ["model-provider@2"]).map((value) => ({
+          value,
+          sensitive: false,
+        })),
       },
       {
         category: "network",
@@ -412,6 +415,7 @@ const DIRECTORY_EXT = "directory-login";
 const EXTENSIONS: AdminExtension[] = [
   extension(MODEL_EXT, "北辰模型", { canonicalItemId: MODEL_ITEM, sourceItemIds: [MODEL_ITEM] }),
   extension("archive-store", "归档存储", {
+    provides: ["object-store@1"],
     canonicalItemId: "item-archive",
     sourceItemIds: ["item-archive"],
     status: "failed",
