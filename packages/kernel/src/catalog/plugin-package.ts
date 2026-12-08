@@ -631,10 +631,11 @@ export function readPluginFiles(
     skillDirs.length === 0 &&
     templatePaths.length === 0 &&
     agentPaths.length === 0 &&
-    themePaths.length === 0
+    themePaths.length === 0 &&
+    manifest.client === undefined
   ) {
     issues.push(
-      "a plugin must contain an extension, a skill, a connector template, an agent template or a theme",
+      "a plugin must contain an extension, a skill, a connector template, an agent template, a theme or a stylesheet",
     );
   }
 

@@ -56,6 +56,7 @@ export async function lookPlugin(): Promise<Uint8Array> {
       section: {
         client: {
           entry: "./dist/client/client.mjs",
+          realm: "inPage",
           integrity: { "./dist/client/client.mjs": sha384(js) },
           apiVersion: 1,
         },

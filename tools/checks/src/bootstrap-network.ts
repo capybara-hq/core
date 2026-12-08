@@ -133,7 +133,7 @@ async function checkNpmEntry(
       maxBytes: PACKAGES_MAX_BYTES_DEFAULT,
       hostSdkVersion: SDK_VERSION,
     });
-    client = plugin.manifest.extension?.client !== undefined;
+    client = (plugin.manifest.client ?? plugin.manifest.extension?.client) !== undefined;
   } catch (err) {
     return [at(`${e.npm}@${e.version} does not read as a plugin package: ${errText(err)}`)];
   }
@@ -141,7 +141,7 @@ async function checkNpmEntry(
     out.push({
       entry: e.name,
       rule: "bootstrap-client-code",
-      message: `${e.name}: ${e.npm}@${e.version} carries client code (extension.client); a bootstrap plugin may not (its client files are kept in object storage, which a bootstrap run may not have, and the kernel refuses it): take it out of bootstrap.json`,
+      message: `${e.name}: ${e.npm}@${e.version} carries client files; a bootstrap plugin may not (its client files are kept in object storage, which a bootstrap run may not have, and the kernel refuses it): take it out of bootstrap.json`,
     });
   }
   // the pinned revision passes the manifest lint on the shared permission catalog (plan task 1.2e)

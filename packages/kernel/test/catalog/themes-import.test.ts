@@ -124,10 +124,10 @@ describe("readPluginFiles reads themes", () => {
     expect(logo).toBe((sanitizeThemeSvg(enc(LOGO)) as { svg: string }).svg);
   });
 
-  it("the carries-nothing message counts themes", () => {
+  it("the empty plugin message lists themes and stylesheets", () => {
     const e = failure({});
     expect(e.code).toBe("catalog.invalid_manifest");
-    expect(e.issues.join("\n")).toContain("or a theme");
+    expect(e.issues.join("\n")).toContain("a theme or a stylesheet");
   });
 
   it("an invalid theme is theme.invalid naming the theme", () => {

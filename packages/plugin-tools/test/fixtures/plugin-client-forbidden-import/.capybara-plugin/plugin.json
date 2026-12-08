@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "client": { "realm": "inPage" },
   "name": "fixture-plugin-client-forbidden-import",
   "version": "0.1.0",
   "publisher": "Capybara",

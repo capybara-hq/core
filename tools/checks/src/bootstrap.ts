@@ -171,7 +171,7 @@ export async function checkBootstrap(
           version: r.manifest.version,
           integrity: integrityOf(new Uint8Array(await readFile(r.file))),
         };
-        hasClient = r.manifest.extension?.client !== undefined;
+        hasClient = (r.manifest.client ?? r.manifest.extension?.client) !== undefined;
         await rm(r.file, { force: true });
       } catch (err) {
         findings.push(
@@ -188,7 +188,7 @@ export async function checkBootstrap(
           at(
             line,
             "bootstrap-client-code",
-            `${e.name}: ${e.path} carries client code (extension.client); a bootstrap plugin may not (its client files are kept in object storage, which a bootstrap run may not have, and the kernel refuses it)`,
+            `${e.name}: ${e.path} carries client files; a bootstrap plugin may not (its client files are kept in object storage, which a bootstrap run may not have, and the kernel refuses it)`,
           ),
         );
         continue;

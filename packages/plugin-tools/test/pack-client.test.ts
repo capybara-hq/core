@@ -42,6 +42,7 @@ describe("pack builds client code", () => {
     const entries = await readTgz(r.file);
     const client = r.manifest.extension?.client;
     expect(client?.entry).toBe("./dist/client/client.mjs");
+    expect(client?.realm).toBe("inPage");
     expect(client?.styles).toEqual(["./dist/client/styles/theme.css"]);
     expect(client?.assets).toEqual(["./dist/client/assets/click.ogg"]);
     expect(client?.apiVersion).toBe(CLIENT_API_VERSION);
@@ -180,11 +181,83 @@ describe("pack builds client code", () => {
       }
     });
 
+    async function removeSourceRealm() {
+      const path = join(dir, PLUGIN_MANIFEST_FILE);
+      const { client: _client, ...manifest } = JSON.parse(await readFile(path, "utf8"));
+      await writeFile(path, JSON.stringify(manifest));
+    }
+
+    it("packs standalone styles without either executable entry", async () => {
+      await gen();
+      try {
+        await removeSourceRealm();
+        await rm(join(dir, "src"), { recursive: true });
+        const packed = await packPlugin(dir, join(out, "standalone"));
+        const entries = await readTgz(packed.file);
+        expect(packed.manifest.extension).toBeUndefined();
+        expect(packed.manifest.client?.styles).toEqual(["./dist/client/styles/theme.css"]);
+        expect(packed.manifest.client?.entry).toBeUndefined();
+        expect(entries.has("dist/index.mjs")).toBe(false);
+        expect(entries.has("dist/client/client.mjs")).toBe(false);
+        await writeFile(
+          join(dir, "client/styles/theme.css"),
+          "a { color: url(https://outside.invalid/x) }",
+        );
+        await expect(packPlugin(dir, join(out, "remote-standalone"))).rejects.toMatchObject({
+          rule: "client-css-remote",
+        });
+      } finally {
+        await rm2();
+      }
+    });
+
+    it("keeps styles next to an existing server in the extension client section", async () => {
+      await gen();
+      try {
+        await removeSourceRealm();
+        await rm(join(dir, "src/client.tsx"));
+        const { manifest } = await packPlugin(dir, join(out, "server-styles"));
+        expect(manifest.client).toBeUndefined();
+        expect(manifest.extension?.client).toMatchObject({
+          styles: ["./dist/client/styles/theme.css"],
+        });
+        expect(manifest.extension?.client?.entry).toBeUndefined();
+      } finally {
+        await rm2();
+      }
+    });
+
+    it("refuses a browser entry in the standalone path", async () => {
+      await gen();
+      try {
+        await rm(join(dir, "src/index.ts"));
+        await expect(packPlugin(dir, join(out, "standalone-script"))).rejects.toMatchObject({
+          rule: "client-undeclared",
+        });
+      } finally {
+        await rm2();
+      }
+    });
+
+    it("warns about an omitted executable realm while preserving the existing browser grant", async () => {
+      await gen();
+      try {
+        await removeSourceRealm();
+        const result = await packPlugin(dir, join(out, "missing-realm"));
+        expect(result.manifest.extension?.client?.realm).toBeUndefined();
+        expect(result.manifest.extension?.manifest.permissions.client).toBeDefined();
+        expect(result.warnings).toEqual([expect.stringContaining("browser full-access approval")]);
+      } finally {
+        await rm2();
+      }
+    });
+
     it("permissions.client without client code is client-undeclared", async () => {
       await gen();
       try {
         await rm(join(dir, "src/client.tsx"));
         await rm(join(dir, "client"), { recursive: true });
+        await removeSourceRealm();
         const err = await packPlugin(dir, join(out, "rev")).catch((e) => e);
         expect(err).toBeInstanceOf(PackRuleError);
         expect(err.rule).toBe("client-undeclared");

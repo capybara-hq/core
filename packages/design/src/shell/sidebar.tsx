@@ -536,6 +536,7 @@ function SidebarPanel({
       data-variant={inDrawer ? "drawer" : undefined}
     >
       <div className="cb-sidebar-top" data-part="brand-row" data-cap-part="sidebar.brand">
+        {ctx.kind === "work" ? <span data-part="org-style-accent" aria-hidden="true" /> : null}
         {p.brand ? (
           p.brand({ collapsed: rail, panel: rail ? "rail" : "full" })
         ) : (

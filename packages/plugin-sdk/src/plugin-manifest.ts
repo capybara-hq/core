@@ -1,7 +1,11 @@
 import semver from "semver";
 import { z } from "zod";
 import { AGENT_TEMPLATE_LIMITS } from "./agent-template.js";
-import { type PluginClientSection, validateClientSection } from "./client-section.js";
+import {
+  CLIENT_REALMS,
+  type PluginClientSection,
+  validateClientSection,
+} from "./client-section.js";
 import { CONFIG_UI_LIMITS, type JsonSchema } from "./config-ui.js";
 import {
   defineExtension,
@@ -186,6 +190,8 @@ export interface PluginManifest {
   setupGuides?: PluginSetupGuide[];
   /** See {@link SuggestedAppearance}. */
   suggestedAppearance?: SuggestedAppearance;
+  /** Standalone styles and assets, without a server or browser entry. */
+  client?: PluginClientSection;
   extension?: PluginExtensionSection;
 }
 
@@ -357,6 +363,7 @@ const setupGuide = z.strictObject({
 const clientSection = z
   .strictObject({
     entry: z.string().max(L.pathChars).optional(),
+    realm: z.enum(CLIENT_REALMS).optional(),
     styles: z.array(z.string().max(L.pathChars)).max(64).optional(),
     assets: z.array(z.string().max(L.pathChars)).max(256).optional(),
     integrity: z.record(z.string().max(L.pathChars), z.string().max(128)),
@@ -468,6 +475,7 @@ const schema = z
       .optional(),
     setupGuides: z.array(setupGuide).max(SETUP_GUIDE_LIMITS.guides).optional(),
     suggestedAppearance: suggestedAppearance.optional(),
+    client: clientSection.optional(),
     extension: extensionSection.optional(),
   })
   .superRefine((m, ctx) => {
@@ -652,6 +660,7 @@ const schema = z
     }
     if (
       m.extension === undefined &&
+      m.client === undefined &&
       m.skills?.length === 0 &&
       m.connectorTemplates?.length === 0 &&
       (m.agents === undefined || m.agents.length === 0) &&
@@ -659,10 +668,21 @@ const schema = z
     ) {
       issue(
         [],
-        "a plugin must contain an extension, a skill, a connector template, an agent template or a theme",
+        "a plugin must contain an extension, a skill, a connector template, an agent template, a theme or a stylesheet",
       );
     }
     const ext = m.extension;
+    if (m.client !== undefined) {
+      if (ext !== undefined || m.client.entry !== undefined) {
+        issue(["client"], "standalone client styles cannot coexist with a server or browser entry");
+      }
+      if (!EXTENSION_NAME_RE.test(m.name)) {
+        issue(
+          ["name"],
+          `a plugin with client styles needs a client delivery name (${EXTENSION_NAME_RE})`,
+        );
+      }
+    }
     if (ext === undefined) return;
     const em = ext.manifest;
     const hasClientPermission =

@@ -315,8 +315,22 @@ The packer wraps each `client/styles/*.css` in `@layer extensions { … }`; the 
 - Invisible characters are refused anywhere in the file (escaped or not): non-ASCII whitespace (NBSP, U+0085, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000), zero-width characters (U+200B-U+200D, U+2060, U+180E) and U+FEFF. URLs are trimmed with CSS whitespace only.
 - Selectors are advice only: `capybara-plugin check` warns `client-css-selector` (not built from `[data-cap-part]`, `[data-cap-state]`, `cx-<plugin>-` classes, `--cx-<plugin>-*` custom properties on `:root`) and `ui-part-unknown`.
 
+An org-owned standalone stylesheet may paint the empty, non-interactive sidebar decoration in
+its own workspace with the literal selector `[data-part="org-style-accent"]`. The kernel
+allowlists two properties: `background-color` accepts a hex color or `transparent`, and
+`background-image` accepts `none` or a listed local asset. Design fixes the decoration's geometry,
+stacking and interaction behavior. Import rejects any other selector or property, including
+`content`, layout, stacking and visibility declarations. This protects the page text and controls
+for step-up, browser full-access review, permissions and destructive confirmations.
+Sharing the catalog item does not extend the stylesheet's reach to other orgs. Admin pages omit
+these styles. Platform uploads and official themes use the general client CSS rules above.
+
 ### Delivery, access and the served build
 
+- **Standalone lifecycle**: the catalog import checks files and integrity before staging them
+  alongside the version's other objects. The applied catalog version serves files to members
+  with org access through the existing client routes. This path has no extension install or
+  replica heartbeat. Admin shell reads and safe mode omit standalone styles.
 - **Storage**: when a package with a `client` section is stored, the kernel checks the section (limits, types, CSS rule, every sha384 `integrity` recomputed: `client.integrity_mismatch`) and writes the files to object storage under `deployment/platform/client/<plugin>/<package sha256>/`; the `extension_client_builds` row (migration 0107) holds the integrity, never the object store. No object store: `storage.unavailable`. A section whose `apiVersion` is above the kernel's `CLIENT_API_VERSION` is refused with `client.api_unsupported` (400); the shell reads **and the delivery route** (404) also omit builds the running kernel does not support. The kernel's gate is authoritative: the web stamps its own `CLIENT_API_VERSION` into the import map, so a bundle's declared `apiVersion` is only a repeated check. A manifest and a section that disagree are `client.undeclared`. Bootstrap plugins may not carry client code: the kernel's bootstrap refuses such a package (`client.invalid`, naming the plugin) and `check:bootstrap` reports it (rule `bootstrap-client-code`: workspace entries offline, npm entries in the network mode).
 - **Key charset**: every segment of a client file key and of a delivery path is `[A-Za-z0-9._-]` (not `.` or `..`); files are known only by their exact manifest key.
 - **Route** `GET /api/v1/client/:plugin/:build/*` (`client-delivery.controller.ts`; the build id is the package sha256): the file is named from the **raw** request path, never decoded; the **kernel route never redirects** (no trailing-slash or case redirect), because the web's script CSP allows scripts from this path prefix only and a redirect would leave it. The web origin in front of it keeps Next's own 308 for a trailing or duplicated slash; that is accepted. Headers: `Cache-Control: private, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin`, `text/css; charset=utf-8` for CSS, SVG assets also `Content-Security-Policy: default-src 'none'; sandbox`. Everything else (unknown file, build not served, kill switch, no access) is one 404 `client.not_found`.

@@ -946,8 +946,9 @@ describe("versioned permission catalog", () => {
     );
     for (const directory of manifests) {
       const source = JSON.parse(await readFile(resolve(directory, PLUGIN_MANIFEST_FILE), "utf8"));
-      // The packer validates appearance against the compiled extension and bundled themes.
+      // The packer validates these against the compiled extension, client entry and bundled themes.
       delete source.suggestedAppearance;
+      delete source.client;
       const parsed = parsePluginManifest(source);
       if ("errors" in parsed) throw new Error(`${directory}: ${parsed.errors.join("; ")}`);
       const { default: manifest } = await import(resolve(directory, "src/index.ts"));

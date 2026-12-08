@@ -9,12 +9,13 @@ import {
   readPluginPackage,
 } from "@capybara-hq/kernel";
 import { SDK_VERSION, themeIdOf } from "@capybara-hq/plugin-sdk";
-import { clientStyleNames, PackRuleError } from "../pack/client.js";
+import { clientStyleNames, MISSING_CLIENT_REALM, PackRuleError } from "../pack/client.js";
 import { packPlugin } from "../pack/pack.js";
 import {
   appearanceFindings,
   clientApiVersionFindings,
   clientFindings,
+  clientRealmFindings,
   ruleErrorFinding,
 } from "./client.js";
 import { permissionReviewFindings } from "./permission-review.js";
@@ -62,7 +63,7 @@ export async function checkPluginPack(pluginDirs: string[]): Promise<Finding[]> 
           findings.push({
             file,
             line: 1,
-            rule: "plugin-pack-guide",
+            rule: w === MISSING_CLIENT_REALM ? "client-realm" : "plugin-pack-guide",
             message: w,
             severity: "warning",
           });
@@ -78,7 +79,11 @@ export async function checkPluginPack(pluginDirs: string[]): Promise<Finding[]> 
           );
         }
         findings.push(
-          ...clientApiVersionFindings(file, plugin.manifest.extension?.client),
+          ...clientApiVersionFindings(
+            file,
+            plugin.manifest.client ?? plugin.manifest.extension?.client,
+          ),
+          ...clientRealmFindings(file, plugin.manifest.extension?.client?.realm),
           ...appearanceFindings(
             file,
             plugin.manifest,

@@ -1,9 +1,25 @@
 import {
+  type PluginClientSection,
   resolveUiSlots,
   type UiContribution,
   type UiSlotSpec,
+  validateClientSection,
   validateUiContributions,
 } from "@capybara-hq/plugin-sdk";
+
+/** A catalog client has only declarative files and no extension or executable browser entry. */
+export function standaloneClientOf(manifest: unknown): PluginClientSection | undefined {
+  if (
+    !isObj(manifest) ||
+    manifest.extension !== undefined ||
+    !isObj(manifest.client) ||
+    manifest.client.entry !== undefined ||
+    validateClientSection(manifest.client).length !== 0
+  ) {
+    return undefined;
+  }
+  return manifest.client as unknown as PluginClientSection;
+}
 
 /** The component the manifest of a stored extension section declares, with its resolved slot. */
 interface ManifestComponent {

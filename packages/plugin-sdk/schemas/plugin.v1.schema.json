@@ -271,6 +271,59 @@
       },
       "additionalProperties": false
     },
+    "client": {
+      "type": "object",
+      "properties": {
+        "entry": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "realm": {
+          "type": "string",
+          "enum": [
+            "isolated",
+            "inPage"
+          ]
+        },
+        "styles": {
+          "maxItems": 64,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 512
+          }
+        },
+        "assets": {
+          "maxItems": 256,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 512
+          }
+        },
+        "integrity": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "apiVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "integrity",
+        "apiVersion"
+      ],
+      "additionalProperties": false
+    },
     "extension": {
       "type": "object",
       "properties": {
@@ -1012,6 +1065,13 @@
             "entry": {
               "type": "string",
               "maxLength": 512
+            },
+            "realm": {
+              "type": "string",
+              "enum": [
+                "isolated",
+                "inPage"
+              ]
             },
             "styles": {
               "maxItems": 64,
