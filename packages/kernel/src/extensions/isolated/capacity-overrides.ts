@@ -65,8 +65,10 @@ export class CapacityOverrides {
     org: OrgOverride | null;
   }> {
     if (currentStore()) return this.readRows(plugin, orgId ?? null);
-    const generation = await this.cacheService.get(generationKey(plugin));
-    // A missing or unreadable token cannot identify the current cache entry.
+    const generation = await this.cacheService.getOrInitGeneration(
+      generationKey(plugin),
+      GENERATION_TTL,
+    );
     if (generation === undefined) return this.readRows(plugin, orgId ?? null);
     return this.cachedRows(
       JSON.stringify([plugin, orgId ?? null, generation]),

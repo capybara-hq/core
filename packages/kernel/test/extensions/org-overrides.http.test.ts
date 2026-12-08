@@ -9,7 +9,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { resolveConfig } from "../../src/config/load.js";
 import { extensionConfigSources } from "../../src/config/sources.js";
@@ -19,6 +19,7 @@ import { createDb } from "../../src/db/pool.js";
 import { EffectiveConfigs, mergeCopy } from "../../src/extensions/effective-config.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { REDIS } from "../../src/infra/tokens.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -300,6 +301,88 @@ describe("mergeCopy (the copy half of the effective config)", () => {
 });
 
 describe("org copies of overridable config", () => {
+  it("caches a following org on its first read before any invalidation", async () => {
+    const plugin = "generation-first-read";
+    const redis = k?.app.get<Redis>(REDIS);
+    if (!redis) throw new Error("Kernel Redis was not started");
+    const generation = `cache:effective-config-gen:${orgA}:${plugin}`;
+    const copy = () => withOrgScope(orgA, () => effective().copyOf(orgA, plugin));
+    expect(await redis.get(generation)).toBeNull();
+    expect(await copy()).toBeUndefined();
+
+    // Changing PostgreSQL without invalidating lets the next read distinguish a hit from a query.
+    await db
+      .insertInto("extension_org_overrides")
+      .values({ org_id: orgA, plugin, config: '{"baseUrl":"https://fresh.example"}' })
+      .execute();
+    try {
+      expect(await copy()).toBeUndefined();
+      const token = await redis.get(generation);
+      expect(token).toMatch(/^[0-9a-f-]{36}$/);
+      expect(await redis.ttl(generation)).toBeGreaterThan(0);
+    } finally {
+      const token = await redis.get(generation);
+      if (token) await redis.del(generation, `cache:effective-config:${orgA}:${plugin}:${token}`);
+      await db
+        .deleteFrom("extension_org_overrides")
+        .where("plugin", "=", plugin)
+        .where("org_id", "=", orgA)
+        .execute();
+    }
+  });
+
+  it.each(["GET error", "missing key"])(
+    "ignores generation-zero cache entries on a generation %s",
+    async (fault) => {
+      const plugin = fault === "GET error" ? "generation-error" : "generation-missing";
+      const generation = `cache:effective-config-gen:${orgA}:${plugin}`;
+      const copyPrefix = `cache:effective-config:${orgA}:${plugin}:`;
+      const staleKey = `${copyPrefix}0`;
+      const redis = k?.app.get<Redis>(REDIS);
+      if (!redis) throw new Error("Kernel Redis was not started");
+      const effectiveConfigs = effective();
+      const copy = () => withOrgScope(orgA, () => effectiveConfigs.copyOf(orgA, plugin));
+      const config = { baseUrl: "https://fresh.example" };
+
+      // Simulate a late fill of the old generation after the copy was saved.
+      await db
+        .insertInto("extension_org_overrides")
+        .values({ org_id: orgA, plugin, config: JSON.stringify(config) })
+        .execute();
+      await redis.set(generation, "current");
+      await redis.set(staleKey, '{"copy":false}');
+      if (fault === "missing key") expect(await redis.del(generation)).toBe(1);
+      const get = redis.get.bind(redis);
+      const reads = vi.spyOn(redis, "get").mockImplementation((...args) => {
+        if (fault === "GET error" && args[0] === generation) {
+          return Promise.reject(new Error("Generation GET failed"));
+        }
+        return get(...args);
+      });
+      try {
+        expect(await copy()).toEqual({ config, secrets: {} });
+        expect(reads).not.toHaveBeenCalledWith(staleKey);
+        const token = await get(generation);
+        if (fault === "GET error") {
+          expect(token).toBe("current");
+          expect(await redis.keys(`${copyPrefix}*`)).toEqual([staleKey]);
+        } else {
+          expect(token).toMatch(/^[0-9a-f-]{36}$/);
+          expect(await redis.keys(`${copyPrefix}*`)).toContain(`${copyPrefix}${token}`);
+        }
+        expect(await get(staleKey)).toBe('{"copy":false}');
+      } finally {
+        reads.mockRestore();
+        await redis.del(generation, ...(await redis.keys(`${copyPrefix}*`)));
+        await db
+          .deleteFrom("extension_org_overrides")
+          .where("plugin", "=", plugin)
+          .where("org_id", "=", orgA)
+          .execute();
+      }
+    },
+  );
+
   it("1. GET overrides while following: platform values, secrets only as set, no platform-only field, no level; members refused", async () => {
     const v = await getOverrides(orgA);
     expect(v.state).toBe("following");

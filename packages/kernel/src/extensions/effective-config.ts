@@ -137,10 +137,7 @@ type CachedCopy = { copy: false } | { copy: true; sealed: string };
 const CACHE_KEY_INFO = "org-override-cache";
 /** Lifetime of a cached copy (seconds). */
 const COPY_TTL = 300;
-/**
- * Lifetime of a generation token (seconds): far longer than {@link COPY_TTL}, so a copy cached
- * under the token-less generation `"0"` has expired long before a token lapses back to `"0"`.
- */
+/** Lifetime of a generation token (seconds), longer than the cached copy it can identify. */
 const GENERATION_TTL = 86_400;
 /** The Redis key of the cache generation of (org, plugin); a copy write replaces it. */
 const generationKey = (orgId: string, plugin: string) => `effective-config-gen:${orgId}:${plugin}`;
@@ -245,7 +242,11 @@ export class EffectiveConfigs {
   async copyOf(orgId: string, plugin: string): Promise<StoredCopy | undefined> {
     // inside a transaction: no Redis, read what the transaction sees
     if (currentStore()) return (await this.readCopy(orgId, plugin)) ?? undefined;
-    const gen = (await this.cacheService.get(generationKey(orgId, plugin))) ?? "0";
+    const gen = await this.cacheService.getOrInitGeneration(
+      generationKey(orgId, plugin),
+      GENERATION_TTL,
+    );
+    if (gen === undefined) return (await this.readCopy(orgId, plugin)) ?? undefined;
     const cached = await this.cachedCopy(orgId, plugin, gen);
     if (!cached.copy) return undefined;
     const opened = this.open(orgId, plugin, cached.sealed);
@@ -256,14 +257,14 @@ export class EffectiveConfigs {
   }
 
   /**
-   * Makes every cached copy of (org, plugin) unreachable: a new generation token, and the entry of
-   * the old one deleted. Call it after the write committed (`afterCommit`), never inside it.
+   * Makes old copies unreachable with a new generation token and deletes the previous cache entry
+   * if its token is known. Call it after the write committed (`afterCommit`).
    */
   async invalidate(orgId: string, plugin: string): Promise<void> {
     const key = generationKey(orgId, plugin);
-    const old = (await this.cacheService.get(key)) ?? "0";
+    const old = await this.cacheService.get(key);
     await this.cacheService.set(key, randomUUID(), GENERATION_TTL);
-    await this.cacheService.del(copyCacheKey(orgId, plugin, old));
+    if (old !== undefined) await this.cacheService.del(copyCacheKey(orgId, plugin, old));
   }
 
   /** Keyed by the generation token read just before the PG read. */
