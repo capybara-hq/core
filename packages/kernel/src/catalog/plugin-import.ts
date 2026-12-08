@@ -916,9 +916,11 @@ export class PluginImport {
     let standaloneFiles: CheckedClientFile[] = [];
     if (client !== undefined) {
       if (source.kind === "bootstrap") {
+        const contribution =
+          m.client === undefined ? "client code (extension.client)" : "standalone styles (client)";
         throw new ApiError(
           "client.invalid",
-          `Bootstrap plugin ${m.name} ships client files, which a bootstrap plugin may not carry: its files are kept in object storage, which a bootstrap run may not have (the object store may be a bootstrap plugin itself); take ${m.name} out of bootstrap.json and import it into the catalog instead`,
+          `Bootstrap plugin ${m.name} ships ${contribution}, which a bootstrap plugin may not carry: its files are kept in object storage, which a bootstrap run may not have (the object store may be a bootstrap plugin itself); take ${m.name} out of bootstrap.json and import it into the catalog instead`,
         );
       }
       const checked = checkClientFiles(client, pkg.files, { orgOwned: owner !== undefined });
