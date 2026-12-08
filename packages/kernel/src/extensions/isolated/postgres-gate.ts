@@ -602,7 +602,9 @@ function forwardSession(
     client.resume();
   };
   client.once("close", () => stop("client-close"));
-  client.on("error", (error) => stop(`client-error:${error.code ?? "unknown"}`));
+  client.on("error", (error) =>
+    stop(`client-error:${"code" in error ? String(error.code) : "unknown"}`),
+  );
   const login = (secret: GateSecret, signal = abandon.signal) =>
     loginUpstream(options.upstreamSocket, options.login, options.database, secret, signal);
   /** A login whose gate refusal is reported to the host and returned instead of thrown. */
@@ -662,7 +664,9 @@ function forwardSession(
     event("authenticated");
     server.once("end", () => event("upstream-end"));
     server.once("close", () => stop("upstream-close"));
-    server.on("error", (error) => stop(`upstream-error:${error.code ?? "unknown"}`));
+    server.on("error", (error) =>
+      stop(`upstream-error:${"code" in error ? String(error.code) : "unknown"}`),
+    );
     client.setTimeout(IDLE_MS, () => stop("client-idle"));
     server.setTimeout(IDLE_MS, () => stop("upstream-idle"));
     client.write(Buffer.concat([authentication(AUTH_OK), result.startup]));
