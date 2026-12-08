@@ -160,6 +160,22 @@ jobs:
             const fail = (m) => { console.log(`::error::${m}`); process.exit(1); };
             if (r.status !== "completed") fail(`The run did not complete: ${r.skipReason ?? r.status}`);
             if (!r.arms?.control || !r.arms?.isolated) fail("Both arms must run");
+            for (const arm of Object.values(r.arms)) {
+              const rows = arm.processes ?? [];
+              if (rows.length !== arm.replicas + 2 || new Set(rows.map(p => p.pid)).size !== rows.length
+                  || rows.filter(p => p.role === "replica").length !== arm.replicas
+                  || rows.filter(p => p.role === "driver").length !== 1
+                  || rows.filter(p => p.role === "upstream").length !== 1) {
+                fail(`Missing distinct process measurements for ${arm.kind}`);
+              }
+              for (const row of rows) {
+                if (row.phases.map(p => p.phase).join(",") !== "warmup,steady-a,steady-b"
+                    || row.phases.some(p => p.pid !== row.pid || !Number.isFinite(p.cpuCores)
+                        || ![p.eventLoopDelayMs.p50, p.eventLoopDelayMs.p99, p.eventLoopDelayMs.max].every(Number.isFinite))) {
+                  fail(`Incomplete phase measurements for ${arm.kind} ${row.role} PID ${row.pid}`);
+                }
+              }
+            }
             if (r.revocation?.status === "skipped") fail(`Revocation skipped: ${r.revocation.reason}`);
           ' "$OUT/report.json"
 

@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -17,7 +18,12 @@ import {
 } from "@capybara-hq/kernel";
 import { afterAll, describe, expect, it } from "vitest";
 import { packFixture } from "../src/fixtures.js";
-import { dockerUnavailable, probeIsolationProfile } from "../src/isolation-load/environment.js";
+import { startArm } from "../src/isolation-load/arm.js";
+import {
+  dockerUnavailable,
+  engineGet,
+  probeIsolationProfile,
+} from "../src/isolation-load/environment.js";
 import { startInfra } from "../src/isolation-load/infra.js";
 import { ciProfile } from "../src/isolation-load/profiles/index.js";
 import type { IsolationLoadReport } from "../src/isolation-load/report.js";
@@ -29,6 +35,7 @@ import {
   login,
   TEST_PASSWORD,
   testKernelConfig,
+  waitFor,
 } from "../src/kernel-helpers.js";
 import { prepareRlsTestDb, registerTestExtensionNames } from "../src/rls-test-db.js";
 
@@ -78,7 +85,7 @@ async function outDir(): Promise<string> {
   return dir;
 }
 
-function expectShape(report: IsolationLoadReport) {
+function expectShape(report: IsolationLoadReport, replicas = 2) {
   expect(report).toMatchObject({ harness: "isolation-load", version: 1, profile: "ci" });
   expect(report.status).toBe("completed");
   expect(report.budgets.map((b) => b.id)).toEqual(BUDGET_IDS);
@@ -92,6 +99,30 @@ function expectShape(report: IsolationLoadReport) {
     } else {
       expect(["PASS", "MISS", "SKIPPED"]).toContain(budget.status);
     }
+  }
+  for (const arm of Object.values(report.arms)) {
+    const processes = arm.processes ?? [];
+    expect(processes).toHaveLength(replicas + 2);
+    expect(new Set(processes.map((entry) => entry.pid)).size).toBe(replicas + 2);
+    expect(processes.find((entry) => entry.role === "driver")?.pid).toBe(process.pid);
+    expect(processes.filter((entry) => entry.role === "replica")).toHaveLength(replicas);
+    expect(processes.filter((entry) => entry.role === "upstream")).toHaveLength(1);
+    for (const entry of processes) {
+      expect(entry.phases.map((phase) => phase.phase)).toEqual(["warmup", "steady-a", "steady-b"]);
+      for (const phase of entry.phases) {
+        expect(phase.pid).toBe(entry.pid);
+        expect(phase.cpuCores).toBeGreaterThanOrEqual(0);
+        expect(phase.eventLoopDelayMs).toMatchObject({
+          p50: expect.any(Number),
+          p99: expect.any(Number),
+          max: expect.any(Number),
+        });
+      }
+    }
+    expect(arm.fairnessByReplica?.find((view) => view.replica === 0)?.heavyCalls).toBeGreaterThan(
+      0,
+    );
+    expect(arm.fairnessByReplica?.slice(1).every((view) => view.heavyCalls === 0)).toBe(true);
   }
   const control = report.arms.control;
   expect(control?.samples.ok).toBeGreaterThan(0);
@@ -220,6 +251,58 @@ describe.skipIf(isolationSkip !== null)(
       }
     });
 
+    it("fails on a replica crash and reclaims its sandbox lane", async () => {
+      if (!probe.ok) throw new Error(probe.reason);
+      const workDir = await outDir();
+      const infra = await startInfra({ workDir, isolation: probe.profile });
+      try {
+        const arm = await startArm({ kind: "isolated", replicas: 2, infra, workDir });
+        try {
+          const [replica, sibling] = arm.replicas;
+          if (!replica || !sibling) throw new Error("Missing test replicas");
+          await arm.phase("steady-a");
+          const warmed = await arm.call(
+            0,
+            "connector",
+            { url: infra.mcp.url, key: "before-crash" },
+            randomUUID(),
+          );
+          const laneId = warmed.ok && warmed.answer.serving?.laneId;
+          if (!laneId) throw new Error("The replica did not serve a connector call in a lane");
+          const path = `/containers/capybara-extension-${laneId}/json`;
+          const socket = probe.profile.engineSocket;
+          expect((await engineGet(socket, path)).status).toBe(200);
+
+          const pending = arm.call(
+            0,
+            "model",
+            { url: infra.model.url, deltas: 40, intervalMs: 100 },
+            randomUUID(),
+          );
+          const rejection = expect(pending).rejects.toThrow(
+            `kernel-isolated-0 (PID ${replica.pid})`,
+          );
+          process.kill(replica.pid, "SIGKILL");
+          await rejection;
+          expect(infra.processes.signal.aborted).toBe(true);
+          await infra.processes.close();
+          for (const pid of [replica.pid, sibling.pid, infra.upstream.pid]) {
+            expect(() => process.kill(pid, 0)).toThrow();
+          }
+          // Leave guard and Engine running while waiting for the killed replica's own lane.
+          await waitFor(
+            async () => (await engineGet(socket, path)).status === 404,
+            15_000,
+            "the crashed replica's sandbox to be removed",
+          );
+        } finally {
+          await arm.close();
+        }
+      } finally {
+        await infra.stop();
+      }
+    });
+
     it("measures both arms and compares every budget", async () => {
       const dir = await outDir();
       const { report, broken } = await runIsolationLoad({
@@ -242,7 +325,11 @@ describe.skipIf(isolationSkip !== null)(
       const revocation = report.budgets.find((b) => b.id === "revocation");
       expect(["PASS", "MISS"]).toContain(revocation?.status);
       await access(join(dir, "report.json"));
-      await access(join(dir, "report.md"));
+      const markdown = await readFile(join(dir, "report.md"), "utf8");
+      expect(markdown).toContain("| Inbound queue + IPC p95 |");
+      expect(markdown).toMatch(
+        /\| isolated \| replica 0 \| .*\| steady-b \| .*\| (?:[\d.]+ ms|n\/a) \|/,
+      );
     });
   },
 );
@@ -250,28 +337,31 @@ describe.skipIf(isolationSkip !== null)(
 describe.skipIf(docker !== null)(
   `isolation-load control arm smoke${docker ? ` (skipped: ${docker})` : ""}`,
   () => {
-    it("drives the in-process arm and skips the isolated budgets with the reason", async () => {
-      const dir = await outDir();
-      const { report, broken } = await runIsolationLoad({
-        profile: ciProfile,
-        outDir: dir,
-        controlOnly: true,
-        ...SMOKE,
-      });
-      expect(broken).toBeUndefined();
-      expectShape(report);
-      expect(report.arms.isolated).toBeUndefined();
-      expect(report.isolation).toEqual({
-        available: false,
-        reason: "control arm only (--control-only)",
-      });
-      for (const budget of report.budgets) {
-        expect(budget).toMatchObject({
-          status: "SKIPPED",
-          note: "control arm only (--control-only)",
+    it.each([1, 2, 3])(
+      "drives the control arm with %i separate replica processes",
+      async (replicas) => {
+        const dir = await outDir();
+        const { report, broken } = await runIsolationLoad({
+          profile: { ...ciProfile, replicas: [replicas] },
+          outDir: dir,
+          controlOnly: true,
+          ...SMOKE,
         });
-      }
-      await access(join(dir, "report.md"));
-    });
+        expect(broken).toBeUndefined();
+        expectShape(report, replicas);
+        expect(report.arms.isolated).toBeUndefined();
+        expect(report.isolation).toEqual({
+          available: false,
+          reason: "control arm only (--control-only)",
+        });
+        for (const budget of report.budgets) {
+          expect(budget).toMatchObject({
+            status: "SKIPPED",
+            note: "control arm only (--control-only)",
+          });
+        }
+        await access(join(dir, "report.md"));
+      },
+    );
   },
 );

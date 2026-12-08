@@ -1,8 +1,8 @@
 import type { CapacityConfig, IsolatedCapacity } from "@capybara-hq/kernel";
 import { summarizeAdmission } from "./admission-diagnostics.js";
 import type { ArmKind } from "./arm.js";
-import type { HeavyPhaseCpu } from "./cpu-diagnostics.js";
-import type { DriverResult, Sample } from "./driver.js";
+import type { RunnerCpu } from "./cpu-diagnostics.js";
+import type { DriverResult, Phase, Sample } from "./driver.js";
 import {
   type BucketSummary,
   type HostMetricsReport,
@@ -13,6 +13,7 @@ import type { Workload } from "./infra.js";
 import { summarizeLaneCpu } from "./lane-cpu.js";
 import type { OfferedLoad } from "./load-model.js";
 import type { MonitorResult } from "./monitor.js";
+import type { ProcessReport } from "./process-metrics.js";
 import type { Budgets } from "./profile.js";
 import type { RevocationResult } from "./revocation.js";
 import { type Added, added, round, type Summary, summarize } from "./stats.js";
@@ -26,7 +27,6 @@ export interface CapacityReport {
 }
 
 export type BudgetStatus = "PASS" | "MISS" | "SKIPPED" | "invalid: host/harness saturated";
-
 const FAIRNESS_RISE_LIMIT = 0.2;
 
 export interface BudgetResult {
@@ -51,6 +51,12 @@ export interface WorkloadReport {
   failures: number;
 }
 
+interface MemberRise {
+  withoutHeavyP95: number | null;
+  withHeavyP95: number | null;
+  rise: number | null;
+}
+
 export interface ArmReport {
   kind: ArmKind;
   replicas: number;
@@ -66,12 +72,13 @@ export interface ArmReport {
   model: { firstDelta: Summary; deltasPerSecond: Summary };
   heavy: { calls: number; failures: number; latency: Summary };
   /** Other members' warm connector p95 without and with the heavy principals running. */
-  fairness: {
-    withoutHeavyP95: number | null;
-    withHeavyP95: number | null;
-    rise: number | null;
-    principalDeferrals?: number | null;
-  };
+  fairness: MemberRise & { principalDeferrals?: number | null };
+  fairnessByReplica?: (MemberRise & {
+    replica: number;
+    heavyCalls: number;
+    ipcAndQueueP95Ms: Record<Phase, number | null>;
+  })[];
+  processes?: ProcessReport[];
   /**
    * The isolated host's own §7 metrics over the steady window (queue time, saturation, lane
    * starts, cold waits, rejections by reason); absent for the in-process arm.
@@ -79,7 +86,7 @@ export interface ArmReport {
   host?: HostMetricsReport | undefined;
   resources: Omit<MonitorResult, "host" | "laneCpu">;
   laneCpu?: ReturnType<typeof summarizeLaneCpu>;
-  heavyCpu?: HeavyPhaseCpu;
+  runnerCpu?: RunnerCpu;
   admissionDiagnostics?: ReturnType<typeof summarizeAdmission>;
 }
 
@@ -167,17 +174,21 @@ export function armReport(
   }
   const streams = members.filter((s) => s.workload === "model" && s.kind === "warm" && s.ok);
   const heavy = measured.filter((s) => s.principal === "heavy");
-  const others = (phase: Sample["phase"]) =>
-    summarize(
-      latencies(
-        members.filter(
-          (s) => s.workload === "connector" && s.kind === "warm" && s.ok && s.phase === phase,
-        ),
-        (s) => s.latencyMs,
-      ),
-    ).p95;
-  const withoutHeavyP95 = others("steady-a");
-  const withHeavyP95 = others("steady-b");
+  const warmConnectors = samples.filter(
+    (s) => s.principal === "member" && s.workload === "connector" && s.kind === "warm" && s.ok,
+  );
+  const fairMembers = warmConnectors.filter(steady);
+  const memberRise = (members: Sample[]): MemberRise => {
+    const p95 = (phase: Sample["phase"]) =>
+      summarize(members.filter((s) => s.phase === phase).map((s) => s.latencyMs)).p95;
+    const withoutHeavyP95 = p95("steady-a");
+    const withHeavyP95 = p95("steady-b");
+    return {
+      withoutHeavyP95,
+      withHeavyP95,
+      rise: withoutHeavyP95 && withHeavyP95 !== null ? withHeavyP95 / withoutHeavyP95 - 1 : null,
+    };
+  };
   const host = kind === "isolated" ? hostMetricsReport(monitor.host, driven.window) : undefined;
   const deferrals =
     kind === "isolated" && driven.heavyStartedAt !== undefined
@@ -222,17 +233,32 @@ export function armReport(
         ),
       ),
     },
-    fairness: {
-      withoutHeavyP95,
-      withHeavyP95,
-      principalDeferrals: deferrals,
-      rise:
-        withoutHeavyP95 === null || withHeavyP95 === null || withoutHeavyP95 === 0
-          ? null
-          : round(withHeavyP95 / withoutHeavyP95 - 1),
-    },
+    fairness: { ...memberRise(fairMembers), principalDeferrals: deferrals },
+    fairnessByReplica: Array.from({ length: replicas }, (_, replica) => {
+      const calls = warmConnectors.filter((sample) => sample.replica === replica);
+      const ipcP95 = (phase: Phase) =>
+        summarize(
+          latencies(
+            calls.filter((sample) => sample.phase === phase),
+            (sample) =>
+              sample.driverRoundTripMs === undefined
+                ? undefined
+                : sample.driverRoundTripMs - sample.latencyMs,
+          ),
+        ).p95;
+      return {
+        replica,
+        heavyCalls: heavy.filter((sample) => sample.replica === replica).length,
+        ...memberRise(calls),
+        ipcAndQueueP95Ms: {
+          warmup: ipcP95("warmup"),
+          "steady-a": ipcP95("steady-a"),
+          "steady-b": ipcP95("steady-b"),
+        },
+      };
+    }),
     ...(host && { host }),
-    ...(driven.heavyCpu && { heavyCpu: driven.heavyCpu }),
+    ...(driven.runnerCpu && { runnerCpu: driven.runnerCpu }),
     ...(kind === "isolated" && { admissionDiagnostics: summarizeAdmission(measured, driven) }),
     ...(laneCpu &&
       driven.heavyStartedAt !== undefined && {
@@ -299,24 +325,30 @@ export function checkFairness(isolated: ArmReport, control: ArmReport, principal
       (r) => r.heavyMaxInFlight === principalCap && r.fairQueue.pass && r.reservationToSend.pass,
     );
 
-  const isolatedRise = isolated.fairness.rise;
-  const controlRise = control.fairness.rise;
-  const riseDifferencePercentagePoints =
-    isolatedRise === null || controlRise === null
-      ? null
-      : round((isolatedRise - controlRise) * 100);
-  const limitPercentagePoints = FAIRNESS_RISE_LIMIT * 100;
   return {
     admission: { pass: admissionPass, deferrals, principalCap, replicas },
-    comparison: {
-      isolatedRise,
-      controlRise,
-      riseDifferencePercentagePoints,
-      limitPercentagePoints,
-      pass:
-        riseDifferencePercentagePoints !== null &&
-        riseDifferencePercentagePoints <= limitPercentagePoints,
-    },
+    comparison: compareFairness(isolated.fairness.rise, control.fairness.rise, FAIRNESS_RISE_LIMIT),
+  };
+}
+
+function compareFairness(
+  isolatedRise: number | null | undefined,
+  controlRise: number | null | undefined,
+  limit: number,
+) {
+  const saturated = controlRise != null && controlRise > FAIRNESS_RISE_LIMIT;
+  const riseDifferencePercentagePoints =
+    isolatedRise == null || controlRise == null ? null : round((isolatedRise - controlRise) * 100);
+  const limitPercentagePoints = limit * 100;
+  return {
+    isolatedRise: isolatedRise ?? null,
+    controlRise: controlRise ?? null,
+    saturated,
+    riseDifferencePercentagePoints,
+    limitPercentagePoints,
+    pass:
+      riseDifferencePercentagePoints !== null &&
+      riseDifferencePercentagePoints <= limitPercentagePoints,
   };
 }
 
@@ -339,8 +371,8 @@ export function evaluateBudgets(input: {
     value: number | null | undefined,
     note?: string,
   ): BudgetResult => {
-    const target =
-      unit === "ratio" ? `<= ${limit * 100}%` : `<= ${limit}${unit === "ms" ? " ms" : ""}`;
+    const suffix = unit === "ms" ? ` ${unit}` : "";
+    const target = unit === "ratio" ? `<= ${limit * 100}%` : `<= ${limit}${suffix}`;
     if (!isolated || !overhead) {
       return { id, label, target, value: null, unit, status: "SKIPPED", note: skipped };
     }
@@ -361,19 +393,16 @@ export function evaluateBudgets(input: {
   const cold = isolated?.workloads.connector.cold.count ?? 0;
   const few = (count: number) => (count < 20 ? `only ${count} samples` : undefined);
   const controlRise = input.control?.fairness.rise;
-  const saturated = controlRise != null && controlRise > FAIRNESS_RISE_LIMIT;
   const fairness = atMost(
     "heavy-principal",
-    "Rise of other members' p95 while the heavy principal runs",
+    "Isolated member connector p95 rise",
     budgets.heavyPrincipalP95Rise,
     "ratio",
-    saturated || isolated?.fairness.principalDeferrals ? isolated?.fairness.rise : null,
-    isolated && !isolated.fairness.principalDeferrals && !saturated
-      ? "No observed connector deferral at the principal cap during the heavy phase"
-      : undefined,
+    isolated?.fairness.rise,
   );
-  if (saturated && fairness.status !== "SKIPPED") {
+  if (fairness.status !== "SKIPPED" && controlRise != null && controlRise > FAIRNESS_RISE_LIMIT) {
     fairness.status = "invalid: host/harness saturated";
+    fairness.note = `Control rose ${ratio(controlRise ?? null)}`;
   }
   const results: BudgetResult[] = [
     atMost(
@@ -554,9 +583,9 @@ function renderHeavyDiagnostics(
     );
   }
   for (const arm of [control, isolated]) {
-    const cpu = arm?.heavyCpu;
+    const cpu = arm?.runnerCpu;
     if (!arm || !cpu) continue;
-    const { runner } = cpu;
+    const runner = cpu;
     const load = (sample: typeof runner.meanLoad) =>
       [sample.oneMinute, sample.fiveMinutes, sample.fifteenMinutes]
         .map((value) => value.toFixed(2))
@@ -565,7 +594,6 @@ function renderHeavyDiagnostics(
     lines.push(
       "",
       `- ${arm.kind} runner CPU busy mean / peak ${formatPercent(runner.meanBusyPercent)} / ${formatPercent(runner.peakBusyPercent)} across ${runner.logicalCpus} logical CPUs. Heavy-phase mean load averages (1 / 5 / 15 minutes) ${load(runner.meanLoad)} and peaks ${load(runner.peakLoad)}.`,
-      `- ${arm.kind} shared Node process averaged ${cpu.sharedProcessCores.toFixed(3)} CPU cores. Attributed replica JS callback cores ${cpu.replicaThreadCores.map((value, replica) => `${replica}: ${value.toFixed(3)}`).join(", ")}.`,
     );
   }
   for (const diagnostics of isolated?.admissionDiagnostics ?? []) {
@@ -617,7 +645,7 @@ function renderHeavyDiagnostics(
   }
   lines.push(
     "",
-    "The replicas share one Node process. Replica CPU estimates cover attributed callbacks on its JavaScript thread. Runner CPU includes all processes, including the isolated children and PostgreSQL. Percentiles describe each stage separately.",
+    "Runner CPU includes all processes, including the isolated children and PostgreSQL. Percentiles describe each stage separately.",
     "This baseline has no C3 PostgreSQL multiplexer.",
   );
 }
@@ -784,6 +812,45 @@ export function renderMarkdown(report: IsolationLoadReport): string {
     lines.push(
       `| ${arm.kind} | ${r.kernel.cpuCores.toFixed(2)} | ${mib(r.kernel.rssPeakBytes)} | ${r.postgres.peakBackends} | ${r.sandboxes?.peakCount ?? "-"} | ${r.sandboxes ? mib(r.sandboxes.peakMemoryBytes) : "-"} | ${r.sandboxes ? r.sandboxes.peakCpuCores.toFixed(2) : "-"} |`,
     );
+  }
+  if (control || isolated) {
+    lines.push(
+      "",
+      "## Fairness by replica",
+      "",
+      "| Arm | Replica | Heavy calls | Member p95 baseline | Member p95 heavy | Member p95 rise |",
+      "| --- | ---: | ---: | ---: | ---: | ---: |",
+    );
+    for (const arm of [control, isolated]) {
+      if (!arm) continue;
+      lines.push(
+        `| ${arm.kind} | all | ${arm.heavy.calls} | ${ms(arm.fairness.withoutHeavyP95)} | ${ms(arm.fairness.withHeavyP95)} | ${ratio(arm.fairness.rise)} |`,
+      );
+      for (const view of arm.fairnessByReplica ?? []) {
+        lines.push(
+          `| ${arm.kind} | ${view.replica} | ${view.heavyCalls} | ${ms(view.withoutHeavyP95)} | ${ms(view.withHeavyP95)} | ${ratio(view.rise)} |`,
+        );
+      }
+    }
+    lines.push(
+      "",
+      "## Process measurements",
+      "",
+      "| Arm | Process | PID | Phase | CPU cores | Main thread CPU cores | Loop delay p50 | Loop delay p99 | Max loop delay | Inbound queue + IPC p95 |",
+      "| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    );
+    for (const arm of [control, isolated]) {
+      for (const process of arm?.processes ?? []) {
+        const label = process.replica === undefined ? process.role : `replica ${process.replica}`;
+        const member = arm?.fairnessByReplica?.find((row) => row.replica === process.replica);
+        for (const phase of process.phases) {
+          const delay = phase.eventLoopDelayMs;
+          lines.push(
+            `| ${arm?.kind} | ${label} | ${phase.pid} | ${phase.phase} | ${phase.cpuCores.toFixed(2)} | ${phase.mainThreadCpuCores.toFixed(2)} | ${ms(delay.p50)} | ${ms(delay.p99)} | ${ms(delay.max)} | ${ms(member?.ipcAndQueueP95Ms?.[phase.phase])} |`,
+          );
+        }
+      }
+    }
   }
   const revocation = report.revocation;
   lines.push(

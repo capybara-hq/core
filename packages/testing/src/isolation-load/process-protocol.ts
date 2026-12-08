@@ -1,0 +1,71 @@
+import type {
+  IsolatedPgAcquireDiagnostic,
+  IsolatedServingDiagnostic,
+  KernelConfig,
+} from "@capybara-hq/kernel";
+import type { MetricPoint } from "./host-metrics.js";
+import type { Workload } from "./infra.js";
+import type { Phase, ProcessPhase } from "./process-metrics.js";
+
+export interface FixtureObservation {
+  startedAt: number;
+  finishedAt: number;
+  serving?: Omit<IsolatedServingDiagnostic, "callId">;
+  firstDeltaAt?: number;
+  deltas?: number;
+}
+
+/** Timing values are captured inside the replica even when the handler refuses the call. */
+export type CallResult = {
+  acceptedAt: number;
+  completedAt: number;
+  latencyMs: number;
+} & ({ ok: true; answer: FixtureObservation } | { ok: false; error: RemoteError });
+
+export interface RemoteError {
+  message: string;
+  name: string;
+  code?: string;
+}
+
+export type WorkerStart =
+  | { role: "upstream" }
+  | { role: "replica"; kind: "control" | "isolated"; config: KernelConfig };
+
+export type UpstreamUrls = { model: string; channel: string; mcp: string };
+export type StartResult<T extends WorkerStart> = T extends { role: "upstream" }
+  ? UpstreamUrls
+  : null;
+
+interface Methods {
+  phase: [{ phase: Phase | null }, ProcessPhase | null];
+  metrics: [undefined, MetricPoint[]];
+  pgAcquires: [undefined, IsolatedPgAcquireDiagnostic[]];
+  createOrg: [{ login: string }, string];
+  call: [{ orgId: string; workload: Workload; input: unknown; accountId: string }, CallResult];
+  fence: [{ orgId: string }, null];
+  dropHints: [undefined, null];
+  disable: [{ login: string; orgId: string; workload: Workload }, null];
+  stop: [undefined, null];
+}
+
+export type Method = keyof Methods;
+export type Argument<M extends Method> = Methods[M][0];
+export type Result<M extends Method> = Methods[M][1];
+
+export type Request = {
+  [M in Method]: { id: number; method: M; argument: Argument<M> };
+}[Method];
+
+export type ChildMessage =
+  | { type: "ready"; result: UpstreamUrls | null }
+  | { type: "failed"; error: RemoteError }
+  | { type: "reply"; id: number; result: unknown }
+  | { type: "reply"; id: number; error: RemoteError };
+
+export function remoteError(error: unknown): RemoteError {
+  const code = (error as { code?: unknown } | null)?.code;
+  const name = error instanceof Error ? error.name : "Error";
+  const message = error instanceof Error ? error.message : String(error);
+  return { name, message, ...(typeof code === "string" && { code }) };
+}

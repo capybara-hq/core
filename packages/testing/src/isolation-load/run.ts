@@ -6,9 +6,9 @@ import { withRedis } from "../containers.js";
 import { type Arm, type ArmKind, startArm } from "./arm.js";
 import { classify, drive } from "./driver.js";
 import { dockerUnavailable, type IsolationProfile, probeIsolationProfile } from "./environment.js";
-import { installHostMetrics } from "./host-metrics.js";
 import { type Infra, startInfra } from "./infra.js";
 import { startMonitor } from "./monitor.js";
+import { type Phase, type ProcessReport, processMeter } from "./process-metrics.js";
 import { defineProfile, type IsolationLoadProfile } from "./profile.js";
 import {
   type ArmReport,
@@ -65,14 +65,15 @@ export function assertRunnable(profile: IsolationLoadProfile): void {
 }
 
 const NOTES = [
-  "Queue time, saturation (lanes by state, lane utilization), lane starts, cold waits and rejections by reason come from the isolated host's own §7 metrics (`capybara.isolation.*`, plan task 1.2c), read in process through an in-memory OpenTelemetry reader over the steady window and summed over the arm's replicas. Histogram percentiles are bucket upper bounds.",
-  "Added overhead stays a harness measurement, because it compares the two arms: latency is timed around each tool handler invocation on the replica, and dispatch is issue to the fixture handler's first line, both stamped with the host's wall clock (the sandbox shares it), so it holds grant check, admission wait, lane start and transport.",
+  "Queue time, saturation (lanes by state, lane utilization), lane starts, cold waits and rejections by reason come from the isolated host's own §7 metrics (`capybara.isolation.*`, plan task 1.2c), read in each replica through an in-memory OpenTelemetry reader over the steady window and summed over the arm. Histogram percentiles are bucket upper bounds.",
+  "Added overhead stays a harness measurement, because it compares the two arms: latency is monotonic time from the replica accepting the request to the registered handler settling. The driver timestamps IPC send and receive for phase/fence classification and round-trip diagnostics. Dispatch and first delta use the replica acceptance stamp and the fixture stamps (same-host clock shared by the sandbox). Kernel admission and transport are measured from replica acceptance, outside driver IPC.",
+  "Inbound queue + IPC takes the p95 of driver round trip minus replica latency for paired successful warm member connector calls. It includes queues outside the replica handler and IPC in both directions.",
   "The capacity line names the isolated arm's `extensionHost.capacity`; with none set it is the `standard` preset.",
   "Isolation is forced through test config only: the isolated arm declares the packed fixture archives in `extensions` without fixture trust and with `extensionHost.isolation` set; the control arm loads the same fixture sources in process. The capability catalog is untouched.",
   "Model providers and channels cannot run isolated on this base (their contracts have no codec yet), so those workloads are fixture tools with the same I/O shape: paced server-sent deltas from startFakeModelServer, and a card plus updates on startFakeChannelServer.",
   "Both arms receive the caller's effective config, as the tool pipeline passes it (none for these fixtures); neither resolves config in the adapter, so the config work is equal and cancels out of the added overhead.",
   "Cold-grant probes are bursts of concurrent connector calls right after fencing the replica's cached grants for the org (the catalog-hint path), spread over the steady window. Background calls on that replica during a fence are kept out of the warm figures.",
-  "Kernel CPU and memory are the harness process: both replicas of the arm, the driver and the fake servers. The Engine guard runs as its own process and is not included.",
+  "Each Node process measures its own CPU and event-loop delay at its local phase boundaries. Kernel resources summarize the replica processes. Driver, shared fake upstream, guard, and isolated sandboxes are outside that kernel total. Replica RSS peak is the sum of individual peaks.",
   "Misses are advisory (ruled 2026-12-04): the run fails only when the harness cannot produce data.",
 ];
 
@@ -168,8 +169,6 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
   log(
     `Starting PostgreSQL, Valkey and the fake servers${isolation ? ", the guard and HAProxy" : ""}`,
   );
-  // Before any kernel starts, so the isolated host's instruments land on the in-memory reader.
-  const hostMetrics = installHostMetrics();
   const infra: Infra = await startInfra({ workDir: options.outDir, isolation });
   const arms: Partial<Record<ArmKind, ArmReport>> = {};
   let revocation: RevocationResult = {
@@ -191,24 +190,74 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           adminUrl: infra.pgAdminUrl,
           database: arm.database,
           engineSocket: kind === "isolated" ? isolation?.engineSocket : undefined,
-          hostMetrics: kind === "isolated" ? hostMetrics : undefined,
+          hostMetrics: kind === "isolated" ? { collect: arm.metrics } : undefined,
         });
+        const meter = processMeter();
+        const driver: ProcessReport = { role: "driver", pid: process.pid, phases: [] };
+        const upstream: ProcessReport = { role: "upstream", pid: infra.upstream.pid, phases: [] };
+        const replicaReports: ProcessReport[] = arm.replicas.map(({ index, pid }) => ({
+          role: "replica",
+          replica: index,
+          pid,
+          phases: [],
+        }));
+        const onPhase = async (phase: Phase | null) => {
+          const local = meter.transition(phase);
+          if (local) driver.phases.push(local);
+          const [fake, children] = await Promise.all([
+            infra.upstream.request("phase", { phase }),
+            arm.phase(phase),
+          ]);
+          if (fake) upstream.phases.push(fake);
+          children.forEach((sample, index) => {
+            if (sample) replicaReports[index]?.phases.push(sample);
+          });
+        };
+        const collectKernel = () =>
+          replicaReports.reduce(
+            (total, replica) => {
+              const phases = replica.phases.filter((phase) => phase.phase !== "warmup");
+              const elapsedMs = phases.reduce((sum, phase) => sum + phase.elapsedMs, 0);
+              const cpu = phases.reduce((sum, phase) => sum + phase.cpu.user + phase.cpu.system, 0);
+              total.cpuCores += elapsedMs > 0 ? cpu / elapsedMs / 1_000 : 0;
+              total.rssPeakBytes += Math.max(0, ...phases.map((phase) => phase.rssPeakBytes));
+              total.rssMeanBytes +=
+                elapsedMs > 0
+                  ? phases.reduce((sum, phase) => sum + phase.rssMeanBytes * phase.elapsedMs, 0) /
+                    elapsedMs
+                  : 0;
+              return total;
+            },
+            { cpuCores: 0, rssPeakBytes: 0, rssMeanBytes: 0 },
+          );
         log(`Driving the ${kind} arm for ${(profile.warmupMs + profile.durationMs) / 1000} s`);
-        const driven = await drive({
-          arm,
-          infra,
-          profile,
-          members: org.members,
-          heavyPrincipals: org.heavyPrincipals,
-          seed,
-        });
-        const measured = await monitor.stop();
+        let driven: Awaited<ReturnType<typeof drive>>;
+        let measured: Awaited<ReturnType<typeof monitor.stop>>;
+        try {
+          driven = await drive({
+            arm,
+            infra,
+            profile,
+            members: org.members,
+            heavyPrincipals: org.heavyPrincipals,
+            seed,
+            onPhase,
+          });
+        } finally {
+          meter.close();
+          measured = await monitor.stop(collectKernel());
+        }
+        infra.processes.signal.throwIfAborted();
+        driven.pgAcquires = await arm.pgAcquires();
         const samples = classify(driven);
         await writeFile(
           join(options.outDir, `samples-${kind}.jsonl`),
           samples.map((sample) => JSON.stringify(sample)).join("\n"),
         );
-        arms[kind] = armReport(kind, replicas, driven, samples, measured);
+        arms[kind] = {
+          ...armReport(kind, replicas, driven, samples, measured),
+          processes: [driver, upstream, ...replicaReports],
+        };
         if (kind === "isolated") {
           log("Checking revocation on the sibling replica");
           const databaseUrl = new URL(infra.pgAdminUrl);
@@ -218,15 +267,17 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             databaseUrl: databaseUrl.toString(),
             deadlineMs: 3 * profile.budgets.revocationMs,
             probe: async (replica) => {
-              await arm.call(
+              const result = await arm.call(
                 replica,
                 "connector",
                 { url: infra.mcp.url, key: "revocation" },
                 "revocation-probe",
               );
+              if (!result.ok) throw Object.assign(new Error(result.error.message), result.error);
             },
           });
         }
+        infra.processes.signal.throwIfAborted();
         return driven.offered;
       } finally {
         await arm.close();
@@ -284,6 +335,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       notes: NOTES,
     };
     await writeReport(options.outDir, report);
+    infra.processes.signal.throwIfAborted();
     const broken = brokenReason(report);
     return { report, ...(broken !== undefined && { broken }) };
   } finally {
