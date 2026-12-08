@@ -48,34 +48,14 @@ type Notice = { message: string; extra: string[] };
 const keyOf = (e: MarketplaceEntry) => `${e.sourceId}/${e.name}/${e.version ?? ""}`;
 
 /**
- * `/admin/marketplace`: browse marketplace entries as a super admin, as
- * object rows.
- * A row's mark is the plugin's icon when there is one (the imported plugin's own icon, else the
- * one its marketplace gives; the kernel's `icon`), else its initial.
- * One entry is one version of a plugin; a row is one plugin of one marketplace, at its latest
- * version (see {@link groupMarketplaceEntries}). A row: the mono name, the summary, a meta line (the
- * marketplace, its source: npm package, archive URL, a git URL pinned to a commit or following a
- * branch, a path in the marketplace's repository; the version only when incompatible or unnamed;
- * the permission summary with the sensitive count in warn), the state (未安装 / 已安装 <version> /
- * installed <version> (the update button carries the newer one), or why it cannot be installed: a host outside
- * `marketplaces.allowedHosts`, a path entry of an http marketplace), a chip for changed content,
- * one action and a menu. The action 安装 <latest> (更新到 <latest> when an older version is
- * installed; when the content changed, 更新到 <version> 的新内容) downloads, verifies and stages the
- * plugin, then opens the wizard (`/admin/plugins/import?staging=<id>`: the install review, or for
- * an installed plugin the review and the update preview confirmed together, maintainer decision
- * 2026-11-13); a plugin installed at the latest opens its plugin. The menu's 其他版本 installs
- * another version of a plugin not installed yet the same way, and offers an installed plugin only
- * the versions newer than the ones it has (更新到; an older one is a rollback on the plugin's 版本
- * tab, never an import alone); a version the marketplace deprecates reads 已废弃 (with its reason)
- * there and is never installed, and prereleases sit there while a stable version can be installed.
- * The
- * search sits in the marketplace page head; the marketplaces become
- * tabs above the list when there is more than one. Errors such as `marketplace.integrity_mismatch` are a fail callout (with the kernel's
- * line naming the host for network and git codes); a warn callout when the entries are truncated.
- * From the query cache (the layout prefetched the address's entries and the marketplaces on a
- * first load): each source and search is its own entry (one filter's rows never show under
- * another); the marketplaces are a section (while they load or when they failed: no source tabs,
- * no tab counts); a failed entries read is the empty state with a retry.
+ * Marketplace entries, grouped by source and plugin. Each row shows the latest version, the
+ * source, the permission summary and the installation state. An install or update downloads,
+ * verifies and stages the selected version, then opens the review wizard. Older installed
+ * versions can be restored from the package's Versions tab.
+ *
+ * The current marketplace and search filter identify the query cache entry. Source choices
+ * appear when there is more than one marketplace. A failed read offers a retry, and truncated
+ * results or staging errors appear above the list.
  */
 export default function PlatformMarketplaceView({ sourceId, q }: { sourceId: string; q: string }) {
   const gate = useAdmin();
@@ -197,7 +177,7 @@ function Catalog({ initial }: { initial: { sourceId: string; q: string } }) {
       : e.version === null
         ? t("import")
         : t("importVersion", { version: versionLabel(e.version) });
-  /** 已废弃 with the marketplace's reason when it gives one. */
+  /** Deprecation includes the marketplace’s reason when provided. */
   const deprecatedLabel = (e: MarketplaceEntry) => {
     const version = e.version === null ? t("noVersion") : versionLabel(e.version);
     const reason = e.deprecated?.reason ?? null;
@@ -208,7 +188,7 @@ function Catalog({ initial }: { initial: { sourceId: string; q: string } }) {
   /** The newest imported version of the plugin (undefined when none is imported). */
   const importedTop = (e: MarketplaceEntry) => e.adopted?.versions[0] ?? undefined;
   /**
-   * Another version than the row's latest is imported, and not a newer one: the row offers 更新 to
+   * Another version than the row's latest is imported, and not a newer one: the row offers an update to
    * the latest (an imported version that is not semver counts as older). Returns that version.
    */
   const updatable = (e: MarketplaceEntry) => {
@@ -221,7 +201,7 @@ function Catalog({ initial }: { initial: { sourceId: string; q: string } }) {
     e.importable && e.compatible && !entryDeprecated(e) && (!imported(e) || e.contentChanged);
   const viewHref = (itemId: string) => `/admin/plugins/${encodeURIComponent(itemId)}`;
   /**
-   * The row's one action: 引入 the latest (更新 when an older version is imported; again when the
+   * The row imports the latest version (updating an older version or staging it again when the
    * content changed), or open the imported item.
    */
   const actionOf = (e: MarketplaceEntry) => {
@@ -240,7 +220,7 @@ function Catalog({ initial }: { initial: { sourceId: string; q: string } }) {
     return undefined;
   };
   /**
-   * One other version in 其他版本: import it, or why not (deprecated, with the reason; imported,
+   * One entry in the Other versions menu: import it, or show why it is unavailable (deprecated, with the reason; imported,
    * incompatible, unimportable).
    */
   const otherItem = (o: MarketplaceEntry): MenuItem => {
@@ -267,7 +247,7 @@ function Catalog({ initial }: { initial: { sourceId: string; q: string } }) {
   };
   /**
    * The other versions the menu offers: all of a plugin not installed yet; of an installed one
-   * only those newer than its newest version (an older one is a rollback on its 版本 tab).
+   * only those newer than its newest version (an older one is a rollback on its Versions tab).
    */
   const othersOf = (e: MarketplaceEntry, others: MarketplaceEntry[]) => {
     const top = importedTop(e);
