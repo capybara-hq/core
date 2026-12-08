@@ -1,23 +1,30 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { CONTAINER_ID } from "../../kernel/src/extensions/isolated/engine-policy.js";
 import { createRpcBudget, IsolatedRpcPeer } from "../../kernel/src/extensions/isolated/rpc.js";
 import {
   type ExtensionSandbox,
   startExtensionSandbox,
 } from "../../kernel/src/extensions/isolated/sandbox.js";
-import { dockerUnavailable, probeIsolationProfile } from "../src/isolation-load/environment.js";
+import {
+  dockerUnavailable,
+  engineGet,
+  probeIsolationProfile,
+} from "../src/isolation-load/environment.js";
 import { type Infra, startInfra } from "../src/isolation-load/infra.js";
 
 const docker = dockerUnavailable();
 const probe = await probeIsolationProfile();
 const isolationSkip = docker ?? (probe.ok ? null : probe.reason);
 const required = process.env.CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD === "1";
+// Only the disposable isolation-load runner opts into reloading the host systemd manager.
+const exerciseSystemdReload = process.env.CAPYBARA_TEST_SYSTEMD_RELOAD === "1";
 
 describe.runIf(required && isolationSkip !== null)(
   "the entry diagnostics isolation profile is required",
@@ -113,6 +120,13 @@ it.each([
   },
 );
 
+it("refuses unlimited swap even with the correct memory limit", async () => {
+  await expect(runEntry({ "/sys/fs/cgroup/memory.swap.max": "max" })).rejects.toMatchObject({
+    code: 78,
+    stderr: expect.stringContaining("memory_limit (memory.max=201326592 memory.swap.max=max)"),
+  });
+});
+
 const STDERR_SECRET = "fixture-startup-stderr-secret";
 const ERROR_SECRET = "fixture-startup-error-secret";
 
@@ -160,12 +174,13 @@ describe.skipIf(isolationSkip !== null)(
       const root = await mkdtemp(join(work, "package-"));
       await chmod(root, 0o755);
       await writeFile(join(root, "index.mjs"), code, { mode: 0o644 });
+      const sandboxId = randomUUID();
       const sandbox = await startExtensionSandbox({
         engineUrl: isolation.engineUrl,
         image: isolation.image,
         packageRoot: root,
         stagingDir: isolation.socketDir,
-        sandboxId: randomUUID(),
+        sandboxId,
       });
       sandboxes.push(sandbox);
       const chunks: Buffer[] = [];
@@ -182,8 +197,37 @@ describe.skipIf(isolationSkip !== null)(
         { entry: "index.mjs", mode: "deployment", nonce: randomUUID() },
         { timeoutMs: 15_000 },
       );
-      return { sandbox, peer, ready, stderr: ended };
+      return { sandbox, sandboxId, peer, ready, stderr: ended };
     }
+
+    it.runIf(exerciseSystemdReload)("keeps swap disabled across a systemd reload", async () => {
+      if (!probe.ok) throw new Error("The isolation profile is required");
+      const lane = await start(NOISY);
+      try {
+        await lane.ready;
+        const inspected = await engineGet(
+          probe.profile.engineSocket,
+          `/containers/capybara-extension-${lane.sandboxId}/json`,
+        );
+        expect(inspected.status).toBe(200);
+        const { Id } = JSON.parse(inspected.body) as { Id: string };
+        expect(Id).toMatch(CONTAINER_ID);
+        const unit = `docker-${Id}.scope`;
+        const exec = promisify(execFile);
+        const property = async (name: string) =>
+          (await exec("systemctl", ["show", "--value", "--property", name, unit])).stdout.trim();
+        expect(await property("MemorySwapMax")).toBe("1");
+        const group = await property("ControlGroup");
+        expect(group.startsWith("/") && group.endsWith(`/${unit}`)).toBe(true);
+        const limit = join("/sys/fs/cgroup", group, "memory.swap.max");
+        expect((await readFile(limit, "utf8")).trim()).toBe("0");
+        await exec("sudo", ["-n", "systemctl", "daemon-reload"]);
+        expect(await property("MemorySwapMax")).toBe("1");
+        expect((await readFile(limit, "utf8")).trim()).toBe("0");
+      } finally {
+        await lane.sandbox.close();
+      }
+    });
 
     it("reports only the fixed category for a setup failure that writes and throws secrets", async () => {
       const lane = await start(FAILING);

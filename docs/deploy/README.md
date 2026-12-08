@@ -1085,6 +1085,10 @@ Before enabling isolation, verify the host prerequisites.
 
 - Linux cgroup v2 with CPU quota and period, memory, swap and PID limits, and the built-in
   seccomp profile.
+  On cgroup v2 with the systemd driver, affected runc releases including 1.1.x omit an explicit
+  zero swap limit from the scope. The Engine guard requests one byte of swap at creation so systemd
+  retains the limit. Linux rounds it down to zero pages, which the sandbox entry still requires.
+  See [opencontainers/cgroups#74](https://github.com/opencontainers/cgroups/issues/74).
 - A dedicated Docker Engine with user namespace remapping or rootless Docker with the systemd
   cgroup driver. Use a Unix socket with a non-zero group ID accessible to the guard.
 - An enforced quota for the guard state directory, or a separate, size-bounded filesystem
