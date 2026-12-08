@@ -1,19 +1,21 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   type FakeNpmRegistry,
   npmProvenanceAttestations,
   startFakeNpmRegistry,
 } from "@capybara-hq/testing";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { LookupFn, NetPolicy } from "../../src/net/public-address.js";
+import * as safeFetchModule from "../../src/net/safe-fetch.js";
 import {
   fetchOfficialPublisher,
   verifyOfficialPublisher,
 } from "../../src/packages/official-publisher.js";
 import {
+  fetchNpmAttestations,
   fetchProvenance,
   parseAttestations,
   sameRepository,
@@ -232,15 +234,17 @@ describe("official npm publisher proof", () => {
   };
 
   async function withAttestationResponses(
-    first: { status?: number; body: unknown },
+    first: { status?: number; body: unknown; headers?: Record<string, string> },
     check: (fetchProof: () => ReturnType<typeof fetchOfficialPublisher>) => Promise<void>,
-    next = first,
+    respond: (request: IncomingMessage, attempt: number) => typeof first = () => first,
   ) {
     let requests = 0;
-    const registry = createServer((_req, res) => {
-      const response = requests === 0 ? first : next;
-      requests += 1;
-      res.writeHead(response.status ?? 200, { "content-type": "application/json" });
+    const registry = createServer((req, res) => {
+      const response = respond(req, ++requests);
+      res.writeHead(response.status ?? 200, {
+        "content-type": "application/json",
+        ...response.headers,
+      });
       res.end(JSON.stringify(response.body));
     });
     await new Promise<void>((resolve) => registry.listen(0, "127.0.0.1", resolve));
@@ -260,17 +264,53 @@ describe("official npm publisher proof", () => {
     }
   }
 
-  it("retries an incomplete response and verifies both attestations from the next response", async () => {
+  it("revalidates a cached incomplete response and verifies the replacement evidence", async () => {
     const complete = readFixture();
-    const partial = { attestations: complete.attestations.slice(0, 1) };
+    const cached = {
+      body: { attestations: complete.attestations.slice(0, 1) },
+      headers: { "cache-control": "public, max-age=31557600", age: "86400", "x-cache": "HIT" },
+    };
+    const directives: (string | undefined)[] = [];
     const requests = await withAttestationResponses(
-      { body: partial },
+      cached,
       async (fetchProof) => {
         await expect(fetchProof()).resolves.toEqual(verifyOfficialPublisher(complete, revision));
       },
-      { body: complete },
+      (req) => {
+        const directive = req.headers["cache-control"];
+        directives.push(directive);
+        return directive === "no-cache" ? { body: complete } : cached;
+      },
     );
     expect(requests).toBe(2);
+    expect(directives).toEqual([undefined, "no-cache"]);
+  });
+
+  it("uses distinct scoped package paths on the public npm registry", async () => {
+    const registry = "https://registry.npmjs.org";
+    const complete = readFixture();
+    const fetch = vi
+      .spyOn(safeFetchModule, "safeFetch")
+      .mockImplementation(async () => Response.json(complete));
+    try {
+      for (const attempt of [1, 2, 3]) {
+        const { body } = await fetchNpmAttestations(
+          { registry, maxBytes: 1024 * 1024, net: trusting(registry) },
+          revision.name,
+          revision.version,
+          signal(),
+          attempt,
+        );
+        expect(body).toEqual(complete);
+      }
+      expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+        "/-/npm/v1/attestations/@capybara-hq%2fplugin-object-store-s3@0.1.0-rc.13",
+        "/-/npm/v1/attestations/@capybara-hq/plugin-object-store-s3@0.1.0-rc.13",
+        "/-/npm/v1/attestations/@capybara-hq%252fplugin-object-store-s3@0.1.0-rc.13",
+      ]);
+    } finally {
+      fetch.mockRestore();
+    }
   });
 
   it("reports the counts and observed types when all three attempts return incomplete evidence", async () => {
@@ -279,10 +319,13 @@ describe("official npm publisher proof", () => {
       (attestation: { predicateType: string }) => attestation.predicateType === publishType,
     );
     const requests = await withAttestationResponses(
-      { body: { attestations: [publish] } },
+      {
+        body: { attestations: [publish] },
+        headers: { age: "900", "x-cache": "HIT", "cf-cache-status": "DYNAMIC" },
+      },
       async (fetchProof) => {
         await expect(fetchProof()).rejects.toThrow(
-          `After 3 attempts: Expected one registry publish attestation and one workflow attestation (registry publish: 1, workflow: 0, predicateTypes: ["${publishType}"])`,
+          `After 3 attempts: Expected one registry publish attestation and one workflow attestation (registry publish: 1, workflow: 0, predicateTypes: ["${publishType}"]). Registry response cache headers: age="900", x-cache="HIT", cf-cache-status="DYNAMIC"`,
         );
       },
     );
