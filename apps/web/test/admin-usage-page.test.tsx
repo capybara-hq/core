@@ -128,7 +128,7 @@ describe("/admin/usage", () => {
           tz: browserZone,
           days: [],
           computedAt: report.computedAt,
-          truncated: false,
+          omittedSources: ["overflow-counter"],
           sources: [
             {
               extension: "audit-counter",
@@ -156,6 +156,7 @@ describe("/admin/usage", () => {
     renderUsage();
 
     expect(await screen.findByText(counters.status.empty)).toBeTruthy();
+    expect(screen.getByText("Sources beyond the 16-source limit: overflow-counter.")).toBeTruthy();
     await userEvent.setup().click(screen.getByText("Observations (1)"));
     const table = screen.getByRole("table", { name: "Observations from audit-counter" });
     expect(within(table).getByText("documents")).toBeTruthy();
@@ -163,7 +164,7 @@ describe("/admin/usage", () => {
     expect(screen.getByText(t.empty)).toBeTruthy();
     const request = calls.find((call) => call.url.includes("/usage-counters"));
     const params = new URL(request?.url ?? "", "http://local").searchParams;
-    expect(params.get("organizationId")).toBe("org-a");
+    expect(params.get("orgId")).toBe("org-a");
     expect(params.get("tz")).toBe(browserZone);
   });
 

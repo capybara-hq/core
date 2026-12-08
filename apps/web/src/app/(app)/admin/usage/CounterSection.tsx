@@ -115,9 +115,11 @@ export function CounterSection() {
         <EmptyState size="panel" text={t(report === undefined ? "chooseOrg" : "noSources")} />
       ) : (
         <Stack gap={8}>
-          {report.truncated && (
+          {report.omittedSources.length > 0 && (
             <Text variant="prose" tone="warn">
-              {t("truncated")}
+              {t("omittedSources", {
+                sources: new Intl.ListFormat(locale).format(report.omittedSources),
+              })}
             </Text>
           )}
           <ItemList label={t("title")}>
@@ -141,7 +143,7 @@ export function CounterSection() {
                       framed={false}
                       columns={columns}
                       rows={source.observations}
-                      rowKey={(row) => JSON.stringify([row.day, row.metric, row.unit])}
+                      rowKey={(row) => JSON.stringify([row.day, row.metric])}
                       state="ready"
                     />
                   </Disclosure>

@@ -6,7 +6,6 @@ import {
   PERMISSION_REALM_FIT,
   PROVIDER_CONTRACTS,
   permissionCatalogMatches,
-  USAGE_COUNTER_EXTENSION_POINT,
 } from "@capybara-hq/plugin-sdk";
 import { type ExecutionRealm, fullAccessKey } from "./revision-grants.js";
 
@@ -109,14 +108,8 @@ function forcedRealm(
       return { realm: fit, forcingKey: key };
     case "point": {
       const point = match.declaration;
+      if (ISOLATED_EXTENSION_POINTS.includes(point)) return undefined;
       const provided = match.family === "provides" || match.family === "provides.standard";
-      // The counter reporting broker exposes the provider to the kernel only.
-      if (
-        ISOLATED_EXTENSION_POINTS.includes(point) &&
-        (point !== USAGE_COUNTER_EXTENSION_POINT || provided)
-      ) {
-        return undefined;
-      }
       const contract = PROVIDER_CONTRACTS[point];
       return {
         realm: "server",

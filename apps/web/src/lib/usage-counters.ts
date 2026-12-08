@@ -20,11 +20,11 @@ export interface UsageCounterReport {
   tz: string;
   days: { day: string; from: string; to: string }[];
   computedAt: string;
-  truncated: boolean;
+  omittedSources: string[];
   sources: UsageCounterSource[];
 }
 
 export function getUsageCounters(orgId: string, tz: string, signal: AbortSignal) {
-  const query = new URLSearchParams({ organizationId: orgId, tz });
+  const query = new URLSearchParams({ orgId, tz });
   return apiFetch<UsageCounterReport>(`/api/v1/admin/overview/usage-counters?${query}`, { signal });
 }

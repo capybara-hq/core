@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "name": "isolation-load-legacy-counter",
+  "version": "0.1.0",
+  "publisher": "Capybara",
+  "description": "Test fixture for trusted counter placement on a host with isolation"
+}

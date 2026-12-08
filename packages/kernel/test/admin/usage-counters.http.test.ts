@@ -1,16 +1,19 @@
+import { randomUUID } from "node:crypto";
 import {
   fakeExtensionEntry,
   startTestPostgres,
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { PlatformOperations } from "../../src/platform/registry.js";
 import { accountsFor } from "../helpers/identity.js";
 import {
   createOrg,
+  enableExtensions,
   PW,
   type Req,
   runConfig,
@@ -18,6 +21,7 @@ import {
   startKernel,
   type TestKernel,
 } from "../helpers/runs.js";
+import { inTestOperationScope } from "../platform/operation-scope.js";
 
 let pg: TestContainer;
 let redis: TestContainer;
@@ -25,6 +29,7 @@ let pool: ReturnType<typeof createDb>;
 let k: TestKernel;
 let admin: Req;
 let owner: Req;
+let rootId: string;
 let a: string;
 let b: string;
 let missing: string;
@@ -50,12 +55,14 @@ beforeAll(async () => {
       .map((entry) => entry.plugin),
   ).toContain(provider);
   const accounts = accountsFor(kernelDb(pool));
-  await accounts.createLocal({
-    login: "root",
-    password: PW,
-    displayName: "Root",
-    superAdmin: true,
-  });
+  rootId = (
+    await accounts.createLocal({
+      login: "root",
+      password: PW,
+      displayName: "Root",
+      superAdmin: true,
+    })
+  ).id;
   await accounts.createLocal({ login: "owner", password: PW, displayName: "Owner" });
   admin = await session(k, "root");
   owner = await session(k, "owner");
@@ -90,7 +97,7 @@ async function config(org: string, values: Record<string, unknown>) {
 async function read(orgId: string, req = admin, tz = "UTC") {
   return req({
     method: "GET",
-    url: `/api/v1/admin/overview/usage-counters?organizationId=${orgId}&tz=${encodeURIComponent(tz)}`,
+    url: `/api/v1/admin/overview/usage-counters?orgId=${orgId}&tz=${encodeURIComponent(tz)}`,
   });
 }
 
@@ -116,9 +123,54 @@ it("uses only the selected org's config and deduplicates observations without in
     });
     expect(res.json()).not.toHaveProperty("cost");
   }
-  expect((await read(missing)).json()).toMatchObject({ sources: [], truncated: false });
+  expect((await read(missing)).json()).toMatchObject({ sources: [], omittedSources: [] });
   expect((await read(a, owner)).statusCode).toBe(403);
   expect((await read("unknown-org")).statusCode).toBe(404);
+});
+
+it("limits the Platform operation to the conversation's organization", async () => {
+  const op = k.app.get(PlatformOperations).get("admin.usage-counters");
+  if (!op) throw new Error("The counter reporting operation is missing");
+  expect(op.input.safeParse({ orgId: b, tz: "UTC" }).success).toBe(false);
+  expect(op.input.safeParse({ organizationId: b, tz: "UTC" }).success).toBe(false);
+  const ctx = {
+    orgId: a,
+    actorAccountId: rootId,
+    agentId: randomUUID(),
+    conversationId: randomUUID(),
+    runId: randomUUID(),
+    signal: new AbortController().signal,
+  };
+  await config(a, { count: 8, mode: "ok" });
+  await config(b, { count: 54, mode: "ok" });
+  const result = await inTestOperationScope(op, ctx, () =>
+    op.run(op.input.parse({ tz: "UTC" }), ctx),
+  );
+  expect(result).toMatchObject({
+    orgId: a,
+    sources: [{ extension: provider, observations: [{ count: 9 }] }],
+  });
+});
+
+it("names every source omitted by the provider limit", async () => {
+  const orgId = await createOrg(owner, "Many counters");
+  const names = Array.from({ length: 18 }, (_, i) => `counter-${String(i + 1).padStart(2, "0")}`);
+  await enableExtensions(pool, orgId, ...names);
+  const registry = k.app.get(ExtensionRegistry);
+  const template = registry.list("counter").find((entry) => entry.plugin === provider);
+  if (!template) throw new Error("The counter fixture is missing");
+  const list = vi
+    .spyOn(registry, "list")
+    .mockReturnValue(names.map((plugin) => ({ ...template, plugin, impl: {} })));
+  try {
+    const result = await read(orgId);
+    expect(result.statusCode, result.body).toBe(200);
+    const report = result.json<{ sources: { extension: string }[]; omittedSources: string[] }>();
+    expect(report.sources.map(({ extension }) => extension)).toEqual(names.slice(0, 16));
+    expect(report.omittedSources).toEqual(names.slice(16));
+  } finally {
+    list.mockRestore();
+  }
 });
 
 it("diagnoses unconfigured, empty, malformed and slow sources", async () => {
@@ -128,6 +180,7 @@ it("diagnoses unconfigured, empty, malformed and slow sources", async () => {
     ["wrong-day", "invalid"],
     ["wrong-unit", "invalid"],
     ["conflict", "invalid"],
+    ["unit-conflict", "invalid"],
     ["oversized", "invalid"],
     ["timeout", "timed_out"],
   ]) {
@@ -180,7 +233,7 @@ it("passes seven contiguous days in the requested reporting zone", async () => {
 });
 
 it("rejects unrecognized zones and offsets before calling any source", async () => {
-  for (const zone of ["Mars/Olympus", "+01:00"]) {
+  for (const zone of ["Mars/Olympus", "+01:00", "−05:00"]) {
     const response = await read(b, admin, zone);
     expect(response.statusCode, zone).toBe(400);
   }
@@ -196,5 +249,5 @@ it("omits a source when the selected org switches the extension off", async () =
 
   const result = await read(b);
   expect(result.statusCode, result.body).toBe(200);
-  expect(result.json()).toMatchObject({ orgId: b, sources: [], truncated: false });
+  expect(result.json()).toMatchObject({ orgId: b, sources: [], omittedSources: [] });
 });

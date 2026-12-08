@@ -75,6 +75,6 @@ export class AdminOverviewController {
   readCounters(
     @ZQuery(UsageCountersQueryDto) q: z.infer<typeof UsageCountersQuery>,
   ): Promise<UsageCounterReport> {
-    return this.counters.read(q.organizationId, q.tz);
+    return this.counters.read(q.orgId, q.tz);
   }
 }

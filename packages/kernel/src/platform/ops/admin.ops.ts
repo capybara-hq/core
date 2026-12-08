@@ -258,19 +258,14 @@ export class AdminOperations implements OnModuleInit {
       defineOperation({
         id: "admin.usage-counters",
         description:
-          "Read extension counter observations for one selected organization (super admin). Supply the organization's ID and the reporting time zone. Each source includes its status and the newest observation time. Empty and unavailable sources have no observations. These counts are separate from kernel run, token, cost and quota totals.",
-        input: UsageCountersQuery,
-        example: { organizationId: "org-id", tz: "Asia/Shanghai" },
+          "Read extension counter observations for the conversation's organization (super admin). Supply the reporting time zone. Each source includes its status and the newest observation time. Empty and unavailable sources have no observations. These counts are separate from kernel run, token, cost and quota totals.",
+        // Like the audit operation, a Platform call cannot select another organization's data.
+        input: UsageCountersQuery.omit({ orgId: true }).strict(),
+        example: { tz: "Asia/Shanghai" },
         authz: { superAdmin: true },
         mirrors: ["GET /api/v1/admin/overview/usage-counters"],
         confirm: "read",
-        errors: [
-          {
-            code: "org.not_found",
-            next: "Choose an active organization from orgs.list.",
-          },
-        ],
-        run: ({ organizationId, tz }) => this.usageCounters.read(organizationId, tz),
+        run: ({ tz }, ctx) => this.usageCounters.read(ctx.orgId, tz),
       }),
       defineOperation({
         id: "admin.audit",

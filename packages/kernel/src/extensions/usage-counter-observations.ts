@@ -18,19 +18,13 @@ export const usageCounterObservations = z
   )
   .max(USAGE_COUNTER_MAX_OBSERVATIONS);
 
-export class InvalidUsageCounterObservations extends Error {
-  constructor() {
-    super("Invalid usage counter observations");
-  }
-}
-
 export function isUsageCounterProvider(impl: unknown): impl is UsageCounterProvider {
   return typeof (impl as UsageCounterProvider | null)?.readUsageCounters === "function";
 }
 
 /**
- * Reduces exact duplicates and keeps the newest observation per metric, unit and day.
- * Conflicting observations at the same time invalidate this source's report.
+ * Reduces exact duplicates and keeps the newest observation per metric and day.
+ * A different unit for the same metric and day, or a conflicting count at the same time, invalidates the source.
  */
 export function readCounterObservations(
   input: unknown,
@@ -50,12 +44,13 @@ export function readCounterObservations(
       return null;
     }
 
-    const identity = JSON.stringify([row.day, row.metric, row.unit]);
+    const identity = JSON.stringify([row.day, row.metric]);
+    const prior = latest.get(identity);
+    if (prior !== undefined && prior.unit !== row.unit) return null;
     const sampleKey = JSON.stringify([identity, observed]);
     const priorCount = seen.get(sampleKey);
     if (priorCount !== undefined && priorCount !== row.count) return null;
     seen.set(sampleKey, row.count);
-    const prior = latest.get(identity);
     if (prior === undefined || Date.parse(prior.observedAt) < observed) {
       latest.set(identity, { ...row, observedAt: new Date(observed).toISOString() });
     }

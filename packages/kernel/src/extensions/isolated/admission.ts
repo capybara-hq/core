@@ -2,7 +2,6 @@ import {
   extensionPointRefs,
   ISOLATED_EXTENSION_POINTS,
   type PluginExtensionSection,
-  USAGE_COUNTER_EXTENSION_POINT,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { unreachableSecrets } from "../../config/fields.js";
@@ -272,15 +271,13 @@ export function assertIsolatedSection(
   const { manifest, client } = section;
   const permissions = manifest.permissions;
   const isolatedPoint = (point: string) => ISOLATED_EXTENSION_POINTS.includes(point);
-  const isolatedDependency = (point: string) =>
-    point !== USAGE_COUNTER_EXTENSION_POINT && isolatedPoint(point);
   const inPage = grant.browserFullAccess === true;
   if (
     (!inPage && (client !== undefined || permissions?.client)) ||
     permissions?.secrets ||
     !extensionPointRefs(manifest.provides).every(isolatedPoint) ||
-    !extensionPointRefs(manifest.requires ?? []).every(isolatedDependency) ||
-    !extensionPointRefs(manifest.optional ?? []).every(isolatedDependency) ||
+    !extensionPointRefs(manifest.requires ?? []).every(isolatedPoint) ||
+    !extensionPointRefs(manifest.optional ?? []).every(isolatedPoint) ||
     manifest.ui?.some(
       (entry) => entry.kind !== "view" && !(inPage && entry.kind === "component"),
     ) ||

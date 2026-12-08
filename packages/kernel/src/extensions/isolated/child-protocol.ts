@@ -68,7 +68,6 @@ export type ChildCallback =
       visibleId: "trigger-source.visible";
       subjectLinkId?: "trigger-source.subjectLink";
     }
-  | { kind: "usage-counter"; id: "usage-counter.read" }
   | { kind: "bus"; id: string; topic: string };
 
 export interface ChildRegistration {

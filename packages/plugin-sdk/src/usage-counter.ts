@@ -14,15 +14,18 @@ export interface UsageCounterDay {
 }
 
 export interface UsageCounterRequest {
+  /** The organization whose observations the kernel authorized this request to read. */
   orgId: string;
+  /** The IANA zone used to construct the requested calendar days. */
   tz: string;
   days: readonly UsageCounterDay[];
   /** The extension's effective deployment config for this organization. */
   config: unknown;
+  /** Aborts at the read deadline or when the registration is withdrawn. */
   signal: AbortSignal;
 }
 
-/** One observed count for a metric, unit and requested day. Omit days with no observation. */
+/** One observed count for a metric and requested day. Use one unit per metric and day. Omit days with no observation. */
 export interface UsageCounterObservation {
   day: string;
   /** Stable lowercase ASCII identifier, at most 64 characters. */

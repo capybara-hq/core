@@ -171,6 +171,7 @@ describe("GET /admin/overview/usage", () => {
       "/api/v1/admin/overview/usage?tz=Mars%2FOlympus",
       "/api/v1/admin/overview/usage?tz=%2B01%3A00",
       "/api/v1/admin/overview/usage?tz=-05",
+      "/api/v1/admin/overview/usage?tz=%E2%88%9205%3A00",
       "/api/v1/admin/overview/usage?tz=",
     ]) {
       const res = await rootA({ method: "GET", url });

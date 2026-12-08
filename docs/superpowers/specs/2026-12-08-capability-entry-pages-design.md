@@ -44,16 +44,17 @@ For web tools the default order is eligible org override, eligible platform defa
 
 ## Counter reports
 
-The kernel supplies the selected organization, its effective extension configuration, seven
-calendar days in the requested time zone and an abort signal. Each day has UTC start and
-exclusive end timestamps. An isolated provider runs in that organization's API lane and obtains
-its effective configuration through the broker. The kernel obtains source identity from the
-registration. Each read caps the sources, concurrent calls, runtime and observations.
+The HTTP report lets a super admin select an organization. The Platform operation always reads the
+conversation's organization. The kernel supplies that organization, its effective extension config,
+seven calendar days in the requested zone and an abort signal. The kernel gets source identity from
+the active registration. The report caps provider calls, concurrency, runtime and observations and
+names the sources omitted by the provider limit. Counter providers retain their trusted server
+placement and can opt into reporting alongside their existing methods.
 
-For one source, the latest observation for each day, metric and unit wins. Duplicate samples
-count once. Two counts with the same day, metric, unit and observation time invalidate the
-source's report. Empty, unavailable and invalid results carry per-source diagnostics and no
-inferred counts. Observations are read on demand and require no new table.
+For each source, the latest observation for a day and metric wins. Duplicate samples count once.
+Conflicting counts at the same observation time or different units for the same day and metric
+invalidate that source's report. Empty, unavailable and invalid results have per-source diagnostics
+and contribute no inferred counts. The report reads observations on demand and requires no new table.
 
 ## Navigation and routes
 

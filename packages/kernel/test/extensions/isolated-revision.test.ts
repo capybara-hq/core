@@ -5,12 +5,10 @@ import {
   type ToolHandler,
   type ToolSpec,
   type TriggerSource,
-  type UsageCounterProvider,
 } from "@capybara-hq/plugin-sdk";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import type { ExtensionDbCredentials } from "../../src/db/extension-db-pool.js";
-import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-registration.js";
 import type {
   BrokerCall,
   Invocation,
@@ -105,7 +103,6 @@ const call: Parameters<ToolHandler>[1] = {
 async function fixture(
   roles: ServingRole[] = ["api", "worker"],
   credentials?: ExtensionDbCredentials,
-  counter = false,
 ) {
   let current = true;
   let handler: ToolHandler | undefined;
@@ -113,7 +110,6 @@ async function fixture(
   let setupCheck: SetupCheckDefinition | undefined;
   let queue: ((data: unknown) => unknown) | undefined;
   let source: TriggerSource | undefined;
-  let usage: UsageCounterProvider | undefined;
   const logs: string[] = [];
   const effective = vi.fn(async () => ({ ok: true as const, config: { token: "config-sek" } }));
   const ctx = {
@@ -136,9 +132,8 @@ async function fixture(
         queue = run;
       },
     },
-    provide(point: string, impl: unknown) {
-      if (point === "counter@1") usage = impl as UsageCounterProvider;
-      else source = impl as TriggerSource;
+    provide(_point: string, impl: TriggerSource) {
+      source = impl;
     },
   } as unknown as KernelExtensionContext;
   const adapter = await isolatedRevision({
@@ -146,14 +141,12 @@ async function fixture(
       name: section.manifest.name,
       version: section.manifest.version,
       sdk: section.manifest.sdk,
-      provides: counter ? ["counter@1"] : [],
+      provides: [],
       permissions: staticPermissionDeclarations(section.manifest).permissions,
       setup() {},
     },
     revision: "reviewed-digest",
-    section: counter
-      ? { ...section, manifest: { ...section.manifest, provides: ["counter@1"] } }
-      : section,
+    section,
     identity: {
       login: "extension_login",
       url: "postgresql://extension_login:dedicated-password@localhost/db",
@@ -200,7 +193,6 @@ async function fixture(
     effective,
     queue: () => withOrgScope("org-a", () => queue?.({ job: "id" })),
     source: () => source,
-    usage: () => usage,
     setupCheck: () =>
       setupCheck?.run({
         orgId: null,
@@ -344,56 +336,6 @@ it("sends trigger source visibility and subject links to the caller's org lane",
       expect.objectContaining({ mode: "org", orgId: "org-b" }),
     );
   }
-});
-
-const counterDay = {
-  day: "2026-12-08",
-  from: "2026-12-08T00:00:00.000Z",
-  to: "2026-12-09T00:00:00.000Z",
-};
-
-it("isolated counter callbacks require the selected org scope and use the lane's effective config", async () => {
-  transport.register.mockResolvedValue([{ kind: "usage-counter", id: "usage-counter.read" }]);
-  transport.invoke.mockResolvedValueOnce([] as never);
-  const adapter = await fixture(["api"], undefined, true);
-  await adapter.setup();
-  const provider = adapter.usage();
-  expect(provider).toBeDefined();
-  const req = {
-    orgId: "org-b",
-    tz: "UTC",
-    days: [counterDay],
-    config: { token: "untrusted-argument" },
-    signal: call.signal,
-  };
-  await expect(withOrgScope("org-a", () => provider?.readUsageCounters(req))).rejects.toMatchObject(
-    { code: "refused" },
-  );
-  expect(transport.invoke).not.toHaveBeenCalled();
-  await expect(withOrgScope("org-b", () => provider?.readUsageCounters(req))).resolves.toEqual([]);
-  expect(transport.invoke).toHaveBeenCalledWith(
-    "usage-counter.read",
-    [{ orgId: "org-b", tz: "UTC", days: [counterDay] }],
-    expect.objectContaining({ orgId: "org-b", mode: "org", config: { token: "config-sek" } }),
-  );
-  transport.invoke.mockResolvedValueOnce([{ ...counterDay, orgId: "org-a" }] as never);
-  await expect(withOrgScope("org-b", () => provider?.readUsageCounters(req))).rejects.toThrow(
-    "Invalid usage counter observations",
-  );
-});
-
-it("the counter registration ledger binds the child signal and config without transporting functions", async () => {
-  const ledger = new ChildRegistrationLedger();
-  const readUsageCounters = vi.fn(async () => []);
-  ledger.runners().provide("counter@1", { readUsageCounters });
-  expect(ledger.declarations).toEqual([{ kind: "usage-counter", id: "usage-counter.read" }]);
-  const req = { orgId: "org-a", tz: "UTC", days: [counterDay] };
-  await ledger.handler("usage-counter.read")([req], call.signal, { test: "config" });
-  expect(readUsageCounters).toHaveBeenCalledWith({
-    ...req,
-    signal: call.signal,
-    config: { test: "config" },
-  });
 });
 
 it("binds worker callbacks to the worker role even on an API-only replica", async () => {

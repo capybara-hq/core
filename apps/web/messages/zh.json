@@ -4575,7 +4575,7 @@
       "orgsFailed": "无法加载组织。",
       "failed": "无法加载扩展计数。",
       "noSources": "该组织暂无计数来源。",
-      "truncated": "仅显示前 16 个来源。",
+      "omittedSources": "以下来源超出 16 个的上限：{sources}。",
       "latest": "最新观测 {date}",
       "observations": "观测记录（{count}）",
       "sourceObservations": "{source} 的观测记录",
@@ -4842,7 +4842,7 @@
         "historicalUnknownTokens": "{count, number} 个历史价格未知的 token",
         "images": "生成图片 {count, number} 张",
         "page": {
-          "sources": "计数来源",
+          "sources": "记录来源",
           "window": "统计区间为 {from} 至 {to}（{zone}），不含结束时刻。",
           "computedAt": "报表生成于 {date}。",
           "platformHeading": "平台汇总",

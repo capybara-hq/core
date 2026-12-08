@@ -12,7 +12,6 @@ import { EvalsModule } from "../evals/evals.module.js";
 import { ExtensionDbReconcileQueueModule } from "../extensions/db-login-jobs.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { LifecycleHooksModule } from "../extensions/lifecycle-hooks.js";
-import { ExtensionPointServingModule } from "../extensions/point-serving.js";
 import { IdentityModule } from "../identity/identity.module.js";
 import { InboxModule } from "../inbox/inbox.module.js";
 import { ModelsModule } from "../models/models.module.js";
@@ -52,7 +51,6 @@ import { UsageCountersService } from "./usage-counters.service.js";
     OrgsModule,
     SetupLockModule,
     ExtensionsModule,
-    ExtensionPointServingModule,
     CatalogModule,
     ProvidersModule,
     InboxModule,

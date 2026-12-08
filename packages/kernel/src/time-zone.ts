@@ -3,7 +3,7 @@ import { z } from "zod";
 /** Whether `tz` is an IANA time zone this runtime knows (run context spec §3.3, §3.4). */
 export function isTimeZone(tz: string): boolean {
   // Intl also accepts bare offsets. PostgreSQL uses the opposite sign for them in AT TIME ZONE.
-  if (tz === "" || tz.length > 64 || /^[+-]/.test(tz)) return false;
+  if (tz.length > 64 || !/^[A-Za-z]/.test(tz)) return false;
   try {
     new Intl.DateTimeFormat("en", { timeZone: tz });
     return true;

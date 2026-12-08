@@ -10,7 +10,6 @@ import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { ExtensionPointServing } from "../extensions/point-serving.js";
 import { type ExtensionPointEntry, ExtensionRegistry } from "../extensions/registry.js";
 import {
-  InvalidUsageCounterObservations,
   isUsageCounterProvider,
   readCounterObservations,
 } from "../extensions/usage-counter-observations.js";
@@ -36,7 +35,7 @@ export interface UsageCounterReport {
   tz: string;
   days: UsageCounterDay[];
   computedAt: string;
-  truncated: boolean;
+  omittedSources: string[];
   sources: UsageCounterSource[];
 }
 
@@ -90,19 +89,17 @@ export class UsageCountersService {
           .select("enabled.plugin")
           .where("enabled.plugin", "in", [...registered.keys()])
           .orderBy("enabled.plugin")
-          .limit(MAX_SOURCES + 1)
           .execute()
       : [];
-    const capped = enabled.slice(0, MAX_SOURCES);
+    const capped = enabled.slice(0, MAX_SOURCES).flatMap(({ plugin }) => {
+      const entry = registered.get(plugin);
+      return entry === undefined ? [] : [entry];
+    });
     const sources: UsageCounterSource[] = [];
     for (let i = 0; i < capped.length; i += CONCURRENT_SOURCES) {
       const batch = capped.slice(i, i + CONCURRENT_SOURCES);
       sources.push(
-        ...(await Promise.all(
-          batch.map(({ plugin }) =>
-            this.readSource(orgId, zone, days, plugin, registered.get(plugin)),
-          ),
-        )),
+        ...(await Promise.all(batch.map((entry) => this.readSource(orgId, zone, days, entry)))),
       );
     }
     return {
@@ -110,7 +107,7 @@ export class UsageCountersService {
       tz: zone,
       days,
       computedAt: new Date().toISOString(),
-      truncated: enabled.length > MAX_SOURCES,
+      omittedSources: enabled.slice(MAX_SOURCES).map(({ plugin }) => plugin),
       sources,
     };
   }
@@ -119,9 +116,9 @@ export class UsageCountersService {
     orgId: string,
     tz: string,
     days: readonly UsageCounterDay[],
-    extension: string,
-    entry: ExtensionPointEntry | undefined,
+    entry: ExtensionPointEntry,
   ): Promise<UsageCounterSource> {
+    const { plugin: extension, impl, inflight } = entry;
     const absent = (status: UsageCounterSource["status"]): UsageCounterSource => ({
       extension,
       status,
@@ -130,8 +127,6 @@ export class UsageCountersService {
     });
     const signal = AbortSignal.timeout(SOURCE_TIMEOUT_MS);
     try {
-      if (entry === undefined) return absent("unavailable");
-      const { impl, inflight } = entry;
       if (!isUsageCounterProvider(impl)) return absent("unsupported");
       const source = await untilAborted(
         this.serving.evaluate(orgId, "counter", extension, impl, new Set()),
@@ -159,8 +154,7 @@ export class UsageCountersService {
         "",
       );
       return { extension, status: "ready", latestObservationAt, observations };
-    } catch (err) {
-      if (err instanceof InvalidUsageCounterObservations) return absent("invalid");
+    } catch {
       return absent(signal.aborted ? "timed_out" : "unavailable");
     }
   }

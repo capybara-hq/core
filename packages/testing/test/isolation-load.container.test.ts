@@ -9,6 +9,7 @@ import {
   KernelConfigSchema,
   kernelAppHttp,
   startKernelApp,
+  withOrgScope,
 } from "@capybara-hq/kernel";
 import { afterAll, describe, expect, it } from "vitest";
 import { packFixture } from "../src/fixtures.js";
@@ -90,16 +91,18 @@ function expectShape(report: IsolationLoadReport) {
 describe.skipIf(isolationSkip !== null)(
   `isolation-load ci profile smoke${isolationSkip ? ` (skipped: ${isolationSkip})` : ""}`,
   () => {
-    it("reads counters through an isolated lane with the selected organization's config", async () => {
+    it("keeps both counter contracts trusted on an isolation-capable host", async () => {
       if (!probe.ok) throw new Error(probe.reason);
       const extension = "isolation-load-counter";
+      const legacy = "isolation-load-legacy-counter";
       const workDir = await outDir();
       const infra = await startInfra({ workDir, isolation: probe.profile });
       try {
         const isolation = infra.isolation;
         if (!isolation) throw new Error("No isolation profile");
-        const archive = await packFixture(extension, workDir);
-        await registerTestExtensionNames([extension]);
+        const names = [extension, legacy] as const;
+        const archives = await Promise.all(names.map((name) => packFixture(name, workDir)));
+        await registerTestExtensionNames(names);
         const db = await prepareRlsTestDb({
           ...KernelConfigSchema.shape.db.parse({ url: infra.pgAdminUrl }),
           rls: "enforce",
@@ -109,7 +112,7 @@ describe.skipIf(isolationSkip !== null)(
           {
             db,
             roles: ["api"],
-            extensions: [archive.file],
+            extensions: archives.map(({ file }) => file),
             extensionHost: {
               dir: join(workDir, "cache"),
               isolation: {
@@ -123,9 +126,14 @@ describe.skipIf(isolationSkip !== null)(
         );
         const app = await startKernelApp(config, { env: {} }, { signals: new EventEmitter() });
         try {
-          const instance = app.get(ExtensionRegistry).current(extension);
-          expect(instance?.isolated).toBe(true);
-          expect(instance?.provided.has("counter@1")).toBe(true);
+          const registry = app.get(ExtensionRegistry);
+          expect(registry.current(extension)?.isolated).toBe(false);
+          const legacyInstance = registry.current(legacy);
+          expect(legacyInstance?.isolated).toBe(false);
+          const legacyProvider = legacyInstance?.provided.get("counter@1") as
+            | { get(): Promise<number> }
+            | undefined;
+          if (!legacyProvider) throw new Error("The custom counter registration was lost");
           await app.get(AccountsService).createLocal({
             login: "counter-admin",
             password: TEST_PASSWORD,
@@ -135,6 +143,8 @@ describe.skipIf(isolationSkip !== null)(
           const admin = await login({ http: kernelAppHttp(app) }, "counter-admin");
           const a = await createOrg(admin, "Usage A");
           const b = await createOrg(admin, "Usage B");
+          await enableOrgExtension(admin, a, legacy);
+          await expect(withOrgScope(a, () => legacyProvider.get())).resolves.toBe(17);
           for (const [orgId, count] of [
             [a, 8],
             [b, 54],
@@ -154,18 +164,18 @@ describe.skipIf(isolationSkip !== null)(
           ] as const) {
             const report = await admin({
               method: "GET",
-              url: `/api/v1/admin/overview/usage-counters?organizationId=${orgId}&tz=UTC`,
+              url: `/api/v1/admin/overview/usage-counters?orgId=${orgId}&tz=UTC`,
             });
             expect(report.statusCode, report.body).toBe(200);
             expect(report.json()).toMatchObject({
               orgId,
-              sources: [
-                {
-                  extension,
-                  status: "ready",
-                  observations: [{ metric: "messages", count }],
-                },
-              ],
+              sources:
+                orgId === a
+                  ? [
+                      { extension, status: "ready", observations: [{ metric: "messages", count }] },
+                      { extension: legacy, status: "unsupported", observations: [] },
+                    ]
+                  : [{ extension, status: "ready", observations: [{ metric: "messages", count }] }],
             });
           }
         } finally {

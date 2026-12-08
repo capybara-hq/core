@@ -12,7 +12,7 @@ export const UsageQuery = z.object({
 
 /** The organization is selected explicitly even when the caller belongs to another organization. */
 export const UsageCountersQuery = UsageQuery.extend({
-  organizationId: AdminOrgParams.shape.orgId,
+  orgId: AdminOrgParams.shape.orgId,
 }).strict();
 
 /** The admin overview's read routes (admin overview spec §5.2). */

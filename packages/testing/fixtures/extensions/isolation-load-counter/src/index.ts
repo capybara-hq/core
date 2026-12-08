@@ -24,6 +24,7 @@ const config = z.object({
       "unconfigured",
       "wrong-day",
       "wrong-unit",
+      "unit-conflict",
     ])
     .default("ok")
     .meta({
@@ -72,6 +73,7 @@ export default defineExtension({
         if (mode === "unconfigured") throw new Error("Unconfigured source was called");
         if (mode === "wrong-day") return [{ ...observation, day: "2000-01-01" }];
         if (mode === "wrong-unit") return [{ ...observation, unit: "Unexpected unit" }];
+        if (mode === "unit-conflict") return [observation, { ...observation, unit: "files" }];
         if (mode === "oversized") return Array.from({ length: 129 }, () => observation);
         const later = {
           ...observation,
