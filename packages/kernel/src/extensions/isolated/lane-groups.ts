@@ -28,16 +28,34 @@ export const SCALE_DOWN_MS = 60_000;
 const SCALE_UP_UTILIZATION = 0.7;
 const SCALE_DOWN_UTILIZATION = 0.3;
 
+const CPU_SCALE_UP = 0.65;
+const THROTTLED_SCALE_UP = 0.05;
+
+export interface LanePressure {
+  cpu: number;
+  throttled: number;
+}
+
+function changeCount(counts: Map<string, number>, principal: string, delta: 1 | -1): void {
+  const count = (counts.get(principal) ?? 0) + delta;
+  if (count > 0) counts.set(principal, count);
+  else counts.delete(principal);
+}
+
 export type LaneReservationState = {
   calls: Record<WorkKind, number>;
   ready: boolean;
   closing: boolean;
   idleSince: number;
+  unaryByPrincipal: Map<string, number>;
+  pressure?: ((now: number) => LanePressure | undefined) | undefined;
 };
 
 export class LaneGroup<Slot extends LaneReservationState, Admission extends { queuedAt: number }> {
   readonly slots = new Set<Slot>();
   readonly waiting: Admission[] = [];
+  private readonly waitingByPrincipal = new Map<string, number>();
+  private readonly unaryByPrincipal = new Map<string, number>();
   lowSince: number | undefined;
   crashedAt: number | undefined;
   demand: ServingDemand | undefined;
@@ -56,6 +74,79 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
     if (index === -1) return false;
     this.waiting.splice(index, 1);
     return true;
+  }
+
+  changeWaiting(principal: string, delta: 1 | -1): void {
+    changeCount(this.waitingByPrincipal, principal, delta);
+  }
+
+  changeReservation(slot: Slot, work: WorkKind, principal: string, delta: 1 | -1): void {
+    slot.calls[work] += delta;
+    if (work === "unary") {
+      changeCount(slot.unaryByPrincipal, principal, delta);
+      changeCount(this.unaryByPrincipal, principal, delta);
+    }
+  }
+
+  pickSlot(
+    work: WorkKind,
+    principal: string,
+    ready: boolean,
+    limits: IsolatedCapacity,
+    laneClass: ServingLaneClass,
+    now: number,
+  ): Slot | undefined {
+    const capacity = laneSlots(limits, laneClass);
+    const cap = Math.max(
+      1,
+      Math.floor((capacity.unary * limits.maxUnaryPerPrincipalLanePercent) / 100),
+    );
+    const contested =
+      work === "unary" &&
+      this.waitingByPrincipal.size > Number(this.waitingByPrincipal.has(principal));
+    const dominant = work === "unary" && (this.unaryByPrincipal.get(principal) ?? 0) + 1 >= cap;
+    let preferred: Slot | undefined;
+    let affinity = 0;
+    let lowest = Infinity;
+    for (const slot of this.slots) {
+      if (slot.ready !== ready || slot.closing || slot.calls[work] >= capacity[work]) continue;
+      const own = slot.unaryByPrincipal.get(principal) ?? 0;
+      if (contested && own >= cap) continue;
+      const matching = dominant && own > slot.calls.unary - own ? own : 0;
+      const pressure = slot.pressure?.(now);
+      const score =
+        slot.calls.unary / capacity.unary +
+        slot.calls.stream / capacity.stream +
+        (pressure?.cpu ?? 0) +
+        2 * (pressure?.throttled ?? 0);
+      if (matching > affinity || (matching === affinity && score < lowest)) {
+        preferred = slot;
+        affinity = matching;
+        lowest = score;
+      }
+    }
+    return preferred;
+  }
+
+  /** Advisory pressure can open spare capacity in this group, never reclaim another group's lane. */
+  shouldGrowForPressure(
+    limits: IsolatedCapacity,
+    laneClass: ServingLaneClass,
+    now: number,
+  ): boolean {
+    if (this.slots.size >= limits.maxLanesPerGroup) return false;
+    const limit = laneSlots(limits, laneClass);
+    let busyPressure = false;
+    for (const slot of this.slots) {
+      if (slot.closing || !slot.ready) return false;
+      const pressure = slot.pressure?.(now);
+      const hot =
+        pressure !== undefined &&
+        (pressure.cpu >= CPU_SCALE_UP || pressure.throttled >= THROTTLED_SCALE_UP);
+      if (!hot && slot.calls.unary < limit.unary && slot.calls.stream < limit.stream) return false;
+      if (hot && slot.calls.unary + slot.calls.stream > 0) busyPressure = true;
+    }
+    return busyPressure;
   }
 
   private utilization(slots: readonly Slot[], capacity: Record<WorkKind, number>): number {

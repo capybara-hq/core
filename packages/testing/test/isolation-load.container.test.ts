@@ -26,6 +26,7 @@ import {
 } from "@capybara-hq/kernel";
 import { packPlugin } from "@capybara-hq/plugin-tools/pack";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { IsolatedLanes } from "../../kernel/src/extensions/isolated/lanes.js";
 import { fakeExtensionDir, packFixture } from "../src/fixtures.js";
 import { startArm } from "../src/isolation-load/arm.js";
 import type { Sample } from "../src/isolation-load/driver.js";
@@ -178,19 +179,19 @@ async function startCutoverFixture(
       superAdmin: true,
     });
     const req = await login({ http: kernelAppHttp(app) }, owner);
-    const orgId = await createOrg(req, "Cutover");
-    await enableOrgExtension(req, orgId, plugin);
     const database = kernelDb(raw);
-    await asPlatform("allow the loopback MCP fixture", () =>
-      database
-        .insertInto("org_network_allowances")
-        .values({
-          id: randomUUID(),
-          org_id: orgId,
-          entry: new URL(infra.mcp.url).origin,
-        })
-        .execute(),
-    );
+    const addOrg = async (name: string) => {
+      const orgId = await createOrg(req, name);
+      await enableOrgExtension(req, orgId, plugin);
+      await asPlatform("allow the loopback MCP fixture", () =>
+        database
+          .insertInto("org_network_allowances")
+          .values({ id: randomUUID(), org_id: orgId, entry: new URL(infra.mcp.url).origin })
+          .execute(),
+      );
+      return orgId;
+    };
+    const orgId = await addOrg("Cutover");
     return {
       app,
       host,
@@ -199,7 +200,22 @@ async function startCutoverFixture(
       install,
       close,
       warnings,
-      async disableOrg() {
+      orgId,
+      addOrg,
+      async disableOrg(epochOnly = false) {
+        if (epochOnly) {
+          await withOrgScope(orgId, () =>
+            database
+              .updateTable("component_org_switches")
+              .set({ enabled: false })
+              .where("org_id", "=", orgId)
+              .where("kind", "=", "extension")
+              .where("component_id", "=", plugin)
+              .returning("org_id")
+              .executeTakeFirstOrThrow(),
+          );
+          return;
+        }
         const result = await req({
           method: "PUT",
           url: `/api/v1/orgs/${orgId}/extensions/${plugin}`,
@@ -207,7 +223,7 @@ async function startCutoverFixture(
         });
         expect(result.statusCode, result.body).toBe(200);
       },
-      async invoke(): Promise<string | undefined> {
+      async invoke(targetOrg = orgId): Promise<string | undefined> {
         const tool = registry
           .current(plugin)
           ?.tools.find((entry) => entry.spec.name === WORKLOADS.connector.tool);
@@ -221,11 +237,11 @@ async function startCutoverFixture(
         };
         diagnostics.subscribe(observe);
         try {
-          const result = await withOrgScope(orgId, () =>
+          const result = await withOrgScope(targetOrg, () =>
             tool.handler(
               { url: infra.mcp.url, key: "cutover" },
               {
-                orgId,
+                orgId: targetOrg,
                 accountId: account.id,
                 agentId: "cutover-agent",
                 conversationId: "cutover-conversation",
@@ -515,7 +531,6 @@ describe.skipIf(isolationSkip !== null)(
       ["hint", "withdraws a revoked revision while cutover is at capacity"],
       ["epoch", "withdraws a revoked revision without a revocation hint"],
       ["partial", "withdraws a partially revoked revision on the grant epoch"],
-      ["org", "interrupts cutover and closes serving lanes on org revocation"],
       ["disable", "does not block another reload or deployment disable while prewarming"],
       ["timeout", "publishes the confirmed replacement when warm capacity times out"],
     ] as const)("%s cutover: %s", async (action, _label) => {
@@ -664,8 +679,6 @@ describe.skipIf(isolationSkip !== null)(
             );
             await disabled;
             await reloadOther;
-          } else if (action === "org") {
-            await replica.disableOrg();
           } else {
             const grant = await asPlatform("find the cutover fixture grant", () =>
               replica.database
@@ -715,6 +728,100 @@ describe.skipIf(isolationSkip !== null)(
         await infra.stop();
       }
     });
+
+    it.each(["hint", "epoch"] as const)(
+      "keeps another org on the old lane during staged withdrawal via %s",
+      async (signal) => {
+        if (!probe.ok) throw new Error(probe.reason);
+        const dir = await outDir();
+        const infra = await startInfra({ workDir: dir, isolation: probe.profile });
+        try {
+          const plugin = WORKLOADS.connector.plugin;
+          const replica = await startCutoverFixture(infra, dir, 4);
+          let release!: () => void;
+          const publication = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          let staged!: (lanes: IsolatedLanes) => void;
+          const staging = new Promise<IsolatedLanes>((resolve) => {
+            staged = resolve;
+          });
+          const prewarm = IsolatedLanes.prototype.prewarm;
+          const spy = vi
+            .spyOn(IsolatedLanes.prototype, "prewarm")
+            .mockImplementation(async function (this: IsolatedLanes, targets, abort, reason) {
+              const ready = prewarm.call(this, targets, abort, reason);
+              if (reason === "cutover") {
+                staged(this);
+                await publication;
+              }
+              return ready;
+            });
+          let replacement: ReturnType<ExtensionHost["reload"]> | undefined;
+          try {
+            const otherOrg = await replica.addOrg("Other cutover org");
+            const first = await replica.invoke();
+            const other = await replica.invoke(otherOrg);
+            expect(first).toBeDefined();
+            expect(other).toBeDefined();
+            const previous = replica.registry.current(plugin);
+            await waitFor(
+              async () => previous?.confirmedForCutover() === true,
+              5_000,
+              "old grant confirmation",
+            );
+            replacement = replica.host.reload(plugin);
+            void replacement.catch(() => {});
+            const candidate = await Promise.race([
+              staging,
+              replacement.then(() => {
+                throw new Error("Replacement published before staging");
+              }),
+            ]);
+            await waitFor(
+              async () => candidate.warmTargets().length === 2,
+              10_000,
+              "both candidate lanes before the cutover",
+            );
+
+            await replica.disableOrg(signal === "epoch");
+            await waitFor(
+              async () => {
+                const status = await engineGet(
+                  probe.profile.engineSocket,
+                  `/containers/capybara-extension-${first}/json`,
+                );
+                return (
+                  status.status === 404 &&
+                  candidate.warmTargets().every((target) => target.orgId !== replica.orgId)
+                );
+              },
+              5_000,
+              "only the revoked organization's lanes to close",
+            );
+            expect(candidate.warmTargets()).toEqual([{ mode: "org", orgId: otherOrg, count: 1 }]);
+            expect(replica.registry.current(plugin)).toBe(previous);
+            await expect(replica.invoke()).rejects.toThrow();
+            await expect(replica.invoke(otherOrg)).resolves.toBe(other);
+
+            release();
+            await replacement;
+            expect(replica.registry.current(plugin)).not.toBe(previous);
+            await expect(replica.invoke()).rejects.toThrow();
+            const current = await replica.invoke(otherOrg);
+            expect(current).toBeDefined();
+            expect(current).not.toBe(other);
+          } finally {
+            release();
+            await replacement?.catch(() => {});
+            spy.mockRestore();
+            await replica.close();
+          }
+        } finally {
+          await infra.stop();
+        }
+      },
+    );
 
     it("records cold waits for the first invocation after an installed SHA changes", async () => {
       if (!probe.ok) throw new Error(probe.reason);

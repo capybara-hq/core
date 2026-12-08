@@ -116,6 +116,13 @@ export const CAPACITY_FIELDS = {
     description: "Unary calls reserved by one principal per isolated extension and replica",
     presets: { dev: 8, standard: 8, large: 8 },
   },
+  maxUnaryPerPrincipalLanePercent: {
+    min: 1,
+    max: 100,
+    hot: true,
+    description: "Maximum percentage of a lane's unary slots for one principal while another waits",
+    presets: { dev: 50, standard: 50, large: 50 },
+  },
   maxStreamsPerPrincipal: {
     min: 1,
     max: 4_096,
