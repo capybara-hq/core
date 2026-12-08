@@ -262,7 +262,12 @@ describe("/account/preferences › 外观", () => {
     client.setQueryData(orgThemesQuery("o2").queryKey, themesOf({ id: null, personal: "allowed" }));
     const picker = await screen.findByRole("radiogroup", { name: A.personal.label });
     const radios = within(picker).getAllByRole("radio");
-    expect(radios.map((r) => r.textContent)).toEqual([A.personal.default, "霓虹网格", "纸"]);
+    // the default card names the theme it resolves to, so it is not a second card of it (#1725)
+    expect(radios.map((r) => r.textContent)).toEqual([
+      A.personal.defaultNamed.replace("{name}", "霓虹网格"),
+      "霓虹网格",
+      "纸",
+    ]);
     // above the time zone
     const headings = screen.getAllByRole("heading").map((h) => h.textContent);
     expect(headings.indexOf(A.personal.title)).toBeLessThan(

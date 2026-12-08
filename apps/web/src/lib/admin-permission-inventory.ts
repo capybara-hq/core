@@ -99,3 +99,20 @@ export const pendingFullAccessRealms = (entry: PermissionInventoryEntry): Execut
   (["server", "browser", "device"] as const).filter(
     (realm) => (entry.decision.uncoveredForcing?.[realm] ?? []).length > 0,
   );
+
+/**
+ * The candidate revision when it is another one than the revision the install runs: a candidate
+ * equal to the running revision waits for nothing, so it is not shown as pending.
+ */
+export const pendingCandidate = (entry: PermissionInventoryEntry) =>
+  entry.candidate !== null &&
+  (entry.candidate.version !== entry.revision.version ||
+    entry.candidate.sha512 !== entry.revision.sha512)
+    ? entry.candidate
+    : null;
+
+/** Every replica of every entry lacks an isolation supervisor: a condition of the host, not a row. */
+export const hostWithoutSupervisor = (entries: PermissionInventoryEntry[]) => {
+  const placements = entries.flatMap((e) => e.placements);
+  return placements.length > 0 && placements.every((p) => p.host === "not_configured");
+};

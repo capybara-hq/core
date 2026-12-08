@@ -254,7 +254,12 @@ function ThemeSection({
   const choices: ThemeChoice[] = [
     orgDefault === undefined
       ? builtinChoice(DEFAULT_THEME, t("default"))
-      : { value: DEFAULT_THEME, name: t("default"), swatches: orgDefault.swatches },
+      : {
+          value: DEFAULT_THEME,
+          // named by the theme it resolves to, so it is not a second card of that theme (#1725)
+          name: t("defaultNamed", { name: themeName(orgDefault, locale) }),
+          swatches: orgDefault.swatches,
+        },
     ...themes.themes.map((x) => ({
       value: x.id,
       name: themeName(x, locale),

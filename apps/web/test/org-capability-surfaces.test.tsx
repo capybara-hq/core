@@ -34,7 +34,7 @@ const ADMIN_ONLY = [
 ];
 const MEMBER_READS = [
   ["/plugins/extensions", "orgExtensions", "catalog"],
-  ["/capabilities/file-previews", "orgFilePreviewers"],
+  ["/capabilities/file-previews", "orgFilePreviewers", "orgExtensions"],
 ] as const;
 
 beforeAll(async () => {
@@ -173,17 +173,23 @@ describe("org capability document loads", () => {
             },
           ],
         }),
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, {
+          extensions: [{ plugin: "reader", displayName: { en: "Reader", zh: "阅读器" } }],
+        }),
     };
     const browser = stubApi(routes);
     const { calls } = await renderRouteWithCache(path, routes, { me: viewer("member") });
     expect(await screen.findByText("Markdown")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "From reader" }).getAttribute("href")).toBe(
+    // the source names the extension by its display name, not its id (#1725)
+    expect(screen.getByRole("link", { name: "From Reader" }).getAttribute("href")).toBe(
       "/plugins/extensions/reader",
     );
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.queryByRole("button", { name: /Move Markdown/ })).toBeNull();
     expect([...calls, ...browser].filter(adminRead).map(({ url }) => url)).toEqual([
       `${ORG}/file-previewers`,
+      `${ORG}/extensions`,
     ]);
     expect(findMixedSections(document.body)).toEqual([]);
     expect(findNestedBoxes(document.body)).toEqual([]);
@@ -239,6 +245,50 @@ describe("org capability document loads", () => {
       `${ORG}/extensions`,
       `${ORG}/catalog`,
     ]);
+  });
+
+  it("names what an extension without extension points contributes, else a dash (#1725)", async () => {
+    const path = "/plugins/extensions";
+    window.history.replaceState(null, "", path);
+    resetNavigation(path);
+    const base = {
+      version: "1.0.0",
+      enabled: true,
+      available: true,
+      needsConfig: false,
+      provides: [],
+      sourceItemIds: [],
+    };
+    const routes = {
+      [`GET ${ORG}/catalog`]: () => json(200, { items: [] }),
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, {
+          extensions: [
+            {
+              ...base,
+              plugin: "todo",
+              displayName: { en: "Todo", zh: "待办" },
+              permissions: [
+                { category: "tools", items: [] },
+                { category: "ui", items: [] },
+              ],
+            },
+            {
+              ...base,
+              plugin: "quiet",
+              displayName: { en: "Quiet", zh: "Quiet" },
+              permissions: [],
+            },
+          ],
+        }),
+    };
+    stubApi(routes);
+    await renderRouteWithCache(path, routes, { me: viewer("member"), locale: "en" });
+    const todo = (await screen.findByText("Todo")).closest("tr");
+    const quiet = screen.getByText("Quiet").closest("tr");
+    const capability = en.extensions.capability;
+    expect(todo?.textContent).toContain(`${capability.tools} · ${capability.ui}`);
+    expect(quiet?.textContent).toContain("—");
   });
 
   it("keeps a direct member extension detail link and displays generic availability", async () => {

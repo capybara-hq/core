@@ -4802,7 +4802,11 @@ describe("permission inventory views", () => {
     renderPage(<SuperAdminPageCatalog page="permission-inventory" />, { locale: "en" });
     expect(await screen.findByText("Republish with purposes")).toBeTruthy();
     expect(screen.getByText("Unsupported host")).toBeTruthy();
-    expect(screen.getByText("gateway-1 has no isolation supervisor")).toBeTruthy();
+    // no replica has a supervisor: said once above the table, not under each replica (#1725)
+    expect(
+      screen.getByText(msgs.en.catalog.admin.permissionInventory.hostNoSupervisor),
+    ).toBeTruthy();
+    expect(screen.queryByText("gateway-1 has no isolation supervisor")).toBeNull();
     expect(screen.getByText("gateway-1 · v1.1.0 · Unavailable")).toBeTruthy();
     expect(screen.getByText("Server permissions that need approval")).toBeTruthy();
     expect(screen.getByText("host.no-isolation")).toBeTruthy();

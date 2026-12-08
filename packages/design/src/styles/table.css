@@ -16,6 +16,17 @@
 .cb-property-section .cb-table[data-framed="false"] {
   --cb-table-ground: var(--cb-panel);
 }
+/* A box that zeroes its padding for an only-child table (a flush form card, a card body) leaves
+   the cells' space.3 edge inset to the cells: the toolbar and the pager take the same inset, so
+   they line up with the columns instead of touching the box's edges (#1725). */
+.cb-form-section-fields[data-flush="true"] .cb-table[data-framed="false"] .cb-pagination,
+.cb-card-body:has(> .cb-table[data-framed="false"]:only-child) .cb-pagination {
+  padding: 0 var(--cb-space-3) var(--cb-space-3);
+}
+.cb-form-section-fields[data-flush="true"] .cb-table[data-framed="false"] .cb-table-toolbar,
+.cb-card-body:has(> .cb-table[data-framed="false"]:only-child) .cb-table-toolbar {
+  padding: var(--cb-space-3) var(--cb-space-3) 0;
+}
 .cb-dialog .cb-table[data-framed="false"],
 .cb-sheet .cb-table[data-framed="false"],
 .cb-icard .cb-table[data-framed="false"] {
@@ -212,6 +223,13 @@
   white-space: nowrap;
 }
 .cb-table-el td[data-wrap="true"] {
+  padding-top: var(--cb-space-1);
+  padding-bottom: var(--cb-space-1);
+}
+/* A row a wrap cell made taller aligns its cells' first lines at the top instead of centring
+   each cell on its own (#1725). */
+.cb-table-el tr:has(> td[data-wrap="true"]) > td {
+  vertical-align: top;
   padding-top: var(--cb-space-1);
   padding-bottom: var(--cb-space-1);
 }

@@ -155,26 +155,29 @@ export function PluginContents({
   const dependenciesTitle = stage === "enable" ? tc("dependenciesWith") : tc("dependencies");
   return (
     <Stack gap={16}>
-      <Stack gap={8}>
-        {!detail && (
-          <Stack direction="row" gap={8} align="center" wrap>
-            <Text variant="h3">{head.name}</Text>
-            <Badge>{versionChip}</Badge>
-            {head.claudeCode === true && <Badge>{tt("formatClaude")}</Badge>}
-            {head.sensitive > 0 && (
-              <Badge tone="warn">{t("sensitiveCount", { n: head.sensitive })}</Badge>
-            )}
-          </Stack>
-        )}
-        {description !== "" && (
-          <ExpandableProse
-            summary={firstSentence(description)}
-            text={description}
-            moreLabel={t("fullDescription")}
-            lessLabel={t("collapse")}
-          />
-        )}
-      </Stack>
+      {/* in the detail stage the head has neither part: no empty item that still takes a gap */}
+      {(!detail || description !== "") && (
+        <Stack gap={8}>
+          {!detail && (
+            <Stack direction="row" gap={8} align="center" wrap>
+              <Text variant="h3">{head.name}</Text>
+              <Badge>{versionChip}</Badge>
+              {head.claudeCode === true && <Badge>{tt("formatClaude")}</Badge>}
+              {head.sensitive > 0 && (
+                <Badge tone="warn">{t("sensitiveCount", { n: head.sensitive })}</Badge>
+              )}
+            </Stack>
+          )}
+          {description !== "" && (
+            <ExpandableProse
+              summary={firstSentence(description)}
+              text={description}
+              moreLabel={t("fullDescription")}
+              lessLabel={t("collapse")}
+            />
+          )}
+        </Stack>
+      )}
       {(notices.buildVersion !== undefined || notices.provenanceMismatch === true) && (
         <Callout tone="warn">
           <Stack gap={4}>

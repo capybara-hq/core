@@ -73,7 +73,6 @@ function SourcesRead() {
         header={{
           ...headFields,
           path,
-          description: t("description"),
           search: { label: t("search"), value: "", onChange: () => {} },
         }}
         variant="cards"
@@ -108,7 +107,6 @@ function Sources({ data, head }: { data: SourceList; head: PageHeaderProps }) {
         header={{
           ...headFields,
           path,
-          description: t("description"),
           search: { label: t("search"), value: q, onChange: setQ },
           actions: [
             { label: ta("addSource"), variant: "primary", onSelect: () => setDialog("add") },

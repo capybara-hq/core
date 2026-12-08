@@ -6643,6 +6643,7 @@
         "admitted": "Admitted to serve",
         "admissionBlocked": "Admission blocked",
         "replica": "{replica} · {version} · {placement}",
+        "hostNoSupervisor": "This host has no isolation supervisor configured: every replica runs extensions in the kernel process.",
         "replicaNoSupervisor": "{replica} has no isolation supervisor",
         "hostReasonRetired": "The previous approval to run without isolation was withdrawn. Review this revision again.",
         "uncovered": "{realm} permissions that need approval",
@@ -8082,6 +8083,7 @@
       "description": "The theme you see. The choice applies in every organization you belong to; where it is not on, that organization's default applies.",
       "label": "My theme",
       "default": "Default",
+      "defaultNamed": "Default ({name})",
       "locked": "Set by the organization: its admins chose the theme for every member.",
       "unavailable": "The theme you chose is not available in this organization; its default applies now."
     },
