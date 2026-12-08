@@ -7,7 +7,7 @@ import {
   type IdentitySource,
   identityExchangeKey,
 } from "@capybara-hq/plugin-sdk";
-import { createLocalJWKSet, jwtVerify } from "jose";
+import { createLocalJWKSet, errors, jwtVerify } from "jose";
 import { z } from "zod";
 import { configFields, getPath } from "../../../config/fields.js";
 import type { KernelExtensionContext } from "../../../ctx/create-ctx.js";
@@ -144,7 +144,11 @@ async function readJson(
   net: KernelExtensionContext["net"],
   endpoint: string,
   init: RequestInit,
-): Promise<unknown> {
+  network: IdentityEgress,
+): Promise<{ value: unknown; headers: Headers }> {
+  const target = new URL(endpoint);
+  if (!(await network(target))) return refuse();
+  init.signal?.throwIfAborted();
   const response = await net.fetch(endpoint, { ...init, redirect: "error" });
   if (!response.ok || !response.body) {
     await response.body?.cancel().catch(() => {});
@@ -163,10 +167,52 @@ async function readJson(
       chunks.push(next.value);
     }
     init.signal?.throwIfAborted();
-    return JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+    return {
+      value: JSON.parse(Buffer.concat(chunks, size).toString("utf8")) as unknown,
+      headers: response.headers,
+    };
   } finally {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
+  }
+}
+
+type IdentityEgress = (url: URL) => Promise<boolean>;
+
+type Jwks = ReturnType<typeof createLocalJWKSet>;
+const keySetSchema = z.object({ keys: z.array(z.record(z.string(), z.unknown())).max(32) });
+const JWKS_MAX_AGE_SECONDS = 60;
+const JWKS_DEFAULT_AGE_SECONDS = 30;
+
+/** Each serving identity revision keeps a short, replica-local cache of its reviewed JWKS URL. */
+export class IdentityJwks {
+  private cached?: { uri: string; keys: Jwks; until: number };
+
+  async load(uri: string, read: () => ReturnType<typeof readJson>, refresh = false): Promise<Jwks> {
+    if (!refresh && this.cached?.uri === uri && this.cached.until > Date.now()) {
+      return this.cached.keys;
+    }
+    const { value, headers } = await read();
+    const keys = createLocalJWKSet(codecValue(keySetSchema, value));
+    const directives = headers.get("cache-control") ?? "";
+    const maxAge = directives.match(/(?:^|,)\s*max-age\s*=\s*"?(\d+)"?\s*(?:,|$)/i);
+    const noCache = /(?:^|,)\s*(?:no-cache|no-store|private)\s*(?:=|,|$)/i.test(directives);
+    const age = Math.max(0, Number(headers.get("age") ?? 0) || 0);
+    const ttl = noCache
+      ? 0
+      : Math.min(JWKS_MAX_AGE_SECONDS, Number(maxAge?.[1] ?? JWKS_DEFAULT_AGE_SECONDS) - age);
+    this.cached = { uri, keys, until: Date.now() + Math.max(0, ttl) * 1_000 };
+    return keys;
+  }
+}
+
+function httpsAvatar(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 2048) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password;
+  } catch {
+    return false;
   }
 }
 
@@ -189,7 +235,10 @@ function deriveIdentity(
     tenant.kind === "fixed" ? tenant.value : (read(tenant.field) ?? tenant.fallback),
   );
   if (policy.verification.kind === "profile") {
-    if (tenant.kind !== "claim" || tenantId !== projection[policy.verification.expectedTenantField])
+    if (
+      tenant.kind !== "claim" ||
+      read(tenant.field) !== projection[policy.verification.expectedTenantField]
+    )
       return refuse();
   }
   if (policy.allowedTenantsField) {
@@ -209,7 +258,7 @@ function deriveIdentity(
     emailVerified:
       typeof email === "string" && email.length <= 320 && read(mapping.emailVerified) === true,
     displayName: typeof displayName === "string" ? displayName.slice(0, 512) : externalId,
-    ...(typeof avatarUrl === "string" && avatarUrl.length <= 2048 && { avatarUrl }),
+    ...(httpsAvatar(avatarUrl) && { avatarUrl }),
   };
 }
 
@@ -218,12 +267,19 @@ type ExchangeArgs = Pick<
   "query" | "redirectUri" | "nonce" | "codeVerifier"
 >;
 
+type ExchangeStage = "grant" | "exchange" | "jwks" | "verify" | "profile" | "identity";
+type IdentityFailureStage = ExchangeStage | "callback" | "evidence";
+
 /** The only callable object accepted by the deployment broker, issued after lane binding. */
 export class IdentityExchange {
   private claimed = false;
+  private reported = false;
   private result: IdentityExchangeResult | undefined;
 
-  constructor(private readonly perform: (signal: AbortSignal) => Promise<ExternalIdentity>) {}
+  constructor(
+    private readonly perform: (signal: AbortSignal) => Promise<ExternalIdentity>,
+    private readonly warn?: (stage?: IdentityFailureStage) => void,
+  ) {}
 
   async run(signal: AbortSignal): Promise<IdentityExchangeResult> {
     if (this.claimed) return refuse();
@@ -235,8 +291,15 @@ export class IdentityExchange {
       this.result = { evidence, identity };
       return this.result;
     } catch {
+      this.reportRefusal();
       return refuse();
     }
+  }
+
+  reportRefusal(stage?: IdentityFailureStage): void {
+    if (this.reported) return;
+    this.reported = true;
+    this.warn?.(stage);
   }
 
   redeem(value: unknown): ExternalIdentity {
@@ -249,98 +312,130 @@ export class IdentityExchange {
 }
 
 export function identityExchange(
-  ctx: Pick<KernelExtensionContext, "net" | "identityExchangeGrant">,
+  ctx: Pick<KernelExtensionContext, "net" | "identityExchangeGrant" | "log">,
   plugin: string,
   policy: IdentityPolicy,
   config: ReturnType<typeof identityConfig>,
   oauth: ExchangeArgs,
+  { network, jwks }: { network: IdentityEgress; jwks: IdentityJwks },
 ): IdentityExchange {
-  return new IdentityExchange(async (signal) => {
-    const key = identityExchangeKey(policy);
-    const grant = await ctx.identityExchangeGrant?.(key);
-    if (!grant) return refuse();
-    const live = AbortSignal.any([signal, grant]);
-    live.throwIfAborted();
-    const fields = {
-      grant_type: "authorization_code",
-      code: codecValue(token, oauth.query.code),
-      redirect_uri: codecValue(url, oauth.redirectUri),
-      client_id: config.clientId,
-      client_secret: config.clientSecret,
-      ...(policy.pkce && { code_verifier: codecValue(oauthId, oauth.codeVerifier) }),
-    };
-    const exchange = await readJson(ctx.net, policy.tokenUrl, {
-      method: "POST",
-      signal: live,
-      headers: {
-        "content-type":
-          policy.body === "form" ? "application/x-www-form-urlencoded" : "application/json",
-      },
-      body: policy.body === "form" ? new URLSearchParams(fields) : JSON.stringify(fields),
-    });
-    const privateValues = [fields.code, config.clientSecret, fields.code_verifier];
-    if (exchange !== null && typeof exchange === "object") {
-      for (const key of ["id_token", "access_token", "refresh_token"] as const) {
-        const value = (exchange as Record<string, unknown>)[key];
-        if (typeof value === "string" && value !== "") privateValues.push(value);
-      }
-    }
-    let result: Record<string, unknown>;
-    const verification = policy.verification;
-    if (verification.kind === "oidc") {
-      const { id_token } = codecValue(idTokenResponse, exchange);
-      const jwks = await readJson(ctx.net, verification.jwksUrl, { signal: live });
-      const keySet = createLocalJWKSet(
-        codecValue(z.object({ keys: z.array(z.record(z.string(), z.unknown())).max(32) }), jwks),
-      );
-      const { payload } = await jwtVerify(id_token, keySet, {
-        issuer: verification.issuers,
-        audience: config.clientId,
-        algorithms: verification.algorithms,
-        requiredClaims: ["sub", "nonce", "iat", "exp", ...verification.requiredClaims],
-      });
-      if (
-        typeof payload.sub !== "string" ||
-        !payload.sub ||
-        payload.nonce !== oauth.nonce ||
-        ((payload.azp !== undefined || (Array.isArray(payload.aud) && payload.aud.length > 1)) &&
-          payload.azp !== config.clientId)
-      )
-        return refuse();
-      result = payload;
-    } else {
-      const { access_token, token_type } = codecValue(accessTokenResponse, exchange);
-      if (
-        (token_type !== undefined && token_type.toLowerCase() !== "bearer") ||
-        !/^[A-Za-z0-9._~+/-]+=*$/.test(access_token)
-      )
-        return refuse();
-      const profile = codecValue(
-        claims,
-        await readJson(ctx.net, verification.profileUrl, {
+  let stage: ExchangeStage = "grant";
+  return new IdentityExchange(
+    async (signal) => {
+      const key = identityExchangeKey(policy);
+      const grant = await ctx.identityExchangeGrant?.(key);
+      if (!grant) return refuse();
+      const live = AbortSignal.any([signal, grant]);
+      live.throwIfAborted();
+      const fields = {
+        grant_type: "authorization_code",
+        code: codecValue(token, oauth.query.code),
+        redirect_uri: codecValue(url, oauth.redirectUri),
+        client_id: config.clientId,
+        client_secret: config.clientSecret,
+        ...(policy.pkce && { code_verifier: codecValue(oauthId, oauth.codeVerifier) }),
+      };
+      stage = "exchange";
+      const { value: exchange } = await readJson(
+        ctx.net,
+        policy.tokenUrl,
+        {
+          method: "POST",
           signal: live,
-          headers: { authorization: `Bearer ${access_token}` },
-        }),
+          headers: {
+            "content-type":
+              policy.body === "form" ? "application/x-www-form-urlencoded" : "application/json",
+          },
+          body: policy.body === "form" ? new URLSearchParams(fields) : JSON.stringify(fields),
+        },
+        network,
       );
-      result =
-        verification.envelope === undefined
-          ? profile
-          : codecValue(claims, profile[verification.envelope]);
-    }
-    const confirmed = await ctx.identityExchangeGrant?.(key);
-    if (!confirmed || confirmed.aborted) return refuse();
-    live.throwIfAborted();
-    const identity = deriveIdentity(plugin, policy, result, config.projection);
-    for (const value of Object.values(identity)) {
-      if (
-        typeof value === "string" &&
-        privateValues.some((secret) => secret && value.includes(secret))
-      ) {
-        return refuse();
+      const privateValues = [fields.code, config.clientSecret, fields.code_verifier];
+      if (exchange !== null && typeof exchange === "object") {
+        for (const key of ["id_token", "access_token", "refresh_token"] as const) {
+          const value = (exchange as Record<string, unknown>)[key];
+          if (typeof value === "string" && value !== "") privateValues.push(value);
+        }
       }
-    }
-    return identity;
-  });
+      let result: Record<string, unknown>;
+      const verification = policy.verification;
+      if (verification.kind === "oidc") {
+        const { id_token } = codecValue(idTokenResponse, exchange);
+        const readKeys = (refresh = false) => {
+          stage = "jwks";
+          return jwks.load(
+            verification.jwksUrl,
+            () => readJson(ctx.net, verification.jwksUrl, { signal: live }, network),
+            refresh,
+          );
+        };
+        const verify = (keySet: Jwks) => {
+          stage = "verify";
+          return jwtVerify(id_token, keySet, {
+            issuer: verification.issuers,
+            audience: config.clientId,
+            algorithms: verification.algorithms,
+            requiredClaims: ["sub", "nonce", "iat", "exp", ...verification.requiredClaims],
+          });
+        };
+        const { payload } = await verify(await readKeys()).catch(async (error: unknown) => {
+          if (!(error instanceof errors.JWKSNoMatchingKey) || live.aborted) throw error;
+          return verify(await readKeys(true));
+        });
+        if (
+          typeof payload.sub !== "string" ||
+          !payload.sub ||
+          payload.nonce !== oauth.nonce ||
+          ((payload.azp !== undefined || (Array.isArray(payload.aud) && payload.aud.length > 1)) &&
+            payload.azp !== config.clientId)
+        )
+          return refuse();
+        result = payload;
+      } else {
+        const { access_token, token_type } = codecValue(accessTokenResponse, exchange);
+        if (
+          (token_type !== undefined && token_type.toLowerCase() !== "bearer") ||
+          !/^[A-Za-z0-9._~+/-]+=*$/.test(access_token)
+        )
+          return refuse();
+        stage = "profile";
+        const profile = codecValue(
+          claims,
+          (
+            await readJson(
+              ctx.net,
+              verification.profileUrl,
+              {
+                signal: live,
+                headers: { authorization: `Bearer ${access_token}` },
+              },
+              network,
+            )
+          ).value,
+        );
+        result =
+          verification.envelope === undefined
+            ? profile
+            : codecValue(claims, profile[verification.envelope]);
+      }
+      stage = "grant";
+      const confirmed = await ctx.identityExchangeGrant?.(key);
+      if (!confirmed || confirmed.aborted) return refuse();
+      live.throwIfAborted();
+      stage = "identity";
+      const identity = deriveIdentity(plugin, policy, result, config.projection);
+      for (const value of Object.values(identity)) {
+        if (
+          typeof value === "string" &&
+          privateValues.some((secret) => secret && value.includes(secret))
+        ) {
+          return refuse();
+        }
+      }
+      return identity;
+    },
+    (phase) => ctx.log.warn("Isolated identity exchange refused", { stage: phase ?? stage }),
+  );
 }
 
 export function consumeIdentityExchange(

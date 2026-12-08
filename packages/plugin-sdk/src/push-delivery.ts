@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { sortedJson } from "./credential-placement.js";
+import { sortedJson } from "./sorted-json.js";
 import { isCanonicalSecretOrigin } from "./secret-reference.js";
 
 /** The literal value in the reviewed path segment or JSON body slot. */

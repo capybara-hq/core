@@ -282,11 +282,11 @@ export function assertIsolatedSection(
     (!permissions?.identityPolicy ||
       manifest.provides.length !== 1 ||
       manifest.ui?.length ||
-      permissions.tools?.length ||
-      permissions.hooks?.length ||
-      permissions.setupChecks?.length)
+      Object.keys(permissions).some((key) => key !== "identityPolicy" && key !== "net"))
   ) {
-    throw new Error("Isolated identity sources require a reviewed policy and no other callbacks");
+    throw new Error(
+      "Isolated identity sources require a reviewed policy and only network permissions",
+    );
   }
   const inPage = grant.browserFullAccess === true;
   if (

@@ -1,11 +1,30 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { sortedJson } from "./sorted-json.js";
 
 const claim = z.string().regex(/^[A-Za-z0-9_:-]{1,80}$/);
 const field = z
   .string()
   .regex(/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/)
   .max(200);
+const httpsIssuer = z
+  .string()
+  .max(320)
+  .refine((value) => {
+    try {
+      const issuer = new URL(value);
+      return (
+        value.startsWith("https://") &&
+        (issuer.href === value || issuer.href === `${value}/`) &&
+        !issuer.username &&
+        !issuer.password &&
+        !issuer.hash &&
+        !issuer.search
+      );
+    } catch {
+      return false;
+    }
+  });
 const httpsEndpoint = z
   .string()
   .max(320)
@@ -73,7 +92,7 @@ const identityPolicy = z.strictObject({
   verification: z.discriminatedUnion("kind", [
     z.strictObject({
       kind: z.literal("oidc"),
-      issuers: z.array(z.string().min(1).max(320)).min(1).max(4),
+      issuers: z.array(httpsIssuer).min(1).max(4),
       jwksUrl: httpsEndpoint,
       algorithms: z
         .array(z.enum(["RS256", "ES256"]))
@@ -102,7 +121,7 @@ export const IDENTITY_EXCHANGE_KEY_PREFIX =
 export function identityExchangeKey(policy: IdentityPolicy): string {
   const normalized = identityPolicy.parse(policy);
   const { purpose: _purpose, ...binding } = normalized;
-  const digest = createHash("sha256").update(JSON.stringify(binding)).digest("hex");
+  const digest = createHash("sha256").update(sortedJson(binding)).digest("hex");
   return `${IDENTITY_EXCHANGE_KEY_PREFIX}${normalized.tokenUrl}:${digest}`;
 }
 

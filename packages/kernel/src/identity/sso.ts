@@ -181,14 +181,13 @@ export class SsoFlow {
     return (await this.provider(plugin)) !== undefined;
   }
 
-  private isolatedBinding(plugin: string, source: IdentitySource): string | undefined {
+  private isolatedBinding(plugin: string, source: IdentitySource): string | null | undefined {
     const digest = (source as IdentitySource & { [isolatedIdentityRevision]?: string })[
       isolatedIdentityRevision
     ];
     if (digest === undefined) return undefined;
     const active = this.registry.current?.(plugin);
-    if (!active || active.sha256 !== digest)
-      throw new Error("The isolated identity revision is unavailable");
+    if (!active || active.sha256 !== digest) return null;
     return JSON.stringify([digest, active.configHash]);
   }
 
@@ -253,9 +252,12 @@ export class SsoFlow {
     const codeVerifier = b64url();
     const redirectUri = this.redirectUri(plugin);
     let url: string;
-    let isolatedBinding: string | undefined;
+    const isolatedBinding = this.isolatedBinding(plugin, src);
+    if (isolatedBinding === null) {
+      this.log.warn("Isolated identity request refused", { stage: "binding" });
+      return fail("sso.unavailable");
+    }
     try {
-      isolatedBinding = this.isolatedBinding(plugin, src);
       const signal = AbortSignal.timeout(2_000);
       url = await src.authorizeUrl({
         signal,
@@ -270,7 +272,11 @@ export class SsoFlow {
       const proto = new URL(url).protocol;
       if (proto !== "https:" && proto !== "http:") throw new Error("authorize URL must be http(s)");
     } catch (err) {
-      this.log.warn("identity source authorizeUrl failed", { plugin, err });
+      if (isolatedIdentityRevision in src) {
+        this.log.warn("Isolated identity request refused", { stage: "authorize" });
+      } else {
+        this.log.warn("identity source authorizeUrl failed", { plugin, err });
+      }
       return fail("sso.unavailable");
     }
     const rec: StateRecord = {
@@ -356,6 +362,7 @@ export class SsoFlow {
     let identity: Exclude<Awaited<ReturnType<IdentitySource["callback"]>>, { evidence: unknown }>;
     try {
       if (this.isolatedBinding(plugin, entry.source) !== rec.isolatedBinding) {
+        this.log.warn("Isolated identity request refused", { stage: "binding" });
         return fail("sso.state_invalid");
       }
       const signal = AbortSignal.timeout(SSO_CALLBACK_TIMEOUT_MS);
@@ -370,10 +377,12 @@ export class SsoFlow {
       signal.throwIfAborted();
       if (!result || !("source" in result)) return fail("sso.provider_error");
       if (this.isolatedBinding(plugin, entry.source) !== rec.isolatedBinding) {
+        this.log.warn("Isolated identity request refused", { stage: "binding" });
         return fail("sso.state_invalid");
       }
       identity = result;
     } catch (err) {
+      if (isolatedIdentityRevision in entry.source) return fail("sso.provider_error");
       // A deliberate refusal gets its own code; its message goes to the log only, never the URL
       if (isIdentitySourceRefused(err)) {
         this.log.warn("identity source refused the account", {

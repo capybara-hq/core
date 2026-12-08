@@ -4,14 +4,17 @@ import {
   identityPolicySchema,
   permissionKeys,
   secret,
+  staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { beforeAll, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import { assertIsolatedSection } from "../../src/extensions/isolated/admission.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import {
   checkIdentityAuthorizeUrl,
+  IdentityJwks,
   identityConfig,
   identityExchange,
 } from "../../src/extensions/isolated/codecs/identity-source.js";
@@ -118,7 +121,7 @@ it("checks the browser redirect and all kernel transaction bindings", () => {
   expect(() => checkIdentityAuthorizeUrl(authorize.href, policy, config.clientId, args)).toThrow();
 });
 
-async function source(token: string) {
+async function source(token: string, reviewed = policy) {
   const fetch = vi.fn<KernelExtensionContext["net"]["fetch"]>(async (url) => {
     if (url === endpoint) return Response.json({ id_token: token, access_token: "never-return" });
     if (url === jwksUrl) {
@@ -128,9 +131,17 @@ async function source(token: string) {
   });
   const identityExchangeGrant = vi.fn(async () => new AbortController().signal);
   const net = { fetch };
-  const ctx = { net, identityExchangeGrant };
+  const warn = vi.fn();
+  const ctx = {
+    net,
+    identityExchangeGrant,
+    log: { warn } as unknown as KernelExtensionContext["log"],
+  };
   return {
-    exchange: identityExchange(ctx, "fixture", policy, projection(), oauth),
+    exchange: identityExchange(ctx, "fixture", reviewed, projection(), oauth, {
+      network: async () => true,
+      jwks: new IdentityJwks(),
+    }),
     fetch,
     identityExchangeGrant,
   };
@@ -218,4 +229,83 @@ it("refuses a fabricated identity reply even after a successful exchange", async
   expect(() =>
     exchange.redeem({ evidence, source: "fixture:org-b", externalId: "target" }),
   ).toThrow();
+});
+
+it("keeps the exchange grant when authorization parameters are reordered", () => {
+  const first = { ...policy, authorizeParams: { scope: "openid email", prompt: "consent" } };
+  const reordered = { ...policy, authorizeParams: { prompt: "consent", scope: "openid email" } };
+  expect(identityExchangeKey(first)).toBe(identityExchangeKey(reordered));
+  expect(identityExchangeKey({ ...first, authorizeParams: { scope: "openid" } })).not.toBe(
+    identityExchangeKey(first),
+  );
+});
+
+it("requires HTTPS issuers and omits an unsafe avatar from verified claims", async () => {
+  expect(
+    identityPolicySchema.safeParse({
+      ...policy,
+      verification: { ...policy.verification, issuers: ["http://identity.example"] },
+    }).success,
+  ).toBe(false);
+  const withAvatar = { ...policy, mapping: { ...policy.mapping, avatarUrl: "picture" } };
+  const { exchange } = await source(await sign({ picture: "javascript:ignored" }), withAvatar);
+  const { identity } = await exchange.run(new AbortController().signal);
+  expect(identity).not.toHaveProperty("avatarUrl");
+});
+
+it("caps the JWKS cache lifetime and respects origin cache directives and key rotation", async () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const jwks = new IdentityJwks();
+  const publicKey = await exportJWK(signing.publicKey);
+  const read = vi.fn(async (control = "max-age=3600", age = "0") => ({
+    value: { keys: [{ ...publicKey, kid: "key" }] },
+    headers: new Headers({ "cache-control": control, age }),
+  }));
+  try {
+    const first = await jwks.load(jwksUrl, read);
+    expect(await jwks.load(jwksUrl, read)).toBe(first);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    clock.mockReturnValue(62_000);
+    const aged = await jwks.load(jwksUrl, () => read("max-age=10", "9"));
+    expect(aged).not.toBe(first);
+    expect(await jwks.load(jwksUrl, read)).toBe(aged);
+
+    clock.mockReturnValue(63_000);
+    const refreshed = await jwks.load(jwksUrl, () => read("no-store"));
+    expect(refreshed).not.toBe(aged);
+    expect(await jwks.load(jwksUrl, read)).not.toBe(refreshed);
+
+    const rotated = await jwks.load(jwksUrl, read, true);
+    expect(await jwks.load(jwksUrl, read)).toBe(rotated);
+    expect(read).toHaveBeenCalledTimes(5);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("only admits reviewed identity and network permissions for an isolated identity source", () => {
+  const manifest = staticManifestOf({
+    name: "identity-fixture",
+    version: "1.0.0",
+    sdk: "*",
+    provides: ["identity-source@1"],
+    permissions: { identityPolicy: policy },
+    setup() {},
+  });
+  const section = { manifest, entry: "./dist/index.js" };
+  const grant = { identitySourceFixture: true } as const;
+  expect(() => assertIsolatedSection(section, grant)).not.toThrow();
+  expect(() => assertIsolatedSection(section)).toThrow(/trusted execution/);
+  for (const extra of [{ storage: true }, { secrets: true }, { kv: true }, { queue: true }]) {
+    expect(() =>
+      assertIsolatedSection(
+        {
+          ...section,
+          manifest: { ...manifest, permissions: { ...manifest.permissions, ...extra } },
+        },
+        grant,
+      ),
+    ).toThrow(/only network permissions/);
+  }
 });

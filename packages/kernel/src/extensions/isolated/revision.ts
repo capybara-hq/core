@@ -75,6 +75,7 @@ import {
 } from "./codecs/file-preview.js";
 import {
   checkIdentityAuthorizeUrl,
+  IdentityJwks,
   identityConfig,
   identityExchange,
   identitySourceCodec,
@@ -595,6 +596,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             revision: options.revision,
             pushBroker,
             readOrgAdmissionPolicy: options.readOrgAdmissionPolicy,
+            network: options.broker.network,
             deploymentSchema: config?.deployment,
           },
         );
@@ -675,10 +677,12 @@ async function bind(
     manifest,
     revision,
     pushBroker,
+    network,
     deploymentSchema,
     readOrgAdmissionPolicy,
   }: Pick<RevisionOptions, "manifest" | "revision" | "readOrgAdmissionPolicy"> & {
     pushBroker: PushBroker | undefined;
+    network: RevisionOptions["broker"]["network"];
     deploymentSchema: z.core.$ZodType | undefined;
   },
 ) {
@@ -1159,6 +1163,7 @@ async function bind(
       if (!policy || !manifest.provides.includes(identitySourceCodec.point)) {
         throw new IsolatedRpcError("refused");
       }
+      const jwks = new IdentityJwks();
       const point: IdentitySource & { [isolatedIdentityRevision]: string } = {
         [isolatedIdentityRevision]: revision,
         label: policy.label,
@@ -1195,33 +1200,51 @@ async function bind(
         },
         async callback(args) {
           const config = identityConfig(deploymentSchema, args.config, policy);
-          const exchange = identityExchange(ctx, manifest.name, policy, config, args);
-          return send(
-            descriptor.callbackId,
-            (codec) => [
+          const exchange = identityExchange(ctx, manifest.name, policy, config, args, {
+            network,
+            jwks,
+          });
+          try {
+            return await send(
+              descriptor.callbackId,
+              (codec) => [
+                {
+                  config: config.projection,
+                  exchange: codec.issueHandle(exchange),
+                  redirectUri: args.redirectUri,
+                  nonce: args.nonce,
+                },
+              ],
+              { config: undefined, signal: args.signal },
               {
-                config: config.projection,
-                exchange: codec.issueHandle(exchange),
-                redirectUri: args.redirectUri,
-                nonce: args.nonce,
+                codecCall: {
+                  point: identitySourceCodec.point,
+                  method: "callback",
+                  deployment: true,
+                  roles: ["api"],
+                },
+                async finish(value) {
+                  try {
+                    const granted = await ctx.identityExchangeGrant?.(identityExchangeKey(policy));
+                    if (!granted || granted.aborted || args.signal.aborted)
+                      throw new IsolatedRpcError("refused");
+                  } catch (error) {
+                    exchange.reportRefusal("grant");
+                    throw error;
+                  }
+                  try {
+                    return exchange.redeem(value);
+                  } catch (error) {
+                    exchange.reportRefusal("evidence");
+                    throw error;
+                  }
+                },
               },
-            ],
-            { config: undefined, signal: args.signal },
-            {
-              codecCall: {
-                point: identitySourceCodec.point,
-                method: "callback",
-                deployment: true,
-                roles: ["api"],
-              },
-              async finish(value) {
-                const granted = await ctx.identityExchangeGrant?.(identityExchangeKey(policy));
-                if (!granted || granted.aborted || args.signal.aborted)
-                  throw new IsolatedRpcError("refused");
-                return exchange.redeem(value);
-              },
-            },
-          );
+            );
+          } catch (error) {
+            exchange.reportRefusal("callback");
+            throw error;
+          }
         },
       };
       ctx.provide(identitySourceCodec.point, point);
