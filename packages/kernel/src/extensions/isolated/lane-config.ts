@@ -9,6 +9,14 @@ import {
 } from "./child-protocol.js";
 import { IsolatedRpcError, type IsolatedRpcPeer } from "./rpc.js";
 
+export const ISOLATED_CALL_TIMEOUT_MS = 60_000;
+
+export function remainingCallMs(deadlineAt: number): number {
+  const remaining = Math.floor(deadlineAt - performance.now());
+  if (remaining <= 0) throw new IsolatedRpcError("deadline");
+  return Math.min(ISOLATED_CALL_TIMEOUT_MS, remaining);
+}
+
 type ConfigUpdate = { fingerprint?: string | undefined; done: Promise<void> };
 
 function configJson(config: unknown): string {
@@ -48,15 +56,20 @@ export class IsolatedLaneConfig {
     config: unknown,
     signal: AbortSignal,
     invoke: (version: string) => Promise<T>,
+    deadlineAt = performance.now() + ISOLATED_CALL_TIMEOUT_MS,
   ): Promise<T> {
-    signal.throwIfAborted();
+    if (signal.aborted) throw new IsolatedRpcError("cancelled");
     const json = configJson(config);
     const fingerprint = isolatedConfigFingerprint(this.orgId, json);
     this.calls.set(fingerprint, (this.calls.get(fingerprint) ?? 0) + 1);
     try {
-      const version = await this.acquire(fingerprint, json, signal);
+      const version = await this.acquire(fingerprint, json, signal, deadlineAt);
       signal.throwIfAborted();
       return await invoke(version);
+    } catch (error) {
+      if (signal.aborted && !(error instanceof IsolatedRpcError))
+        throw new IsolatedRpcError("cancelled");
+      throw error;
     } finally {
       const remaining = (this.calls.get(fingerprint) ?? 1) - 1;
       if (remaining > 0) this.calls.set(fingerprint, remaining);
@@ -67,7 +80,12 @@ export class IsolatedLaneConfig {
     }
   }
 
-  private async acquire(fingerprint: string, json: string, signal: AbortSignal): Promise<string> {
+  private async acquire(
+    fingerprint: string,
+    json: string,
+    signal: AbortSignal,
+    deadlineAt: number,
+  ): Promise<string> {
     for (;;) {
       signal.throwIfAborted();
       const pending = this.updating;
@@ -84,7 +102,10 @@ export class IsolatedLaneConfig {
       if (version !== undefined) return version;
 
       // A shared prepare belongs to the lane. Cancelling one waiter must not cancel the others.
-      await untilAborted(this.update(this.prepare(fingerprint, json), fingerprint), signal);
+      await untilAborted(
+        this.update(this.prepare(fingerprint, json, deadlineAt), fingerprint),
+        signal,
+      );
     }
   }
 
@@ -121,7 +142,7 @@ export class IsolatedLaneConfig {
     void this.update(retire());
   }
 
-  private async prepare(fingerprint: string, json: string): Promise<void> {
+  private async prepare(fingerprint: string, json: string, deadlineAt: number): Promise<void> {
     const retired = [...this.entries].filter(([key]) => !this.calls.has(key));
     if (this.entries.size - retired.length >= ISOLATED_CONFIG_VERSIONS)
       throw new IsolatedRpcError("overloaded");
@@ -131,8 +152,9 @@ export class IsolatedLaneConfig {
       config: JSON.parse(json) as unknown,
       retire: retired.map(([, version]) => version),
     };
+    const timeoutMs = remainingCallMs(deadlineAt);
     try {
-      if ((await this.peer.call("config.prepare", frame)) !== null)
+      if ((await this.peer.call("config.prepare", frame, { timeoutMs })) !== null)
         throw new IsolatedRpcError("failed");
     } catch (error) {
       // On an ambiguous reply the child may have applied retirement already. Drop the lane.
