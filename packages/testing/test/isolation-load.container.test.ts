@@ -367,7 +367,15 @@ async function expectDiagnostics(
       }).flatMap(([stage, value]) => (value === undefined ? [stage] : []));
       return missing.length ? [{ replica: row.replica, phase: row.phase, missing }] : [];
     });
-  const detail = JSON.stringify({ tails, incomplete: incomplete.slice(0, 20) });
+  // Member connector outcomes per replica, phase, kind and refusal: an empty tail shows here.
+  const outcomes: Record<string, number> = {};
+  for (const row of rows) {
+    if (row.principal !== "member" || row.workload !== "connector") continue;
+    const key = `r${row.replica} ${row.phase} ${row.kind} ${row.ok ? "ok" : (row.reason ?? "error")}`;
+    outcomes[key] = (outcomes[key] ?? 0) + 1;
+  }
+  const detail = JSON.stringify({ outcomes, tails, incomplete: incomplete.slice(0, 20) });
+  console.info(`isolation-load ${kind} smoke member stages: ${detail}`);
   for (const tail of tails) {
     expect(tail.byReplicaLatency.pairedCalls, detail).toBe(tail.byReplicaLatency.selectedCalls);
     expect(tail.byDriverRtt.pairedCalls, detail).toBe(tail.byDriverRtt.selectedCalls);
