@@ -6,7 +6,7 @@ import en from "../messages/en.json";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
-import { SLACK_CONFIG, SLACK_LOGIN_SOURCE } from "./support/slack-extension";
+import { SLACK_CONFIG, SLACK_LOGIN_SOURCE, slackAdminExtension } from "./support/slack-extension";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -24,6 +24,8 @@ const fill = (s: string, vars: Record<string, string>) =>
 
 function routes(extra: Record<string, () => Response> = {}) {
   return stubApi({
+    "GET /api/v1/admin/extensions": () =>
+      json(200, { extensions: [slackAdminExtension()], drainSeconds: 30 }),
     "GET /api/v1/admin/login-sources": () => json(200, { items: [SLACK_LOGIN_SOURCE] }),
     [`GET ${API}/config`]: () => json(200, SLACK_CONFIG),
     [`GET ${API}/org-overrides`]: () => json(200, { overrides: [] }),
