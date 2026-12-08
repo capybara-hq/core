@@ -524,6 +524,20 @@ it("a closed lease refuses every key a revocation can withdraw", async () => {
   expect(await lease.check("permissions.network:api.example.com")).toBe(true);
 });
 
+it("a closed lease still names a revocation its last confirmed state recorded", async () => {
+  const { owner } = leases(
+    leaseStateOf(grant({ state: "partially_revoked", disabledKeys: ["permissions.kv"] })),
+  );
+  const lease = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: true });
+  if (!lease) throw new Error("A package opens a lease");
+  await lease.revalidate();
+  lease.close();
+  // the instance unloaded after the revocation: a late call is told why, not "retry later"
+  expect(await lease.check("permissions.kv")).toBe(false);
+  expect(lease.refusalOf("permissions.kv")).toBe("revoked");
+  expect(lease.refusalOf("permissions.secrets")).toBe("unconfirmed");
+});
+
 it("reloads on restoring a key whose refusal disposed setup state, never on a call-only one", async () => {
   const keys = [
     "permissions.kv",
