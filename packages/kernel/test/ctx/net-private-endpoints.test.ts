@@ -297,6 +297,37 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
     }
   });
 
+  it("refuses a request after a revocation unloaded the instance, not with a stale abort", async () => {
+    cfg.net.privateEndpoints = { "llm-gateway": alias() };
+    const { ctx, revoke } = hostContext({ packaged: true });
+    const target = `http://gw.internal:${httpPort}/v1`;
+    expect(await (await ctx.net.fetch(target)).text()).toBe("ok");
+    // a request in flight when the instance retires is aborted at once
+    handler = () => {};
+    const inFlight = ctx.net.fetch(target);
+    while (seen.length < 2) await new Promise((r) => setImmediate(r));
+    // the revocation, then the host unloads the instance (its ctx.signal aborts) before the
+    // extension's next request
+    await revoke(aliasKey);
+    await ctx.close();
+    await expect(inFlight).rejects.toMatchObject({ name: "AbortError" });
+    handler = ok;
+    const denial = await refused(ctx.net.fetch(target));
+    expect(denial.code).toBe("net.private_address");
+    expect(denial.message).toContain("revoked");
+    expect(seen).toHaveLength(2);
+  });
+
+  it("tells a request on a closed instance that the context is closed", async () => {
+    cfg.net.privateEndpoints = { "llm-gateway": alias() };
+    const { ctx } = hostContext({ packaged: true });
+    await ctx.close();
+    const error = await ctx.net.fetch(`http://gw.internal:${httpPort}/v1`).catch((e) => e);
+    expect(error).not.toMatchObject({ name: "AbortError" });
+    expect((error as Error).message).toMatch(/ctx is closed/);
+    expect(seen).toHaveLength(0);
+  });
+
   it("reuses a granted alias and switches clients when its key is revoked", async () => {
     cfg.net.privateEndpoints = { primary: alias(), "llm-gateway": alias() };
     const { ctx, revoke } = hostContext({ packaged: true });

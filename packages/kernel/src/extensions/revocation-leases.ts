@@ -550,20 +550,20 @@ export class PermissionLease {
    * (the manifest does not declare it), or the grant could not be confirmed now.
    */
   refusalOf(key: string): LeaseRefusal {
-    if (this.closed || this.readFailed || this.state === undefined) return "unconfirmed";
+    if (this.readFailed || this.state === undefined) return "unconfirmed";
+    const state = this.state;
+    const revoked =
+      state.refused.has(key) ||
+      state.status === "revoked" ||
+      (this.inProcess && state.realmsRevoked.includes("server"));
+    // closed (its instance unloaded, often because of this very revocation): the last confirmed
+    // state still says why, and that refusal cannot be undone by this lease
+    if (this.closed) return revoked ? "revoked" : "unconfirmed";
     // a confirmation neither at the current epoch nor recent (a read that hangs)
     const epoch = this.owner.epochs.fresh();
     const current = epoch !== undefined && this.valid(epoch);
     if (!current && !this.recentlyConfirmed()) return "unconfirmed";
-    const state = this.state;
-    if (
-      state.refused.has(key) ||
-      state.status === "revoked" ||
-      (this.inProcess && state.realmsRevoked.includes("server"))
-    ) {
-      return "revoked";
-    }
-    return "undeclared";
+    return revoked ? "revoked" : "undeclared";
   }
 
   /**

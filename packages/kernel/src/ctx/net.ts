@@ -297,7 +297,10 @@ export function createExtensionNet(
       ...(preflight ? [preflight] : []),
       ...authorities,
     ]);
-    signal.throwIfAborted();
+    // The caller's and the call's own signals stop the request here. The instance's retirement
+    // (ctx.signal) does not: a request made after a revocation unloaded the instance is decided
+    // by the grant first, so it gets the refusal rather than a bare abort.
+    for (const own of [init?.signal, preflight, ...authorities]) own?.throwIfAborted();
     try {
       const matches =
         orgId === undefined
@@ -327,6 +330,8 @@ export function createExtensionNet(
       }
       if (match === undefined) {
         if (denied !== undefined) {
+          // a closed instance's lease confirms nothing: only a recorded revocation is news
+          if (deps.signal.aborted && denied.reason !== "revoked") throw closedError();
           match = denied.match;
           deps.privateEndpointDenied?.(match.alias, denied.reason);
           const host = normalizeHost(new URL(match.origin).hostname);
@@ -346,6 +351,8 @@ export function createExtensionNet(
           (e instanceof UndeclaredPrivateEndpointError ? e.aliases.join(", ") : undefined),
       );
     }
+    // authorized, but the instance is gone: nothing may leave on its behalf
+    if (deps.signal.aborted) throw closedError();
     const policy: NetPolicy = {
       allowInsecureLoopback: net.allowInsecureLoopback,
       allowPrivateHosts: exemptions.allowPrivateHosts,
@@ -450,6 +457,10 @@ export function createExtensionNet(
   }
 
   /** A kernel refusal logged and turned into the SDK's error; anything else passes through. */
+  function closedError(): Error {
+    return new Error(`plugin ${deps.plugin}: ctx is closed; net.fetch is not allowed after close`);
+  }
+
   function refusal(e: unknown, orgId: string | undefined, alias?: string): unknown {
     if (!(e instanceof NetDeniedError)) return e;
     deps.log.warn("ctx.net.fetch refused a request", {
