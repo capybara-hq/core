@@ -91,6 +91,30 @@ residuals for handler time outside MCP, external IPC and queueing, and uncovered
 The replica-latency and driver-RTT tails each show the selected count, the complete paired
 count and arithmetic means over those same paired calls.
 
+## Stall attribution
+
+Plan task 2.7a-3. `--heavy-rate <n>` replaces the heavy principal's closed loop with an open-loop
+stream of `n` connector calls per second, evenly spaced, so two runs with the same rate offer the
+same stream. The profile's heavy concurrency becomes the in-flight cap: an offer made while the
+cap is full is dropped at the driver and counted. The report lists offered, sent, dropped and
+failed calls per arm, which makes "matched load" checkable.
+
+`--stall` records the heavy phase of isolated replica 0 into `<out>/stall`:
+
+- a CPU profile (1 ms sampling) and every GC entry, 10 ms timer gaps of 20 ms or more, and V8
+  heap space usage every second and after each major collection, all on the monotonic clock;
+- `--trace-gc-nvp` (switched on for the heavy phase only) in the replica's log, which splits
+  each major collection into its phases;
+- a separate sampler process reading the main thread's `/proc` schedstat, task state, page
+  faults and RSS every 10 ms and the host CPU pressure every 100 ms (Linux only; it keeps
+  sampling while the replica's event loop is blocked);
+- counts of `AbortSignal.any` in the replica, with the stacks of sources that hold at least 256
+  live dependants.
+
+After the arm, `stall-report.md` attributes each gap: GC overlap, time after the preceding major
+collection, profile functions and scheduler time inside the gap. The recorder adds CPU per call.
+Compare against an unprobed run with the same rate, not against a probed run.
+
 ## Requirements
 
 Docker for the PostgreSQL, Valkey and HAProxy containers, and for the isolated arm the isolation

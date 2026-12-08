@@ -253,5 +253,6 @@
   "config/capacity-presets.test.ts",
   "config/auto-approve.test.ts",
   "extensions/bootstrap-review-hash.test.ts",
-  "extensions/revision-review.test.ts"
+  "extensions/revision-review.test.ts",
+  "linked-signal.test.ts"
 ]

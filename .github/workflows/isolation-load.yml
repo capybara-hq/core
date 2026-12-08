@@ -19,6 +19,24 @@ on:
         description: Enable optional timing and shared-resource probes
         type: boolean
         default: false
+      stall_mode:
+        description: 'Stall attribution (2.7a-3): diagnose = unprobed then probed run; ab = a base ref and this checkout, both probed'
+        type: choice
+        default: none
+        options: [none, diagnose, ab]
+      heavy_rate:
+        description: Fixed heavy connector calls per second in the stall modes
+        type: string
+        default: '180'
+      stall_base:
+        description: 'ab: the full SHA of the base commit (it must have --heavy-rate and --stall)'
+        type: string
+        default: ''
+      stall_order:
+        description: 'ab: which side runs first'
+        type: choice
+        default: base-first
+        options: [base-first, head-first]
   schedule:
     - cron: '25 19 * * *'
   pull_request:
@@ -37,7 +55,7 @@ on:
       - 'docker/kernel.Dockerfile'
 
 concurrency:
-  group: isolation-load-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
+  group: isolation-load-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}-${{ inputs.stall_mode || 'none' }}
   cancel-in-progress: true
 
 permissions:
@@ -161,8 +179,35 @@ jobs:
         env:
           COMPARISON_ORDER: ${{ inputs.comparison_order || 'single' }}
           DIAGNOSTICS: ${{ inputs.diagnostics && 'true' || 'false' }}
+          STALL_MODE: ${{ inputs.stall_mode || 'none' }}
+          HEAVY_RATE: ${{ inputs.heavy_rate || '180' }}
+          STALL_BASE: ${{ inputs.stall_base || '' }}
+          STALL_ORDER: ${{ inputs.stall_order || 'base-first' }}
         shell: bash
         run: |
+          if [ "$STALL_MODE" != none ]; then
+            sudo sysctl -w kernel.sched_schedstats=1 || echo "::warning::Linux schedstat counters unavailable"
+            stall_run() { # <checkout> <out> [--stall]
+              (cd "$1" && pnpm --filter @capybara-hq/testing isolation-load --profile ci \
+                --heavy-rate "$HEAVY_RATE" --out "$2" "${@:3}")
+            }
+            if [ "$STALL_MODE" = diagnose ]; then
+              stall_run "$PWD" "$OUT/unprobed"
+              stall_run "$PWD" "$OUT/probed" --stall
+              exit 0
+            fi
+            [[ "$STALL_BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::stall_base must be a full commit SHA"; exit 1; }
+            git worktree add --detach /tmp/stall-base "$STALL_BASE"
+            (cd /tmp/stall-base && pnpm install --frozen-lockfile)
+            sides=(base head)
+            [ "$STALL_ORDER" = base-first ] || sides=(head base)
+            for side in "${sides[@]}"; do
+              checkout="$PWD"
+              [ "$side" = head ] || checkout=/tmp/stall-base
+              stall_run "$checkout" "$OUT/$side" --stall
+            done
+            exit 0
+          fi
           case "$COMPARISON_ORDER" in
             shared-first) modes=(shared split) ;;
             split-first) modes=(split shared) ;;
@@ -184,12 +229,21 @@ jobs:
         if: steps.harness.outcome != 'skipped' && (success() || failure())
         env:
           COMPARISON_ORDER: ${{ inputs.comparison_order || 'single' }}
+          STALL_MODE: ${{ inputs.stall_mode || 'none' }}
         shell: bash
         run: |
           reports=("$OUT/report.json")
-          if [ "${COMPARISON_ORDER:-single}" != single ]; then
+          if [ "$STALL_MODE" = diagnose ]; then
+            reports=("$OUT/unprobed/report.json" "$OUT/probed/report.json")
+          elif [ "$STALL_MODE" = ab ]; then
+            reports=("$OUT/base/report.json" "$OUT/head/report.json")
+          elif [ "${COMPARISON_ORDER:-single}" != single ]; then
             reports=("$OUT/shared/report.json" "$OUT/split/report.json")
           fi
+          for stall in "$OUT"/*/stall/stall-report.md; do
+            [ -f "$stall" ] || continue
+            { echo "# ${stall#"$OUT"/}"; cat "$stall"; } >> "$GITHUB_STEP_SUMMARY"
+          done
           for report in "${reports[@]}"; do
             test -f "$report" || { echo "::error::Missing $report"; exit 1; }
             cat "${report%.json}.md" >> "$GITHUB_STEP_SUMMARY"

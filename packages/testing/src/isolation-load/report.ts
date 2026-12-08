@@ -2,7 +2,7 @@ import type { CapacityConfig, IsolatedCapacity } from "@capybara-hq/kernel";
 import { summarizeAdmission } from "./admission-diagnostics.js";
 import type { ArmKind } from "./arm.js";
 import type { RunnerCpu } from "./cpu-diagnostics.js";
-import type { DriverResult, Phase, Sample } from "./driver.js";
+import type { DriverResult, HeavyRateStats, Phase, Sample } from "./driver.js";
 import {
   type BucketSummary,
   type HostMetricsReport,
@@ -87,6 +87,8 @@ export interface ArmReport {
   processes?: ProcessReport[];
   memberStages?: ReturnType<typeof summarizeMemberStages>;
   upstreamDropped?: number;
+  /** The fixed-rate heavy stream of this arm (`--heavy-rate`), when one ran. */
+  heavyRate?: HeavyRateStats;
   /**
    * The isolated host's own §7 metrics over the steady window (queue time, saturation, lane
    * starts, cold waits, rejections by reason); absent for the in-process arm.
@@ -874,6 +876,13 @@ export function renderMarkdown(report: IsolationLoadReport): string {
     }
   }
   for (const arm of [control, isolated]) {
+    if (arm?.heavyRate) {
+      const h = arm.heavyRate;
+      lines.push(
+        "",
+        `Fixed-rate heavy stream (${arm.kind}): ${h.perSecond}/s, ${h.offered} offered, ${h.sent} sent, ${h.capDrops} dropped at the in-flight cap, ${h.failed} failed.`,
+      );
+    }
     if (arm) renderResources(lines, arm);
     if (!arm?.memberStages?.length) continue;
     lines.push("", `## ${arm.kind} member connector stages`, "");

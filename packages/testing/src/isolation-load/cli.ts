@@ -18,6 +18,10 @@ const USAGE = `Usage: pnpm --filter @capybara-hq/testing isolation-load [options
   --control-only      run only the in-process arm (hosts without the isolation profile)
   --split-heavy-upstream  route heavy connector calls to a separate fake MCP process
   --diagnostics       collect per-call and shared resource diagnostics
+  --heavy-rate <n>    offer heavy connector calls at n per second (open loop, evenly spaced; the
+                      profile's heavy concurrency becomes the in-flight cap) instead of the closed loop
+  --stall             record and attribute isolated replica 0's heavy-phase stalls (CPU profile,
+                      GC, timer gaps, scheduler samples) into <out>/stall
   --capacity <json>   extensionHost.capacity of the isolated arm, e.g. '{"preset":"large"}' or
                       '{"callsPerLane":16,"servingLanes":8}' (default: none, the standard preset)
 
@@ -34,6 +38,8 @@ interface CliOptions {
   controlOnly: boolean;
   splitHeavyUpstream: boolean;
   diagnostics?: boolean;
+  heavyRate?: number;
+  stall?: boolean;
   capacity?: CapacityConfig;
 }
 
@@ -51,6 +57,8 @@ export function parseCli(argv: string[]): CliOptions | undefined {
       "control-only": { type: "boolean", default: false },
       "split-heavy-upstream": { type: "boolean", default: false },
       diagnostics: { type: "boolean", default: false },
+      "heavy-rate": { type: "string" },
+      stall: { type: "boolean", default: false },
       capacity: { type: "string" },
       help: { type: "boolean", default: false },
     },
@@ -63,6 +71,10 @@ export function parseCli(argv: string[]): CliOptions | undefined {
   }
   const seed = values.seed === undefined ? undefined : Number(values.seed);
   if (seed !== undefined && !Number.isInteger(seed)) throw new Error("--seed must be an integer");
+  const heavyRate = values["heavy-rate"] === undefined ? undefined : Number(values["heavy-rate"]);
+  if (heavyRate !== undefined && !(Number.isFinite(heavyRate) && heavyRate > 0)) {
+    throw new Error("--heavy-rate must be a positive number");
+  }
   let capacity: CapacityConfig | undefined;
   if (values.capacity !== undefined) {
     let parsed: unknown;
@@ -81,6 +93,8 @@ export function parseCli(argv: string[]): CliOptions | undefined {
     controlOnly: values["control-only"],
     splitHeavyUpstream: values["split-heavy-upstream"],
     ...(values.diagnostics && { diagnostics: true }),
+    ...(values.stall && { stall: true }),
+    ...(heavyRate !== undefined && { heavyRate }),
     ...(values.out !== undefined && { out: values.out }),
     ...(values.duration !== undefined && { durationMs: parseDuration(values.duration) }),
     ...(values.warmup !== undefined && { warmupMs: parseDuration(values.warmup) }),

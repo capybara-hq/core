@@ -14,7 +14,7 @@ import {
   sanitizePlacedCredential,
 } from "../../src/ctx/credential-placement.js";
 import type { ExtensionEffects } from "../../src/ctx/durable-effects.service.js";
-import { credentialResponseSignals } from "../../src/ctx/net.js";
+import { bindCredentialResponse, credentialResponseSignals } from "../../src/ctx/net.js";
 import { createScopedSecrets } from "../../src/ctx/secrets.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { CodecInvocation, type CodecScope } from "../../src/extensions/isolated/codecs/index.js";
@@ -728,6 +728,46 @@ it("refuses already buffered response bytes when the credential grant ends", asy
     grant.abort();
     await Promise.all([...(invocation.cleanup ?? [])].map((dispose) => dispose()));
   }
+});
+
+it("releases a credentialed response's lifetime when its reader closes, is refused or is cleaned up", async () => {
+  network.mockResolvedValue(true);
+  const open = async (grant: AbortController, invocation: Invocation) => {
+    const release = vi.fn();
+    const response = new Response(new Uint8Array(16));
+    bindCredentialResponse(response, grant.signal, release);
+    fetcher.mockResolvedValueOnce(response);
+    const opened = (await broker(
+      "broker.net.fetch",
+      ["https://vendor.example", { method: "GET", headers: [] }],
+      invocation,
+      current.signal,
+    )) as { stream?: string };
+    return { opened, release };
+  };
+
+  // Read to the end: the reader closes and releases the lifetime once.
+  const reading: Invocation = { ...org, cleanup: new Set() };
+  const read = await open(new AbortController(), reading);
+  const stream = read.opened.stream as string;
+  while (
+    !((await broker("broker.net.read", [stream], reading, current.signal)) as { done?: true }).done
+  ) {}
+  expect(read.release).toHaveBeenCalledTimes(1);
+
+  // A grant that already ended: the body is refused and the lifetime released at once.
+  const revoked = new AbortController();
+  revoked.abort();
+  const refused = await open(revoked, { ...org, cleanup: new Set() });
+  expect(refused.opened.stream).toBeUndefined();
+  expect(refused.release).toHaveBeenCalledTimes(1);
+
+  // Never read: the invocation's cleanup closes the reader and releases the lifetime.
+  const abandoned: Invocation = { ...org, cleanup: new Set() };
+  const unread = await open(new AbortController(), abandoned);
+  expect(unread.release).not.toHaveBeenCalled();
+  await Promise.all([...(abandoned.cleanup ?? [])].map((dispose) => dispose()));
+  expect(unread.release).toHaveBeenCalledTimes(1);
 });
 
 it("shares a cold directory exchange while each caller keeps its own cancellation", async () => {

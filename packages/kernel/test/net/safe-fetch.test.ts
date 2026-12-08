@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Agent, buildConnector, fetch as undiciFetch } from "undici";
@@ -849,3 +850,148 @@ it.each(["empty", "error", "cancel"])(
     }
   },
 );
+
+describe("pool requests follow their long-lived signals only while they run", () => {
+  const listeners = (signal: AbortSignal) => getEventListeners(signal, "abort").length;
+  const epochOf = (pool: PinnedClientPool) =>
+    (pool as unknown as { epoch: AbortController }).epoch.signal;
+
+  function streaming() {
+    let finish = () => {};
+    handler = (_req, res) => {
+      res.write("first");
+      finish = () => res.end(" last");
+    };
+    return () => finish();
+  }
+
+  async function open(trigger: "authority" | "epoch" | "client" | "none") {
+    const f = poolFixture();
+    const finish = streaming();
+    const authority = new AbortController();
+    const caller = new AbortController();
+    const epoch = epochOf(f.pool);
+    const released = vi.fn();
+    const response = await f.pool.fetchResponse(
+      f.url,
+      { signal: caller.signal },
+      f.policy,
+      { lookup: async () => f.addresses, dispatcherFor: f.dispatcherFor },
+      [],
+      [authority.signal],
+      ["org-a", undefined],
+      released,
+    );
+    const reader = response.body?.getReader();
+    expect((await reader?.read())?.done).toBe(false);
+    // While the body is open the request follows the caller, the pool epoch and the authority.
+    expect([listeners(caller.signal), listeners(epoch), listeners(authority.signal)]).toEqual([
+      1, 1, 2,
+    ]);
+    expect(released).not.toHaveBeenCalled();
+    if (trigger === "authority") authority.abort(new Error("revoked"));
+    if (trigger === "epoch") f.pool.reset();
+    if (trigger === "client") f.pool.revokeOrg("org-a");
+    return { f, finish, authority, caller, epoch, released, reader };
+  }
+
+  it.each(["authority", "epoch", "client"] as const)(
+    "cuts an open body at once when its %s aborts",
+    async (trigger) => {
+      const { f, finish, caller, epoch, authority, released, reader } = await open(trigger);
+      try {
+        // The server never finishes: only the abort can end the read.
+        await expect(reader?.read()).rejects.toBeDefined();
+        expect(released).toHaveBeenCalledTimes(1);
+        expect([listeners(caller.signal), listeners(epoch)]).toEqual([0, 0]);
+        // The authority keeps only the pooled client's own revocation listener, if any client
+        // is still pooled.
+        expect(listeners(authority.signal)).toBeLessThanOrEqual(1);
+      } finally {
+        finish();
+        f.pool.close();
+      }
+    },
+  );
+
+  it("detaches from the caller, the epoch and the authority once the body ends", async () => {
+    const { f, finish, caller, epoch, authority, released, reader } = await open("none");
+    try {
+      finish();
+      let done = false;
+      while (!done) done = (await reader?.read())?.done ?? true;
+      expect(released).toHaveBeenCalledTimes(1);
+      // What remains on the authority is the pooled client's revocation listener.
+      expect([listeners(caller.signal), listeners(epoch), listeners(authority.signal)]).toEqual([
+        0, 0, 1,
+      ]);
+    } finally {
+      f.pool.close();
+    }
+  });
+
+  it("detaches pool.fetch from its caller and the epoch after the consumer returns", async () => {
+    const f = poolFixture();
+    handler = (_req, res) => res.end("ok");
+    const caller = new AbortController();
+    try {
+      await expect(
+        f.pool.fetch(
+          f.url,
+          { signal: caller.signal },
+          f.policy,
+          { lookup: async () => f.addresses, dispatcherFor: f.dispatcherFor },
+          f.read,
+        ),
+      ).resolves.toBe("ok");
+      expect([listeners(caller.signal), listeners(epochOf(f.pool))]).toEqual([0, 0]);
+    } finally {
+      f.pool.close();
+    }
+  });
+});
+
+it("serving ctx.net follows ctx.signal only while a request runs and still cuts an open body", async () => {
+  const url = `http://127.0.0.1:${port}/linked`;
+  const listeners = (signal: AbortSignal) => getEventListeners(signal, "abort").length;
+  const life = new AbortController();
+  const net = createExtensionNet({
+    config: {
+      get: () => ({ net: { allowInsecureLoopback: true, noProxy: [] } }),
+    } as unknown as Pick<KernelConfigService, "get">,
+    allowances: { policyFor: async () => LOOPBACK },
+    log: { warn: () => {} },
+    plugin: "linked-test",
+    privateEndpointDeclared: () => false,
+    privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
+    signal: life.signal,
+    reuseConnections: true,
+  });
+  // The pool's own close listener stays for the instance's lifetime.
+  const baseline = listeners(life.signal);
+  let finish = () => {};
+  handler = (_req, res) => {
+    res.write("first");
+    finish = () => res.end(" last");
+  };
+  try {
+    const caller = new AbortController();
+    const done = await withOrgScope("a", () => net.fetch(url, { signal: caller.signal }));
+    finish();
+    expect(await done.text()).toBe("first last");
+    await expect(
+      withOrgScope("a", () => net.fetch("http://127.0.0.1:1/unreachable", {})),
+    ).rejects.toBeDefined();
+    expect([listeners(life.signal), listeners(caller.signal)]).toEqual([baseline, 0]);
+
+    const open = await withOrgScope("a", () => net.fetch(url, {}));
+    const reader = open.body?.getReader();
+    expect((await reader?.read())?.done).toBe(false);
+    expect(listeners(life.signal)).toBe(baseline + 1);
+    life.abort(new Error("unloaded"));
+    await expect(reader?.read()).rejects.toBeDefined();
+  } finally {
+    finish();
+    life.abort();
+  }
+});

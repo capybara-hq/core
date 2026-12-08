@@ -76,6 +76,11 @@ arms at the profile's 5
 minute steady window (the harness starts the guard and HAProxy itself, as production runs them;
 see [its README](../../packages/testing/src/isolation-load/README.md)). `report.md` goes to the
 job summary; the report, samples and kernel and Engine logs are the `isolation-load` artifact.
+A manual dispatch with `stall_mode` runs the stall attribution of plan task 2.7a-3 instead,
+at a fixed heavy rate (`heavy_rate`, default 180 calls/s): `diagnose` runs an unprobed and a
+probed run of this checkout on the same runner; `ab` runs `stall_base` (a commit that already has
+the stall options) and this checkout, both probed, in `stall_order`. Each probed run's
+`stall/stall-report.md` is added to the job summary.
 
 - **Triggers:** nightly at 19:25 UTC on the default branch (`main`), pushes to `main`,
   `workflow_dispatch`, and PRs (not drafts) that touch
