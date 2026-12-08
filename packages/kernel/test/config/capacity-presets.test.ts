@@ -129,9 +129,7 @@ describe("extensionHost.capacity presets", () => {
         .map((name) => `extensionHost.capacity.${name}`)
         .sort(),
     );
-    expect(
-      fields.find((field) => field.path === "extensionHost.capacity.laneClass")?.meta,
-    ).toMatchObject({ platformOnly: true });
+    for (const field of fields) expect(field.meta?.platformOnly, field.path).toBe(true);
     const lanes = fields.find((field) => field.path === "extensionHost.capacity.servingLanes");
     expect(envName(lanes?.path ?? "")).toBe("CAPYBARA_EXTENSION_HOST__CAPACITY__SERVING_LANES");
     expect(lanes?.meta?.description).toContain("dev 2, standard 8, large 16");
@@ -141,6 +139,7 @@ describe("extensionHost.capacity presets", () => {
     // Values read once at host construction need a restart.
     expect(CAPACITY_HOT_PATHS).not.toContain("extensionHost.capacity.grantEpochMaxAgeMs");
     expect(CAPACITY_HOT_PATHS).not.toContain("extensionHost.capacity.preset");
+    expect(CAPACITY_HOT_PATHS).not.toContain("extensionHost.capacity.callsPerLane");
   });
 });
 

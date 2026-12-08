@@ -502,7 +502,7 @@ it("admits eight simultaneous calls to a warm lane without consuming its queue",
   await expect(Promise.all(wave)).resolves.toEqual(args);
 });
 
-it("serves 32 overlapping broker requests from four warm org lanes", async () => {
+it("shares the 32-callback ceiling across four warm org lanes", async () => {
   const entered = gate();
   const release = gate();
   let active = 0;
@@ -525,6 +525,9 @@ it("serves 32 overlapping broker requests from four warm org lanes", async () =>
   try {
     await Promise.race([entered.promise, wave]);
     expect(active).toBe(32);
+    await expect(lanes.invoke("run", ["a"], org("a"))).rejects.toMatchObject({
+      code: "overloaded",
+    });
   } finally {
     release.resolve();
   }
@@ -1029,7 +1032,7 @@ describe("capacity limits and metrics (task 1.2c)", () => {
     expect(counted("small", "invocations")).toBe(1);
   });
 
-  it("rejects with a reason when the queue is full and applies a raised call limit to new admissions", async () => {
+  it("rejects when the queue is full and applies a raised queue limit to new admissions", async () => {
     // Three lanes' worth of calls per replica, one lane for the org, one call per lane.
     let limits = {
       ...STANDARD_CAPACITY,
@@ -1062,10 +1065,10 @@ describe("capacity limits and metrics (task 1.2c)", () => {
     expect(
       await total("capybara.isolation.rejections", { plugin: "metrics-b", reason: "queue_full" }),
     ).toBe(1);
-    // Hot: a raised call limit admits the waiting call and the next one on the same lane.
-    limits = { ...limits, callsPerLane: 4, maxQueued: 4 };
-    await expect(lanes.invoke("run", ["raised"], org("a"))).resolves.toBe("raised");
+    limits = { ...limits, maxQueued: 4 };
+    const raised = lanes.invoke("run", ["raised"], org("a"));
     held.resolve();
+    await expect(raised).resolves.toBe("raised");
     await expect(holding).resolves.toBe("hold");
     await expect(waiting).resolves.toBe("queued");
     expect(created.filter((lane) => lane.scope === "org")).toHaveLength(1);
@@ -1296,6 +1299,79 @@ describe("lane groups and classes", () => {
       finishOne.resolve();
       await one;
     }
+  });
+
+  it("keeps the last lane warm through low load and reaps it only after the default idle timeout", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const lanes = supervisor();
+    await lanes.register();
+    await lanes.invoke("run", [], org("a"));
+    const original = created.at(-1);
+    for (let round = 0; round < 3; round++) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      await lanes.invoke("run", [], org("a"));
+      expect(created.at(-1)).toBe(original);
+    }
+    await vi.advanceTimersByTimeAsync(STANDARD_CAPACITY.idleReapMs - 1);
+    expect(original && live.has(original.peer)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(live.size).toBe(0);
+  });
+
+  it("counts pending lane capacity during a slow start beyond the queue growth threshold", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const quota = new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      callsPerLane: 2,
+    }));
+    const lanes = supervisor(quota);
+    await lanes.register();
+    const blocked = gate();
+    beforeInitialize = () => blocked.promise;
+    const calls = Promise.all(
+      Array.from({ length: 4 }, (_, index) => lanes.invoke("run", [index], org("a"))),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(STANDARD_CAPACITY.scaleUpQueueMs + 1);
+      expect(created.filter(({ scope }) => scope === "org")).toHaveLength(2);
+    } finally {
+      blocked.resolve();
+      await calls;
+    }
+  });
+
+  it("refuses the 33rd concurrent callback on a standard lane", async () => {
+    const entered = gate();
+    const release = gate();
+    let admitted = 0;
+    const quota = new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      // Give the RPC peer room to deliver more than 32 so the broker limit owns the refusal.
+      callsPerLane: 32,
+    }));
+    const lanes = supervisor(quota, "revision-a", vi.fn(), async () => {
+      if (++admitted > 32) return "unexpected callback";
+      if (admitted === 32) entered.resolve();
+      await release.promise;
+      return "accepted";
+    });
+    await lanes.register();
+    handleInvocation = async (_method, payload) => {
+      const { invocation } = payload as Request;
+      const lane = created.at(-1);
+      if (!lane) throw new Error("Expected a serving lane");
+      const request = () => lane.peer.call("broker.scope", { invocation, args: [] });
+      const pending = Array.from({ length: 32 }, request);
+      try {
+        await entered.promise;
+        await expect(request()).rejects.toMatchObject({ code: "overloaded" });
+      } finally {
+        release.resolve();
+        await Promise.allSettled(pending);
+      }
+    };
+    await lanes.invoke("run", [], org("a"));
+    expect(admitted).toBe(32);
   });
 
   it("reaps an idle slot at the configured idle timeout", async () => {

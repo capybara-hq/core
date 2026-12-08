@@ -48,7 +48,7 @@ export const CAPACITY_FIELDS = {
   callsPerLane: {
     min: 1,
     max: 256,
-    hot: true,
+    hot: false,
     description: "Concurrent unary calls admitted by one standard lane",
     presets: { dev: 16, standard: 16, large: 16 },
   },

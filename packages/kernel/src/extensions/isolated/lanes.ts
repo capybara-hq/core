@@ -122,7 +122,8 @@ type ProcessKind = "serving" | "registration" | "setupCheck";
 type StartKind = "serving" | "control";
 const REGISTRATION_WAIT_MS = 2_000;
 
-/** Control lanes: each concurrent broker request of a registration or setup check. */
+/** Keep the previous standard replica ceiling for broker work on shared kernel services. */
+const BROKER_CALLBACKS_PER_EXTENSION = 32;
 const CONTROL_SERVICES_PER_LANE = 6;
 const CANCELLATION_GRACE_MS = 250;
 const CRASH_HISTORY_MS = 120_000;
@@ -223,7 +224,7 @@ function startBudget(rate: number): StartBudget {
 export class IsolatedExtensionQuota {
   private readonly processes = { serving: 0, registration: 0, setupCheck: 0 };
   private readonly calls = { unary: 0, stream: 0 };
-  private readonly services = { serving: 0, registration: 0, setupCheck: 0 };
+  private services = 0;
   private readonly preflights = new Map<string, number>();
   private readonly starts: Record<StartKind, StartBudget>;
   private readonly ingress = new SharedIngress(() => this.limits());
@@ -365,23 +366,11 @@ export class IsolatedExtensionQuota {
     };
   }
 
-  /** Concurrent broker requests one lane may hold. */
-  servicesPerLane(kind: ProcessKind, laneClass: ServingLaneClass, limits = this.limits()): number {
-    if (kind !== "serving") return CONTROL_SERVICES_PER_LANE;
-    const slots = laneSlots(limits, laneClass);
-    return slots.unary + slots.stream;
-  }
-
-  service(kind: ProcessKind, laneClass: ServingLaneClass): () => void {
-    const limits = this.limits();
-    if (
-      this.services[kind] >=
-      this.processLimit(kind, limits) * this.servicesPerLane(kind, laneClass, limits)
-    )
-      throw new IsolatedRpcError("overloaded");
-    this.services[kind]++;
+  service(): () => void {
+    if (this.services >= BROKER_CALLBACKS_PER_EXTENSION) throw new IsolatedRpcError("overloaded");
+    this.services++;
     return () => {
-      this.services[kind]--;
+      this.services--;
     };
   }
 
@@ -831,11 +820,13 @@ export class IsolatedLanes {
         );
         return true;
       }
-      if (group.shouldGrow(this.limits, this.laneClass, performance.now())) {
+      // A pending lane can already reserve its slots. Only start a new one once those
+      // slots are committed, even if the pending lane has taken a while to initialize.
+      slot = this.availableSlot(group, admission.work, false);
+      if (!slot && group.shouldGrow(this.limits, this.laneClass, performance.now())) {
         slot = this.startServing(group);
         if (!slot && this.options.quota.atCapacity("serving")) this.makeRoomFor(group);
       }
-      slot ??= this.availableSlot(group, admission.work, false);
     }
     if (!slot) return false;
     this.claim(slot, admission.work);
@@ -1163,9 +1154,10 @@ export class IsolatedLanes {
         ...(gate && { postgresSocket: gate.socket }),
         signal: admission,
       });
+      const slots = laneSlots(this.limits, this.laneClass);
       const rpc = new IsolatedRpcPeer(sandbox.output, sandbox.input, {
         ...(kind === "serving" && {
-          limits: { inFlight: this.options.quota.servicesPerLane(kind, this.laneClass) },
+          limits: { inFlight: slots.unary + slots.stream },
         }),
         budget: lease.budget,
         requestBudget: lease.requestBudget,
@@ -1207,10 +1199,10 @@ export class IsolatedLanes {
           }
           let releaseService: () => void;
           try {
-            if (services >= this.options.quota.servicesPerLane(kind, this.laneClass)) {
+            if (kind !== "serving" && services >= CONTROL_SERVICES_PER_LANE) {
               throw new IsolatedRpcError("overloaded");
             }
-            releaseService = this.options.quota.service(kind, this.laneClass);
+            releaseService = this.options.quota.service();
           } catch (error) {
             this.options.observer?.rejected(
               { ...labels, role: scope.role ?? "none" },

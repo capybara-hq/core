@@ -67,6 +67,7 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
     // Pending processes already add projected capacity. A queue timeout cannot launch repeatedly
     // while another process is still initializing.
     const ready = running.every((slot) => slot.ready);
+    if (!ready && this.waiting.length === 0) return false;
     const oldest = this.waiting[0];
     return (
       this.utilization(running, laneSlots(limits, laneClass)) > SCALE_UP_UTILIZATION ||
@@ -75,18 +76,22 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
   }
 
   reapAt(limits: IsolatedCapacity, laneClass: ServingLaneClass, now: number): number {
-    const open = [...this.slots].filter((slot) => !slot.closing);
-    this.lowSince =
-      this.utilization(open, laneSlots(limits, laneClass)) < SCALE_DOWN_UTILIZATION
-        ? (this.lowSince ?? now)
-        : undefined;
-    if (this.waiting.length > 0) return Infinity;
-    let due = Infinity;
-    for (const slot of open) {
-      if (!slot.ready || slot.calls.unary + slot.calls.stream !== 0) continue;
-      due = Math.min(due, slot.idleSince + limits.idleReapMs);
-      if (this.lowSince !== undefined) due = Math.min(due, this.lowSince + SCALE_DOWN_MS);
+    if (this.waiting.length > 0) {
+      this.lowSince = undefined;
+      return Infinity;
     }
+    const open = [...this.slots].filter((slot) => !slot.closing);
+    const idle = open.filter((slot) => slot.ready && slot.calls.unary + slot.calls.stream === 0);
+    // Preserve the last warm process until its own idle timeout. The short reap window
+    // only runs while the group has spare ready capacity throughout.
+    const canShrink =
+      open.length > 1 &&
+      idle.length > 0 &&
+      open.every((slot) => slot.ready) &&
+      this.utilization(open, laneSlots(limits, laneClass)) < SCALE_DOWN_UTILIZATION;
+    this.lowSince = canShrink ? (this.lowSince ?? now) : undefined;
+    let due = this.lowSince === undefined ? Infinity : this.lowSince + SCALE_DOWN_MS;
+    for (const slot of idle) due = Math.min(due, slot.idleSince + limits.idleReapMs);
     return due;
   }
 }

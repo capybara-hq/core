@@ -28,7 +28,6 @@ describe("configFields", () => {
       "platform.name",
       "extensionHost.capacity.servingLanes",
       "extensionHost.capacity.maxLanesPerGroup",
-      "extensionHost.capacity.callsPerLane",
       "extensionHost.capacity.scaleUpQueueMs",
       "extensionHost.capacity.maxQueued",
       "extensionHost.capacity.maxQueuedPerLane",

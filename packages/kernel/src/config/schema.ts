@@ -60,18 +60,20 @@ export function meta(opts: FieldMeta): FieldMeta {
  * stay; only a section that is not an object at all falls back whole.
  */
 const capacityShape = {
-  preset: z
-    .enum(CAPACITY_PRESETS)
-    .optional()
-    .catch(() => {
-      noteConfigFallback("extensionHost.capacity.preset");
-      return undefined;
-    })
-    .meta(
-      meta({
-        description: `Capacity preset that sets every default under extensionHost.capacity: dev (laptops and CI), standard (up to 10k members) or large (10k to 100k members). Unset or invalid means ${DEFAULT_CAPACITY_PRESET}; a field set explicitly wins over its preset value. Changing it needs a restart`,
-      }),
-    ),
+  preset: platformOnly(
+    z
+      .enum(CAPACITY_PRESETS)
+      .optional()
+      .catch(() => {
+        noteConfigFallback("extensionHost.capacity.preset");
+        return undefined;
+      })
+      .meta(
+        meta({
+          description: `Capacity preset that sets every default under extensionHost.capacity: dev (laptops and CI), standard (up to 10k members) or large (10k to 100k members). Unset or invalid means ${DEFAULT_CAPACITY_PRESET}; a field set explicitly wins over its preset value. Changing it needs a restart`,
+        }),
+      ),
+  ),
   laneClass: platformOnly(
     z
       .enum(CAPACITY_LANE_CLASSES)
@@ -83,7 +85,7 @@ const capacityShape = {
       .meta(
         meta({
           description:
-            "Lane class for isolated revisions. Auto selects stream for model providers and channels and standard for other points; missing or invalid values use auto",
+            "Deployment-wide lane class override for isolated revisions. Auto selects stream for model providers and channels and standard for other points; missing or invalid values use auto",
         }),
       ),
   ),
