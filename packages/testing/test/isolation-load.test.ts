@@ -77,8 +77,12 @@ describe("isolation load child processes", () => {
     const dir = await mkdtemp(join(tmpdir(), "load-processes-timeout-"));
     const group = new LoadProcessGroup();
     try {
-      const upstream = await group.start("upstream", dir, { role: "upstream" });
-      const sibling = await group.start("sibling", dir, { role: "upstream" });
+      // Each worker loads the harness entry through the TypeScript loader, which takes a second or
+      // more on a busy machine. Start both at once so the 5 s budget does not pay for two serially.
+      const [upstream, sibling] = await Promise.all([
+        group.start("upstream", dir, { role: "upstream" }),
+        group.start("sibling", dir, { role: "upstream" }),
+      ]);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const reply = upstream.request("phase", { phase: "steady-a" });
       const rejection = expect(reply).rejects.toThrow(

@@ -339,9 +339,45 @@ async function expectDiagnostics(
     externalIpcResidualMs: expect.any(Number),
     replicaUncoveredMs: expect.any(Number),
   });
-  const phase = measured?.memberStages?.[0]?.phases.at(-1);
-  expect(phase?.tails.byReplicaLatency.pairedCalls).toBeGreaterThan(0);
-  expect(phase?.tails.byDriverRtt.pairedCalls).toBeGreaterThan(0);
+  // The 3 s smoke steady-b phase can leave one replica without a warm member connector call, so
+  // its tail is empty. What must hold: every call a tail selects has every stage recorded, and
+  // the heavy phase has a tail somewhere. On failure, name the calls and stages that were missing.
+  const tails = (measured?.memberStages ?? []).flatMap(({ replica, phases }) =>
+    phases.map(({ phase, calls, tails }) => ({
+      replica,
+      phase,
+      calls,
+      byReplicaLatency: tails.byReplicaLatency,
+      byDriverRtt: tails.byDriverRtt,
+    })),
+  );
+  const incomplete = rows
+    .filter(
+      (row) =>
+        row.principal === "member" && row.workload === "connector" && row.kind === "warm" && row.ok,
+    )
+    .flatMap((row) => {
+      const missing = Object.entries({
+        driverRoundTripMs: row.driverRoundTripMs,
+        dispatchMs: row.dispatchMs,
+        upstreamMs: row.connectorTiming?.upstreamMs,
+        responseTransportMs: kind === "control" ? 0 : row.timing?.responseTransportMs,
+        handlerOutsideMcpMs: row.residuals?.handlerOutsideMcpMs,
+        replicaUncoveredMs: row.residuals?.replicaUncoveredMs,
+      }).flatMap(([stage, value]) => (value === undefined ? [stage] : []));
+      return missing.length ? [{ replica: row.replica, phase: row.phase, missing }] : [];
+    });
+  const detail = JSON.stringify({ tails, incomplete: incomplete.slice(0, 20) });
+  for (const tail of tails) {
+    expect(tail.byReplicaLatency.pairedCalls, detail).toBe(tail.byReplicaLatency.selectedCalls);
+    expect(tail.byDriverRtt.pairedCalls, detail).toBe(tail.byDriverRtt.selectedCalls);
+  }
+  expect(
+    tails.some(
+      ({ phase, byReplicaLatency }) => phase === "steady-b" && byReplicaLatency.pairedCalls > 0,
+    ),
+    detail,
+  ).toBe(true);
   expect(measured?.resourceDiagnostics?.at(-1)?.host.delta.fullUs).toBeNull();
   expect(measured?.resourceDiagnostics?.at(-1)?.postgresWaits.events).toEqual(
     expect.arrayContaining([expect.objectContaining({ backend: "kernel" })]),
