@@ -73,6 +73,8 @@ export async function startArm(opts: {
   infra: Infra;
   workDir: string;
   capacity?: CapacityConfig;
+  /** Stall recorder output for replica 0 of the isolated arm (plan 2.7a-3). */
+  stallDirectory?: string;
 }): Promise<Arm> {
   const { kind, infra } = opts;
   if (kind === "isolated" && !infra.isolation) {
@@ -121,6 +123,9 @@ export async function startArm(opts: {
           kind,
           config,
           ...(infra.diagnostics && { diagnostics: infra.diagnostics }),
+          ...(kind === "isolated" &&
+            index === 0 &&
+            opts.stallDirectory && { stallDirectory: opts.stallDirectory }),
         }),
       );
     }

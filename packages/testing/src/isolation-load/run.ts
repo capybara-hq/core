@@ -24,6 +24,7 @@ import {
 } from "./report.js";
 import { summarizeResources, summarizeServiceProbes } from "./resource-diagnostics.js";
 import { checkSiblingRevocation, type RevocationResult } from "./revocation.js";
+import { writeStallReport } from "./stall-report.js";
 
 function sourceRevision(): { checkout: string | null; mainBase: string | null } {
   const git = (...args: string[]) => {
@@ -54,6 +55,10 @@ export interface RunOptions {
   controlOnly?: boolean;
   splitHeavyUpstream?: boolean;
   diagnostics?: boolean;
+  /** Heavy connector calls offered per second instead of the closed loop (plan 2.7a-3). */
+  heavyRate?: number;
+  /** Record and attribute the heavy phase's stalls on isolated replica 0 (plan 2.7a-3). */
+  stall?: boolean;
   seed?: number;
   /** `extensionHost.capacity` of the isolated arm (default: none, the `standard` preset). */
   capacity?: CapacityConfig;
@@ -212,6 +217,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         infra,
         workDir: options.outDir,
         capacity,
+        ...(options.stall && { stallDirectory: join(options.outDir, "stall") }),
       });
       try {
         const diagnosticPids = infra.diagnostics
@@ -288,6 +294,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             members: org.members,
             heavyPrincipals: org.heavyPrincipals,
             seed,
+            ...(options.heavyRate !== undefined && { heavyRate: options.heavyRate }),
             onPhase,
           });
         } finally {
@@ -347,6 +354,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         arms[kind] = {
           ...armReport(kind, replicas, driven, samples, measured),
           ...(upstreamDropped !== undefined && { upstreamDropped }),
+          ...(driven.offered.heavyRate && { heavyRate: driven.offered.heavyRate }),
           ...diagnostics,
           processes: [
             driver,
@@ -355,6 +363,13 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             ...replicaReports,
           ],
         };
+        if (kind === "isolated" && options.stall) {
+          // The replica wrote its files when the heavy phase ended; its log holds trace-gc-nvp.
+          const heavyCalls = samples.filter(
+            (s) => s.ok && s.principal === "heavy" && s.replica === 0 && s.phase === "steady-b",
+          ).length;
+          await writeStallReport(options.outDir, heavyCalls);
+        }
         if (kind === "isolated") {
           log("Checking revocation on the sibling replica");
           const databaseUrl = new URL(infra.pgAdminUrl);

@@ -33,7 +33,14 @@ export interface RemoteError {
 export type WorkerStart =
   | { role: "upstream"; diagnostics?: true }
   | { role: "heavy-upstream"; diagnostics?: true }
-  | { role: "replica"; kind: "control" | "isolated"; config: KernelConfig; diagnostics?: true };
+  | {
+      role: "replica";
+      kind: "control" | "isolated";
+      config: KernelConfig;
+      diagnostics?: true;
+      /** Record the heavy phase's stalls into this directory (plan 2.7a-3). */
+      stallDirectory?: string;
+    };
 
 export type UpstreamUrls = { model: string; channel: string; mcp: string };
 export type StartResult<T extends WorkerStart> = T extends { role: "upstream" }

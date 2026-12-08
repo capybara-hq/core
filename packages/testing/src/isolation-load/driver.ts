@@ -71,10 +71,52 @@ export interface DriverResult {
   fences: FenceWindow[];
   /** Wall-clock bounds of the measured (steady) window. */
   window: { start: number; end: number };
-  offered: OfferedLoad & { heavyConcurrency: number };
+  offered: OfferedLoad & { heavyConcurrency: number; heavyRate?: HeavyRateStats };
   heavyStartedAt?: number;
   runnerCpu?: RunnerCpu;
   pgAcquires?: IsolatedPgAcquireDiagnostic[];
+}
+
+/** What a fixed-rate heavy principal offered and what the in-flight cap let through. */
+export interface HeavyRateStats {
+  perSecond: number;
+  offered: number;
+  sent: number;
+  /** Offers dropped at the driver because the in-flight cap was full. */
+  capDrops: number;
+  failed: number;
+}
+
+/**
+ * Offer times (ms after the heavy phase starts) of a fixed-rate heavy principal: evenly spaced,
+ * so two runs with the same rate and duration offer the identical stream.
+ */
+export function heavyOfferTimes(perSecond: number, durationMs: number): number[] {
+  if (!(perSecond > 0)) throw new Error("The heavy rate must be positive");
+  const gap = 1000 / perSecond;
+  const count = Math.floor(durationMs / gap);
+  return Array.from({ length: count }, (_, i) => i * gap);
+}
+
+/**
+ * Admits offers against an in-flight cap: `offer()` returns false (a cap drop) when `cap` calls
+ * are already outstanding, otherwise it counts the call until `settle()`.
+ */
+export function inflightCap(cap: number) {
+  let inflight = 0;
+  return {
+    offer(): boolean {
+      if (inflight >= cap) return false;
+      inflight++;
+      return true;
+    },
+    settle() {
+      inflight--;
+    },
+    get inflight() {
+      return inflight;
+    },
+  };
 }
 
 function reasonOf(error: unknown): string {
@@ -99,6 +141,11 @@ export async function drive(opts: {
   members: number;
   heavyPrincipals: number;
   seed: number;
+  /**
+   * Heavy connector calls offered per second (open loop, evenly spaced, split across the heavy
+   * principals) instead of the closed loop; the profile's concurrency becomes the in-flight cap.
+   */
+  heavyRate?: number;
   onPhase(phase: Phase | null): Promise<void>;
 }): Promise<DriverResult> {
   const { arm, infra, profile } = opts;
@@ -106,6 +153,9 @@ export async function drive(opts: {
   const signal = AbortSignal.any([infra.processes.signal, failure.signal]);
   const pause = (ms: number) => delay(ms, undefined, { signal });
   const random = seededRandom(opts.seed);
+  // A fixed-rate heavy stream draws its keys from its own source, so the member schedule does
+  // not depend on how many heavy calls the replica completed.
+  const heavyRandom = opts.heavyRate === undefined ? random : seededRandom(opts.seed + 7_919);
   const zipf = zipfSampler(opts.members, profile.load.zipfExponent, random);
   const offered = steadyLoad(opts.members);
   const accounts = Array.from({ length: opts.members }, () => randomUUID());
@@ -140,7 +190,7 @@ export async function drive(opts: {
     }),
     connector: (heavy, diagnosticId) => ({
       url: (heavy ? infra.heavyUpstream?.ready.mcp : undefined) ?? infra.mcp.url,
-      key: `${heavy ? "heavy" : "key"}-${Math.floor(random() * 500)}`,
+      key: `${heavy ? "heavy" : "key"}-${Math.floor((heavy ? heavyRandom : random)() * 500)}`,
       ...(diagnosticId && { diagnosticId }),
     }),
   };
@@ -260,6 +310,34 @@ export async function drive(opts: {
     }
   };
 
+  const heavyStats: HeavyRateStats | undefined =
+    opts.heavyRate === undefined
+      ? undefined
+      : { perSecond: opts.heavyRate, offered: 0, sent: 0, capDrops: 0, failed: 0 };
+  // The fixed-rate heavy stream: offers on a fixed schedule, dropped when the cap is full.
+  const heavyStream = async (stats: HeavyRateStats, durationMs: number) => {
+    const cap = inflightCap(opts.heavyPrincipals * profile.load.heavy.concurrency);
+    const begun = performance.now();
+    let index = 0;
+    for (const at of heavyOfferTimes(stats.perSecond, durationMs)) {
+      if (!running || !heavyOn || signal.aborted) return;
+      const wait = at - (performance.now() - begun);
+      if (wait > 0) await pause(wait).catch(() => {});
+      if (!running || !heavyOn || signal.aborted) return;
+      stats.offered++;
+      if (!cap.offer()) {
+        stats.capDrops++;
+        continue;
+      }
+      stats.sent++;
+      const principal = index++ % opts.heavyPrincipals;
+      void issue("connector", "heavy", principal, principal % replicas, "warm").then((sample) => {
+        cap.settle();
+        if (!sample.ok) stats.failed++;
+      });
+    }
+  };
+
   const coldProbe = async (replica: number) => {
     const start = now();
     await arm.fenceGrant(replica);
@@ -300,7 +378,8 @@ export async function drive(opts: {
     const heavyStartedAt = now();
     stopRunnerCpu = monitorRunnerCpu();
     heavyOn = true;
-    for (let index = 0; index < opts.heavyPrincipals; index++) {
+    if (heavyStats) heavy.push(heavyStream(heavyStats, profile.durationMs - half));
+    for (let index = 0; !heavyStats && index < opts.heavyPrincipals; index++) {
       for (let worker = 0; worker < profile.load.heavy.concurrency; worker++) {
         heavy.push(
           pause(worker * 2).then(
@@ -321,7 +400,11 @@ export async function drive(opts: {
       window: { start, end },
       heavyStartedAt,
       runnerCpu,
-      offered: { ...offered, heavyConcurrency: profile.load.heavy.concurrency },
+      offered: {
+        ...offered,
+        heavyConcurrency: profile.load.heavy.concurrency,
+        ...(heavyStats && { heavyRate: heavyStats }),
+      },
     };
   } catch (error) {
     signal.throwIfAborted();
