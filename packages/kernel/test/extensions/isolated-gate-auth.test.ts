@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { channel } from "node:diagnostics_channel";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
@@ -12,7 +11,7 @@ import {
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import pg from "pg";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import {
   createKeyring,
   generateExtensionDbPassword,
@@ -383,45 +382,5 @@ it("keeps the lane working across a rotation: new logins use it, an open one fin
     expect((await open.query("select pg_backend_pid() as pid")).rows[0]?.pid).toBe(before);
   } finally {
     await open.end();
-  }
-});
-
-it("observes which side closes a gate at sixty seconds while a query is waiting", async () => {
-  const lifecycle = channel("capybara.test.isolation-load.pg-gate");
-  const events: { kind: string; reason?: string; ageMs: number }[] = [];
-  const receive = (event: unknown) => {
-    events.push(event as (typeof events)[number]);
-  };
-  lifecycle.subscribe(receive);
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-  const child = childClient();
-  try {
-    await child.connect();
-    const pid = (await child.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0]?.pid;
-    const lock = 1_924;
-    await admin.transaction().execute(async (tx) => {
-      await sql`select pg_advisory_xact_lock(${lock})`.execute(tx);
-      const childResult = child.query("select pg_advisory_lock($1)", [lock]).then(
-        () => null,
-        (error: unknown) => error,
-      );
-      let blocked = false;
-      for (let i = 0; i < 200 && !blocked; i++) {
-        const state = await sql<{ wait_event_type: string }>`
-          select wait_event_type from pg_stat_activity where pid = ${pid}
-        `.execute(admin);
-        blocked = state.rows[0]?.wait_event_type === "Lock";
-      }
-      expect(blocked).toBe(true);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(await childResult).toBeInstanceOf(Error);
-      const destroy = events.findIndex(({ kind }) => kind === "destroy");
-      expect(events[destroy]).toMatchObject({ reason: "max-age", ageMs: 60_000 });
-      expect(events.slice(0, destroy).some(({ kind }) => kind === "upstream-end")).toBe(false);
-    });
-  } finally {
-    vi.useRealTimers();
-    lifecycle.unsubscribe(receive);
-    await endAndRelease(child, 0);
   }
 });

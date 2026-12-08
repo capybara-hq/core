@@ -391,6 +391,9 @@ export function extensionDbPool(
     connectTimeoutMs?: number | undefined;
     rls: KernelConfig["db"]["rls"];
     extensionPoolMax: number;
+    maxLifetimeSeconds?: number | undefined;
+    /** Holds the caller scope until a queued PostgreSQL checkout settles. */
+    trackCheckout?: () => () => void;
     /** Each new connection's password (the isolated child: a gate token); `identity.url` has none. */
     password?: (() => Promise<string>) | undefined;
     acquired?: (seconds: number) => void;
@@ -407,6 +410,7 @@ export function extensionDbPool(
     onError,
     {
       connectTimeoutMs: config.connectTimeoutMs,
+      maxLifetimeSeconds: config.maxLifetimeSeconds,
       ...(config.password && { password: config.password }),
       onConnect: async (client) => {
         if (!identity.separate) return;
@@ -421,6 +425,7 @@ export function extensionDbPool(
     },
     credentials,
     config.acquired,
+    config.trackCheckout,
   );
   return createDbOnPool(pool, config.rls);
 }

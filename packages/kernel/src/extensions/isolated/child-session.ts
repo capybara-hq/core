@@ -52,6 +52,7 @@ import {
   PG_ACQUIRE_METRIC,
   PG_ACQUIRE_SAMPLE_LIMIT,
 } from "./pg-acquire-metrics.js";
+import { ISOLATED_PG_POOL_LIFETIME_SECONDS } from "./postgres-lifetime.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 
 type Invocation = {
@@ -84,8 +85,9 @@ const POSTGRES_DIR = "/run/extension-postgres";
 function dbFor(
   init: ChildInit,
   plugin: string,
-  token: () => Promise<string>,
   postgresDir: string,
+  token: () => Promise<string>,
+  trackCheckout: () => () => void,
   acquired: (seconds: number) => void,
 ) {
   if (init.mode !== "org") return undefined;
@@ -98,9 +100,12 @@ function dbFor(
   return extensionDbPool({ ...init.db, separate: true, dedicated: true }, plugin, {
     rls: init.rls ?? "enforce",
     extensionPoolMax: 2,
+    // Expire idle clients immediately and checked-out clients when their transaction releases them.
+    maxLifetimeSeconds: ISOLATED_PG_POOL_LIFETIME_SECONDS,
     connectTimeoutMs: 3000,
     password: token,
     acquired,
+    trackCheckout,
   });
 }
 
@@ -118,6 +123,7 @@ export function createChildSession(
   const lifecycle = new AbortController();
   const ledger = new ChildRegistrationLedger();
   const transactions = new WeakMap<object, Kysely<unknown>>();
+  const databaseCheckouts = new Map<Invocation, number>();
   // This session never changes its org or mode after initialization.
   const configs = new Map<string, unknown>();
   let preparingConfig = false;
@@ -183,9 +189,27 @@ export function createChildSession(
     )) as T;
   };
 
-  /** A gate token for one new connection, asked for by the invocation that opens it. */
-  async function gateToken(): Promise<string> {
+  function trackDatabaseCheckout(): () => void {
     const state = invocation();
+    databaseCheckouts.set(state, (databaseCheckouts.get(state) ?? 0) + 1);
+    return () => {
+      const count = databaseCheckouts.get(state) ?? 0;
+      if (count <= 1) databaseCheckouts.delete(state);
+      else databaseCheckouts.set(state, count - 1);
+    };
+  }
+
+  /** A gate token for a new connection serving a live checkout of this org lane. */
+  async function gateToken(): Promise<string> {
+    // pg can open a connection while releasing another caller's checkout. The inherited
+    // context need not be the waiter and may already be inactive by the time pg authenticates.
+    const current = scope.getStore();
+    const eligible = (state: Invocation) => state.active && !state.signal.aborted;
+    const state =
+      current && eligible(current) && databaseCheckouts.has(current)
+        ? current
+        : [...databaseCheckouts.keys()].find(eligible);
+    if (!state) throw new IsolatedRpcError("refused");
     const token = await send(
       ISOLATED_GATE_TOKEN,
       { invocation: state.id, args: [] },
@@ -460,7 +484,14 @@ export function createChildSession(
     if ((declared.permissions?.policyHooks?.length ?? 0) > 0)
       throw new Error("Policy hooks require a trusted extension");
     manifest = declared;
-    pool = dbFor(init, manifest.name, gateToken, options.postgresDir ?? POSTGRES_DIR, acquired);
+    pool = dbFor(
+      init,
+      manifest.name,
+      options.postgresDir ?? POSTGRES_DIR,
+      gateToken,
+      trackDatabaseCheckout,
+      acquired,
+    );
     database =
       pool &&
       guardDb(pool.withSchema(pluginSchemaName(manifest.name)), manifest.name, transactions);
