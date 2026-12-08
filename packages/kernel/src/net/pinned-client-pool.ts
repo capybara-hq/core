@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import type { Agent } from "undici";
 import { untilAborted } from "../until-aborted.js";
 import { proxyAgent } from "./proxy.js";
@@ -6,6 +6,8 @@ import type { NetPolicy } from "./public-address.js";
 import { pinnedAgent, type SafeFetchOptions, safeFetch } from "./safe-fetch.js";
 
 const MAX_CLIENTS = 64;
+const MAX_CLIENTS_PER_TENANT = 16;
+const MAX_BODY_HOLD_MS = 5 * 60_000;
 const IDLE_MS = 30_000;
 
 type Entry = {
@@ -14,6 +16,9 @@ type Entry = {
   users: number;
   authorities: readonly AbortSignal[];
   orgs: readonly (string | undefined)[];
+  tenant: string;
+  pooled: boolean;
+  drained?: true;
   stop: AbortController;
   dispose(): void;
   idle?: NodeJS.Timeout | undefined;
@@ -23,12 +28,15 @@ type Entry = {
 export class PinnedClientPool {
   private readonly entries = new Map<string, Entry>();
   private readonly draining = new Set<Entry>();
+  private readonly oneShot = new Set<Entry>();
+  private readonly routeKey = randomBytes(32);
   private epoch = new AbortController();
   private closed = false;
 
   constructor(
     private readonly idleMs = IDLE_MS,
     private readonly connections = 1,
+    private readonly bodyHoldMs = MAX_BODY_HOLD_MS,
   ) {}
 
   private destroy(origin: string, entry: Entry) {
@@ -36,6 +44,7 @@ export class PinnedClientPool {
     entry.dispose();
     entry.stop.abort(new Error("Egress client retired"));
     this.draining.delete(entry);
+    this.oneShot.delete(entry);
     clearTimeout(entry.idle);
     void entry.agent.destroy().catch(() => {});
   }
@@ -52,8 +61,8 @@ export class PinnedClientPool {
       .close()
       .catch(() => {})
       .finally(() => {
-        this.draining.delete(entry);
-        entry.dispose();
+        entry.drained = true;
+        if (entry.users === 0 && this.draining.has(entry)) this.destroy(origin, entry);
       });
   }
 
@@ -61,8 +70,10 @@ export class PinnedClientPool {
     for (const [key, entry] of this.entries) {
       if (entry.orgs.includes(org)) this.destroy(key, entry);
     }
-    for (const entry of this.draining) {
-      if (entry.orgs.includes(org)) this.destroy("", entry);
+    for (const entries of [this.draining, this.oneShot]) {
+      for (const entry of entries) {
+        if (entry.orgs.includes(org)) this.destroy("", entry);
+      }
     }
   }
 
@@ -71,11 +82,32 @@ export class PinnedClientPool {
     this.epoch = new AbortController();
     for (const [origin, entry] of this.entries) this.destroy(origin, entry);
     for (const entry of this.draining) this.destroy("", entry);
+    for (const entry of this.oneShot) this.destroy("", entry);
   }
 
   close() {
     this.closed = true;
     this.reset();
+  }
+
+  private canPool(tenant: string): boolean {
+    let count = 0;
+    for (const entry of this.entries.values()) {
+      if (entry.tenant === tenant) count++;
+    }
+    for (const entry of this.draining) {
+      if (entry.tenant === tenant) count++;
+    }
+    if (count < MAX_CLIENTS_PER_TENANT && this.entries.size + this.draining.size < MAX_CLIENTS) {
+      return true;
+    }
+    // An org may recycle its own idle clients. Saturation leaves other tenants' clients in place.
+    const idle = [...this.entries].find(
+      ([, entry]) => entry.tenant === tenant && entry.users === 0,
+    );
+    if (!idle) return false;
+    this.destroy(...idle);
+    return true;
   }
 
   /** Push reads and classifies its bounded response within the streaming checkout. */
@@ -105,16 +137,20 @@ export class PinnedClientPool {
     options: Omit<SafeFetchOptions, "acquireDispatcher" | "retry">,
     partition: readonly (string | undefined)[] = [],
     authorities: readonly AbortSignal[] = [],
-    orgs: readonly (string | undefined)[] = [],
+    orgs: readonly [string | undefined, string | undefined] = [undefined, undefined],
   ): Promise<Response> {
     const signal = AbortSignal.any([this.epoch.signal, init.signal, ...authorities]);
-    const key = JSON.stringify([...partition, checkedOrigin(url)]);
+    const org = orgs[1] ?? orgs[0];
+    const tenant = org === undefined ? "platform" : `org:${org}`;
+    const key = JSON.stringify([tenant, ...partition, checkedOrigin(url)]);
     const before = this.entries.get(key);
     let checkout: Entry | undefined;
     const release = () => {
       const entry = checkout;
       checkout = undefined;
-      if (entry && --entry.users === 0 && this.entries.get(key) === entry) {
+      if (!entry || --entry.users !== 0) return;
+      if (!entry.pooled || entry.drained) this.destroy(key, entry);
+      else if (this.entries.get(key) === entry) {
         entry.idle = setTimeout(() => this.destroy(key, entry), this.idleMs);
         entry.idle.unref();
       }
@@ -129,7 +165,7 @@ export class PinnedClientPool {
           const route =
             proxyUrl === undefined
               ? JSON.stringify([...new Set(ips)].sort())
-              : createHash("sha256").update(proxyUrl).digest("hex");
+              : createHmac("sha256", this.routeKey).update(proxyUrl).digest("hex");
           let entry = this.entries.get(key);
           if (
             entry &&
@@ -142,13 +178,13 @@ export class PinnedClientPool {
             entry = undefined;
           }
           if (!entry) {
-            if (this.entries.size + this.draining.size >= MAX_CLIENTS) {
-              const idle = [...this.entries].find(([, item]) => item.users === 0);
-              if (!idle) throw new Error("Egress client capacity exhausted");
-              this.destroy(...idle);
-            }
+            const pooled = this.canPool(tenant);
             const stop = new AbortController();
-            const transport = { allowH2: true, connections: this.connections, signal: stop.signal };
+            const transport = {
+              allowH2: true,
+              connections: pooled ? this.connections : 1,
+              signal: stop.signal,
+            };
             const agent =
               proxyUrl === undefined
                 ? (options.dispatcherFor?.(ips) ?? pinnedAgent(ips, transport))
@@ -159,6 +195,8 @@ export class PinnedClientPool {
               users: 0,
               authorities,
               orgs,
+              tenant,
+              pooled,
               stop,
               dispose: () => {
                 for (const authority of authorities) authority.removeEventListener("abort", revoke);
@@ -168,7 +206,8 @@ export class PinnedClientPool {
             for (const authority of authorities) {
               authority.addEventListener("abort", revoke, { once: true });
             }
-            this.entries.set(key, created);
+            if (pooled) this.entries.set(key, created);
+            else this.oneShot.add(created);
             entry = created;
           }
           clearTimeout(entry.idle);
@@ -179,11 +218,11 @@ export class PinnedClientPool {
       });
       const streamSignal = checkout ? AbortSignal.any([signal, checkout.stop.signal]) : signal;
       if (!response.body) {
-        release();
         streamSignal.throwIfAborted();
+        release();
         return response;
       }
-      return trackBody(response, streamSignal, release);
+      return trackBody(response, streamSignal, release, this.bodyHoldMs);
     } catch (error) {
       // A failed address check retires the old route, unless a newer check replaced it or
       // only this caller was aborted.
@@ -201,45 +240,88 @@ function checkedOrigin(url: string): string | undefined {
   return URL.parse(url)?.origin;
 }
 
-function trackBody(response: Response, signal: AbortSignal, release: () => void): Response {
+const abandonedBodies = new FinalizationRegistry<() => void>((cancel) => cancel());
+
+class BodyCheckout {
+  private readonly deadline: NodeJS.Timeout;
+  private finished = false;
+  failure?: { reason: unknown };
+
+  constructor(
+    readonly reader: ReadableStreamDefaultReader<Uint8Array>,
+    private readonly signal: AbortSignal,
+    private readonly release: () => void,
+    holdMs: number,
+  ) {
+    this.deadline = setTimeout(() => {
+      this.fail(new Error("Egress response checkout expired"));
+    }, holdMs);
+    this.deadline.unref();
+    if (signal.aborted) this.abort();
+    else signal.addEventListener("abort", this.abort, { once: true });
+  }
+
+  private readonly abort = () => this.fail(this.signal.reason);
+
+  private fail(reason: unknown) {
+    this.failure = { reason };
+    void this.cancel(reason).catch(() => {});
+  }
+
+  watch(body: ReadableStream<Uint8Array>) {
+    if (!this.finished) {
+      abandonedBodies.register(body, () => this.fail(new Error("Egress response abandoned")), this);
+    }
+  }
+
+  finish() {
+    if (this.finished) return;
+    this.finished = true;
+    clearTimeout(this.deadline);
+    this.signal.removeEventListener("abort", this.abort);
+    abandonedBodies.unregister(this);
+    this.release();
+  }
+
+  async cancel(reason: unknown) {
+    const result = this.reader.cancel(reason);
+    this.finish();
+    await result;
+  }
+}
+
+function trackBody(
+  response: Response,
+  signal: AbortSignal,
+  release: () => void,
+  holdMs: number,
+): Response {
   const reader = response.body?.getReader();
   if (!reader) return response;
-  let abort: () => void;
-  const finish = () => {
-    signal.removeEventListener("abort", abort);
-    release();
-  };
+  const checkout = new BodyCheckout(reader, signal, release, holdMs);
   const body = new ReadableStream<Uint8Array>(
     {
-      start(controller) {
-        abort = () => {
-          controller.error(signal.reason);
-          finish();
-          void reader.cancel(signal.reason).catch(() => {});
-        };
-        if (signal.aborted) abort();
-        else signal.addEventListener("abort", abort, { once: true });
-      },
       async pull(controller) {
         try {
+          if (checkout.failure) throw checkout.failure.reason;
           const { done, value } = await reader.read();
-          if (signal.aborted) return;
+          if (checkout.failure) throw checkout.failure.reason;
           if (done) {
             controller.close();
-            finish();
+            checkout.finish();
           } else controller.enqueue(value);
         } catch (error) {
           controller.error(error);
-          finish();
+          checkout.finish();
         }
       },
-      async cancel(reason) {
-        finish();
-        await reader.cancel(reason);
-      },
+      cancel: (reason) => checkout.cancel(reason),
     },
     { highWaterMark: 0 },
   );
+  // Track the body so a reader or a response wrapped by a credential sanitizer keeps its checkout.
+  // The held cleanup only references the original reader and never the wrapper stream.
+  checkout.watch(body);
   return new Response(body, {
     status: response.status,
     statusText: response.statusText,
