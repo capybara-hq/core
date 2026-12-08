@@ -123,7 +123,7 @@ type StartKind = "serving" | "control";
 const REGISTRATION_WAIT_MS = 2_000;
 
 /** Keep the previous standard replica ceiling for broker work on shared kernel services. */
-const BROKER_CALLBACKS_PER_EXTENSION = 32;
+const SERVING_CALLBACKS_PER_EXTENSION = 32;
 const CONTROL_SERVICES_PER_LANE = 6;
 const CANCELLATION_GRACE_MS = 250;
 const CRASH_HISTORY_MS = 120_000;
@@ -224,7 +224,7 @@ function startBudget(rate: number): StartBudget {
 export class IsolatedExtensionQuota {
   private readonly processes = { serving: 0, registration: 0, setupCheck: 0 };
   private readonly calls = { unary: 0, stream: 0 };
-  private services = 0;
+  private servingCallbacks = 0;
   private readonly preflights = new Map<string, number>();
   private readonly starts: Record<StartKind, StartBudget>;
   private readonly ingress = new SharedIngress(() => this.limits());
@@ -366,11 +366,12 @@ export class IsolatedExtensionQuota {
     };
   }
 
-  service(): () => void {
-    if (this.services >= BROKER_CALLBACKS_PER_EXTENSION) throw new IsolatedRpcError("overloaded");
-    this.services++;
+  servingCallback(): () => void {
+    if (this.servingCallbacks >= SERVING_CALLBACKS_PER_EXTENSION)
+      throw new IsolatedRpcError("overloaded");
+    this.servingCallbacks++;
     return () => {
-      this.services--;
+      this.servingCallbacks--;
     };
   }
 
@@ -1108,7 +1109,7 @@ export class IsolatedLanes {
     let exitReason: LaneExitReason | undefined;
     let crashed = false;
     let initialized = false;
-    let services = 0;
+    let controlCallbacks = 0;
     const crash = (cause: "exited" | "start_failed") => {
       if (crashed || closing || end.aborted || (!initialized && admission.aborted)) return;
       crashed = true;
@@ -1199,10 +1200,17 @@ export class IsolatedLanes {
           }
           let releaseService: () => void;
           try {
-            if (kind !== "serving" && services >= CONTROL_SERVICES_PER_LANE) {
-              throw new IsolatedRpcError("overloaded");
+            if (kind === "serving") {
+              releaseService = this.options.quota.servingCallback();
+            } else {
+              // Setup checks keep their own small allowance when serving work is saturated.
+              if (controlCallbacks >= CONTROL_SERVICES_PER_LANE)
+                throw new IsolatedRpcError("overloaded");
+              controlCallbacks++;
+              releaseService = () => {
+                controlCallbacks--;
+              };
             }
-            releaseService = this.options.quota.service();
           } catch (error) {
             this.options.observer?.rejected(
               { ...labels, role: scope.role ?? "none" },
@@ -1210,10 +1218,9 @@ export class IsolatedLanes {
             );
             throw error;
           }
-          // Counted only once admitted, like the RPC layer's refusals.
-          this.options.observer?.callback(scope.orgId, method);
-          services++;
           try {
+            // Counted only once admitted, like the RPC layer's refusals.
+            this.options.observer?.callback(scope.orgId, method);
             return await this.options.broker(
               method,
               binary ? [...frame.args, binary.bytes] : frame.args,
@@ -1221,7 +1228,6 @@ export class IsolatedLanes {
               AbortSignal.any([requestSignal, end, ...(scope.signal ? [scope.signal] : [])]),
             );
           } finally {
-            services--;
             releaseService();
           }
         },

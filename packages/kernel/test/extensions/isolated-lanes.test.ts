@@ -502,12 +502,17 @@ it("admits eight simultaneous calls to a warm lane without consuming its queue",
   await expect(Promise.all(wave)).resolves.toEqual(args);
 });
 
-it("shares the 32-callback ceiling across four warm org lanes", async () => {
+it.each([
+  ["refuses another serving callback", "org"],
+  ["admits a setup check callback", "setupCheck"],
+] as const)("%s while serving callbacks fill the shared ceiling", async (_title, mode) => {
   const entered = gate();
   const release = gate();
   let active = 0;
   const lanes = supervisor(undefined, undefined, undefined, async (_method, _args, scope) => {
-    if (++active === 32) entered.resolve();
+    if (scope.mode === "setupCheck") return "checked";
+    if (++active > 32) return "unexpected callback";
+    if (active === 32) entered.resolve();
     await release.promise;
     return scope.orgId;
   });
@@ -525,9 +530,15 @@ it("shares the 32-callback ceiling across four warm org lanes", async () => {
   try {
     await Promise.race([entered.promise, wave]);
     expect(active).toBe(32);
-    await expect(lanes.invoke("run", ["a"], org("a"))).rejects.toMatchObject({
-      code: "overloaded",
-    });
+    if (mode === "setupCheck") {
+      await expect(
+        lanes.invoke("setup.check:probe", ["setup"], { mode, orgId: "setup" }),
+      ).resolves.toBe("checked");
+    } else {
+      await expect(lanes.invoke("run", ["a"], org("a"))).rejects.toMatchObject({
+        code: "overloaded",
+      });
+    }
   } finally {
     release.resolve();
   }
