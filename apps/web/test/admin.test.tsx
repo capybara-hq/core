@@ -874,6 +874,7 @@ describe("/admin 概览（OverviewPage）", () => {
   });
 
   async function renderOverviewCatalog() {
+    // Resolve the lazy /dev/ui catalog module inside act before asserting the seeded page.
     await act(async () => {
       renderPage(<Catalog route="pages/admin-overview" />, { locale: "zh" });
       await import("../src/dev/catalog/pages");
@@ -888,6 +889,7 @@ describe("/admin 概览（OverviewPage）", () => {
     expect(section(o.audit.title).hasAttribute("data-state")).toBe(false);
     expect(section(o.health.title).hasAttribute("data-state")).toBe(false);
     expect(within(section(o.health.title)).getByText(o.health.queues.runs)).toBeTruthy();
+    // The usage query waits for the browser's time zone before showing the seeded ranking.
     const usage = section(o.usage.title);
     expect(await within(usage).findByRole("table", { name: o.usage.ranking.title })).toBeTruthy();
     expect(usage.hasAttribute("data-state")).toBe(false);

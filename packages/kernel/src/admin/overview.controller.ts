@@ -5,15 +5,17 @@ import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZQuery } from "../infra/validation/zod-params.js";
 import { type StorageStatus, StorageStatusService } from "../storage/storage.service.js";
 import { type AdminHealth, AdminHealthService } from "./health.service.js";
-import { UsageQuery } from "./overview.schemas.js";
+import { UsageCountersQuery, UsageQuery } from "./overview.schemas.js";
 import {
   type AdminAttention,
   AdminOverviewService,
   type AdminOverviewStats,
 } from "./overview.service.js";
 import { AdminUsageService, type AdminUsageWeek } from "./usage.service.js";
+import { type UsageCounterReport, UsageCountersService } from "./usage-counters.service.js";
 
 class UsageQueryDto extends createZodDto(UsageQuery, "AdminUsageQuery") {}
+class UsageCountersQueryDto extends createZodDto(UsageCountersQuery, "AdminUsageCountersQuery") {}
 
 /**
  * The admin console overview (`/api/v1/admin/overview*`, admin overview spec §5.2): one read per
@@ -27,6 +29,7 @@ export class AdminOverviewController {
     @Inject(AdminOverviewService) private readonly overview: AdminOverviewService,
     @Inject(AdminHealthService) private readonly health: AdminHealthService,
     @Inject(AdminUsageService) private readonly usage: AdminUsageService,
+    @Inject(UsageCountersService) private readonly counters: UsageCountersService,
     @Inject(StorageStatusService) private readonly storage: StorageStatusService,
   ) {}
 
@@ -65,5 +68,13 @@ export class AdminOverviewController {
   @Get("usage")
   readUsage(@ZQuery(UsageQueryDto) q: z.infer<typeof UsageQuery>): Promise<AdminUsageWeek> {
     return this.usage.week(q.tz);
+  }
+
+  /** Fresh extension counts scoped to one organization, separate from billing figures. */
+  @Get("usage-counters")
+  readCounters(
+    @ZQuery(UsageCountersQueryDto) q: z.infer<typeof UsageCountersQuery>,
+  ): Promise<UsageCounterReport> {
+    return this.counters.read(q.orgId, q.tz);
   }
 }

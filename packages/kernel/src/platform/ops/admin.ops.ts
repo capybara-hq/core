@@ -9,9 +9,10 @@ import {
   LoginSourceParams,
   LoginSourcesOrderBody,
 } from "../../admin/login-sources.schemas.js";
-import { UsageQuery } from "../../admin/overview.schemas.js";
+import { UsageCountersQuery, UsageQuery } from "../../admin/overview.schemas.js";
 import { type AdminAttention, AdminOverviewService } from "../../admin/overview.service.js";
 import { AdminUsageService } from "../../admin/usage.service.js";
+import { UsageCountersService } from "../../admin/usage-counters.service.js";
 import { ApiError } from "../../errors.js";
 import { ExtensionDisplayNames } from "../../extensions/display-name.js";
 import { ExtensionRegistry } from "../../extensions/registry.js";
@@ -174,6 +175,7 @@ export class AdminOperations implements OnModuleInit {
     @Inject(AdminOverviewService) private readonly overview: AdminOverviewService,
     @Inject(AdminHealthService) private readonly health: AdminHealthService,
     @Inject(AdminUsageService) private readonly usage: AdminUsageService,
+    @Inject(UsageCountersService) private readonly usageCounters: UsageCountersService,
     @Inject(LoginSourcesService) private readonly loginSources: LoginSourcesService,
     @Inject(StorageStatusService) private readonly storage: StorageStatusService,
   ) {}
@@ -252,6 +254,18 @@ export class AdminOperations implements OnModuleInit {
           },
         ],
         run: (input) => this.usage.week(input.tz),
+      }),
+      defineOperation({
+        id: "admin.usage-counters",
+        description:
+          "Read extension counter observations for the conversation's organization (super admin). Supply the reporting time zone. Each source includes its status and the newest observation time. Empty and unavailable sources have no observations. These counts are separate from kernel run, token, cost and quota totals.",
+        // Like the audit operation, a Platform call cannot select another organization's data.
+        input: UsageCountersQuery.omit({ orgId: true }).strict(),
+        example: { tz: "Asia/Shanghai" },
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/overview/usage-counters"],
+        confirm: "read",
+        run: ({ tz }, ctx) => this.usageCounters.read(ctx.orgId, tz),
       }),
       defineOperation({
         id: "admin.audit",

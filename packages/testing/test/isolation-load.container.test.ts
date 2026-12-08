@@ -1,11 +1,36 @@
+import { EventEmitter } from "node:events";
 import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  AccountsService,
+  asPlatform,
+  closeKernelApp,
+  ExtensionAdminOps,
+  ExtensionHost,
+  ExtensionInstalls,
+  ExtensionRegistry,
+  KernelConfigSchema,
+  kernelAppHttp,
+  startKernelApp,
+  withOrgScope,
+} from "@capybara-hq/kernel";
 import { afterAll, describe, expect, it } from "vitest";
+import { packFixture } from "../src/fixtures.js";
 import { dockerUnavailable, probeIsolationProfile } from "../src/isolation-load/environment.js";
+import { startInfra } from "../src/isolation-load/infra.js";
 import { ciProfile } from "../src/isolation-load/profiles/index.js";
 import type { IsolationLoadReport } from "../src/isolation-load/report.js";
 import { runIsolationLoad } from "../src/isolation-load/run.js";
+import {
+  createOrg,
+  enableOrgExtension,
+  grantPackageRevision,
+  login,
+  TEST_PASSWORD,
+  testKernelConfig,
+} from "../src/kernel-helpers.js";
+import { prepareRlsTestDb, registerTestExtensionNames } from "../src/rls-test-db.js";
 
 // Self-test of the isolation-load harness (isolation capacity spec §8): a very short smoke of the
 // ci profile that checks the report's shape and that both arms produced data. The full smoke needs
@@ -71,6 +96,120 @@ function expectShape(report: IsolationLoadReport) {
 describe.skipIf(isolationSkip !== null)(
   `isolation-load ci profile smoke${isolationSkip ? ` (skipped: ${isolationSkip})` : ""}`,
   () => {
+    it("keeps both counter contracts trusted on an isolation-capable host", async () => {
+      if (!probe.ok) throw new Error(probe.reason);
+      const extension = "isolation-load-counter";
+      const legacy = "isolation-load-legacy-counter";
+      const workDir = await outDir();
+      const infra = await startInfra({ workDir, isolation: probe.profile });
+      try {
+        const isolation = infra.isolation;
+        if (!isolation) throw new Error("No isolation profile");
+        const names = [extension, legacy] as const;
+        const archives = await Promise.all(names.map((name) => packFixture(name, workDir)));
+        await registerTestExtensionNames(names);
+        const db = await prepareRlsTestDb({
+          ...KernelConfigSchema.shape.db.parse({ url: infra.pgAdminUrl }),
+          rls: "enforce",
+        });
+        const config = testKernelConfig(
+          { pg: db.url, redis: infra.redisUrl },
+          {
+            db,
+            roles: ["api"],
+            extensions: [],
+            extensionHost: {
+              dir: join(workDir, "cache"),
+              isolation: {
+                engineUrl: isolation.engineUrl,
+                image: isolation.image,
+                socketDir: isolation.socketDir,
+                postgresSocket: isolation.postgresSocket,
+              },
+            },
+          },
+        );
+        const app = await startKernelApp(config, { env: {} }, { signals: new EventEmitter() });
+        try {
+          // Configured archives require isolation. Stage ordinary installs to exercise tier selection.
+          const installs = app.get(ExtensionInstalls);
+          const ops = app.get(ExtensionAdminOps);
+          await asPlatform("stage the counter placement fixtures", async () => {
+            for (const [index, name] of names.entries()) {
+              const archive = archives[index];
+              if (!archive) throw new Error(`Missing archive for ${name}`);
+              const review = await installs.ingest(null, archive.bytes, {
+                source: "file",
+                ref: name,
+              });
+              await ops.install(name, review.sha256, null);
+              await grantPackageRevision(app, archive.bytes, { host: "available" });
+              await ops.enable(name, null);
+            }
+          });
+          const host = app.get(ExtensionHost);
+          await host.converge();
+          expect(host.isolationRecord().probe?.result).toMatchObject({ ok: true });
+          const registry = app.get(ExtensionRegistry);
+          expect(registry.current(extension)?.isolated).toBe(false);
+          const legacyInstance = registry.current(legacy);
+          expect(legacyInstance?.isolated).toBe(false);
+          const legacyProvider = legacyInstance?.provided.get("counter@1") as
+            | { get(): Promise<number> }
+            | undefined;
+          if (!legacyProvider) throw new Error("The custom counter registration was lost");
+          await app.get(AccountsService).createLocal({
+            login: "counter-admin",
+            password: TEST_PASSWORD,
+            displayName: "Counter admin",
+            superAdmin: true,
+          });
+          const admin = await login({ http: kernelAppHttp(app) }, "counter-admin");
+          const a = await createOrg(admin, "Usage A");
+          const b = await createOrg(admin, "Usage B");
+          await enableOrgExtension(admin, a, legacy);
+          await expect(withOrgScope(a, () => legacyProvider.get())).resolves.toBe(17);
+          for (const [orgId, count] of [
+            [a, 8],
+            [b, 54],
+          ] as const) {
+            await enableOrgExtension(admin, orgId, extension);
+            const result = await admin({
+              method: "PUT",
+              url: `/api/v1/orgs/${orgId}/extensions/${extension}/overrides`,
+              payload: { values: { count } },
+            });
+            expect(result.statusCode, result.body).toBe(200);
+          }
+          for (const [orgId, count] of [
+            [a, 9],
+            [b, 55],
+            [a, 9],
+          ] as const) {
+            const report = await admin({
+              method: "GET",
+              url: `/api/v1/admin/overview/usage-counters?orgId=${orgId}&tz=UTC`,
+            });
+            expect(report.statusCode, report.body).toBe(200);
+            expect(report.json()).toMatchObject({
+              orgId,
+              sources:
+                orgId === a
+                  ? [
+                      { extension, status: "ready", observations: [{ metric: "messages", count }] },
+                      { extension: legacy, status: "unsupported", observations: [] },
+                    ]
+                  : [{ extension, status: "ready", observations: [{ metric: "messages", count }] }],
+            });
+          }
+        } finally {
+          await closeKernelApp(app);
+        }
+      } finally {
+        await infra.stop();
+      }
+    });
+
     it("measures both arms and compares every budget", async () => {
       const dir = await outDir();
       const { report, broken } = await runIsolationLoad({

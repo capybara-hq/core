@@ -74,6 +74,7 @@ import {
   UI_COMPONENT_KEY_PREFIX,
   UI_VIEW_KEY_PREFIX,
   type UiSlotSpec,
+  USAGE_COUNTER_EXTENSION_POINT,
   validateFilePreviewProvider,
   validateToolSpec,
   WEB_FETCH_EXTENSION_POINT,
@@ -928,7 +929,12 @@ export function createExtensionContext(
     >();
     const wrap = (v: unknown, self: object, prop?: PropertyKey): unknown => {
       if (typeof v === "function") {
-        let mode: DispatchMode = sdkPoint ? "promise" : "infer";
+        // Only the reporting method has a standard async contract on a counter provider.
+        const counterRead =
+          memberPath === undefined &&
+          ref === USAGE_COUNTER_EXTENSION_POINT &&
+          prop === "readUsageCounters";
+        let mode: DispatchMode = sdkPoint || counterRead ? "promise" : "infer";
         if (
           memberPath === undefined &&
           prop === "stream" &&

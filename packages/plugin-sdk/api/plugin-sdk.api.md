@@ -6670,6 +6670,42 @@ export interface UsableAgent {
 }
 
 // @public
+export const USAGE_COUNTER_EXTENSION_POINT = "counter@1";
+
+// @public
+export const USAGE_COUNTER_MAX_OBSERVATIONS = 128;
+
+// @public
+export interface UsageCounterDay {
+    day: string;
+    from: string;
+    to: string;
+}
+
+// @public
+export interface UsageCounterObservation {
+    count: number;
+    day: string;
+    metric: string;
+    observedAt: string;
+    unit: string;
+}
+
+// @public
+export interface UsageCounterProvider {
+    readUsageCounters(request: UsageCounterRequest): Promise<readonly UsageCounterObservation[]>;
+}
+
+// @public
+export interface UsageCounterRequest {
+    config: unknown;
+    days: readonly UsageCounterDay[];
+    orgId: string;
+    signal: AbortSignal;
+    tz: string;
+}
+
+// @public
 export type UsagePurpose = ModelCallPurpose | "embedding";
 
 // @public

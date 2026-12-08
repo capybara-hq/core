@@ -97,6 +97,8 @@ const EXPECTED: Record<FakeExtensionName, { provides: string[]; requires?: strin
   "isolation-load-model": { provides: [] },
   "isolation-load-channel": { provides: [] },
   "isolation-load-connector": { provides: [] },
+  "isolation-load-counter": { provides: ["counter@1"] },
+  "isolation-load-legacy-counter": { provides: ["counter@1"] },
 };
 
 let out: string;

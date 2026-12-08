@@ -28,7 +28,7 @@ The extension point registry in `packages/plugin-sdk/src/extension-point.ts` def
 | `object-store@1` | 设置 › 存储 `/admin/storage` | — | Single deployment provider. `StorageService` uses the loaded registry entry. | Expose redacted effective provider and health/front-door availability. Recommend no free toggle for the active store. Binding or replacing the store needs a separate data-preserving cutover design. |
 | `push-provider@1` | 设置 › 推送 `/admin/push` | —. Personal preferences remain personal. | Delivery provider. `PushProviderHost` uses the registry. `/me/push-registrations` and `/me/push-preferences` manage personal registrations and preferences. | Add independent deployment enablement checked during advertising, registration and delivery. Keep existing sealed registrations for re-enable and define how jobs queued before a pause settle. |
 | `connector@1` | Extension detail. Connector resources stay at `/admin/connectors`. | 个性化 › 连接器 `/connectors` | Connector instances and templates. `/admin/connectors` reads/patches instances. `O/connectors` manages org instances and `GET …/kinds` projects loaded protocol kinds. | Recommend keeping protocol diagnostics on extension detail. A protocol-wide switch would require runtime and creation enforcement. |
-| `counter@1` | 设置 › 用量 `/admin/usage` | — | `GET /admin/overview/usage` already returns run and model totals. The SDK names the counter point. The existing isolated-extension usage telemetry has its own backing table. | Implement the counter consumption and aggregation contract for extension-fed figures, then expose read-only source and data-freshness diagnostics on Usage. Keep billing totals separate from counters lacking accounting guarantees. |
+| `counter@1` | 设置 › 用量 `/admin/usage` | — | `GET /admin/overview/usage` returns the kernel run and model totals. `GET /admin/overview/usage-counters` reports opt-in `readUsageCounters` observations for one organization selected by a super admin. | Show the source and observation time for each count. Keep extension counts separate from run, token, cost and quota totals. |
 | `file-preview@1` | 文件预览 `/admin/capabilities/file-previews` | 个性化 › 文件预览 `/capabilities/file-previews`, from Appearance | A provider can register multiple previewer IDs. `GET O/file-previewers` and `PUT O/file-previewers` already read/write org order and disabled IDs in `file_previewers`. | Add platform provider availability. Apply it to preview resolution and the org projection while preserving order and per-previewer intent. Move the existing org editor into the hub and keep member reads. |
 | `context@1` | 上下文 `/admin/capabilities/context` | 个性化 › 上下文 `/capabilities/context` | `PluginContextService` reads all eligible providers via `ExtensionPointDefaults.providersFor(org, "context")`. | Add platform and org point-specific availability enforced at run-start. Preserve replay and log model-visible input. |
 | `trigger-source@1` | 触发源 `/admin/capabilities/trigger-sources` | 个性化 › 触发源 `/capabilities/trigger-sources` | `GET O/automations/event-sources` lists serving sources. `PATCH O/settings` writes `automations.eventSourcesOff`; dispatch and source admission use it. | Promote the existing org choice to this entry. Add platform source availability, honor both gates at authoring, acceptance and dispatch, and define what is skipped for existing subscriptions during a pause. |
@@ -41,6 +41,20 @@ Theme contributions and compiled client UI replacements sit outside the point re
 Use the point's existing state when it exists. For new item states, key by extension and point, plus a stable item ID only when the point exports several items. Keep stored and effective state distinct. Read desired state and eligible registration snapshots through a role-scoped projection. Apply the same eligibility at dispatch, including after replica changes. Writes should invalidate subscribed projections and record actor, scope, point and item in audit. They leave configuration, grants, extension lifecycle and package scope with their existing owners. Design transactional and repeatable writes with the implementation plan.
 
 For web tools the default order is eligible org override, eligible platform default, then the existing sole-candidate behavior. If several eligible providers remain and neither default applies, show that a choice is needed. Keep an unavailable stored choice visible as an explanation to the relevant admin without showing the stopped provider as a selectable item. Directory status uses the existing paged org view. Platform rows link to authorized org details, and manual sync remains on the org side. The org marketplace can use `GET O/catalog` for scoped imported items and `PUT O/catalog/:itemId/switch` for existing enablement. The current marketplace entries/requests routes expose external discovery; see decision 3.
+
+## Counter reports
+
+The HTTP report lets a super admin select an organization. The Platform operation always reads the
+conversation's organization. The kernel supplies that organization, its effective extension config,
+seven calendar days in the requested zone and an abort signal. The kernel gets source identity from
+the active registration. The report caps provider calls, concurrency, runtime and observations and
+names the sources omitted by the provider limit. Counter providers retain their trusted server
+placement and can opt into reporting alongside their existing methods.
+
+For each source, the latest observation for a day and metric wins. Duplicate samples count once.
+Conflicting counts at the same observation time or different units for the same day and metric
+invalidate that source's report. Empty, unavailable and invalid results have per-source diagnostics
+and contribute no inferred counts. The report reads observations on demand and requires no new table.
 
 ## Navigation and routes
 

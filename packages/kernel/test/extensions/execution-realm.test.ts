@@ -98,6 +98,19 @@ describe("executionDecision: spec rows", () => {
     });
   });
 
+  it("keeps a counter with no other forcing permissions in the server realm", () => {
+    expect(
+      executionDecision({
+        keys: ["provides:counter@1"],
+        server: true,
+        host: "available",
+      }).server,
+    ).toEqual({
+      mode: "full-access",
+      forcingKeys: ["execution.provider.unsupported:counter@1"],
+    });
+  });
+
   it("an unsupported contract runs in process even while the supervisor is failing", () => {
     const d = executionDecision({
       keys: ["provides:model-provider@2"],

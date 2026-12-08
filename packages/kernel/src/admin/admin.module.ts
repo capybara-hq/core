@@ -34,6 +34,7 @@ import { AdminOverviewService } from "./overview.service.js";
 import { SetupService } from "./setup.service.js";
 import { SetupLockModule } from "./setup-lock.js";
 import { AdminUsageService } from "./usage.service.js";
+import { UsageCountersService } from "./usage-counters.service.js";
 
 /**
  * Deployment administration: the setup wizard, the audit log reader (the platform's and each
@@ -85,6 +86,7 @@ import { AdminUsageService } from "./usage.service.js";
     AdminOverviewService,
     AdminHealthService,
     AdminUsageService,
+    UsageCountersService,
     OutboxDeadService,
     OrgNetworkAdmin,
   ],
@@ -96,6 +98,7 @@ import { AdminUsageService } from "./usage.service.js";
     AdminOverviewService,
     AdminHealthService,
     AdminUsageService,
+    UsageCountersService,
     OutboxDeadService,
     OrgNetworkAdmin,
   ],

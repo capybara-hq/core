@@ -1,0 +1,11 @@
+{
+  "name": "@capybara-hq/test-plugin-isolation-load-legacy-counter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Test fixture for trusted counter placement on a host with isolation",
+  "license": "Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "@capybara-hq/plugin-sdk": "^0.1.0-rc.0"
+  }
+}

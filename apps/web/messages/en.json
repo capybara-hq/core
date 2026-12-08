@@ -4653,6 +4653,32 @@
     }
   },
   "admin": {
+    "counterUsage": {
+      "title": "Extension counters",
+      "description": "These observations are separate from platform usage totals.",
+      "organization": "Organization",
+      "chooseOrg": "Choose an organization",
+      "orgsFailed": "Could not load organizations.",
+      "failed": "Could not load extension counters.",
+      "noSources": "No counter sources in this organization.",
+      "omittedSources": "Sources beyond the 16-source limit: {sources}.",
+      "latest": "Last observation {date}",
+      "observations": "Observations ({count})",
+      "sourceObservations": "Observations from {source}",
+      "day": "Day",
+      "metric": "Metric",
+      "unit": "Unit",
+      "count": "Count",
+      "observedAt": "Observed at",
+      "status": {
+        "ready": "Available",
+        "empty": "No observations",
+        "unavailable": "Source unavailable",
+        "unsupported": "Reporting unavailable",
+        "invalid": "Invalid observations",
+        "timed_out": "Source timed out"
+      }
+    },
     "title": "Overview",
     "nav": {
       "groups": {
@@ -4902,13 +4928,13 @@
         "historicalUnknownTokens": "{count, number} tokens with unknown historical prices",
         "images": "{count, plural, one {# image generated} other {# images generated}}",
         "page": {
-          "sources": "Counter sources",
+          "sources": "Record sources",
           "window": "Reporting window {from} to {to} ({zone}). The end is exclusive.",
           "computedAt": "Report computed at {date}.",
-          "platformSource": "Platform totals",
-          "platformSources": "Run history and recorded model usage.",
-          "extensionCounters": "Extension counters",
-          "noCounterSources": "No extension counter sources."
+          "platformHeading": "Platform totals",
+          "sourceList": "Data sources for platform usage",
+          "platformSource": "Run and model records",
+          "platformSources": "Run history and recorded model usage."
         },
         "ranking": {
           "title": "Top organizations",

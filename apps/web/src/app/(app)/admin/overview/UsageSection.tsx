@@ -80,7 +80,7 @@ export function UsageSection({ showSources = false }: { showSources?: boolean } 
   const errorMessage = useErrorMessage();
   const read = useAdminUsage();
   const columns = rankColumns(t, null);
-  const title = t("title");
+  const title = t(showSources ? "page.platformHeading" : "title");
   const actions = <Text tone="muted">{t("estimated")}</Text>;
   if (read.data === undefined) {
     return read.error ? (
@@ -218,9 +218,8 @@ function UsageWeek({ week, t, showSources }: { week: AdminUsageWeek; t: T; showS
                 })}
               </Text>
             )}
-            <ItemList label={t("page.sources")} inset="flush">
+            <ItemList label={t("page.sourceList")} inset="flush">
               <ItemListItem title={t("page.platformSource")} meta={t("page.platformSources")} />
-              <ItemListItem title={t("page.extensionCounters")} meta={t("page.noCounterSources")} />
             </ItemList>
           </Stack>
         </Subsection>
