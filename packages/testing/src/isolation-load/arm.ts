@@ -139,8 +139,8 @@ export async function installLoadConnector(replica: ArmReplica, bytes: Uint8Arra
       ref: plugin,
     });
     const ops = replica.app.get(ExtensionAdminOps);
-    await grantPackageRevision(replica.app, bytes, { host: "available" });
     await ops.install(plugin, archive.sha256, null);
+    await grantPackageRevision(replica.app, bytes, { host: "available" });
     await ops.enable(plugin, null);
   });
 }
