@@ -30,7 +30,12 @@ export interface RemoteError {
 
 export type WorkerStart =
   | { role: "upstream" }
-  | { role: "replica"; kind: "control" | "isolated"; config: KernelConfig };
+  | {
+      role: "replica";
+      kind: "control" | "isolated";
+      config: KernelConfig;
+      profileDir?: string;
+    };
 
 export type UpstreamUrls = { model: string; channel: string; mcp: string };
 export type StartResult<T extends WorkerStart> = T extends { role: "upstream" }

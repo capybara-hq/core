@@ -92,6 +92,7 @@ export async function startArm(opts: {
     });
     const isolation = kind === "isolated" ? infra.isolation : undefined;
     const extensions = isolation?.archives ?? FIXTURE_NAMES.map((name) => fakeExtensionEntry(name));
+    const profileDir = process.env.CAPYBARA_ISOLATION_KERNEL_PROFILE_DIR;
     for (let index = 0; index < opts.replicas; index++) {
       const config = testKernelConfig(
         { pg: prepared.url, redis: infra.redisUrl },
@@ -118,6 +119,7 @@ export async function startArm(opts: {
           role: "replica",
           kind,
           config,
+          ...(kind === "isolated" && index === 0 && profileDir ? { profileDir } : {}),
         }),
       );
     }
