@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, realpath, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { extractExtensionPackage } from "../package.js";
+import { rpcStageName } from "./engine-policy.js";
 
 export const MAX_STAGED_ARCHIVE = 64 * 1024 * 1024;
 export const MAX_STAGED_UNPACKED = 96 * 1024 * 1024;
@@ -43,10 +44,12 @@ export async function stageBinds(
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
   let bytes: Buffer;
+  let archiveUid: number;
   try {
     const stat = await archive.stat();
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_STAGED_ARCHIVE)
       throw new Error("Invalid staged extension archive");
+    archiveUid = stat.uid;
     bytes = Buffer.alloc(stat.size);
     const result = await archive.read({ buffer: bytes, length: bytes.length });
     if (
@@ -63,6 +66,21 @@ export async function stageBinds(
   const directory = join(ownerDir, name);
   await mkdir(directory, { mode: 0o755 });
   onVaultCreated();
+  const stagedRpc = join(staging, rpcStageName(owner, name));
+  const rpcSocket = join(directory, "rpc.sock");
+  const rpcIdentity = await protectedBind(stagedRpc, "socket");
+  if (rpcIdentity.uid !== archiveUid || (rpcIdentity.mode & 0o777) !== 0o666)
+    throw new Error("Unsafe extension RPC bind");
+  const verifyRpc = async () => {
+    const stat = await protectedBind(rpcSocket, "socket");
+    if (
+      stat.dev !== rpcIdentity.dev ||
+      stat.ino !== rpcIdentity.ino ||
+      stat.uid !== archiveUid ||
+      (stat.mode & 0o777) !== 0o666
+    )
+      throw new Error("Unsafe extension RPC bind");
+  };
   const temporary = await mkdtemp(join(directory, ".package-"));
   const pkg = join(directory, digest);
   await extractExtensionPackage(bytes, temporary, {
@@ -83,6 +101,7 @@ export async function stageBinds(
     await rename(stage, socket);
     await protectedBind(socket, "socket");
   }
+  await rename(stagedRpc, rpcSocket);
   const verify = async () => {
     for (const path of [
       join(binds, ".."),
@@ -94,6 +113,7 @@ export async function stageBinds(
     ])
       await protectedBind(path, "directory");
     if (socket) await protectedBind(socket, "socket");
+    await verifyRpc();
   };
-  return { pkg, socket, verify };
+  return { pkg, socket, rpcSocket, verify };
 }

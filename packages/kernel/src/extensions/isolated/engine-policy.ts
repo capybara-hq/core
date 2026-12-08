@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 export const EXTENSION_ENGINE_REQUEST_TIMEOUT_MS = 10_000;
 export const EXTENSION_ENGINE_CAPACITY_CODE = "extension_sandbox_capacity";
 export type ExtensionEngineCapacityKind = "launches" | "vaults";
@@ -10,8 +12,15 @@ export function extensionEngineCapacityMessage(kind: ExtensionEngineCapacityKind
 
 export const EXTENSION_ENGINE_API = "/v1.44";
 export const EXTENSION_ENGINE_OWNER_HEADER = "x-capybara-extension-owner";
-export const ATTACH_QUERY = "stream=true&stdin=true&stdout=true&stderr=true";
+export const ATTACH_QUERY = "stream=true&stdin=true&stdout=false&stderr=true";
 export const SANDBOX_PACKAGE_ROOT = "/app/extension";
+export const SANDBOX_RPC_SOCKET = "/run/extension-rpc.sock";
+export const RPC_STAGE_NAME = /^\.rpc-[a-f0-9]{32}$/;
+
+export function rpcStageName(owner: string, name: string): string {
+  return `.rpc-${createHash("sha256").update(owner).update(name).digest("hex").slice(0, 32)}`;
+}
+
 export const SANDBOX_POSTGRES_DIR = "/run/extension-postgres";
 export const SANDBOX_LABEL = "com.capybara.extension-sandbox";
 export const OWNER_LABEL = "com.capybara.extension-sandbox.owner";
@@ -56,7 +65,7 @@ export function extensionContainerOptions(
     OpenStdin: true,
     StdinOnce: true,
     AttachStdin: true,
-    AttachStdout: true,
+    AttachStdout: false,
     AttachStderr: true,
     Tty: false,
     HostConfig: {

@@ -1,7 +1,20 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
-import { lstat, opendir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdtemp,
+  opendir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  rmdir,
+  writeFile,
+} from "node:fs/promises";
 import { request } from "node:http";
+import { createServer, type Socket } from "node:net";
 import { basename, isAbsolute, join } from "node:path";
 import { type Duplex, PassThrough, type Readable, type Writable } from "node:stream";
 import { HOST_PROVIDED_PACKAGES } from "@capybara-hq/plugin-sdk";
@@ -17,9 +30,11 @@ import {
   extensionEngineCapacityMessage,
   OWNER_ID,
   OWNER_LABEL,
+  rpcStageName,
   SANDBOX_LABEL,
   SHA256,
 } from "./engine-policy.js";
+import { RPC_CREDENTIAL_BYTES, readRpcCredential } from "./rpc.js";
 
 export { SANDBOX_POSTGRES_DIR } from "./engine-policy.js";
 
@@ -408,17 +423,12 @@ async function stagePackage(root: string, destination: string) {
   }
 }
 
-/** Docker attach adds its own 8-byte stdout/stderr envelope around the private protocol. */
-async function demultiplex(
-  channel: Duplex,
-  output: PassThrough,
-  stderr: PassThrough,
-  signal: AbortSignal,
-) {
+/** Drain Docker attach and keep only the supervisor diagnostics on stderr. */
+async function demultiplex(channel: Duplex, stderr: PassThrough, signal: AbortSignal) {
   const header = Buffer.alloc(8);
   let headerBytes = 0;
   let remaining = 0;
-  let target = output;
+  let diagnostic = false;
   for await (const chunk of channel) {
     const bytes = chunk as Buffer;
     let offset = 0;
@@ -436,12 +446,12 @@ async function demultiplex(
           remaining > MAX_ATTACH_FRAME
         )
           throw new ExtensionSandboxError("The isolated transport returned an invalid frame");
-        target = header[0] === 1 ? output : stderr;
+        diagnostic = header[0] === 2;
         headerBytes = 0;
       }
       const length = Math.min(remaining, bytes.length - offset);
-      if (length !== 0 && !target.write(bytes.subarray(offset, offset + length)))
-        await once(target, "drain", { signal });
+      if (diagnostic && length !== 0 && !stderr.write(bytes.subarray(offset, offset + length)))
+        await once(stderr, "drain", { signal });
       remaining -= length;
       offset += length;
     }
@@ -450,7 +460,139 @@ async function demultiplex(
     throw new ExtensionSandboxError("The isolated transport ended within a frame");
 }
 
-/** Starts only after the sandbox runtime and an exclusive private attach channel are ready. */
+const MAX_AUTHENTICATING = 2;
+const MAX_AUTH_ATTEMPTS = 8;
+const RPC_AUTH_TIMEOUT_MS = 500;
+
+const scratchRecovery = new Map<string, Promise<void>>();
+
+async function recoverLaneScratch(staging: string): Promise<void> {
+  const uid = process.getuid?.();
+  const cutoff = Date.now() - 60 * 60 * 1_000;
+  for (const name of await readdir(staging)) {
+    if (!/^\.rpc-tmp-[a-zA-Z0-9]{6}$/.test(name)) continue;
+    const path = join(staging, name);
+    const stat = await lstat(path).catch(() => undefined);
+    if (
+      !stat?.isDirectory() ||
+      stat.uid !== uid ||
+      (stat.mode & 0o777) !== 0o700 ||
+      stat.mtimeMs >= cutoff ||
+      (await realpath(path).catch(() => undefined)) !== path
+    )
+      continue;
+    const socket = join(path, "s");
+    const entry = await lstat(socket).catch(() => undefined);
+    if (entry?.isSocket() && entry.uid === uid && entry.nlink === 1 && entry.mtimeMs < cutoff) {
+      await rm(socket, { force: true }).catch(() => {});
+    }
+    await rmdir(path).catch(() => {});
+  }
+}
+
+async function listenForLane(staging: string, name: string) {
+  let recovered = scratchRecovery.get(staging);
+  if (!recovered) {
+    recovered = recoverLaneScratch(staging).catch(() => {
+      scratchRecovery.delete(staging);
+      throw new ExtensionSandboxError("The isolated lane staging directory could not be checked");
+    });
+    scratchRecovery.set(staging, recovered);
+  }
+  await recovered;
+  const owner = createHash("sha256").update(ENGINE_OWNER_SECRET).digest("hex");
+  const published = join(staging, rpcStageName(owner, name));
+  const scratch = await mkdtemp(join(staging, ".rpc-tmp-"));
+  const path = join(scratch, "s");
+  const credential = randomBytes(RPC_CREDENTIAL_BYTES);
+  type Startup = Socket | ExtensionSandboxError | undefined;
+  let resolveSocket!: (result: Startup) => void;
+  const ready = new Promise<Startup>((resolve) => {
+    resolveSocket = resolve;
+  });
+  const pending = new Set<Socket>();
+  let established: Socket | undefined;
+  let stopped = false;
+  let attempts = 0;
+  const server = createServer((candidate) => {
+    if (
+      stopped ||
+      established ||
+      pending.size >= MAX_AUTHENTICATING ||
+      attempts >= MAX_AUTH_ATTEMPTS
+    ) {
+      candidate.destroy();
+      return;
+    }
+    attempts++;
+    candidate.on("error", () => candidate.destroy());
+    pending.add(candidate);
+    void readRpcCredential(candidate, AbortSignal.timeout(RPC_AUTH_TIMEOUT_MS))
+      .then(
+        (answer) => {
+          const valid = timingSafeEqual(answer, credential);
+          answer.fill(0);
+          if (!valid || stopped || established) {
+            candidate.destroy();
+            return;
+          }
+          established = candidate;
+          credential.fill(0);
+          stopListening();
+          resolveSocket(candidate);
+        },
+        () => candidate.destroy(),
+      )
+      .finally(() => {
+        pending.delete(candidate);
+        if (!established && attempts === MAX_AUTH_ATTEMPTS && pending.size === 0) {
+          close(
+            new ExtensionSandboxError(
+              "The isolated lane socket rejected too many authentication attempts",
+            ),
+          );
+        }
+      });
+  });
+  const stopListening = () => {
+    for (const candidate of pending) {
+      if (candidate !== established) candidate.destroy();
+    }
+    if (server.listening) server.close();
+  };
+  const close = (error?: ExtensionSandboxError) => {
+    if (stopped) return;
+    stopped = true;
+    credential.fill(0);
+    established?.destroy();
+    stopListening();
+    resolveSocket(error);
+  };
+  try {
+    await chmod(scratch, 0o700);
+    server.listen(path);
+    await once(server, "listening");
+    server.on("error", () => close());
+    await chmod(path, 0o666);
+    await rename(path, published);
+    return {
+      socket: ready,
+      bootstrap: (attach: Duplex) => {
+        const handoff = Buffer.from(credential);
+        attach.write(handoff, () => handoff.fill(0));
+      },
+      forgetStage: () => rm(published, { force: true }),
+      close,
+    };
+  } catch {
+    close();
+    throw new ExtensionSandboxError("The isolated lane socket could not be prepared");
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+/** Starts the container and authenticates its RPC socket over the startup attachment. */
 export async function startExtensionSandbox(
   options: ExtensionSandboxOptions,
 ): Promise<ExtensionSandbox> {
@@ -462,7 +604,8 @@ export async function startExtensionSandbox(
   if (!OWNER_ID.test(options.sandboxId))
     throw new ExtensionSandboxError("Invalid isolated sandbox identity");
   const name = `capybara-extension-${options.sandboxId}`;
-  const path = join(await verifiedPath(options.stagingDir, "directory"), `${name}.tgz`);
+  const staging = await verifiedPath(options.stagingDir, "directory");
+  const path = join(staging, `${name}.tgz`);
   const port =
     options.postgresSocket &&
     /^\.pg-[a-f0-9-]{36}\.([1-9][0-9]{0,4})$/.exec(basename(options.postgresSocket))?.[1];
@@ -476,8 +619,11 @@ export async function startExtensionSandbox(
   const digest = await stagePackage(await verifiedPath(options.packageRoot, "directory"), path);
   let launching = false;
   let channel: Duplex | undefined;
+  let lane: Awaited<ReturnType<typeof listenForLane>> | undefined;
   try {
     await checkEngine(engine, options.image, options.signal);
+    lane = await listenForLane(staging, name);
+    const listener = lane;
     launching = true;
     const created = await engine.json<{ Id?: string }>(
       "POST",
@@ -490,29 +636,44 @@ export async function startExtensionSandbox(
       throw new ExtensionSandboxError("The Docker daemon did not create a valid sandbox");
     channel = await engine.attach(created.Id, options.signal);
     const transport = channel;
-    const output = new PassThrough();
     const stderr = new PassThrough();
     const stop = new AbortController();
+    const startup = deadline(options.signal);
+    const abortStartup = () => transport.destroy();
+    const disconnect = () => {
+      stop.abort();
+      startup.removeEventListener("abort", abortStartup);
+      listener.close();
+      transport.destroy();
+    };
     transport.on("close", () => stop.abort());
-    const exited = demultiplex(transport, output, stderr, stop.signal)
+    const exited = demultiplex(transport, stderr, stop.signal)
       .catch(() => transport.destroy())
       .then(() => {
-        output.end();
         stderr.end();
+        disconnect();
       });
-    let disconnected = false;
+    startup.addEventListener("abort", abortStartup, { once: true });
+    if (startup.aborted) abortStartup();
+    else listener.bootstrap(transport);
+    const socket = await listener.socket;
+    startup.removeEventListener("abort", abortStartup);
+    if (socket instanceof ExtensionSandboxError) throw socket;
+    // Keep attach diagnostics available to the lane even if PID 1 exited before authentication.
+    const rpc = socket ?? new PassThrough().destroy();
+    if (socket && !transport.destroyed && !socket.destroyed) {
+      socket.once("close", disconnect);
+    } else {
+      disconnect();
+    }
     let removal: Promise<void> | undefined;
     return {
-      input: transport,
-      output,
+      input: rpc,
+      output: rpc,
       stderr,
       exited,
       close: () => {
-        if (!disconnected) {
-          disconnected = true;
-          stop.abort();
-          transport.destroy();
-        }
+        disconnect();
         removal ??= engine.remove(name).catch((error: unknown) => {
           // A transport disconnection does not confirm removal. Keep the same identity for retry.
           removal = undefined;
@@ -522,6 +683,7 @@ export async function startExtensionSandbox(
       },
     };
   } catch (error) {
+    lane?.close();
     channel?.destroy();
     if (!launching || error instanceof ExtensionSandboxCapacityError) throw error;
     try {
@@ -531,6 +693,7 @@ export async function startExtensionSandbox(
     }
     throw error;
   } finally {
+    await lane?.forgetStage().catch(() => undefined);
     await rm(path, { force: true }).catch(() => undefined);
   }
 }

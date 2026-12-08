@@ -1,10 +1,23 @@
+import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { createServer as createSocket } from "node:net";
+import { createConnection, createServer as createSocket, type Socket } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { EngineVaults } from "../../src/extensions/isolated/engine-vaults.js";
+import { IsolatedRpcPeer, RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import {
   ExtensionSandboxCapacityError,
   ExtensionSandboxUnconfirmedCleanupError,
@@ -25,7 +38,15 @@ let engineUrl: string;
 let packageRoot: string;
 let postgresSocket: string;
 let attached: Duplex | undefined;
-let received: Buffer[];
+let worker: Socket | undefined;
+let workerReady: ReturnType<typeof deferred<Socket>>;
+let bareConnection: Socket | undefined;
+let connectBareFirst: boolean;
+let manualAuth: boolean;
+let leaveStaged: boolean;
+let rpcPath: string;
+let bootstrap: ReturnType<typeof deferred<Buffer>>;
+let candidates: Socket[];
 let requests: string[];
 let options: Record<string, unknown>;
 let securityOptions: string[];
@@ -36,6 +57,29 @@ let unsuccessfulRemovals: number;
 let loseStart: boolean;
 let containers: object[];
 let sweepConflict: boolean;
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+async function connectCandidate(bytes?: Buffer): Promise<Socket> {
+  const socket = createConnection(rpcPath);
+  candidates.push(socket);
+  socket.on("error", () => {});
+  await once(socket, "connect");
+  if (bytes) socket.write(bytes);
+  return socket;
+}
+
+function wrongCredential(credential: Buffer): Buffer {
+  const wrong = Buffer.from(credential);
+  wrong.writeUInt8(credential.readUInt8() ^ 0xff);
+  return wrong;
+}
 
 function dockerFrame(type: number, value: string): Buffer {
   const bytes = Buffer.from(value);
@@ -51,7 +95,14 @@ beforeEach(async () => {
   await mkdir(packageRoot);
   postgresSocket = join(root, `.pg-${SANDBOX_ID}.5432`);
   requests = [];
-  received = [];
+  worker = undefined;
+  workerReady = deferred<Socket>();
+  bareConnection = undefined;
+  connectBareFirst = false;
+  manualAuth = false;
+  leaveStaged = false;
+  candidates = [];
+  bootstrap = deferred<Buffer>();
   options = {};
   attached = undefined;
   securityOptions = ["name=userns", "name=seccomp,profile=builtin", "name=cgroupns"];
@@ -64,6 +115,12 @@ beforeEach(async () => {
   sweepConflict = false;
   postgres = createSocket();
   postgres.listen(postgresSocket);
+  const lanePath = join(root, "lane.sock");
+  const socketPath = (ownerHeader: unknown) => {
+    const owner = createHash("sha256").update(String(ownerHeader)).digest("hex");
+    const hash = createHash("sha256").update(owner).update(NAME).digest("hex").slice(0, 32);
+    return join(root, `.rpc-${hash}`);
+  };
   daemon = createServer(async (req, res) => {
     const path = req.url?.replace(/^\/v\d+\.\d+/, "") ?? "";
     requests.push(`${req.method} ${path}`);
@@ -99,7 +156,15 @@ beforeEach(async () => {
           }),
         );
       } else if (createWarning.length) res.writeHead(502).end();
-      else res.writeHead(201).end(JSON.stringify({ Id: ID }));
+      else {
+        const staged = socketPath(req.headers["x-capybara-extension-owner"]);
+        if (leaveStaged) rpcPath = staged;
+        else {
+          rpcPath = lanePath;
+          await rename(staged, lanePath);
+        }
+        res.writeHead(201).end(JSON.stringify({ Id: ID }));
+      }
     } else if (req.method === "DELETE") {
       if (unsuccessfulRemovals > 0) {
         unsuccessfulRemovals--;
@@ -115,11 +180,27 @@ beforeEach(async () => {
       res.writeHead(404).end();
     }
   });
-  daemon.on("upgrade", (req, socket, head) => {
+  daemon.on("upgrade", (req, socket) => {
     requests.push(`ATTACH ${req.url ?? ""}`);
     attached = socket;
-    if (head.length) received.push(head);
-    socket.on("data", (bytes: Buffer) => received.push(bytes));
+    socket.once("data", async (credential: Buffer) => {
+      if (manualAuth) {
+        bootstrap.resolve(credential);
+        return;
+      }
+      if (connectBareFirst) {
+        bareConnection = createConnection(lanePath);
+        bareConnection.on("error", () => {});
+        await once(bareConnection, "connect");
+      }
+      const client = createConnection(lanePath);
+      worker = client;
+      client.on("error", () => {});
+      client.once("connect", () => {
+        client.write(credential);
+        workerReady.resolve(client);
+      });
+    });
     const stdout = dockerFrame(1, "hello");
     socket.write("HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n");
     socket.write(stdout.subarray(0, 4));
@@ -134,6 +215,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
   attached?.destroy();
+  worker?.destroy();
+  bareConnection?.destroy();
+  for (const socket of candidates) socket.destroy();
   await Promise.all([
     new Promise<void>((resolve) => daemon.close(() => resolve())),
     new Promise<void>((resolve) => postgres.close(() => resolve())),
@@ -219,14 +303,12 @@ describe("isolated extension OCI runner", () => {
 
   it("uses only private bounded mounts and attach streams, and removes the sandbox once", async () => {
     const running = await start();
-    const [[stdout], [stderr]] = await Promise.all([
-      once(running.output, "data"),
-      once(running.stderr, "data"),
-    ]);
-    expect(Buffer.from(stdout).toString()).toBe("hello");
+    const [stderr] = await once(running.stderr, "data");
+    const child = await workerReady.promise;
     expect(Buffer.from(stderr).toString()).toBe("diagnostic");
+    const request = once(child, "data");
     running.input.write("request");
-    await expect.poll(() => Buffer.concat(received).toString()).toBe("request");
+    expect(Buffer.from((await request)[0]).toString()).toBe("request");
     expect(options).toEqual({
       digest: expect.stringMatching(/^[a-f0-9]{64}$/),
       incarnation: expect.stringMatching(/^[a-f0-9-]{36}$/),
@@ -240,6 +322,199 @@ describe("isolated extension OCI runner", () => {
       `DELETE /containers/${NAME}?force=true&v=true`,
     ]);
   });
+
+  it("authenticates the worker while an earlier bare connection is idle", async () => {
+    connectBareFirst = true;
+    const running = await start();
+    try {
+      const child = await workerReady.promise;
+      expect(bareConnection).toBeDefined();
+      const reply = once(running.output, "data");
+      child.write("reply");
+      expect(Buffer.from((await reply)[0]).toString()).toBe("reply");
+    } finally {
+      await running.close();
+    }
+  });
+
+  it("closes an incorrect credential and still authenticates the worker", async () => {
+    manualAuth = true;
+    const starting = start();
+    const credential = await bootstrap.promise;
+    const wrong = await connectCandidate(wrongCredential(credential));
+    await once(wrong, "close");
+    const child = await connectCandidate(credential);
+    const running = await starting;
+    try {
+      const reply = once(running.output, "data");
+      child.write("authenticated");
+      expect(Buffer.from((await reply)[0]).toString()).toBe("authenticated");
+    } finally {
+      await running.close();
+    }
+  });
+
+  it("closes a partial credential at the authentication deadline and frees its slot", async () => {
+    manualAuth = true;
+    const starting = start();
+    const credential = await bootstrap.promise;
+    const began = performance.now();
+    const partial = await connectCandidate(credential.subarray(0, 31));
+    await once(partial, "close");
+    expect(performance.now() - began).toBeGreaterThanOrEqual(490);
+    await connectCandidate();
+    await connectCandidate(credential);
+    const running = await starting;
+    try {
+      expect(running.output.destroyed).toBe(false);
+    } finally {
+      await running.close();
+    }
+  });
+
+  it("closes other candidates and refuses new connections after authenticating the worker", async () => {
+    manualAuth = true;
+    const starting = start();
+    const credential = await bootstrap.promise;
+    const idle = await connectCandidate();
+    const idleClosed = once(idle, "close");
+    await connectCandidate(credential);
+    const running = await starting;
+    try {
+      await idleClosed;
+      await expect(connectCandidate()).rejects.toMatchObject({ code: "ECONNREFUSED" });
+      expect(running.output.destroyed).toBe(false);
+    } finally {
+      await running.close();
+    }
+  });
+
+  it("fails admission after eight invalid credentials and removes the published socket", async () => {
+    manualAuth = true;
+    leaveStaged = true;
+    const starting = start();
+    const result = starting.catch((error: unknown) => error);
+    const credential = await bootstrap.promise;
+    expect((await lstat(rpcPath)).isSocket()).toBe(true);
+    for (let attempt = 1; attempt <= 8; attempt++) {
+      const candidate = await connectCandidate(wrongCredential(credential));
+      await once(candidate, "close");
+    }
+    await expect(connectCandidate(credential)).rejects.toMatchObject({
+      code: expect.stringMatching(/^(ECONNREFUSED|ENOENT)$/),
+    });
+    expect(await result).toMatchObject({
+      message: expect.stringContaining("too many authentication attempts"),
+    });
+    await expect(lstat(rpcPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("reclaims its own stale private socket scratch on startup", async () => {
+    const old = join(root, ".rpc-tmp-Ab0123");
+    const fresh = join(root, ".rpc-tmp-Cd4567");
+    await Promise.all([old, fresh].map((path) => mkdir(path, { mode: 0o700 })));
+    const listeners = [old, fresh].map((path) => createSocket().listen(join(path, "s")));
+    try {
+      await Promise.all(listeners.map((server) => once(server, "listening")));
+      const past = new Date(0);
+      await Promise.all([old, join(old, "s")].map((path) => utimes(path, past, past)));
+      const running = await start();
+      await running.close();
+      await expect(lstat(old)).rejects.toMatchObject({ code: "ENOENT" });
+      expect((await lstat(join(fresh, "s"))).isSocket()).toBe(true);
+    } finally {
+      for (const server of listeners) server.close();
+    }
+  });
+
+  it("removes only stale RPC stage sockets with valid names", async () => {
+    const stage = join(root, "stage");
+    await Promise.all([mkdir(stage), mkdir(join(root, "binds"))]);
+    const old = join(stage, `.rpc-${"a".repeat(32)}`);
+    const fresh = join(stage, `.rpc-${"b".repeat(32)}`);
+    const regular = join(stage, `.rpc-${"c".repeat(32)}`);
+    const alias = join(stage, `.rpc-${"d".repeat(32)}`);
+    const malformed = join(stage, ".rpc-unrelated");
+    const listeners = [old, fresh, malformed].map((path) => createSocket().listen(path));
+    try {
+      await Promise.all(listeners.map((server) => once(server, "listening")));
+      const past = new Date(0);
+      await writeFile(regular, "preserve");
+      await symlink(malformed, alias);
+      await Promise.all([old, regular, malformed].map((path) => utimes(path, past, past)));
+      await new EngineVaults(root, 10).recover(new Set());
+      await expect(lstat(old)).rejects.toMatchObject({ code: "ENOENT" });
+      expect((await lstat(fresh)).isSocket()).toBe(true);
+      expect((await lstat(malformed)).isSocket()).toBe(true);
+      expect((await lstat(regular)).isFile()).toBe(true);
+      expect((await lstat(alias)).isSymbolicLink()).toBe(true);
+    } finally {
+      for (const server of listeners) server.close();
+    }
+  });
+
+  it("pipelines unary calls up to the lane limit and returns binary replies out of order", async () => {
+    const running = await start();
+    const child = await workerReady.promise;
+    const inFlight = 8;
+    const calls = Array.from({ length: inFlight }, () => deferred<RpcByteChunk>());
+    const admitted = deferred<void>();
+    let dispatched = 0;
+    const remote = new IsolatedRpcPeer(child, child, {
+      handle: (_method, payload) => {
+        if (++dispatched === inFlight) admitted.resolve();
+        return calls[Number(payload)]?.promise;
+      },
+    });
+    const peer = new IsolatedRpcPeer(running.output, running.input, { limits: { inFlight } });
+    try {
+      const replies = calls.map((_call, index) => peer.call("test.lane", index));
+      await admitted.promise;
+      await expect(peer.call("test.lane", inFlight)).rejects.toMatchObject({ code: "overloaded" });
+      for (let index = inFlight - 1; index >= 0; index--) {
+        const reply = new RpcByteChunk({ index }, Uint8Array.of(index));
+        calls[index]?.resolve(reply);
+        await expect(replies[index]).resolves.toMatchObject({
+          metadata: { index },
+          bytes: Buffer.from([index]),
+        });
+      }
+    } finally {
+      peer.close();
+      remote.close();
+      await running.close();
+    }
+  });
+
+  it.each(["socket", "attach"])(
+    "fails pending RPC and cancels the handler when the %s closes",
+    async (channel) => {
+      const running = await start();
+      const child = await workerReady.promise;
+      const admitted = deferred<AbortSignal>();
+      const remote = new IsolatedRpcPeer(child, child, {
+        handle: (_method, _payload, signal) => {
+          admitted.resolve(signal);
+          return once(signal, "abort");
+        },
+      });
+      const peer = new IsolatedRpcPeer(running.output, running.input);
+      try {
+        const reply = peer.call("test.pending", null);
+        const rejected = expect(reply).rejects.toMatchObject({ code: "closed" });
+        const signal = await admitted.promise;
+        const cancellation = once(signal, "abort");
+        (channel === "socket" ? child : attached)?.destroy();
+        await Promise.all([rejected, cancellation, running.exited]);
+        expect(peer.closed).toBe(true);
+        expect(remote.closed).toBe(true);
+      } finally {
+        remote.close();
+        peer.close();
+        await running.close();
+      }
+    },
+  );
 
   it("rejects package trees that contain an unreviewed service socket", async () => {
     const service = createSocket().listen(join(packageRoot, "service.sock"));

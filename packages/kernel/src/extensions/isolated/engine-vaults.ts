@@ -4,6 +4,7 @@ import { protectedBind, protectedStage } from "./engine-binds.js";
 import {
   CONTAINER_ID,
   EXTENSION_ENGINE_REQUEST_TIMEOUT_MS,
+  RPC_STAGE_NAME,
   SANDBOX_NAME,
 } from "./engine-policy.js";
 
@@ -69,6 +70,13 @@ export class EngineVaults {
     }
     const expired: string[] = [];
     for (const name of await readdir(staging)) {
+      if (RPC_STAGE_NAME.test(name)) {
+        const path = join(staging, name);
+        const stat = await lstat(path).catch(unlessMissing);
+        if (stat?.isSocket() && stat.nlink === 1 && stat.mtimeMs < now - STAGED_ARCHIVE_MAX_AGE_MS)
+          await unlink(path).catch(unlessMissing);
+        continue;
+      }
       if (!name.endsWith(".tgz")) continue;
       const sandbox = name.slice(0, -4);
       if (!SANDBOX_NAME.test(sandbox)) continue;
