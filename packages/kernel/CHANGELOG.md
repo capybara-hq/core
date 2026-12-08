@@ -1,5 +1,39 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.159
+
+### Minor Changes
+
+- 9175109: Schedule isolated extension calls by organization, principal and conversation on each replica. Bound queue waits and return a retry hint when serving capacity is exhausted.
+
+### Patch Changes
+
+- e00581b: Allow standalone client styles without an extension process. Add browser realm declarations for
+  executable client entries, and warn when a declaration is missing during the release train. Organization uploads can decorate a bounded workspace accent.
+- 0f826de: Let isolated extension database connections finish checked-out work before rotating them. Use a live waiting invocation to authorize replacement connections.
+- d67284f: Review member identity fields and personal connector credential use independently. Bind personal
+  OAuth links to their approved destination, require reconnect when the binding is missing, and audit
+  delegated use without storing credential values.
+- 78b2c0f: Count plugin log calls suppressed during isolated web search without including their content.
+- ecd02de: Add scoped isolation codecs for directory paging, web search, and file preview rendering. Directory
+  and web search configuration probes can return a promise. Incomplete directory scans preserve
+  unseen members, and isolated preview reads are limited to the selected file's declared size.
+- a312fd7: Preserve the original RPC error code in deadline diagnostics and document the trigger subject link namespace.
+- 2fd034f: Revalidate incomplete bootstrap publisher proof using alternate npm cache keys on retries, and report registry cache headers when the attestation counts fail.
+- 21574c4: Add reviewed, invocation-scoped placement of configuration credentials for isolated directory and
+  web search providers, including credential exchange. The kernel retains credentials and derived
+  tokens and revokes their use through the grant epoch.
+- 621b494: Let isolated extensions present an opaque reference for a single Bearer request to a reviewed HTTPS origin. The existing secrets permission grants writes. Reading a named organization secret as plaintext requires a separate reviewed permission.
+- 3dc35f0: Add single-response extension codecs and preserve invocation deadlines across isolated lane admission and dispatch. Export the brokered push, trigger visibility, context, and usage counter types, and exercise asynchronous push coverage in conformance tests.
+- Updated dependencies [e00581b]
+- Updated dependencies [d67284f]
+- Updated dependencies [ecd02de]
+- Updated dependencies [a312fd7]
+- Updated dependencies [21574c4]
+- Updated dependencies [621b494]
+- Updated dependencies [3dc35f0]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.110
+
 ## 0.1.0-rc.158
 
 ### Patch Changes

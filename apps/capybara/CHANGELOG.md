@@ -1,5 +1,26 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.187
+
+### Patch Changes
+
+- 21574c4: Add reviewed, invocation-scoped placement of configuration credentials for isolated directory and
+  web search providers, including credential exchange. The kernel retains credentials and derived
+  tokens and revokes their use through the grant epoch.
+- 328f6ec: Let the sidebar navigation scroll on short windows, so the admin console's last items and the account row stay reachable.
+- Updated dependencies [e00581b]
+- Updated dependencies [0f826de]
+- Updated dependencies [d67284f]
+- Updated dependencies [9175109]
+- Updated dependencies [78b2c0f]
+- Updated dependencies [ecd02de]
+- Updated dependencies [a312fd7]
+- Updated dependencies [2fd034f]
+- Updated dependencies [21574c4]
+- Updated dependencies [621b494]
+- Updated dependencies [3dc35f0]
+  - @capybara-hq/kernel@0.1.0-rc.159
+
 ## 0.1.0-rc.186
 
 ### Patch Changes

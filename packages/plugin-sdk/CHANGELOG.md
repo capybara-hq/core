@@ -1,5 +1,27 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.110
+
+### Minor Changes
+
+- e00581b: Allow standalone client styles without an extension process. Add browser realm declarations for
+  executable client entries, and warn when a declaration is missing during the release train. Organization uploads can decorate a bounded workspace accent.
+- d67284f: Review member identity fields and personal connector credential use independently. Bind personal
+  OAuth links to their approved destination, require reconnect when the binding is missing, and audit
+  delegated use without storing credential values.
+
+### Patch Changes
+
+- ecd02de: Add scoped isolation codecs for directory paging, web search, and file preview rendering. Directory
+  and web search configuration probes can return a promise. Incomplete directory scans preserve
+  unseen members, and isolated preview reads are limited to the selected file's declared size.
+- a312fd7: Preserve the original RPC error code in deadline diagnostics and document the trigger subject link namespace.
+- 21574c4: Add reviewed, invocation-scoped placement of configuration credentials for isolated directory and
+  web search providers, including credential exchange. The kernel retains credentials and derived
+  tokens and revokes their use through the grant epoch.
+- 621b494: Let isolated extensions present an opaque reference for a single Bearer request to a reviewed HTTPS origin. The existing secrets permission grants writes. Reading a named organization secret as plaintext requires a separate reviewed permission.
+- 3dc35f0: Add single-response extension codecs and preserve invocation deadlines across isolated lane admission and dispatch. Export the brokered push, trigger visibility, context, and usage counter types, and exercise asynchronous push coverage in conformance tests.
+
 ## 0.1.0-rc.109
 
 ### Patch Changes

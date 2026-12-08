@@ -1,5 +1,26 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.66
+
+### Patch Changes
+
+- 9175109: Report the isolated fair queue stage timings, principal cap and control comparison in the isolation load harness.
+- 3dc35f0: Add single-response extension codecs and preserve invocation deadlines across isolated lane admission and dispatch. Export the brokered push, trigger visibility, context, and usage counter types, and exercise asynchronous push coverage in conformance tests.
+- Updated dependencies [e00581b]
+- Updated dependencies [0f826de]
+- Updated dependencies [d67284f]
+- Updated dependencies [9175109]
+- Updated dependencies [78b2c0f]
+- Updated dependencies [ecd02de]
+- Updated dependencies [a312fd7]
+- Updated dependencies [2fd034f]
+- Updated dependencies [21574c4]
+- Updated dependencies [621b494]
+- Updated dependencies [3dc35f0]
+  - @capybara-hq/kernel@0.1.0-rc.159
+  - @capybara-hq/plugin-sdk@0.1.0-rc.110
+  - @capybara-hq/plugin-tools@0.1.0-rc.40
+
 ## 0.1.0-rc.65
 
 ### Patch Changes
