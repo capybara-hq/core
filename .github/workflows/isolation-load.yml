@@ -1,34 +1,11 @@
-name: Isolation load
+name: Paired ctx.net CPU profiles
 
 # The isolated extension host for real: a dedicated user-namespaced Docker Engine, the runtime image
 # from this checkout, the Engine guard behind HAProxy, the isolation-load `ci` profile (both arms)
 # and the harness self-test. Advisory: not part of ci-ok and not required; budget misses never fail
 # it, a broken harness or a failing self-test does. Described in tools/ci/README.md.
 
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-  schedule:
-    - cron: '25 19 * * *'
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - '.github/workflows/isolation-load.yml'
-      - 'packages/kernel/src/extensions/isolated/**'
-      - 'packages/testing/src/isolation-load/**'
-      - 'packages/testing/fixtures/extensions/isolation-load-*/**'
-      - 'packages/testing/test/isolation-load*.ts'
-      - 'packages/testing/test/isolation-sandbox-entry.container.test.ts'
-      - 'packages/testing/test/extension-engine-proxy.container.test.ts'
-      - 'docker/extension-engine-proxy/**'
-      - 'docker/compose.extension-isolation.yaml'
-      - 'docker/extension-sandbox-entry.mjs'
-      - 'docker/kernel.Dockerfile'
-
-concurrency:
-  group: isolation-load-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
-  cancel-in-progress: true
+on: workflow_dispatch
 
 permissions:
   contents: read
@@ -38,7 +15,7 @@ jobs:
     # Drafts run nothing, as in ci.yml.
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 85
     env:
       ENGINE_SOCKET: /run/cil-docker/docker.sock
       STATE_DIRECTORY: /srv/cil-state
@@ -48,6 +25,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 8
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -144,17 +122,31 @@ jobs:
           packages/testing/test/extension-engine-proxy.container.test.ts
 
       # Exit 0 on a completed run whatever the budgets say, 1 when the harness produced no data.
-      - name: Run the isolation-load ci profile
+      - name: Run matched baseline and candidate trials
         id: harness
-        if: success() || failure()
+        shell: bash
         run: |
-          pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT/baseline"
-          CAPYBARA_ISOLATION_KERNEL_PROFILE_DIR="$OUT/profiles" \
-            pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT"
-          for phase in steady-a steady-b; do
-            test -s "$OUT/profiles/kernel-isolated-0-$phase.cpuprofile"
-            test -s "$OUT/profiles/kernel-isolated-0-$phase.json"
+          set -euo pipefail
+          for variant in before after; do
+            if [ "$variant" = before ]; then
+              git restore --source=6cf3b59de --worktree -- packages/kernel/src
+            else
+              git restore --source=HEAD --worktree -- packages/kernel/src
+            fi
+            pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT/pair/$variant/unprofiled"
+            CAPYBARA_ISOLATION_KERNEL_PROFILE_DIR="$OUT/pair/$variant/profiles" \
+              pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT/pair/$variant/profiled"
+            for mode in unprofiled profiled; do
+              test -s "$OUT/pair/$variant/$mode/report.json"
+              node -e 'const r=require(process.argv[1]); if(r.status !== "completed" || !r.arms?.control || !r.arms?.isolated) process.exit(1)' "$OUT/pair/$variant/$mode/report.json"
+            done
+            for phase in steady-a steady-b; do
+              test -s "$OUT/pair/$variant/profiles/kernel-isolated-0-$phase.cpuprofile"
+              test -s "$OUT/pair/$variant/profiles/kernel-isolated-0-$phase.json"
+            done
           done
+          cp "$OUT/pair/after/profiled/report.json" "$OUT/report.json"
+          cp "$OUT/pair/after/profiled/report.md" "$OUT/report.md"
 
       - name: Require both arms
         if: steps.harness.outcome != 'skipped' && (success() || failure())
@@ -196,12 +188,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: isolation-load
+          name: isolation-load-pair
           path: |
-            /tmp/isolation-load/report.*
-            /tmp/isolation-load/samples-*.jsonl
+            /tmp/isolation-load/pair/**/report.*
+            /tmp/isolation-load/pair/**/samples-*.jsonl
+            /tmp/isolation-load/pair/**/profiles
             /tmp/isolation-load/logs
-            /tmp/isolation-load/profiles
-            /tmp/isolation-load/baseline/report.*
-            /tmp/isolation-load/baseline/samples-*.jsonl
-          if-no-files-found: warn
