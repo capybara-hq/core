@@ -152,13 +152,17 @@ export function startMonitor(opts: {
     if (list.status !== 200) return;
     const containers = JSON.parse(list.body) as {
       Id: string;
-      Labels: Record<string, string>;
+      Names: string[];
     }[];
     counts.push(containers.length);
     let bytes = 0;
     let cores = 0;
-    for (const { Id, Labels } of containers) {
-      const laneId = Labels?.["com.capybara.extension-sandbox.owner"];
+    for (const { Id, Names } of containers) {
+      // The owner label identifies the supervisor incarnation. The engine
+      // container name carries the lane ID assigned by that supervisor.
+      const laneId = Names?.find((name) => name.startsWith("/capybara-extension-"))?.slice(
+        "/capybara-extension-".length,
+      );
       if (laneId && opts.connectorLanes?.has(laneId)) await sampleCfs(socket, Id, laneId);
       const stats = await engineGet(socket, `/containers/${Id}/stats?stream=false&one-shot=true`);
       if (stats.status !== 200) continue;
