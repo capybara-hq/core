@@ -24,7 +24,8 @@ afterAll(async () => {
 it("scrapes every isolation metric under its §7 name", async () => {
   const observer = new IsolationObserver("fixture", "a".repeat(64), () => "other");
   const call = { laneClass: "standard", mode: "org", role: "api", orgId: "org-a" } as const;
-  observer.queued(call, 0.001);
+  observer.queued(call, 0.001, "fast");
+  observer.pgAcquire(call, [0.004, 0.035]);
   observer.overhead(call, 0.002, false);
   observer.laneStarted(call, "demand", 0.5);
   observer.laneExited(call, "idle_reap");
@@ -60,6 +61,7 @@ it("scrapes every isolation metric under its §7 name", async () => {
       "capybara_isolation_lane_starts_total",
       "capybara_isolation_lane_utilization",
       "capybara_isolation_lanes",
+      "capybara_isolation_pg_acquire_seconds",
       "capybara_isolation_queue_seconds",
       "capybara_isolation_rejections_total",
       "capybara_isolation_search_logs_suppressed_total",
@@ -70,6 +72,8 @@ it("scrapes every isolation metric under its §7 name", async () => {
       /capybara_isolation_search_logs_suppressed_total\{[^}]*plugin="fixture"[^}]*\} 2/,
     );
     expect(text).toContain('capybara_isolation_queue_seconds_bucket{plugin="fixture"');
+    expect(text).toContain('admission_path="fast"');
+    expect(text).toMatch(/capybara_isolation_pg_acquire_seconds_count\{[^}]*\} 2/);
     expect(text).toMatch(/capybara_isolation_lane_exits_total\{[^}]*reason="idle_reap"[^}]*\} 1/);
   } finally {
     stopLanes();

@@ -2,6 +2,7 @@ import pg from "pg";
 import { now } from "./clock.js";
 import { engineGet } from "./environment.js";
 import type { HostSnapshot, MetricPoint } from "./host-metrics.js";
+import { createLaneCpuSampler, type LaneCpuSample } from "./lane-cpu.js";
 
 /**
  * Resource sampling during one arm, once a second: process CPU and memory, the PostgreSQL backends
@@ -22,6 +23,7 @@ export interface MonitorResult {
   };
   /** Snapshots of the isolated host's metrics, one per tick and one at stop. */
   host: HostSnapshot[];
+  laneCpu?: LaneCpuSample[];
 }
 
 const SANDBOX_FILTER = encodeURIComponent(
@@ -51,6 +53,8 @@ export function startMonitor(opts: {
   const memory: number[] = [];
   const cpu: number[] = [];
   const host: HostSnapshot[] = [];
+  const laneCpu: LaneCpuSample[] = [];
+  const sampleLaneCpu = opts.engineSocket ? createLaneCpuSampler(opts.engineSocket) : undefined;
   const previousCpu = new Map<string, { at: number; usage: number }>();
   const client = new pg.Client({ connectionString: opts.adminUrl });
   const connected = client.connect().then(
@@ -62,7 +66,12 @@ export function startMonitor(opts: {
   const sampleEngine = async (socket: string) => {
     const list = await engineGet(socket, `/containers/json?filters=${SANDBOX_FILTER}`);
     if (list.status !== 200) return;
-    const containers = JSON.parse(list.body) as { Id: string }[];
+    const containers = JSON.parse(list.body) as { Id: string; Names?: string[] }[];
+    if (sampleLaneCpu) {
+      for (const sample of await Promise.all(containers.map(sampleLaneCpu))) {
+        if (sample) laneCpu.push(sample);
+      }
+    }
     counts.push(containers.length);
     let bytes = 0;
     let cores = 0;
@@ -145,6 +154,7 @@ export function startMonitor(opts: {
           },
         }),
         host,
+        ...(laneCpu.length > 0 && { laneCpu }),
       };
     },
   };

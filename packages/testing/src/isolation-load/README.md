@@ -108,8 +108,10 @@ report says so under "How this was measured".
 
 Budgets (D3): warm p95 ≤ 5 ms and p99 ≤ 10 ms, cold p95 ≤ 20 ms and p99 ≤ 40 ms, zero rejections,
 the heavy principal raising other members' p95 by at most 20%, revocation on the sibling replica
-within 5 s. Also reported: cold-wait ≤ 0.1%, lane start p95 ≤ 1.5 s and p99 ≤ 3 s, model time to
-first delta ≤ 10 ms added and throughput loss ≤ 5%. Each gets PASS, MISS or SKIPPED with a note.
+within 5 s. The absolute fairness budget is marked `invalid: host/harness saturated` when the in-process
+control rise exceeds 20%. The report still includes both arms' end-to-end p95 and rise. Also reported: cold-wait ≤ 0.1%, lane start p95 ≤ 1.5 s
+and p99 ≤ 3 s, model time to first delta ≤ 10 ms added and throughput loss ≤ 5%. All other
+budgets get PASS, MISS or SKIPPED with a note.
 
 ### Sibling-replica revocation
 
@@ -127,7 +129,7 @@ warm call or an epoch that did not move is a broken harness (exit 1), not a miss
 
 Profiles are data (`profile.ts` validates them with zod), in `profiles/`:
 
-- **`ci`**: 2 replicas, one 1k-member org plus one heavy principal (concurrency 8), 5 minutes
+- **`ci`**: 2 replicas, one 1k-member org plus one heavy principal (concurrency 12 on one replica), 5 minutes
   steady per arm, 40 cold bursts of 8 (today's limit is 8 preflights per org and extension).
   It runs on Linux runners with the isolation profile: the advisory `isolation-load` workflow
   (`.github/workflows/isolation-load.yml`, plan task 1.4g) runs it on ubuntu-24.04 with a dedicated
@@ -137,3 +139,16 @@ Profiles are data (`profile.ts` validates them with zod), in `profiles/`:
   upgrade and a revision cutover. Its shape is validated, but running it throws "not implemented
   (task 4.1e/4.3a)". Its runner (multiple orgs, replica sweeps, burst, scenarios) and the manual
   workflow (4.1f) come with those tasks.
+
+The fairness report includes baseline and loaded member admission and dispatch timings on the
+replica carrying the heavy connector calls. It also records child-reported PostgreSQL acquisition
+time by lane as untrusted telemetry and separates the host's direct and queued admission histograms. Linux runners with a readable
+cgroup v2 collect each sandbox lane's CPU use and throttled periods. These diagnostics leave the
+end-to-end member p95 calculation and the offered workload unchanged.
+
+The 2.2a acceptance section checks that the heavy principal reaches its configured in-flight cap
+and records connector deferrals. The member p95 increase for each local scheduling stage (fair
+queue wait and reservation to send) must stay within 1 ms or 20% of that stage's baseline,
+whichever is greater. The isolated end-to-end rise must exceed the in-process rise by at most
+20 percentage points on two runs of the same commit. The absolute 20% result is recorded on the
+2.7a reference host, with the hard gate at 4.3b.

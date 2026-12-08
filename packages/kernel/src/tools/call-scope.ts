@@ -24,6 +24,9 @@ export interface CallFacts {
   rootConversationId: string;
   /** An unattended run (an automation): nobody is there to answer an ask. */
   unattended: boolean;
+  /** Absolute deadline of the tool dispatch on the monotonic clock. */
+  deadlineAt?: number;
+
   agentVersion: number;
   conversationKind?: ConversationKindForHooks;
   /** A sub-agent's call: its parent run (hooks and the review's usage). */

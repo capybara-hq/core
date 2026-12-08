@@ -41,6 +41,7 @@ import { createRedactor } from "../../log.js";
 import { logContext } from "../../log-context.js";
 import { packagePath } from "../../packages/tgz.js";
 import { toolCallDeadlines } from "../../tools/call-deadline.js";
+import { callScopeOf } from "../../tools/call-scope.js";
 import {
   assertIsolatedSection,
   assertIsolatedToolSchema,
@@ -86,6 +87,7 @@ import {
 } from "./codecs/trigger-source.js";
 import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
+import type { OrgAdmissionPolicy } from "./fair-queue.js";
 import { IsolatedDbCredential, refusalWarnings } from "./gate-credential.js";
 import {
   type Invocation,
@@ -370,6 +372,7 @@ interface RevisionOptions {
   /** Supplied by the push egress broker once scoped reference injection is available. */
   pushBroker?: PushCodecBroker;
   authorize: (orgId?: string) => Promise<IsolatedInvocationGrant | undefined>;
+  readOrgAdmissionPolicy?: ((orgId: string) => Promise<OrgAdmissionPolicy | undefined>) | undefined;
   effective: (
     orgId: string,
   ) => Promise<{ ok: boolean; config?: unknown; source?: "platform" | "copy" }>;
@@ -528,6 +531,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             manifest,
             revision: options.revision,
             pushBroker: options.pushBroker,
+            readOrgAdmissionPolicy: options.readOrgAdmissionPolicy,
             deploymentSchema: config?.deployment,
           },
         );
@@ -581,7 +585,8 @@ async function bind(
     revision,
     pushBroker,
     deploymentSchema,
-  }: Pick<RevisionOptions, "manifest" | "revision"> & {
+    readOrgAdmissionPolicy,
+  }: Pick<RevisionOptions, "manifest" | "revision" | "readOrgAdmissionPolicy"> & {
     pushBroker: PushCodecBroker | undefined;
     deploymentSchema: z.core.$ZodType | undefined;
   },
@@ -604,11 +609,13 @@ async function bind(
     {
       setupCheck = false,
       toolCall,
+      dispatchCall = toolCall,
       orgIngress = false,
       codecCall,
     }: {
       setupCheck?: boolean;
       toolCall?: ToolCallContext;
+      dispatchCall?: ToolCallContext;
       orgIngress?: boolean;
       codecCall?: CodecCall;
     } = {},
@@ -640,6 +647,7 @@ async function bind(
     if (codecCall && (!method || (!codecCall.deployment && orgId === undefined))) {
       throw new IsolatedRpcError("refused");
     }
+    const facts = dispatchCall && callScopeOf(dispatchCall)?.facts;
     const codec = method
       ? new CodecInvocation<unknown, unknown>(
           { invocation: randomUUID(), mode, orgId, role, revision },
@@ -647,6 +655,7 @@ async function bind(
             maxTimeoutMs: method.maxTimeoutMs,
             parentDeadline: Math.min(
               codecCall?.deadline ?? Infinity,
+              facts?.deadlineAt ?? Infinity,
               receivedAt + CODEC_RPC_CEILING_MS,
             ),
             maxReferences: codecCall?.credentialOperation ? 16 : 1,
@@ -672,6 +681,7 @@ async function bind(
       }
       let config = meta.config;
       let credentialConfig: CredentialConfig | undefined;
+      let orgAdmissionPolicy: OrgAdmissionPolicy | undefined;
       let grant: IsolatedInvocationGrant | undefined;
       try {
         if (codecCall?.credentialOperation && orgId !== undefined) {
@@ -699,6 +709,14 @@ async function bind(
           config = resolved.config;
         }
         grant = await authorize(orgId);
+        if (grant && orgId !== undefined && !setupCheck && !grant.signal.aborted) {
+          // Keep the lookup in the bounded preflight. The scheduler only sees the resolved policy.
+          try {
+            orgAdmissionPolicy = await readOrgAdmissionPolicy?.(orgId);
+          } catch {
+            // An unavailable capacity store leaves the preset in effect for this call.
+          }
+        }
       } finally {
         releaseAdmission();
       }
@@ -706,7 +724,16 @@ async function bind(
       try {
         codec?.remainingMs();
         const signal = meta.signal ? AbortSignal.any([grant.signal, meta.signal]) : grant.signal;
+        // Scheduling identity comes only from trusted tool dispatch metadata. Callback
+        // arguments and child frames cannot choose the account or root conversation bucket.
         const scope: Invocation = {
+          admission: dispatchCall && {
+            accountId: facts?.unattended ? dispatchCall.ownerAccountId : dispatchCall.accountId,
+            conversationId: dispatchCall.rootConversationId,
+          },
+          deadline: codec?.deadline ?? facts?.deadlineAt,
+          diagnosticCallId: dispatchCall?.callId,
+          orgAdmissionPolicy,
           orgId,
           role,
           mode: setupCheck ? "setupCheck" : mode,
@@ -716,7 +743,7 @@ async function bind(
           toolCall,
           receivedAt,
           grantChecked: grant.checked === true,
-          ...(codec && { codec, deadline: codec.deadline }),
+          ...(codec && { codec }),
           ...(codecCall?.providerProbe && { providerProbe: true }),
           ...(codecCall?.privateSearch && { privateSearch: true }),
         };
@@ -745,7 +772,7 @@ async function bind(
         send(id, [input, serializable(meta)], meta, { toolCall: meta });
       const watchId = descriptor.watchId;
       const watch: ToolWatcher | undefined = watchId
-        ? (meta) => send(watchId, [serializable(meta)], meta)
+        ? (meta) => send(watchId, [serializable(meta)], meta, { dispatchCall: meta })
         : undefined;
       ctx.tools.register(descriptor.spec, handler, watch && { watch });
       break;

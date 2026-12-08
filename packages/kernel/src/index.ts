@@ -263,6 +263,13 @@ export {
   deploymentConfigIsolatable,
   isolatedDeploymentSchema,
 } from "./extensions/isolated/admission.js";
+// Isolation load harness only. These diagnostics have no API stability guarantee.
+export {
+  ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
+  ISOLATED_SERVING_DIAGNOSTICS,
+  type IsolatedPgAcquireDiagnostic,
+  type IsolatedServingDiagnostic,
+} from "./extensions/isolated/diagnostics.js";
 export {
   ExtensionLifecycle,
   PLUGINS_RECONCILE_JOB,

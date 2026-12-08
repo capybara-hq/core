@@ -5074,6 +5074,8 @@ export class ToolPipeline {
         }
         config = { config: gate.config };
       }
+      const deadlineAt =
+        performance.now() + Math.min(timeoutMs, (ctx.deadline ?? Infinity) - Date.now());
       const r = await this.bounded(
         ctx.signal,
         async (signal) => {
@@ -5086,6 +5088,7 @@ export class ToolPipeline {
             step: ctx.step,
             rootConversationId,
             unattended: ctx.unattended != null,
+            deadlineAt,
             agentVersion: ctx.agentVersion,
             ...(ctx.conversationKind !== undefined && { conversationKind: ctx.conversationKind }),
             ...(ctx.parent !== undefined && {

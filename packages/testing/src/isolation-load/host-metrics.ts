@@ -102,6 +102,7 @@ export interface BucketSummary {
 export interface HostMetricsReport {
   /** Admission wait (`capybara.isolation.queue_seconds`), all lane groups. */
   queue: BucketSummary;
+  queueByPath: { fast: BucketSummary; queued: BucketSummary };
   /** Kernel-side time before the frame reaches the lane (`call_overhead_seconds`). */
   overhead: { warm: BucketSummary; cold: BucketSummary };
   /**
@@ -213,6 +214,20 @@ export function bucketSummary(value: HistogramValue): BucketSummary {
   };
 }
 
+/** Number of calls to one plugin deferred by the principal cap in this window. */
+export function principalDeferrals(
+  snapshots: readonly HostSnapshot[],
+  window: { start: number; end: number },
+  plugin: string,
+): number | null {
+  const inside = snapshots.filter(({ at }) => at >= window.start && at <= window.end);
+  const first = inside[0];
+  const last = inside.at(-1);
+  if (!first || !last || first === last) return null;
+  const name = "capybara.isolation.principal_deferrals";
+  return sumOf(last.points, name, { plugin }) - sumOf(first.points, name, { plugin });
+}
+
 /** The window's view of the host metrics, or undefined when no snapshot falls inside it. */
 export function hostMetricsReport(
   snapshots: readonly HostSnapshot[],
@@ -291,6 +306,10 @@ export function hostMetricsReport(
   }
   return {
     queue,
+    queueByPath: {
+      fast: hist("capybara.isolation.queue_seconds", { admission_path: "fast" }),
+      queued: hist("capybara.isolation.queue_seconds", { admission_path: "queued" }),
+    },
     overhead: {
       warm: hist("capybara.isolation.call_overhead_seconds", { temperature: "warm" }),
       cold: hist("capybara.isolation.call_overhead_seconds", { temperature: "cold" }),

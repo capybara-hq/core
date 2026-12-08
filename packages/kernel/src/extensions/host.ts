@@ -161,6 +161,7 @@ import {
   type IsolatedRevocation,
   readIsolatedGrant,
 } from "./isolated/authorization.js";
+import { CapacityOverrides } from "./isolated/capacity-overrides.js";
 import {
   readConfiguredExtensionPackage,
   stageConfiguredExtensionPackage,
@@ -1162,6 +1163,9 @@ export class ExtensionHost {
     @Optional()
     @Inject(RevisionReviews)
     private readonly revisionReviews?: Pick<RevisionReviews, "autoGrant">,
+    @Optional()
+    @Inject(CapacityOverrides)
+    private readonly capacityOverrides?: Pick<CapacityOverrides, "readFor">,
   ) {
     const c = config.get();
     this.hooks = new HookRegistry({
@@ -3787,6 +3791,13 @@ export class ExtensionHost {
           runtimeUrl: this.config.get().db.url,
           signal: AbortSignal.any([this.abort.signal, authority.signal]),
           quota,
+          readOrgAdmissionPolicy: async (orgId) => {
+            const result = await this.capacityOverrides?.readFor(name, orgId);
+            if (result?.org) {
+              const { weight, maxShare } = result.org;
+              return { weight, maxShare };
+            }
+          },
           onLanes: (value) => {
             lanes = value;
           },

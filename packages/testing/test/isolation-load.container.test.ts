@@ -82,7 +82,17 @@ function expectShape(report: IsolationLoadReport) {
   expect(report).toMatchObject({ harness: "isolation-load", version: 1, profile: "ci" });
   expect(report.status).toBe("completed");
   expect(report.budgets.map((b) => b.id)).toEqual(BUDGET_IDS);
-  for (const budget of report.budgets) expect(["PASS", "MISS", "SKIPPED"]).toContain(budget.status);
+  for (const budget of report.budgets) {
+    if (
+      budget.id === "heavy-principal" &&
+      report.arms.isolated &&
+      (report.arms.control?.fairness.rise ?? 0) > 0.2
+    ) {
+      expect(budget.status).toBe("invalid: host/harness saturated");
+    } else {
+      expect(["PASS", "MISS", "SKIPPED"]).toContain(budget.status);
+    }
+  }
   const control = report.arms.control;
   expect(control?.samples.ok).toBeGreaterThan(0);
   for (const workload of ["model", "channel", "connector"] as const) {
