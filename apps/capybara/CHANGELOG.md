@@ -1,5 +1,27 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.186
+
+### Patch Changes
+
+- 7f8bbed: Retire the capability page prototypes and update documentation and model setup links to the current navigation.
+- 5cf4de3: Activate capability and marketplace navigation, preserve old links, and keep model setup and extension filtering available in the new surfaces.
+- c9b9cc6: Add organization capability pages, scoped extension inventory, an imported-package marketplace, and directory sync in Members. Expose saved trigger-source preferences and platform pauses to organization administrators.
+- a5fa5ac: Add the opt-in counter usage reporting contract and an organization-scoped report for super admins. Extension counters are reported separately from platform billing totals.
+  
+  Add fixtures for counter reporting and trusted placement. Plugin checks now recognize that reporting receives the organization’s effective configuration.
+- Updated dependencies [7f8bbed]
+- Updated dependencies [df0c3e6]
+- Updated dependencies [067c0e1]
+- Updated dependencies [aee736c]
+- Updated dependencies [7fa911a]
+- Updated dependencies [c3eb2bb]
+- Updated dependencies [c9b9cc6]
+- Updated dependencies [a0a0f91]
+- Updated dependencies [92c2cb0]
+- Updated dependencies [a5fa5ac]
+  - @capybara-hq/kernel@0.1.0-rc.158
+
 ## 0.1.0-rc.185
 
 ### Patch Changes

@@ -1,5 +1,26 @@
 # @capybara-hq/plugin-tools
 
+## 0.1.0-rc.39
+
+### Patch Changes
+
+- a5fa5ac: Add the opt-in counter usage reporting contract and an organization-scoped report for super admins. Extension counters are reported separately from platform billing totals.
+  
+  Add fixtures for counter reporting and trusted placement. Plugin checks now recognize that reporting receives the organization’s effective configuration.
+- Updated dependencies [7f8bbed]
+- Updated dependencies [df0c3e6]
+- Updated dependencies [067c0e1]
+- Updated dependencies [aee736c]
+- Updated dependencies [7fa911a]
+- Updated dependencies [c3eb2bb]
+- Updated dependencies [c9b9cc6]
+- Updated dependencies [a0a0f91]
+- Updated dependencies [92c2cb0]
+- Updated dependencies [a5fa5ac]
+- Updated dependencies [92c2cb0]
+  - @capybara-hq/kernel@0.1.0-rc.158
+  - @capybara-hq/plugin-sdk@0.1.0-rc.109
+
 ## 0.1.0-rc.38
 
 ### Patch Changes

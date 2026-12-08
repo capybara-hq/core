@@ -1,5 +1,14 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.109
+
+### Patch Changes
+
+- a5fa5ac: Add the opt-in counter usage reporting contract and an organization-scoped report for super admins. Extension counters are reported separately from platform billing totals.
+  
+  Add fixtures for counter reporting and trusted placement. Plugin checks now recognize that reporting receives the organization’s effective configuration.
+- 92c2cb0: Export opaque handle and callback ID types for isolated extension invocation codecs.
+
 ## 0.1.0-rc.108
 
 ### Minor Changes
