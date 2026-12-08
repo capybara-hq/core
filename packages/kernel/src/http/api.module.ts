@@ -73,6 +73,7 @@ import {
 } from "../extensions/capability-availability.controller.js";
 import { CapabilityAvailabilityModule } from "../extensions/capability-availability.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
+import { CapacityOverridesController } from "../extensions/isolated/capacity-overrides.controller.js";
 import { ExtensionPermissionsController } from "../extensions/permissions.controller.js";
 import {
   ExtensionPointDefaultsController,
@@ -187,6 +188,7 @@ const CONTROLLERS: Type[] = [
   AdminOrgNetworkController,
   AdminLoginSourcesController,
   AdminExtensionsController,
+  CapacityOverridesController,
   ExtensionPermissionsController,
   AdminCatalogController,
   AdminComponentsController,

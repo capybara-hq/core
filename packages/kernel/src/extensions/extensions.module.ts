@@ -22,6 +22,7 @@ import { CapabilityAvailabilityModule } from "./capability-availability.js";
 import { ExtensionDeploymentConfigService } from "./deployment-config.js";
 import { ExtensionDisplayNames } from "./display-name.js";
 import { ExtensionHost } from "./host.js";
+import { CapacityOverrides } from "./isolated/capacity-overrides.js";
 import { ExtensionLifecycle } from "./lifecycle.js";
 import { PluginDeploymentConfigLock, PluginInstallLock, SingleProviderLock } from "./locks.js";
 import { OrgExtensionConfigs } from "./org-config.js";
@@ -93,6 +94,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     PluginIcons,
     PluginGuides,
     ExtensionDeploymentConfigService,
+    CapacityOverrides,
     OrgExtensionConfigs,
     OrgOverrides,
     ExtensionPointDefaults,
@@ -120,6 +122,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     PluginIcons,
     PluginGuides,
     ExtensionDeploymentConfigService,
+    CapacityOverrides,
     OrgExtensionConfigs,
     OrgOverrides,
     ExtensionPointDefaults,

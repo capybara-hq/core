@@ -23,6 +23,7 @@ import { CONVERSATION_ROUTES } from "../conversations/conversations.schemas.js";
 import { DEVICE_ROUTES } from "../devices/devices.schemas.js";
 import { EVAL_ROUTES } from "../evals/evals.schemas.js";
 import { CAPABILITY_AVAILABILITY_ROUTES } from "../extensions/capability-availability.schemas.js";
+import { CAPACITY_OVERRIDE_ROUTES } from "../extensions/isolated/capacity-overrides.schemas.js";
 import { PERMISSION_ROUTES } from "../extensions/permissions.schemas.js";
 import { EXTENSION_POINT_ROUTES } from "../extensions/point-defaults.schemas.js";
 import { FILE_ROUTES } from "../files/library.schemas.js";
@@ -78,6 +79,7 @@ export const ROUTE_SCHEMAS: readonly RouteSchemas[] = [
   ...ORG_ROUTES,
   // Task 8: admin catalog, extensions, marketplaces, models, org uploads
   ...ADMIN_EXTENSION_ROUTES,
+  ...CAPACITY_OVERRIDE_ROUTES,
   ...PERMISSION_ROUTES,
   ...ORG_PLUGIN_UPLOAD_ROUTES,
   ...EXTENSION_POINT_ROUTES,

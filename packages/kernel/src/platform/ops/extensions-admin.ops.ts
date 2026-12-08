@@ -19,6 +19,13 @@ import {
   ExtensionDeploymentConfigService,
 } from "../../extensions/deployment-config.js";
 import { ExtensionInstalls } from "../../extensions/installs.js";
+import { CapacityOverrides } from "../../extensions/isolated/capacity-overrides.js";
+import {
+  CapacityParams,
+  DeploymentCapacityPatch,
+  OrgCapacityParams,
+  OrgCapacityPatch,
+} from "../../extensions/isolated/capacity-overrides.schemas.js";
 import type { AdminExtensionView } from "../../extensions/permission-view.js";
 import { PluginGuides, type RenderedSetupGuide } from "../../extensions/plugin-guides.js";
 import {
@@ -238,6 +245,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
   constructor(
     @Inject(PlatformOperations) private readonly registry: PlatformOperations,
     @Inject(ExtensionAdmin) private readonly admin: ExtensionAdmin,
+    @Inject(CapacityOverrides) private readonly capacityOverrides: CapacityOverrides,
     @Inject(ExtensionAdminOps) private readonly ops: ExtensionAdminOps,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(KernelDb) private readonly kdb: KernelDb,
@@ -780,6 +788,78 @@ export class ExtensionsAdminOperations implements OnModuleInit {
             url: `/admin/plugins/extensions/${encodeURIComponent(input.name)}?deleteData=1`,
           },
         }),
+      }),
+      defineOperation({
+        id: "extensions.platform-capacity",
+        description: "Read an extension's deployment capacity overrides. Null means it inherits.",
+        input: CapacityParams,
+        example: EXAMPLE,
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/extensions/:name/capacity"],
+        confirm: "read",
+        run: async ({ name }) => {
+          await this.admin.assertKnown(name);
+          return { overrides: await this.capacityOverrides.view(name, null) };
+        },
+      }),
+      defineOperation({
+        id: "extensions.platform-set-capacity",
+        description:
+          "Adjust an extension's deployment capacity limits. Omitted fields keep their value and null clears the field. Mode can be set to dedicated or cleared if inheritance does not permit more pooling.",
+        input: CapacityParams.extend(DeploymentCapacityPatch.shape),
+        example: { ...EXAMPLE, maxLanesPerGroup: 8 },
+        authz: { superAdmin: true },
+        mirrors: ["PATCH /api/v1/admin/extensions/:name/capacity"],
+        confirm: "platform",
+        summary: ({ name }) => ({
+          en: `Adjust deployment capacity overrides for ${name}`,
+          zh: `调整扩展 ${name} 的部署容量覆盖`,
+        }),
+        run: async ({ name, ...changes }, ctx) => {
+          await this.admin.assertKnown(name);
+          return {
+            overrides: await this.capacityOverrides.patch(name, null, changes, {
+              accountId: ctx.actorAccountId,
+              auditDetail: viaAgent("extensions.platform-set-capacity", ctx),
+            }),
+          };
+        },
+      }),
+      defineOperation({
+        id: "extensions.platform-org-capacity",
+        description: "Read an org's capacity overrides for an extension. Null means it inherits.",
+        input: OrgCapacityParams,
+        example: { ...EXAMPLE, targetOrgId: "org-id" },
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/extensions/:name/capacity/orgs/:targetOrgId"],
+        confirm: "read",
+        run: async ({ name, targetOrgId }) => {
+          await this.admin.assertKnown(name);
+          return { overrides: await this.capacityOverrides.view(name, targetOrgId) };
+        },
+      }),
+      defineOperation({
+        id: "extensions.platform-set-org-capacity",
+        description:
+          "Adjust an org's weight and share for an extension. Omitted fields keep their value and null clears the field. Mode can be set to dedicated or cleared if inheritance does not permit more pooling.",
+        input: OrgCapacityParams.extend(OrgCapacityPatch.shape),
+        example: { ...EXAMPLE, targetOrgId: "org-id", weight: 2, maxShare: 0.5 },
+        authz: { superAdmin: true },
+        mirrors: ["PATCH /api/v1/admin/extensions/:name/capacity/orgs/:targetOrgId"],
+        confirm: "platform",
+        summary: ({ name, targetOrgId }) => ({
+          en: `Adjust capacity overrides for ${name} in organization ${targetOrgId}`,
+          zh: `调整组织 ${targetOrgId} 中扩展 ${name} 的容量覆盖`,
+        }),
+        run: async ({ name, targetOrgId, ...changes }, ctx) => {
+          await this.admin.assertKnown(name);
+          return {
+            overrides: await this.capacityOverrides.patch(name, targetOrgId, changes, {
+              accountId: ctx.actorAccountId,
+              auditDetail: viaAgent("extensions.platform-set-org-capacity", ctx),
+            }),
+          };
+        },
       }),
       defineOperation({
         id: "extensions.platform-config",

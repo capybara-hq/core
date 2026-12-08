@@ -5250,6 +5250,7 @@
         "extensionPermissionDenied": "An extension call was denied a permission",
         "extensionDeploymentConfigUpdated": "Changed an extension's deployment config",
         "extensionConfigCleared": "Cleared an extension's deployment config",
+        "extensionCapacityUpdated": "Updated an extension’s capacity overrides",
         "modelPriceUpdated": "Changed a model price",
         "modelPriceDeleted": "Deleted a model price",
         "modelPurposeMapped": "Changed a purpose's default model",

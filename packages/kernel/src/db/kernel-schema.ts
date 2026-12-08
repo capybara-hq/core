@@ -1978,6 +1978,12 @@ export interface ExtensionGrantEpochTable {
  * Isolated extension usage counters (migration 0238): one row per org, plugin, hour and counter,
  * incremented by each replica's 10 s flush (`extensions/isolated/usage.ts`).
  */
+export interface ExtensionCapacityOverridesTable {
+  plugin: string;
+  org_id: string | null;
+  overrides: Json;
+}
+
 export interface ExtensionUsageTable {
   org_id: string;
   plugin: string;
@@ -2704,6 +2710,7 @@ export interface KernelDatabase {
   extension_replica_status: ExtensionReplicaStatusTable;
   extension_replica_isolation: ExtensionReplicaIsolationTable;
   extension_grant_epoch: ExtensionGrantEpochTable;
+  extension_capacity_overrides: ExtensionCapacityOverridesTable;
   extension_usage: ExtensionUsageTable;
   extension_usage_batches: ExtensionUsageBatchesTable;
   extension_name_owners: ExtensionNameOwnersTable;
