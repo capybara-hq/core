@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import { EventLog } from "../conversations/event-log.js";
 import type { ConversationKind, KernelSchemaDb } from "../db/kernel-schema.js";
@@ -43,6 +43,18 @@ export const RUN_ORPHAN_CHECK_BATCH = 500;
  * the shared cursor resumes after the last inspected row on the next pass.
  */
 export const RUN_ORPHAN_CHECK_MAX_PAGES = 10;
+
+/** A pass's bounds: the candidates one page reads and the most pages one pass reads. */
+export interface RunOrphanCheckBounds {
+  batch: number;
+  maxPages: number;
+}
+
+/**
+ * Optional provider: smaller pass bounds than {@link RUN_ORPHAN_CHECK_BATCH} and
+ * {@link RUN_ORPHAN_CHECK_MAX_PAGES} (tests reach a run beyond one pass without thousands of rows).
+ */
+export const RUN_ORPHAN_CHECK_BOUNDS = Symbol("RUN_ORPHAN_CHECK_BOUNDS");
 
 /** The error the canary logs (transactional outbox spec §8.3). */
 export const QUEUE_LOST_JOBS_MESSAGE = "queued run without a job: the queue lost jobs";
@@ -143,17 +155,18 @@ export async function jobInOutbox(
   });
 }
 
-/** Every page of {@link orphanCandidates}, at most {@link RUN_ORPHAN_CHECK_MAX_PAGES}. */
+/** Every page of {@link orphanCandidates}, at most `bounds.maxPages`. */
 async function* candidatePages(
   db: KernelSchemaDb,
   statuses: readonly ("queued" | "running")[],
   minAgeMs: number,
+  bounds: RunOrphanCheckBounds,
   after?: Pick<OrphanCandidate, "since" | "runId">,
 ): AsyncGenerator<OrphanCandidate[]> {
-  for (let page = 0; page < RUN_ORPHAN_CHECK_MAX_PAGES; page++) {
-    const rows = await orphanCandidates(db, statuses, minAgeMs, RUN_ORPHAN_CHECK_BATCH, after);
+  for (let page = 0; page < bounds.maxPages; page++) {
+    const rows = await orphanCandidates(db, statuses, minAgeMs, bounds.batch, after);
     if (rows.length > 0) yield rows;
-    if (rows.length < RUN_ORPHAN_CHECK_BATCH) return;
+    if (rows.length < bounds.batch) return;
     after = rows[rows.length - 1];
   }
 }
@@ -172,7 +185,11 @@ export async function queuedRunsWithoutJob(
   opts: { minAgeMs: number },
 ): Promise<OrphanCandidate[]> {
   const out: OrphanCandidate[] = [];
-  for await (const page of candidatePages(db, ["queued"], opts.minAgeMs)) {
+  const pages = candidatePages(db, ["queued"], opts.minAgeMs, {
+    batch: RUN_ORPHAN_CHECK_BATCH,
+    maxPages: RUN_ORPHAN_CHECK_MAX_PAGES,
+  });
+  for await (const page of pages) {
     for (const c of page) {
       if (c.deleted) continue;
       if (await jobInOutbox(db, c.queue, c.jobId)) continue;
@@ -226,6 +243,13 @@ export class RunOrphanCheck {
     @Inject(KernelConfigService) readonly config: KernelConfigService,
     @Inject(LockService) readonly lockService: LockService,
     @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
+    /** A pass's bounds. */
+    @Optional()
+    @Inject(RUN_ORPHAN_CHECK_BOUNDS)
+    private readonly bounds: RunOrphanCheckBounds = {
+      batch: RUN_ORPHAN_CHECK_BATCH,
+      maxPages: RUN_ORPHAN_CHECK_MAX_PAGES,
+    },
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -248,7 +272,13 @@ export class RunOrphanCheck {
       .executeTakeFirst();
     const after =
       cursor?.since && cursor.run_id ? { since: cursor.since, runId: cursor.run_id } : undefined;
-    const pages = candidatePages(this.db, ["queued", "running"], RUN_ORPHAN_MIN_AGE_MS, after);
+    const pages = candidatePages(
+      this.db,
+      ["queued", "running"],
+      RUN_ORPHAN_MIN_AGE_MS,
+      this.bounds,
+      after,
+    );
     let inspected = 0;
     for await (const page of pages) {
       inspected++;
@@ -264,7 +294,7 @@ export class RunOrphanCheck {
       const last = page.at(-1);
       if (last) await this.saveCursorIn(last);
     }
-    if (inspected < RUN_ORPHAN_CHECK_MAX_PAGES) await this.saveCursorIn(null);
+    if (inspected < this.bounds.maxPages) await this.saveCursorIn(null);
     if (lost.length > 0) {
       this.log.error(QUEUE_LOST_JOBS_MESSAGE, {
         count: lost.length,

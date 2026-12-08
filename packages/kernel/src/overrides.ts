@@ -29,6 +29,10 @@ import {
 } from "./runtime/project/knowledge.service.js";
 import { LIST_MODELS_TIMEOUT } from "./runtime/providers.js";
 import { RUN_CONTEXT_CLOCK } from "./runtime/run-context.service.js";
+import {
+  RUN_ORPHAN_CHECK_BOUNDS,
+  type RunOrphanCheckBounds,
+} from "./runtime/run-orphan-check.job.js";
 import { ENSURE_RUN_FAILS } from "./runtime/run-queue.js";
 import { AGENT_LOOP_FACTORY, type AgentLoopFactory } from "./runtime/run-steps.js";
 import { RUN_HOOKS, type RunHooks } from "./runtime/run-worker.js";
@@ -87,7 +91,8 @@ import { EMBED_TOKEN_CLOCK } from "./ui/embed-token.js";
  * - `APP_INTERCEPTOR`: one more global interceptor (a probe of the matched routes);
  * - `TOOL_WATCH_TIMINGS`: shorter watched-wait poll timings (interval, watcher timeout);
  * - `PERMISSION_AUTO_GRANT_HOOKS`: a barrier after a Full access auto-grant's precheck (two
- *   replicas racing the same crossing).
+ *   replicas racing the same crossing);
+ * - `RUN_ORPHAN_CHECK_BOUNDS`: smaller run orphan check pages and passes.
  */
 interface KernelSeams {
   [AGENT_LOOP_FACTORY]: AgentLoopFactory;
@@ -122,6 +127,7 @@ interface KernelSeams {
   [APP_INTERCEPTOR]: NestInterceptor;
   [PERMISSION_AUTO_GRANT_HOOKS]: PermissionAutoGrantHooks;
   [TOOL_WATCH_TIMINGS]: Partial<ToolWatchTimings>;
+  [RUN_ORPHAN_CHECK_BOUNDS]: RunOrphanCheckBounds;
 }
 
 /**
@@ -167,6 +173,7 @@ const SEAM_TOKENS = [
   APP_INTERCEPTOR,
   PERMISSION_AUTO_GRANT_HOOKS,
   TOOL_WATCH_TIMINGS,
+  RUN_ORPHAN_CHECK_BOUNDS,
 ] as const satisfies readonly (keyof KernelSeams)[];
 
 /** Compiles only while {@link SEAM_TOKENS} lists every key of {@link KernelSeams}. */
