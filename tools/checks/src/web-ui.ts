@@ -533,7 +533,7 @@ function checkWebFile(
   if (segs.join("/") !== EXTENSION_LABEL_FILE) out.push(...extensionLabelFindings(p));
   const exempt = TEMPLATE_EXEMPT_PREFIX.every((s, i) => segs[i] === s);
   if (segs[0] === "app" && /^page\.[jt]sx?$/.test(segs.at(-1) ?? "") && !exempt) {
-    if (!usesDesignTemplate(p) && !isNotFoundOnlyPage(p) && !viewUsesTemplate(file, p)) {
+    if (!usesDesignTemplate(p) && !isNotFoundOnlyPage(p) && !viewUsesTemplate(file, p, webSrcDir)) {
       out.push({
         file,
         line: 1,
@@ -584,9 +584,9 @@ function libClientHookFindings(file: string, p: ParsedFile): Finding[] {
 
 /**
  * A server page that renders its client view: `import X from "./view"` whose sibling `view.tsx`
- * (or .jsx/.ts/.js) uses a design page template. The page itself then needs no template.
+ * uses a design page template or re-exports the default view of another app route.
  */
-function viewUsesTemplate(file: string, p: ParsedFile): boolean {
+function viewUsesTemplate(file: string, p: ParsedFile, webSrcDir: string): boolean {
   let imported = false;
   walk(p.program, (n) => {
     if (n.type !== "ImportDeclaration") return;
@@ -594,13 +594,34 @@ function viewUsesTemplate(file: string, p: ParsedFile): boolean {
     if (spec === "./view" || /^\.\/view\.[jt]sx?$/.test(String(spec))) imported = true;
   });
   if (!imported) return false;
+  const sibling = readView(join(dirname(file), "view"));
+  if (sibling === undefined || isParseError(sibling)) return false;
+  if (usesDesignTemplate(sibling)) return true;
+
+  const [reexport, ...rest] = sibling.program.body as Node[];
+  if (rest.length > 0 || reexport?.type !== "ExportNamedDeclaration") return false;
+  const [binding, ...others] = reexport.specifiers as Node[];
+  if (
+    others.length > 0 ||
+    binding?.type !== "ExportSpecifier" ||
+    (binding.local as Node).name !== "default" ||
+    (binding.exported as Node).name !== "default"
+  )
+    return false;
+  const spec = String((reexport.source as Node | null)?.value);
+  if (!spec.startsWith(".") || !/\/view$/.test(spec)) return false;
+  const shared = resolve(dirname(file), spec);
+  if (!shared.startsWith(join(webSrcDir, "app") + sep)) return false;
+  const target = readView(shared);
+  return target !== undefined && !isParseError(target) && usesDesignTemplate(target);
+}
+
+function readView(base: string) {
   for (const ext of ["tsx", "jsx", "ts", "js"]) {
-    const view = join(dirname(file), `view.${ext}`);
-    if (!existsSync(view)) continue;
-    const v = parseFile(view);
-    return !isParseError(v) && usesDesignTemplate(v);
+    const view = `${base}.${ext}`;
+    if (existsSync(view)) return parseFile(view);
   }
-  return false;
+  return undefined;
 }
 
 const SSR_RULES = {

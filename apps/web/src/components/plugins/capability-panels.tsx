@@ -41,6 +41,7 @@ import {
   directoryStateQuery,
   platformDirectoryOrgsQuery,
 } from "../../lib/query/directory";
+import { useErrorMessage } from "../../lib/use-error-message";
 import {
   LoginCallback,
   LoginSettings,
@@ -479,57 +480,18 @@ function PlatformDirectoryPanel(parts: CapabilityParts) {
  */
 function OrgDirectoryPanel(parts: OrgCapabilityParts) {
   const t = useTranslations("extensionCapability.directory.org");
-  const te = useTranslations("extensions");
-  const qc = useQueryClient();
-  const q = directoryStateQuery(parts.orgId, parts.ext.plugin);
-  // A sync the kernel queued (202) but no read shows yet: when it was asked for and how many
-  // reads the state had then. The state is read again until the run shows (running, or started
-  // after the click), at most DIRECTORY_QUEUED_POLLS times.
-  const [queued, setQueued] = useState<{ at: number; reads: number } | null>(null);
-  const read = useQuery({
-    ...q,
-    enabled: parts.active,
-    retryOnMount: retryOnMountOf(q.queryKey),
-    refetchInterval: (query) => {
-      const data = query.state.data;
-      if (data?.running === true) return DIRECTORY_RUNNING_POLL_MS;
-      if (queued === null) return false;
-      const started = data?.lastStartedAt ? Date.parse(data.lastStartedAt) : Number.NaN;
-      if (started >= queued.at) return false;
-      return query.state.dataUpdateCount - queued.reads < DIRECTORY_QUEUED_POLLS
-        ? DIRECTORY_RUNNING_POLL_MS
-        : false;
-    },
+  const { state, status } = useOrgDirectoryStatus({
+    orgId: parts.orgId,
+    plugin: parts.ext.plugin,
+    label: parts.label,
+    active: parts.active,
+    onSync: parts.onSync,
+    syncing: parts.syncing,
+    busy: parts.busy,
   });
-  const state = read.data ?? null;
-  const onSync = async () => {
-    const at = Date.now();
-    const reads = qc.getQueryState(q.queryKey)?.dataUpdateCount ?? 0;
-    if (await parts.onSync()) setQueued({ at, reads });
-  };
-  const sync = (
-    <Button
-      loading={parts.syncing}
-      disabled={parts.busy || state?.running === true}
-      aria-label={te("syncLabel", { plugin: parts.label })}
-      onClick={() => void onSync()}
-    >
-      {te("sync")}
-    </Button>
-  );
   return (
     <OrgFrame parts={parts} marks={parts.active ? <DirectoryMark state={state} /> : undefined}>
-      {parts.active &&
-        (read.data === undefined && read.isPending ? (
-          <Skeleton rows={3} />
-        ) : (
-          <DirectoryState
-            state={state}
-            sync={sync}
-            onSync={() => void onSync()}
-            busy={parts.busy}
-          />
-        ))}
+      {status}
       {parts.fields !== null && (
         <Subsection title={t("configTitle", { title: parts.title })} description={t("configHint")}>
           {parts.fields}
@@ -537,6 +499,91 @@ function OrgDirectoryPanel(parts: OrgCapabilityParts) {
       )}
     </OrgFrame>
   );
+}
+
+/** The status and polling are shared by the extension settings and the Members tab. */
+export function useOrgDirectoryStatus({
+  orgId,
+  plugin,
+  label,
+  active,
+  onSync,
+  syncing,
+  busy,
+}: {
+  orgId: string;
+  plugin: string;
+  label: string;
+  active: boolean;
+  onSync(): Promise<boolean>;
+  syncing: boolean;
+  busy: boolean;
+}) {
+  const t = useTranslations("extensions");
+  const tc = useTranslations("common");
+  const td = useTranslations("orgCapability.directory");
+  const errorMessage = useErrorMessage();
+  const qc = useQueryClient();
+  const q = directoryStateQuery(orgId, plugin);
+  const [queued, setQueued] = useState<{ at: number; reads: number } | null>(null);
+  const read = useQuery({
+    ...q,
+    enabled: active,
+    retryOnMount: retryOnMountOf(q.queryKey),
+    refetchInterval: (query) => {
+      const data = query.state.data?.state;
+      if (data?.running === true) return DIRECTORY_RUNNING_POLL_MS;
+      if (queued === null || query.state.data?.availability !== "ready") return false;
+      const started = data?.lastStartedAt ? Date.parse(data.lastStartedAt) : Number.NaN;
+      if (started >= queued.at) return false;
+      return query.state.dataUpdateCount - queued.reads < DIRECTORY_QUEUED_POLLS
+        ? DIRECTORY_RUNNING_POLL_MS
+        : false;
+    },
+  });
+  const state = read.data?.state ?? null;
+  const availability = read.data?.availability;
+  const queue = async () => {
+    const at = Date.now();
+    const reads = qc.getQueryState(q.queryKey)?.dataUpdateCount ?? 0;
+    if (await onSync()) setQueued({ at, reads });
+  };
+  const sync =
+    availability === "ready" ? (
+      <Button
+        loading={syncing}
+        disabled={busy || state?.running === true}
+        aria-label={t("syncLabel", { plugin: label })}
+        onClick={() => void queue()}
+      >
+        {t("sync")}
+      </Button>
+    ) : null;
+  const status = !active ? null : read.data === undefined && read.isError ? (
+    <Callout tone="fail" action={{ label: tc("retry"), onSelect: () => void read.refetch() }}>
+      {errorMessage(read.error)}
+    </Callout>
+  ) : read.data === undefined && read.isPending ? (
+    <Skeleton rows={3} />
+  ) : (
+    <Stack gap={12}>
+      {availability !== undefined && availability !== "ready" && (
+        <Callout tone="warn">{td(availability)}</Callout>
+      )}
+      <DirectoryState
+        state={state}
+        sync={sync}
+        onSync={
+          sync === null
+            ? undefined
+            : () => {
+                if (!busy && !state?.running) void queue();
+              }
+        }
+      />
+    </Stack>
+  );
+  return { state, status };
 }
 
 /** The head's state word of the org's directory. */
@@ -562,12 +609,10 @@ function DirectoryState({
   state,
   sync,
   onSync,
-  busy,
 }: {
   state: DirectorySyncState | null;
   sync: ReactNode;
-  onSync(): void;
-  busy: boolean;
+  onSync: (() => void) | undefined;
 }) {
   const t = useTranslations("extensionCapability.directory.org");
   const te = useTranslations("extensions");
@@ -599,12 +644,11 @@ function DirectoryState({
       {problem && (
         <Callout
           tone={state.lastOutcome === "failed" ? "fail" : "warn"}
-          action={{
-            label: te("sync"),
-            onSelect: () => {
-              if (!busy && !state.running) onSync();
-            },
-          }}
+          {...(onSync === undefined
+            ? {}
+            : {
+                action: { label: te("sync"), onSelect: onSync },
+              })}
         >
           <Stack gap={4}>
             <Text>
@@ -632,7 +676,7 @@ function DirectoryState({
               ? [{ k: t("lastSuccess"), v: short(state.lastSuccessAt) }]
               : []),
           { k: t("people"), v: t("peopleValue", { n: state.people }) },
-          { k: t("next"), v: t("nextValue", { time: next }) },
+          ...(sync === null ? [] : [{ k: t("next"), v: t("nextValue", { time: next }) }]),
         ]}
       />
       {state.lastError !== null && state.lastError !== "" && (

@@ -1,4 +1,77 @@
 {
+  "orgCapability": {
+    "market": {
+      "title": "Marketplace",
+      "description": "Browse packages the platform has imported and made available to this organization.",
+      "discoverDescription": "Find packages from external marketplaces and request that a super admin import them.",
+      "imported": "Imported packages",
+      "discover": "Discover",
+      "enable": "Enable",
+      "empty": "There are no imported packages available here.",
+      "discoveryUnavailable": "The platform has turned off external marketplace browsing.",
+      "state": {
+        "on": "On",
+        "off": "Off",
+        "needs_config": "Needs configuration",
+        "unavailable": "Unavailable",
+        "not_offered": "Outside your organization’s scope"
+      }
+    },
+    "extensions": {
+      "title": "Extensions",
+      "description": "View the extensions available in your organization and open them to manage their settings.",
+      "readOnly": "View extensions and their capabilities. Org admins manage configuration and availability.",
+      "capabilities": "Capabilities",
+      "status": "Status",
+      "search": "Search extensions",
+      "empty": "No scoped extensions",
+      "noMatches": "No extensions match this search."
+    },
+    "webTools": {
+      "description": "Choose the providers your organization uses for web search and reading.",
+      "search": "Web search",
+      "fetch": "Web reading",
+      "defaultTitle": "Default provider",
+      "defaultLabel": "Organization preference",
+      "choose": "Choose a provider",
+      "unavailable": "Your saved preference, {name}, is currently unavailable.",
+      "noEffective": "No provider is available without a choice.",
+      "orgDefault": "Using the organization default, {name}.",
+      "platformDefault": "Using the platform default, {name}.",
+      "onlyCandidate": "Using the only eligible provider, {name}.",
+      "providers": "Providers",
+      "empty": "No providers are available for this web tool.",
+      "extensions": "Open Extensions"
+    },
+    "context": {
+      "description": "Choose which eligible extensions may add context when an agent starts a run.",
+      "providers": "Context providers",
+      "paused": "Paused by the platform",
+      "switch": "Use context from {name}",
+      "empty": "No eligible extensions provide context.",
+      "extensions": "Open Extensions"
+    },
+    "triggers": {
+      "title": "Trigger sources",
+      "description": "Choose which eligible extensions may start automations in this organization.",
+      "paused": "Paused by the platform",
+      "switch": "Allow {name} to trigger automations",
+      "empty": "No eligible extensions provide trigger events.",
+      "extensions": "Open Extensions"
+    },
+    "models": {
+      "none": "No model providers can serve this organization right now.",
+      "extensions": "Open Extensions"
+    },
+    "directory": {
+      "paused": "The platform has paused this directory’s sync.",
+      "needs_config": "Configure the directory to resume syncing.",
+      "unavailable": "This directory cannot sync right now.",
+      "title": "Directory sync",
+      "empty": "No directory extensions are available to this organization.",
+      "extension": "Open extension"
+    }
+  },
   "capabilityEntry": {
     "hub": "Capabilities",
     "customize": "Customize",
@@ -3742,18 +3815,6 @@
       "at": "{file} line {line}",
       "clientTotal": "{files, plural, one {# file} other {# files}}, {size} in total"
     },
-    "pointDefaults": {
-      "title": "Default providers",
-      "description": "When several enabled extensions provide the same capability, choose the one this organization uses.",
-      "none": "Not selected",
-      "noneHint": "Several extensions provide {point}. Until you choose one, the tools that use it are unavailable.",
-      "unavailable": "{extension} (unavailable)",
-      "saved": "{point} now uses \"{extension}\".",
-      "points": {
-        "webSearch": "Web search",
-        "webFetch": "Web fetch"
-      }
-    },
     "description": "The extensions of the plugins installed in this organization. Fill in organization-level config (such as this organization's own API key) here; enable more on the Plugins page.",
     "platformHint": "Enabled for every organization by the platform · cannot be turned off here",
     "needsConfig": "Needs config",
@@ -7136,6 +7197,8 @@
     "orgOwn": "This org"
   },
   "filePreviewers": {
+    "open": "Open File previews",
+    "none": "No file previewers are available.",
     "title": "File previewers",
     "description": "Extensions that preview files in conversations, tried in this order. A person can switch previewer in the file panel.",
     "enableLabel": "Use {name}",
@@ -7325,10 +7388,6 @@
     "title": "Plugins",
     "description": "The plugins the platform offers this organization and the ones it asked for. Open one to turn it on or off, set up its extension and see its components.",
     "empty": "The platform has not offered any plugins to this organization yet.",
-    "tabs": {
-      "plugins": "Plugins",
-      "market": "Marketplace"
-    },
     "state": {
       "on": "On",
       "off": "Off",
@@ -7466,10 +7525,6 @@
       "managed": "Managed in deployment settings",
       "needsConfig": "Needs configuration",
       "extensionOff": "Extension off"
-    },
-    "deployment": {
-      "title": "Deployment extensions",
-      "description": "Extensions the deployment provides without a single plugin of their own: declared in the startup configuration, or shipped by several plugins."
     },
     "bundle": {
       "title": "Plugin status",
@@ -8502,7 +8557,6 @@
     "maxEventRunsPerSubjectPerHour": "Runs per item per hour",
     "maxEventRunsHelp": "One automation starts at most this many runs for one item per hour.",
     "eventSources": "Event sources",
-    "eventSourcesHelp": "Unchecked sources start no automation of this organization.",
     "saveRepair": "Save the list",
     "invalid": "Enter a whole number of at least 1.",
     "save": "Save",

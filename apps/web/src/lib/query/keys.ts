@@ -143,6 +143,11 @@ export const keys = {
       automationGrants: (id: string): readonly unknown[] => [...all, "automation", id, "grants"],
       /** The chats a `chat` task of mine can post into. */
       automationChatTargets: (): readonly unknown[] => [...all, "automations", "chatTargets"],
+      automationEventSourceSettings: (): readonly unknown[] => [
+        ...all,
+        "automations",
+        "eventSourceSettings",
+      ],
       automationEventSources: (): readonly unknown[] => [...all, "automations", "eventSources"],
       /** My acceptance rules (the sources that assign me work). */
       acceptanceRules: (): readonly unknown[] => [...all, "automations", "acceptance"],
@@ -277,7 +282,8 @@ export const keys = {
         name,
       ],
       /** The org's directory sync state of one extension. */
-      directoryState: (name: string): readonly unknown[] => [...all, "directoryState", name],
+      directoryState: (name?: string): readonly unknown[] =>
+        name === undefined ? [...all, "directoryState"] : [...all, "directoryState", name],
       /** The org's `org-default` extension points: candidates, stored and effective default. */
       extensionPointDefaults: (): readonly unknown[] => [...all, "extensionPointDefaults"],
       /** Whether each `org-default` point has a provider for the org now (the web tools). */

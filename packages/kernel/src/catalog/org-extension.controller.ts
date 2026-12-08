@@ -61,11 +61,17 @@ export type OrgExtensionItem = OrgExtensionView & {
 /**
  * What a member sees of an extension: its state and the points it provides (names only, what the
  * Plugins surface sorts by), never the permission list, the suggested appearance (members cannot
- * apply it) or the client build (part of the permission review).
+ * apply it), the client build, or deployment blocker and org configuration diagnostics.
  */
 export type OrgExtensionMemberItem = Omit<
   OrgExtensionItem,
-  "permissions" | "toolDefaults" | "suggestedAppearance" | "client"
+  | "permissions"
+  | "toolDefaults"
+  | "suggestedAppearance"
+  | "client"
+  | "status"
+  | "reason"
+  | "overrideState"
 >;
 
 /**
@@ -111,8 +117,16 @@ export class OrgExtensionConfigsController {
     if (admin) return { extensions: items };
     return {
       extensions: items.map(
-        ({ permissions: _p, toolDefaults: _t, suggestedAppearance: _a, client: _cl, ...rest }) =>
-          rest,
+        ({
+          permissions: _permissions,
+          toolDefaults: _toolDefaults,
+          suggestedAppearance: _appearance,
+          client: _client,
+          status: _status,
+          reason: _reason,
+          overrideState: _overrideState,
+          ...summary
+        }) => summary,
       ),
     };
   }

@@ -1,4 +1,77 @@
 {
+  "orgCapability": {
+    "market": {
+      "title": "市场",
+      "description": "浏览平台已导入并向本组织开放的插件。",
+      "discoverDescription": "在外部市场发现插件，向超级管理员申请导入。",
+      "imported": "已导入的插件",
+      "discover": "发现",
+      "enable": "启用",
+      "empty": "本组织暂无可用的已导入插件。",
+      "discoveryUnavailable": "平台已关闭外部市场浏览。",
+      "state": {
+        "on": "已开启",
+        "off": "已关闭",
+        "needs_config": "待配置",
+        "unavailable": "不可用",
+        "not_offered": "不在本组织范围内"
+      }
+    },
+    "extensions": {
+      "title": "扩展",
+      "description": "查看本组织可用的扩展，并打开详情管理设置。",
+      "readOnly": "查看扩展及其能力。组织管理员管理配置与可用性。",
+      "capabilities": "能力",
+      "status": "状态",
+      "search": "搜索扩展",
+      "empty": "本组织暂无扩展",
+      "noMatches": "没有符合搜索条件的扩展。"
+    },
+    "webTools": {
+      "description": "选择本组织用于网页搜索和读取的提供方。",
+      "search": "网页搜索",
+      "fetch": "网页读取",
+      "defaultTitle": "默认提供方",
+      "defaultLabel": "组织偏好",
+      "choose": "选择提供方",
+      "unavailable": "已保存的偏好 {name} 当前不可用。",
+      "noEffective": "请选择提供方。",
+      "orgDefault": "当前使用组织默认提供方 {name}。",
+      "platformDefault": "当前使用平台默认提供方 {name}。",
+      "onlyCandidate": "当前使用唯一可用的提供方 {name}。",
+      "providers": "提供方",
+      "empty": "此网页工具暂无可用的提供方。",
+      "extensions": "打开扩展"
+    },
+    "context": {
+      "description": "选择可在智能体开始运行时添加上下文的扩展。",
+      "providers": "上下文提供方",
+      "paused": "已被平台暂停",
+      "switch": "使用 {name} 提供的上下文",
+      "empty": "暂无可提供上下文的扩展。",
+      "extensions": "打开扩展"
+    },
+    "triggers": {
+      "title": "触发源",
+      "description": "选择可在本组织触发自动化的扩展。",
+      "paused": "已被平台暂停",
+      "switch": "允许 {name} 触发自动化",
+      "empty": "暂无可提供触发事件的扩展。",
+      "extensions": "打开扩展"
+    },
+    "models": {
+      "none": "当前没有可为本组织提供服务的模型提供方。",
+      "extensions": "打开扩展"
+    },
+    "directory": {
+      "paused": "平台已暂停此通讯录的同步。",
+      "needs_config": "配置通讯录后可恢复同步。",
+      "unavailable": "此通讯录当前无法同步。",
+      "title": "通讯录同步",
+      "empty": "本组织暂无可用的通讯录扩展。",
+      "extension": "打开扩展"
+    }
+  },
   "capabilityEntry": {
     "hub": "能力",
     "customize": "个性化",
@@ -3730,18 +3803,6 @@
       "at": "{file} 第 {line} 行",
       "clientTotal": "共 {files} 个文件，{size}"
     },
-    "pointDefaults": {
-      "title": "默认提供方",
-      "description": "有多个已启用的扩展提供同一种能力时，选择本组织使用哪一个。",
-      "none": "未选择",
-      "noneHint": "有多个扩展提供{point}。选定之前，用到它的工具不可用。",
-      "unavailable": "{extension}（不可用）",
-      "saved": "{point}现在使用「{extension}」。",
-      "points": {
-        "webSearch": "网页搜索",
-        "webFetch": "网页读取"
-      }
-    },
     "description": "本组织已安装的插件带来的扩展。组织级配置（例如本组织自己的 API Key）在这里填；更多扩展在插件页启用。",
     "platformHint": "平台为所有组织启用 · 组织不能停用",
     "needsConfig": "待配置",
@@ -7124,6 +7185,8 @@
     "orgOwn": "本组织"
   },
   "filePreviewers": {
+    "open": "打开文件预览",
+    "none": "暂无可用的文件预览器。",
     "title": "文件预览",
     "description": "在会话里预览文件的扩展，按此顺序选用。使用者可以在文件面板里切换预览方式。",
     "enableLabel": "启用 {name}",
@@ -7313,10 +7376,6 @@
     "title": "插件",
     "description": "平台提供给本组织的插件，和本组织申请到的。打开一个插件即可启用或停用它、配置它的扩展、查看它的组件。",
     "empty": "平台还没有向本组织提供插件。",
-    "tabs": {
-      "plugins": "插件",
-      "market": "市场"
-    },
     "state": {
       "on": "已启用",
       "off": "未启用",
@@ -7454,10 +7513,6 @@
       "managed": "由部署设置管理",
       "needsConfig": "需要配置",
       "extensionOff": "扩展已停用"
-    },
-    "deployment": {
-      "title": "部署扩展",
-      "description": "部署直接提供、不属于单个插件的扩展：在启动配置中声明，或由多个插件提供。"
     },
     "bundle": {
       "title": "插件状态",
@@ -8490,7 +8545,6 @@
     "maxEventRunsPerSubjectPerHour": "每个事项每小时运行次数",
     "maxEventRunsHelp": "一个自动化对同一事项每小时最多触发这么多次运行。",
     "eventSources": "事件来源",
-    "eventSourcesHelp": "未勾选的来源不会触发本组织的任何自动化。",
     "saveRepair": "保存列表",
     "invalid": "请输入不小于 1 的整数。",
     "save": "保存",

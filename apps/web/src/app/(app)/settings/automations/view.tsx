@@ -1,21 +1,20 @@
 "use client";
 
 import {
-  CheckList,
   type Column,
   DataTable,
   Field,
   FormSection,
   Input,
+  LinkButton,
   RadioGroup,
   SettingsPage,
   Stack,
   SwitchField,
-  Text,
   useToast,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 import {
   type AutomationColumnKey,
@@ -37,7 +36,6 @@ import {
   type AutomationListItem,
   type AutomationsSettings,
 } from "../../../../lib/automations";
-import { extensionLabel, labelLocale } from "../../../../lib/extension-label";
 import {
   type OrgSettingsPatch,
   type OrgSettingsResponse,
@@ -45,7 +43,7 @@ import {
 } from "../../../../lib/org-settings";
 import type { NoFilters, PagedArgs, PagedUrl } from "../../../../lib/paged-url";
 import { agentsQuery } from "../../../../lib/query/agents";
-import { automationsPageQuery, eventSourcesQuery } from "../../../../lib/query/automations";
+import { automationsPageQuery } from "../../../../lib/query/automations";
 import { retryOnMountOf } from "../../../../lib/query/client";
 import { useMemberNames } from "../../../../lib/query/member-names";
 import { useAppMutation } from "../../../../lib/query/mutation";
@@ -93,8 +91,6 @@ type Draft = Partial<{
   unattendedAsk: "fail" | "wait";
   counts: Partial<Record<CountKey, string>>;
   expiry: string;
-  /** The event sources turned off, as the full list. */
-  off: string[];
   /** What work assigned to a member does when they set no rule for its source. */
   directed: AcceptanceMode;
 }>;
@@ -102,13 +98,6 @@ type Draft = Partial<{
 /** A whole number of at least 1, and at most `max` when given (null otherwise). */
 const count = (s: string, max = Number.POSITIVE_INFINITY): number | null =>
   /^\d{1,7}$/.test(s.trim()) && Number(s) >= 1 && Number(s) <= max ? Number(s) : null;
-
-const sameList = (a: readonly string[], b: readonly string[]) =>
-  a.length === b.length && a.every((v, i) => v === b[i]);
-
-/** The same names, in any order. */
-const sameSet = (a: readonly string[], b: readonly string[]) =>
-  sameList([...a].sort(), [...b].sort());
 
 function AutomationSettings({ orgId, initial }: { orgId: string; initial: PagedUrl<NoFilters> }) {
   const scope = usePagePath("org");
@@ -168,7 +157,6 @@ function AutomationSettings({ orgId, initial }: { orgId: string; initial: PagedU
   const ask = draft.unattendedAsk ?? saved.unattendedAsk;
   const countText = (k: CountKey) => draft.counts?.[k] ?? String(saved[k]);
   const countOf = (k: CountKey) => count(countText(k), COUNT_MAX[k]);
-  const off = draft.off ?? saved.eventSourcesOff;
   const directed = draft.directed ?? saved.directedDefault;
   const expiryText =
     draft.expiry ?? (saved.defaultExpiryDays === null ? "" : String(saved.defaultExpiryDays));
@@ -185,7 +173,6 @@ function AutomationSettings({ orgId, initial }: { orgId: string; initial: PagedU
         return n !== null && n !== saved[k] ? [[k, n]] : [];
       }),
     ),
-    ...(!sameSet(off, saved.eventSourcesOff) ? { eventSourcesOff: off } : {}),
     ...(directed !== saved.directedDefault ? { directedDefault: directed } : {}),
     ...(!invalid.has("defaultExpiryDays") && expiry !== saved.defaultExpiryDays
       ? { defaultExpiryDays: expiry }
@@ -315,57 +302,11 @@ function AutomationSettings({ orgId, initial }: { orgId: string; initial: PagedU
               description: t(`directed.${v}Hint`),
             }))}
           />
-          <EventSourcesOff
-            orgId={orgId}
-            off={off}
-            onChange={(next) => setDraft((d) => ({ ...d, off: next }))}
-          />
+          <LinkButton href="/capabilities/trigger-sources">{t("eventSources")}</LinkButton>
         </Stack>
       </FormSection>
       <AllTasks orgId={orgId} initial={initial} />
     </SettingsPage>
-  );
-}
-
-/**
- * The event sources of the org, each checked while it may start automations. A source the org
- * switched off is no longer listed by the kernel: it stays as a row by its name until it is
- * checked again.
- */
-function EventSourcesOff({
-  orgId,
-  off,
-  onChange,
-}: {
-  orgId: string;
-  off: string[];
-  onChange(next: string[]): void;
-}) {
-  const t = useTranslations("automationSettings");
-  const locale = labelLocale(useLocale());
-  const q = eventSourcesQuery(orgId);
-  const read = useQuery({ ...q, retryOnMount: retryOnMountOf(q.queryKey) });
-  const sources = read.data?.items ?? [];
-  const rows = [
-    ...sources.map((s) => ({
-      id: s.source,
-      title: extensionLabel({ name: s.source, displayName: s.name }, locale),
-    })),
-    ...off.filter((n) => !sources.some((s) => s.source === n)).map((n) => ({ id: n, title: n })),
-  ];
-  if (rows.length === 0) return null;
-  return (
-    <Stack gap={8}>
-      <Text variant="small" tone="muted">
-        {t("eventSourcesHelp")}
-      </Text>
-      <CheckList
-        label={t("eventSources")}
-        title={t("eventSources")}
-        rows={rows.map((r) => ({ ...r, checked: !off.includes(r.id) }))}
-        onCheck={(id, on) => onChange(on ? off.filter((n) => n !== id) : [...off, id])}
-      />
-    </Stack>
   );
 }
 

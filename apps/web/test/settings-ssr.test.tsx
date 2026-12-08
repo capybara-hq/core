@@ -513,19 +513,17 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     await vi.waitFor(() => expect(document.querySelector("[aria-busy='true']")).toBeNull());
   });
 
-  it("/plugins: a first render from the hydrated cache makes no browser read", async () => {
+  it("/plugins/extensions: a first render from the hydrated cache makes no browser read", async () => {
     const browser = expectNoFirstPaintFetch();
-    await renderRouteWithCache("/plugins", {
+    await renderRouteWithCache("/plugins/extensions", {
       ...ROUTES,
       [`GET ${O}/extensions`]: () => json(200, { extensions: [EXTENSION] }),
     });
-    // an extension without a canonical plugin is a deployment extension's row
     expect(screen.getByRole("row", { name: /Todo/ })).toBeTruthy();
     await settle();
     expect(browser).toEqual([]);
   });
 
-  // File previewers live on Org settings › Appearance (workspace nav decision 2026-12-05)
   const APPEARANCE: Routes = {
     ...ROUTES,
     [`GET ${O}/themes`]: () =>
@@ -534,10 +532,10 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     "GET /api/v1/platform/theme": () => json(200, null),
   };
 
-  it("/settings/appearance: the file previewers come from the hydrated cache", async () => {
-    resetNavigation("/settings/appearance");
+  it("/capabilities/file-previews: previewers come from the hydrated cache", async () => {
+    resetNavigation("/capabilities/file-previews");
     const browser = expectNoFirstPaintFetch();
-    await renderRouteWithCache("/settings/appearance", {
+    await renderRouteWithCache("/capabilities/file-previews", {
       ...APPEARANCE,
       [`GET ${O}/file-previewers`]: () => json(200, { items: [PREVIEWER] }),
     });
@@ -546,17 +544,14 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(browser).toEqual([]);
   });
 
-  it("/settings/appearance: previewers the kernel fails only hide their block (not read again on mount)", async () => {
+  it("/settings/appearance: links to file previewers without loading their settings", async () => {
     resetNavigation("/settings/appearance");
     const browser = expectNoFirstPaintFetch();
-    await renderRouteWithCache("/settings/appearance", {
-      ...APPEARANCE,
-      [`GET ${O}/file-previewers`]: failing,
-    });
-    expect(screen.getByRole("heading", { level: 1, name: en.appearance.title })).toBeTruthy();
-    expect(screen.queryByRole("region", { name: en.filePreviewers.title })).toBeNull();
-    await settle();
-    expect(browser).toEqual([]);
+    const { calls } = await renderRouteWithCache("/settings/appearance", APPEARANCE);
+    expect(screen.getByRole("link", { name: en.filePreviewers.open }).getAttribute("href")).toBe(
+      "/capabilities/file-previews",
+    );
+    expect([...calls, ...browser].some((call) => call.url === `${O}/file-previewers`)).toBe(false);
   });
 
   it("/plugins: an empty cache shows the template's loading state, then the data", async () => {

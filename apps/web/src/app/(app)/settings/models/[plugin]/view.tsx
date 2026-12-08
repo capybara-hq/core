@@ -34,19 +34,38 @@ import { usePageQuery } from "../../../../../lib/query/page-query";
 import { modelsCatalogQuery, orgPurposesQuery } from "../../../../../lib/query/settings";
 import { useWorkspace } from "../../../../../lib/query/workspace";
 
-export default function OrgModelProviderView({ plugin }: { plugin: string }) {
+export default function OrgModelProviderView({
+  plugin,
+  capability = false,
+}: {
+  plugin: string;
+  capability?: boolean;
+}) {
   const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <OrgModelServiceDetail key={plugin} plugin={plugin} orgId={ws.orgId} />;
+  return (
+    <OrgModelServiceDetail key={plugin} plugin={plugin} orgId={ws.orgId} capability={capability} />
+  );
 }
 
-function OrgModelServiceDetail({ plugin, orgId }: { plugin: string; orgId: string }) {
+function OrgModelServiceDetail({
+  plugin,
+  orgId,
+  capability,
+}: {
+  plugin: string;
+  orgId: string;
+  capability: boolean;
+}) {
   const pw = usePathWord("org");
+  const tc = useTranslations("capabilityEntry");
   const path = usePagePath(
     "org",
-    pw("settings", "/settings/organization"),
-    pw("models", "/settings/models"),
+    capability
+      ? { label: tc("customize"), href: "/capabilities" }
+      : pw("settings", "/settings/organization"),
+    pw("models", capability ? "/capabilities/models" : "/settings/models"),
   );
   const t = useTranslations("models");
   const extensions = usePageQuery(orgExtensionsQuery(orgId));
@@ -73,6 +92,7 @@ function OrgModelServiceDetail({ plugin, orgId }: { plugin: string; orgId: strin
   }
 
   const provider = catalog.data.providers.find((entry) => entry.plugin === plugin);
+  if (capability && provider === undefined) notFound();
   const name = row.label;
   // Configuration lives on the extension's tab of the Plugins surface
   const configHref = extensionHref(row.ext);
@@ -140,12 +160,16 @@ function OrgModelServiceDetail({ plugin, orgId }: { plugin: string; orgId: strin
         ...(row.overrides
           ? { actions: [{ label: configure, variant: "primary", href: configHref }] }
           : {}),
-        controls: (
-          <Stack direction="row" gap={8} align="center">
-            <Text variant="small">{t("org.detail.enable")}</Text>
-            <OrgModelServiceSwitch row={row} actions={actions} />
-          </Stack>
-        ),
+        ...(capability
+          ? {}
+          : {
+              controls: (
+                <Stack direction="row" gap={8} align="center">
+                  <Text variant="small">{t("org.detail.enable")}</Text>
+                  <OrgModelServiceSwitch row={row} actions={actions} />
+                </Stack>
+              ),
+            }),
       }}
     >
       <Stack gap={16}>

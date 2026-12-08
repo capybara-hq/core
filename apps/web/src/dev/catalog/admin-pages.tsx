@@ -4,11 +4,18 @@ import { AppShell, PageLevelContext } from "@capybara-hq/design";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useLocale } from "next-intl";
 import { useState } from "react";
+import ContextView from "../../app/(app)/capabilities/context/view";
+import FilePreviewsView from "../../app/(app)/capabilities/file-previews/view";
+import OrgCapabilitiesModelsView from "../../app/(app)/capabilities/models/view";
+import TriggerSourcesView from "../../app/(app)/capabilities/trigger-sources/view";
+import WebToolsView from "../../app/(app)/capabilities/web-tools/view";
 import EvalSetView from "../../app/(app)/evals/[setId]/view";
 import EvalRunView from "../../app/(app)/evals/runs/[runId]/view";
 import EvalSetsView from "../../app/(app)/evals/view";
+import MarketplaceView from "../../app/(app)/marketplace/view";
 import PluginItemView from "../../app/(app)/plugins/[itemId]/view";
 import DeploymentExtensionView from "../../app/(app)/plugins/extensions/[name]/view";
+import OrgExtensionsView from "../../app/(app)/plugins/extensions/view";
 import PluginsView from "../../app/(app)/plugins/view";
 import AppearanceSettingsView from "../../app/(app)/settings/appearance/view";
 import AuditView from "../../app/(app)/settings/audit/view";
@@ -47,6 +54,10 @@ import { agentQuery } from "../../lib/query/agents";
 import { authSourcesQuery } from "../../lib/query/auth";
 import { automationsPageQuery } from "../../lib/query/automations";
 import {
+  orgContextProvidersQuery,
+  orgTriggerSourceSettingsQuery,
+} from "../../lib/query/capability-org";
+import {
   orgCatalogItemQuery,
   orgCatalogQuery,
   orgMarketplaceEntriesQuery,
@@ -69,6 +80,7 @@ import {
 } from "../../lib/query/evals";
 import { membersPageQuery, membersQuery } from "../../lib/query/members";
 import {
+  extensionPointDefaultsQuery,
   invitationsQuery,
   modelsCatalogQuery,
   orgAuditActorsQuery,
@@ -463,6 +475,9 @@ function seededAdmin(page: AdminPage): QueryClient {
   qc.setQueryData(orgExtensionsQuery(ORG).queryKey, {
     extensions: [
       ...EXTENSIONS.map((extension) => {
+        if (page === "capability-models" && extension.plugin === "model-fake") {
+          return { ...extension, enabled: true };
+        }
         if (page !== "plugin-permissions" || extension.plugin !== "lark") return extension;
         const items = Object.keys(LARK_TOOL_DEFAULTS);
         return {
@@ -484,7 +499,10 @@ function seededAdmin(page: AdminPage): QueryClient {
   });
   qc.setQueryData(orgSecurityQuery(ORG, FIRST(NO_FILTERS)).queryKey, SECURITY);
   qc.setQueryData(orgExtensionOverridesQuery(ORG, SLACK).queryKey, SLACK_ORG_OVERRIDES);
-  qc.setQueryData(directoryStateQuery(ORG, SLACK).queryKey, SLACK_ORG_SYNC);
+  qc.setQueryData(directoryStateQuery(ORG, SLACK).queryKey, {
+    state: SLACK_ORG_SYNC,
+    availability: "ready",
+  });
   const lark = PLUGIN_CATALOG.find((i) => i.id === DETAIL_ITEM);
   if (lark !== undefined) {
     const detail: OrgCatalogDetail = {
@@ -516,7 +534,60 @@ function seededAdmin(page: AdminPage): QueryClient {
   // Org settings › Models: its section tabs (models / purpose defaults) over an org without providers yet
   qc.setQueryData(orgPurposesQuery(ORG).queryKey, { purposes: [] });
   qc.setQueryData(allModelsQuery(ORG).queryKey, { providers: [] });
-  qc.setQueryData(modelsCatalogQuery(ORG).queryKey, { providers: [] });
+  qc.setQueryData(modelsCatalogQuery(ORG).queryKey, {
+    providers:
+      page === "capability-models"
+        ? [
+            {
+              provider: "model-fake",
+              plugin: "model-fake",
+              displayName: { en: "Test model service", zh: "测试模型服务" },
+              status: "ok",
+              models: [],
+            },
+          ]
+        : [],
+  });
+  qc.setQueryData(extensionPointDefaultsQuery(ORG).queryKey, {
+    points: [
+      {
+        point: "web-search",
+        candidates: ["exa", "jina"],
+        default: "exa",
+        effective: "exa",
+        effectiveSource: "org_default",
+      },
+      {
+        point: "web-fetch",
+        candidates: ["jina"],
+        default: null,
+        effective: "jina",
+        effectiveSource: "sole_candidate",
+      },
+    ],
+  });
+  qc.setQueryData(orgContextProvidersQuery(ORG).queryKey, {
+    providers: [
+      { point: "context", extension: "workspace-context", enabled: true, effective: false },
+    ],
+  });
+  qc.setQueryData(orgTriggerSourceSettingsQuery(ORG).queryKey, {
+    items: [
+      {
+        source: SLACK,
+        name: { zh: "Slack 事件", en: "Slack events" },
+        enabled: true,
+        platformAllowed: true,
+      },
+    ],
+    off: [],
+  });
+  if (page === "directory") {
+    qc.setQueryData(directoryStateQuery(ORG, DEPLOYMENT_EXTENSION.plugin).queryKey, {
+      state: null,
+      availability: "unavailable",
+    });
+  }
   qc.setQueryData(orgMarketplaceEntriesQuery(ORG, "", "").queryKey, { items: [] });
   qc.setQueryData(
     trajectoriesQuery(ORG, FIRST(TRAJECTORY_BLANK)).queryKey,
@@ -547,6 +618,14 @@ const ROUTE: Record<AdminPage, string> = {
   audit: "/settings/audit",
   plugins: "/plugins",
   appearance: "/settings/appearance",
+  marketplace: "/marketplace",
+  extensions: "/plugins/extensions",
+  "capability-models": "/capabilities/models",
+  "file-previews": "/capabilities/file-previews",
+  "web-tools": "/capabilities/web-tools",
+  context: "/capabilities/context",
+  "trigger-sources": "/capabilities/trigger-sources",
+  directory: "/settings/members",
   models: "/settings/models",
   plugin: `/plugins/${DETAIL_ITEM}`,
   "plugin-permissions": `/plugins/${DETAIL_ITEM}`,
@@ -581,6 +660,28 @@ function Page({ page }: { page: AdminPage }) {
       return <AppearanceSettingsView />;
     case "models":
       return <OrgModelsView />;
+    case "marketplace":
+      return <MarketplaceView initial="imported" />;
+    case "extensions":
+      return <OrgExtensionsView />;
+    case "capability-models":
+      return <OrgCapabilitiesModelsView capability />;
+    case "file-previews":
+      return <FilePreviewsView />;
+    case "web-tools":
+      return <WebToolsView initial="search" />;
+    case "context":
+      return <ContextView />;
+    case "trigger-sources":
+      return <TriggerSourcesView />;
+    case "directory":
+      return (
+        <MembersView
+          initialTab="directory"
+          initial={pagedUrlOf({}, MEMBER_BLANK)}
+          invitesInitial={pagedUrlOf({}, NO_FILTERS, INVITES_PREFIX)}
+        />
+      );
     case "plugin":
       return <PluginItemView itemId={DETAIL_ITEM} />;
     case "plugin-permissions":
@@ -613,8 +714,10 @@ export function AdminPageCatalog({ page }: { page: AdminPage }) {
   const zh = useLocale().startsWith("zh");
   const { primary, more, inbox, commands } = useNav();
   const localizeShell = page === "plugin-permissions" || page === "security";
+  const capability =
+    ROUTE[page].startsWith("/capabilities") || page === "marketplace" || page === "extensions";
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
-    { active: "settings", level: "guest" },
+    { active: capability ? "skills-connectors" : "settings", level: "guest" },
     () => "#",
   );
   return (

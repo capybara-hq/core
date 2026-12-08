@@ -52,6 +52,7 @@ import {
   roleAtLeast,
   transferOwnership,
 } from "../../../../lib/members";
+import { parseMembersTab } from "../../../../lib/org-capability-tabs";
 import type { NoFilters, PagedArgs, PagedUrl } from "../../../../lib/paged-url";
 import { keys } from "../../../../lib/query/keys";
 import { membersPageQuery } from "../../../../lib/query/members";
@@ -59,8 +60,10 @@ import { useAppMutation } from "../../../../lib/query/mutation";
 import { usePagedQuery } from "../../../../lib/query/paged";
 import { invitationsQuery } from "../../../../lib/query/settings";
 import { useWorkspace } from "../../../../lib/query/workspace";
+import { useUrlTab } from "../../../../lib/url-tab";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 import NotFound from "../../not-found";
+import DirectoryView from "./directory-view";
 
 type Pending = { member: Member; action: "remove" | "transfer" };
 
@@ -76,22 +79,36 @@ type Pending = { member: Member; action: "remove" | "transfer" };
  * invitations are a section: a failure draws their table's error state, with a retry).
  * A change invalidates what it changes; a transfer also reads the session again (my role).
  */
-export default function MembersView(props: MembersInitial) {
+export default function MembersView({
+  initialTab = "members",
+  ...props
+}: MembersInitial & { initialTab?: ReturnType<typeof parseMembersTab> }) {
+  const [tab, setTab] = useUrlTab(initialTab, parseMembersTab, "members");
   const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <Members orgId={ws.orgId} {...props} />;
+  if (tab === "directory") {
+    if (!roleAtLeast(ws.role, "admin")) return <NoAccess need="admin" />;
+    return <DirectoryView orgId={ws.orgId} onMembers={() => setTab("members")} />;
+  }
+  return <Members orgId={ws.orgId} {...props} onDirectory={() => setTab("directory")} />;
 }
 
 /** The two tables' places in the address: the members' (`?page=&size=&q=`), the invitations'. */
 type MembersInitial = { initial: PagedUrl<MemberFilters>; invitesInitial: PagedUrl<NoFilters> };
 
-function Members({ orgId, initial, invitesInitial }: MembersInitial & { orgId: string }) {
+function Members({
+  orgId,
+  initial,
+  invitesInitial,
+  onDirectory,
+}: MembersInitial & { orgId: string; onDirectory(): void }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const nav = useOrgSettingsNav();
   const t = useTranslations("members");
   const tr = useTranslations("roles");
+  const td = useTranslations("orgCapability.directory");
   const tb = useTranslations("modelBudgets");
   const [budgetMember, setBudgetMember] = useState<Member | null>(null);
   const toast = useToast();
@@ -124,6 +141,15 @@ function Members({ orgId, initial, invitesInitial }: MembersInitial & { orgId: s
     path: [...scope, pw("settings", "/settings/organization"), pw("members")],
     title: t("title"),
     search: search.search,
+    ...(manage
+      ? {
+          tabs: [
+            { id: "members", label: t("title"), onSelect: () => {} },
+            { id: "directory", label: td("title"), onSelect: onDirectory },
+          ],
+          activeTab: "members",
+        }
+      : {}),
     ...(count !== undefined ? { count } : {}),
     // Members read the list; managing it is for admins (R3: say why it is read-only)
     ...(manage || role === undefined

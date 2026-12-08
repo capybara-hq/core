@@ -34,7 +34,8 @@ const api = (routes: Parameters<typeof stubApi>[0]) =>
     // the 渠道 and 通讯录 sections of fake-im's tab (english-comments-ok: zh UI label)
     [`GET ${BASE}/channels`]: () => json(200, { channels: [] }),
     [`GET ${BASE}/agents`]: () => json(200, { agents: [] }),
-    [`GET ${BASE}/extensions/fake-im/directory`]: () => json(200, { state: null }),
+    [`GET ${BASE}/extensions/fake-im/directory`]: () =>
+      json(200, { state: null, availability: "ready" }),
     [`GET ${BASE}/extensions/fake-im/overrides`]: () =>
       json(200, {
         state: "following",

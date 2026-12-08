@@ -221,8 +221,8 @@ report, with its own review.
 ## Wave W — Platform and org web surfaces
 
 Start after the corresponding kernel slices. W0 owns shared web files. P and O get disjoint
-route trees and query modules afterward. Register the complete navigation only in Wave N when
-all destinations are linked.
+route trees and query modules afterward. O1 activates the org Customize menu with its pages.
+Wave N activates the platform navigation and cross-route handoffs.
 
 ### Task W0: Shared route and query contracts
 
@@ -260,7 +260,7 @@ as applicable, `admin/plugins/extensions` index and `admin/plugins/{market,sourc
 **Files:** `apps/web/src/app/(app)/{marketplace,capabilities}/**`,
 `plugins/extensions/` index, `plugins/view.tsx`, `channels/**`,
 `settings/{models,appearance,automations,members}/**`, and
-`apps/web/src/components/FilePreviewersSection.tsx`. Wave N owns the shared nav builder.
+`apps/web/src/components/FilePreviewersSection.tsx`, plus the shared org Customize navigation.
 
 - [ ] Separate imported-package enrollment from external discovery requests. Preserve the
   member's scoped read-only package/extension views and the org admin's existing actions.
@@ -274,9 +274,8 @@ as applicable, `admin/plugins/extensions` index and `admin/plugins/{market,sourc
 
 ## Wave N — Activate navigation and route handoffs
 
-After W and U. Own `apps/web/src/components/admin-nav.ts`,
-`apps/web/src/components/shell/{nav,AppFrame}.tsx`,
-`apps/web/src/components/personalize-nav.ts`, and finish W0's shared route and locale wiring.
+After W and U. Own `apps/web/src/components/admin-nav.ts` and the platform sidebar and
+redirect wiring.
 Open the rollout PR only when every published nav entry opens its supported view.
 
 - [ ] Assert platform 功能 is a flat group of direct siblings and 能力 owns its point menu.
@@ -284,6 +283,7 @@ Open the rollout PR only when every published nav entry opens its supported view
 - [ ] Assert one 个性化 and one 智能体 in the org sidebar, org capability heading 个性化, and
   resource rows before the role-filtered capability rows in its secondary nav. Test active URL
   across search/fetch, marketplace, extension details and models. Preserve guest and touch rules.
+- [ ] Add state and capability filters and a linked-package column to the org extension inventory.
 - [ ] Verify compact back targets, medium stacking and expanded two-pane widths using the
   design templates. Run the product visual jobs and check the affected baseline diff.
 

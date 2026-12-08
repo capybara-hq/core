@@ -70,6 +70,8 @@ export const PAGE_ROUTES = [
   // a plugin package page and its extension page as a member reads them (no switch, no config)
   "pages/member-plugin",
   "pages/member-extension",
+  "pages/member-org-extensions",
+  "pages/member-file-previews",
   // the org admin pages of phase 2 (`admin-pages.tsx`)
   "pages/org-members",
   "pages/org-tokens",
@@ -78,6 +80,14 @@ export const PAGE_ROUTES = [
   "pages/org-plugins",
   "pages/org-appearance",
   "pages/org-models",
+  "pages/org-marketplace",
+  "pages/org-extensions",
+  "pages/org-capability-models",
+  "pages/org-file-previews",
+  "pages/org-web-tools",
+  "pages/org-context",
+  "pages/org-trigger-sources",
+  "pages/org-directory",
   // the Plugins surface's detail: a package's overview, its extension's page, a deployment
   // extension's page
   "pages/org-plugin",

@@ -17,10 +17,15 @@ const concrete = (pattern: string) =>
   pattern.replace(/\[\.\.\.(\w+)\]/g, "x/y").replace(/\[(\w+)\]/g, "x");
 
 describe("desktopOnly routes", () => {
-  it("pins the six prefixes", () => {
+  it("pins the management route prefixes", () => {
     expect([...DESKTOP_ONLY_PREFIXES]).toEqual([
       "/plugins/[itemId]",
       "/plugins/extensions",
+      "/capabilities/models",
+      "/capabilities/web-tools",
+      "/capabilities/context",
+      "/capabilities/trigger-sources",
+      "/capabilities/file-previews",
       "/settings",
       "/evals",
       "/trajectories",
@@ -65,24 +70,31 @@ describe("desktopOnly routes", () => {
     expect(matchRoute(path)?.entry.desktopOnly).not.toBe(true);
   });
 
-  it.each(["/plugins/x", "/plugins/extensions/web-search"])(
-    "%s is desktop-only for org admins alone: members read it on touch",
-    (path) => {
-      const entry = matchRoute(path)?.entry;
-      if (entry === undefined) throw new Error(path);
-      const as = (role: "member" | "admin" | "owner") => ({
-        ...ME,
-        memberships: ME.memberships.map((m) => ({ ...m, role })),
-      });
-      expect(entry.desktopOnly).toBe("orgAdmins");
-      expect(desktopOnlyFor(entry, as("member"))).toBe(false);
-      expect(desktopOnlyFor(entry, as("admin"))).toBe(true);
-      expect(desktopOnlyFor(entry, as("owner"))).toBe(true);
-    },
-  );
+  it.each([
+    "/plugins/x",
+    "/plugins/extensions",
+    "/plugins/extensions/web-search",
+    "/capabilities/file-previews",
+  ])("%s is desktop-only for org admins alone: members read it on touch", (path) => {
+    const entry = matchRoute(path)?.entry;
+    if (entry === undefined) throw new Error(path);
+    const as = (role: "member" | "admin" | "owner") => ({
+      ...ME,
+      memberships: ME.memberships.map((m) => ({ ...m, role })),
+    });
+    expect(entry.desktopOnly).toBe("orgAdmins");
+    expect(desktopOnlyFor(entry, as("member"))).toBe(false);
+    expect(desktopOnlyFor(entry, as("admin"))).toBe(true);
+    expect(desktopOnlyFor(entry, as("owner"))).toBe(true);
+  });
 
   it.each([
     "/plugins/x/enable",
+    "/capabilities/models",
+    "/capabilities/models/x",
+    "/capabilities/web-tools",
+    "/capabilities/context",
+    "/capabilities/trigger-sources",
     "/settings/members",
     "/settings/organization",
     "/evals/s/cases/c",

@@ -34,6 +34,7 @@ import {
   type DirectorySyncCounts,
   type DirectorySyncErrorCode,
   type DirectorySyncOutcome,
+  type DirectorySyncState,
   DirectorySyncStates,
   type DirectorySyncTrigger,
   directorySyncLockKey,
@@ -182,6 +183,14 @@ class ListingStopped extends Error {
   }
 }
 
+/** Whether this org may initiate sync on the serving replica. */
+export type DirectorySyncAvailability = "ready" | "paused" | "needs_config" | "unavailable";
+
+export interface OrgDirectorySyncView {
+  state: DirectorySyncState | null;
+  availability: DirectorySyncAvailability;
+}
+
 type Eligible =
   | { ok: true; directory: Directory; config: unknown }
   | { ok: false; reason: Exclude<DirectorySkipReason, "locked"> };
@@ -240,7 +249,7 @@ export class DirectorySync {
     @Inject(LockService) readonly lockService: LockService,
     @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
     @Inject(DirectorySyncStates)
-    private readonly states: Pick<DirectorySyncStates, "markStarted" | "markFinished">,
+    private readonly states: Pick<DirectorySyncStates, "get" | "markStarted" | "markFinished">,
     @Inject(CapabilityAvailability) private readonly availability: CapabilityAvailability,
   ) {}
 
@@ -319,6 +328,20 @@ export class DirectorySync {
       if (!configured) return { ok: false, reason: "not_configured" };
     }
     return { ok: true, directory, config: effective.config };
+  }
+
+  /** Historical runs survive the current eligibility outcome. Do not expose config or internals. */
+  async read(orgId: string, plugin: string): Promise<OrgDirectorySyncView> {
+    const [state, eligibility] = await Promise.all([
+      this.states.get(orgId, plugin),
+      this.eligible(orgId, plugin),
+    ]);
+    if (eligibility.ok) return { state, availability: "ready" };
+    if (eligibility.reason === "paused") return { state, availability: "paused" };
+    if (eligibility.reason === "needs_config" || eligibility.reason === "not_configured") {
+      return { state, availability: "needs_config" };
+    }
+    return { state, availability: "unavailable" };
   }
 
   /**

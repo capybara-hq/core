@@ -13,12 +13,14 @@ import { useState } from "react";
 import AccountProfileView from "../../app/(app)/account/profile/view";
 import AgentsView from "../../app/(app)/agents/view";
 import AutomationsView from "../../app/(app)/automations/view";
+import FilePreviewsView from "../../app/(app)/capabilities/file-previews/view";
 import ConnectorsView from "../../app/(app)/connectors/view";
 import ConversationsView from "../../app/(app)/conversations/view";
 import FilesView from "../../app/(app)/files/view";
 import InboxView from "../../app/(app)/inbox/view";
 import PluginItemView from "../../app/(app)/plugins/[itemId]/view";
 import DeploymentExtensionView from "../../app/(app)/plugins/extensions/[name]/view";
+import OrgExtensionsView from "../../app/(app)/plugins/extensions/view";
 import PluginsView from "../../app/(app)/plugins/view";
 import AppearanceSettingsView from "../../app/(app)/settings/appearance/view";
 import SkillsView from "../../app/(app)/skills/view";
@@ -615,6 +617,8 @@ const ROUTE: Record<MemberPage, string> = {
   "model-picker": "/",
   plugin: `/plugins/${LARK_ITEM}`,
   extension: "/plugins/extensions/lark",
+  "org-extensions": "/plugins/extensions",
+  "file-previews": "/capabilities/file-previews",
 };
 
 function Page({ page }: { page: MemberPage }) {
@@ -648,6 +652,10 @@ function Page({ page }: { page: MemberPage }) {
       return <ModelPickerPage />;
     case "plugin":
       return <PluginItemView itemId={LARK_ITEM} />;
+    case "org-extensions":
+      return <OrgExtensionsView />;
+    case "file-previews":
+      return <FilePreviewsView />;
     case "extension":
       return <DeploymentExtensionView name="lark" />;
   }
@@ -656,7 +664,7 @@ function Page({ page }: { page: MemberPage }) {
 /** A member page in the workspace shell. */
 export function MemberPageCatalog({ page }: { page: MemberPage }) {
   const [client] = useState(() =>
-    page === "plugin" || page === "extension" ? withLark(seeded()) : seeded(),
+    ["plugin", "extension", "org-extensions"].includes(page) ? withLark(seeded()) : seeded(),
   );
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
     // the fixture sidebar's merged Skills · Connectors entry stands for the Customize sub-pages
@@ -665,6 +673,8 @@ export function MemberPageCatalog({ page }: { page: MemberPage }) {
         page === "skills" ||
         page === "connectors" ||
         page === "plugins" ||
+        page === "file-previews" ||
+        page === "org-extensions" ||
         page === "plugin" ||
         page === "extension"
           ? "skills-connectors"

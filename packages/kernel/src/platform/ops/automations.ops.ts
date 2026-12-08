@@ -240,6 +240,18 @@ export class AutomationsOperations implements OnModuleInit {
         run: async (_input, ctx) => ({ items: await this.tasks.eventSources(ctx.orgId) }),
       }),
       defineOperation({
+        id: "automations.event-source-settings",
+        description:
+          "Read the org's registered automation trigger sources, their org preferences and the platform's pauses. The off list also keeps saved preferences for sources the org cannot use today.",
+        input: AutomationEventSourcesQuery,
+        example: {},
+        authz: { orgAction: "automations.manage" },
+        mirrors: ["GET /api/v1/orgs/:orgId/automations/event-sources/settings"],
+        confirm: "read",
+        errors: [],
+        run: async (_input, ctx) => this.tasks.eventSourceSettings(ctx.orgId),
+      }),
+      defineOperation({
         id: "automations.chat-targets",
         description:
           "The IM chats you can point a chat-mode automation at: your direct chats with each active channel connection's bot (one you have messaged before), and the groups you have talked in when the channel has threads. Each gives { connectionId, chatId, chatType } for automations.create, and the connection's agentId, which the task must use.",

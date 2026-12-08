@@ -118,6 +118,8 @@ type RenderOpts = Parameters<typeof renderRouteWithCache>[2];
 /** `/plugins` as a first load: the layout prefetches from the latest `stubApi` routes. */
 const renderPlugins = (opts: RenderOpts = {}) =>
   renderRouteWithCache("/plugins", lastStubRoutes(), opts);
+const renderDiscovery = (opts: RenderOpts = {}) =>
+  renderRouteWithCache("/marketplace?tab=discover", lastStubRoutes(), opts);
 /** `/plugins/<id>` as a first load: the layout prefetches from the latest `stubApi` routes. */
 const renderItem = (opts: RenderOpts = {}) =>
   renderRouteWithCache(`/plugins/${params.current.itemId ?? ""}`, lastStubRoutes(), opts);
@@ -432,9 +434,9 @@ describe("/plugins: the org admin's table of plugins", () => {
   });
 
   it.each(LOCALES)(
-    "Deployment extensions: an extension without a canonical plugin, a row opens its own page (%s)",
+    "Extension inventory: each scoped extension opens its own page (%s)",
     async (locale) => {
-      const p = msgs[locale].plugins;
+      const p = msgs[locale].orgCapability.extensions;
       const ext = (over: Record<string, unknown>) => ({
         plugin: "x",
         displayName: null,
@@ -466,7 +468,7 @@ describe("/plugins: the org admin's table of plugins", () => {
                 needsConfig: true,
                 overrideState: "following",
               }),
-              // the listed plugin's own extension: on its detail, not here
+              // a scoped package extension appears alongside deployment extensions
               ext({
                 plugin: "notes-ext",
                 catalogItem: { itemId: ID, scope: "optional" },
@@ -476,17 +478,14 @@ describe("/plugins: the org admin's table of plugins", () => {
             ],
           }),
       });
-      await renderPlugins({ locale });
-      const table = await screen.findByRole("table", { name: p.deployment.title });
-      expect(within(table).getAllByRole("row")).toHaveLength(4);
+      await renderRouteWithCache("/plugins/extensions", lastStubRoutes(), { locale });
+      const table = await screen.findByRole("table", { name: p.title });
+      expect(within(table).getAllByRole("row")).toHaveLength(5);
       expect(
         within(tableRow(table, "vault")).getByText(msgs[locale].extensions.needsConfig),
       ).toBeTruthy();
-      expect(within(tableRow(table, "vault")).queryByText(p.status.managed)).toBeNull();
-      expect(within(table).queryByText("notes-ext")).toBeNull();
-      expect(within(tableRow(table, "store")).getByText(p.status.managed)).toBeTruthy();
-      expect(within(tableRow(table, "store")).getByText(p.availability.required)).toBeTruthy();
-      expect(within(tableRow(table, "sso")).getByText(p.availability.deployment)).toBeTruthy();
+      expect(within(table).getByText("notes-ext")).toBeTruthy();
+      expect(within(table).getByText("store")).toBeTruthy();
       await userEvent.setup().click(within(table).getByText("sso", { exact: true }));
       expect(router.push).toHaveBeenCalledWith("/plugins/extensions/sso");
     },
@@ -595,7 +594,7 @@ describe("/plugins: the org admin's table of plugins", () => {
     expect(browser.filter(surface)).toEqual([]);
   });
 
-  it("org admins: a 市场 row's mark is the icon the kernel gives, else the initial", async () => {
+  it("external discovery shows the source icon or the package initial", async () => {
     const p = en.plugins;
     const base = {
       sourceId: "official",
@@ -623,9 +622,7 @@ describe("/plugins: the org admin's table of plugins", () => {
           ],
         }),
     });
-    await renderPlugins();
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: new RegExp(p.tabs.market) }));
+    await renderDiscovery();
     const list = await screen.findByRole("list", { name: p.market.title });
     const rows = within(list).getAllByRole("listitem") as HTMLElement[];
     const src = (name: string) =>
@@ -635,7 +632,7 @@ describe("/plugins: the org admin's table of plugins", () => {
     expect(src("jina")).toBe(icon);
     expect(src("plain")).toBeNull();
   });
-  it("org admins: the 市场 tab lists the entries with 申请安装; it is hidden when browsing is off", async () => {
+  it("org admins: external discovery lists requestable entries and explains when browsing is off", async () => {
     const p = en.plugins;
     const entry = {
       sourceId: "official",
@@ -658,9 +655,9 @@ describe("/plugins: the org admin's table of plugins", () => {
       [`GET ${ORG}/marketplaces/entries`]: () => json(200, { items: [entry] }),
       [`POST ${ORG}/marketplace-requests`]: () => json(201, { request: { id: "r1" } }),
     });
-    await renderPlugins();
+    await renderDiscovery();
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: new RegExp(p.tabs.market) }));
+
     const list = await screen.findByRole("list", { name: p.market.title });
     await user.click(within(list).getByRole("button", { name: p.action.requestImport }));
     await waitFor(() =>
@@ -673,20 +670,19 @@ describe("/plugins: the org admin's table of plugins", () => {
     expect(await within(list).findByText(p.state.requested)).toBeTruthy();
     cleanup();
     vi.unstubAllGlobals();
-    // orgMarketplaceBrowse off: the entries route is a 404 and there is no Marketplace tab
+    // External browsing off: discovery explains the platform restriction.
     stubApi({
       [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem()] }),
       [`GET ${ORG}/marketplaces/entries`]: () =>
         json(404, { error: { code: "not_found", message: "x" } }),
     });
-    await renderPlugins();
-    await screen.findByRole("table", { name: p.title });
+    await renderDiscovery();
     await settle();
-    expect(screen.queryByRole("tab", { name: new RegExp(p.tabs.market) })).toBeNull();
+    expect(screen.getByText(en.orgCapability.market.discoveryUnavailable)).toBeTruthy();
   });
 
   it.each(LOCALES)(
-    "org admins: a 市场 row shows the display name, else the name, and the summary in the UI language (%s)",
+    "external discovery localizes the display name and summary (%s)",
     async (locale) => {
       const p = msgs[locale].plugins;
       const entry = (over: Record<string, unknown>) => ({
@@ -717,9 +713,7 @@ describe("/plugins: the org admin's table of plugins", () => {
             ],
           }),
       });
-      await renderPlugins({ locale });
-      const user = userEvent.setup();
-      await user.click(await screen.findByRole("tab", { name: new RegExp(p.tabs.market) }));
+      await renderDiscovery({ locale });
       const list = await screen.findByRole("list", { name: p.market.title });
       const jina = within(list)
         .getByText(locale === "zh" ? "吉娜" : "Jina")
@@ -730,7 +724,7 @@ describe("/plugins: the org admin's table of plugins", () => {
     },
   );
 
-  it("org admins: the 市场 tab has one row per plugin, the latest version; 其他版本 requests an older one", async () => {
+  it("external discovery offers the newest version and can request older versions", async () => {
     const p = en.plugins;
     const entry = (version: string) => ({
       sourceId: "official",
@@ -754,11 +748,8 @@ describe("/plugins: the org admin's table of plugins", () => {
         json(200, { items: [entry("1.1.0"), entry("1.10.0"), entry("1.2.0")] }),
       [`POST ${ORG}/marketplace-requests`]: () => json(201, { request: { id: "r1" } }),
     });
-    await renderPlugins();
+    await renderDiscovery();
     const user = userEvent.setup();
-    const tab = await screen.findByRole("tab", { name: new RegExp(p.tabs.market) });
-    expect(tab.textContent).toContain("1");
-    await user.click(tab);
     const list = await screen.findByRole("list", { name: p.market.title });
     expect(within(list).getAllByRole("listitem")).toHaveLength(1);
     expect(within(list).getByText(/v1\.10\.0/)).toBeTruthy();
@@ -785,7 +776,7 @@ describe("/plugins: the org admin's table of plugins", () => {
     );
   });
 
-  it("org admins: a deprecated version reads 已废弃 in 其他版本 and cannot be requested; prereleases fold there", async () => {
+  it("external discovery labels deprecated versions and allows requests for eligible prereleases", async () => {
     const p = en.plugins;
     const entry = (version: string, deprecated: { reason: string | null } | null = null) => ({
       sourceId: "official",
@@ -812,9 +803,9 @@ describe("/plugins: the org admin's table of plugins", () => {
         }),
       [`POST ${ORG}/marketplace-requests`]: () => json(201, { request: { id: "r1" } }),
     });
-    await renderPlugins();
+    await renderDiscovery();
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: new RegExp(p.tabs.market) }));
+
     const list = await screen.findByRole("list", { name: p.market.title });
     expect(within(list).getByText(/v1\.0\.0/)).toBeTruthy();
     await user.click(within(list).getByRole("button", { name: "More actions" }));
@@ -7012,8 +7003,6 @@ describe("/plugins: rows without a configure action, market source filter", () =
         [p.status.needsConfig, `/plugins/extensions/${name}`],
       ]);
     }
-    // their extensions belong to these plugins: no Deployment extensions section
-    expect(screen.queryByRole("table", { name: p.deployment.title })).toBeNull();
   });
 
   it("the org market filters by source derived from the entries", async () => {
@@ -7051,9 +7040,9 @@ describe("/plugins: rows without a configure action, market source filter", () =
         return json(200, { items: all.filter((e) => e.sourceId === id) });
       },
     });
-    await renderPlugins({ locale: "en" });
+    await renderDiscovery({ locale: "en" });
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: new RegExp(p.tabs.market) }));
+
     await screen.findByRole("list", { name: p.market.title });
     // the all-sources option first, then the sources by name
     const radios = (await screen.findAllByRole("radio")).map((r) => r.textContent);
@@ -7094,9 +7083,9 @@ describe("/plugins: rows without a configure action, market source filter", () =
           ? json(500, { error: { code: "internal", message: "boom" } })
           : json(200, { items: all }),
     });
-    await renderPlugins({ locale: "en" });
+    await renderDiscovery({ locale: "en" });
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: new RegExp(p.tabs.market) }));
+
     await screen.findByRole("list", { name: p.market.title });
     await user.click(screen.getByRole("radio", { name: "Obra" }));
     await waitFor(() => expect(cardName("jina")).toBeNull());

@@ -1,4 +1,5 @@
 import { INVITES_PREFIX, MEMBER_BLANK } from "../../../../lib/members";
+import { parseMembersTab } from "../../../../lib/org-capability-tabs";
 import { NO_FILTERS, pagedUrlOf } from "../../../../lib/paged-url";
 import Members from "./view";
 
@@ -15,6 +16,7 @@ export default async function MembersPage({
   const search = (await searchParams) ?? {};
   return (
     <Members
+      initialTab={parseMembersTab(search.tab)}
       initial={pagedUrlOf(search, MEMBER_BLANK)}
       invitesInitial={pagedUrlOf(search, NO_FILTERS, INVITES_PREFIX)}
     />

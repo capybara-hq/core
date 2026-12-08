@@ -19,9 +19,11 @@ import { retryOnMountOf } from "../../lib/query/client";
 import { keys } from "../../lib/query/keys";
 import { orgSettingsQuery } from "../../lib/query/settings";
 import { extensionPagesQuery, inboxCountQuery } from "../../lib/query/shell";
+import { routeWithin } from "../../lib/routes";
 import { ICON_OF, type UiCompactForm, type UiContributionItem, uiLocale } from "../../lib/ui";
 import { ADMIN_GROUPS, type AdminExtensionPage, type AdminPageId } from "../admin-nav";
 import { useOfferedContributions } from "../extension-ui/ClientComponentBlock";
+import { ORG_CUSTOMIZE_HREFS, orgCustomizePageOf } from "../org-capabilities/navigation";
 
 /**
  * Who sees a nav item: `all` everyone, `member` members and up (not guests), `admin` org admins
@@ -79,15 +81,14 @@ const NAV: readonly {
     section: "primary",
     drawer: "section",
   },
-  // Customize (workspace nav spec §1, maintainer decisions 2026-12-05): one entry for Skills,
-  // Connectors, Channels and Plugins, sibling pages under one section sub-nav; guests, who see
-  // only connectors there, land on that page. A first-level row of the compact drawer.
+  // Customize covers workspace resources and their capability pages. Guests land on Connectors.
+  // It is a first-level row of the compact drawer.
   {
     id: "personalize",
     key: "personalize",
     href: "/skills",
     hrefFor: { guest: "/connectors" },
-    routes: ["/skills", "/connectors", "/channels", "/plugins"],
+    routes: ORG_CUSTOMIZE_HREFS,
     audience: "all",
     icon: "sliders",
     section: "primary",
@@ -152,27 +153,21 @@ export function navLevelOf(me: {
  * design system), an extension page, none.
  */
 export function navMessageKey(id: string): string | undefined {
-  // the gear's org settings and the Customize pages (named by their own page, not by Customize)
+  // The org gear and the workbench pages use their own nav labels.
+  if (id === "extensions") return "plugins";
   if (["inbox", "admin", "settings", "skills", "connectors", "channels", "plugins"].includes(id))
     return id;
   return NAV.find((n) => n.id === id)?.key;
 }
 
-export type PersonalizePage = "skills" | "connectors" | "channels" | "plugins";
-
-/**
- * The pages of Customize a nav level sees (workspace nav spec §3; cosmetic, the kernel decides):
- * members and admins all four (members read Plugins and connect their own channels); guests
- * Connectors.
- */
-export function personalizePagesOf(level: "guest" | "member" | "admin"): PersonalizePage[] {
-  return level === "guest" ? ["connectors"] : ["skills", "connectors", "channels", "plugins"];
+/** The existing workbench shortcuts in the command palette. */
+function personalizeCommandPagesOf(level: NavLevel) {
+  return level === "guest"
+    ? (["connectors"] as const)
+    : (["skills", "connectors", "channels", "plugins"] as const);
 }
 
-/** The Customize page a path is under (`skills`, `connectors`, `channels`, `plugins`), if any. */
-export function personalizePageOf(pathname: string): string | undefined {
-  return ["skills", "connectors", "channels", "plugins"].find((p) => under(pathname, `/${p}`));
-}
+export const personalizePageOf = orgCustomizePageOf;
 
 /** How often the inbox count is read again (in the browser; no server state involved). */
 const PENDING_POLL_MS = 30_000;
@@ -202,8 +197,7 @@ export function activeNavOf(pathname: string): string {
     return `ext:${decode(ext[1])}/${decode(ext[2])}`;
   if (under(pathname, "/settings")) return "settings";
   if (under(pathname, "/agents")) return "agents";
-  if (["/skills", "/connectors", "/channels", "/plugins"].some((r) => under(pathname, r)))
-    return "personalize";
+  if (ORG_CUSTOMIZE_HREFS.some((href) => routeWithin(pathname, href))) return "personalize";
   if (under(pathname, "/inbox")) return "inbox";
   if (under(pathname, "/evals") || under(pathname, "/trajectories")) return "evals";
   if (under(pathname, "/admin")) return "admin";
@@ -485,7 +479,11 @@ export function useNav(
   // ⌘K reaches the Customize pages one by one (readable on touch) and the org settings (the gear,
   // desktop-only on touch)
   const subPages = [
-    ...personalizePagesOf(level).map((id) => ({ id, label: t(`nav.${id}`), href: `/${id}` })),
+    ...personalizeCommandPagesOf(level).map((id) => ({
+      id,
+      label: t(`nav.${id}`),
+      href: `/${id}`,
+    })),
     ...(level === "guest"
       ? []
       : [

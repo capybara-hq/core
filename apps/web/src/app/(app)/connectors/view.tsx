@@ -11,7 +11,7 @@ import { useMemberGuides } from "../../../components/ConnectorGuides";
 import { ErrorFrame } from "../../../components/ErrorFrame";
 import { FormError } from "../../../components/form-error";
 import { NoAccess } from "../../../components/NoAccess";
-import { usePersonalizeNav } from "../../../components/personalize-nav";
+import { useOrgCapabilityNav } from "../../../components/org-capabilities/navigation";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
 import { componentDescription, componentLabel, type OrgComponent } from "../../../lib/components";
 import {
@@ -67,7 +67,7 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("connectors");
-  const personalize = usePersonalizeNav();
+  const personalize = useOrgCapabilityNav();
   // one of the Customize pages (workspace nav spec §3)
   const sectionNav = { nav: personalize, active: "connectors" };
   const tc = useTranslations("orgComponents");

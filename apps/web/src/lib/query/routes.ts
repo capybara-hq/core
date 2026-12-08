@@ -37,6 +37,7 @@ import type { OrgExtension } from "../extensions";
 import { filesUrlOf, libraryFilterOf } from "../files-url";
 import type { InboxItem } from "../inbox";
 import { INVITES_PREFIX, MEMBER_BLANK, myRole, type OrgRole, roleAtLeast } from "../members";
+import { parseMembersTab, parseOrgMarketplaceTab } from "../org-capability-tabs";
 import { canEditAgent } from "../org-settings";
 import { NO_FILTERS, pagedArgsOf, pagedUrlOf } from "../paged-url";
 import { targetApprovalScope } from "../permission-review";
@@ -123,7 +124,6 @@ import {
   automationTargetsQuery,
   chatTargetsQuery,
   conversationAutomationsQuery,
-  eventSourcesQuery,
   grantableToolsQuery,
 } from "./automations";
 import {
@@ -131,6 +131,11 @@ import {
   platformPointDefaultsQuery,
   platformStorageQuery,
 } from "./capability-admin";
+import {
+  orgContextProvidersQuery,
+  orgDirectories,
+  orgTriggerSourceSettingsQuery,
+} from "./capability-org";
 import { orgCatalogItemQuery, orgCatalogQuery, orgMarketplaceEntriesQuery } from "./catalog";
 import {
   channelQuery,
@@ -1114,7 +1119,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     // Members up (workspace nav spec §4.1); the agents name the connections' agents and the org
     // settings say whether members may connect channels (sections).
     queries: ({ orgId, me }) =>
-      orgId === null || !atLeast(me, "member")
+      !canReadOrgSurface(me, orgId, "member")
         ? []
         : [q(channelsQuery(orgId)), q(agentsQuery(orgId)), q(orgSettingsQuery(orgId))],
   },
@@ -1490,21 +1495,73 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     },
   },
   {
-    pattern: "/plugins",
-    // Members read the catalog and the org's extensions (workspace nav spec §4.2); org admins also
-    // the marketplace entries (the Marketplace tab; a 404 when browsing is off) and the default
-    // providers (a section). Guests read nothing here.
+    pattern: "/capabilities",
+    none: "The role-aware landing view sends the reader to the first permitted section.",
+    queries: () => [],
+  },
+  {
+    pattern: "/capabilities/models",
     queries: ({ orgId, me }) =>
-      !canReadOrgSurface(me, orgId, "member")
+      canReadOrgSurface(me, orgId, "admin")
+        ? [
+            q(orgPurposesQuery(orgId)),
+            q(allModelsQuery(orgId)),
+            q(modelsCatalogQuery(orgId)),
+            q(orgExtensionsQuery(orgId)),
+          ]
+        : [],
+  },
+  {
+    pattern: "/capabilities/models/[plugin]",
+    queries: ({ orgId, me }) =>
+      canReadOrgSurface(me, orgId, "admin")
+        ? [q(modelsCatalogQuery(orgId)), q(orgExtensionsQuery(orgId)), q(orgPurposesQuery(orgId))]
+        : [],
+  },
+  {
+    pattern: "/capabilities/web-tools",
+    queries: ({ orgId, me }) =>
+      canReadOrgSurface(me, orgId, "admin")
+        ? [q(extensionPointDefaultsQuery(orgId)), q(orgExtensionsQuery(orgId))]
+        : [],
+  },
+  {
+    pattern: "/capabilities/file-previews",
+    queries: ({ orgId, me }) =>
+      canReadOrgSurface(me, orgId, "member") ? [q(orgFilePreviewersQuery(orgId))] : [],
+  },
+  {
+    pattern: "/capabilities/context",
+    queries: ({ orgId, me }) =>
+      canReadOrgSurface(me, orgId, "admin")
+        ? [q(orgContextProvidersQuery(orgId)), q(orgExtensionsQuery(orgId))]
+        : [],
+  },
+  {
+    pattern: "/capabilities/trigger-sources",
+    queries: ({ orgId, me }) =>
+      canReadOrgSurface(me, orgId, "admin") ? [q(orgTriggerSourceSettingsQuery(orgId))] : [],
+  },
+  {
+    pattern: "/marketplace",
+    queries: ({ orgId, me, search }) =>
+      !canReadOrgSurface(me, orgId, "admin")
         ? []
-        : !atLeast(me, "admin")
-          ? [q(orgCatalogQuery(orgId)), q(orgExtensionsQuery(orgId))]
-          : [
-              q(orgCatalogQuery(orgId)),
-              q(orgExtensionsQuery(orgId)),
-              q(orgMarketplaceEntriesQuery(orgId, "", "")),
-              q(extensionPointDefaultsQuery(orgId)),
-            ],
+        : parseOrgMarketplaceTab(search.get("tab")) === "discover"
+          ? [q(orgMarketplaceEntriesQuery(orgId, "", ""))]
+          : [q(orgCatalogQuery(orgId))],
+  },
+  {
+    pattern: "/plugins",
+    queries: ({ orgId, me }) =>
+      canReadOrgSurface(me, orgId, "member")
+        ? [q(orgCatalogQuery(orgId)), q(orgExtensionsQuery(orgId))]
+        : [],
+  },
+  {
+    pattern: "/plugins/extensions",
+    queries: ({ orgId, me }) =>
+      canReadOrgSurface(me, orgId, "member") ? [q(orgExtensionsQuery(orgId))] : [],
   },
   {
     pattern: "/plugins/[itemId]",
@@ -1600,10 +1657,12 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/settings/members",
-    // Members up: the address's page of the members under its search (`?page=&size=&q=`); admins
-    // also that of the invitations (`?invitesPage=&invitesSize=`).
-    queries: ({ orgId, me, search }) =>
-      orgId === null || !atLeast(me, "member")
+    // Directory sync state and invitations both require org management access.
+    queries: ({ orgId, me, search }) => {
+      if (parseMembersTab(search.get("tab")) === "directory") {
+        return canReadOrgSurface(me, orgId, "admin") ? [q(orgExtensionsQuery(orgId))] : [];
+      }
+      return !canReadOrgSurface(me, orgId, "member")
         ? []
         : [
             q(membersPageQuery(orgId, pagedArgsOf(pagedUrlOf(search, MEMBER_BLANK)))),
@@ -1617,7 +1676,24 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
                   ),
                 ]
               : []),
-          ],
+          ];
+    },
+    // biome-ignore lint/suspicious/noThenProperty: RouteEntry's then step.
+    then: async ({ orgId, me, search }, qc) => {
+      if (
+        parseMembersTab(search.get("tab")) !== "directory" ||
+        !canReadOrgSurface(me, orgId, "admin")
+      )
+        return;
+      const extensions = qc.getQueryData<{ extensions: OrgExtension[] }>(
+        orgExtensionsQuery(orgId).queryKey,
+      );
+      await Promise.all(
+        orgDirectories(extensions?.extensions ?? []).map(({ plugin }) =>
+          qc.prefetchQuery({ ...directoryStateQuery(orgId, plugin), retry: false }),
+        ),
+      );
+    },
   },
   {
     pattern: "/settings/models",
@@ -1747,7 +1823,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/settings/appearance",
     // Members read it: the org's themes and setting, the theme components with their switches,
-    // the arrangement of extension UI (replacements, placement) and the file previewers.
+    // the arrangement of extension UI (replacements, placement).
     queries: ({ orgId, me }) =>
       orgId === null || !atLeast(me, "member")
         ? []
@@ -1757,7 +1833,6 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
             // 跟随平台's swatches
             q(platformThemeQuery()),
             q(uiArrangementQuery(orgId)),
-            q(orgFilePreviewersQuery(orgId)),
           ],
   },
   {
@@ -1771,15 +1846,13 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/settings/automations",
     // Org admins (automations.manage): the settings, the address's page of every task of the org
-    // (`?page=&size=`), and the agents and members that name them (sections), and the event
-    // sources the settings switch.
+    // (`?page=&size=`), and the agents and members that name them (sections).
     queries: ({ orgId, me, search }) =>
       orgId === null || !atLeast(me, "admin")
         ? []
         : [
             q(orgSettingsQuery(orgId)),
             q(automationsPageQuery(orgId, "all", pagedArgsOf(pagedUrlOf(search, NO_FILTERS)))),
-            q(eventSourcesQuery(orgId)),
             q(agentsQuery(orgId)),
             q(membersQuery(orgId)),
           ],
@@ -1902,6 +1975,11 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
 export const DESKTOP_ONLY_PREFIXES = [
   "/plugins/[itemId]",
   "/plugins/extensions",
+  "/capabilities/models",
+  "/capabilities/web-tools",
+  "/capabilities/context",
+  "/capabilities/trigger-sources",
+  "/capabilities/file-previews",
   "/settings",
   "/evals",
   "/trajectories",
@@ -1920,6 +1998,7 @@ export const MEMBER_READABLE_ON_TOUCH = [
   "/plugins/[itemId]",
   "/plugins/extensions",
   "/plugins/extensions/[name]",
+  "/capabilities/file-previews",
 ] as const;
 
 /** The route table: every entry, the ones under {@link DESKTOP_ONLY_PREFIXES} flagged. */

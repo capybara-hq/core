@@ -1,4 +1,4 @@
-import { act, cleanup, screen, within } from "@testing-library/react";
+import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -155,7 +155,6 @@ const eventTask = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-const settle = () => act(() => new Promise((r) => setTimeout(r, 20)));
 const actionRow = () => screen.queryByRole("region", { name: "Pending changes" });
 
 beforeEach(() => resetNavigation("/automations/new"));
@@ -562,7 +561,7 @@ describe("/settings/automations: event automations", () => {
   };
   beforeEach(() => resetNavigation("/settings/automations"));
 
-  it("one section holds the event numbers and the sources; only the changed fields are saved", async () => {
+  it("saves only the changed event limits and links to trigger source settings", async () => {
     const calls = stubApi({
       ...routes,
       [`PATCH ${SETTINGS}`]: (c) => {
@@ -572,24 +571,65 @@ describe("/settings/automations: event automations", () => {
         });
       },
     });
-    await renderRouteWithCache("/settings/automations", lastStubRoutes());
-    await settle();
+    const { calls: prefetch } = await renderRouteWithCache(
+      "/settings/automations",
+      lastStubRoutes(),
+    );
     expect(screen.getByRole("textbox", { name: S.maxEventDepth })).toHaveProperty("value", "8");
     expect(screen.getByRole("textbox", { name: S.coalesceSeconds })).toHaveProperty("value", "30");
-    // the sources of the org, and one turned off earlier that is no longer listed
-    const tracker = screen.getByRole("checkbox", { name: "Tracker" });
-    expect(tracker).toHaveProperty("checked", true);
-    expect(screen.getByRole("checkbox", { name: "old-source" })).toHaveProperty("checked", false);
+    expect(screen.getByRole("link", { name: S.eventSources }).getAttribute("href")).toBe(
+      "/capabilities/trigger-sources",
+    );
     const user = setupUser();
     const depth = screen.getByRole("textbox", { name: S.maxEventDepth });
     await user.clear(depth);
     await enter(user, depth, "4");
-    await user.click(tracker);
-    await user.click(screen.getByRole("checkbox", { name: "old-source" }));
     await user.click(within(actionRow() as HTMLElement).getByRole("button", { name: S.save }));
     expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({
-      automations: { maxEventDepth: 4, eventSourcesOff: ["tracker"] },
+      automations: { maxEventDepth: 4 },
     });
+    expect([...prefetch, ...calls].some((call) => call.url.includes("/event-sources"))).toBe(false);
+  });
+
+  it("writes trigger settings on the canonical page and preserves unlisted preferences", async () => {
+    const path = "/capabilities/trigger-sources";
+    resetNavigation(path);
+    let off = ["old-source"];
+    const sources = `${BASE}/event-sources/settings`;
+    const calls = stubApi({
+      [`GET ${sources}`]: () =>
+        json(200, {
+          items: [
+            {
+              source: SOURCE.source,
+              name: SOURCE.name,
+              enabled: !off.includes(SOURCE.source),
+              platformAllowed: true,
+            },
+          ],
+          off,
+        }),
+      [`PATCH ${SETTINGS}`]: (call) => {
+        off = (bodyOf(call) as { automations: { eventSourcesOff: string[] } }).automations
+          .eventSourcesOff;
+        return json(200, {
+          settings: { ...settings, automations: { ...settings.automations, eventSourcesOff: off } },
+        });
+      },
+    });
+    await renderRouteWithCache(path, lastStubRoutes());
+    const tracker = screen.getByRole("switch", {
+      name: en.orgCapability.triggers.switch.replace("{name}", "Tracker"),
+    });
+    expect(tracker.getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByText("old-source")).toBeNull();
+    await setupUser().click(tracker);
+    await vi.waitFor(() =>
+      expect(bodyOf(calls.find((call) => call.method === "PATCH"))).toEqual({
+        automations: { eventSourcesOff: ["old-source", "tracker"] },
+      }),
+    );
+    await vi.waitFor(() => expect(tracker.getAttribute("aria-checked")).toBe("false"));
   });
 
   it("a chain depth past the kernel's bound blocks the save", async () => {

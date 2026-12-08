@@ -271,6 +271,10 @@ export const AUTOMATION_ROUTES: readonly RouteSchemas[] = [
     route: "GET /api/v1/orgs/:orgId/automations/event-sources",
     query: AutomationEventSourcesQuery,
   },
+  {
+    route: "GET /api/v1/orgs/:orgId/automations/event-sources/settings",
+    query: AutomationEventSourcesQuery,
+  },
   { route: "GET /api/v1/orgs/:orgId/automations/acceptance", query: AutomationAcceptanceQuery },
   { route: "PUT /api/v1/orgs/:orgId/automations/acceptance", body: AutomationAcceptanceBody },
   { route: "POST /api/v1/orgs/:orgId/automations", body: AutomationCreateBody },

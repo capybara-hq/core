@@ -19,8 +19,8 @@ import { useComponentState, useComponentSwitch } from "../../../components/Compo
 import { ErrorFrame } from "../../../components/ErrorFrame";
 import { FormError } from "../../../components/form-error";
 import { NoAccess } from "../../../components/NoAccess";
+import { useOrgCapabilityNav } from "../../../components/org-capabilities/navigation";
 import { cardActions, useOnStateLabel } from "../../../components/PluginSwitch";
-import { usePersonalizeNav } from "../../../components/personalize-nav";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
 import { useSession } from "../../../components/shell/session";
 import { type OwnerSide, ownerSide } from "../../../lib/catalog";
@@ -62,7 +62,7 @@ function Skills({ orgId }: { orgId: string }) {
   const pw = usePathWord("org");
   const t = useTranslations("skills");
   const locale = labelLocale(useLocale());
-  const personalize = usePersonalizeNav();
+  const personalize = useOrgCapabilityNav();
   const tc = useTranslations("orgComponents");
   const { me } = useSession();
   const admin = canUpdateOrg(me);

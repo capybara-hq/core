@@ -17,6 +17,7 @@ import { ApiError } from "../errors.js";
 import { CapabilityAvailability } from "../extensions/capability-availability.js";
 import { ExtensionDisplayNames } from "../extensions/display-name.js";
 import { enabledExtensionsQuery, isExtensionEnabled } from "../extensions/enabled.js";
+import { PlatformCapabilityPolicy } from "../extensions/platform-capability-policy.js";
 import { ExtensionPointDefaults } from "../extensions/point-defaults.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { loadPeople, type PersonRef } from "../identity/account-avatar.js";
@@ -138,6 +139,14 @@ export interface EventSourceView {
   source: string;
   name: LocalizedName;
   events: TriggerEventDeclaration[];
+}
+
+/** The org preference and upstream pause for one registered, eligible trigger source. */
+export interface EventSourceSetting {
+  source: string;
+  name: LocalizedName;
+  enabled: boolean;
+  platformAllowed: boolean;
 }
 
 /** An automation that needs its creator's attention (spec §8): the inbox item's payload. */
@@ -353,6 +362,8 @@ export class AutomationsService {
     private readonly points: Pick<ExtensionPointDefaults, "providersFor">,
     @Inject(CapabilityAvailability)
     private readonly availability: Pick<CapabilityAvailability, "platformAllows">,
+    @Inject(PlatformCapabilityPolicy)
+    private readonly platformCapabilities: Pick<PlatformCapabilityPolicy, "deniedExtensions">,
     @Inject(ExtensionDisplayNames)
     private readonly displayNames: Pick<ExtensionDisplayNames, "many">,
   ) {}
@@ -909,6 +920,27 @@ export class AutomationsService {
       name: names.get(p.extension) ?? { zh: p.extension, en: p.extension },
       events,
     }));
+  }
+
+  /** Management also shows paused sources that are ineligible for the authoring picker. */
+  async eventSourceSettings(
+    orgId: string,
+  ): Promise<{ items: EventSourceSetting[]; off: string[] }> {
+    const [{ eventSourcesOff: off }, { providers }, denied] = await Promise.all([
+      readAutomationSettings(this.db.db, this.config, orgId),
+      this.points.providersFor<TriggerSource>(orgId, "trigger-source"),
+      this.platformCapabilities.deniedExtensions("trigger-source"),
+    ]);
+    const names = await this.displayNames.many(providers.map((p) => p.extension));
+    return {
+      items: providers.map(({ extension }) => ({
+        source: extension,
+        name: names.get(extension) ?? { zh: extension, en: extension },
+        enabled: !off.includes(extension),
+        platformAllowed: !denied.has(extension),
+      })),
+      off,
+    };
   }
 
   /** A trigger source's declarations, within `tools.timeoutMs` (as the dispatcher asks it). */

@@ -245,7 +245,7 @@ export class OrgCatalogService {
       } else if (!i.usable && requestable(i, i.namedItemId !== null)) state = "not_offered";
       else if (why !== undefined) {
         state = "unavailable";
-        reason = why.reason;
+        if (isAdmin) reason = why.reason;
       } else if (i.usable) {
         state = (await configInvalid()) ? "needs_config" : "on";
       } else state = "off";
@@ -281,7 +281,7 @@ export class OrgCatalogService {
    * connector templates (endpoint preset, editable paths, auth preset), dependencies, skills and
    * agent templates.
    */
-  /** The account is an admin (or owner) of the org. */
+  /** The account is an admin or owner of the org, independently of any platform role. */
   private async isOrgAdmin(orgId: string, accountId: string): Promise<boolean> {
     const m = await this.db
       .selectFrom("memberships")

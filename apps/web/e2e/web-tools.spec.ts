@@ -17,11 +17,11 @@ import { signIn } from "./support/sign-in";
  * Web tools (spec docs/superpowers/specs/2026-11-04-web-tools-design.md §3.3, §6): the org
  * enables two web providers (`fake-web`, `fake-web-2` of @capybara-hq/testing, loaded by
  * global-setup), picks the default provider of each point, an agent selects `WebFetch` in its
- * Tools section (not checked by default), and a call asks for approval with the URL and the three
+ * Tools section (enabled by default), and a call asks for approval with the URL and the three
  * scopes.
  */
 
-const pd = zh.extensions.pointDefaults;
+const tools = zh.orgCapability.webTools;
 
 /**
  * Sets the org token of a fake web provider and switches it on, on its extension page in the Plugins
@@ -52,41 +52,41 @@ test("web tools: two providers → default provider per point → WebFetch in th
 }) => {
   await signIn(page);
 
-  // 1. Enable both fake web providers (each configured with a token), then the default
-  //    providers on the Plugins list
+  // 1. Configure and enable both fake web providers before choosing their point defaults.
   await enableWebProvider(page, "fake-web");
   await enableWebProvider(page, "fake-web-2");
-  await page.goto("/plugins");
-  await expect(page.locator('[data-template="ListPage"]')).toBeVisible();
+  await page.goto("/capabilities/web-tools");
+  await expect(page.locator('[data-template="SettingsPage"]')).toBeVisible();
 
-  // 2. Default providers: two candidates per point and none stored → "not selected"; pick one
-  const defaults = page.getByRole("region", { name: pd.title, exact: true });
-  const search = defaults.getByRole("combobox", { name: pd.points.webSearch, exact: true });
-  const fetch = defaults.getByRole("combobox", { name: pd.points.webFetch, exact: true });
-  await expect(search).toHaveAttribute("value", "");
-  await expect(fetch).toHaveAttribute("value", "");
-  await expect(
-    defaults.getByText(pd.noneHint.replace("{point}", pd.points.webFetch)),
-  ).toBeVisible();
-  await selectOption(search, "fake-web-2");
-  await expect(
-    page.getByText(
-      pd.saved.replace("{point}", pd.points.webSearch).replace("{extension}", "fake-web-2"),
-    ),
-  ).toBeVisible();
-  await selectOption(fetch, "fake-web");
-  await expect(
-    page.getByText(
-      pd.saved.replace("{point}", pd.points.webFetch).replace("{extension}", "fake-web"),
-    ),
-  ).toBeVisible();
-  // Stored: a reload reads them back
+  // 2. Choose independent defaults on the Search and Fetch tabs.
+  const search = page.getByRole("tab", { name: tools.search, exact: true });
+  const fetch = page.getByRole("tab", { name: tools.fetch, exact: true });
+  const defaults = page.getByRole("region", { name: tools.defaultTitle, exact: true });
+  const preference = defaults.getByRole("combobox", { name: tools.defaultLabel, exact: true });
+  await expect(search).toHaveAttribute("aria-selected", "true");
+  await expect(preference).toHaveAttribute("value", "");
+  await expect(defaults.getByText(tools.noEffective)).toBeVisible();
+  await selectOption(preference, "fake-web-2");
+  await expect(preference).toHaveAttribute("value", "fake-web-2");
+  await expect(defaults.getByText(tools.orgDefault.replace("{name}", "fake-web-2"))).toBeVisible();
+
+  await fetch.click();
+  await expect(fetch).toHaveAttribute("aria-selected", "true");
+  await expect(preference).toHaveAttribute("value", "");
+  await expect(defaults.getByText(tools.noEffective)).toBeVisible();
+  await selectOption(preference, "fake-web");
+  await expect(preference).toHaveAttribute("value", "fake-web");
+  await expect(defaults.getByText(tools.orgDefault.replace("{name}", "fake-web"))).toBeVisible();
+
+  // Reload on Fetch, then revisit Search to check both stored choices.
+  await expect(page).toHaveURL(/\/capabilities\/web-tools\?tab=fetch$/);
   await page.reload();
-  await expect(search).toHaveAttribute("value", "fake-web-2");
-  await expect(fetch).toHaveAttribute("value", "fake-web");
-  await expect(defaults.getByText(pd.noneHint.replace("{point}", pd.points.webFetch))).toHaveCount(
-    0,
-  );
+  await expect(fetch).toHaveAttribute("aria-selected", "true");
+  await expect(preference).toHaveAttribute("value", "fake-web");
+  await expect(defaults.getByText(tools.noEffective)).toHaveCount(0);
+  await search.click();
+  await expect(search).toHaveAttribute("aria-selected", "true");
+  await expect(preference).toHaveAttribute("value", "fake-web-2");
 
   // 3. The agent's Tools section lists both web tools, on by default (tools default-on)
   await newAgent(page, "Web agent");

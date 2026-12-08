@@ -23,9 +23,9 @@ import {
   ExtensionPointParams,
 } from "../../extensions/point-defaults.schemas.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
+import { DirectorySync } from "../../orgs/directory-sync.js";
 import { OrgDirectoryParams } from "../../orgs/directory-sync.schemas.js";
-import { DirectorySyncStates } from "../../orgs/directory-sync-state.js";
-import { can } from "../../orgs/roles.js";
+import { can, roleAtLeast } from "../../orgs/roles.js";
 import { resolveNext } from "../errors.js";
 import { defineOperation } from "../operation.js";
 import { type PersonFieldTarget, personFieldParams, secretFieldsOf } from "../person-fields.js";
@@ -113,8 +113,7 @@ export class ExtensionsOperations implements OnModuleInit {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(ExtensionPointDefaults) private readonly pointDefaults: ExtensionPointDefaults,
     @Inject(OrgOverrides) private readonly overrides: OrgOverrides,
-    @Inject(DirectorySyncStates)
-    private readonly directoryStates: Pick<DirectorySyncStates, "get">,
+    @Inject(DirectorySync) private readonly directory: Pick<DirectorySync, "read">,
   ) {}
 
   /**
@@ -170,7 +169,7 @@ export class ExtensionsOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.list",
         description:
-          "List this org's extensions, as the org admin's Plugins surface does (an extension whose plugin is not installed in the org is left out until plugins.set-enabled installs it), one compact row each: the state here (on, off, needs_config: its config for this org is not valid, unavailable: it cannot run on the platform), why an unavailable one cannot be used (reason) and your next step (next), whether it is available on the platform, the extension points it provides and the plugin that brings it (catalogItemId), plus canonicalItemId (the one plugin whose page manages it, null when it is declared in the startup configuration or several plugins ship it) and sourceItemIds (every plugin of the org's that ships it). State only: an org admin reads the config with extensions.org-config and sets the org's copy with extensions.save-org-config. Pages by 50: pass the returned next as params.cursor.",
+          "List this org's extensions, as the org admin's Plugins surface does (an extension whose plugin is not installed in the org is left out until plugins.set-enabled installs it), one compact row each: the state here (on, off, needs_config: its config for this org is not valid, unavailable: it cannot run on the platform), why an unavailable one cannot be used (reason, org admins only) and your next step (next), whether it is available on the platform, the extension points it provides and the plugin that brings it (catalogItemId), plus canonicalItemId (the one plugin whose page manages it, null when it is declared in the startup configuration or several plugins ship it) and sourceItemIds (every plugin of the org's that ships it). State only: an org admin reads the config with extensions.org-config and sets the org's copy with extensions.save-org-config. Pages by 50: pass the returned next as params.cursor.",
         input: z.object({ cursor: Cursor.optional() }).strict(),
         example: {},
         authz: { orgAction: "org.extensions.read" },
@@ -178,10 +177,12 @@ export class ExtensionsOperations implements OnModuleInit {
         extras: ["cursor"],
         confirm: "read",
         run: async (input, ctx) => {
-          const [views, role] = await Promise.all([
+          const [views, orgRole] = await Promise.all([
             this.configs.list(ctx.orgId),
-            roleFor(this.kdb.db, ctx),
+            roleOf(this.kdb.db, ctx.orgId, ctx.actorAccountId),
           ]);
+          const manage = orgRole !== null && roleAtLeast(orgRole, "admin");
+          const role = manage ? await roleFor(this.kdb.db, ctx) : "member";
           const names = await this.displayNames.many(views.map((v) => v.plugin));
           return pageOf(
             views.filter(listedInOrg).map((v) => {
@@ -194,7 +195,9 @@ export class ExtensionsOperations implements OnModuleInit {
                   ? v.needsConfig
                     ? { next: resolveNext(NEEDS_ORG_CONFIG, role) }
                     : {}
-                  : unavailableFields(v.reason ?? "loading", name, role)),
+                  : manage
+                    ? unavailableFields(v.reason ?? "loading", name, role)
+                    : { next: "Ask an org admin to check this extension." }),
                 available: v.available,
                 provides: providesOf(v),
                 catalogItemId: v.catalogItem?.itemId ?? null,
@@ -331,15 +334,13 @@ export class ExtensionsOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.directory-status",
         description:
-          "Read this org's directory sync of one extension that provides directory@1 (org admins): whether a run holds the sync now (running, runningSince), the last run (when it started and finished, its trigger: schedule, changed or manual, its outcome: synced, partial, removal_blocked or failed, its counts), the kernel's reason code (list_failed, page_limit, cursor_loop, timeout, member_failures, changed_during_sync, no_longer_eligible, lock_lost: the run lost its lock and stopped) with the extension's message (secrets masked), the last successful run, the failed runs in a row and how many members the directory added (people), as { state }; state is null before the first recorded run, also while the directory is not configured. Read only: a sync adds and removes members, so only an org admin starts one by hand.",
+          "Read this org's directory sync of one extension that provides directory@1 (org admins): whether a run holds the sync now (running, runningSince), the last run (when it started and finished, its trigger: schedule, changed or manual, its outcome: synced, partial, removal_blocked or failed, its counts), the kernel's reason code (list_failed, page_limit, cursor_loop, timeout, member_failures, changed_during_sync, no_longer_eligible, lock_lost: the run lost its lock and stopped) with the extension's message (secrets masked), the last successful run, the failed runs in a row and how many members the directory added (people), as state (null before the first recorded run). Availability (ready, paused, needs_config or unavailable) indicates whether a new sync can start. Read only: a sync adds and removes members, so only an org admin starts one by hand.",
         input: OrgDirectoryParams.strict(),
         example: { extension: "slack" },
         authz: { orgAction: "org.members.manage" },
         mirrors: ["GET /api/v1/orgs/:orgId/extensions/:extension/directory"],
         confirm: "read",
-        run: async (input, ctx) => ({
-          state: await this.directoryStates.get(ctx.orgId, input.extension),
-        }),
+        run: async (input, ctx) => this.directory.read(ctx.orgId, input.extension),
       }),
       defineOperation({
         id: "extensions.save-org-config",

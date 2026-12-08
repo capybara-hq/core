@@ -233,7 +233,7 @@ describe("checkWebUi", () => {
       expect(at("ssr-client-page")).toEqual([["web-ssr-client-page", "page.tsx", 1]]));
     it("web-ssr-first-paint is gone: an unseeded useLoad is no longer an ssr finding", () =>
       expect(at("query-direct-read").map((x) => x[0])).not.toContain("web-ssr-first-paint"));
-    it("a server page rendering ./view passes web-ui-template when the view has a template", () =>
+    it("a server page passes web-ui-template with a local or shared default view", () =>
       expect(run("ssr-template-view")).toEqual([]));
     it("a server page whose ./view has no template fails web-ui-template", () =>
       one("ssr-template-view-missing", "web-ui-template"));

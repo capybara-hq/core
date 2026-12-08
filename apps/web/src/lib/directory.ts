@@ -54,6 +54,13 @@ export interface DirectorySyncState {
   people: number;
 }
 
+export type DirectorySyncAvailability = "ready" | "paused" | "needs_config" | "unavailable";
+
+export interface OrgDirectorySyncView {
+  state: DirectorySyncState | null;
+  availability: DirectorySyncAvailability;
+}
+
 /** One org of the platform's directory list (kernel `DirectorySyncOrgRow`). */
 export interface DirectorySyncOrgRow {
   orgId: string;
@@ -80,9 +87,9 @@ export const DIRECTORY_ORG_PAGES_MAX = 20;
 const orgPath = (orgId: string, plugin: string) =>
   `/api/v1/orgs/${encodeURIComponent(orgId)}/extensions/${encodeURIComponent(plugin)}/directory`;
 
-/** The org's state; null before the first recorded run. */
+/** The org's eligibility and historical state, null before the first recorded run. */
 export const getDirectoryState = (orgId: string, plugin: string, signal?: AbortSignal) =>
-  apiFetch<{ state: DirectorySyncState | null }>(orgPath(orgId, plugin), signal ? { signal } : {});
+  apiFetch<OrgDirectorySyncView>(orgPath(orgId, plugin), signal ? { signal } : {});
 
 const adminPath = (plugin: string) =>
   `/api/v1/admin/extensions/${encodeURIComponent(plugin)}/directory/orgs`;

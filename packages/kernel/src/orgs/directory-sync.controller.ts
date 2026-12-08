@@ -8,9 +8,8 @@ import {
 } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZParam } from "../infra/validation/zod-params.js";
-import { DirectorySync } from "./directory-sync.js";
+import { DirectorySync, type OrgDirectorySyncView } from "./directory-sync.js";
 import { OrgDirectoryParams } from "./directory-sync.schemas.js";
-import { type DirectorySyncState, DirectorySyncStates } from "./directory-sync-state.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "./org.guard.js";
 
 class OrgDirectoryParamsDto extends createZodDto(OrgDirectoryParams, "OrgDirectoryParams") {}
@@ -22,14 +21,12 @@ class OrgDirectoryParamsDto extends createZodDto(OrgDirectoryParams, "OrgDirecto
  */
 @Controller("api/v1/orgs/:orgId/extensions/:extension/directory")
 export class DirectorySyncController {
-  constructor(
-    @Inject(DirectorySync) private readonly directory: DirectorySync,
-    @Inject(DirectorySyncStates) private readonly states: DirectorySyncStates,
-  ) {}
+  constructor(@Inject(DirectorySync) private readonly directory: DirectorySync) {}
 
   /**
    * The org's directory sync state of the extension (last run, its outcome and reason, people,
-   * whether a run holds the lock now) as `state`; null before the first recorded run. The
+   * whether a run holds the lock now) as `state`; null before the first recorded run. Its
+   * current availability is independent of the stored run. The
    * same role as the manual sync reads it.
    */
   @Get()
@@ -37,8 +34,8 @@ export class DirectorySyncController {
   async state(
     @CurrentOrg() org: OrgContext,
     @ZParam(OrgDirectoryParamsDto) { extension }: z.infer<typeof OrgDirectoryParams>,
-  ): Promise<{ state: DirectorySyncState | null }> {
-    return { state: await this.states.get(org.orgId, extension) };
+  ): Promise<OrgDirectorySyncView> {
+    return this.directory.read(org.orgId, extension);
   }
 
   @Post("sync")

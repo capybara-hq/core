@@ -7,7 +7,7 @@ import { useState } from "react";
 import { ChannelCard } from "../../../components/ChannelCard";
 import { ErrorFrame } from "../../../components/ErrorFrame";
 import { NoAccess } from "../../../components/NoAccess";
-import { usePersonalizeNav } from "../../../components/personalize-nav";
+import { useOrgCapabilityNav } from "../../../components/org-capabilities/navigation";
 import { navLevelOf } from "../../../components/shell/nav";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
 import { channelFailing } from "../../../lib/channels";
@@ -51,7 +51,7 @@ function Channels({ orgId, me }: { orgId: string; me: Me }) {
   const settingsQ = orgSettingsQuery(orgId);
   const settings = useQuery({ ...settingsQ, retryOnMount: retryOnMountOf(settingsQ.queryKey) }).data
     ?.settings;
-  const personalize = usePersonalizeNav();
+  const personalize = useOrgCapabilityNav();
   const sectionNav = { nav: personalize, active: "channels" };
   const manage = navLevelOf(me) === "admin";
   const canConnect = manage || membersConnectChannels(settings);

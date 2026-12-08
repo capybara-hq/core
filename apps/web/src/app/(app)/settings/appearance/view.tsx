@@ -3,6 +3,7 @@
 import {
   FormSection,
   ItemList,
+  LinkButton,
   SettingsPage,
   Stack,
   SwitchField,
@@ -15,7 +16,6 @@ import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { useComponentState, useComponentSwitch } from "../../../../components/ComponentSwitch";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
-import { FilePreviewersSection } from "../../../../components/FilePreviewersSection";
 import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
 import { useOrgSettingsNav } from "../../../../components/settings-nav";
@@ -129,6 +129,7 @@ function Appearance({
   data: OrgThemes;
   components: OrgComponent[] | undefined;
 }) {
+  const tf = useTranslations("filePreviewers");
   const t = useTranslations("appearance");
   const tc = useTranslations("common");
   const ts = useTranslations("orgSettings");
@@ -266,7 +267,9 @@ function Appearance({
       </FormSection>
       <UiReplacementsSection scope={{ kind: "org", orgId }} canEdit={admin} />
       <UiPlacementSection scope={{ kind: "org", orgId }} canEdit={admin} />
-      <FilePreviewersSection orgId={orgId} canEdit={admin} />
+      <FormSection id="file-previewers" title={tf("title")}>
+        <LinkButton href="/capabilities/file-previews">{tf("open")}</LinkButton>
+      </FormSection>
       {sw.dialog}
     </SettingsPage>
   );
