@@ -498,6 +498,19 @@ export class PermissionLease {
     return !this.closed && epoch !== undefined && this.valid(epoch) && this.wouldAllow(key);
   }
 
+  /** Only a fully confirmed, unrevoked lease can keep a generation serving during prewarm. */
+  confirmedForCutover(): boolean {
+    const epoch = this.owner.epochs.fresh();
+    return (
+      !this.closed &&
+      epoch !== undefined &&
+      this.valid(epoch) &&
+      this.state?.status === "approved" &&
+      this.state.refused.size === 0 &&
+      this.state.realmsRevoked.length === 0
+    );
+  }
+
   /**
    * Whether `key` may be used now: {@link wouldAllow} after one coalesced revalidation when the
    * state is not confirmed.

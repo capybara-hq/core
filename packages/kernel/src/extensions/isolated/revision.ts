@@ -368,6 +368,7 @@ interface RevisionOptions {
   onGateRefusal?: ((reason: GateRefusal, suppressed: number) => void) | undefined;
   onCrash?: ((retryAfterMs: number, cause: "exited" | "start_failed") => void) | undefined;
   onLanes?: ((lanes: IsolatedLanes) => void) | undefined;
+  demand?: IsolatedLaneOptions["demand"];
   onStartFailure?: IsolatedLaneOptions["onStartFailure"];
   /** Metrics and usage counters of this revision. */
   observer?: IsolationObserver | undefined;
@@ -488,6 +489,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         rls: options.rls,
         signal: AbortSignal.any([options.signal, ctx.signal]),
         quota: options.quota,
+        demand: options.demand,
         cleanupFault: options.cleanupFault,
         onMaskedInvokeError: (code) =>
           ctx.log.warn("Isolated invocation failed after its deadline", {

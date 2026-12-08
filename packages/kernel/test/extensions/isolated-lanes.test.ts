@@ -199,6 +199,37 @@ function org(orgId: string, role: ServingRole = "api", signal?: AbortSignal): In
   return { orgId, role, mode: "org", signal };
 }
 
+it("prewarms an org group without dispatching work and stops sampling on revocation", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const report = vi.fn();
+  const forget = vi.fn();
+  const authorize = vi.fn(async () => true);
+  const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
+    demand: { configuredFloor: () => 1, report, forget, authorize },
+  });
+  await lanes.register();
+  const warm = lanes.prewarm(
+    [{ mode: "org", orgId: "a", count: 1 }],
+    new AbortController().signal,
+    "prewarm",
+  );
+  await vi.advanceTimersByTimeAsync(1);
+  await expect(warm).resolves.toBe(true);
+  expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ orgId: "a" }), true);
+  expect(lanes.warmTargets()).toEqual([{ mode: "org", orgId: "a", count: 1 }]);
+  await vi.advanceTimersByTimeAsync(STANDARD_CAPACITY.idleReapMs + 1);
+  expect(lanes.warmTargets()).toHaveLength(1);
+  await expect(lanes.invoke("run", ["warm"], org("a"))).resolves.toBe("warm");
+  expect(created.filter((lane) => lane.org === "a")).toHaveLength(1);
+  lanes.revokeOrg("a");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(lanes.warmTargets()).toEqual([]);
+  expect(forget).toHaveBeenCalledWith("a");
+  report.mockClear();
+  await vi.advanceTimersByTimeAsync(60_001);
+  expect(report).not.toHaveBeenCalled();
+});
+
 it("evicts the least recently used idle lane when a fifth organization arrives", async () => {
   const lanes = supervisor(
     new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, servingLanes: 4 })),
