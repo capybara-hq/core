@@ -111,7 +111,7 @@ Start each capability view with one row per eligible providing extension, a link
 ## Implementation and visual coverage
 
 The design shipped in #1656, #1661, #1663, #1664, #1665, #1666, #1667, #1668,
-#1669, #1670, #1671, #1672, #1673, #1674, #1676 and #1679. Wave F (this PR)
+#1669, #1670, #1671, #1672, #1673, #1674, #1676 and #1679. Wave F (#1686)
 retired the seeded capability prototypes. The product catalog and its responsive
 visual tests cover the implemented pages.
 
