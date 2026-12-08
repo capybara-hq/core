@@ -68,6 +68,26 @@ To compare the modes on the same runner, dispatch the isolation-load workflow wi
 once and writes both profiles to separate artifact directories. A regular CI run uses the
 shared upstream.
 
+`--diagnostics` adds fixture timing, MCP request observations and sparse service and CPU
+probes. Use the workflow's `diagnostics` input for a paired diagnostic comparison. Repeat
+the pair in opposite order and make a matched run from the same commit with diagnostics
+off to estimate measurement overhead. The Markdown report records the mode and SHAs.
+Artifacts include raw member calls, MCP visits and resource observations when available.
+
+The driver stamps send and receive, the replica stamps acceptance and completion, and the
+fixture stamps its own operation spans. Fake MCP service time begins at its HTTP callback
+and ends when the response finishes. Only the per-call ID and request metadata enter its
+artifact. The report uses that ID to count observed HTTP requests. Redis PING and PostgreSQL
+SELECT 1 are separate client probes from each replica. Fixture KV and SQL spans include
+broker and connection costs on their actual paths. PostgreSQL wait events are sampled
+for the whole arm database and include backend counts.
+
+On Linux the optional sampler reads host and cgroup CPU pressure and main-thread scheduler
+wait. CI enables the kernel's scheduler counters for the diagnostic run. Counters that
+are disabled, inaccessible or missing after a process exits are reported as unavailable.
+These measures are per-phase observations. Individual stage p95s are marginal percentiles
+and cannot be added to reconstruct end-to-end p95.
+
 ## Requirements
 
 Docker for the PostgreSQL, Valkey and HAProxy containers, and for the isolated arm the isolation

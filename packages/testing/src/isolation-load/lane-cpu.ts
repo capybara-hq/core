@@ -2,6 +2,11 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { now } from "./clock.js";
 import { engineGet } from "./environment.js";
+import {
+  type PressureSample,
+  readCpuPressure,
+  readSandboxScheduler,
+} from "./resource-diagnostics.js";
 
 export interface LaneCpuSample {
   laneId: string;
@@ -11,12 +16,13 @@ export interface LaneCpuSample {
   periods: number;
   throttledPeriods: number;
   throttledUsec: number;
+  diagnostics?: Omit<PressureSample, "at">;
 }
 
 const sandboxName = /^\/capybara-extension-([a-f0-9-]{36})$/;
 
-export function createLaneCpuSampler(socket: string) {
-  const groups = new Map<string, string>();
+export function createLaneCpuSampler(socket: string, diagnostics = false) {
+  const groups = new Map<string, { path: string; pid: number }>();
   return async (container: {
     Id: string;
     Names?: string[];
@@ -37,12 +43,12 @@ export function createLaneCpuSampler(socket: string) {
           .find((line) => line.startsWith("0::/"))
           ?.slice(3);
         if (!path) return;
-        group = join("/sys/fs/cgroup", path);
+        group = { path: join("/sys/fs/cgroup", path), pid };
         groups.set(container.Id, group);
       }
       const [stat, quota] = await Promise.all([
-        readFile(join(group, "cpu.stat"), "utf8"),
-        readFile(join(group, "cpu.max"), "utf8"),
+        readFile(join(group.path, "cpu.stat"), "utf8"),
+        readFile(join(group.path, "cpu.max"), "utf8"),
       ]);
       const counters = new Map(
         stat
@@ -65,8 +71,17 @@ export function createLaneCpuSampler(socket: string) {
         ![usageUsec, periods, throttledPeriods, throttledUsec].every(Number.isFinite)
       )
         return;
+      let resources: LaneCpuSample["diagnostics"];
+      if (diagnostics) {
+        const [pressure, scheduler] = await Promise.all([
+          readCpuPressure(join(group.path, "cpu.pressure")),
+          readSandboxScheduler(group.pid),
+        ]);
+        resources = { pressure, ...scheduler };
+      }
       return {
         laneId,
+        ...(resources && { diagnostics: resources }),
         at: now(),
         quota: quota.trim(),
         usageUsec,

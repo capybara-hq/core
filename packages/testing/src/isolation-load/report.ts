@@ -12,9 +12,15 @@ import {
 import type { Workload } from "./infra.js";
 import { summarizeLaneCpu } from "./lane-cpu.js";
 import type { OfferedLoad } from "./load-model.js";
+import { STAGE_LABELS, summarizeMemberStages } from "./member-stages.js";
 import type { MonitorResult } from "./monitor.js";
 import type { ProcessReport } from "./process-metrics.js";
 import type { Budgets } from "./profile.js";
+import {
+  renderResources,
+  type summarizeResources,
+  type summarizeServiceProbes,
+} from "./resource-diagnostics.js";
 import type { RevocationResult } from "./revocation.js";
 import { type Added, added, round, type Summary, summarize } from "./stats.js";
 
@@ -79,12 +85,16 @@ export interface ArmReport {
     ipcAndQueueP95Ms: Record<Phase, number | null>;
   })[];
   processes?: ProcessReport[];
+  memberStages?: ReturnType<typeof summarizeMemberStages>;
+  upstreamDropped?: number;
   /**
    * The isolated host's own §7 metrics over the steady window (queue time, saturation, lane
    * starts, cold waits, rejections by reason); absent for the in-process arm.
    */
   host?: HostMetricsReport | undefined;
-  resources: Omit<MonitorResult, "host" | "laneCpu">;
+  resources: Omit<MonitorResult, "host" | "laneCpu" | "diagnostics">;
+  resourceDiagnostics?: ReturnType<typeof summarizeResources>;
+  serviceProbes?: ReturnType<typeof summarizeServiceProbes>;
   laneCpu?: ReturnType<typeof summarizeLaneCpu>;
   runnerCpu?: RunnerCpu;
   admissionDiagnostics?: ReturnType<typeof summarizeAdmission>;
@@ -127,6 +137,7 @@ export interface IsolationLoadReport {
   arms: Partial<Record<ArmKind, ArmReport>>;
   overhead?: Overhead;
   source?: { checkout: string | null; mainBase: string | null };
+  diagnosticsEnabled?: boolean;
   upstreamMode?: "split" | "shared";
   fairnessChecks?: ReturnType<typeof checkFairness>;
   revocation: RevocationResult;
@@ -200,7 +211,7 @@ export function armReport(
           "isolation-load-connector",
         )
       : null;
-  const { host: _snapshots, laneCpu, ...resources } = monitor;
+  const { host: _snapshots, laneCpu, diagnostics: _diagnostics, ...resources } = monitor;
   return {
     kind,
     replicas,
@@ -266,6 +277,7 @@ export function armReport(
       driven.heavyStartedAt !== undefined && {
         laneCpu: summarizeLaneCpu(laneCpu, driven.window, driven.heavyStartedAt),
       }),
+    memberStages: summarizeMemberStages(samples, replicas),
     resources,
   };
 }
@@ -696,6 +708,8 @@ export function renderMarkdown(report: IsolationLoadReport): string {
     lines.push(
       `- Checkout: ${report.source.checkout ?? "unavailable"}. Main base: ${report.source.mainBase ?? "unavailable"}.`,
     );
+  if (report.diagnosticsEnabled !== undefined)
+    lines.push(`- Diagnostic probes: ${report.diagnosticsEnabled ? "on" : "off"}`);
   if (report.upstreamMode) lines.push(`- MCP upstream topology: ${report.upstreamMode}`);
   lines.push(
     `- Host: ${report.host.platform}/${report.host.arch}, ${report.host.cpus} CPUs, ${mib(report.host.memoryBytes)}, Node ${report.host.node}`,
@@ -854,6 +868,34 @@ export function renderMarkdown(report: IsolationLoadReport): string {
           const delay = phase.eventLoopDelayMs;
           lines.push(
             `| ${arm?.kind} | ${label} | ${phase.pid} | ${phase.phase} | ${phase.cpuCores.toFixed(2)} | ${phase.mainThreadCpuCores.toFixed(2)} | ${ms(delay.p50)} | ${ms(delay.p99)} | ${ms(delay.max)} | ${ms(member?.ipcAndQueueP95Ms?.[phase.phase])} |`,
+          );
+        }
+      }
+    }
+  }
+  for (const arm of [control, isolated]) {
+    if (arm) renderResources(lines, arm);
+    if (!arm?.memberStages?.length) continue;
+    lines.push("", `## ${arm.kind} member connector stages`, "");
+    lines.push(
+      "Times are in ms. Request counts are unitless. Tail medians use the same slowest replica-latency cohort for every stage. Dispatch and handler subspans are nested.",
+    );
+    if (arm.upstreamDropped) lines.push(`MCP observations dropped: ${arm.upstreamDropped}.`);
+    for (const row of arm.memberStages) {
+      for (const phase of row.phases) {
+        lines.push(
+          "",
+          `### Replica ${row.replica}, ${phase.phase} (${phase.calls} calls, ${phase.tailCalls} in tail)`,
+          "",
+        );
+        lines.push(
+          "| Stage | Samples | p50 | p95 | p99 | Tail median |",
+          "| --- | ---: | ---: | ---: | ---: | ---: |",
+        );
+        for (const [stage, values] of Object.entries(phase.stages)) {
+          const label = STAGE_LABELS[stage as keyof typeof STAGE_LABELS];
+          lines.push(
+            `| ${label} | ${values.count} | ${values.p50 ?? "n/a"} | ${values.p95 ?? "n/a"} | ${values.p99 ?? "n/a"} | ${values.tailMedian ?? "n/a"} |`,
           );
         }
       }

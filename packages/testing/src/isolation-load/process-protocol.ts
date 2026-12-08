@@ -6,6 +6,7 @@ import type {
 import type { MetricPoint } from "./host-metrics.js";
 import type { Workload } from "./infra.js";
 import type { Phase, ProcessPhase } from "./process-metrics.js";
+import type { ServiceProbe } from "./resource-diagnostics.js";
 
 export interface FixtureObservation {
   startedAt: number;
@@ -13,6 +14,7 @@ export interface FixtureObservation {
   serving?: Omit<IsolatedServingDiagnostic, "callId">;
   firstDeltaAt?: number;
   deltas?: number;
+  connectorTiming?: { kvMs: number; sqlMs: number; upstreamMs: number };
 }
 
 /** Timing values are captured inside the replica even when the handler refuses the call. */
@@ -29,9 +31,9 @@ export interface RemoteError {
 }
 
 export type WorkerStart =
-  | { role: "upstream" }
-  | { role: "heavy-upstream" }
-  | { role: "replica"; kind: "control" | "isolated"; config: KernelConfig };
+  | { role: "upstream"; diagnostics?: true }
+  | { role: "heavy-upstream"; diagnostics?: true }
+  | { role: "replica"; kind: "control" | "isolated"; config: KernelConfig; diagnostics?: true };
 
 export type UpstreamUrls = { model: string; channel: string; mcp: string };
 export type StartResult<T extends WorkerStart> = T extends { role: "upstream" }
@@ -40,7 +42,23 @@ export type StartResult<T extends WorkerStart> = T extends { role: "upstream" }
     ? Pick<UpstreamUrls, "mcp">
     : null;
 
+export interface UpstreamObservation {
+  id: string;
+  httpMethod: string;
+  method?: string;
+  elapsedMs: number;
+  status: number;
+  completed: boolean;
+}
+
+export interface UpstreamObservations {
+  visits: UpstreamObservation[];
+  dropped: number;
+}
+
 interface Methods {
+  upstreamObservations: [undefined, UpstreamObservations];
+  serviceProbes: [undefined, ServiceProbe[]];
   phase: [{ phase: Phase | null }, ProcessPhase | null];
   metrics: [undefined, MetricPoint[]];
   pgAcquires: [undefined, IsolatedPgAcquireDiagnostic[]];

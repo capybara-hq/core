@@ -14,6 +14,7 @@ import {
   zipfSampler,
 } from "./load-model.js";
 import type { Phase } from "./process-metrics.js";
+import type { FixtureObservation } from "./process-protocol.js";
 import type { IsolationLoadProfile } from "./profile.js";
 
 export type { Phase };
@@ -42,6 +43,10 @@ export interface Sample {
   replicaCompletedAt?: number;
   /** Driver round trip, including IPC and both event loops. Diagnostic only. */
   driverRoundTripMs?: number;
+  diagnosticId?: string;
+  handlerMs?: number;
+  mcp?: { requests: number; completed: number; serverMs?: number; roles: string[] };
+  connectorTiming?: FixtureObservation["connectorTiming"];
   ok: boolean;
   /** Why the call failed: the isolated RPC error code when there is one. */
   reason?: string;
@@ -113,10 +118,11 @@ export async function drive(opts: {
   let heavyOn = false;
   let rotation = 0;
   let sequence = 0;
+  let connectorSequence = 0;
   const outstanding = new Set<Promise<unknown>>();
   const nextReplica = () => rotation++ % replicas;
 
-  const inputs: Record<Workload, (heavy: boolean) => unknown> = {
+  const inputs: Record<Workload, (heavy: boolean, diagnosticId?: string) => unknown> = {
     model: () => ({
       url: `${infra.model.url}/stream`,
       deltas: profile.load.model.streamLength,
@@ -130,9 +136,10 @@ export async function drive(opts: {
       updates: profile.load.channel.updatesPerInbound,
       key: `inbound-${++sequence}`,
     }),
-    connector: (heavy) => ({
+    connector: (heavy, diagnosticId) => ({
       url: (heavy ? infra.heavyUpstream?.ready.mcp : undefined) ?? infra.mcp.url,
       key: `${heavy ? "heavy" : "key"}-${Math.floor(random() * 500)}`,
+      ...(diagnosticId && { diagnosticId }),
     }),
   };
 
@@ -148,6 +155,8 @@ export async function drive(opts: {
     const at = phase;
     const issuedAt = now();
     const started = performance.now();
+    const diagnosticId =
+      workload === "connector" && infra.diagnostics ? `load-${++connectorSequence}` : undefined;
     const settle = (fields: Partial<Sample> & { ok: boolean }): Sample => {
       const sample: Sample = {
         arm: arm.kind,
@@ -161,44 +170,51 @@ export async function drive(opts: {
         endedAt: now(),
         latencyMs: 0,
         driverRoundTripMs: performance.now() - started,
+        ...(diagnosticId && { diagnosticId }),
         ...fields,
       };
       samples.push(sample);
       return sample;
     };
-    const call = arm.call(replica, workload, inputs[workload](principal === "heavy"), account).then(
-      (result) => {
-        const timing = {
-          latencyMs: result.latencyMs,
-          replicaAcceptedAt: result.acceptedAt,
-          replicaCompletedAt: result.completedAt,
-        };
-        if (!result.ok) return settle({ ...timing, ok: false, reason: reasonOf(result.error) });
-        const answer = result.answer;
-        return settle({
-          ...timing,
-          ...(answer.serving && {
-            timing: invocationTiming(
-              answer.serving,
-              result.acceptedAt,
-              answer.startedAt,
-              answer.finishedAt,
-              result.completedAt,
-            ),
-          }),
-          ok: true,
-          dispatchMs: answer.startedAt - result.acceptedAt,
-          ...(answer.firstDeltaAt !== undefined && {
-            firstDeltaMs: answer.firstDeltaAt - result.acceptedAt,
-          }),
-          ...(answer.deltas !== undefined && { deltas: answer.deltas }),
-        });
-      },
-      (error: unknown) => {
-        failure.abort(error);
-        return settle({ ok: false, reason: reasonOf(error) });
-      },
-    );
+    const call = arm
+      .call(replica, workload, inputs[workload](principal === "heavy", diagnosticId), account)
+      .then(
+        (result) => {
+          const timing = {
+            endedAt: now(),
+            driverRoundTripMs: performance.now() - started,
+            latencyMs: result.latencyMs,
+            replicaAcceptedAt: result.acceptedAt,
+            replicaCompletedAt: result.completedAt,
+          };
+          if (!result.ok) return settle({ ...timing, ok: false, reason: reasonOf(result.error) });
+          const answer = result.answer;
+          return settle({
+            ...timing,
+            ...(answer.serving && {
+              timing: invocationTiming(
+                answer.serving,
+                result.acceptedAt,
+                answer.startedAt,
+                answer.finishedAt,
+                result.completedAt,
+              ),
+            }),
+            ok: true,
+            handlerMs: answer.finishedAt - answer.startedAt,
+            ...(answer.connectorTiming && { connectorTiming: answer.connectorTiming }),
+            dispatchMs: answer.startedAt - result.acceptedAt,
+            ...(answer.firstDeltaAt !== undefined && {
+              firstDeltaMs: answer.firstDeltaAt - result.acceptedAt,
+            }),
+            ...(answer.deltas !== undefined && { deltas: answer.deltas }),
+          });
+        },
+        (error: unknown) => {
+          failure.abort(error);
+          return settle({ ok: false, reason: reasonOf(error) });
+        },
+      );
     outstanding.add(call);
     void call.finally(() => outstanding.delete(call));
     return call;

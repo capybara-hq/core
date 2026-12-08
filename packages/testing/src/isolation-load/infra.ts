@@ -22,6 +22,7 @@ export const FIXTURE_NAMES = Object.values(WORKLOADS).map((w) => w.plugin);
 
 export interface IsolationStack {
   engineSocket: string;
+  guardPid?: number;
   image: string;
   /** The HAProxy origin in front of the guard, as production uses it. */
   engineUrl: string;
@@ -42,6 +43,7 @@ export interface Infra {
   processes: LoadProcessGroup;
   upstream: LoadWorker<{ role: "upstream" }>;
   heavyUpstream?: LoadWorker<{ role: "heavy-upstream" }>;
+  diagnostics?: true;
   isolation?: IsolationStack;
   stop(): Promise<void>;
 }
@@ -127,6 +129,7 @@ export async function startInfra(opts: {
   workDir: string;
   isolation?: IsolationProfile | undefined;
   splitHeavyUpstream?: boolean | undefined;
+  diagnostics?: boolean | undefined;
 }): Promise<Infra> {
   const processes = new LoadProcessGroup();
   const stops: (() => Promise<unknown>)[] = [];
@@ -155,9 +158,16 @@ export async function startInfra(opts: {
     ]);
     if (pg.status === "rejected") throw pg.reason;
     if (redis.status === "rejected") throw redis.reason;
-    const upstream = await processes.start("upstream", opts.workDir, { role: "upstream" });
+    const diagnosticOptions = opts.diagnostics ? { diagnostics: true as const } : {};
+    const upstream = await processes.start("upstream", opts.workDir, {
+      role: "upstream",
+      ...diagnosticOptions,
+    });
     const heavyUpstream = opts.splitHeavyUpstream
-      ? await processes.start("heavy-upstream", opts.workDir, { role: "heavy-upstream" })
+      ? await processes.start("heavy-upstream", opts.workDir, {
+          role: "heavy-upstream",
+          ...diagnosticOptions,
+        })
       : undefined;
     const { model, channel, mcp } = upstream.ready;
 
@@ -172,6 +182,7 @@ export async function startInfra(opts: {
       channel: { url: channel },
       mcp: { url: mcp },
       upstream,
+      ...diagnosticOptions,
       ...(heavyUpstream && { heavyUpstream }),
       processes,
       ...(isolation && { isolation }),
@@ -216,6 +227,7 @@ async function startIsolation(
   }
   return {
     engineSocket: profile.engineSocket,
+    ...(guard.pid !== undefined && { guardPid: guard.pid }),
     image: profile.image,
     engineUrl: `http://${proxy.getHost()}:${proxy.getMappedPort(2375)}`,
     socketDir: join(profile.stateDirectory, "stage"),

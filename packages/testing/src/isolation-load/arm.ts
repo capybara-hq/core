@@ -17,6 +17,7 @@ import { FIXTURE_NAMES, type Infra, type Workload } from "./infra.js";
 import type { LoadWorker } from "./process-group.js";
 import type { Phase, ProcessPhase } from "./process-metrics.js";
 import type { CallResult } from "./process-protocol.js";
+import type { ServiceProbe } from "./resource-diagnostics.js";
 
 export type ArmKind = "control" | "isolated";
 
@@ -38,6 +39,7 @@ export interface Arm {
   phase(phase: Phase | null): Promise<(ProcessPhase | null)[]>;
   metrics(): Promise<MetricPoint[]>;
   pgAcquires(): Promise<IsolatedPgAcquireDiagnostic[]>;
+  serviceProbes(): Promise<ServiceProbe[][]>;
   close(): Promise<void>;
 }
 
@@ -118,6 +120,7 @@ export async function startArm(opts: {
           role: "replica",
           kind,
           config,
+          ...(infra.diagnostics && { diagnostics: infra.diagnostics }),
         }),
       );
     }
@@ -175,6 +178,8 @@ export async function startArm(opts: {
           })),
         );
       },
+      serviceProbes: () =>
+        Promise.all(workers.map((worker) => worker.request("serviceProbes", undefined))),
       close,
     };
   } catch (error) {

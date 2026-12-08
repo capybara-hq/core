@@ -8,6 +8,7 @@ import { type Arm, type ArmKind, startArm } from "./arm.js";
 import { classify, drive } from "./driver.js";
 import { dockerUnavailable, type IsolationProfile, probeIsolationProfile } from "./environment.js";
 import { type Infra, startInfra } from "./infra.js";
+import { joinMcpTraffic, type McpTraffic } from "./member-stages.js";
 import { startMonitor } from "./monitor.js";
 import { type Phase, type ProcessReport, processMeter } from "./process-metrics.js";
 import { defineProfile, type IsolationLoadProfile } from "./profile.js";
@@ -21,6 +22,7 @@ import {
   overheadOf,
   renderMarkdown,
 } from "./report.js";
+import { summarizeResources, summarizeServiceProbes } from "./resource-diagnostics.js";
 import { checkSiblingRevocation, type RevocationResult } from "./revocation.js";
 
 function sourceRevision(): { checkout: string | null; mainBase: string | null } {
@@ -51,6 +53,7 @@ export interface RunOptions {
   /** Runs only the in-process arm, for harness development on hosts without the isolation profile. */
   controlOnly?: boolean;
   splitHeavyUpstream?: boolean;
+  diagnostics?: boolean;
   seed?: number;
   /** `extensionHost.capacity` of the isolated arm (default: none, the `standard` preset). */
   capacity?: CapacityConfig;
@@ -193,6 +196,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     workDir: options.outDir,
     isolation,
     splitHeavyUpstream: options.splitHeavyUpstream,
+    diagnostics: options.diagnostics,
   });
   const arms: Partial<Record<ArmKind, ArmReport>> = {};
   let revocation: RevocationResult = {
@@ -210,7 +214,19 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         capacity,
       });
       try {
+        const diagnosticPids = infra.diagnostics
+          ? {
+              driver: process.pid,
+              upstream: infra.upstream.pid,
+              ...(infra.heavyUpstream && { "heavy-upstream": infra.heavyUpstream.pid }),
+              ...(infra.isolation?.guardPid !== undefined && { guard: infra.isolation.guardPid }),
+              ...Object.fromEntries(
+                arm.replicas.map(({ index, pid }) => [`replica ${index}`, pid]),
+              ),
+            }
+          : undefined;
         const monitor = startMonitor({
+          diagnosticPids,
           adminUrl: infra.pgAdminUrl,
           database: arm.database,
           engineSocket: kind === "isolated" ? isolation?.engineSocket : undefined,
@@ -281,12 +297,57 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         infra.processes.signal.throwIfAborted();
         driven.pgAcquires = await arm.pgAcquires();
         const samples = classify(driven);
+        let upstreamDropped: number | undefined;
+        let diagnostics: Pick<ArmReport, "serviceProbes" | "resourceDiagnostics"> = {};
+        if (infra.diagnostics) {
+          const [shared, heavy, probes] = await Promise.all([
+            infra.upstream.request("upstreamObservations", undefined),
+            infra.heavyUpstream?.request("upstreamObservations", undefined),
+            arm.serviceProbes(),
+          ]);
+          const traffic: McpTraffic[] = [
+            ...shared.visits.map((visit) => ({ ...visit, role: "upstream" as const })),
+            ...(heavy?.visits ?? []).map((visit) => ({
+              ...visit,
+              role: "heavy-upstream" as const,
+            })),
+          ];
+          upstreamDropped = shared.dropped + (heavy?.dropped ?? 0);
+          joinMcpTraffic(samples, traffic, upstreamDropped);
+          const lanePressure =
+            measured.laneCpu?.flatMap(({ laneId, at, diagnostics: values }) =>
+              values ? [{ laneId, at, ...values }] : [],
+            ) ?? [];
+          diagnostics = {
+            serviceProbes: summarizeServiceProbes(probes),
+            resourceDiagnostics: summarizeResources(
+              measured.diagnostics ?? [],
+              lanePressure,
+              driver.phases,
+              Object.keys(diagnosticPids ?? {}),
+            ),
+          };
+          await writeFile(
+            join(options.outDir, `resources-${kind}.json`),
+            JSON.stringify({
+              snapshots: measured.diagnostics,
+              lanePressure,
+              probes,
+            }),
+          );
+          await writeFile(
+            join(options.outDir, `upstream-${kind}.jsonl`),
+            traffic.map((visit) => JSON.stringify(visit)).join("\n"),
+          );
+        }
         await writeFile(
           join(options.outDir, `samples-${kind}.jsonl`),
           samples.map((sample) => JSON.stringify(sample)).join("\n"),
         );
         arms[kind] = {
           ...armReport(kind, replicas, driven, samples, measured),
+          ...(upstreamDropped !== undefined && { upstreamDropped }),
+          ...diagnostics,
           processes: [
             driver,
             upstream,
@@ -357,6 +418,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       },
       capacity: { config: capacity, resolved },
       upstreamMode: infra.heavyUpstream ? "split" : "shared",
+      diagnosticsEnabled: infra.diagnostics === true,
       source,
       arms,
       ...(fairnessChecks && { fairnessChecks }),

@@ -15,6 +15,10 @@ on:
         type: choice
         default: single
         options: [single, shared-first, split-first]
+      diagnostics:
+        description: Enable optional timing and shared-resource probes
+        type: boolean
+        default: false
   schedule:
     - cron: '25 19 * * *'
   pull_request:
@@ -156,6 +160,7 @@ jobs:
         if: success() || failure()
         env:
           COMPARISON_ORDER: ${{ inputs.comparison_order || 'single' }}
+          DIAGNOSTICS: ${{ inputs.diagnostics && 'true' || 'false' }}
         shell: bash
         run: |
           case "$COMPARISON_ORDER" in
@@ -163,9 +168,13 @@ jobs:
             split-first) modes=(split shared) ;;
             *) modes=(shared) ;;
           esac
+          if [ "$DIAGNOSTICS" = true ]; then
+            sudo sysctl -w kernel.sched_schedstats=1 || echo "::warning::Linux schedstat counters unavailable"
+          fi
           for mode in "${modes[@]}"; do
             options=()
             [ "$mode" != split ] || options+=(--split-heavy-upstream)
+            [ "$DIAGNOSTICS" != true ] || options+=(--diagnostics)
             output="$OUT"
             [ "${#modes[@]}" -eq 1 ] || output="$OUT/$mode"
             pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$output" "${options[@]}"

@@ -19,6 +19,7 @@ import {
 import { afterAll, describe, expect, it } from "vitest";
 import { packFixture } from "../src/fixtures.js";
 import { startArm } from "../src/isolation-load/arm.js";
+import type { Sample } from "../src/isolation-load/driver.js";
 import {
   dockerUnavailable,
   engineGet,
@@ -134,6 +135,35 @@ function expectShape(report: IsolationLoadReport, replicas = 2) {
   expect(control?.workloads.connector.cold.count).toBeGreaterThan(0);
   expect(control?.heavy.calls).toBeGreaterThan(0);
   expect(control?.resources.postgres.peakBackends).toBeGreaterThan(0);
+}
+
+async function expectDiagnostics(
+  report: IsolationLoadReport,
+  dir: string,
+  kind: "control" | "isolated",
+) {
+  const measured = report.arms[kind];
+  expect(measured?.resourceDiagnostics?.map(({ phase }) => phase)).toEqual([
+    "warmup",
+    "steady-a",
+    "steady-b",
+  ]);
+  expect(measured?.serviceProbes).toHaveLength(2);
+  expect(
+    measured?.serviceProbes?.[0]?.phases.at(-1)?.services.every(({ count }) => count > 0),
+  ).toBe(true);
+  const artifact = await readFile(join(dir, `samples-${kind}.jsonl`), "utf8");
+  const rows = artifact.split("\n").map((line) => JSON.parse(line) as Sample);
+  const connectors = rows.filter((row) => row.workload === "connector" && row.ok);
+  const member = connectors.find((row) => row.principal === "member" && row.phase === "steady-b");
+  const heavy = connectors.find((row) => row.principal === "heavy");
+  expect(member?.mcp).toMatchObject({
+    requests: 1,
+    roles: ["upstream"],
+    serverMs: expect.any(Number),
+  });
+  expect(member?.connectorTiming?.upstreamMs).toBeGreaterThan(0);
+  expect(heavy?.mcp).toMatchObject({ requests: 1, roles: ["heavy-upstream"] });
 }
 
 describe.skipIf(isolationSkip !== null)(
@@ -310,14 +340,19 @@ describe.skipIf(isolationSkip !== null)(
       const { report, broken } = await runIsolationLoad({
         profile: ciProfile,
         outDir: dir,
+        splitHeavyUpstream: true,
+        diagnostics: true,
         ...SMOKE,
       });
       expect(broken).toBeUndefined();
+      expect(report).toMatchObject({ upstreamMode: "split", diagnosticsEnabled: true });
       expectShape(report);
       expect(report.isolation.available).toBe(true);
       const isolated = report.arms.isolated;
       expect(isolated?.samples.total).toBeGreaterThan(0);
       expect(isolated?.workloads.connector.warm.count).toBeGreaterThan(0);
+      await expectDiagnostics(report, dir, "control");
+      await expectDiagnostics(report, dir, "isolated");
       expect(isolated?.workloads.connector.cold.count).toBeGreaterThan(0);
       expect(isolated?.resources.sandboxes?.peakCount).toBeGreaterThan(0);
       expect(report.overhead?.warm.p95).toEqual(expect.any(Number));
@@ -348,11 +383,13 @@ describe.skipIf(docker !== null)(
           outDir: dir,
           controlOnly: true,
           splitHeavyUpstream: replicas === 2,
+          diagnostics: replicas === 2,
           ...SMOKE,
         });
         expect(broken).toBeUndefined();
         expect(report.upstreamMode).toBe(replicas === 2 ? "split" : "shared");
         expectShape(report, replicas);
+        if (replicas === 2) await expectDiagnostics(report, dir, "control");
         expect(report.arms.isolated).toBeUndefined();
         expect(report.isolation).toEqual({
           available: false,
