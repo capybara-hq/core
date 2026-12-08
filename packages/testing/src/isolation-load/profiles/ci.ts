@@ -19,7 +19,7 @@ export const ciProfile = defineProfile({
     model: { tokensPerSecond: 20, streamLength: 40 },
     // §1: 3 sends and updates per inbound event (one send, two updates).
     channel: { updatesPerInbound: 2 },
-    heavy: { concurrency: 8 },
+    heavy: { concurrency: 9 },
     // 8 per burst stays within today's 8 preflights per org and extension (lanes.ts).
     cold: { bursts: 40, burstSize: 8 },
   },
