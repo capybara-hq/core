@@ -26,6 +26,7 @@ import {
 import { createDb } from "../../src/db/pool.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
 import { IsolatedDbCredential } from "../../src/extensions/isolated/gate-credential.js";
+import { PG_ACQUIRE_METRIC } from "../../src/extensions/isolated/pg-acquire-metrics.js";
 import {
   type PostgresGate,
   startPostgresGate,
@@ -205,6 +206,7 @@ it("logs in upstream as the provisioned login for a child session that holds no 
     async (method, payload) => {
       sent.push({ method, payload });
       if (method === "gate.token") return gate.issueToken();
+      if (method === PG_ACQUIRE_METRIC) return null;
       throw new Error(`Unexpected broker call ${method}`);
     },
     { postgresDir: childDir },
@@ -235,8 +237,13 @@ it("logs in upstream as the provisioned login for a child session that holds no 
         signal,
       );
     expect(await invoke("call-1")).toEqual(expect.any(Number));
-    expect(sent.map(({ method }) => method)).toEqual(["gate.token"]);
-    expect(sent[0]?.payload).toEqual({ invocation: "call-1", args: [] });
+    expect(sent).toEqual([
+      { method: "gate.token", payload: { invocation: "call-1", args: [] } },
+      {
+        method: PG_ACQUIRE_METRIC,
+        payload: { invocation: "call-1", args: [expect.any(Number)] },
+      },
+    ]);
     // nothing the child received or sent names a database password
     const seen = JSON.stringify({ init, sent });
     for (const password of passwords) expect(seen).not.toContain(password);
@@ -281,6 +288,7 @@ it("runs a transaction through the ctx.db handle that setup kept", async () => {
     pkg,
     async (method) => {
       if (method === "gate.token") return gate.issueToken();
+      if (method === PG_ACQUIRE_METRIC) return null;
       throw new Error(`Unexpected broker call ${method}`);
     },
     { postgresDir: childDir },

@@ -291,29 +291,30 @@ function arm(kind: "control" | "isolated", extra: number, failures = 0) {
 
 describe("admission diagnostics", () => {
   it("attributes async callback CPU to its replica during the measurement window", async () => {
-    const cpu = replicaCpuDiagnostics(2);
+    let threadUsec = 0;
+    const cpu = replicaCpuDiagnostics(2, () => ({ user: threadUsec, system: 0 }));
     const finish = cpu.start();
     try {
-      const values = await Promise.all(
+      await Promise.all(
         [0, 1].map((replica) =>
           cpu.run(
             replica,
             () =>
-              new Promise<number>((resolve) => {
+              new Promise<void>((resolve) => {
                 setImmediate(() => {
-                  let work = 0;
-                  for (let value = 1; value <= 10_000; value++) work += Math.sqrt(value);
-                  resolve(work);
+                  threadUsec += 1_000;
+                  resolve();
                 });
               }),
           ),
         ),
       );
-      expect(values[0]).toBe(values[1]);
-      expect(finish().replicaThreadCores).toEqual([expect.any(Number), expect.any(Number)]);
-      expect(finish().replicaThreadCores[0]).toBeGreaterThan(0);
-      expect(finish().replicaThreadCores[1]).toBeGreaterThan(0);
-      expect(finish().runner.logicalCpus).toBeGreaterThan(0);
+      const result = finish();
+      const oneMillisecondOfCpu = 1 / result.durationMs;
+      expect(result.replicaThreadCores).toHaveLength(2);
+      expect(result.replicaThreadCores[0]).toBeCloseTo(oneMillisecondOfCpu, 10);
+      expect(result.replicaThreadCores[1]).toBeCloseTo(oneMillisecondOfCpu, 10);
+      expect(result.runner.logicalCpus).toBeGreaterThan(0);
     } finally {
       cpu.close();
     }
