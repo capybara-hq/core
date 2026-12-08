@@ -20,6 +20,80 @@
     "push": "Push",
     "storage": "Storage"
   },
+  "platformCapability": {
+    "modelDetails": "Models and prices",
+    "providers": "Providers",
+    "providerToggle": "Allow {name}",
+    "available": "Available",
+    "paused": "Paused",
+    "empty": "No extension currently provides this capability.",
+    "loadFailed": "Could not load provider status.",
+    "builtinLogin": "Built-in login",
+    "passwordLogin": "Account and password",
+    "passwordPolicy": "Managed by the deployment sign-in policy",
+    "description": {
+      "channels": "Pause or resume channel providers for all organizations. Existing connections keep their configuration.",
+      "directory": "Pause or resume directory synchronization. Existing members and sync results are kept.",
+      "devices": "Control which providers can provision new devices. Existing devices remain bound and manageable.",
+      "filePreviews": "Choose which providers can preview files across the platform.",
+      "context": "Choose which providers can add context at run start.",
+      "localAgents": "Control which providers can establish new local agent bindings. Existing bindings remain usable.",
+      "triggerSources": "Choose which event sources can trigger automations across the platform.",
+      "push": "Pause or resume push delivery. Pausing keeps registrations and skips queued delivery while paused.",
+      "webTools": "Choose the providers and platform defaults for web search and reading.",
+      "loginMethods": "Manage the order and settings of sign-in methods offered by platform extensions.",
+      "storage": "Review the selected object storage provider and its extension state."
+    },
+    "web": {
+      "search": "Web search",
+      "fetch": "Web reading",
+      "clearDefault": "Clear default",
+      "unavailableDefault": "The saved platform default, {name}, is unavailable. It will apply again when the provider is eligible.",
+      "default": "Platform default",
+      "effective": "Effective provider",
+      "setDefaultLabel": "Set {name} as default",
+      "setDefault": "Set as default"
+    },
+    "storage": {
+      "unregistered": "No object storage provider is registered on the responding replica.",
+      "registered": "Registered on the responding replica",
+      "configuration": "Open configuration",
+      "extensionState": "Extension state",
+      "stateUnknown": "Unknown",
+      "backend": "Storage backend",
+      "backendUnchecked": "Connectivity has not been checked"
+    },
+    "market": {
+      "browse": "Browse",
+      "sources": "Sources"
+    },
+    "inventory": {
+      "packageUnknown": "Package name unavailable",
+      "usageCounter": "Usage counter",
+      "description": "Review the run state, capabilities, and packages of platform extensions.",
+      "search": "Search extensions, plugins or capabilities",
+      "attention": "{count, plural, one {# extension needs attention} other {# extensions need attention}}.",
+      "state": "Run state",
+      "diagnostic": "Diagnostic",
+      "runningVersion": "Running version",
+      "allStates": "All states",
+      "allCapabilities": "All capabilities",
+      "empty": "No platform extensions are installed or configured.",
+      "noResults": "No extension matches these filters.",
+      "reason": {
+        "enabled": "Running",
+        "disabled": "Stopped",
+        "pending_approval": "Waiting for approval",
+        "pending_config": "Configuration required",
+        "pending_migration": "Waiting for database migrations",
+        "converging": "Replicas are reconciling",
+        "degraded": "Some replicas could not load the extension",
+        "failed": "Extension could not start",
+        "dependency": "A required dependency could not start",
+        "conflict": "Another extension provides a single-provider capability"
+      }
+    }
+  },
   "metadata": {
     "description": "Agent platform for organizations"
   },

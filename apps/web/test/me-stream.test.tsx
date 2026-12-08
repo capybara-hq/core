@@ -206,6 +206,8 @@ describe("hintKeys", () => {
         k.agentTemplates(),
         k.orgExtensions(),
         k.capabilityProviders(),
+        k.extensionPointDefaults(),
+        k.extensionPointsAvailable(),
         d.capabilityProviders(),
       ]),
     );
@@ -279,7 +281,7 @@ describe("useInvalidationStream", () => {
 
   // `org-caps.<org>` and `platform-caps` (a deployment-wide change) both deliver this same frame:
   // the topic is never in it, so either one refreshes the pickers and the org's extension list
-  it("a capabilities hint, from either caps topic, invalidates the pickers and the org extensions", () => {
+  it("a capabilities hint, from either caps topic, invalidates the pickers, org extensions and point defaults", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { qc } = mount(() => useInvalidationStream("o1"));
     act(() => last().emit("open"));
@@ -297,6 +299,8 @@ describe("useInvalidationStream", () => {
         k.agentTemplates(),
         k.orgExtensions(),
         k.capabilityProviders(),
+        k.extensionPointDefaults(),
+        k.extensionPointsAvailable(),
         keys.deployment().capabilityProviders(),
       ]
         .map((x) => JSON.stringify(x))

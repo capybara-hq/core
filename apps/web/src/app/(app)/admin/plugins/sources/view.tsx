@@ -9,6 +9,7 @@ import {
   ListPage,
   type MenuItem,
   ObjectCard,
+  type PageHeaderProps,
   Stack,
   Text,
   useTimeZone,
@@ -16,7 +17,7 @@ import {
 } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { type ComponentProps, type ComponentType, useState } from "react";
 import { ErrorFrame } from "../../../../../components/ErrorFrame";
 import {
   MarketplaceSourceDialog,
@@ -39,6 +40,7 @@ import { usePageQuery } from "../../../../../lib/query/page-query";
 import { useAdmin } from "../../../../../lib/query/workspace";
 import { useErrorMessage } from "../../../../../lib/use-error-message";
 import NotFound from "../../../not-found";
+import { useMarketplaceHead } from "../../marketplace/market-head";
 
 type SourceList = { items: Marketplace[]; offline: boolean };
 
@@ -53,26 +55,41 @@ type SourceList = { items: Marketplace[]; offline: boolean };
  * cache (the layout prefetched it on a first load): each change reads the list again and
  * invalidates the entries and the catalog's marks.
  */
-export default function SourcesView() {
+export default function SourcesView({
+  standalone = false,
+  frame = LegacySourcesFrame,
+}: {
+  standalone?: boolean;
+  frame?: ComponentType<SourcesFrameProps>;
+} = {}) {
   const gate = useAdmin();
   if (gate.kind === "pending") return null;
   if (gate.kind === "noAccess") return <NoAccess need={gate.need} />;
-  return <SourcesRead />;
+  return <SourcesRead standalone={standalone} frame={frame} />;
 }
 
-function SourcesRead() {
+function SourcesRead({
+  standalone,
+  frame: Frame,
+}: {
+  standalone: boolean;
+  frame: ComponentType<SourcesFrameProps>;
+}) {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
   const t = useTranslations("catalog.admin.marketplaces");
+  const marketHead = useMarketplaceHead("sources");
+  const head = standalone
+    ? marketHead
+    : { path: [...scope, pw("plugins", "/admin/plugins"), pw("sources")], title: t("title") };
   const read = usePageQuery(marketplacesQuery());
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
   if (read.kind === "loading") {
     return (
-      <ListPage
+      <Frame
         header={{
-          path: [...scope, pw("plugins", "/admin/plugins"), pw("sources")],
-          title: t("title"),
+          ...head,
           description: t("description"),
           search: { label: t("search"), value: "", onChange: () => {} },
         }}
@@ -81,12 +98,18 @@ function SourcesRead() {
       />
     );
   }
-  return <Sources data={read.data} />;
+  return <Sources data={read.data} head={head} frame={Frame} />;
 }
 
-function Sources({ data }: { data: SourceList }) {
-  const scope = usePagePath("admin");
-  const pw = usePathWord("admin");
+function Sources({
+  data,
+  head,
+  frame: Frame,
+}: {
+  data: SourceList;
+  head: PageHeaderProps;
+  frame: ComponentType<SourcesFrameProps>;
+}) {
   const t = useTranslations("catalog.admin.marketplaces");
   const ta = useTranslations("catalog.admin.actions");
   // The dialog: `null` closed, `"add"`, or the custom source being edited
@@ -105,10 +128,9 @@ function Sources({ data }: { data: SourceList }) {
 
   return (
     <>
-      <ListPage
+      <Frame
         header={{
-          path: [...scope, pw("plugins", "/admin/plugins"), pw("sources")],
-          title: t("title"),
+          ...head,
           description: t("description"),
           search: { label: t("search"), value: q, onChange: setQ },
           actions: [
@@ -134,7 +156,7 @@ function Sources({ data }: { data: SourceList }) {
         {ordered.map((s) => (
           <SourceCard key={s.id} source={s} offline={data.offline} onEdit={() => setDialog(s)} />
         ))}
-      </ListPage>
+      </Frame>
       <MarketplaceSourceDialog
         open={dialog !== null}
         onClose={() => setDialog(null)}
@@ -365,4 +387,10 @@ function SourceCard({
       )}
     </>
   );
+}
+
+export type SourcesFrameProps = ComponentProps<typeof ListPage>;
+
+function LegacySourcesFrame({ header, ...props }: SourcesFrameProps) {
+  return <ListPage {...props} header={{ ...header, path: header.path }} />;
 }

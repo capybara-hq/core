@@ -20,6 +20,80 @@
     "push": "推送",
     "storage": "存储"
   },
+  "platformCapability": {
+    "modelDetails": "模型与价格",
+    "providers": "提供方",
+    "providerToggle": "允许 {name}",
+    "available": "可用",
+    "paused": "已暂停",
+    "empty": "当前没有扩展提供此能力。",
+    "loadFailed": "无法加载提供方状态。",
+    "builtinLogin": "内置登录方式",
+    "passwordLogin": "账号与密码",
+    "passwordPolicy": "由部署登录策略管理",
+    "description": {
+      "channels": "为所有组织暂停或恢复渠道提供方。已有连接保留配置。",
+      "directory": "暂停或恢复通讯录同步。已有成员和同步结果会保留。",
+      "devices": "选择哪些提供方可创建新设备。已有设备保留绑定，仍可管理。",
+      "filePreviews": "选择可为平台提供文件预览的提供方。",
+      "context": "选择可在运行开始时添加上下文的提供方。",
+      "localAgents": "选择哪些提供方可建立新的本机智能体绑定。已有绑定仍可使用。",
+      "triggerSources": "选择可在平台上触发自动化的事件来源。",
+      "push": "暂停或恢复推送。暂停会保留注册，并跳过暂停期间的排队投递。",
+      "webTools": "选择网页搜索和网页读取的提供方及平台默认项。",
+      "loginMethods": "管理平台扩展提供的登录方式及其顺序和设置。",
+      "storage": "查看选定的对象存储提供方及其扩展状态。"
+    },
+    "web": {
+      "search": "网页搜索",
+      "fetch": "网页读取",
+      "clearDefault": "清除默认项",
+      "unavailableDefault": "已保存的平台默认项 {name} 当前不可用。提供方恢复可用后将重新生效。",
+      "default": "平台默认",
+      "effective": "当前生效",
+      "setDefaultLabel": "将 {name} 设为默认",
+      "setDefault": "设为默认"
+    },
+    "storage": {
+      "unregistered": "响应请求的副本未注册对象存储提供方。",
+      "registered": "已在响应请求的副本上注册",
+      "configuration": "打开配置",
+      "extensionState": "扩展状态",
+      "stateUnknown": "未知",
+      "backend": "存储后端",
+      "backendUnchecked": "尚未检查连通性"
+    },
+    "market": {
+      "browse": "浏览",
+      "sources": "来源"
+    },
+    "inventory": {
+      "packageUnknown": "插件包名称不可用",
+      "usageCounter": "用量计数器",
+      "description": "查看平台扩展的运行状态、能力和所属插件包。",
+      "search": "搜索扩展、插件包或能力",
+      "attention": "{count} 个扩展需要处理。",
+      "state": "运行状态",
+      "diagnostic": "诊断",
+      "runningVersion": "运行版本",
+      "allStates": "全部状态",
+      "allCapabilities": "全部能力",
+      "empty": "平台没有已安装或已配置的扩展。",
+      "noResults": "没有符合条件的扩展。",
+      "reason": {
+        "enabled": "运行中",
+        "disabled": "已停用",
+        "pending_approval": "等待批准",
+        "pending_config": "需要配置",
+        "pending_migration": "等待数据库迁移",
+        "converging": "副本正在更新",
+        "degraded": "部分副本无法加载扩展",
+        "failed": "扩展无法启动",
+        "dependency": "必需的依赖无法启动",
+        "conflict": "另一个扩展提供了同一项单提供方能力"
+      }
+    }
+  },
   "metadata": {
     "description": "面向组织的智能体平台"
   },

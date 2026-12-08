@@ -5,13 +5,14 @@ import {
   ListPage,
   type MenuItem,
   ObjectCard,
+  type PageHeaderProps,
   Stack,
   Text,
   versionLabel,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useEffect, useState } from "react";
+import { type ComponentProps, type ComponentType, useEffect, useState } from "react";
 import { useCatalogErrorLines } from "../../../../../components/CatalogParts";
 import { NoAccess } from "../../../../../components/NoAccess";
 import { usePluginsHead } from "../../../../../components/PluginsHead";
@@ -40,6 +41,7 @@ import { retryOnMountOf } from "../../../../../lib/query/client";
 import { useAppMutation } from "../../../../../lib/query/mutation";
 import { useAdmin } from "../../../../../lib/query/workspace";
 import { useErrorMessage } from "../../../../../lib/use-error-message";
+import { useMarketplaceHead } from "../../marketplace/market-head";
 
 /** The search box debounce (a browser timer; no server state involved). */
 const SEARCH_DEBOUNCE_MS = 300;
@@ -79,19 +81,61 @@ const keyOf = (e: MarketplaceEntry) => `${e.sourceId}/${e.name}/${e.version ?? "
  * another); the marketplaces are a section (while they load or when they failed: no source tabs,
  * no tab counts); a failed entries read is the empty state with a retry.
  */
-export default function CatalogView({ sourceId, q }: { sourceId: string; q: string }) {
+export default function CatalogView({
+  sourceId,
+  q,
+  standalone = false,
+  frame: Frame = LegacyMarketplaceFrame,
+}: {
+  sourceId: string;
+  q: string;
+  standalone?: boolean;
+  frame?: ComponentType<MarketplaceFrameProps>;
+}) {
   const gate = useAdmin();
   if (gate.kind === "pending") return null;
   if (gate.kind === "noAccess") return <NoAccess need={gate.need} />;
-  return <Catalog initial={{ sourceId, q }} />;
+  return standalone ? (
+    <Catalog initial={{ sourceId, q }} frame={Frame} />
+  ) : (
+    <LegacyCatalog sourceId={sourceId} q={q} frame={Frame} />
+  );
 }
 
-function Catalog({ initial }: { initial: { sourceId: string; q: string } }) {
+function LegacyCatalog({
+  sourceId,
+  q,
+  frame,
+}: {
+  sourceId: string;
+  q: string;
+  frame: ComponentType<MarketplaceFrameProps>;
+}) {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
   const head = usePluginsHead("market");
+  return (
+    <Catalog
+      initial={{ sourceId, q }}
+      frame={frame}
+      legacyHead={{ ...head, path: [...scope, pw("plugins", "/admin/plugins"), pw("market")] }}
+    />
+  );
+}
+
+function Catalog({
+  initial,
+  legacyHead,
+  frame: Frame,
+}: {
+  initial: { sourceId: string; q: string };
+  legacyHead?: PageHeaderProps;
+  frame: ComponentType<MarketplaceFrameProps>;
+}) {
+  const marketHead = useMarketplaceHead("browse");
   const t = useTranslations("catalog.admin.entries");
   const ta = useTranslations("catalog.admin");
+
   const td = useTranslations("catalog");
   const locale = useLocale();
   const router = useRouter();
@@ -340,11 +384,10 @@ function Catalog({ initial }: { initial: { sourceId: string; q: string } }) {
         : undefined;
 
   return (
-    <ListPage
+    <Frame
       header={{
         // The 插件 head shared by its three tabs, with the search
-        ...head,
-        path: [...scope, pw("plugins", "/admin/plugins"), pw("market")],
+        ...(legacyHead ?? marketHead),
         search: { label: t("search"), value: q, onChange: setQ },
       }}
       variant="cards"
@@ -352,7 +395,11 @@ function Catalog({ initial }: { initial: { sourceId: string; q: string } }) {
       loading={state.kind === "loading"}
       {...(callout ? { callout } : {})}
       {...(empty ? { empty } : {})}
-      filters={<LinkButton href="/admin/plugins/sources">{ta("actions.sources")}</LinkButton>}
+      {...(legacyHead === undefined
+        ? {}
+        : {
+            filters: <LinkButton href="/admin/plugins/sources">{ta("actions.sources")}</LinkButton>,
+          })}
       {...(sourceList.length > 1
         ? {
             scope: {
@@ -390,6 +437,12 @@ function Catalog({ initial }: { initial: { sourceId: string; q: string } }) {
           />
         );
       })}
-    </ListPage>
+    </Frame>
   );
+}
+
+export type MarketplaceFrameProps = ComponentProps<typeof ListPage>;
+
+function LegacyMarketplaceFrame({ header, ...props }: MarketplaceFrameProps) {
+  return <ListPage {...props} header={{ ...header, path: header.path }} />;
 }
