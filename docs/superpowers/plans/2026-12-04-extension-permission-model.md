@@ -305,12 +305,30 @@ scaling fields).
 ### Wave 2.3
 
 **Shared files:** test lists → 2.3a. SDK API report → 2.3a (stacked PR for the wave's SDK
-changes). `permission-catalog.ts` → none (codecs don't mark points).
+changes). `permission-catalog.ts` → none (codecs don't mark points). `isolated/lanes.ts`
+(`Invocation`, `invoke`, `sendInvoke`) → whichever of 2.3a and 2.3b starts first.
+
+**Codec deadline wiring (from the #1687 review).** 2.2c's `CodecInvocation` gives the remaining
+budget (`remainingMs()`) and the cancellation signal, but the lane does not use them yet:
+`IsolatedLanes.invoke` sets a fixed `AbortSignal.timeout(60_000)`, `Invocation` has no deadline,
+and `sendInvoke` passes no `timeoutMs` to `rpc.call`. The first of 2.3a and 2.3b to start owns
+this wiring, and the other rebases on it:
+- `Invocation` gains an absolute monotonic `deadline` set by the codec adapter. The adapter
+  constructs its `CodecInvocation` before lane admission, so queueing and lane starts spend the
+  budget instead of restarting it.
+- `sendInvoke` passes `timeoutMs: remainingMs()` to `rpc.call` and keeps 2.1b's awaited prepare
+  inside that budget. With a deadline set, the fixed 60 s signal is dropped; without one (callers
+  not yet on a codec), it stays.
+- The RPC ceiling stays at 60 s in this wave: a deadline beyond it is clamped to 60 s here. Calls
+  that need longer are 3.2e's and 4.2a's stream leases.
+- Tests: a call queued before dispatch reaches the child with the remaining budget, not a fresh
+  one; a deadline reached in the queue refuses without dispatch; a call without a deadline keeps
+  60 s.
 
 | Task | Deliverable | Files | Tests | Risk | Executor |
 | --- | --- | --- | --- | --- | --- |
-| 2.3a | **`identity-source@1` codec.** <ul><li>A kernel-held OAuth transaction; async `authorizeUrl`.</li><li>`callback` exchange through `ctx.net` by reference.</li><li>Kernel verification before linking; no session minting.</li></ul> Train: SDK rc → plugins (Google, SSO sources) → core pins. | `codecs/identity-source.ts`, `identity/sso/**`, SDK identity types; SDK API report (owner) | Isolated sign-in with test-config isolation; arbitrary claims never link; replayed state refused | high | Claude |
-| 2.3b | **Single-response codecs.** `push-provider@1`, `trigger-source@1`, `context@1`, `counter@1` (new `report`). Train per point as above. | `codecs/{push-provider,trigger-source,context,counter}.ts`, their SDK type files | Caps and deadlines; trigger subset | high | Claude |
+| 2.3a | **`identity-source@1` codec.** Wires 2.2c's codec deadline if it starts before 2.3b (see the codec deadline wiring above). <ul><li>A kernel-held OAuth transaction; async `authorizeUrl`.</li><li>`callback` exchange through `ctx.net` by reference.</li><li>Kernel verification before linking; no session minting.</li></ul> Train: SDK rc → plugins (Google, SSO sources) → core pins. | `codecs/identity-source.ts`, `identity/sso/**`, SDK identity types; SDK API report (owner) | Isolated sign-in with test-config isolation; arbitrary claims never link; replayed state refused | high | Claude |
+| 2.3b | **Single-response codecs.** `push-provider@1`, `trigger-source@1`, `context@1`, `counter@1` (new `report`). Train per point as above. Wires 2.2c's codec deadline if it starts before 2.3a (see the codec deadline wiring above). | `codecs/{push-provider,trigger-source,context,counter}.ts`, their SDK type files; `isolated/lanes.ts` if it owns the deadline wiring | Caps and deadlines; trigger subset | high | Claude |
 | 2.3c | **More single-response codecs.** `directory@1`, `web-search@1`, `file-preview@1` render. | `codecs/{directory,web-search,file-preview}.ts`, their SDK type files | Paging limits; complete-scan removals; preview handle | high | Claude |
 | 2.3d | **CSS-only clients and `client.realm`.** Train: SDK rc → themes republish → core. | `kernel/src/client/**` admission, `plugin-sdk/src/plugin-manifest.ts` (client realm), `plugin-tools/src/check/client.ts` | Realm validation; CSS-only theme without a process | high | Claude |
 | 2.2f | **Prewarm and demand record (§3).** <ul><li>`extension_lane_demand` with `GREATEST` upserts each minute (advisory).</li><li>`minWarm` from p95 demand.</li><li>Revision cutover prewarms to the old lane count.</li><li>A replica starts with its share of the floor.</li></ul> It sits in wave 2.3 because 2.2a also edits `lane-groups.ts`. | migration `NNNN_extension_lane_demand.sql`; new `isolated/demand.ts`; the prewarm hook in `lane-groups.ts` | Cold-wait ≤ 0.1% in the harness; cutover with no cold path | high | Claude |
@@ -371,7 +389,7 @@ changes). `docs/deploy/**` → 3.2f.
 | 3.2b | **Declared HTTP routes: streaming, upgrades and rate limits.** <ul><li>Kernel-owned streaming and WebSocket upgrades with credit, cancellation and deadlines.</li><li>Rate limits keyed by plugin, route and verified account or client IP; lower manifest ceilings only.</li></ul> | new `extensions/routes/streams.ts`, `routes/rate-limits.ts` | Backpressure; deadline cancel; per-key limits; higher ceilings rejected | high | Claude |
 | 3.2c | **Embeds:** surface-scoped tickets with no `/api` authority. | `ui/embed-tickets.ts`, `ui/views.controller.ts` | A ticket is refused on `/api` | high | Claude |
 | 3.2d | **`connector@1` protocol.** Session handles, `auth` as a broker reference, async `onToolsChanged`, callback IDs, paged catalogs. Train: SDK rc → connector-mcp/openapi → core. | `tools/connectors*.ts` adapter, `codecs/connector.ts`, SDK connector types | Single refresh; elicitation resume; no credential in the child | high | Claude |
-| 3.2e | **`web-fetch@1` codec.** A stream lease bounded by the WebFetch deadline, beyond the 60 s unary ceiling; broker checks per request and redirect. Train per point. | `codecs/web-fetch.ts`, SDK type file | Deadline beyond 60 s; per-frame limits; redirect checks | high | Claude |
+| 3.2e | **`web-fetch@1` codec.** A stream lease bounded by the WebFetch deadline, beyond the 60 s unary ceiling; broker checks per request and redirect. Train per point. **Stream lease beyond 60 s** (with 4.2a, whichever lands first): `IsolatedRpcPeer` checks `timeoutMs` against `limits.timeoutMs` (60 s) on both ends, in `call` and in the request decode, so the kernel and child peers both raise that ceiling for stream leases only (the codec deadline bounds them); unary calls keep 60 s. | `codecs/web-fetch.ts`, SDK type file; `isolated/rpc.ts`, `rpc-frame.ts`, `child.ts` if it lands before 4.2a | Deadline beyond 60 s on both peers; a unary call still refused above 60 s; per-frame limits; redirect checks | high | Claude |
 | 3.2f | **Compose and Kubernetes docs (C3).** | `docs/deploy/**`, `docker/compose*.yaml` (comments and profile) | Compose smoke | normal | Codex |
 
 ### Wave 3.3: plugins and marks
@@ -404,7 +422,7 @@ changes). `docs/deploy/**` → 3.2f.
 
 | Task | Deliverable | Files | Tests | Risk | Executor |
 | --- | --- | --- | --- | --- | --- |
-| 4.2a | **`model-provider@2` over RPC.** Train: SDK rc → model plugins → core (not marked). <ul><li>A stream without a terminal status, a malformed or out-of-order delta, a missed deadline or a lost lane ends the call with a typed model error, never a partial success.</li><li>The harness fixture `isolation-load-model` becomes a model provider on this codec, so the 4.3 runs measure it.</li><li>The same PR replaces the model-provider half of the AGENTS.md **Extensions** rule and the writing-extensions skill's rules section (decision 2026-12-08): an isolated revision registers a model provider once the point is marked (4.4a).</li></ul> | `codecs/model-provider.ts`, `models/**` adapter, SDK types, `packages/testing/fixtures/extensions/isolation-load-model`, `AGENTS.md`, `.agents/skills/writing-extensions/SKILL.md` | Conformance in isolation (test config); deadlines; media; replay; each fault case is a typed model error | high | Claude |
+| 4.2a | **`model-provider@2` over RPC.** Train: SDK rc → model plugins → core (not marked). <ul><li>A stream without a terminal status, a malformed or out-of-order delta, a missed deadline or a lost lane ends the call with a typed model error, never a partial success.</li><li>The harness fixture `isolation-load-model` becomes a model provider on this codec, so the 4.3 runs measure it.</li><li>**Stream lease beyond 60 s** (with 3.2e, whichever lands first): a `stream` call runs past the 60 s RPC ceiling under a lease bounded by the codec deadline (the parent deadline and the per-model idle limit). Both `IsolatedRpcPeer` ends raise `limits.timeoutMs` for stream leases only; unary calls keep 60 s.</li><li>The same PR replaces the model-provider half of the AGENTS.md **Extensions** rule and the writing-extensions skill's rules section (decision 2026-12-08): an isolated revision registers a model provider once the point is marked (4.4a).</li></ul> | `codecs/model-provider.ts`, `models/**` adapter, SDK types, `isolated/rpc.ts`, `rpc-frame.ts`, `child.ts` if it lands before 3.2e, `packages/testing/fixtures/extensions/isolation-load-model`, `AGENTS.md`, `.agents/skills/writing-extensions/SKILL.md` | Conformance in isolation (test config); deadlines; media; replay; each fault case is a typed model error | high | Claude |
 | 4.2b | **`channel@1` over RPC.** Train as above. The harness fixture `isolation-load-channel` becomes a channel on this codec. | `codecs/channel.ts`, `channels/**` adapter, SDK types, `packages/testing/fixtures/extensions/isolation-load-channel` | Callback reuse refused; gateway lease; dual-replica | high | Claude |
 | 4.2c | **Device controls and dial-in.** Async `onClose`, async `requestSiteAccess`. | `codecs/device-controls.ts`, `devices/dial-in/**` | Handoff and approval preserved; no machine credential | high | Claude |
 | 4.2d | **Saturation views (§7).** Per-org saturation in the admin console from `extension_usage`. | admin capacity page (`apps/web/src/app/(app)/admin/**`), kernel read route + Platform operation | Super admin only; role-gated | normal | Codex (UI), Claude (route review) |
