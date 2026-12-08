@@ -1,7 +1,12 @@
 import { resolveCapacity } from "@capybara-hq/kernel";
 import { describe, expect, it } from "vitest";
+import {
+  invocationTiming,
+  summarizeAdmission,
+} from "../src/isolation-load/admission-diagnostics.js";
 import type { Arm } from "../src/isolation-load/arm.js";
 import { parseCli } from "../src/isolation-load/cli.js";
+import { replicaCpuDiagnostics } from "../src/isolation-load/cpu-diagnostics.js";
 import { classify, type DriverResult, type Sample } from "../src/isolation-load/driver.js";
 import { probeIsolationProfile } from "../src/isolation-load/environment.js";
 import {
@@ -283,6 +288,76 @@ function arm(kind: "control" | "isolated", extra: number, failures = 0) {
   };
   return armReport(kind, 2, driven, samples, MONITOR);
 }
+
+describe("admission diagnostics", () => {
+  it("attributes async callback CPU to its replica during the measurement window", async () => {
+    const cpu = replicaCpuDiagnostics(2);
+    const finish = cpu.start();
+    try {
+      const values = await Promise.all(
+        [0, 1].map((replica) =>
+          cpu.run(
+            replica,
+            () =>
+              new Promise<number>((resolve) => {
+                setImmediate(() => {
+                  let work = 0;
+                  for (let value = 1; value <= 10_000; value++) work += Math.sqrt(value);
+                  resolve(work);
+                });
+              }),
+          ),
+        ),
+      );
+      expect(values[0]).toBe(values[1]);
+      expect(finish().replicaThreadCores).toEqual([expect.any(Number), expect.any(Number)]);
+      expect(finish().replicaThreadCores[0]).toBeGreaterThan(0);
+      expect(finish().replicaThreadCores[1]).toBeGreaterThan(0);
+      expect(finish().runner.logicalCpus).toBeGreaterThan(0);
+    } finally {
+      cpu.close();
+    }
+  });
+
+  it("separates the five timed stages while keeping the attribution on the loaded replica", () => {
+    const timing = invocationTiming(
+      {
+        laneId: "fixture-lane",
+        queuedAt: 104,
+        reservedAt: 108,
+        sendingAt: 111,
+        principalReserved: 8,
+        laneReserved: 9,
+        laneSlots: 16,
+        readySlots: 32,
+        configuredSlots: 128,
+      },
+      100,
+      113,
+      150,
+      152,
+    );
+    expect(timing).toMatchObject({
+      preflightMs: 4,
+      fairQueueMs: 4,
+      laneAdmissionMs: 3,
+      requestTransportMs: 2,
+      childMs: 37,
+      responseTransportMs: 2,
+    });
+    const heavy = sample({ phase: "steady-b", principal: "heavy", timing });
+    const member = sample({ phase: "steady-b", timing });
+    const byReplica = summarizeAdmission([heavy, member, { ...member, replica: 1 }]);
+    expect(byReplica).toHaveLength(1);
+    expect(byReplica[0]).toMatchObject({
+      replica: 0,
+      heavyPrincipalReserved: 8,
+      readySlots: { min: 32, max: 32 },
+      configuredSlots: 128,
+      member: { fairQueueMs: { p95: 4 }, childMs: { p95: 37 } },
+    });
+  });
+});
 
 describe("report", () => {
   it("aggregates an arm without the warm-up", () => {

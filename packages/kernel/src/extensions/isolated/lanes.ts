@@ -2,7 +2,15 @@ import { randomUUID } from "node:crypto";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-presets.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
+import { CHILD_LOAD_DIAGNOSTICS, type ChildLaneTiming } from "./child-load-diagnostics.js";
 import { ISOLATED_GATE_TOKEN } from "./child-protocol.js";
+import {
+  type IsolatedChildLoadDiagnostic,
+  type IsolatedServingDiagnostic,
+  type IsolatedServingReservation,
+  isolationChildLoadDiagnostics,
+  isolationServingDiagnostics,
+} from "./diagnostics.js";
 import {
   type AdmissionIdentity,
   FairQueue,
@@ -71,6 +79,7 @@ export interface Invocation {
   admission?: AdmissionIdentity | undefined;
   /** Absolute deadline on the kernel's performance clock. */
   deadlineAt?: number | undefined;
+  diagnosticCallId?: string | undefined;
   orgAdmissionPolicy?: OrgAdmissionPolicy | undefined;
   config?: unknown;
   signal?: AbortSignal | undefined;
@@ -428,6 +437,8 @@ export class IsolatedExtensionQuota {
 }
 
 interface Lane {
+  id: string;
+  readingChildLoad?: boolean;
   rpc: IsolatedRpcPeer;
   /** `reason`: why a planned close happens (for the lane exit metric); default `normal`. */
   close(reason?: LaneExitReason): Promise<void>;
@@ -453,7 +464,11 @@ interface ServingLane extends LaneProcess, LaneReservationState {
   busySince?: number | undefined;
 }
 
-type ServingReservation = { slot: ServingLane; release(): void };
+type ServingReservation = {
+  slot: ServingLane;
+  diagnostic?: IsolatedServingReservation;
+  release(): void;
+};
 type QueueDeadline = { at: number; caller: boolean };
 
 interface Admission {
@@ -581,6 +596,15 @@ export class IsolatedLanes {
     for (const group of this.groups.values()) {
       for (const slot of group.slots) {
         const calls = this.callsOn(slot);
+        if (
+          isolationChildLoadDiagnostics.hasSubscribers &&
+          this.options.manifest.name === "isolation-load-connector" &&
+          slot.lane &&
+          slot.ready &&
+          !slot.closing
+        ) {
+          this.readChildLoad(slot.lane);
+        }
         yield {
           ...this.servingLabels(group.mode, "none", slot.orgId),
           state: slot.closing ? "draining" : !slot.ready ? "starting" : calls > 0 ? "busy" : "warm",
@@ -600,6 +624,27 @@ export class IsolatedLanes {
         capacity: 1,
       };
     }
+  }
+
+  private readChildLoad(lane: Lane): void {
+    if (lane.readingChildLoad) return;
+    lane.readingChildLoad = true;
+    void lane.rpc
+      .call(CHILD_LOAD_DIAGNOSTICS, null, { signal: AbortSignal.timeout(500) })
+      .then((result) => {
+        const sample = result as ChildLaneTiming | null;
+        if (sample && sample.eventLoop && Array.isArray(sample.calls)) {
+          isolationChildLoadDiagnostics.publish({
+            ...sample,
+            laneId: lane.id,
+            at: performance.timeOrigin + performance.now(),
+          } satisfies IsolatedChildLoadDiagnostic);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        lane.readingChildLoad = false;
+      });
   }
 
   private servingLabels(mode: ServingMode, role: string, orgId?: string): CallLabels {
@@ -669,6 +714,7 @@ export class IsolatedLanes {
       AbortSignal.timeout(60_000),
       ...(scope.signal ? [scope.signal] : []),
     ]);
+    let diagnostic: Omit<IsolatedServingDiagnostic, "sendingAt" | "laneId"> | undefined;
     try {
       let cold = scope.grantChecked === true;
       if (scope.mode === "setupCheck") {
@@ -688,6 +734,13 @@ export class IsolatedLanes {
         const reserved = await this.admit(mode, orgId, role, work, callSignal, deadline, scope);
         serving = reserved.slot;
         release = reserved.release;
+        if (reserved.diagnostic && scope.diagnosticCallId) {
+          diagnostic = {
+            ...reserved.diagnostic,
+            callId: scope.diagnosticCallId,
+            queuedAt: performance.timeOrigin + queuedAt,
+          };
+        }
         observer?.queued(labels, (performance.now() - queuedAt) / 1000);
         if (serving.stop.signal.aborted) throw new IsolatedRpcError("refused");
         if (performance.now() >= deadline.at) throw this.expired(labels, deadline);
@@ -704,6 +757,13 @@ export class IsolatedLanes {
         observer?.overhead(labels, (performance.now() - scope.receivedAt) / 1000, cold);
       }
       observer?.invoked(scope.orgId);
+      if (diagnostic) {
+        isolationServingDiagnostics.publish({
+          ...diagnostic,
+          laneId: lane.id,
+          sendingAt: performance.timeOrigin + performance.now(),
+        } satisfies IsolatedServingDiagnostic);
+      }
       return await this.sendInvoke(lane, callback, invocation, args, scope.config, callSignal);
     } finally {
       controller.abort();
@@ -987,10 +1047,35 @@ export class IsolatedLanes {
     slot.lastUsed = ++this.sequence;
     return {
       slot,
+      ...(isolationServingDiagnostics.hasSubscribers && {
+        diagnostic: this.servingDiagnostic(slot, request),
+      }),
       release: () => {
         releaseFair();
         releaseCall();
       },
+    };
+  }
+
+  private servingDiagnostic(
+    slot: ServingLane,
+    request: Omit<FairRequest, "admit">,
+  ): IsolatedServingReservation {
+    const limits = this.limits;
+    const laneCapacity = laneSlots(limits, this.laneClass)[request.work];
+    let ready = 0;
+    for (const group of this.groups.values()) {
+      for (const serving of group.slots) {
+        if (serving.ready && !serving.closing) ready++;
+      }
+    }
+    return {
+      reservedAt: performance.timeOrigin + performance.now(),
+      principalReserved: this.options.quota.admission.principalReserved(request),
+      laneReserved: slot.calls[request.work],
+      laneSlots: laneCapacity,
+      readySlots: ready * laneCapacity,
+      configuredSlots: limits.servingLanes * laneCapacity,
     };
   }
 
@@ -1428,7 +1513,7 @@ export class IsolatedLanes {
         measure.reason,
         (performance.now() - startedAt) / 1000,
       );
-      return { rpc, close, ready, invocations };
+      return { id: nonce, rpc, close, ready, invocations };
     } catch (error) {
       const failure = startFailure(error, admission);
       this.options.observer?.laneStartFailed(labels, failure);

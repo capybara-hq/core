@@ -124,6 +124,8 @@ export type RpcHandler = (
 type RpcCloseCause = "transport" | "supervisor" | "grace" | "protocol" | "pressure";
 
 export interface IsolatedRpcOptions {
+  experimentDecode?: (frame: RpcFrame, elapsedMs: number) => void;
+  experimentEncode?: (frame: RpcFrame, elapsedMs: number) => void;
   limits?: Partial<RpcLimits>;
   budget?: RpcBudget;
   requestBudget?: RpcBudget;
@@ -349,7 +351,10 @@ export class IsolatedRpcPeer {
         offset += copied;
         if (this.bodyLength === this.body.length) {
           const bytes = this.body.length + HEADER_BYTES;
+          const decode = this.options.experimentDecode;
+          const decodingAt = decode ? performance.now() : 0;
           const frame = decodeFrame(this.body, this.bodyIsBinary, this.limits.timeoutMs);
+          decode?.(frame, performance.now() - decodingAt);
           this.body = undefined;
           this.receive(frame, bytes);
         }
@@ -437,7 +442,11 @@ export class IsolatedRpcPeer {
       this.limits.writeBytes - this.output.writableLength - HEADER_BYTES,
     );
     if (remaining < 1) throw new IsolatedRpcError("overloaded");
-    this.output.write(encodeFrame(frame, this.limits.frameBytes, remaining));
+    const encode = this.options.experimentEncode;
+    const encodingAt = encode ? performance.now() : 0;
+    const encoded = encodeFrame(frame, this.limits.frameBytes, remaining);
+    encode?.(frame, performance.now() - encodingAt);
+    this.output.write(encoded);
   }
 }
 

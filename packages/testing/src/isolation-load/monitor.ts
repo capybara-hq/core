@@ -22,6 +22,7 @@ export interface MonitorResult {
   };
   /** Snapshots of the isolated host's metrics, one per tick and one at stop. */
   host: HostSnapshot[];
+  laneCpu?: { at: number; laneId: string; cores: number; throttledFraction: number }[];
 }
 
 const SANDBOX_FILTER = encodeURIComponent(
@@ -30,7 +31,10 @@ const SANDBOX_FILTER = encodeURIComponent(
 
 interface Stats {
   memory_stats?: { usage?: number };
-  cpu_stats?: { cpu_usage?: { total_usage?: number } };
+  cpu_stats?: {
+    cpu_usage?: { total_usage?: number };
+    throttling_data?: { throttled_time?: number };
+  };
 }
 
 export function startMonitor(opts: {
@@ -51,7 +55,8 @@ export function startMonitor(opts: {
   const memory: number[] = [];
   const cpu: number[] = [];
   const host: HostSnapshot[] = [];
-  const previousCpu = new Map<string, { at: number; usage: number }>();
+  const laneCpu: NonNullable<MonitorResult["laneCpu"]> = [];
+  const previousCpu = new Map<string, { at: number; usage: number; throttled: number }>();
   const client = new pg.Client({ connectionString: opts.adminUrl });
   const connected = client.connect().then(
     () => true,
@@ -62,11 +67,14 @@ export function startMonitor(opts: {
   const sampleEngine = async (socket: string) => {
     const list = await engineGet(socket, `/containers/json?filters=${SANDBOX_FILTER}`);
     if (list.status !== 200) return;
-    const containers = JSON.parse(list.body) as { Id: string }[];
+    const containers = JSON.parse(list.body) as {
+      Id: string;
+      Labels: Record<string, string>;
+    }[];
     counts.push(containers.length);
     let bytes = 0;
     let cores = 0;
-    for (const { Id } of containers) {
+    for (const { Id, Labels } of containers) {
       const stats = await engineGet(socket, `/containers/${Id}/stats?stream=false&one-shot=true`);
       if (stats.status !== 200) continue;
       const parsed = JSON.parse(stats.body) as Stats;
@@ -75,8 +83,21 @@ export function startMonitor(opts: {
       const at = now();
       const before = previousCpu.get(Id);
       if (usage !== undefined) {
-        if (before && at > before.at) cores += (usage - before.usage) / 1e6 / (at - before.at);
-        previousCpu.set(Id, { at, usage });
+        const throttled = parsed.cpu_stats?.throttling_data?.throttled_time ?? 0;
+        if (before && at > before.at) {
+          const durationNs = (at - before.at) * 1e6;
+          const used = (usage - before.usage) / durationNs;
+          cores += used;
+          const laneId = Labels?.["com.capybara.extension-sandbox.owner"];
+          if (laneId)
+            laneCpu.push({
+              at,
+              laneId,
+              cores: used,
+              throttledFraction: (throttled - before.throttled) / durationNs,
+            });
+        }
+        previousCpu.set(Id, { at, usage, throttled });
       }
     }
     memory.push(bytes);
@@ -145,6 +166,7 @@ export function startMonitor(opts: {
           },
         }),
         host,
+        laneCpu,
       };
     },
   };

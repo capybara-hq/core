@@ -264,6 +264,12 @@ export {
   isolatedDeploymentSchema,
 } from "./extensions/isolated/admission.js";
 export {
+  ISOLATED_CHILD_LOAD_DIAGNOSTICS,
+  ISOLATED_SERVING_DIAGNOSTICS,
+  type IsolatedChildLoadDiagnostic,
+  type IsolatedServingDiagnostic,
+} from "./extensions/isolated/diagnostics.js";
+export {
   ExtensionLifecycle,
   PLUGINS_RECONCILE_JOB,
   PLUGINS_RECONCILE_TOPIC,

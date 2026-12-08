@@ -509,6 +509,7 @@ async function bind(
           conversationId: dispatchCall.rootConversationId,
         },
         deadlineAt: facts?.deadlineAt,
+        diagnosticCallId: dispatchCall?.callId,
         orgAdmissionPolicy,
         orgId,
         role,

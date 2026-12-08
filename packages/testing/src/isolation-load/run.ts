@@ -203,6 +203,17 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         });
         const measured = await monitor.stop();
         const samples = classify(driven);
+        if (kind === "isolated") {
+          await writeFile(
+            join(options.outDir, "logs", "isolated-child-load.json"),
+            JSON.stringify({
+              heavyStartedAt: driven.heavyStartedAt,
+              end: driven.window.end,
+              child: arm.childLoad,
+              laneCpu: measured.laneCpu,
+            }),
+          );
+        }
         await writeFile(
           join(options.outDir, `samples-${kind}.jsonl`),
           samples.map((sample) => JSON.stringify(sample)).join("\n"),

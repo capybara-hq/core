@@ -25,6 +25,7 @@ import { extensionDbPool, pluginSchemaName } from "../../db/extension-db.js";
 import { pinSigningKey } from "../../infra/database/extension-effect-key-lock.js";
 import { appendEffect } from "../../infra/database/extension-handoff.js";
 import { withOrgScope } from "../../infra/database/org-scope.js";
+import { CHILD_LOAD_DIAGNOSTICS, type childLoadDiagnostics } from "./child-load-diagnostics.js";
 import {
   type ChildBrokerCall,
   type ChildInit,
@@ -90,6 +91,7 @@ export function createChildSession(
   options: {
     // tests only: where the gate socket is (the sandbox mounts it at POSTGRES_DIR)
     postgresDir?: string;
+    diagnostics?: ReturnType<typeof childLoadDiagnostics>;
   } = {},
 ) {
   const scope = new AsyncLocalStorage<Invocation>();
@@ -124,11 +126,20 @@ export function createChildSession(
     if (mode === "setupCheck" && !allowedDuringCheck.has(qualified)) return unsupported();
     while (args.length > 0 && args.at(-1) === undefined) args.pop();
     const payload = { invocation: state.id, args };
-    return (await send(
-      `broker.${qualified}`,
-      bytes === undefined ? payload : new RpcByteChunk(payload, bytes),
-      { signal: signal ? AbortSignal.any([state.signal, signal]) : state.signal },
-    )) as T;
+    const diagnostic = domain === "net" && options.diagnostics?.invocation(state.id);
+    const sentAt = diagnostic ? performance.now() : 0;
+    try {
+      return (await send(
+        `broker.${qualified}`,
+        bytes === undefined ? payload : new RpcByteChunk(payload, bytes),
+        { signal: signal ? AbortSignal.any([state.signal, signal]) : state.signal },
+      )) as T;
+    } finally {
+      if (diagnostic) {
+        diagnostic.netBrokerMs += performance.now() - sentAt;
+        diagnostic.netBrokerCalls++;
+      }
+    }
   };
 
   /** A gate token for one new connection, asked for by the invocation that opens it. */
@@ -422,6 +433,7 @@ export function createChildSession(
       ledger.seal();
     }
     ready = true;
+    if (mode === "org") options.diagnostics?.enable(manifest.name);
     return {
       nonce: init.nonce,
       manifest: staticManifest,
@@ -433,7 +445,9 @@ export function createChildSession(
   async function invoke(value: unknown, remoteSignal: AbortSignal): Promise<unknown> {
     if (!ready || mode === "registration")
       throw new Error("The isolated callback lane is unavailable");
+    const enteredAt = performance.now();
     const call = childInvokeSchema.parse(value);
+    const diagnostic = options.diagnostics?.invocation(call.invocation);
     if ((mode === "setupCheck") !== call.callback.startsWith("setup.check:"))
       throw new Error("This callback is unavailable in the isolated lane");
     const run = ledger.handler(call.callback);
@@ -451,10 +465,13 @@ export function createChildSession(
       active: true,
       signal,
     };
+    const handlerAt = performance.now();
+    if (diagnostic) diagnostic.prepareMs = handlerAt - enteredAt;
     try {
       const execute = () => scope.run(state, () => run(call.args, signal, state.config));
       return await (orgId ? withOrgScope(orgId, execute) : execute());
     } finally {
+      if (diagnostic) diagnostic.handlerMs = performance.now() - handlerAt;
       state.active = false;
     }
   }
@@ -475,6 +492,8 @@ export function createChildSession(
         return initialize(payload, signal);
       case "invoke":
         return invoke(payload, signal);
+      case CHILD_LOAD_DIAGNOSTICS:
+        return options.diagnostics?.read() ?? null;
       case "dispose":
         await close();
         return null;

@@ -97,11 +97,15 @@ export class FairQueue {
     );
   }
 
+  principalReserved(call: Reservation): number {
+    return this.orgs.get(call.org)?.principals.get(call.principal)?.running[call.work] ?? 0;
+  }
+
   blockedBy(call: Reservation, limits: Limits, capacity: number): "principal" | "org" | undefined {
     const { work } = call;
     const org = this.orgs.get(call.org);
     const limit = work === "unary" ? limits.maxUnaryPerPrincipal : limits.maxStreamsPerPrincipal;
-    if ((org?.principals.get(call.principal)?.running[work] ?? 0) >= limit) return "principal";
+    if (this.principalReserved(call) >= limit) return "principal";
     if (!org || org.running[work] === 0) return;
     const share = call.policy?.maxShare ?? (this.activeOrgs[work] > 1 ? 0.6 : 1);
     if (org.running[work] >= Math.max(1, Math.floor(capacity * share))) return "org";
