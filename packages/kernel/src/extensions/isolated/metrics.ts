@@ -30,8 +30,7 @@ import type { ExtensionUsageCounters, UsageCounter } from "./usage.js";
  * `node_sandbox_bytes` (C3), and `credit_wait_seconds` (credit-framed streams, C4).
  */
 
-/** Today every serving lane is the `standard` floor; `stream` arrives with lane classes (C2). */
-export type LaneClass = "standard" | "control";
+export type LaneClass = "standard" | "stream" | "control";
 export type LaneMode = "org" | "deployment" | "setupCheck" | "registration";
 export type LaneState = "starting" | "warm" | "busy" | "draining";
 /** `crash`: the start that replaces a serving lane whose sandbox exited unexpectedly. */

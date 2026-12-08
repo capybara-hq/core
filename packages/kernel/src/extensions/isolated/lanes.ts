@@ -3,6 +3,16 @@ import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-presets.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
 import { ISOLATED_GATE_TOKEN } from "./child-protocol.js";
+import {
+  LaneGroup,
+  type LaneReservationState,
+  laneClassOf,
+  laneSlots,
+  SCALE_DOWN_MS,
+  type ServingLaneClass,
+  type ServingMode,
+  type WorkKind,
+} from "./lane-groups.js";
 import type {
   CallLabels,
   IsolationObserver,
@@ -37,8 +47,7 @@ import { readSandboxCheck, type SandboxCheck } from "./sandbox-diagnostic.js";
 
 /**
  * The limits below the `extensionHost.capacity` config (task 1.2c) are read from
- * {@link IsolatedExtensionQuota.limits} at each admission and lane start; the `standard` preset is
- * the set of constants this file had before.
+ * {@link IsolatedExtensionQuota.limits} at admission and lane start.
  */
 
 export type ServingRole = "api" | "worker" | "gateway";
@@ -49,6 +58,8 @@ export interface Invocation {
   orgId?: string | undefined;
   mode: InvocationMode;
   role?: ServingRole;
+  /** Kernel-selected reservation type. Invocations without an explicit type are unary. */
+  work?: WorkKind;
   config?: unknown;
   signal?: AbortSignal | undefined;
   toolCall?: unknown;
@@ -107,7 +118,9 @@ export interface IsolatedLaneOptions {
   observer?: IsolationObserver | undefined;
 }
 
-type ProcessKind = "serving" | "control";
+type ProcessKind = "serving" | "registration" | "setupCheck";
+type StartKind = "serving" | "control";
+const REGISTRATION_WAIT_MS = 2_000;
 
 /** Control lanes: each concurrent broker request of a registration or setup check. */
 const CONTROL_SERVICES_PER_LANE = 6;
@@ -133,22 +146,57 @@ interface PendingRemoval {
   running: boolean;
 }
 
-function admissionGroup(orgId: string | undefined, role: ServingRole | undefined): string {
-  return orgId === undefined ? `deployment:${role ?? "api"}` : `org:${orgId}`;
-}
+/**
+ * Every peer of this extension draws from a one-second frame and byte allowance. A stream-class
+ * frame costs one quarter as much as a standard-class frame, even when the two classes overlap
+ * during a revision cutover.
+ */
+class SharedIngress {
+  private frames = 1;
+  private bytes = 1;
+  private updated = performance.now();
 
-/** The ingress budget of one new lane: the extension's per-replica total split across its lanes. */
-function processIngress(limits: IsolatedCapacity): ProcessIngress {
-  const lanes = limits.servingLanes + limits.controlLanes;
-  const frames = Math.max(2, Math.floor(limits.ingressFramesPerSecond / lanes));
-  const bytes = Math.max(2, Math.floor(limits.ingressBytesPerSecond / lanes));
-  return {
-    budget: createRpcBudget({ framesPerSecond: frames, bytesPerSecond: bytes }),
-    requestBudget: createRpcBudget({
-      framesPerSecond: Math.floor(frames / 2),
-      bytesPerSecond: Math.floor(bytes / 2),
-    }),
-  };
+  constructor(private readonly limits: () => IsolatedCapacity) {}
+
+  forClass(laneClass: ServingLaneClass, requests = false): RpcBudget {
+    const factor = (laneClass === "stream" ? 4 : 1) / (requests ? 2 : 1);
+    const costs = (size: number) => {
+      const limits = this.limits();
+      return {
+        frame: 1 / (limits.ingressFramesPerSecond * factor),
+        bytes: size / (limits.ingressBytesPerSecond * factor),
+      };
+    };
+    return {
+      take: (size) => {
+        this.refill();
+        const cost = costs(size);
+        const precision = 1e-12;
+        if (this.frames + precision < cost.frame || this.bytes + precision < cost.bytes)
+          return false;
+        this.frames = Math.max(0, this.frames - cost.frame);
+        this.bytes = Math.max(0, this.bytes - cost.bytes);
+        return true;
+      },
+      retryAfter: (size) => {
+        this.refill();
+        const cost = costs(size);
+        if (cost.bytes > 1) return Infinity;
+        return Math.max(
+          1,
+          Math.ceil(Math.max(cost.frame - this.frames, cost.bytes - this.bytes) * 1_000),
+        );
+      },
+    };
+  }
+
+  private refill(): void {
+    const now = performance.now();
+    const elapsed = Math.max(0, now - this.updated) / 1_000;
+    this.updated = now;
+    this.frames = Math.min(1, this.frames + elapsed);
+    this.bytes = Math.min(1, this.bytes + elapsed);
+  }
 }
 
 /** An `overloaded` refusal before the call reached a lane, with its reason for the metrics. */
@@ -162,18 +210,24 @@ export class IsolatedRejection extends IsolatedRpcError {
   }
 }
 
-type StartBudget = { rate: number; budget: ReturnType<typeof createRpcBudget> };
+type StartBudget = {
+  rate: number;
+  budget: ReturnType<typeof createRpcBudget>;
+  retryAt?: number | undefined;
+};
 
 function startBudget(rate: number): StartBudget {
   return { rate, budget: createRpcBudget({ framesPerSecond: rate, bytesPerSecond: rate }) };
 }
 
 export class IsolatedExtensionQuota {
-  private readonly processes = { serving: 0, control: 0 };
-  private calls = 0;
-  private readonly services = { serving: 0, control: 0 };
+  private readonly processes = { serving: 0, registration: 0, setupCheck: 0 };
+  private readonly calls = { unary: 0, stream: 0 };
+  private readonly services = { serving: 0, registration: 0, setupCheck: 0 };
   private readonly preflights = new Map<string, number>();
-  private readonly starts: Record<ProcessKind, StartBudget>;
+  private readonly starts: Record<StartKind, StartBudget>;
+  private readonly ingress = new SharedIngress(() => this.limits());
+  private readonly requests = new SharedIngress(() => this.limits());
 
   /**
    * `limits` is read at every admission and lane start (the hot capacity fields apply at once).
@@ -188,13 +242,13 @@ export class IsolatedExtensionQuota {
   }
 
   private processLimit(kind: ProcessKind, limits = this.limits()): number {
-    return kind === "serving" ? limits.servingLanes : limits.controlLanes;
+    if (kind === "serving") return limits.servingLanes;
+    return kind === "registration" ? 1 : Math.min(2, limits.controlLanes);
   }
 
-  private startRate(kind: ProcessKind, limits: IsolatedCapacity): number {
+  private startRate(kind: StartKind, limits: IsolatedCapacity): number {
     return kind === "serving" ? limits.startsPerSecond : limits.controlStartsPerSecond;
   }
-  private readonly retryTimers: Partial<Record<ProcessKind, ReturnType<typeof setTimeout>>> = {};
   private readonly available = new Set<() => void>();
   private readonly removals = new Set<PendingRemoval>();
   private readonly crashes = new Map<string, { at: number; count: number; until: number }>();
@@ -245,25 +299,23 @@ export class IsolatedExtensionQuota {
     return this.processes[kind] >= this.processLimit(kind);
   }
 
-  process(kind: ProcessKind): ProcessLease | undefined {
+  process(kind: ProcessKind, laneClass: ServingLaneClass = "standard"): ProcessLease | undefined {
     const limits = this.limits();
     if (this.processes[kind] >= this.processLimit(kind, limits)) return;
-    const rate = this.startRate(kind, limits);
-    if (this.starts[kind].rate !== rate) this.starts[kind] = startBudget(rate);
-    if (!this.starts[kind].budget.take(1)) {
-      if (!this.retryTimers[kind]) {
-        this.retryTimers[kind] = setTimeout(() => {
-          delete this.retryTimers[kind];
-          for (const listener of this.available) listener();
-        }, 1_000 / rate);
-        this.retryTimers[kind].unref();
-      }
+    const startKind = kind === "serving" ? "serving" : "control";
+    const rate = this.startRate(startKind, limits);
+    if (this.starts[startKind].rate !== rate) this.starts[startKind] = startBudget(rate);
+    const starts = this.starts[startKind];
+    if (!starts.budget.take(1)) {
+      starts.retryAt = performance.now() + (starts.budget.retryAfter?.(1) ?? 1_000 / rate);
       return;
     }
+    starts.retryAt = undefined;
     this.processes[kind]++;
     let released = false;
     return {
-      ...processIngress(limits),
+      budget: this.ingress.forClass(laneClass),
+      requestBudget: this.requests.forClass(laneClass, true),
       release: () => {
         if (released) return;
         released = true;
@@ -273,25 +325,32 @@ export class IsolatedExtensionQuota {
     };
   }
 
-  call(): () => void {
+  nextStart(kind: StartKind, now: number): number {
+    const due = this.starts[kind].retryAt;
+    return due === undefined ? Infinity : Math.max(now + 1, due);
+  }
+
+  call(work: WorkKind = "unary", laneClass: ServingLaneClass = "standard"): () => void {
     const limits = this.limits();
-    if (this.calls >= limits.servingLanes * limits.callsPerLane) {
+    if (this.calls[work] >= limits.servingLanes * laneSlots(limits, laneClass)[work]) {
       throw new IsolatedRejection("call_limit");
     }
-    this.calls++;
+    this.calls[work]++;
     let held = true;
     return () => {
       if (!held) return;
       held = false;
-      this.calls--;
+      this.calls[work]--;
     };
   }
 
-  admitPreflight(orgId?: string, role?: ServingRole, setupCheck = false): () => void {
-    const key = setupCheck ? "control" : admissionGroup(orgId, role);
+  admitPreflight(orgId?: string, _role?: ServingRole, setupCheck = false): () => void {
+    const key = setupCheck ? "control" : JSON.stringify(["serving", orgId]);
     const count = this.preflights.get(key) ?? 0;
     const limits = this.limits();
-    const limit = setupCheck ? limits.controlWaiters + 1 : limits.preflightsPerOrg;
+    const limit = setupCheck
+      ? limits.controlWaiters + this.processLimit("setupCheck")
+      : limits.preflightsPerOrg;
     if (count >= limit) throw new IsolatedRejection("preflight_limit");
     const release = setupCheck ? undefined : this.call();
     this.preflights.set(key, count + 1);
@@ -306,14 +365,19 @@ export class IsolatedExtensionQuota {
     };
   }
 
-  /** Concurrent broker requests one lane may hold: each serving call can hold one. */
-  servicesPerLane(kind: ProcessKind, limits = this.limits()): number {
-    return kind === "serving" ? limits.callsPerLane : CONTROL_SERVICES_PER_LANE;
+  /** Concurrent broker requests one lane may hold. */
+  servicesPerLane(kind: ProcessKind, laneClass: ServingLaneClass, limits = this.limits()): number {
+    if (kind !== "serving") return CONTROL_SERVICES_PER_LANE;
+    const slots = laneSlots(limits, laneClass);
+    return slots.unary + slots.stream;
   }
 
-  service(kind: ProcessKind): () => void {
+  service(kind: ProcessKind, laneClass: ServingLaneClass): () => void {
     const limits = this.limits();
-    if (this.services[kind] >= this.processLimit(kind, limits) * this.servicesPerLane(kind, limits))
+    if (
+      this.services[kind] >=
+      this.processLimit(kind, limits) * this.servicesPerLane(kind, laneClass, limits)
+    )
       throw new IsolatedRpcError("overloaded");
     this.services[kind]++;
     return () => {
@@ -356,28 +420,23 @@ interface ControlProcess extends LaneProcess {
   started: boolean;
 }
 
-interface ServingLane extends LaneProcess {
+interface ServingLane extends LaneProcess, LaneReservationState {
   lane?: Lane;
-  mode: "org" | "deployment";
-  role: ServingRole;
-  calls: number;
   lastUsed: number;
-  closing: boolean;
-  timer?: ReturnType<typeof setTimeout> | undefined;
   /** `performance.now()` since when the lane has had calls (usage: busy lane time). */
   busySince?: number | undefined;
 }
 
 interface Admission {
-  group: string;
-  key: string;
-  mode: "org" | "deployment";
   role: ServingRole;
-  orgId: string | undefined;
+  work: WorkKind;
+  queuedAt: number;
   resolve(lane: ServingLane): void;
   reject(error: IsolatedRpcError): void;
   cleanup(): void;
 }
+
+type ServingGroup = LaneGroup<ServingLane, Admission>;
 
 interface ControlAdmission {
   mode: "registration" | "setupCheck";
@@ -446,19 +505,20 @@ async function waitForLane(opening: Promise<Lane>, signal: AbortSignal): Promise
 export class IsolatedLanes {
   private readonly shutdown = new AbortController();
   private readonly lifetime: AbortSignal;
-  private readonly lanes = new Map<string, ServingLane>();
-  private readonly waiting = new Map<string, Admission[]>();
+  private readonly groups = new Map<string, ServingGroup>();
+  private readonly waiting = new Set<ServingGroup>();
   private readonly waitingControl: ControlAdmission[] = [];
+  private readonly controls = new Set<ControlProcess>();
+  private readonly laneClass: ServingLaneClass;
   private waitingCount = 0;
   private scheduled = false;
   private sequence = 0;
-  private draining?: { forAdmission: Admission; slot: ServingLane } | undefined;
-  private control?: ControlProcess | undefined;
   private expected: string | undefined;
-  /** Lane keys whose serving lane exited unexpectedly: the next start there replaces a crash. */
-  private readonly crashedKeys = new Set<string>();
+  private wake: ReturnType<typeof setTimeout> | undefined;
+  private closing: Promise<void> | undefined;
 
   constructor(private readonly options: IsolatedLaneOptions) {
+    this.laneClass = laneClassOf(options.manifest, options.quota.limits().laneClass);
     this.lifetime = AbortSignal.any([options.signal, this.shutdown.signal]);
     if (!this.lifetime.aborted) {
       const unwatch = options.quota.watch(() => this.schedule());
@@ -468,6 +528,8 @@ export class IsolatedLanes {
       this.lifetime.addEventListener(
         "abort",
         () => {
+          this.clearWake();
+          this.rejectQueued();
           unwatch();
           unobserve?.();
           uncheckpoint?.();
@@ -483,39 +545,33 @@ export class IsolatedLanes {
 
   /** The serving and control lanes as the gauges see them. */
   private *snapshot(): Iterable<LaneSnapshot> {
-    const callsPerLane = this.limits.callsPerLane;
-    for (const slot of this.lanes.values()) {
-      yield {
-        laneClass: "standard",
-        mode: slot.mode,
-        role: slot.role,
-        orgId: slot.orgId,
-        state: slot.closing
-          ? "draining"
-          : !slot.lane
-            ? "starting"
-            : slot.calls > 0
-              ? "busy"
-              : "warm",
-        calls: slot.calls,
-        capacity: callsPerLane,
-      };
+    const capacity = laneSlots(this.limits, this.laneClass);
+    for (const group of this.groups.values()) {
+      for (const slot of group.slots) {
+        const calls = this.callsOn(slot);
+        yield {
+          ...this.servingLabels(group.mode, "none", slot.orgId),
+          state: slot.closing ? "draining" : !slot.ready ? "starting" : calls > 0 ? "busy" : "warm",
+          calls,
+          capacity: capacity.unary + capacity.stream,
+        };
+      }
     }
-    if (this.control) {
+    for (const control of this.controls) {
       yield {
         laneClass: "control",
-        mode: this.control.mode,
+        mode: control.mode,
         role: "none",
-        orgId: this.control.orgId,
-        state: this.control.started ? "busy" : "starting",
-        calls: this.control.started ? 1 : 0,
+        orgId: control.orgId,
+        state: control.started ? "busy" : "starting",
+        calls: control.started ? 1 : 0,
         capacity: 1,
       };
     }
   }
 
-  private servingLabels(mode: "org" | "deployment", role: string, orgId?: string): CallLabels {
-    return { laneClass: "standard", mode, role, orgId };
+  private servingLabels(mode: ServingMode, role: string, orgId?: string): CallLabels {
+    return { laneClass: this.laneClass, mode, role, orgId };
   }
 
   private reject(labels: CallLabels, reason: RejectionReason): IsolatedRejection {
@@ -532,8 +588,10 @@ export class IsolatedLanes {
 
   private checkpointBusy(): void {
     const now = performance.now();
-    for (const slot of this.lanes.values()) {
-      if (slot.calls > 0) this.bookBusy(slot, now, true);
+    for (const group of this.groups.values()) {
+      for (const slot of group.slots) {
+        if (this.callsOn(slot) > 0) this.bookBusy(slot, now, true);
+      }
     }
   }
 
@@ -555,9 +613,11 @@ export class IsolatedLanes {
       scope.mode === "setupCheck"
         ? { laneClass: "control", mode: "setupCheck", role: "none", orgId: scope.orgId }
         : this.servingLabels(scope.mode, scope.role ?? "none", scope.orgId);
+    const work = scope.work ?? "unary";
     let release: (() => void) | undefined;
     try {
-      release = scope.mode === "setupCheck" ? undefined : this.options.quota.call();
+      release =
+        scope.mode === "setupCheck" ? undefined : this.options.quota.call(work, this.laneClass);
     } catch (error) {
       if (error instanceof IsolatedRejection) observer?.rejected(labels, error.reason);
       throw error;
@@ -590,7 +650,7 @@ export class IsolatedLanes {
           throw new IsolatedRpcError("refused");
         }
         const queuedAt = performance.now();
-        serving = await this.admit(mode, orgId, role, callSignal);
+        serving = await this.admit(mode, orgId, role, work, callSignal);
         observer?.queued(labels, (performance.now() - queuedAt) / 1000);
         if (!serving.lane) {
           observer?.coldWait(labels);
@@ -603,11 +663,7 @@ export class IsolatedLanes {
         observer?.overhead(labels, (performance.now() - scope.receivedAt) / 1000, cold);
       }
       observer?.invoked(scope.orgId);
-      return await lane.rpc.call(
-        "invoke",
-        { callback, invocation, args, ...(scope.config !== undefined && { config: scope.config }) },
-        { signal: callSignal, cancelGraceMs: CANCELLATION_GRACE_MS },
-      );
+      return await this.sendInvoke(lane, callback, invocation, args, scope.config, callSignal);
     } finally {
       controller.abort();
       lane?.invocations.delete(invocation);
@@ -617,10 +673,12 @@ export class IsolatedLanes {
           .catch(() => {});
       release?.();
       if (serving) {
-        serving.calls--;
+        serving.calls[work]--;
         serving.lastUsed = ++this.sequence;
-        if (serving.calls === 0) this.bookBusy(serving);
-        if (serving.calls === 0 && serving.lane && !serving.closing) this.idle(serving);
+        if (this.callsOn(serving) === 0) {
+          serving.idleSince = performance.now();
+          this.bookBusy(serving);
+        }
         this.schedule();
       } else if (lane) {
         await lane.close();
@@ -628,44 +686,78 @@ export class IsolatedLanes {
     }
   }
 
+  /** Single send point for serving and setup calls, after the invocation is bound to the lane. */
+  private async sendInvoke(
+    lane: Lane,
+    callback: string,
+    invocation: string,
+    args: readonly unknown[],
+    config: unknown,
+    signal: AbortSignal,
+  ): Promise<unknown> {
+    return lane.rpc.call(
+      "invoke",
+      { callback, invocation, args, ...(config !== undefined && { config }) },
+      { signal, cancelGraceMs: CANCELLATION_GRACE_MS },
+    );
+  }
+
   private admit(
-    mode: "org" | "deployment",
+    mode: ServingMode,
     orgId: string | undefined,
     role: ServingRole,
+    work: WorkKind,
     signal: AbortSignal,
   ): Promise<ServingLane> {
     if (signal.aborted) return Promise.reject(new IsolatedRpcError("cancelled"));
-    const key = JSON.stringify([role, mode, orgId]);
-    const warm = this.lanes.get(key);
-    if (this.waitingCount === 0 && warm?.lane && this.claim(warm)) return Promise.resolve(warm);
-    const group = admissionGroup(orgId, role);
-    const queue = this.waiting.get(group) ?? [];
+    const key = JSON.stringify([this.options.revision, mode, orgId]);
+    let group = this.groups.get(key);
+    if (group && this.waitingCount === 0) {
+      const warm = this.availableSlot(group, work, true);
+      if (warm) {
+        this.claim(warm, work);
+        this.schedule();
+        return Promise.resolve(warm);
+      }
+    }
     const limits = this.limits;
     const labels = this.servingLabels(mode, role, orgId);
     if (
       this.waitingCount >= limits.maxQueued ||
-      queue.filter((entry) => entry.key === key).length >= limits.maxQueuedPerLane
+      (group?.waiting.length ?? 0) >= limits.maxQueuedPerLane
     ) {
       return Promise.reject(this.reject(labels, "queue_full"));
     }
-    return new Promise<ServingLane>((resolve, reject) => {
+    if (!group) {
+      group = new LaneGroup(key, mode, orgId);
+      this.groups.set(key, group);
+    }
+    return this.enqueue(group, role, work, signal, labels);
+  }
+
+  private enqueue(
+    group: ServingGroup,
+    role: ServingRole,
+    work: WorkKind,
+    signal: AbortSignal,
+    labels: CallLabels,
+  ): Promise<ServingLane> {
+    return new Promise((resolve, reject) => {
       const remove = (error: IsolatedRpcError) => {
-        this.remove(admission);
+        this.remove(group, admission);
         reject(error);
         this.schedule();
       };
       const abort = () => remove(new IsolatedRpcError("cancelled"));
       const timer = setTimeout(
         () => remove(this.reject(labels, "deadline")),
-        limits.maxQueueWaitMs,
+        this.limits.maxQueueWaitMs,
       );
       timer.unref();
       const admission: Admission = {
-        group,
-        mode,
         role,
-        orgId,
-        key,
+        work,
+        queuedAt: performance.now(),
         resolve,
         reject,
         cleanup: () => {
@@ -673,168 +765,233 @@ export class IsolatedLanes {
           signal.removeEventListener("abort", abort);
         },
       };
-      queue.push(admission);
-      this.waiting.set(group, queue);
+      group.waiting.push(admission);
+      this.waiting.add(group);
       this.waitingCount++;
       signal.addEventListener("abort", abort, { once: true });
       this.schedule();
     });
   }
 
-  private remove(admission: Admission, rotate = false): void {
-    const queue = this.waiting.get(admission.group);
-    const index = queue?.indexOf(admission) ?? -1;
-    if (!queue || index < 0) return;
-    queue.splice(index, 1);
+  private remove(group: ServingGroup, admission: Admission, rotate = false): void {
+    const index = group.waiting.indexOf(admission);
+    if (index < 0) return;
+    group.waiting.splice(index, 1);
     this.waitingCount--;
     admission.cleanup();
-    if (this.draining?.forAdmission === admission) this.draining = undefined;
-    if (queue.length === 0 || rotate) this.waiting.delete(admission.group);
-    if (rotate && queue.length > 0) this.waiting.set(admission.group, queue);
+    if (rotate || group.waiting.length === 0) this.waiting.delete(group);
+    if (rotate && group.waiting.length > 0) this.waiting.add(group);
+    this.forgetEmptyGroup(group);
+  }
+
+  private forgetEmptyGroup(group: ServingGroup): void {
+    if (group.slots.size === 0 && group.waiting.length === 0 && group.crashedAt === undefined)
+      this.groups.delete(group.key);
+  }
+
+  private clearWake(): void {
+    clearTimeout(this.wake);
+    this.wake = undefined;
   }
 
   private schedule(): void {
-    if (
-      this.scheduled ||
-      (this.waitingCount === 0 && this.waitingControl.length === 0) ||
-      this.lifetime.aborted
-    )
-      return;
+    if (this.scheduled || this.lifetime.aborted) return;
     this.scheduled = true;
     queueMicrotask(() => {
       this.scheduled = false;
+      if (this.lifetime.aborted) return;
       this.admitControl();
-      while (!this.lifetime.aborted && this.admitNext()) {
-        // Each admission advances the round robin by one organization.
+      while (this.admitNext()) {
+        // Each admission advances the round robin by one group.
       }
+      this.reconcile();
     });
   }
 
   private admitNext(): boolean {
-    for (const queue of this.waiting.values()) {
-      const roles = new Set<string>();
-      for (const admission of queue) {
-        if (roles.has(admission.key)) continue;
-        roles.add(admission.key);
-        if (this.tryAdmission(admission)) return true;
+    for (const group of this.waiting) {
+      // Unary and stream reservations are independent. Preserve FIFO within each kind.
+      const attempted = new Set<WorkKind>();
+      for (const admission of group.waiting) {
+        if (attempted.has(admission.work)) continue;
+        attempted.add(admission.work);
+        if (this.tryAdmission(group, admission)) return true;
       }
     }
     return false;
   }
 
-  private tryAdmission(admission: Admission): boolean {
-    let slot = this.lanes.get(admission.key);
+  private tryAdmission(group: ServingGroup, admission: Admission): boolean {
+    let slot = this.availableSlot(group, admission.work, true);
     if (!slot) {
       if (this.options.quota.inBackoff(this.options.revision)) {
-        this.remove(admission, true);
+        this.remove(group, admission, true);
         admission.reject(
-          this.reject(
-            this.servingLabels(admission.mode, admission.role, admission.orgId),
-            "crash_backoff",
-          ),
+          this.reject(this.servingLabels(group.mode, admission.role, group.orgId), "crash_backoff"),
         );
         return true;
       }
-      const lease =
-        this.lanes.size < this.limits.servingLanes
-          ? this.options.quota.process("serving")
-          : undefined;
-      if (lease) {
-        slot = this.openServing(admission, lease);
-      } else if (this.options.quota.atCapacity("serving")) {
-        this.makeRoomFor(admission);
+      if (group.shouldGrow(this.limits, this.laneClass, performance.now())) {
+        slot = this.startServing(group);
+        if (!slot && this.options.quota.atCapacity("serving")) this.makeRoomFor(group);
       }
+      slot ??= this.availableSlot(group, admission.work, false);
     }
-    if (!slot || !this.claim(slot)) return false;
-    this.remove(admission, true);
+    if (!slot) return false;
+    this.claim(slot, admission.work);
+    this.remove(group, admission, true);
     admission.resolve(slot);
     return true;
   }
 
-  private claim(slot: ServingLane): boolean {
-    if (slot.closing || slot === this.draining?.slot || slot.calls >= this.limits.callsPerLane)
-      return false;
-    clearTimeout(slot.timer);
-    if (slot.calls === 0) slot.busySince = performance.now();
-    slot.calls++;
-    slot.lastUsed = ++this.sequence;
-    return true;
-  }
-
-  private makeRoomFor(admission: Admission): void {
-    const ordered = [...this.lanes.values()].sort((a, b) => a.lastUsed - b.lastUsed);
-    if (ordered.some((slot) => slot.closing)) return;
-    const idle = ordered.find((slot) => slot.calls === 0 && slot.lane);
-    if (idle) {
-      this.draining = undefined;
-      this.evict(idle);
-    } else if (!this.draining && ordered[0]) {
-      // Keep this lane reserved for the same waiter as warm lanes renew their calls.
-      this.draining = { forAdmission: admission, slot: ordered[0] };
+  private availableSlot(
+    group: ServingGroup,
+    work: WorkKind,
+    ready: boolean,
+  ): ServingLane | undefined {
+    const limit = laneSlots(this.limits, this.laneClass)[work];
+    for (const slot of group.slots) {
+      if (slot.ready === ready && !slot.closing && slot.calls[work] < limit) return slot;
     }
+    return undefined;
   }
 
-  private openServing(admission: Admission, lease: ProcessLease): ServingLane {
+  private callsOn(slot: ServingLane): number {
+    return slot.calls.unary + slot.calls.stream;
+  }
+
+  private claim(slot: ServingLane, work: WorkKind): void {
+    if (this.callsOn(slot) === 0) slot.busySince = performance.now();
+    slot.calls[work]++;
+    slot.lastUsed = ++this.sequence;
+  }
+
+  private makeRoomFor(group: ServingGroup): void {
+    let oldest: ServingLane | undefined;
+    for (const candidate of this.groups.values()) {
+      if (candidate === group || candidate.waiting.length > 0) continue;
+      for (const slot of candidate.slots) {
+        // Wait for a released process charge before reclaiming another idle slot.
+        if (slot.closing) return;
+        if (slot.ready && this.callsOn(slot) === 0 && (!oldest || slot.lastUsed < oldest.lastUsed))
+          oldest = slot;
+      }
+    }
+    // Reclaiming a slot terminates its child. Only a fresh process can initialize for another
+    // org or mode, even if this one has finished all its calls.
+    if (oldest) this.evict(oldest);
+  }
+
+  private startServing(group: ServingGroup): ServingLane | undefined {
+    const lease = this.options.quota.process("serving", this.laneClass);
+    if (!lease) return;
     const stop = new AbortController();
     const end = AbortSignal.any([this.lifetime, stop.signal]);
-    // Only the start that replaces the lane that crashed is a `crash` start.
-    const reason: LaneStartReason = this.crashedKeys.delete(admission.key) ? "crash" : "demand";
+    const reason: LaneStartReason = group.crashedAt === undefined ? "demand" : "crash";
+    group.crashedAt = undefined;
     const opening = this.start(
-      admission.mode,
-      admission.orgId,
+      group.mode,
+      group.orgId,
       {
         reason,
-        role: admission.role,
-        onUnexpectedExit: () => this.crashedKeys.add(admission.key),
+        role: "none",
+        onUnexpectedExit: () => {
+          group.crashedAt = performance.now();
+        },
       },
       end,
       end,
       () => this.retire(slot),
       () => {
-        this.lanes.delete(admission.key);
-        if (this.draining?.slot === slot) this.draining = undefined;
+        group.slots.delete(slot);
+        this.forgetEmptyGroup(group);
         this.schedule();
       },
       lease,
     );
     const slot: ServingLane = {
-      orgId: admission.orgId,
-      mode: admission.mode,
-      role: admission.role,
+      orgId: group.orgId,
       stop,
       opening,
-      calls: 0,
-      lastUsed: ++this.sequence,
+      ready: false,
       closing: false,
+      calls: { unary: 0, stream: 0 },
+      idleSince: performance.now(),
+      lastUsed: ++this.sequence,
     };
-    this.lanes.set(admission.key, slot);
+    group.slots.add(slot);
     void opening.then(
       (lane) => {
         slot.lane = lane;
-        if (slot.calls === 0 && !slot.closing) {
-          this.idle(slot);
-          this.schedule();
-        }
+        slot.ready = true;
+        if (this.callsOn(slot) === 0) slot.idleSince = performance.now();
+        this.schedule();
       },
       () => {},
     );
     return slot;
   }
 
-  private idle(slot: ServingLane): void {
-    clearTimeout(slot.timer);
-    slot.timer = setTimeout(() => this.evict(slot, "idle_reap"), this.limits.idleReapMs);
-    slot.timer.unref();
+  private reconcile(): void {
+    this.clearWake();
+    const now = performance.now();
+    const limits = this.limits;
+    const backingOff = this.options.quota.inBackoff(this.options.revision);
+    const quota = this.options.quota;
+    let next = this.waitingControl.some(({ mode }) => !quota.atCapacity(mode))
+      ? quota.nextStart("control", now)
+      : Infinity;
+    for (const group of this.groups.values()) {
+      if (group.crashedAt !== undefined) {
+        const forgetAt = group.crashedAt + CRASH_HISTORY_MS;
+        if (forgetAt > now) next = Math.min(next, forgetAt);
+        else {
+          group.crashedAt = undefined;
+          this.forgetEmptyGroup(group);
+        }
+      }
+      if (!backingOff && group.shouldGrow(limits, this.laneClass, now)) {
+        if (group.waiting.length === 0) this.startServing(group);
+        if (!quota.atCapacity("serving")) next = Math.min(next, quota.nextStart("serving", now));
+      }
+      const oldest = group.waiting[0];
+      if (oldest && oldest.queuedAt + limits.scaleUpQueueMs > now)
+        next = Math.min(next, oldest.queuedAt + limits.scaleUpQueueMs);
+      const reapAt = group.reapAt(limits, this.laneClass, now);
+      if (reapAt <= now) {
+        const low = group.lowSince !== undefined && now - group.lowSince >= SCALE_DOWN_MS;
+        const idle = [...group.slots]
+          .filter(
+            (slot) =>
+              slot.ready &&
+              !slot.closing &&
+              this.callsOn(slot) === 0 &&
+              (low || now - slot.idleSince >= limits.idleReapMs),
+          )
+          .sort((a, b) => a.lastUsed - b.lastUsed)[0];
+        if (idle) {
+          group.lowSince = now;
+          this.evict(idle, "idle_reap");
+        }
+      } else {
+        next = Math.min(next, reapAt);
+      }
+    }
+    if (Number.isFinite(next)) {
+      this.wake = setTimeout(() => this.schedule(), Math.max(1, Math.ceil(next - now)));
+      this.wake.unref();
+    }
   }
 
   private retire(slot: ServingLane): void {
     slot.closing = true;
-    clearTimeout(slot.timer);
+    this.bookBusy(slot);
   }
 
   private evict(slot: ServingLane, reason: LaneExitReason = "normal"): void {
+    if (slot.closing || this.callsOn(slot) !== 0 || !slot.lane) return;
     this.retire(slot);
-    void slot.lane?.close(reason).catch(() => this.options.cleanupFault());
+    void slot.lane.close(reason).catch(() => this.options.cleanupFault());
   }
 
   private async openControl(
@@ -857,7 +1014,7 @@ export class IsolatedLanes {
       const abort = () => stopWaiting(new IsolatedRpcError("cancelled"));
       const timer = setTimeout(
         () => stopWaiting(this.reject(labels, "deadline")),
-        limits.controlWaitMs,
+        mode === "setupCheck" ? limits.controlWaitMs : REGISTRATION_WAIT_MS,
       );
       timer.unref();
       const admission: ControlAdmission = {
@@ -885,8 +1042,7 @@ export class IsolatedLanes {
   }
 
   private admitControl(): void {
-    const admission = this.waitingControl[0];
-    if (!admission || this.lifetime.aborted) return;
+    if (this.waitingControl.length === 0 || this.lifetime.aborted) return;
     if (this.options.quota.inBackoff(this.options.revision)) {
       for (const waiting of this.waitingControl.splice(0)) {
         waiting.cleanup();
@@ -899,9 +1055,13 @@ export class IsolatedLanes {
       }
       return;
     }
-    if (this.control) return;
-    const lease = this.options.quota.process("control");
-    if (!lease) return;
+    for (const admission of [...this.waitingControl]) {
+      const lease = this.options.quota.process(admission.mode);
+      if (lease) this.startControl(admission, lease);
+    }
+  }
+
+  private startControl(admission: ControlAdmission, lease: ProcessLease): void {
     this.removeControl(admission);
     const { mode, orgId, signal } = admission;
     const stop = new AbortController();
@@ -914,13 +1074,13 @@ export class IsolatedLanes {
       AbortSignal.any([end, signal]),
       () => {},
       () => {
-        this.control = undefined;
+        this.controls.delete(control);
         this.schedule();
       },
       lease,
     );
     const control: ControlProcess = { orgId, mode, stop, opening, started: false };
-    this.control = control;
+    this.controls.add(control);
     void opening.then(
       () => {
         control.started = true;
@@ -940,10 +1100,10 @@ export class IsolatedLanes {
     removed: () => void,
     lease: ProcessLease,
   ): Promise<Lane> {
-    const kind = mode === "registration" || mode === "setupCheck" ? "control" : "serving";
+    const kind = mode === "registration" || mode === "setupCheck" ? mode : "serving";
     const startedAt = performance.now();
     const labels: CallLabels = {
-      laneClass: kind === "control" ? "control" : "standard",
+      laneClass: kind === "serving" ? this.laneClass : "control",
       mode,
       role: measure.role,
       orgId,
@@ -1004,6 +1164,9 @@ export class IsolatedLanes {
         signal: admission,
       });
       const rpc = new IsolatedRpcPeer(sandbox.output, sandbox.input, {
+        ...(kind === "serving" && {
+          limits: { inFlight: this.options.quota.servicesPerLane(kind, this.laneClass) },
+        }),
         budget: lease.budget,
         requestBudget: lease.requestBudget,
         onOverloaded: (cause) =>
@@ -1044,12 +1207,15 @@ export class IsolatedLanes {
           }
           let releaseService: () => void;
           try {
-            if (services >= this.options.quota.servicesPerLane(kind)) {
+            if (services >= this.options.quota.servicesPerLane(kind, this.laneClass)) {
               throw new IsolatedRpcError("overloaded");
             }
-            releaseService = this.options.quota.service(kind);
+            releaseService = this.options.quota.service(kind, this.laneClass);
           } catch (error) {
-            this.options.observer?.rejected(labels, "callback_limit");
+            this.options.observer?.rejected(
+              { ...labels, role: scope.role ?? "none" },
+              "callback_limit",
+            );
             throw error;
           }
           // Counted only once admitted, like the RPC layer's refusals.
@@ -1154,7 +1320,6 @@ export class IsolatedLanes {
       if (failure !== "engine_capacity") crash("start_failed");
       if (close) await close().catch(() => this.options.cleanupFault());
       else {
-        retiring();
         await gate?.close().catch(() => this.options.cleanupFault());
         if (error instanceof ExtensionSandboxUnconfirmedCleanupError) {
           this.options.cleanupFault();
@@ -1162,6 +1327,7 @@ export class IsolatedLanes {
         } else {
           lease.release();
         }
+        retiring();
         removed();
       }
       // After closing the sandbox, PID 1 has finished writing its diagnostic.
@@ -1172,45 +1338,58 @@ export class IsolatedLanes {
 
   /** Stop the admitted processes and PostgreSQL gates while their grant is revoked. */
   revokeOrg(orgId?: string): void {
-    for (const queue of this.waiting.values()) {
-      for (const admission of [...queue]) {
-        if (orgId !== undefined && admission.orgId !== orgId) continue;
-        this.remove(admission);
+    this.clearWake();
+    for (const group of this.groups.values()) {
+      if (orgId !== undefined && group.orgId !== orgId) continue;
+      group.crashedAt = undefined;
+      for (const admission of [...group.waiting]) {
+        this.remove(group, admission);
         admission.reject(new IsolatedRpcError("refused"));
       }
+      for (const slot of group.slots) {
+        this.retire(slot);
+        slot.stop.abort();
+      }
+      this.forgetEmptyGroup(group);
     }
     for (const admission of [...this.waitingControl]) {
       if (orgId !== undefined && admission.orgId !== orgId) continue;
       this.removeControl(admission);
       admission.reject(new IsolatedRpcError("refused"));
     }
-    for (const slot of this.lanes.values()) {
-      if (orgId !== undefined && slot.orgId !== orgId) continue;
-      this.retire(slot);
-      slot.stop.abort();
-    }
-    if (this.control && (orgId === undefined || this.control.orgId === orgId)) {
-      this.control.stop.abort();
+    for (const control of this.controls) {
+      if (orgId === undefined || control.orgId === orgId) control.stop.abort();
     }
     this.schedule();
   }
 
-  async close(): Promise<void> {
-    this.shutdown.abort();
-    for (const queue of this.waiting.values()) {
-      for (const admission of queue) {
-        admission.cleanup();
+  private rejectQueued(): void {
+    for (const group of this.waiting) {
+      for (const admission of [...group.waiting]) {
+        this.remove(group, admission);
         admission.reject(new IsolatedRpcError("closed"));
       }
     }
-    this.waiting.clear();
-    this.waitingCount = 0;
     for (const admission of this.waitingControl.splice(0)) {
       admission.cleanup();
       admission.reject(new IsolatedRpcError("closed"));
     }
-    const openings = [...this.lanes.values()].map((slot) => slot.opening);
-    if (this.control) openings.push(this.control.opening);
-    await Promise.allSettled(openings.map(async (opening) => (await opening).close()));
+  }
+
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
+    const openings = [...this.groups.values()].flatMap((group) =>
+      [...group.slots].map((slot) => slot.opening),
+    );
+    openings.push(...[...this.controls].map((control) => control.opening));
+    // ExtensionInstance drains admitted calls before its ledger closes the isolated supervisor.
+    // Its final abort cancels pending starts and lets us await each sandbox's cleanup.
+    this.shutdown.abort();
+    this.closing = Promise.allSettled(
+      openings.map(async (opening) => (await opening).close()),
+    ).then(() => {
+      this.groups.clear();
+    });
+    return this.closing;
   }
 }
