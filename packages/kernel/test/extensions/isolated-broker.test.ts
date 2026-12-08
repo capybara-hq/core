@@ -733,7 +733,10 @@ it("refuses already buffered response bytes when the credential grant ends", asy
 it("shares a cold directory exchange while each caller keeps its own cancellation", async () => {
   const lease = new AbortController();
   const abandoned = new AbortController();
-  const upstream = Promise.withResolvers<Response>();
+  let resolveUpstream!: (response: Response) => void;
+  const upstream = new Promise<Response>((resolve) => {
+    resolveUpstream = resolve;
+  });
   const reads = vi.fn(() => "application-secret");
   const config = {
     appId: "application",
@@ -761,7 +764,7 @@ it("shares a cold directory exchange while each caller keeps its own cancellatio
       expiresInPath: ["expires"],
     },
   };
-  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => upstream.promise);
+  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => upstream);
   const credentials = new ConfigCredentialBroker({
     revision: "rev",
     schema: z.object({ appId: z.string(), appSecret: secret(z.string()) }),
@@ -821,12 +824,12 @@ it("shares a cold directory exchange while each caller keeps its own cancellatio
     abandoned.abort();
     await failure;
     expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
-    upstream.resolve(Response.json({ token: "derived-token", expires: 3_600 }));
+    resolveUpstream(Response.json({ token: "derived-token", expires: 3_600 }));
     await expect(second).resolves.toMatchObject({ value: "derived-token" });
     expect(fetch).toHaveBeenCalledTimes(1);
   } finally {
     lease.abort();
     for (const call of calls) call.close();
-    upstream.resolve(Response.json({ token: "cleanup", expires: 30 }));
+    resolveUpstream(Response.json({ token: "cleanup", expires: 30 }));
   }
 });
