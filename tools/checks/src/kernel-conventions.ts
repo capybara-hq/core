@@ -254,6 +254,14 @@ export const KC_EXCEPTIONS: readonly KcException[] = [
   },
   {
     rule: "kc-lock",
+    path: "packages/kernel/src/infra/cache/cache.service.ts",
+    within: "getOrInitGeneration",
+    reason:
+      "initializes a missing cache generation with an expiring value without replacing a " +
+      "concurrent writer's generation; no critical section is acquired",
+  },
+  {
+    rule: "kc-lock",
     path: "packages/kernel/src/infra/database/extension-effect-key-lock.ts",
     within: "pinSigningKey",
     reason:
