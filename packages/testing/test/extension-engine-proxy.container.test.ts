@@ -24,6 +24,8 @@ import { MAX_STAGED_ARCHIVE } from "../../kernel/src/extensions/isolated/engine-
 import {
   ATTACH_QUERY,
   EXTENSION_ENGINE_OWNER_HEADER,
+  rpcStageName,
+  SANDBOX_RPC_SOCKET,
 } from "../../kernel/src/extensions/isolated/engine-policy.js";
 import { createEngineProxy } from "../../kernel/src/extensions/isolated/engine-proxy.js";
 import { packPackageTgz } from "../../kernel/src/packages/tgz.js";
@@ -32,6 +34,15 @@ const inventoryPath = `/v1.44/containers/json?${new URLSearchParams({
   all: "true",
   filters: JSON.stringify({ label: ["com.capybara.extension-sandbox=1"] }),
 })}`;
+
+async function stageRpc(stage: string, secret: string, name: string) {
+  const owner = createHash("sha256").update(secret).digest("hex");
+  const path = join(stage, rpcStageName(owner, name));
+  const listener = createSocket().listen(path);
+  await once(listener, "listening");
+  await chmod(path, 0o666);
+  return { listener, path };
+}
 
 it("launches only sealed extension binds and refuses unrelated requests through real HAProxy", async () => {
   const root = await realpath(await mkdtemp("/tmp/cap-engine-"));
@@ -56,6 +67,9 @@ it("launches only sealed extension binds and refuses unrelated requests through 
   await once(gate, "listening");
   await chmod(stageLane, 0o666);
   const stagedInode = (await lstat(stageLane)).ino;
+  const rpc = await stageRpc(staging, caller, name);
+  const rpcInode = (await lstat(rpc.path)).ino;
+  const rpcListeners = [rpc.listener];
   let committed:
     | {
         Labels: Record<string, string>;
@@ -295,17 +309,32 @@ it("launches only sealed extension binds and refuses unrelated requests through 
     expect((await send(create, "POST", caller, JSON.stringify(body))).status).toBe(403);
     await chmod(binds, 0o755);
     expect(operations).toEqual([]);
+    expect((await send(create, "POST", other, JSON.stringify(body))).status).toBe(403);
+    expect((await lstat(rpc.path)).ino).toBe(rpcInode);
+    const rpcAlias = join(staging, "rpc-link");
+    await link(rpc.path, rpcAlias);
+    await refusedLaunch();
+    await rm(rpcAlias);
     expect((await send(create, "POST", caller, JSON.stringify(body))).status).toBe(201);
     expect(operations).toEqual(["create", "start"]);
     expect(committed?.HostConfig).toMatchObject({
       Memory: 192 * 1024 * 1024,
       MemorySwap: 192 * 1024 * 1024 + 1,
     });
-    const [pkg, lane] = committed?.HostConfig.Mounts ?? [];
+    const [pkg, lane, rpcBind] = committed?.HostConfig.Mounts ?? [];
     expect(pkg?.Source.startsWith(`${binds}/`)).toBe(true);
     expect(lane?.Source.startsWith(`${binds}/`)).toBe(true);
     expect(await readFile(join(pkg?.Source ?? "", "index.js"), "utf8")).toBe("reviewed");
     expect(await lstat(lane?.Source ?? "")).toMatchObject({ ino: stagedInode });
+    expect(rpcBind).toMatchObject({
+      Target: SANDBOX_RPC_SOCKET,
+      ReadOnly: true,
+      BindOptions: { NonRecursive: true, Propagation: "rprivate" },
+    });
+    if (!rpcBind) throw new Error("Missing RPC bind");
+    expect(rpcBind.Source.startsWith(`${binds}/`)).toBe(true);
+    expect(await lstat(rpcBind.Source)).toMatchObject({ ino: rpcInode });
+    await expect(lstat(rpc.path)).rejects.toMatchObject({ code: "ENOENT" });
     const path = `/containers/${id}/attach`;
     expect((await send(`${path}?${ATTACH_QUERY}`, "POST")).status).toBe(403);
     expect(await upgrade(`/v1.44${path}?${ATTACH_QUERY}`, other)).toMatch(/^HTTP\/1.1 403 /);
@@ -366,6 +395,8 @@ it("launches only sealed extension binds and refuses unrelated requests through 
     });
     const names = [2, 3, 4].map((digit) => `capybara-extension-${nonce.slice(0, -1)}${digit}`);
     await Promise.all(names.map((pending) => writeFile(join(staging, `${pending}.tgz`), archive)));
+    const stagedRpc = await Promise.all(names.map((pending) => stageRpc(staging, caller, pending)));
+    rpcListeners.push(...stagedRpc.map(({ listener }) => listener));
     const sendLaunch = (pending: string) =>
       send(
         `/containers/create?name=${pending}`,
@@ -392,7 +423,7 @@ it("launches only sealed extension binds and refuses unrelated requests through 
     releaseLaunches();
     await proxy?.stop();
     await Promise.all(
-      [daemon, guard, gate].map(
+      [daemon, guard, gate, ...rpcListeners].map(
         (server) => new Promise<void>((resolve) => server.close(() => resolve())),
       ),
     );
@@ -571,6 +602,7 @@ it("serializes a same-name DELETE with admission and keeps failed creates charge
       headers: { [EXTENSION_ENGINE_OWNER_HEADER]: secret, "Content-Type": "application/json" },
       body: JSON.stringify({ digest, incarnation: nonce }),
     });
+  const rpcListeners: ReturnType<typeof createSocket>[] = [];
   const remove = (name: string) =>
     fetch(`${base}/containers/${name}?force=true&v=true`, {
       method: "DELETE",
@@ -581,6 +613,10 @@ it("serializes a same-name DELETE with admission and keeps failed creates charge
     await Promise.all(
       [first, second].map((name) => writeFile(join(stage, `${name}.tgz`), archive)),
     );
+    const stagedRpc = await Promise.all(
+      [first, second].map((name) => stageRpc(stage, owner, name)),
+    );
+    rpcListeners.push(...stagedRpc.map(({ listener }) => listener));
     const initial = create(first);
     await Promise.race([
       creating,
@@ -628,7 +664,7 @@ it("serializes a same-name DELETE with admission and keeps failed creates charge
     allowUnusedDelete();
     guard.closeAllConnections();
     await Promise.all(
-      [guard, daemon].map(
+      [guard, daemon, ...rpcListeners].map(
         (server) => new Promise<void>((resolve) => server.close(() => resolve())),
       ),
     );

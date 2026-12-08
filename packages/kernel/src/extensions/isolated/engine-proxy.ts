@@ -21,6 +21,7 @@ import {
   SANDBOX_NAME,
   SANDBOX_PACKAGE_ROOT,
   SANDBOX_POSTGRES_DIR,
+  SANDBOX_RPC_SOCKET,
   SHA256,
   sandboxBind,
 } from "./engine-policy.js";
@@ -140,6 +141,7 @@ async function launch(
   const mounts = [sandboxBind(prepared.pkg, SANDBOX_PACKAGE_ROOT)];
   if (prepared.socket)
     mounts.push(sandboxBind(prepared.socket, `${SANDBOX_POSTGRES_DIR}/.s.PGSQL.${postgresPort}`));
+  mounts.push(sandboxBind(prepared.rpcSocket, SANDBOX_RPC_SOCKET));
   const container = extensionContainerOptions(options.image, mounts, incarnation);
   await prepared.verify();
   state.attempted = true;

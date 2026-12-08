@@ -15,6 +15,44 @@ import {
 
 export { IsolatedRpcError, type IsolatedRpcErrorCode, RpcByteChunk } from "./rpc-frame.js";
 
+export const RPC_CREDENTIAL_BYTES = 32;
+
+/** Consume the one startup credential and leave any following bytes on the stream. */
+export function readRpcCredential(input: Readable, signal: AbortSignal): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const finish = (credential?: Buffer) => {
+      input.off("readable", read);
+      input.off("end", fail);
+      input.off("close", fail);
+      input.off("error", fail);
+      signal.removeEventListener("abort", fail);
+      if (credential) resolve(credential);
+      else reject(new IsolatedRpcError("closed"));
+    };
+    const fail = () => finish();
+    const read = () => {
+      const chunk: Buffer | null = input.read(RPC_CREDENTIAL_BYTES);
+      if (chunk?.length === RPC_CREDENTIAL_BYTES) {
+        const credential = Buffer.from(chunk);
+        chunk.fill(0);
+        finish(credential);
+      } else if (chunk) {
+        chunk.fill(0);
+        fail();
+      }
+    };
+    if (signal.aborted || input.destroyed || input.readableEnded) {
+      fail();
+      return;
+    }
+    input.on("readable", read);
+    input.once("end", fail);
+    input.once("close", fail);
+    input.once("error", fail);
+    signal.addEventListener("abort", fail, { once: true });
+  });
+}
+
 export interface RpcBudget {
   /** Charge a frame before allocating its body or dispatching its method. */
   take(bytes: number): boolean;
@@ -121,6 +159,7 @@ export class IsolatedRpcPeer {
   private readonly incoming = new Map<number, AbortController>();
   private readonly header = Buffer.alloc(HEADER_BYTES);
   private headerLength = 0;
+  private frameHeader: ReturnType<typeof readFrameHeader> | undefined;
   private body: Buffer | undefined;
   private bodyLength = 0;
   private bodyIsBinary = false;
@@ -270,7 +309,8 @@ export class IsolatedRpcPeer {
           this.headerLength += copied;
           offset += copied;
           if (this.headerLength < HEADER_BYTES) return;
-          const { length, binary } = readFrameHeader(this.header);
+          this.frameHeader ??= readFrameHeader(this.header);
+          const { length, binary } = this.frameHeader;
           this.bodyIsBinary = binary;
           if (length === 0 || length > this.limits.frameBytes)
             throw new IsolatedRpcError("invalid");
@@ -297,6 +337,7 @@ export class IsolatedRpcPeer {
             : Buffer.allocUnsafe(length);
           this.bodyLength = 0;
           this.headerLength = 0;
+          this.frameHeader = undefined;
         }
         const copied = chunk.copy(
           this.body,

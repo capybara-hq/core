@@ -7,10 +7,13 @@ import {
   type RpcHandler,
 } from "../../src/extensions/isolated/rpc.js";
 
+import * as framing from "../../src/extensions/isolated/rpc-frame.js";
+
 const peers: IsolatedRpcPeer[] = [];
 afterEach(() => {
   for (const peer of peers.splice(0)) peer.close();
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 function pair(handle: RpcHandler, options?: ConstructorParameters<typeof IsolatedRpcPeer>[2]) {
@@ -166,6 +169,8 @@ describe("isolated extension RPC", () => {
 
   it("backpressures binary replies while the ingress bucket refills", async () => {
     vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const headerReads = vi.spyOn(framing, "readFrameHeader");
+    const bodyParses = vi.spyOn(framing, "decodeFrame");
     const reply = new RpcByteChunk({ eof: false }, new Uint8Array(220));
     const budget = createRpcBudget({ framesPerSecond: 32, bytesPerSecond: 400 });
     const { caller, one } = pair(() => reply, { budget });
@@ -180,6 +185,8 @@ describe("isolated extension RPC", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await expected;
     expect(one.isPaused()).toBe(false);
+    expect(headerReads).toHaveBeenCalledTimes(4);
+    expect(bodyParses).toHaveBeenCalledTimes(4);
   });
 
   it("rejects deeply nested payloads before dispatch", () => {
