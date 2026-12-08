@@ -1,5 +1,27 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.188
+
+### Patch Changes
+
+- b898a59: Reuse checked connections for serving Git and OAuth requests. Keep connector and credential
+  ownership separate, and retire the affected connections when access is withdrawn.
+- 1a3a9f9: Reuse checked connections for serving extension network calls while preserving per-request egress
+  checks, tenant isolation, and revocation.
+- 81c0445: The workspace sidebar's Customize entry opens the first page of its menu for the viewer's role: Marketplace for org admins, Plugins for members, Connectors for guests.
+- 67799a4: Add reviewed push delivery endpoints, kernel-held device token and credential placement, and
+  pinned reusable egress for the isolated push broker. Use the declared operation to identify
+  directory and web-search credential exchange permissions.
+- Updated dependencies [a3d3271]
+- Updated dependencies [b898a59]
+- Updated dependencies [1a3a9f9]
+- Updated dependencies [237d30a]
+- Updated dependencies [d8f2200]
+- Updated dependencies [31192e0]
+- Updated dependencies [67799a4]
+- Updated dependencies [b7dcdce]
+  - @capybara-hq/kernel@0.1.0-rc.160
+
 ## 0.1.0-rc.187
 
 ### Patch Changes
