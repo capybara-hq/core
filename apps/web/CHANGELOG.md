@@ -1,5 +1,11 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.186
+
+### Patch Changes
+
+- 5cf4de3: Activate capability and marketplace navigation, preserve old links, and keep model setup and extension filtering available in the new surfaces.
+
 ## 0.1.0-rc.185
 
 ### Patch Changes

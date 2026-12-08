@@ -1,5 +1,28 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.158
+
+### Patch Changes
+
+- 7f8bbed: Retire the capability page prototypes and update documentation and model setup links to the current navigation.
+- df0c3e6: Initialize missing Redis cache generations for extension org configuration and capacity overrides.
+  Read PostgreSQL directly when Redis cannot supply a generation.
+- 067c0e1: Keep zero swap for isolated extensions when systemd reapplies the container scope's limits.
+- aee736c: Scale dedicated extension lane groups on each replica with separate unary and stream limits, and share frame budgets across the extension's lanes and revisions.
+- 7fa911a: Move isolated extension RPC to an authenticated Unix socket for each lane and reuse the same
+  connection for concurrent calls. Upgrade the kernel, Engine guard and isolation runtime together.
+- c3eb2bb: Add super-admin APIs and Platform operations for storing isolated extension capacity overrides. Require recent browser authentication for changes that allow more organizations to share a process.
+- c9b9cc6: Add organization capability pages, scoped extension inventory, an imported-package marketplace, and directory sync in Members. Expose saved trigger-source preferences and platform pauses to organization administrators.
+- a0a0f91: Prepare and validate configuration once per version in each isolated extension lane. Callbacks
+  reuse an invocation-local copy, and lanes discard superseded versions when their calls finish.
+- 92c2cb0: Add the isolated codec framework with bounded framing, invocation deadlines, and scoped references.
+- a5fa5ac: Add the opt-in counter usage reporting contract and an organization-scoped report for super admins. Extension counters are reported separately from platform billing totals.
+  
+  Add fixtures for counter reporting and trusted placement. Plugin checks now recognize that reporting receives the organization’s effective configuration.
+- Updated dependencies [a5fa5ac]
+- Updated dependencies [92c2cb0]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.109
+
 ## 0.1.0-rc.157
 
 ### Patch Changes
