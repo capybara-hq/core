@@ -67,7 +67,7 @@ beforeAll(async () => {
 
 const projection = () => identityConfig(schema, config, policy);
 
-async function sign(override: Record<string, unknown> = {}) {
+async function sign(override: Record<string, unknown> = {}, kid = "key") {
   return new SignJWT({
     iss: issuer,
     aud: config.clientId,
@@ -78,7 +78,7 @@ async function sign(override: Record<string, unknown> = {}) {
     email_verified: true,
     ...override,
   })
-    .setProtectedHeader({ alg: "RS256", kid: "key" })
+    .setProtectedHeader({ alg: "RS256", kid })
     .setIssuedAt()
     .setExpirationTime("2m")
     .sign(signing.privateKey);
@@ -254,7 +254,7 @@ it("requires HTTPS issuers and omits an unsafe avatar from verified claims", asy
 });
 
 it("caps the JWKS cache lifetime and respects origin cache directives and key rotation", async () => {
-  const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const clock = vi.spyOn(performance, "now").mockReturnValue(1_000);
   const jwks = new IdentityJwks();
   const publicKey = await exportJWK(signing.publicKey);
   const read = vi.fn(async (control = "max-age=3600", age = "0") => ({
@@ -274,9 +274,10 @@ it("caps the JWKS cache lifetime and respects origin cache directives and key ro
     clock.mockReturnValue(63_000);
     const refreshed = await jwks.load(jwksUrl, () => read("no-store"));
     expect(refreshed).not.toBe(aged);
-    expect(await jwks.load(jwksUrl, read)).not.toBe(refreshed);
+    const cacheable = await jwks.load(jwksUrl, read);
+    expect(cacheable).not.toBe(refreshed);
 
-    const rotated = await jwks.load(jwksUrl, read, true);
+    const rotated = await jwks.load(jwksUrl, read, cacheable);
     expect(await jwks.load(jwksUrl, read)).toBe(rotated);
     expect(read).toHaveBeenCalledTimes(5);
   } finally {
@@ -307,5 +308,73 @@ it("only admits reviewed identity and network permissions for an isolated identi
         grant,
       ),
     ).toThrow(/only network permissions/);
+  }
+});
+
+it("coalesces concurrent unknown-kid callbacks and rate limits further forced reads", async () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(1_000);
+  const jwks = new IdentityJwks();
+  const key = await exportJWK(signing.publicKey);
+  const rotated = await sign({}, "rotated");
+  const unknown = await sign({}, "unknown");
+  let signalStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    signalStarted = resolve;
+  });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const read = vi.fn(async () => {
+    signalStarted();
+    await released;
+    return Response.json({ keys: [{ ...key, kid: "rotated" }] });
+  });
+  const network = async () => true;
+  const warn = vi.fn();
+  const callback = (idToken: string) =>
+    identityExchange(
+      {
+        net: {
+          fetch: async (url) => {
+            if (url === endpoint) return Response.json({ id_token: idToken });
+            expect(url).toBe(jwksUrl);
+            return read();
+          },
+        },
+        log: { warn } as unknown as KernelExtensionContext["log"],
+        identityExchangeGrant: async () => new AbortController().signal,
+      },
+      "fixture",
+      policy,
+      projection(),
+      oauth,
+      { network, jwks },
+    ).run(new AbortController().signal);
+  try {
+    await jwks.load(jwksUrl, async () => ({
+      value: { keys: [{ ...key, kid: "key" }] },
+      headers: new Headers(),
+    }));
+    const callbacks = Promise.all(Array.from({ length: 8 }, () => callback(rotated)));
+    await started;
+    expect(read).toHaveBeenCalledTimes(1);
+    release();
+    const identities = await callbacks;
+    expect(identities).toHaveLength(8);
+    expect(identities.every(({ identity }) => identity.externalId === "person")).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    clock.mockReturnValue(10_999);
+    await expect(callback(unknown)).rejects.toMatchObject({ code: "refused" });
+    expect(warn).toHaveBeenLastCalledWith("Isolated identity exchange refused", { stage: "jwks" });
+    expect(read).toHaveBeenCalledTimes(1);
+
+    clock.mockReturnValue(11_000);
+    await expect(callback(unknown)).rejects.toMatchObject({ code: "refused" });
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    release();
+    clock.mockRestore();
   }
 });

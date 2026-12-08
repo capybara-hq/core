@@ -183,15 +183,42 @@ type Jwks = ReturnType<typeof createLocalJWKSet>;
 const keySetSchema = z.object({ keys: z.array(z.record(z.string(), z.unknown())).max(32) });
 const JWKS_MAX_AGE_SECONDS = 60;
 const JWKS_DEFAULT_AGE_SECONDS = 30;
+const JWKS_REFRESH_INTERVAL_MS = 10_000;
 
-/** Each serving identity revision keeps a short, replica-local cache of its reviewed JWKS URL. */
+interface JwksEntry {
+  cached?: { keys: Jwks; until: number };
+  pending?: Promise<Jwks>;
+  refreshAfter: number;
+}
+
+/** Each serving identity revision keeps a replica-local cache keyed by its reviewed JWKS URL. */
 export class IdentityJwks {
-  private cached?: { uri: string; keys: Jwks; until: number };
+  private readonly entries = new Map<string, JwksEntry>();
 
-  async load(uri: string, read: () => ReturnType<typeof readJson>, refresh = false): Promise<Jwks> {
-    if (!refresh && this.cached?.uri === uri && this.cached.until > Date.now()) {
-      return this.cached.keys;
+  async load(uri: string, read: () => ReturnType<typeof readJson>, missed?: Jwks): Promise<Jwks> {
+    let entry = this.entries.get(uri);
+    if (!entry) {
+      entry = { refreshAfter: 0 };
+      this.entries.set(uri, entry);
     }
+    const now = performance.now();
+    const cached = entry.cached;
+    if (cached && cached.until > now && cached.keys !== missed) return cached.keys;
+    if (entry.pending) return entry.pending;
+    if (missed !== undefined) {
+      if (now < entry.refreshAfter) return refuse();
+      entry.refreshAfter = now + JWKS_REFRESH_INTERVAL_MS;
+    }
+    const pending = this.read(entry, read);
+    entry.pending = pending;
+    try {
+      return await pending;
+    } finally {
+      delete entry.pending;
+    }
+  }
+
+  private async read(entry: JwksEntry, read: () => ReturnType<typeof readJson>): Promise<Jwks> {
     const { value, headers } = await read();
     const keys = createLocalJWKSet(codecValue(keySetSchema, value));
     const directives = headers.get("cache-control") ?? "";
@@ -201,7 +228,7 @@ export class IdentityJwks {
     const ttl = noCache
       ? 0
       : Math.min(JWKS_MAX_AGE_SECONDS, Number(maxAge?.[1] ?? JWKS_DEFAULT_AGE_SECONDS) - age);
-    this.cached = { uri, keys, until: Date.now() + Math.max(0, ttl) * 1_000 };
+    entry.cached = { keys, until: performance.now() + Math.max(0, ttl) * 1_000 };
     return keys;
   }
 }
@@ -361,15 +388,17 @@ export function identityExchange(
       const verification = policy.verification;
       if (verification.kind === "oidc") {
         const { id_token } = codecValue(idTokenResponse, exchange);
-        const readKeys = (refresh = false) => {
+        const readKeys = (missed?: Jwks) => {
           stage = "jwks";
           return jwks.load(
             verification.jwksUrl,
             () => readJson(ctx.net, verification.jwksUrl, { signal: live }, network),
-            refresh,
+            missed,
           );
         };
         const verify = (keySet: Jwks) => {
+          // A shared lookup never extends this callback's deadline or grant.
+          live.throwIfAborted();
           stage = "verify";
           return jwtVerify(id_token, keySet, {
             issuer: verification.issuers,
@@ -378,9 +407,10 @@ export function identityExchange(
             requiredClaims: ["sub", "nonce", "iat", "exp", ...verification.requiredClaims],
           });
         };
-        const { payload } = await verify(await readKeys()).catch(async (error: unknown) => {
+        const keys = await readKeys();
+        const { payload } = await verify(keys).catch(async (error: unknown) => {
           if (!(error instanceof errors.JWKSNoMatchingKey) || live.aborted) throw error;
-          return verify(await readKeys(true));
+          return verify(await readKeys(keys));
         });
         if (
           typeof payload.sub !== "string" ||
