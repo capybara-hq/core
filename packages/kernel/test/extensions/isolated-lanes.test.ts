@@ -1708,6 +1708,39 @@ describe("lane groups and classes", () => {
     },
   );
 
+  it("holds pressure-triggered growth behind the revision's crash backoff", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const quota = new IsolatedExtensionQuota();
+    const lanes = supervisor(quota);
+    await lanes.register();
+    await lanes.invoke("run", ["warm"], org("a"));
+    const lane = created.find((slot) => slot.org === "a");
+    if (!lane) throw new Error("Expected a warm lane");
+    const entered = gate();
+    const release = gate();
+    handleInvocation = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    const active = lanes.invoke("run", ["busy"], org("a"));
+    try {
+      await entered.promise;
+      const backoff = quota.crashed("revision-a");
+      lane.stderr.write("capybara-cpu-v1 1000000 0 0 0 50000 100000\n");
+      await vi.advanceTimersByTimeAsync(backoff / 2);
+      lane.stderr.write("capybara-cpu-v1 2000000 400000 10 0 50000 100000\n");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(created.filter((slot) => slot.org === "a")).toEqual([lane]);
+      await vi.advanceTimersByTimeAsync(backoff / 2);
+      lane.stderr.write("capybara-cpu-v1 3000000 800000 20 0 50000 100000\n");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(created.filter((slot) => slot.org === "a")).toHaveLength(2);
+    } finally {
+      release.resolve();
+      await active;
+    }
+  });
+
   it("admits a stream with every unary slot busy", async () => {
     const quota = new IsolatedExtensionQuota(() => ({
       ...STANDARD_CAPACITY,
