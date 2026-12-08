@@ -4,7 +4,7 @@ import {
   marketplaceEntryVersion,
   type PluginManifest,
 } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable, Optional } from "@nestjs/common";
+import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { TranslationReport } from "../claude-code/report.js";
 import type { KernelSchemaDb, SourceFormat } from "../db/kernel-schema.js";
@@ -366,7 +366,7 @@ export class CatalogService {
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(KernelEvents) private readonly events: KernelEvents,
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
-    @Optional() @Inject(ConnectorEgress) private readonly egress?: ConnectorEgress,
+    @Inject(ConnectorEgress) private readonly egress: ConnectorEgress,
   ) {}
 
   /** The kernel-schema handle of the current context (the transaction, else the pool). */

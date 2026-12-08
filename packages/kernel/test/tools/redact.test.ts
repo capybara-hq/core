@@ -55,6 +55,7 @@ describe("工具结果打码", () => {
       null as never,
       null as never,
       null as never,
+      null as never,
     );
     const token = "tok/with+special=chars&more";
     creds.injectionFor(

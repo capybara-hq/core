@@ -14,6 +14,7 @@ import type { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { KernelEvents } from "../../src/infra/events/kernel-events.js";
 import type { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
+import { safeFetch } from "../../src/net/safe-fetch.js";
 import type { HookRunner } from "../../src/runtime/hook-calls.js";
 import type { NetworkRunState } from "../../src/sandbox/network-grants.js";
 import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -72,6 +73,7 @@ export function credentialsFor(
     configFrom(oauth?.config ?? (() => ({}))),
     oauth?.locks ?? (undefined as never),
     oauth?.redis ?? (undefined as never),
+    { run: (_owner, _scope, work) => work(safeFetch), fenceAfterCommit: () => {} },
   );
 }
 

@@ -297,7 +297,7 @@ export class OAuthTokens {
     private readonly redis: Pick<Redis, "exists">,
     private readonly http: () => OAuthHttpOptions,
     private readonly log: Logger,
-    private readonly egress?: ConnectorEgress,
+    private readonly egress?: Pick<ConnectorEgress, "run">,
   ) {}
 
   async accessToken(

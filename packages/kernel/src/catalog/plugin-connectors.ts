@@ -65,7 +65,7 @@ export async function switchOffItemConnectors(
   db: KernelSchemaDb,
   hints: HintPublisher,
   itemId: string,
-  egress?: Pick<ConnectorEgress, "fenceAfterCommit">,
+  egress: Pick<ConnectorEgress, "fenceAfterCommit">,
 ): Promise<number> {
   const templateIds = (
     await db
@@ -89,7 +89,7 @@ export async function switchOffItemConnectors(
     )
     .returning(["id", "org_id"])
     .execute();
-  for (const row of rows) egress?.fenceAfterCommit({ orgId: row.org_id, connectorId: row.id });
+  for (const row of rows) egress.fenceAfterCommit({ orgId: row.org_id, connectorId: row.id });
   publishCapabilities(
     hints,
     rows.map((r) => r.org_id),

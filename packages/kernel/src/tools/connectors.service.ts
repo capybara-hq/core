@@ -8,7 +8,7 @@ import {
   ToolError,
   type ToolSpec,
 } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable, Optional } from "@nestjs/common";
+import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { z } from "zod";
 import { connectorTemplateState } from "../catalog/component-state.js";
@@ -474,7 +474,7 @@ export class ConnectorsService {
     @Inject(PluginGuides)
     private readonly guides: Pick<PluginGuides, "templateAck" | "connectorStates">,
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
-    @Optional() @Inject(ConnectorEgress) private readonly egress?: ConnectorEgress,
+    @Inject(ConnectorEgress) private readonly egress: ConnectorEgress,
   ) {}
 
   /** The kernel-schema handle of the current context (its transaction, else the pool). */
@@ -1821,7 +1821,7 @@ export class ConnectorsService {
         .execute();
     }
     if (patch.status === "disabled" || gitChanged || ep?.destinationChanged) {
-      this.egress?.fenceAfterCommit({ orgId, connectorId });
+      this.egress.fenceAfterCommit({ orgId, connectorId });
     }
     if (patch.status !== undefined && patch.status !== app.status) {
       publishCapabilities(this.hints, [orgId]);
@@ -2040,7 +2040,7 @@ export class ConnectorsService {
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
       .execute();
-    this.egress?.fenceAfterCommit({ orgId, connectorId });
+    this.egress.fenceAfterCommit({ orgId, connectorId });
     publishCapabilities(this.hints, [orgId]);
     // its plugin is its owning switch now: a pending request for the connector is stale
     await cancelEnableRequestsOfConnector(
@@ -2152,7 +2152,7 @@ export class ConnectorsService {
       .where("id", "=", connectorId)
       .where("org_id", "=", orgId)
       .execute();
-    if (status === "disabled") this.egress?.fenceAfterCommit({ orgId, connectorId });
+    if (status === "disabled") this.egress.fenceAfterCommit({ orgId, connectorId });
     if (status !== app.status) publishCapabilities(this.hints, [orgId]);
     if (status === "active" && app.status === "disabled") {
       await settleEnableRequests(

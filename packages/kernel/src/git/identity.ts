@@ -115,8 +115,8 @@ export class GitIdentities {
     /** Read by `@Cacheable`. */
     @Inject(CacheService) readonly cacheService: CacheService,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
+    @Inject(ConnectorEgress) private readonly egress: ConnectorEgress,
     @Optional() @Inject(GIT_IDENTITY_API_BASE) private readonly apiBase?: GitIdentityApiBase,
-    @Optional() @Inject(ConnectorEgress) private readonly egress?: ConnectorEgress,
   ) {}
 
   /**

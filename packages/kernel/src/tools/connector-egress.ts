@@ -11,6 +11,8 @@ import type { NetPolicy } from "../net/public-address.js";
 import { type SafeFetchOptions, safeFetch } from "../net/safe-fetch.js";
 
 const TOPIC = "egress.connector-fenced";
+// Leave room before the 5 s keep-alive common on HTTP/1.1 servers that accept one-shot POSTs.
+const POST_OWNER_IDLE_MS = 4_000;
 const scopeSchema = z.object({
   orgId: z.string().min(1),
   connectorId: z.string().min(1).optional(),
@@ -88,7 +90,7 @@ export class ConnectorEgress implements OnModuleDestroy {
     let pool = this.owners.get(owner);
     if (!pool) {
       // HTTP/1.1 bodies overlap on independent sockets. A bounded pool also limits H2 sessions.
-      pool = new PinnedClientPool(undefined, 8);
+      pool = new PinnedClientPool(owner === "git-identity" ? undefined : POST_OWNER_IDLE_MS, 8);
       this.owners.set(owner, pool);
     }
     const client = pool;
@@ -150,7 +152,7 @@ export class ConnectorEgress implements OnModuleDestroy {
 
 /** Direct library callers can use the ordinary checked transport without a serving owner. */
 export function withConnectorEgress<T>(
-  egress: ConnectorEgress | undefined,
+  egress: Pick<ConnectorEgress, "run"> | undefined,
   owner: Owner,
   scope: Scope,
   work: (fetch: ConnectorFetch) => Promise<T>,

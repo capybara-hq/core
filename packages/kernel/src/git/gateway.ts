@@ -340,8 +340,8 @@ export class GitGateway {
     /** Read per request: `tools.git.*` is read live. */
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "info" | "warn" | "debug">,
+    @Inject(ConnectorEgress) private readonly egress: ConnectorEgress,
     @Optional() @Inject(GIT_UPSTREAM_ORIGIN) private readonly upstreamOrigin?: GitUpstreamOrigin,
-    @Optional() @Inject(ConnectorEgress) private readonly egress?: ConnectorEgress,
   ) {}
 
   /** `message` as git prints it from this gateway: with the platform name before it. */

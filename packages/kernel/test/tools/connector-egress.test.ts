@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createLogger } from "../../src/log.js";
 import { safeFetch } from "../../src/net/safe-fetch.js";
 import { ConnectorEgress } from "../../src/tools/connector-egress.js";
@@ -82,6 +82,30 @@ it.each(["git-gateway", "git-identity", "oauth-setup", "oauth-code", "oauth-refr
     expect(sockets().size).toBeLessThanOrEqual(2);
   },
 );
+
+it("reaps POST owners before the common five-second upstream keep-alive", async () => {
+  // Keep the fake upstream open so this test isolates the owner's timer from Undici's own timeout.
+  server.keepAliveTimeout = 10_000;
+  const service = egress();
+  const postOwners = ["git-gateway", "oauth-setup", "oauth-code", "oauth-refresh"] as const;
+  const warm = (owner: Parameters<ConnectorEgress["run"]>[0]) =>
+    service.run(owner, SCOPE, async (fetch) => (await fetch(origin, init(), POLICY)).text());
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    for (const owner of postOwners) await warm(owner);
+    await warm("git-identity");
+    const postSockets = requests.slice(0, postOwners.length).map(({ socket }) => socket);
+    const identitySocket = requests.at(-1)?.socket;
+    const closed = Promise.all(postSockets.map((socket) => once(socket, "close")));
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(postSockets.every((socket) => !socket.destroyed)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    await closed;
+    expect(identitySocket?.destroyed).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("separates connector owners, orgs, accounts and rotated credentials", async () => {
   const service = egress();

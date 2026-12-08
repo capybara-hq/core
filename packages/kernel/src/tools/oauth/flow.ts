@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Logger } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable, Optional } from "@nestjs/common";
+import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { ApiError } from "../../errors.js";
 import { type HandoffRecord, handoffDonePath } from "../../handoff/handoff-paths.js";
@@ -93,7 +93,7 @@ export class OAuthFlow {
     @Inject(ConnectorsService)
     private readonly connectors: Pick<ConnectorsService, "refresh" | "clientForConnect">,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
-    @Optional() @Inject(ConnectorEgress) private readonly egress?: ConnectorEgress,
+    @Inject(ConnectorEgress) private readonly egress: ConnectorEgress,
   ) {}
 
   /** 某成员首次成功连接、而连接器还没有工具快照时（A16：用该成员的 token 刷新工具清单）。 */
