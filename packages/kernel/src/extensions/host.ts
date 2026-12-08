@@ -279,6 +279,8 @@ type HostAdmission = AdmissionGrant & {
   lease?: AdmissionLeaseState | undefined;
 };
 
+class StagedReloadInterrupted extends Error {}
+
 interface IsolatedCutover {
   previous: ExtensionInstance;
   stop: AbortController;
@@ -1282,9 +1284,10 @@ export class ExtensionHost {
       onRestored: (plugin) => {
         // withdrawn registrations come back only with a new setup
         this.log.info("extension grant restored withdrawn keys: reloading it", { plugin });
-        void this.reload(plugin).catch((err: unknown) =>
-          this.log.error("reloading after a restored grant failed", { plugin, err }),
-        );
+        void this.reload(plugin).catch((err: unknown) => {
+          if (!(err instanceof StagedReloadInterrupted))
+            this.log.error("reloading after a restored grant failed", { plugin, err });
+        });
       },
       onFault: (plugin, err) =>
         this.log.warn("reading an extension's revision grant failed", { plugin, err }),
@@ -3429,6 +3432,7 @@ export class ExtensionHost {
     const name = spec.manifest.name;
     const previous = this.registry.current(name);
     if (!spec.isolated || !previous?.isolated || !previous.confirmedForCutover()) return;
+    if (previous.source === "install" && previous.sha256 !== spec.sha256) return;
     const old = this.isolatedLanes.get(previous);
     const checkOld = this.isolatedWarmChecks.get(previous);
     const targets = old?.warmTargets();
@@ -3493,22 +3497,23 @@ export class ExtensionHost {
     try {
       const cold = await this.prewarmCutover(reload, cutover);
       return await this.serial(async () => {
-        if (cutover.cancelled) throw new Error("The staged extension reload was cancelled");
+        if (cutover.cancelled)
+          throw new StagedReloadInterrupted("The staged extension reload was cancelled");
         const checkNext = this.isolatedWarmChecks.get(next);
         const signal = AbortSignal.any([
           this.abort.signal,
           next.signal,
           AbortSignal.timeout(STARTUP_LANE_WARMUP_MS),
         ]);
-        if (checkNext && !(await untilAborted(checkNext(), signal).catch(() => false)))
-          throw new Error("The isolated replacement grant could not be confirmed");
+        const granted = !checkNext || (await untilAborted(checkNext(), signal).catch(() => false));
         const current = this.registry.current(next.name);
         if (
           cutover.cancelled ||
           this.specs.get(next.name) !== reload.original ||
           (current && current !== cutover.previous)
         )
-          throw new Error("The staged extension reload was superseded");
+          throw new StagedReloadInterrupted("The staged extension reload was superseded");
+        if (!granted) throw new Error("The isolated replacement grant could not be confirmed");
         this.assertReloadDependencies(reload.spec);
         if (cold && current === cutover.previous) {
           new IsolationObserver(
@@ -4353,12 +4358,20 @@ export class ExtensionHost {
    *   记为待配置（pending / config），依赖方连锁；重新配好后由 reconcile 加载；
    * - 没变 → `unchanged`；只改了 hot 字段 → `hot`：就地替换，插件经 `ctx.config` 读到新值，不重新 setup；
    * - 改了非 hot 字段 → `reload`：用新配置重新加载实例（先新后旧，排空在途调用），依赖方连锁；
-   *   重新加载失败旧实例保留（`reload_failed`，记 error）。
+   *   A newer lifecycle operation can interrupt a staged reload (`reload_interrupted`). A setup
+   *   failure keeps the old instance (`reload_failed`, logged as an error).
    */
   async applyDeploymentConfig(
     plugin: string,
   ): Promise<
-    "not_loaded" | "invalid" | "unloaded" | "unchanged" | "hot" | "reload" | "reload_failed"
+    | "not_loaded"
+    | "invalid"
+    | "unloaded"
+    | "unchanged"
+    | "hot"
+    | "reload"
+    | "reload_interrupted"
+    | "reload_failed"
   > {
     const result = await this.serial(async () => {
       const inst = this.registry.current(plugin);
