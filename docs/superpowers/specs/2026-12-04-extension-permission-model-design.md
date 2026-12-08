@@ -56,6 +56,30 @@ When the supervisor becomes available, fence and drain an in-process generation 
 If another forcing key still applies, remove the host reason and keep only the reviewed exception
 needed for that capability. A later loss of isolation does not restore a retired approval.
 
+### Every plugin isolated (maintainer decision 2026-12-08)
+
+The maintainer confirmed two goals on 2026-12-08: every plugin eventually runs isolated, and the
+architecture serves high concurrency on multiple replicas. No server capability is reserved for
+the in-process realm by design. Full access remains only as the reviewed exception for a host
+without isolation (`host.no-isolation`) and for a capability whose isolated contract has not
+landed yet.
+
+This includes policy hooks and model providers. Phase 1 admitted them only in process under
+server full access, because no isolated contract could deliver their fail-closed guarantees. An
+isolated revision registers them once their codecs exist, and the codec guarantees fail closed:
+- **Policy hooks** (plan 4.1c): a missing, revoked, late, malformed or oversized decision denies,
+  as does a lane that cannot be admitted, a lease that cannot be confirmed or a child that exits
+  mid-decision. The `permissions.hooks.policy` family moves to the isolated realm in the same
+  change, and isolated admission stops refusing `policyHooks`.
+- **Model providers** (plan 4.2a): a stream without a terminal status, a malformed or out-of-order
+  delta, a missed deadline or a lost lane ends the call with a typed model error, never a partial
+  success. Usage, price and currency, disabled-model refusal and replay stay in the kernel. The
+  point still moves to isolation only through its mark task, on evidence (plan 4.4a).
+
+The rule "only revisions in process under server full access register policy hooks or model
+providers" (AGENTS.md **Extensions**, the writing-extensions skill) is changed by the PRs that land
+4.1c (policy hooks) and 4.2a (model providers), not before: until then it describes the code.
+
 ## Future profile: SaaS
 
 A future SaaS deployment would limit full access to exact revisions approved at platform scope
@@ -367,6 +391,9 @@ contract and do not extend product or operation deadlines.
 Model selection, enabled-org checks, quotas, usage, replay and cancellation stay in the kernel.
 Vendor SDK traffic uses `ctx.net` to declared vendor origins, API keys are injected by
 reference, and stream deltas arrive under credit with order, usage and terminal status.
+An isolated revision registers a model provider through this codec once the point is marked; a
+missing terminal status, a malformed delta, a missed deadline or a lost lane is a typed model
+error ("Every plugin isolated", decision 2026-12-08).
 
 **Review exposure.** Prompts, supplied history, attachments, tool definitions and results for
 calls routed to the provider. The vendor receives the request.
@@ -611,6 +638,8 @@ late or malformed policy decisions fail closed. Use the same `hooks.timeoutMs` e
 deadline in both realms. Measure the no-op chain at the target load against 5 ms added p95.
 Consider warm policy lanes, grant invalidation and generation-bound config. Preserve the
 advisory unary budgets and the separate model-stream qualification in the isolation design.
+An isolated revision registers policy hooks through this codec; it does not need server full
+access ("Every plugin isolated", decision 2026-12-08).
 
 **Review exposure.** Tool input, model input or the decision target specified by each mount
 for eligible orgs. Policy hooks can block that action.
@@ -771,7 +800,10 @@ roadmap.
   sandbox” rule with purpose-backed revision enforcement. Require isolation or a reviewed
   full-access realm and reason. Replace builtin trust inherited from core with an explicit
   bootstrap grant, and state the required/builtin and optional failure rules. Keep reviewed
-  migration contracts, dedicated DB boundaries and fail-closed policy.
+  migration contracts, dedicated DB boundaries and fail-closed policy. Replace "only in-process
+  revisions register policy hooks or model providers" with registration from isolation, the
+  codecs failing closed: the policy-hook half in plan 4.1c's PR, the model-provider half in 4.2a's
+  PR (decision 2026-12-08). The line budget only goes down, so the replacement is no longer.
 - **Multi-replica discipline**, require post-commit local fencing, replica notification and a
   five-second bound for stale kernel authority with a missed notification.
 - **Config**, keep invalid extension values in config health and require static declarative schemas

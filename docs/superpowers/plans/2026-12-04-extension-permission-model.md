@@ -126,14 +126,31 @@ section wins:
   before marking a point isolatable, and full access with acknowledgement on hosts without
   isolation.
 
+## Every plugin isolated, high concurrency (maintainer decision 2026-12-08)
+
+On 2026-12-08 the maintainer confirmed that two goals stand: every plugin eventually runs isolated,
+and the architecture serves high concurrency on multiple replicas. Two plan changes follow
+(coordinator, #1519):
+- **Policy hooks and model providers register from isolation.** Phase 1 left them in process only
+  under server full access (AGENTS.md **Extensions**: "only in-process revisions (server full
+  access granted) register policy hooks or model providers"). Their codecs now carry the
+  fail-closed guarantee instead (#1373, "Every plugin isolated"): 4.1c for policy hooks, 4.2a for
+  model providers. The AGENTS.md line and the writing-extensions skill's **Rules from AGENTS.md**
+  change in the PR that lands each task, not earlier, since until then the rule describes the
+  code. The replacement keeps AGENTS.md within its line budget.
+- **The ramp moves to the end of phase 2.** The `capacity` and `scale` profiles (formerly 4.1e) are
+  built as 2.7a once C2 has landed, and run once on reference-class hardware as an advisory
+  baseline (#1385 §9). Problems surface before phases 3 and 4 build on the lane model. The hard
+  gate (4.3a/4.3b) is unchanged and reruns on the release candidate.
+
 ## Roadmap mapping
 
 | Phase | #1373 roadmap step | #1385 step | Exit gate | Rollback |
 | --- | --- | --- | --- | --- |
 | 1 | 1: vocabulary, review, revision grants, bootstrap approvals, provenance, point removal, #1371, #1368 | C1: **grant epoch first**, capacity config, metrics, usage counters, `ci` harness | The enforcing release (1.5a) passes CI; prod upgrades to it at the phase 1 milestone and the inventory shows nothing pending | Restore the pre-upgrade backup (no compatibility, 2026-12-06) |
-| 2 | 2: scoped secrets, CSS-only clients, single-response codecs | C2: lane groups, classes, fair queuing, scaling, prewarm, socket transport, config by version | P2.1 verifies sign-in isolated, then 2.5a marks identity isolatable | Restore the pre-upgrade backup (no unmark path, 2026-12-06) |
+| 2 | 2: scoped secrets, CSS-only clients, single-response codecs | C2: lane groups, classes, fair queuing, scaling, prewarm, socket transport, config by version; at its end the `capacity` and `scale` profiles and an advisory baseline run (2.7a) | P2.1 verifies sign-in isolated, then 2.5a marks identity isolatable; the 2.7a baseline is recorded on #1519 and its misses have fix tasks | Restore the pre-upgrade backup (no unmark path, 2026-12-06) |
 | 3 | 3: egress upgrades, secret references, HTTP routes, embeds, connectors, web-fetch | C3: PostgreSQL multiplexer, guard per node, node budget | Slack/Lark long connections validated; connectors and search providers qualify and are marked isolatable | Restore the pre-upgrade backup (no unmark path, 2026-12-06) |
-| 4 | 4: device controls and dial-in, fail-closed policy RPC, model and channel streams | C4: coalescing, batched credit, pooled `auto` groups, `capacity` and `scale` harness profiles | **Hard gate (D4, amended 2026-12-05): 4.3a single-node capacity and 4.3b linear scaling on reference-class hardware, with the 4.3c sizing table, on the RC and attached to the release PR, before 4.4a/4.4b mark models and channels isolatable** | Restore the pre-upgrade backup (no unmark path, 2026-12-06) |
+| 4 | 4: device controls and dial-in, fail-closed policy RPC, model and channel streams | C4: coalescing, batched credit, pooled `auto` groups, the gate runs of the `capacity` and `scale` profiles | **Hard gate (D4, amended 2026-12-05): 4.3a single-node capacity and 4.3b linear scaling on reference-class hardware, with the 4.3c sizing table, on the RC and attached to the release PR, before 4.4a/4.4b mark models and channels isolatable** | Restore the pre-upgrade backup (no unmark path, 2026-12-06) |
 | 5 | 5: remote rendering (own plan), device-provider streams, storage startup, conversation-target, device access | — | S3 startup and recovery proof before the required pin switch | Restore the pre-upgrade backup (direct switch, 2026-12-06) |
 | Parallel | Supervisor availability ([#1347](https://github.com/capybara-hq/core/issues/1347)) | — | Inventory keeps unsupported hosts and affected providers visible | — |
 
@@ -320,6 +337,16 @@ changes). `permission-catalog.ts` → none (codecs don't mark points).
 | 2.5a | Mark `identity-source@1` isolatable in the catalog. This triggers the drain to the isolated form and retires the full-access grants. Note from #1458 (1.3c): an extra-manifest pin admitted in process under its full-access grant (#1371) keeps that tier while the grant stays live, so retirement must cover its `execution.provider.unsupported:identity-source@1` forcing key too (until then such a pin stays in process after the point becomes isolatable). | P2.2 evidence | high | Claude |
 | 2.5b | Mark push, trigger-source, context, counter, directory, web-search and file-preview isolatable, one commit per point. | P2.1/P2.3 fixture evidence per point | high | Claude |
 
+### Wave 2.7: ramp profiles and baseline (end of phase 2)
+
+Moved from 4.1e (maintainer decision 2026-12-08). It starts once C2 (2.1a, 2.1b, 2.2a, 2.2b, 2.2f)
+is on `main`, and runs beside the 2.5 marks (disjoint files). **Shared files:** the testing
+package's test list → 2.7a.
+
+| Task | Deliverable | Files | Tests | Risk | Executor |
+| --- | --- | --- | --- | --- | --- |
+| 2.7a | **`capacity` and `scale` harness profiles (spec §8) and the baseline run.** <ul><li>A ramp mode in `isolation-load`: load rises in steps (5 min steady each, then a 3% burst step) per workload mix (the §1 reference mix plus model-, channel- and connector-heavy ×3 mixes) until a §1 budget is missed; it reports the last passing step as the sustainable load.</li><li>The report: sustainable concurrent calls and streams, invocations/s, callbacks/s, lanes, memory per lane and per node, kernel CPU, PostgreSQL backends, the members under the 2% / 3% model, and the host description (vCPU, GiB, PostgreSQL and Redis sizes, versions).</li><li>`capacity`: one replica on one host. `scale`: N replicas on N hosts (N = 2, 3), the same ramp for the reference mix, then 30 min steady at the sustainable load with a burst, a rolling upgrade, a revision cutover, a revocation timed on every replica, an epoch outage and a heavy principal and org; it computes the ratio to N × the `capacity` result.</li><li>The declared and refused `full` profile (`profiles/full.ts`) is removed; `capacity` and `scale` replace it.</li><li>**Baseline (advisory):** one `capacity` run per mix on a reference-class host and one `scale` run on 2 and 3 hosts where they exist, against `main`, started from the harness CLI (the manual workflows are 4.1f). The results and host description are posted on #1519. A §1 budget miss or a scaling ratio below 0.8 becomes a fix task scheduled before phase 3; it is not a gate failure.</li><li>Until 4.2a/4.2b, the model- and channel-heavy mixes drive the tool-shaped fixtures `isolation-load-model` and `isolation-load-channel`; those tasks move the fixtures onto their codecs for the 4.3 runs.</li></ul> | `packages/testing/src/isolation-load/ramp.ts`, `profiles/capacity.ts`, `profiles/scale.ts`, `profiles/index.ts`, remove `profiles/full.ts`, the report writer | Small-scale self-test of both profiles on one machine (ramp stops at an injected budget miss; the ratio and the members mapping are computed right) | high | Claude (operator for the baseline: maintainer) |
+
 ## Phase 3: egress, HTTP, connectors and the multiplexer
 
 ### Wave 3.1
@@ -360,15 +387,16 @@ changes). `docs/deploy/**` → 3.2f.
 ### Wave 4.1
 
 **Shared files:** test lists → 4.1a. `config/schema.ts` and `docs/config.md` → 4.1b.
+`permission-catalog.ts` and the SDK API report → 4.1c.
 
 | Task | Deliverable | Files | Tests | Risk | Executor |
 | --- | --- | --- | --- | --- | --- |
 | 4.1a | **Stream coalescing and batched credit (C4).** One frame per 16 ms or 8 KiB, with early flushes; credit in 64 KiB / 64-event batches; lossless. | `isolated/child-streams.ts`, `rpc.ts` credit paths | Lossless order and usage; ≤ 5% throughput loss | high | Claude |
 | 4.1b | **Pooled `auto` groups.** Kernel-computed eligibility, per-invocation binding, per-org fence, recycle on revision revoke. | `lane-groups.ts`, new `isolated/pool-eligibility.ts`; config (owner) | An org-owned revision is never pooled; fence; recycle | high | Claude |
-| 4.1c | **Fail-closed policy RPC.** Missing, revoked, late or malformed decisions deny; a 16 KiB inline ceiling; measure the no-op chain against 5 ms added p95. | `extensions/hooks.ts`, `codecs/hooks.ts` | Fail-closed per case; measurement recorded | high | Claude |
+| 4.1c | **Fail-closed policy RPC; isolated revisions register policy hooks** (decision 2026-12-08). <ul><li>Missing, revoked, late or malformed decisions deny; so do a lane that cannot be admitted, a lease that cannot be confirmed and a child that exits mid-decision. A 16 KiB inline ceiling; measure the no-op chain against 5 ms added p95.</li><li>`PERMISSION_REALM_FIT` puts `permissions.hooks.policy` in the isolated realm, and `assertIsolatedSection` stops refusing `policyHooks` (SDK changeset: the catalog is shared with plugin-tools). As with a mark task, a live full-access grant that only this key forced moves to pending review, and an administrator approves the isolated placement once.</li><li>The same PR replaces the policy-hook half of the AGENTS.md **Extensions** rule ("only in-process revisions … register policy hooks or model providers") and the writing-extensions skill's rules section: an isolated revision registers policy hooks, and the codec fails closed.</li></ul> | `extensions/hooks.ts`, `codecs/hooks.ts`, `isolated/admission.ts`, `permission-catalog.ts` (owner), SDK API report (owner), `AGENTS.md`, `.agents/skills/writing-extensions/SKILL.md` | Fail-closed per case, from an isolated fixture that registers a policy hook; the realm decision places a policy-hook-only revision isolated; measurement recorded | high | Claude |
 | 4.1d | **Rolling upgrade readiness and drains (§5).** <ul><li>A new replica reports ready only after prewarming from the demand record.</li><li>A draining replica cancels leftover work after `drainSeconds` with a typed `draining` error.</li><li>Revision drains on the generation fence.</li></ul> | `extensions/lifecycle.ts`, `start` readiness probe, `isolated/demand.ts` (from 2.x) | Readiness waits for prewarm; `draining` typing; no capacity dip in the harness upgrade run | high | Claude |
-| 4.1e | **`capacity` and `scale` harness profiles (spec §8).** <ul><li>A ramp mode in `isolation-load`: load rises in steps (5 min steady each, then a 3% burst step) per workload mix (the §1 reference mix plus model-, channel- and connector-heavy ×3 mixes) until a §1 budget is missed; it reports the last passing step as the sustainable load.</li><li>The report: sustainable concurrent calls and streams, invocations/s, callbacks/s, lanes, memory per lane and per node, kernel CPU, PostgreSQL backends, the members under the 2% / 3% model, and the host description (vCPU, GiB, PostgreSQL and Redis sizes, versions).</li><li>`capacity`: one replica on one host. `scale`: N replicas on N hosts (N = 2, 3), the same ramp for the reference mix, then 30 min steady at the sustainable load with a burst, a rolling upgrade, a revision cutover, a revocation timed on every replica, an epoch outage and a heavy principal and org; it computes the ratio to N × the `capacity` result.</li></ul> | `packages/testing/src/isolation-load/ramp.ts`, `profiles/capacity.ts`, `profiles/scale.ts`, the report writer | Small-scale self-test of both profiles on one machine (ramp stops at an injected budget miss; the ratio and the members mapping are computed right) | high | Claude |
-| 4.1f | The `capacity` and `scale` workflows, `docs/deploy/isolation-capacity.md` (the reference class, how to run the profiles, the sizing table layout and the sizing method with the 100k + 4 × 5k and 4 × 5k worked examples), plus the §7 alert examples. | `.github/workflows/isolation-load-capacity.yml`, `.github/workflows/isolation-load-scale.yml`, `docs/deploy/isolation-capacity.md`, `docs/deploy/alerts/*.yaml` | Workflow lint | normal | Codex |
+| 4.1e | Moved to 2.7a (maintainer decision 2026-12-08). | — | — | — | — |
+| 4.1f | The `capacity` and `scale` workflows (running 2.7a's profiles), `docs/deploy/isolation-capacity.md` (the reference class, how to run the profiles, the sizing table layout and the sizing method with the 100k + 4 × 5k and 4 × 5k worked examples), plus the §7 alert examples. | `.github/workflows/isolation-load-capacity.yml`, `.github/workflows/isolation-load-scale.yml`, `docs/deploy/isolation-capacity.md`, `docs/deploy/alerts/*.yaml` | Workflow lint | normal | Codex |
 
 ### Wave 4.2: stream and device protocols
 
@@ -376,8 +404,8 @@ changes). `docs/deploy/**` → 3.2f.
 
 | Task | Deliverable | Files | Tests | Risk | Executor |
 | --- | --- | --- | --- | --- | --- |
-| 4.2a | **`model-provider@2` over RPC.** Train: SDK rc → model plugins → core (not marked). | `codecs/model-provider.ts`, `models/**` adapter, SDK types | Conformance in isolation (test config); deadlines; media; replay | high | Claude |
-| 4.2b | **`channel@1` over RPC.** Train as above. | `codecs/channel.ts`, `channels/**` adapter, SDK types | Callback reuse refused; gateway lease; dual-replica | high | Claude |
+| 4.2a | **`model-provider@2` over RPC.** Train: SDK rc → model plugins → core (not marked). <ul><li>A stream without a terminal status, a malformed or out-of-order delta, a missed deadline or a lost lane ends the call with a typed model error, never a partial success.</li><li>The harness fixture `isolation-load-model` becomes a model provider on this codec, so the 4.3 runs measure it.</li><li>The same PR replaces the model-provider half of the AGENTS.md **Extensions** rule and the writing-extensions skill's rules section (decision 2026-12-08): an isolated revision registers a model provider once the point is marked (4.4a).</li></ul> | `codecs/model-provider.ts`, `models/**` adapter, SDK types, `packages/testing/fixtures/extensions/isolation-load-model`, `AGENTS.md`, `.agents/skills/writing-extensions/SKILL.md` | Conformance in isolation (test config); deadlines; media; replay; each fault case is a typed model error | high | Claude |
+| 4.2b | **`channel@1` over RPC.** Train as above. The harness fixture `isolation-load-channel` becomes a channel on this codec. | `codecs/channel.ts`, `channels/**` adapter, SDK types, `packages/testing/fixtures/extensions/isolation-load-channel` | Callback reuse refused; gateway lease; dual-replica | high | Claude |
 | 4.2c | **Device controls and dial-in.** Async `onClose`, async `requestSiteAccess`. | `codecs/device-controls.ts`, `devices/dial-in/**` | Handoff and approval preserved; no machine credential | high | Claude |
 | 4.2d | **Saturation views (§7).** Per-org saturation in the admin console from `extension_usage`. | admin capacity page (`apps/web/src/app/(app)/admin/**`), kernel read route + Platform operation | Super admin only; role-gated | normal | Codex (UI), Claude (route review) |
 
@@ -389,7 +417,7 @@ The gate is derived from hardware. Reference class: 4 vCPU / 16 GiB per kernel a
 
 | Task | Deliverable | Risk | Executor |
 | --- | --- | --- | --- |
-| 4.3a | **Single-node capacity.** A `capacity` run on one reference-class host for each workload mix: ramp until a §1 budget is missed; record the sustainable concurrent calls and streams, lanes, memory per lane and the members that maps to under the 2% / 3% model (the smaller is the rating). Lanes and memory per lane within 20% of §4, or §4 updated in the same PR; zero `overloaded` rejections at the sustainable load. If the warm path misses 5 ms below the §1 planning load, the profile decides the next step; the budget changes only by maintainer ruling. | high | Claude (operator: maintainer) |
+| 4.3a | **Single-node capacity.** A `capacity` run on one reference-class host for each workload mix (the model and channel mixes on the 4.2a/4.2b codecs): ramp until a §1 budget is missed; record the sustainable concurrent calls and streams, lanes, memory per lane and the members that maps to under the 2% / 3% model (the smaller is the rating). Lanes and memory per lane within 20% of §4, or §4 updated in the same PR; zero `overloaded` rejections at the sustainable load. If the warm path misses 5 ms below the §1 planning load, the profile decides the next step; the budget changes only by maintainer ruling. | high | Claude (operator: maintainer) |
 | 4.3b | **Linear scaling.** A `scale` run on 2 and on 3 reference-class hosts: sustainable load ≥ 0.8 × N × the 4.3a result for the reference mix. At that load: revocation ≤ 5 s after commit on every replica, the epoch fence through an epoch outage, fair queuing (a heavy principal or org raises others' p95 by at most 20%), every §1 latency budget, zero `overloaded` rejections, and no capacity dip across the rolling upgrade and the revision cutover. | high | Claude (operator: maintainer) |
 | 4.3c | **Sizing table and extrapolation.** Publish the 4.3a/4.3b results in `docs/deploy/isolation-capacity.md`: members per vCPU and per GiB per mix, the scaling ratios, and the PostgreSQL and Redis sizes used; size the reference large deployment (one 100k org plus four 5k orgs) and a 4 × 5k deployment from it as "N hosts of class X". | normal | Claude |
 | 4.3d | *Optional:* a literal run at 100k members, only when a customer needs that size and provides the environment; its result is added to the table as a validation row. Not part of the gate. | normal | Claude (operator: customer environment) |
@@ -444,4 +472,7 @@ The gate is derived from hardware. Reference class: 4 vCPU / 16 GiB per kernel a
 
 - None by this plan itself. The implementation tasks apply the rules named in the two specs, and
   task 1.4h writes those AGENTS.md changes.
+- **Extensions** (decision 2026-12-08): "only in-process revisions (server full access granted)
+  register policy hooks or model providers" is replaced by registration from isolation with
+  fail-closed codecs, in the PRs of 4.1c (policy hooks) and 4.2a (model providers).
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
