@@ -142,8 +142,8 @@ describe.skipIf(isolationSkip !== null)(
                 source: "file",
                 ref: name,
               });
-              await grantPackageRevision(app, archive.bytes, { host: "available" });
               await ops.install(name, review.sha256, null);
+              await grantPackageRevision(app, archive.bytes, { host: "available" });
               await ops.enable(name, null);
             }
           });
