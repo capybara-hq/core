@@ -230,7 +230,7 @@ describe("(app) 页面模板", () => {
       `${zh.path.admin.root}/${zh.capabilityEntry.hub}/${zh.capabilityEntry.models}/missing-provider`,
     );
     expect(
-      within(path).getByRole("link", { name: zh.path.admin.models }).getAttribute("href"),
+      within(path).getByRole("link", { name: zh.capabilityEntry.models }).getAttribute("href"),
     ).toBe("/admin/capabilities/models");
   });
 
