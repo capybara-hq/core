@@ -1,5 +1,11 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.69
+
+### Patch Changes
+
+- 05f923e: Add an opt-in full-screen compact dialog for reviewing high-impact actions.
+
 ## 0.2.0-rc.68
 
 ### Patch Changes

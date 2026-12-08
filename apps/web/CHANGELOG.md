@@ -1,5 +1,12 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.185
+
+### Patch Changes
+
+- Updated dependencies [05f923e]
+  - @capybara-hq/design@0.2.0-rc.69
+
 ## 0.1.0-rc.184
 
 ### Minor Changes
