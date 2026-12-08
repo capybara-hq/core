@@ -256,8 +256,7 @@ async function createDefaultAgent(extra: Record<string, unknown> = {}): Promise<
   return (res.json() as { agent: { id: string } }).agent.id;
 }
 
-async function askedQuestion(convId: string, text: string) {
-  await postMessage(reqA, orgId, convId, text);
+async function waitForQuestion(convId: string) {
   const ev = (await waitForEvent(
     db,
     convId,
@@ -265,7 +264,12 @@ async function askedQuestion(convId: string, text: string) {
     10_000,
     "question_asked",
   )) as Extract<ConversationEvent, { type: "question_asked" }>;
-  const runId = ev.runId as string;
+  if (ev.runId === null) throw new Error("Expected a question tied to the run");
+  await waitForWaitingRun(ev.runId);
+  return { runId: ev.runId, questionId: ev.payload.questionId, event: ev };
+}
+
+async function waitForWaitingRun(runId: string) {
   await waitFor(
     async () =>
       (await db.selectFrom("runs").select("status").where("id", "=", runId).executeTakeFirst())
@@ -273,7 +277,6 @@ async function askedQuestion(convId: string, text: string) {
     10_000,
     "run waiting",
   );
-  return { runId, questionId: ev.payload.questionId, event: ev };
 }
 
 const answer = (r: Req, id: string, body: Record<string, unknown>) =>
@@ -287,7 +290,8 @@ describe("AskUserQuestion 端到端", () => {
   it("an agent with nothing turned off: every builtin that can run here and no unavailable reminder; a question suspends, another replica's answer resumes", async () => {
     const agentId = await createDefaultAgent();
     const convId = await createConv(reqA, orgId, agentId);
-    const { runId, questionId, event } = await askedQuestion(convId, ASK);
+    await postMessage(reqA, orgId, convId, ASK);
+    const { runId, questionId, event } = await waitForQuestion(convId);
     expect(event.payload.form.fields.map((f) => f.key)).toEqual(["q0"]);
 
     // 网页读取输入请求（发起人）
@@ -381,7 +385,8 @@ describe("AskUserQuestion 端到端", () => {
   it("非发起人回答 → 403，读取 → 403；别的组织的路径 → 404", async () => {
     const agentId = await createDefaultAgent();
     const convId = await createConv(reqA, orgId, agentId);
-    const { questionId } = await askedQuestion(convId, ASK);
+    await postMessage(reqA, orgId, convId, ASK);
+    const { questionId } = await waitForQuestion(convId);
     const other = await accountsFor(db).createLocal({
       login: "other",
       password: PW,
@@ -412,7 +417,8 @@ describe("AskUserQuestion 端到端", () => {
     await waitForTerminal(db, convId, 1);
   });
 
-  it("插件工具 input_required → 用户经另一副本提交 → 插件拿到 ctx.resume 继续", async () => {
+  it("resumes a plugin input request answered through the other replica", async () => {
+    const toolKey = "plugin__mem-connector__ask";
     const en = await reqA({
       method: "PUT",
       url: `/api/v1/orgs/${orgId}/extensions/mem-connector`,
@@ -421,12 +427,29 @@ describe("AskUserQuestion 端到端", () => {
     expect(en.statusCode, en.body).toBe(200);
     const agentId = await createDefaultAgent({
       disabledTools: onlyBuiltins([{ kind: "plugin", plugin: "mem-connector", name: "ask" }]),
+      // Exercise the input request independently of the short-lived silent-tool grant.
+      toolPolicies: { [toolKey]: "ask" },
     });
     const convId = await createConv(reqA, orgId, agentId);
-    const { questionId } = await askedQuestion(
+    await postMessage(reqA, orgId, convId, `tool:${toolKey}:{"rounds":1}`);
+    const approval = await waitForEvent(
+      db,
       convId,
-      'tool:plugin__mem-connector__ask:{"rounds":1}',
+      (e) => e.type === "approval_requested" && e.payload.toolKey === toolKey,
     );
+    if (approval.type !== "approval_requested" || approval.runId === null) {
+      throw new Error("Expected an approval tied to the run");
+    }
+    await waitForWaitingRun(approval.runId);
+    const approved = await reqA({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/approvals/${approval.payload.approvalId}/decision`,
+      payload: { decision: "approve", scope: "once" },
+    });
+    expect(approved.statusCode, approved.body).toBe(200);
+
+    const { runId, questionId } = await waitForQuestion(convId);
+    expect(runId).toBe(approval.runId);
     const ok = await answer(reqB, questionId, { answer: { color: "blue" } });
     expect(ok.statusCode, ok.body).toBe(200);
     await waitForTerminal(db, convId, 1);
