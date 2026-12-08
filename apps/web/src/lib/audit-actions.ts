@@ -104,6 +104,7 @@ export const AUDIT_ACTION_KEYS: Readonly<Record<string, string>> = {
   "connector.created": "connectorCreated",
   "connector.credential.cleared": "connectorCredentialCleared",
   "connector.credential.set": "connectorCredentialSet",
+  "connector.credential.delegated": "connectorCredentialDelegated",
   "connector.deleted": "connectorDeleted",
   "connector.git_push_policy_changed": "connectorGitPushPolicyChanged",
   "connector.guide_confirmed": "connectorGuideConfirmed",

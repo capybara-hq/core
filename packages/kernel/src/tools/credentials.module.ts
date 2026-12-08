@@ -1,4 +1,5 @@
 import { Module } from "@nestjs/common";
+import { ExtensionRegistryModule } from "../extensions/registry.js";
 import { Credentials } from "./credentials.js";
 
 /**
@@ -7,6 +8,7 @@ import { Credentials } from "./credentials.js";
  * without importing `ToolsModule` (whose tool code imports `GitModule`). `ToolsModule` re-exports it.
  */
 @Module({
+  imports: [ExtensionRegistryModule],
   providers: [Credentials],
   exports: [Credentials],
 })

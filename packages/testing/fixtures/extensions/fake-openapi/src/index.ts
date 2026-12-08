@@ -263,6 +263,14 @@ export default defineExtension({
   name: "fake-openapi",
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
+  permissions: {
+    personalCredentials: {
+      purpose: {
+        en: "Exercise OpenAPI requests for the acting member.",
+        zh: "验证以当前成员身份发出的 OpenAPI 请求。",
+      },
+    },
+  },
   provides: [
     {
       value: CONNECTOR_EXTENSION_POINT,

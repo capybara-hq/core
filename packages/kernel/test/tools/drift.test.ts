@@ -769,7 +769,7 @@ describe("手动刷新走同一逻辑", () => {
 });
 
 describe("个人凭据型连接器", () => {
-  it("用最近写入凭据的现任成员的凭据；没有任何成员凭据 → 跳过并记日志", async () => {
+  it("skips unattended drift without choosing a member's linked credential", async () => {
     const req = await session("owner");
     const orgId = await createOrg(req);
     memState().servers.mine = {
@@ -782,22 +782,15 @@ describe("个人凭据型连接器", () => {
       auth: { type: "bearer", ownership: "personal" },
       credential: { token: "alice-token-123456" },
     });
-    // 创建者的个人凭据可用
     memState().servers.mine?.tools.push({
       name: "you",
       description: "You.",
       inputSchema: { type: "object" },
     });
-    const r = await checkDrift(orgId, app.id);
-    expect(r).toMatchObject({ status: "checked", changes: { added: ["you"] } });
-
-    // 没有成员凭据 → 跳过
-    await req({
-      method: "DELETE",
-      url: `/api/v1/orgs/${orgId}/connectors/${app.id}/credentials/me`,
-    });
+    const opened = memState().opened;
     const skipped = await checkDrift(orgId, app.id);
     expect(skipped).toEqual({ status: "skipped", reason: "no_credential" });
+    expect(memState().opened).toBe(opened);
   });
 });
 

@@ -6,12 +6,23 @@ import { z } from "zod";
 import { createSecrets, type Keyring } from "../ctx/secrets.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
+import { ExtensionRegistry } from "../extensions/registry.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER, KEYRING, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { canonicalJson } from "./canonical-json.js";
 import { type SetupNeed, setupNeed } from "./connector-setup.js";
+import {
+  auditPersonalUse,
+  confirmConnectorDelegate,
+  confirmPersonalActor,
+  oauthAudience,
+  type PersonalCredentialUse,
+  staticCredentialAudience,
+  verifyPersonalDestination,
+} from "./oauth/delegated-use.js";
 import { oauthHttpOptions } from "./oauth/discovery.js";
 import {
   basicClientAuth,
@@ -80,12 +91,22 @@ export class CredentialMissing extends ApiError {
   constructor(
     readonly connectorId: string,
     readonly ownership: Ownership,
+    code:
+      | "credential.missing"
+      | "credential.reconnect_required"
+      | "oauth.reconnect_required" = "credential.missing",
   ) {
     super(
-      "credential.missing",
-      `No credential configured for connector ${connectorId} (${ownership})`,
+      code,
+      code !== "credential.missing"
+        ? "Reconnect the connector to approve the current credential destination"
+        : `No credential configured for connector ${connectorId} (${ownership})`,
     );
     this.name = "CredentialMissing";
+  }
+
+  get reconnect(): boolean {
+    return this.code !== "credential.missing";
   }
 }
 
@@ -186,6 +207,7 @@ export class Credentials {
     @Inject(KernelConfigService) config: Pick<KernelConfigService, "get">,
     @Inject(LockService) locks: Pick<LockService, "lease" | "releaseIf" | "renew">,
     @Inject(REDIS) redis: Pick<Redis, "exists">,
+    @Inject(ExtensionRegistry) private readonly extensions?: ExtensionRegistry,
   ) {
     const store: OAuthStore = {
       readClient: (orgId, connectorId) => this.oauthClient(orgId, connectorId),
@@ -333,7 +355,21 @@ export class Credentials {
     value: StaticSecret,
   ): Promise<void> {
     this.validate(auth, owner, value);
-    await this.secrets().set(orgId, keyOf(connectorId, owner), JSON.stringify(value));
+    let bound: StaticSecret & { audience?: string } = value;
+    if (owner.kind === "user") {
+      const row = await this.db.db
+        .selectFrom("connectors")
+        .select(["endpoint", "git_hosts"])
+        .where("org_id", "=", orgId)
+        .where("id", "=", connectorId)
+        .where("deleted_at", "is", null)
+        .executeTakeFirst();
+      if (!row) throw new ApiError("connector.not_found", "Connector not found");
+      const endpoint = { endpoint: row.endpoint, gitHosts: row.git_hosts };
+      const audience = staticCredentialAudience(endpoint, auth);
+      bound = { ...value, audience };
+    }
+    await this.secrets().set(orgId, keyOf(connectorId, owner), JSON.stringify(bound));
   }
 
   async clear(orgId: string, connectorId: string, owner: CredentialOwner): Promise<void> {
@@ -390,23 +426,6 @@ export class Credentials {
   /** 删除某账号在该组织所有连接器上的个人凭据，见 {@link clearAccountCredentials}。 */
   async clearAccount(orgId: string, accountId: string): Promise<number> {
     return clearAccountCredentials(this.db.db, orgId, accountId);
-  }
-
-  /**
-   * 持有该连接器个人凭据的**现任成员**（不解密），按凭据最近写入时间倒序（保存静态凭据、OAuth 连接与刷新 token
-   * 都会更新写入时间），最多 `limit` 个。漂移检查用它挑个人凭据型连接器的凭据。
-   */
-  async personalHolders(orgId: string, connectorId: string, limit: number): Promise<string[]> {
-    const prefix = userKey(connectorId, "x").slice(0, -1);
-    const rows = await sql<{ account_id: string }>`
-      SELECT m.account_id FROM capybara.secrets s
-      JOIN capybara.memberships m
-        ON m.org_id = s.org_id AND m.account_id = substr(s.key, ${prefix.length + 1})
-      WHERE s.namespace = ${NAMESPACE} AND s.org_id = ${orgId}
-        AND left(s.key, ${prefix.length}) = ${prefix}
-      ORDER BY s.updated_at DESC, m.account_id
-      LIMIT ${limit}`.execute(this.db.db);
-    return rows.rows.map((r) => r.account_id);
   }
 
   /**
@@ -592,26 +611,102 @@ export class Credentials {
     return row !== undefined;
   }
 
+  private async personalUse(
+    orgId: string,
+    connectorId: string,
+    auth: ConnectorAuth,
+    owner: CredentialOwner,
+    use: PersonalCredentialUse | undefined,
+  ) {
+    if (owner.kind === "org") return undefined;
+    if (!use)
+      throw new ApiError("forbidden", "Personal credentials require a kernel-bound operation");
+    await confirmPersonalActor(this.db.db, orgId, owner.accountId);
+    const endpoint = await verifyPersonalDestination(this.db.db, orgId, connectorId, auth, use);
+    const delegate =
+      use.operation !== "git"
+        ? await confirmConnectorDelegate(this.db.db, this.extensions, orgId, use.connector)
+        : undefined;
+    const client = auth.type === "oauth_code" ? await this.oauthClient(orgId, connectorId) : null;
+    if (auth.type === "oauth_code" && !client) throw new CredentialMissing(connectorId, "org");
+    return {
+      audience: client ? { endpoint, binding: oauthAudience(endpoint, client) } : undefined,
+      staticAudience: staticCredentialAudience(endpoint, auth),
+      finish: async () => {
+        await confirmPersonalActor(this.db.db, orgId, owner.accountId);
+        const current = await verifyPersonalDestination(this.db.db, orgId, connectorId, auth, use);
+        if (canonicalJson(current) !== canonicalJson(endpoint)) {
+          throw new ApiError("oauth.audience_mismatch", "The credential destination changed");
+        }
+        if (client) {
+          const currentClient = await this.oauthClient(orgId, connectorId);
+          if (
+            !currentClient ||
+            oauthAudience(current, currentClient) !== oauthAudience(endpoint, client)
+          ) {
+            throw new CredentialMissing(connectorId, "personal", "oauth.reconnect_required");
+          }
+        }
+        if (use.operation !== "git") {
+          await confirmConnectorDelegate(this.db.db, this.extensions, orgId, use.connector);
+        }
+        await auditPersonalUse(
+          this.db.db,
+          orgId,
+          owner.accountId,
+          connectorId,
+          use.operation,
+          delegate,
+        );
+      },
+    };
+  }
+
+  /** A credential submitted by the acting person for this single setup request. */
+  async setupInjection(
+    orgId: string,
+    accountId: string,
+    connector: Extract<PersonalCredentialUse, { endpoint: unknown }>["connector"],
+    connectorId: string | undefined,
+    auth: ConnectorAuth,
+    secret: StaticSecret,
+  ): Promise<AuthInjection> {
+    if (auth.type !== "none" && auth.ownership === "personal") {
+      await confirmPersonalActor(this.db.db, orgId, accountId);
+      const delegate = await confirmConnectorDelegate(
+        this.db.db,
+        this.extensions,
+        orgId,
+        connector,
+      );
+      await auditPersonalUse(this.db.db, orgId, accountId, connectorId, "setup", delegate);
+    }
+    return this.injectionFor(connectorId ?? "preview", auth, secret);
+  }
+
   /** 返回本次请求要注入的头 / 查询参数；缺凭据抛 CredentialMissing。 */
   async injection(
     orgId: string,
     connectorId: string,
     auth: ConnectorAuth,
     accountId: string,
+    use?: PersonalCredentialUse,
   ): Promise<AuthInjection> {
     if (auth.type === "none") return { headers: {} };
     await this.requireClient(orgId, connectorId, auth);
     const owner = ownerOf(auth, accountId);
+    const personal = await this.personalUse(orgId, connectorId, auth, owner, use);
     if (isOAuth(auth)) {
       const token = await this.oauthCall(connectorId, auth, () =>
-        this.oauth().accessToken(orgId, connectorId, auth, owner),
+        this.oauth().accessToken(orgId, connectorId, auth, owner, personal?.audience),
       );
+      await personal?.finish();
       return this.injectionFor(connectorId, auth, { token });
     }
     const missing = () => new CredentialMissing(connectorId, auth.ownership);
     const raw = await this.secrets().get(orgId, keyOf(connectorId, owner));
     if (raw === null) throw missing();
-    let value: StaticSecret;
+    let value: StaticSecret & { audience?: string };
     try {
       value = JSON.parse(raw);
     } catch {
@@ -619,7 +714,12 @@ export class Credentials {
       this.log.warn("credential payload is corrupted", { connectorId });
       throw missing();
     }
-    return this.injectionFor(connectorId, auth, value);
+    if (personal && value?.audience !== personal.staticAudience) {
+      throw new CredentialMissing(connectorId, "personal", "credential.reconnect_required");
+    }
+    const injection = this.injectionFor(connectorId, auth, value);
+    await personal?.finish();
+    return injection;
   }
 
   /**
@@ -632,12 +732,15 @@ export class Credentials {
     auth: ConnectorAuth,
     accountId: string,
     stale?: AuthInjection,
+    use?: PersonalCredentialUse,
   ): Promise<void> {
     if (!isOAuth(auth)) return;
     const header = stale?.headers.Authorization;
     const token = header?.startsWith("Bearer ") ? header.slice("Bearer ".length) : undefined;
+    const owner = ownerOf(auth, accountId);
+    const personal = await this.personalUse(orgId, connectorId, auth, owner, use);
     await this.oauthCall(connectorId, auth, () =>
-      this.oauth().forceRefresh(orgId, connectorId, auth, ownerOf(auth, accountId), token),
+      this.oauth().forceRefresh(orgId, connectorId, auth, owner, token, personal?.audience),
     );
   }
 
@@ -657,17 +760,25 @@ export class Credentials {
     auth: ConnectorAuth,
     accountId: string,
     username: string,
+    host?: string,
   ): Promise<string> {
     if (auth.type === "none" || auth.type === "headers") {
       throw new Error(`credentials: auth type ${auth.type} cannot authenticate git`);
     }
     await this.requireClient(orgId, connectorId, auth);
     const owner = ownerOf(auth, accountId);
+    const personal = await this.personalUse(
+      orgId,
+      connectorId,
+      auth,
+      owner,
+      host === undefined ? undefined : { operation: "git", destination: { host, username } },
+    );
     let user = username;
     let password: string;
     if (isOAuth(auth)) {
       password = await this.oauthCall(connectorId, auth, () =>
-        this.oauth().accessToken(orgId, connectorId, auth, owner),
+        this.oauth().accessToken(orgId, connectorId, auth, owner, personal?.audience),
       );
     } else {
       const missing = () => new CredentialMissing(connectorId, auth.ownership);
@@ -679,8 +790,12 @@ export class Credentials {
         token: unknown;
         username: unknown;
         password: unknown;
+        audience: string;
       }> | null;
       if (value === null || typeof value !== "object") throw missing();
+      if (personal && value.audience !== personal.staticAudience) {
+        throw new CredentialMissing(connectorId, "personal", "credential.reconnect_required");
+      }
       if (auth.type === "basic") {
         if (typeof value.username !== "string" || typeof value.password !== "string") {
           throw missing();
@@ -694,6 +809,7 @@ export class Credentials {
     }
     const header = `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
     this.log.addOrgSecrets(injectionSecrets({ headers: { Authorization: header } }));
+    await personal?.finish();
     return header;
   }
 
@@ -709,6 +825,7 @@ export class Credentials {
     auth: ConnectorAuth,
     accountId: string,
     stale: string,
+    destination?: Extract<PersonalCredentialUse, { operation: "git" }>["destination"],
   ): Promise<void> {
     if (!isOAuth(auth)) return;
     let token: string | undefined;
@@ -717,8 +834,16 @@ export class Credentials {
       const colon = decoded.indexOf(":");
       if (colon >= 0) token = decoded.slice(colon + 1);
     }
+    const owner = ownerOf(auth, accountId);
+    const personal = await this.personalUse(
+      orgId,
+      connectorId,
+      auth,
+      owner,
+      destination && { operation: "git", destination },
+    );
     await this.oauthCall(connectorId, auth, () =>
-      this.oauth().forceRefresh(orgId, connectorId, auth, ownerOf(auth, accountId), token),
+      this.oauth().forceRefresh(orgId, connectorId, auth, owner, token, personal?.audience),
     );
   }
 
@@ -735,6 +860,7 @@ export class Credentials {
         throw new CredentialMissing(
           connectorId,
           e.owner.kind === "user" ? "personal" : auth.ownership,
+          e.audienceChanged ? "oauth.reconnect_required" : "credential.missing",
         );
       }
       throw e;

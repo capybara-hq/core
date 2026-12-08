@@ -4,6 +4,7 @@ import {
   CtxReadError,
   PEOPLE_GET_MAX,
   PEOPLE_SEARCH_MAX,
+  type PeopleField,
   type PersonView,
   type SubjectConversation,
   type SubjectConversationState,
@@ -117,7 +118,12 @@ export class PluginReadsService {
   }
 
   /** The given accounts that are members of the org (others dropped). */
-  async peopleGet(plugin: string, orgId: string, accountIds: string[]): Promise<PersonView[]> {
+  async peopleGet(
+    plugin: string,
+    orgId: string,
+    accountIds: string[],
+    fields: readonly PeopleField[],
+  ): Promise<PersonView[]> {
     if (!Array.isArray(accountIds) || accountIds.some((i) => typeof i !== "string"))
       throw new CtxReadError("invalid_args", "accountIds must be a list of strings");
     if (accountIds.length > PEOPLE_GET_MAX)
@@ -128,12 +134,12 @@ export class PluginReadsService {
     const rows = await this.kdb.db
       .selectFrom("memberships")
       .innerJoin("accounts", "accounts.id", "memberships.account_id")
-      .select((eb) => [
-        "accounts.id",
-        "accounts.display_name",
-        "accounts.status",
-        ...avatarColumns(eb, "accounts", "account"),
-      ])
+      .select("accounts.id")
+      .$if(fields.includes("name"), (q) => q.select("accounts.display_name"))
+      .$if(fields.includes("active"), (q) => q.select("accounts.status"))
+      .$if(fields.includes("avatar"), (q) =>
+        q.select((eb) => avatarColumns(eb, "accounts", "account")),
+      )
       .where("memberships.org_id", "=", orgId)
       .where("memberships.account_id", "in", ids)
       .execute();
@@ -144,9 +150,9 @@ export class PluginReadsService {
       return [
         {
           id: r.id,
-          name: r.display_name,
-          avatar: avatarValue(personAvatarUrl(r, "account", r.id)),
-          active: r.status === "active",
+          ...(r.display_name !== undefined && { name: r.display_name }),
+          ...(r.status !== undefined && { active: r.status === "active" }),
+          ...projectAvatar(r),
         },
       ];
     });
@@ -158,7 +164,8 @@ export class PluginReadsService {
     orgId: string,
     query: string,
     limit: number | undefined,
-  ): Promise<Pick<PersonView, "id" | "name" | "avatar">[]> {
+    avatar: boolean,
+  ): Promise<(Pick<PersonView, "id" | "avatar"> & { name: string })[]> {
     if (typeof query !== "string") throw new CtxReadError("invalid_args", "query must be a string");
     if (limit !== undefined && (typeof limit !== "number" || !Number.isFinite(limit)))
       throw new CtxReadError("invalid_args", "limit must be a number");
@@ -168,11 +175,8 @@ export class PluginReadsService {
     let sel = this.kdb.db
       .selectFrom("memberships")
       .innerJoin("accounts", "accounts.id", "memberships.account_id")
-      .select((eb) => [
-        "accounts.id",
-        "accounts.display_name",
-        ...avatarColumns(eb, "accounts", "account"),
-      ])
+      .select(["accounts.id", "accounts.display_name"])
+      .$if(avatar, (q) => q.select((eb) => avatarColumns(eb, "accounts", "account")))
       .where("memberships.org_id", "=", orgId)
       .where("accounts.status", "=", "active");
     if (q !== "")
@@ -187,13 +191,23 @@ export class PluginReadsService {
     return rows.map((r) => ({
       id: r.id,
       name: r.display_name,
-      avatar: avatarValue(personAvatarUrl(r, "account", r.id)),
+      ...projectAvatar(r),
     }));
   }
 }
 
 const avatarValue = (src: string | null): AvatarValue =>
   src === null ? null : { kind: "image", src };
+
+function projectAvatar(
+  row: { id: string } & Partial<Parameters<typeof personAvatarUrl<"account">>[0]>,
+): Pick<PersonView, "avatar"> {
+  const { id, account_avatar, account_sso_avatar_url } = row;
+  if (account_avatar === undefined || account_sso_avatar_url === undefined) return {};
+  return {
+    avatar: avatarValue(personAvatarUrl({ account_avatar, account_sso_avatar_url }, "account", id)),
+  };
+}
 
 /**
  * An agent's avatar for a page, the same mapping as the web's `avatarValue`: a preset stays one, a

@@ -16,6 +16,7 @@ import { createKeyring } from "../../../src/ctx/secrets.js";
 import { kernelDb } from "../../../src/db/kernel-schema.js";
 import { migrate } from "../../../src/db/migrator.js";
 import { createDb } from "../../../src/db/pool.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { LockService } from "../../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../../src/log.js";
 import {
@@ -23,6 +24,15 @@ import {
   CredentialMissing,
   type Credentials,
 } from "../../../src/tools/credentials.js";
+import { oauthAudience } from "../../../src/tools/oauth/delegated-use.js";
+import type { OAuthClientRecord } from "../../../src/tools/oauth/tokens.js";
+import {
+  seedCredentialActors,
+  seedCredentialConnector,
+  testGitAudience,
+  testGitUse,
+} from "../../helpers/personal-credentials.js";
+import { gate } from "../../helpers/runs.js";
 import { credentialsFor } from "../../helpers/tools.js";
 
 /**
@@ -36,6 +46,7 @@ let rdc: TestContainer;
 // biome-ignore lint/suspicious/noExplicitAny: 测试库无表结构类型
 const pools: Kysely<any>[] = [];
 const redises: Redis[] = [];
+let fixtures: ReturnType<typeof kernelDb>;
 const ring = createKeyring(randomBytes(32), []);
 const lines: string[] = [];
 const stops: (() => Promise<void>)[] = [];
@@ -57,6 +68,10 @@ beforeAll(async () => {
     schema: "capybara",
     dir: fileURLToPath(new URL("../../../src/migrations", import.meta.url)),
   });
+  const pool = createDb(pgc.url, 2);
+  pools.push(pool);
+  fixtures = kernelDb(pool);
+  await seedCredentialActors(fixtures, ORG, [ACCOUNT]);
 });
 
 afterEach(async () => {
@@ -122,12 +137,14 @@ async function issueTokens(as: FakeOAuthServer) {
 
 async function seed(creds: Credentials, as: FakeOAuthServer, connectorId: string) {
   const t = await issueTokens(as);
-  await creds.setOAuthClient(ORG, connectorId, {
+  await seedCredentialConnector(fixtures, ORG, connectorId, AUTH);
+  const client: OAuthClientRecord = {
     clientId: pub.clientId,
     authMethod: "none",
     authorizationEndpoint: `${as.issuer}/authorize`,
     tokenEndpoint: `${as.issuer}/token`,
-  });
+  };
+  await creds.setOAuthClient(ORG, connectorId, client);
   await creds.setOAuthTokens(
     ORG,
     connectorId,
@@ -137,10 +154,16 @@ async function seed(creds: Credentials, as: FakeOAuthServer, connectorId: string
       refresh_token: t.refresh_token,
       expires_at: Date.now() + t.expires_in * 1000,
       token_type: "Bearer",
+      audience: oauthAudience(testGitAudience, client),
     },
   );
   return t;
 }
+
+const injection = (creds: Credentials, id: string) =>
+  withOrgScope(ORG, () => creds.injection(ORG, id, AUTH, ACCOUNT, testGitUse));
+const unauthorized = (creds: Credentials, id: string, stale: { headers: Record<string, string> }) =>
+  withOrgScope(ORG, () => creds.onUnauthorized(ORG, id, AUTH, ACCOUNT, stale, testGitUse));
 
 const refreshes = (as: FakeOAuthServer) =>
   as.tokenRequests.filter((r) => r.grantType === "refresh_token");
@@ -157,8 +180,8 @@ describe("OAuth 刷新加锁（双副本）", () => {
     const all = await Promise.all(
       Array.from({ length: 10 }, async (_, i) => {
         const c = i % 2 === 0 ? a : b;
-        await c.onUnauthorized(ORG, "app_lock_1", AUTH, ACCOUNT, stale);
-        return c.injection(ORG, "app_lock_1", AUTH, ACCOUNT);
+        await unauthorized(c, "app_lock_1", stale);
+        return injection(c, "app_lock_1");
       }),
     );
     expect(refreshes(as)).toHaveLength(1);
@@ -172,7 +195,7 @@ describe("OAuth 刷新加锁（双副本）", () => {
     expect(await redises[0]?.keys("capk:oauth-refresh:*")).toEqual([]);
 
     // 已经过期的旧 token 再报 401（另一个请求迟到）：重读到的已是新 token，不再刷新
-    await b.onUnauthorized(ORG, "app_lock_1", AUTH, ACCOUNT, stale);
+    await unauthorized(b, "app_lock_1", stale);
     expect(refreshes(as)).toHaveLength(1);
   });
 
@@ -183,7 +206,7 @@ describe("OAuth 刷新加锁（双副本）", () => {
     const t = await seed(a, as, "app_lock_2");
     as.revokeRefreshTokens();
     const stale = { headers: { Authorization: `Bearer ${t.access_token}` } };
-    const err = await a.onUnauthorized(ORG, "app_lock_2", AUTH, ACCOUNT, stale).catch((e) => e);
+    const err = await unauthorized(a, "app_lock_2", stale).catch((e) => e);
     expect(err).toBeInstanceOf(CredentialMissing);
     expect((err as CredentialMissing).ownership).toBe("personal");
     expect(await a.status(ORG, "app_lock_2", AUTH, ACCOUNT)).toBe("missing");
@@ -205,43 +228,55 @@ describe("OAuth 刷新加锁（双副本）", () => {
     ];
     for (const [status, body] of cases) {
       as.failTokenRequests(1, status, body);
-      const err = await a.onUnauthorized(ORG, "app_lock_5", AUTH, ACCOUNT, stale).catch((e) => e);
+      const err = await unauthorized(a, "app_lock_5", stale).catch((e) => e);
       expect(err, `${status} ${JSON.stringify(body)}`).toBeInstanceOf(ToolError);
       expect((err as ToolError).kind).toBe("unavailable");
       expect(await a.status(ORG, "app_lock_5", AUTH, ACCOUNT)).toBe("connected");
     }
     // 之后授权服务器恢复：照常刷新成功
-    await a.onUnauthorized(ORG, "app_lock_5", AUTH, ACCOUNT, stale);
+    await unauthorized(a, "app_lock_5", stale);
     expect(refreshes(as).at(-1)?.status).toBe(200);
   });
 
-  it("围栏：refresh 被拒期间另一个刷新者已写入新 token → 不删，直接用新的", async () => {
-    const as = await startFakeOAuthServer({ clients: [pub], tokenDelayMs: 400 });
+  it("preserves a replacement token written by another refresher before an invalid grant", async () => {
+    const started = gate();
+    const release = gate();
+    const as = await startFakeOAuthServer({
+      clients: [pub],
+      beforeRefresh: () => {
+        started.open();
+        return release.promise;
+      },
+    });
     stops.push(() => as.stop());
     const a = replica();
     const t = await seed(a, as, "app_lock_6");
     as.revokeRefreshTokens();
     const stale = { headers: { Authorization: `Bearer ${t.access_token}` } };
     const fresh = await issueTokens(as);
-    const pending = a.onUnauthorized(ORG, "app_lock_6", AUTH, ACCOUNT, stale);
-    // 模拟锁过期后另一个副本刷新成功并写入（在这次 refresh 请求返回 invalid_grant 之前）
-    // fixed: the fake server records a token request only after its 400 ms delay, so the only
-    // marker that the refresh is in flight is the delay itself (no hook to observe it)
-    await new Promise((r) => setTimeout(r, 150));
-    await a.setOAuthTokens(
-      ORG,
-      "app_lock_6",
-      { kind: "user", accountId: ACCOUNT },
-      {
-        access_token: fresh.access_token,
-        refresh_token: fresh.refresh_token,
-        expires_at: Date.now() + 3_600_000,
-        token_type: "Bearer",
-      },
-    );
+    const client = await a.oauthClient(ORG, "app_lock_6");
+    if (!client) throw new Error("Expected the OAuth client");
+    const pending = unauthorized(a, "app_lock_6", stale);
+    try {
+      await Promise.race([started.promise, pending]);
+      await a.setOAuthTokens(
+        ORG,
+        "app_lock_6",
+        { kind: "user", accountId: ACCOUNT },
+        {
+          access_token: fresh.access_token,
+          refresh_token: fresh.refresh_token,
+          expires_at: Date.now() + 3_600_000,
+          token_type: "Bearer",
+          audience: oauthAudience(testGitAudience, client),
+        },
+      );
+    } finally {
+      release.open();
+    }
     await pending;
     expect(refreshes(as).map((r) => r.status)).toEqual([400]);
-    const inj = await a.injection(ORG, "app_lock_6", AUTH, ACCOUNT);
+    const inj = await injection(a, "app_lock_6");
     expect(inj.headers.Authorization).toBe(`Bearer ${fresh.access_token}`);
   });
 
@@ -251,7 +286,7 @@ describe("OAuth 刷新加锁（双副本）", () => {
     const t = await seed(a, as, "app_lock_3");
     await as.stop();
     const stale = { headers: { Authorization: `Bearer ${t.access_token}` } };
-    const err = await a.onUnauthorized(ORG, "app_lock_3", AUTH, ACCOUNT, stale).catch((e) => e);
+    const err = await unauthorized(a, "app_lock_3", stale).catch((e) => e);
     expect(err).toBeInstanceOf(ToolError);
     expect((err as ToolError).kind).toBe("unavailable");
     expect(await a.status(ORG, "app_lock_3", AUTH, ACCOUNT)).toBe("connected");
@@ -264,7 +299,7 @@ describe("OAuth 刷新加锁（双副本）", () => {
     const log = createLogger("info", { write: (l) => own.push(l) });
     const a = replica(log);
     const t = await seed(a, as, "app_lock_4");
-    const inj = await a.injection(ORG, "app_lock_4", AUTH, ACCOUNT);
+    const inj = await injection(a, "app_lock_4");
     expect(refreshes(as)).toHaveLength(1);
     expect(inj.headers.Authorization).not.toBe(`Bearer ${t.access_token}`);
     log.warn("probe", { values: as.issuedSecrets() });

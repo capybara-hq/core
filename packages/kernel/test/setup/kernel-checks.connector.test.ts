@@ -22,6 +22,7 @@ import {
 } from "../catalog/org-env.js";
 import { mcpTemplate, templateFiles } from "../catalog/packages.js";
 import { accountsFor } from "../helpers/identity.js";
+import { seedCredentialConnector } from "../helpers/personal-credentials.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { PW, type Req, session } from "../helpers/runs.js";
 
@@ -425,6 +426,10 @@ describe("T10 trust review follow-ups", () => {
     const user = "svc user";
     const pass = "p@ss/word+0123";
     await inOrg(async () => {
+      await seedCredentialConnector(env.db, env.orgId, id, {
+        type: "bearer",
+        ownership: "personal",
+      });
       await credentials().setStatic(
         env.orgId,
         id,
@@ -456,7 +461,14 @@ describe("T10 trust review follow-ups", () => {
         expect(secrets, v).toContain(v);
       }
     } finally {
-      await inOrg(() => credentials().clearConnector(env.orgId, id));
+      await inOrg(async () => {
+        await credentials().clearConnector(env.orgId, id);
+        await env.db
+          .deleteFrom("connectors")
+          .where("org_id", "=", env.orgId)
+          .where("id", "=", id)
+          .execute();
+      });
     }
   });
 });

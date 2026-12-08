@@ -175,7 +175,6 @@ async function connector(
     useForGit?: boolean;
     createdAt?: Date;
     status?: "active" | "disabled";
-    deleted?: boolean;
     org?: string;
   } = {},
 ): Promise<string> {
@@ -195,7 +194,6 @@ async function connector(
       use_for_git: o.useForGit ?? false,
       ...(o.createdAt && { created_at: o.createdAt }),
       ...(o.status && { status: o.status }),
-      ...(o.deleted && { deleted_at: new Date() }),
     })
     .execute();
   return id;
@@ -259,8 +257,13 @@ describe("sourcesFor", () => {
 
     await db.updateTable("connectors").set({ status: "disabled" }).where("id", "=", c).execute();
     expect(await sourcesFor(orgId, aliceId)).toEqual([]);
-    const gone = await connector(PERSONAL, { deleted: true });
+    const gone = await connector(PERSONAL);
     await personalToken(gone, aliceId, "ghp_alice_000000004");
+    await db
+      .updateTable("connectors")
+      .set({ deleted_at: new Date() })
+      .where("id", "=", gone)
+      .execute();
     const none = await connector(PERSONAL, { hosts: null });
     await personalToken(none, aliceId, "ghp_alice_000000005");
     const headers = await connector({ type: "headers", ownership: "personal", names: ["X-T"] });

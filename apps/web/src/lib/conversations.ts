@@ -440,7 +440,7 @@ type EventBody =
     }
   | {
       type: "connection_required";
-      payload: { step: number; callId: string; appId: string; appName: string };
+      payload: { step: number; callId: string; appId: string; appName: string; reconnect?: true };
     }
   | {
       type: "approval_requested";

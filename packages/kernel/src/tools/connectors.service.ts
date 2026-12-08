@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
   type AuthHint,
-  type AuthInjection,
   type ConnectorOperation,
   connectorToolKey,
   type GitSource,
@@ -778,13 +777,20 @@ export class ConnectorsService {
         orgId,
         input.connector,
         endpoint,
-        async () => {
+        async (connector) => {
           if (auth.type === "none") return { headers: {} };
           if (oauth?.tokens) {
             return this.credentials.injectionFor(id, auth, { token: oauth.tokens.access_token });
           }
           if (!secret) throw new CredentialMissing(id, auth.ownership);
-          return this.credentials.injectionFor(id, auth, secret);
+          return this.credentials.setupInjection(
+            orgId,
+            actorAccountId,
+            connector,
+            id,
+            auth,
+            secret,
+          );
         },
         { slug },
       );
@@ -1237,7 +1243,11 @@ export class ConnectorsService {
    * connector's English explanation (redacted by the injected credentials) or the error class name.
    * `customConnectors: deny` -> `catalog.custom_disabled`.
    */
-  async preview(orgId: string, input: PreviewConnectorInput): Promise<ConnectorPreview> {
+  async preview(
+    orgId: string,
+    input: PreviewConnectorInput,
+    actorAccountId?: string,
+  ): Promise<ConnectorPreview> {
     // 部署禁止组织自建连接器时也不替组织去连任意端点（目录安装不走预览）
     await assertCustomAllowed(this.db, "customConnectors");
     await this.assertKindAvailable(orgId, input.connector);
@@ -1255,7 +1265,7 @@ export class ConnectorsService {
     // check the credential shape before any outbound call
     const auth = input.auth;
     const credential = input.credential ?? undefined;
-    let inject: (() => Promise<AuthInjection>) | undefined;
+    let inject: Parameters<ToolDrift["listTools"]>[3] | undefined;
     let oauthClient = false;
     if (auth === undefined) {
       if (credential !== undefined && credential !== null) {
@@ -1273,7 +1283,20 @@ export class ConnectorsService {
           auth.ownership === "org" ? { kind: "org" } : { kind: "user", accountId: "preview" };
         this.credentials.validate(auth, owner, credential);
         const secret = credential;
-        inject = async () => this.credentials.injectionFor("preview", auth, secret);
+        inject = async (delegate) => {
+          if (auth.ownership === "org")
+            return this.credentials.injectionFor("preview", auth, secret);
+          if (actorAccountId === undefined)
+            throw new ApiError("forbidden", "Personal preview requires an acting account");
+          return this.credentials.setupInjection(
+            orgId,
+            actorAccountId,
+            delegate,
+            undefined,
+            auth,
+            secret,
+          );
+        };
       }
     } else if (auth.type === "oauth_client" && credential !== undefined && credential !== null) {
       oauthClient = true;
@@ -2230,9 +2253,19 @@ export class ConnectorsService {
       orgId,
       app.connector,
       app.endpoint,
-      () => this.credentials.injection(orgId, connectorId, auth, actorAccountId),
+      (connector) =>
+        this.credentials.injection(orgId, connectorId, auth, actorAccountId, {
+          operation: "catalog",
+          connector,
+          endpoint: app.endpoint,
+        }),
       { connectorId },
-      (last) => this.credentials.onUnauthorized(orgId, connectorId, auth, actorAccountId, last),
+      (last, connector) =>
+        this.credentials.onUnauthorized(orgId, connectorId, auth, actorAccountId, last, {
+          operation: "catalog",
+          connector,
+          endpoint: app.endpoint,
+        }),
     );
     const { rows, issues } = snapshot(app.slug, specs, resources);
 
@@ -2323,9 +2356,19 @@ export class ConnectorsService {
         orgId,
         app.connector,
         app.endpoint,
-        () => this.credentials.injection(orgId, connectorId, auth, as),
+        (connector) =>
+          this.credentials.injection(orgId, connectorId, auth, as, {
+            operation: "catalog",
+            connector,
+            endpoint: app.endpoint,
+          }),
         { connectorId, job: CONNECTOR_TOOLS_JOB },
-        (last) => this.credentials.onUnauthorized(orgId, connectorId, auth, as, last),
+        (last, connector) =>
+          this.credentials.onUnauthorized(orgId, connectorId, auth, as, last, {
+            operation: "catalog",
+            connector,
+            endpoint: app.endpoint,
+          }),
       );
     } catch (e) {
       if (e instanceof CredentialMissing) return "skipped";

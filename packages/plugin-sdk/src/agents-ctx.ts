@@ -109,14 +109,14 @@ export interface ConversationsCtx {
 /** A member as {@link PeopleCtx.get} returns it: no email or other profile field. */
 export interface PersonView {
   id: string;
-  name: string;
-  avatar: AvatarValue;
-  /** False once the account is disabled (it is still a member until removed). */
-  active: boolean;
+  name?: string;
+  avatar?: AvatarValue;
+  /** False once the account is disabled. Present only with a reviewed active-status grant. */
+  active?: boolean;
 }
 
 /**
- * `ctx.people` (requires `permissions.people: { read: true }`): members of the org only.
+ * `ctx.people` reads opaque member IDs. Other properties require individually reviewed fields.
  */
 export interface PeopleCtx {
   /**
@@ -125,7 +125,7 @@ export interface PeopleCtx {
    */
   get(args: { orgId: string; accountIds: string[] }): Promise<PersonView[]>;
   /**
-   * Active members whose display name contains `query` (case-insensitive), by name; an empty
+   * Requires the reviewed name and active fields. Matches active members by display name. An empty
    * `query` returns active members up to the limit. `limit` defaults to 20 and is clamped to
    * {@link PEOPLE_SEARCH_MAX}.
    */
@@ -133,7 +133,7 @@ export interface PeopleCtx {
     orgId: string;
     query: string;
     limit?: number;
-  }): Promise<Pick<PersonView, "id" | "name" | "avatar">[]>;
+  }): Promise<(Pick<PersonView, "id" | "avatar"> & { name: string })[]>;
 }
 
 /** Why a read of `ctx.agents`, `ctx.conversations` or `ctx.people` was refused. */

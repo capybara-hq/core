@@ -1,5 +1,6 @@
 import {
   type AuthInjection,
+  type Connector,
   connectorToolKey,
   TOOL_TITLE_MAX,
   type ToolAnnotations,
@@ -23,7 +24,7 @@ import type { KernelLogger } from "../log.js";
 import { firstOrgOwner } from "../orgs/org-owner.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { HIDDEN_FORMAT_RE } from "../text.js";
-import { type ConnectorAuth, CredentialMissing, Credentials, isOAuth } from "./credentials.js";
+import { type ConnectorAuth, CredentialMissing, Credentials } from "./credentials.js";
 import { toolKeyIssue } from "./naming.js";
 import { redactDeep, redactorFor } from "./redact.js";
 import { canonicalJson, policyFromAnnotations, specHash, ToolRegistry } from "./registry.js";
@@ -59,9 +60,6 @@ export const listChangedJobId = (connectorId: string, now = Date.now()): string 
 /** 周期扫描投递的检查：jobId 按连接器与扫描周期桶去重（同一周期内重复扫描只检查一次）。 */
 export const driftScanJobId = (connectorId: string, bucket: number): string =>
   `drift-${connectorId}-scan-${bucket}`;
-
-/** 个人凭据型连接器：最多依次尝试几个成员的凭据。 */
-export const PERSONAL_CANDIDATES = 3;
 
 export type DriftTrigger = "schedule" | "list_changed";
 
@@ -270,10 +268,7 @@ export class ToolDrift {
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(ToolRegistry) private readonly registry: Pick<ToolRegistry, "findEnabledConnector">,
     @Inject(Credentials)
-    private readonly credentials: Pick<
-      Credentials,
-      "injection" | "onUnauthorized" | "personalHolders"
-    >,
+    private readonly credentials: Pick<Credentials, "injection" | "onUnauthorized">,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     /** The maintenance queue's producer (`drift-connector` jobs). */
@@ -296,11 +291,14 @@ export class ToolDrift {
     orgId: string,
     connector: string,
     endpoint: unknown,
-    auth: () => Promise<AuthInjection>,
+    auth: (connector: Connector) => Promise<AuthInjection>,
     /** Extra log fields (the org id is added from `orgId`). */
     logCtx: Record<string, unknown>,
     /** 收到 401：OAuth 连接器在刷新锁内刷新（参数为最后一次注入的鉴权）。 */
-    onUnauthorized: (last: AuthInjection | undefined) => Promise<void> = async () => {},
+    onUnauthorized: (
+      last: AuthInjection | undefined,
+      connector: Connector,
+    ) => Promise<void> = async () => {},
   ): Promise<{ specs: unknown; resources: boolean }> {
     const c = await this.registry.findEnabledConnector(orgId, connector);
     if (!c) {
@@ -312,7 +310,7 @@ export class ToolDrift {
     const signal = AbortSignal.timeout(this.config.get().tools.timeoutMs);
     const injected: AuthInjection[] = [];
     const tracked = async () => {
-      const inj = await auth();
+      const inj = await auth(c);
       injected.push(inj);
       return inj;
     };
@@ -322,7 +320,7 @@ export class ToolDrift {
       session = await c.open({
         endpoint,
         auth: tracked,
-        onUnauthorized: () => onUnauthorized(injected.at(-1)),
+        onUnauthorized: () => onUnauthorized(injected.at(-1), c),
         signal,
         orgId,
       });
@@ -530,14 +528,7 @@ export class ToolDrift {
     return { added: added.sort(), changed: changed.sort(), removed: removed.sort() };
   }
 
-  /**
-   * 后台检查一个连接器（维护队列的 worker 上执行，没有发起人）：拉工具清单 → 比对写入 → 有变化记审计
-   * `connector.tools_drifted`（detail 只有新增 / 变化 / 消失的个数与触发方式，不含定义与凭据）。
-   * 凭据：无需凭据 / 组织凭据型（含客户端凭据流）用组织凭据；个人凭据型（静态或 OAuth 授权码）依次尝试
-   * 至多 {@link PERSONAL_CANDIDATES} 个**现任成员**的个人凭据，按凭据最近写入时间倒序（连接 / 刷新 token
-   * 都会更新写入时间，即「最近连接成功的成员」优先），用第一个成功的；没有任何成员凭据 → 跳过并记日志。
-   * 连不上 / 都失败 → 跳过（不改快照，下个周期或下次通知再查）。
-   */
+  /** Reconciles an unattended tool listing. Personal credentials require an acting account. */
   async check(
     orgId: string,
     connectorId: string,
@@ -572,44 +563,27 @@ export class ToolDrift {
       return { status: "skipped", reason: "no_connector" };
     }
     const auth = app.auth as ConnectorAuth;
-    const personal = auth.type !== "none" && !isOAuth(auth) && auth.ownership === "personal";
-    const personalOAuth = auth.type === "oauth_code";
-    // an org credential needs an account id only nominally: the creator, else the org's owner
-    const orgActor = async () => app.created_by ?? (await firstOrgOwner(this.db.db, orgId));
-    const accounts =
-      personal || personalOAuth
-        ? await this.credentials.personalHolders(orgId, connectorId, PERSONAL_CANDIDATES)
-        : [await orgActor()].filter((a): a is string => a !== undefined);
-    if (accounts.length === 0) {
-      log.info("tool drift check skipped: no member credential", { orgId, connectorId });
+    if (auth.type !== "none" && auth.ownership === "personal") {
       return { status: "skipped", reason: "no_credential" };
     }
-
-    let listed: { specs: unknown; resources: boolean } | undefined;
-    let reason: "no_credential" | "connect_failed" = "no_credential";
-    for (const accountId of accounts) {
-      try {
-        listed = await this.listTools(
-          orgId,
-          app.connector,
-          app.endpoint,
-          () => this.credentials.injection(orgId, connectorId, auth, accountId),
-          { connectorId, trigger },
-          (last) => this.credentials.onUnauthorized(orgId, connectorId, auth, accountId, last),
-        );
-        break;
-      } catch (e) {
-        if (e instanceof CredentialMissing) continue;
-        if (e instanceof ApiError) {
-          reason = "connect_failed";
-          continue;
-        }
-        throw e;
-      }
-    }
-    if (!listed) {
-      log.warn("tool drift check skipped: could not list tools", { orgId, connectorId, reason });
-      return { status: "skipped", reason };
+    // Org credentials need an account only for the shared call interface.
+    const accountId = app.created_by ?? (await firstOrgOwner(this.db.db, orgId));
+    if (accountId === undefined) return { status: "skipped", reason: "no_credential" };
+    let listed: { specs: unknown; resources: boolean };
+    try {
+      listed = await this.listTools(
+        orgId,
+        app.connector,
+        app.endpoint,
+        () => this.credentials.injection(orgId, connectorId, auth, accountId),
+        { connectorId, trigger },
+        (last) => this.credentials.onUnauthorized(orgId, connectorId, auth, accountId, last),
+      );
+    } catch (e) {
+      if (e instanceof CredentialMissing) return { status: "skipped", reason: "no_credential" };
+      if (!(e instanceof ApiError)) throw e;
+      log.warn("tool drift check skipped: could not list tools", { orgId, connectorId });
+      return { status: "skipped", reason: "connect_failed" };
     }
     const { rows } = snapshot(app.slug, listed.specs, listed.resources);
 

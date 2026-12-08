@@ -9,6 +9,7 @@ import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { connectorReady, connectorSetup } from "../../src/tools/connector-setup.js";
 import {
@@ -19,6 +20,11 @@ import {
   type StaticAuth,
   type StaticSecret,
 } from "../../src/tools/credentials.js";
+import {
+  seedCredentialActors,
+  seedCredentialConnector,
+  testGitUse,
+} from "../helpers/personal-credentials.js";
 import { credentialsFor } from "../helpers/tools.js";
 
 let box: Awaited<ReturnType<typeof startTestPostgres>>;
@@ -40,12 +46,28 @@ beforeAll(async () => {
     dir: fileURLToPath(new URL("../../src/migrations", import.meta.url)),
   });
   raw = createDb(box.url, 5);
-  creds = credentialsFor(kernelDb(raw), ring, log);
+  const db = kernelDb(raw);
+  creds = credentialsFor(db, ring, log);
+  await seedCredentialActors(db, ORG, ["u1", "u2", "u9"]);
+  for (const id of ["app_p", "app_nothing", "app_c", "app_s2"]) {
+    await seedCredentialConnector(db, ORG, id, { type: "bearer", ownership: "personal" });
+  }
 });
 afterAll(async () => {
   await raw.destroy();
   await box.stop();
 });
+
+const personalInjection = (connectorId: string, accountId: string) =>
+  withOrgScope(ORG, () =>
+    creds.injection(
+      ORG,
+      connectorId,
+      { type: "bearer", ownership: "personal" },
+      accountId,
+      testGitUse,
+    ),
+  );
 
 const org = { kind: "org" } as const;
 const user = (accountId: string) => ({ kind: "user", accountId }) as const;
@@ -124,33 +146,46 @@ describe("Credentials 静态认证注入", () => {
   it("个人凭据互相隔离，org 凭据不被个人连接器读取", async () => {
     const auth = { type: "bearer", ownership: "personal" } as const;
     await creds.setStatic(ORG, "app_p", auth, user("u1"), { token: "personal-token-u1-xxxx" });
-    expect((await creds.injection(ORG, "app_p", auth, "u1")).headers.Authorization).toBe(
+    expect((await personalInjection("app_p", "u1")).headers.Authorization).toBe(
       "Bearer personal-token-u1-xxxx",
     );
-    await expect(creds.injection(ORG, "app_p", auth, "u2")).rejects.toBeInstanceOf(
-      CredentialMissing,
-    );
+    await expect(personalInjection("app_p", "u2")).rejects.toBeInstanceOf(CredentialMissing);
     expect(await creds.status(ORG, "app_p", auth, "u1")).toBe("connected");
     expect(await creds.status(ORG, "app_p", auth, "u2")).toBe("missing");
     // org 凭据存在也不能顶替个人
     await creds.setStatic(ORG, "app_p", { type: "bearer", ownership: "org" }, org, {
       token: "org-token-yyyyyyyyyy",
     });
-    await expect(creds.injection(ORG, "app_p", auth, "u2")).rejects.toBeInstanceOf(
-      CredentialMissing,
-    );
+    await expect(personalInjection("app_p", "u2")).rejects.toBeInstanceOf(CredentialMissing);
   });
 
   it("缺凭据抛 CredentialMissing：带 connectorId 与归属，不带值", async () => {
-    const err = await creds
-      .injection(ORG, "app_nothing", { type: "bearer", ownership: "personal" }, "u9")
-      .catch((e) => e);
+    const err = await personalInjection("app_nothing", "u9").catch((e) => e);
     expect(err).toBeInstanceOf(CredentialMissing);
     expect(err).toBeInstanceOf(ApiError);
     expect(err.code).toBe("credential.missing");
     expect(err.connectorId).toBe("app_nothing");
     expect(err.ownership).toBe("personal");
     expect(err.message).toBe("No credential configured for connector app_nothing (personal)");
+  });
+
+  it("requires reconnecting a saved personal credential without a destination binding", async () => {
+    const { createSecrets } = await import("../../src/ctx/secrets.js");
+    const auth = { type: "bearer", ownership: "personal" } as const;
+    await createSecrets(raw, ring, "kernel").set(
+      ORG,
+      "credentials:app:app_nothing:user:u1",
+      JSON.stringify({ token: TOKEN }),
+    );
+    await expect(personalInjection("app_nothing", "u1")).rejects.toMatchObject({
+      code: "credential.reconnect_required",
+      reconnect: true,
+    });
+
+    await creds.setStatic(ORG, "app_nothing", auth, user("u1"), { token: TOKEN });
+    expect(await personalInjection("app_nothing", "u1")).toEqual({
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    });
   });
 
   it("clear 之后缺失", async () => {

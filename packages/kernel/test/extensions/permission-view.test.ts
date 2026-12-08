@@ -119,7 +119,7 @@ describe("permissionGroups", () => {
     });
     expect(groups.map((g) => g.category)).toEqual(["inbox", "agents", "conversations", "people"]);
     expect(groups.slice(1).every((g) => !g.sensitive)).toBe(true);
-    expect(groups[3]?.items).toEqual(["members' names and avatars"]);
+    expect(groups[3]?.items).toEqual(["opaque member IDs"]);
   });
 
   it("a secret field is prefixed like the config group", () => {

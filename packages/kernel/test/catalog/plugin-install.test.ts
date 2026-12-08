@@ -20,7 +20,7 @@ import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { SkillsService } from "../../src/skills/skills.service.js";
 import { usableSkills } from "../../src/skills/usable.js";
 import { ConnectorsService } from "../../src/tools/connectors.service.js";
-import { Credentials } from "../../src/tools/credentials.js";
+import { type ConnectorAuth, Credentials } from "../../src/tools/credentials.js";
 import { ToolDrift } from "../../src/tools/drift.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
@@ -1841,10 +1841,20 @@ describe("a template connector's editable endpoint after install", () => {
     expect(r.statusCode, r.body).toBe(200);
     // the member's token is never sent to the new url: they connect again (the connect card)
     expect((await memberView()).credential).toEqual({ ownership: "personal", status: "missing" });
+    const app = await env.db
+      .selectFrom("connectors")
+      .select(["connector", "endpoint", "auth"])
+      .where("org_id", "=", env.orgId)
+      .where("id", "=", pat)
+      .executeTakeFirstOrThrow();
+    const provider = env.k.app.get(ToolRegistry).findConnector(app.connector);
+    if (!provider) throw new Error("Expected the serving connector");
     const injected = await withOrgScope(env.orgId, () =>
-      env.k.app
-        .get(Credentials)
-        .injection(env.orgId, pat, { type: "bearer", ownership: "personal" }, env.memId),
+      env.k.app.get(Credentials).injection(env.orgId, pat, app.auth as ConnectorAuth, env.memId, {
+        operation: "tool",
+        connector: provider,
+        endpoint: app.endpoint,
+      }),
     ).then(
       () => "sent",
       (e: unknown) => (e as Error).name,

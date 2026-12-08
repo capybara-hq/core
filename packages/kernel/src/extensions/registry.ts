@@ -1,4 +1,5 @@
 import {
+  CONNECTOR_EXTENSION_POINT,
   EXTENSION_POINTS,
   type ExtensionManifest,
   type ExtensionPointRef,
@@ -55,6 +56,7 @@ const TRACKED_EXTENSION_POINTS: Record<string, TrackOptions> = {
 @Injectable()
 export class ExtensionRegistry {
   private readonly instances = new Map<string, ExtensionInstance>();
+  private readonly connectorInstances = new WeakMap<object, ExtensionInstance>();
   private readonly listeners = new Set<(name: string, change: ExtensionChange) => void>();
   private rev = 0;
   /** The config-declared extension names of this process (the startup config `extensions` list). */
@@ -95,6 +97,18 @@ export class ExtensionRegistry {
     return this.instances.get(name);
   }
 
+  /** Resolves the instance behind a kernel-held connector implementation while it still serves. */
+  servingConnectorInstance(connector: object): ExtensionInstance | undefined {
+    const instance = this.connectorInstances.get(connector);
+    if (
+      instance &&
+      this.current(instance.name) === instance &&
+      instance.provided.has(CONNECTOR_EXTENSION_POINT)
+    )
+      return instance;
+    return undefined;
+  }
+
   /**
    * An active extension's deployment config (validated against its manifest's schema, secrets
    * included), passed back as `config` when the kernel calls its extension points (such as the
@@ -124,19 +138,20 @@ export class ExtensionRegistry {
     for (const i of this.instances.values()) {
       for (const [cap, impl] of i.provided) {
         if (parseExtensionPoint(cap).name === extensionPointName) {
+          const bound =
+            tracked && typeof impl === "object" && impl !== null
+              ? trackCalls(impl, i.inflight, { ...tracked, keys: registrationKeys.provider(cap) })
+              : impl;
+          if (extensionPointName === "connector" && typeof bound === "object" && bound !== null) {
+            this.connectorInstances.set(bound, i);
+          }
           out.push({
             plugin: i.name,
             capability: cap,
             // provider calls the kernel consumes count in the instance's in-flight tracker:
             // drained on disable / upgrade and aborted at the limit (C17);
             // a revoked `provides:<point>` key aborts only this point's calls (plan task 1.5c)
-            impl:
-              tracked && typeof impl === "object" && impl !== null
-                ? trackCalls(impl, i.inflight, {
-                    ...tracked,
-                    keys: registrationKeys.provider(cap),
-                  })
-                : impl,
+            impl: bound,
             version: i.version,
             configHash: i.configHash,
             inflight: i.inflight.keyed(registrationKeys.provider(cap)),

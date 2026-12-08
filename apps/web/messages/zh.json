@@ -481,7 +481,12 @@
       "already_answered": "该问题已被回答、已跳过或已过期。"
     },
     "credential": {
-      "missing": "使用该连接器需要凭据。"
+      "missing": "使用该连接器需要凭据。",
+      "reconnect_required": "请在连接管理中重新连接该连接器，确认当前的访问目标。"
+    },
+    "oauth": {
+      "audience_mismatch": "该凭据绑定了其他访问目标。请检查连接设置。",
+      "reconnect_required": "请在连接管理中重新连接该连接器，确认当前的访问目标。"
     },
     "extension": {
       "not_found": "扩展未安装。",
@@ -2714,8 +2719,10 @@
     "title": "需要授权连接器",
     "status": "未连接",
     "description": "智能体使用 {connector} 前，需要先连接你的账号。",
+    "reconnectDescription": "请重新连接 {connector} 账号，确认当前的访问目标。",
     "action": "连接",
     "ended": "这次运行时 {connector} 尚未连接。连接后让智能体重试。",
+    "reconnectEnded": "{connector} 需要重新连接。请在连接管理中重新连接，再让智能体重试。",
     "result": {
       "connected": "连接器已连接，请让智能体重试。",
       "unknown": "无法完成该连接器的授权，请重试。",
@@ -3756,7 +3763,9 @@
       "inbox": "个人收件箱事项",
       "agents": "成员可用的智能体",
       "conversations": "自有主题的对话",
-      "people": "成员的姓名与头像",
+      "people": "不透明成员 ID",
+      "peopleFields": "成员身份字段",
+      "personalCredentials": "使用个人凭据",
       "privateEndpoints": "私有端点",
       "fullAccess": "完全访问"
     },
@@ -3778,6 +3787,8 @@
       "none": "没有声明任何权限。",
       "reason": {
         "silent_tool": "允许工具无需确认即可运行。",
+        "people_field": "读取审阅批准的组织成员身份字段。",
+        "personal_credential": "在批准的连接器上使用已关联的个人凭据执行操作。",
         "secrets": "可以访问敏感凭据",
         "public_routes": "这些路由不需要登录就能访问",
         "embed_routes": "嵌入页带令牌即可访问（成员身份由内核校验）",
@@ -5272,6 +5283,7 @@
         "connectorCreated": "创建了连接器",
         "connectorCredentialCleared": "清除了连接器凭据",
         "connectorCredentialSet": "设置了连接器凭据",
+        "connectorCredentialDelegated": "使用了个人连接器凭据",
         "connectorDeleted": "删除了连接器",
         "connectorGuideConfirmed": "确认了连接器配置步骤",
         "connectorGitPushPolicyChanged": "修改了连接器的 Git 推送策略",
@@ -6913,6 +6925,8 @@
           "permissions_agents": "智能体",
           "permissions_conversations": "会话",
           "permissions_people": "成员信息",
+          "permissions_people_fields": "成员身份字段",
+          "permissions_credentials_personal": "使用个人凭据",
           "migration_warnings": "数据库迁移警告",
           "permissions_fullaccess_rawegress": "不经代理的出站网络",
           "unknown": "无法识别的权限",

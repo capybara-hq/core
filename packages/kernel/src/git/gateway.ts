@@ -710,6 +710,7 @@ export class GitGateway {
         auth,
         binding.accountId,
         source.username,
+        target.host,
       );
     // a body is sent once (POST); a GET has none, so the 401 retry below never re-reads one
     let unsent = upstreamBody;
@@ -751,6 +752,7 @@ export class GitGateway {
           auth,
           binding.accountId,
           value,
+          { host: target.host, username: source.username },
         );
         value = await authorization();
         res = await send(value);
@@ -793,7 +795,10 @@ export class GitGateway {
       if (req.method === "POST") {
         // a refused POST credential is refreshed for the next command (no retry here)
         await this.credentials
-          .gitUnauthorized(binding.orgId, source.connectorId, auth, binding.accountId, value)
+          .gitUnauthorized(binding.orgId, source.connectorId, auth, binding.accountId, value, {
+            host: target.host,
+            username: source.username,
+          })
           .catch(() => {});
       }
       text(403, reconnect(target.host));

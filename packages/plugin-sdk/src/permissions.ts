@@ -24,6 +24,10 @@ import { TRIGGER_MAX_TYPES, TRIGGER_TYPE_RE } from "./triggers.js";
 import { UI_ICONS, UI_PAGE_FRAMES, UI_PAGE_NAVS, type UiContribution } from "./ui.js";
 import { isCompactForm, parseSlotRef, uiSlot } from "./ui-slots.js";
 
+/** Identity fields that require independent approval. */
+export const PEOPLE_FIELDS = ["name", "avatar", "active"] as const;
+export type PeopleField = (typeof PEOPLE_FIELDS)[number];
+
 /** Bilingual purpose text shown verbatim in permission review. */
 export interface PermissionPurpose {
   zh: string;
@@ -166,7 +170,9 @@ export interface ExtensionPermissions {
    */
   conversations?: { subjects: true };
   /** `ctx.people`: names and avatars of an org's members (never email or other profile fields). */
-  people?: { read: true };
+  people?: { read: true; fields?: PeopleField[] };
+  /** A connector provider may act with the linked personal credentials of the acting account. */
+  personalCredentials?: boolean;
 }
 
 /** The most services `permissions.deviceAccess.services` may list. */
@@ -248,6 +254,7 @@ export const PERMISSION_DECLARATION_KEYS = [
   "agents",
   "conversations",
   "people",
+  "personalCredentials",
 ] as const;
 const KEYS: ReadonlySet<string> = new Set(PERMISSION_DECLARATION_KEYS);
 const POLICY: ReadonlySet<string> = new Set(POLICY_HOOKS);
@@ -431,7 +438,6 @@ function validateNormalizedPermissions(
   for (const [k, flag] of [
     ["agents", "read"],
     ["conversations", "subjects"],
-    ["people", "read"],
   ] as const) {
     const v = p[k];
     if (
@@ -439,6 +445,27 @@ function validateNormalizedPermissions(
       (!isObj(v) || Object.keys(v).some((x) => x !== flag) || v[flag] !== true)
     )
       errs.push(`permissions.${k} must be { ${flag}: true }`);
+  }
+  const people = p.people;
+  if (people !== undefined) {
+    if (
+      !isObj(people) ||
+      people.read !== true ||
+      Object.keys(people).some((key) => key !== "read" && key !== "fields")
+    ) {
+      errs.push("permissions.people needs read: true and may declare fields");
+    } else if (people.fields !== undefined) {
+      const allowed = new Set<string>(PEOPLE_FIELDS);
+      for (const field of strList("permissions.people.fields", people.fields, errs)) {
+        if (!allowed.has(field)) errs.push(`permissions.people.fields does not accept "${field}"`);
+      }
+    }
+  }
+  if (p.personalCredentials !== undefined && typeof p.personalCredentials !== "boolean") {
+    errs.push("permissions.personalCredentials must be a boolean");
+  }
+  if (p.personalCredentials === true && !provides.includes("connector@1")) {
+    errs.push("permissions.personalCredentials requires provides connector@1");
   }
   const tools = p.tools === undefined ? [] : strList("permissions.tools", p.tools, errs);
   if (p.silentTools !== undefined) {

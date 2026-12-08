@@ -310,6 +310,7 @@ export interface ConnectItem {
   callId: string;
   connectorId: string;
   connectorName: string;
+  reconnect?: true;
   /** The run already ended (a card in the history no longer offers Connect). */
   closed: boolean;
 }
@@ -2376,6 +2377,7 @@ export function buildEventTimeline(
             callId: e.payload.callId,
             connectorId: e.payload.appId,
             connectorName: e.payload.appName,
+            ...(e.payload.reconnect && { reconnect: true as const }),
             closed: e.runId !== null && closedRuns.has(e.runId),
           },
         });

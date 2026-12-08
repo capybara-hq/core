@@ -46,7 +46,7 @@ import {
   MODEL_PROVIDER_EXTENSION_POINT_V2,
   OBJECT_STORE_EXTENSION_POINT,
   type ObjectStore,
-  PEOPLE_KEY,
+  PEOPLE_FIELD_KEY_PREFIX,
   type PeopleCtx,
   POLICY_HOOK_KEY_PREFIX,
   PRIVATE_ENDPOINT_KEY_PREFIX,
@@ -138,6 +138,7 @@ import { guardDb } from "./guard-db.js";
 import { createKv } from "./kv.js";
 import { createLock } from "./lock.js";
 import { createExtensionNet, type ExtensionNetServices, type KernelExtensionNet } from "./net.js";
+import { createPeopleContext } from "./people.js";
 import { createQueue } from "./queue.js";
 import { createScopedSecrets, createSecrets, type Keyring, type ScopedSecrets } from "./secrets.js";
 
@@ -339,6 +340,9 @@ type DispatchMode = "promise" | "sync" | "stream" | "infer";
 
 /** How the manifest declares a permission key, for an error the author can act on. */
 function declarationOf(key: string): string {
+  if (key.startsWith(PEOPLE_FIELD_KEY_PREFIX)) {
+    return `people.fields "${key.slice(PEOPLE_FIELD_KEY_PREFIX.length)}"`;
+  }
   if (key.startsWith(DEVICE_HOST_KEY_PREFIX)) {
     return `deviceAccess.hostServices "${key.slice(DEVICE_HOST_KEY_PREFIX.length)}"`;
   }
@@ -1656,28 +1660,15 @@ export function createExtensionContext(
         } satisfies ConversationsCtx)
       : undefined;
   const peopleApi: PeopleCtx | undefined = perms.people
-    ? ({
-        get: async (args) => {
-          await revoked(PEOPLE_KEY);
-          const a = readArgs(args);
-          const ids = a.accountIds;
-          if (!Array.isArray(ids))
-            throw new CtxReadError("invalid_args", "accountIds must be a list");
-          return withOrgScope(a.orgId, () => readsBackend().peopleGet(name, a.orgId, [...ids]));
+    ? createPeopleContext(name, perms.people.fields ?? [], readsBackend, {
+        require: async (key) => {
+          await revoked(key);
+          if (key.startsWith(PEOPLE_FIELD_KEY_PREFIX) && !lease?.confirmedAllows(key)) refuse(key);
         },
-        search: async (args) => {
-          await revoked(PEOPLE_KEY);
-          const a = readArgs(args);
-          return withOrgScope(a.orgId, () =>
-            readsBackend().peopleSearch(
-              name,
-              a.orgId,
-              a.query as string,
-              a.limit as number | undefined,
-            ),
-          );
-        },
-      } satisfies PeopleCtx)
+        allows: async (key) =>
+          lease !== undefined && (await lease.check(key)) && lease.confirmedAllows(key),
+        deny: (key) => refuse(key, key, "undeclared"),
+      })
     : undefined;
   // "METHOD path" -> the access the manifest declares for it (the approved manifest)
   const declaredRoutes = new Map<string, HttpAccess>(

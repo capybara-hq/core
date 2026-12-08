@@ -3,6 +3,7 @@ import { permissionKeys } from "./permission-catalog.js";
 import {
   type ExtensionPermissions,
   PERMISSION_PURPOSE_MAX_CHARS,
+  type PeopleField,
   type PermissionPurpose,
 } from "./permissions.js";
 
@@ -48,7 +49,7 @@ export interface ExtensionPermissionDeclarations
   triggers?: { emit: PermissionDeclaration<string>[] };
   dialIn?: WithPurpose<{ protocol: string }>;
   agents?: WithPurpose<{ read: true }>;
-  people?: WithPurpose<{ read: true }>;
+  people?: WithPurpose<{ read: true; fields?: PermissionDeclaration<PeopleField>[] }>;
   conversations?: WithPurpose<{ subjects: true }>;
 }
 
@@ -73,6 +74,7 @@ interface DeclaredFlags {
   bus?: PermissionFlagDeclaration;
   queue?: PermissionFlagDeclaration;
   outbox?: PermissionFlagDeclaration;
+  personalCredentials?: PermissionFlagDeclaration;
 }
 
 export type ExtensionPointDeclarations = PermissionDeclaration<ExtensionPointRef>[];
@@ -164,6 +166,7 @@ const LIST_PATHS = [
   ["deviceAccess", "services"],
   ["deviceAccess", "hostServices"],
   ["triggers", "emit"],
+  ["people", "fields"],
 ] as const;
 const FLAG_PATHS = [
   ["secrets"],
@@ -175,6 +178,7 @@ const FLAG_PATHS = [
   ["bus"],
   ["queue"],
   ["outbox"],
+  ["personalCredentials"],
   ["deviceAccess", "loopbackPorts"],
   ["deviceAccess", "siteAccess"],
 ] as const;
@@ -206,7 +210,7 @@ export function normalizePermissionDeclarations(input: unknown): {
   };
   if (!isPermissionRecord(input)) return { permissions: input, errors, annotated: false, purposes };
   const permissions = { ...input };
-  for (const field of ["ui", "deviceAccess", "triggers"]) {
+  for (const field of ["ui", "deviceAccess", "triggers", "people"]) {
     const value = permissions[field];
     if (isPermissionRecord(value)) permissions[field] = { ...value };
   }
@@ -266,7 +270,7 @@ export function normalizePermissionDeclarations(input: unknown): {
           continue;
         }
         target[name] = form === "flag" ? true : rest;
-        capture(target[name], purpose);
+        capture(field === "people" ? { read: rest.read } : target[name], purpose);
       }
     }
   }
