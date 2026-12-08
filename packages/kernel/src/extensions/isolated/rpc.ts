@@ -73,6 +73,10 @@ const DEFAULTS: RpcLimits = {
   writeBytes: 1024 * 1024,
 };
 
+/** Ceiling for the largest configured lane (256 unary calls plus 1,024 streams). */
+export const MAX_ISOLATED_RPC_IN_FLIGHT = 1_280;
+const CEILINGS: RpcLimits = { ...DEFAULTS, inFlight: MAX_ISOLATED_RPC_IN_FLIGHT };
+
 export type RpcHandler = (
   method: string,
   payload: unknown,
@@ -132,7 +136,7 @@ export class IsolatedRpcPeer {
   ) {
     this.limits = { ...DEFAULTS, ...options.limits };
     for (const key of Object.keys(DEFAULTS) as (keyof RpcLimits)[]) {
-      if (!isId(this.limits[key]) || this.limits[key] > DEFAULTS[key]) {
+      if (!isId(this.limits[key]) || this.limits[key] > CEILINGS[key]) {
         throw new IsolatedRpcError("invalid");
       }
     }

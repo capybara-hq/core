@@ -22,6 +22,7 @@ import type {
 import {
   IsolatedRpcError,
   IsolatedRpcPeer,
+  MAX_ISOLATED_RPC_IN_FLIGHT,
   RpcByteChunk,
   type RpcHandler,
 } from "../../src/extensions/isolated/rpc.js";
@@ -133,6 +134,7 @@ beforeEach(() => {
       finish = resolve;
     });
     const peer = new IsolatedRpcPeer(input, output, {
+      limits: { inFlight: MAX_ISOLATED_RPC_IN_FLIGHT },
       onClose: () => {
         live.delete(peer);
         finish();
@@ -1189,6 +1191,35 @@ describe("lane groups and classes", () => {
       await unary;
     }
   });
+  it("keeps more than 32 stream calls in flight on one stream lane", async () => {
+    const quota = new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      laneClass: "stream",
+      maxLanesPerGroup: 1,
+    }));
+    const lanes = supervisor(quota);
+    await lanes.register();
+    await lanes.invoke("run", [], org("a"));
+    const entered = gate();
+    const release = gate();
+    let count = 0;
+    handleInvocation = async () => {
+      if (++count === 40) entered.resolve();
+      await release.promise;
+    };
+    const calls = Promise.all(
+      Array.from({ length: 40 }, () => lanes.invoke("run", [], { ...org("a"), work: "stream" })),
+    );
+    try {
+      await Promise.race([entered.promise, calls]);
+      expect(count).toBe(40);
+      expect(created.filter(({ scope }) => scope === "org")).toHaveLength(1);
+    } finally {
+      release.resolve();
+      await calls;
+    }
+  });
+
   it("shares an org lane across roles and initializes a new child after reclaiming the slot", async () => {
     const quota = new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, servingLanes: 1 }));
     const lanes = supervisor(quota);
@@ -1307,22 +1338,22 @@ describe("lane groups and classes", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("charges lanes of overlapping revisions against the same class-sized burst", () => {
+  it("charges standard and stream lanes against the same class-sized frame burst", () => {
     vi.useFakeTimers({ toFake: ["performance"] });
     const quota = new IsolatedExtensionQuota();
-    const previous = quota.process("serving", "standard");
-    const next = quota.process("serving", "standard");
-    if (!previous || !next) throw new Error("Expected both lanes to start");
+    const standard = quota.process("serving", "standard");
+    const faster = quota.process("serving", "stream");
+    if (!standard || !faster) throw new Error("Expected both lanes to start");
     try {
       for (let i = 0; i < 2_500; i++) {
-        expect(previous.budget.take(1)).toBe(true);
-        expect(next.budget.take(1)).toBe(true);
+        expect(standard.budget.take(1)).toBe(true);
+        for (let j = 0; j < 4; j++) expect(faster.budget.take(1)).toBe(true);
       }
-      expect(previous.budget.take(1)).toBe(false);
-      expect(next.budget.take(1)).toBe(false);
+      expect(standard.budget.take(1)).toBe(false);
+      expect(faster.budget.take(1)).toBe(false);
     } finally {
-      previous.release();
-      next.release();
+      standard.release();
+      faster.release();
     }
     const stream = new IsolatedExtensionQuota().process("serving", "stream");
     if (!stream) throw new Error("Expected a stream lane");

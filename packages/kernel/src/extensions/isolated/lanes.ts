@@ -1382,8 +1382,8 @@ export class IsolatedLanes {
       [...group.slots].map((slot) => slot.opening),
     );
     openings.push(...[...this.controls].map((control) => control.opening));
-    // ExtensionInstance drains admitted calls before its ledger closes the isolated supervisor.
-    // Its final abort cancels pending starts and lets us await each sandbox's cleanup.
+    // The host owns the bounded invocation drain. Closing the supervisor cancels any remaining
+    // admissions and starts, then waits for each sandbox's cleanup.
     this.shutdown.abort();
     this.closing = Promise.allSettled(
       openings.map(async (opening) => (await opening).close()),
