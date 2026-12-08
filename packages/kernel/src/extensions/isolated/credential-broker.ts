@@ -270,6 +270,7 @@ export class ConfigCredentialBroker {
     };
     return {
       origin: ref.origin,
+      authorityKey: ref.key,
       placement: ref.declaration.placement,
       rewritten,
       resolve: async () => {
@@ -293,6 +294,7 @@ export class ConfigCredentialBroker {
         protect(value);
         return {
           value,
+          authoritySignal: final.lease,
           signal: AbortSignal.any([live, final.live]),
           ...(additional && { additional }),
         };
@@ -423,6 +425,9 @@ export class ConfigCredentialBroker {
         signal,
       },
       { orgId: ref.org },
+      undefined,
+      undefined,
+      lease,
     );
     const result = await responseJson(response, signal);
     if (exchange.successCodePath && jsonField(result, exchange.successCodePath) !== 0)

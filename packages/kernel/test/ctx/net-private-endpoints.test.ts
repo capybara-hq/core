@@ -297,13 +297,17 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
     }
   });
 
-  it("tries a later declared alias when the first matching key is revoked", async () => {
+  it("reuses a granted alias and switches clients when its key is revoked", async () => {
     cfg.net.privateEndpoints = { primary: alias(), "llm-gateway": alias() };
     const { ctx, revoke } = hostContext({ packaged: true });
     try {
       const target = `http://gw.internal:${httpPort}/v1`;
+      expect(await (await ctx.net.fetch(target)).text()).toBe("ok");
+      expect(await (await ctx.net.fetch(target)).text()).toBe("ok");
+      expect(pinned).toHaveLength(1);
       await revoke(primaryKey);
       expect(await (await ctx.net.fetch(target)).text()).toBe("ok");
+      expect(pinned).toHaveLength(2);
       await revoke(aliasKey);
       const denial = await refused(ctx.net.fetch(target));
       expect(denial.message).toContain("revoked");
@@ -313,7 +317,7 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
         code: "net.private_address",
         privateEndpoint: "primary",
       });
-      expect(seen).toHaveLength(1);
+      expect(seen).toHaveLength(3);
     } finally {
       await ctx.close();
     }

@@ -578,7 +578,7 @@ describe("pooled HTTP/2 egress", () => {
   });
 });
 
-it("refuses redirects and bounds streamed responses on pooled CONNECT", async () => {
+it("refuses redirects and bounds streamed responses on a warm CONNECT tunnel", async () => {
   const pool = new PinnedClientPool();
   const origin = `https://target.example:${targetPort}`;
   const request = (path: string) =>
@@ -588,16 +588,63 @@ it("refuses redirects and bounds streamed responses on pooled CONNECT", async ()
       policy(),
       {
         ...viaProxy,
+        proxyDispatcherFor: (url) => proxyAgent(url, { ca: cert, allowH2: true }),
         maxBytes: 64 * 1024,
         redirects: "refuse",
       },
       (response) => response.text(),
     );
   try {
+    expect(await request("/warm")).toBe("ok");
     await expect(request("/pooled-redirect")).rejects.toMatchObject({ code: "net.redirect" });
+    expect(httpLog.connects).toHaveLength(1);
+    expect(await request("/rewarm")).toBe("ok");
+    const warmTunnels = httpLog.connects.length;
     await expect(request("/pooled-oversize")).rejects.toBeInstanceOf(NetBodyTooLargeError);
-    expect(targetSeen.map(({ url }) => url)).toEqual(["/pooled-redirect", "/pooled-oversize"]);
+    expect(httpLog.connects).toHaveLength(warmTunnels);
+    expect(targetSeen.map(({ url }) => url)).toEqual([
+      "/warm",
+      "/pooled-redirect",
+      "/rewarm",
+      "/pooled-oversize",
+    ]);
   } finally {
     pool.close();
+  }
+});
+
+it("closes a pending CONNECT immediately when the serving client's authority is revoked", async () => {
+  const pool = new PinnedClientPool();
+  const authority = new AbortController();
+  let onConnect: () => void = () => {};
+  let onClose: () => void = () => {};
+  const connecting = new Promise<void>((resolve) => {
+    onConnect = resolve;
+  });
+  const closed = new Promise<void>((resolve) => {
+    onClose = resolve;
+  });
+  const proxy = await rawProxy((socket) => {
+    socket.once("close", onClose);
+    onConnect();
+  });
+  const request = pool.fetchResponse(
+    `https://target.example:${targetPort}/push`,
+    init(),
+    policy({ proxy: { url: proxy.url, noProxy: [] } }),
+    { lookup: noLookup },
+    ["org"],
+    [authority.signal],
+  );
+  void request.catch(() => {});
+  try {
+    await connecting;
+    authority.abort();
+    await expect(request).rejects.toMatchObject({ name: "AbortError" });
+    await closed;
+    expect(targetSeen).toHaveLength(0);
+  } finally {
+    pool.close();
+    await proxy.close();
   }
 });

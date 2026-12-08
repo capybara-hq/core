@@ -1,7 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { fetch as undiciFetch } from "undici";
+import { Agent, buildConnector, fetch as undiciFetch } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createExtensionNet, fenceExtensionNet } from "../../src/ctx/net.js";
+import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { PinnedClientPool } from "../../src/net/pinned-client-pool.js";
 import { type LookupFn, NetDeniedError, type NetPolicy } from "../../src/net/public-address.js";
 import {
@@ -373,8 +376,8 @@ function latch() {
   return { ready, release };
 }
 
-function poolFixture(idleMs?: number) {
-  const pool = new PinnedClientPool(idleMs);
+function poolFixture(idleMs?: number, progressMs?: number) {
+  const pool = new PinnedClientPool(idleMs, 1, progressMs);
   const url = `http://pool.invalid:${port}/p`;
   const policy = { ...LOOPBACK, trustedOrigins: [new URL(url).origin] };
   const clients: ReturnType<typeof pinnedAgent>[] = [];
@@ -539,6 +542,310 @@ it.each(["dns", "request", "response"])(
       resume.release();
       f.pool.close();
       await inFlight.catch(() => {});
+    }
+  },
+);
+
+it("serving ctx.net reuses sockets only within the same instance, org and authority", async () => {
+  const url = `http://127.0.0.1:${port}/pool`;
+  const a = new AbortController();
+  const b = new AbortController();
+  const grant = new AbortController();
+  const sockets = new Set<number | undefined>();
+  handler = (req, res) => {
+    sockets.add(req.socket.remotePort);
+    res.end("ok");
+  };
+  const instances = [a, b].map(({ signal }) =>
+    createExtensionNet({
+      config: {
+        get: () => ({ net: { allowInsecureLoopback: true, noProxy: [] } }),
+      } as unknown as Pick<KernelConfigService, "get">,
+      allowances: { policyFor: async () => LOOPBACK },
+      log: { warn: () => {} },
+      plugin: "pool-test",
+      privateEndpointDeclared: () => false,
+      privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
+      signal,
+      reuseConnections: true,
+      // A single H1 socket makes sequential reuse observable without relying on the pool's
+      // scheduling across multiple idle clients.
+      seams: { dispatcherFor: (ips) => pinnedAgent(ips, { allowH2: true }) },
+    }),
+  );
+  const read = async (index: number, org: string, authority?: AbortSignal) => {
+    const instance = instances[index];
+    if (!instance) throw new Error("Missing test instance");
+    const response = await withOrgScope(org, () =>
+      instance.fetch(url, {}, undefined, undefined, undefined, authority),
+    );
+    return response.text();
+  };
+
+  try {
+    expect(await read(0, "a", grant.signal)).toBe("ok");
+    expect(await read(0, "a", grant.signal)).toBe("ok");
+    expect(sockets.size).toBe(1);
+    expect(await read(0, "b")).toBe("ok");
+    expect(await read(1, "a")).toBe("ok");
+    expect(sockets.size).toBe(3);
+    grant.abort();
+    await expect(read(0, "a", grant.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(await read(0, "a", new AbortController().signal)).toBe("ok");
+    expect(await read(0, "b")).toBe("ok");
+    expect(sockets.size).toBe(4);
+    const first = instances[0];
+    if (!first) throw new Error("Missing test instance");
+    fenceExtensionNet(first, "b");
+    expect(await read(0, "b")).toBe("ok");
+    expect(sockets.size).toBe(5);
+    expect(seen).toHaveLength(7);
+  } finally {
+    a.abort();
+    b.abort();
+  }
+});
+
+it("releases an aborted request independently of a shared grant and destroys a draining route on revocation", async () => {
+  const f = poolFixture();
+  const grant = new AbortController();
+  const request = new AbortController();
+  const first = latch();
+  const finish = latch();
+  handler = (_req, res) => {
+    if (seen.length === 1) {
+      res.write("partial");
+      first.release();
+      void finish.ready.then(() => res.end("end"));
+    } else res.end("next");
+  };
+  let addresses = f.addresses;
+  const fetch = (signal = init().signal) =>
+    f.pool.fetchResponse(
+      f.url,
+      { signal },
+      f.policy,
+      { lookup: async () => addresses, dispatcherFor: f.dispatcherFor },
+      ["org"],
+      [grant.signal],
+    );
+  try {
+    const old = await fetch();
+    await first.ready;
+    addresses = [{ address: "93.184.216.35", family: 4 }];
+    expect(await (await fetch()).text()).toBe("next");
+    expect(f.clients).toHaveLength(2);
+    expect(f.clients[0]?.destroyed).toBe(false);
+    await fetch(request.signal);
+    request.abort();
+    expect(f.clients[1]?.destroyed).toBe(false);
+    grant.abort();
+    expect(f.clients.every((agent) => agent.destroyed)).toBe(true);
+    await expect(old.text()).rejects.toMatchObject({ name: "AbortError" });
+  } finally {
+    finish.release();
+    f.pool.close();
+  }
+});
+
+it("retires an overlapping DNS set while an earlier connection is still pending", async () => {
+  const f = poolFixture();
+  const connecting = latch();
+  const connectOld = latch();
+  let answers = [{ address: "93.184.216.35", family: 4 }, ...f.addresses];
+  const oldClient = new Agent({
+    connect(options, callback) {
+      connecting.release();
+      void connectOld.ready.then(() =>
+        buildConnector({})({ ...options, hostname: "127.0.0.1" }, callback),
+      );
+    },
+  });
+  const fetch = (dispatcherFor: (ips: string[]) => Agent) =>
+    f.pool.fetchResponse(f.url, init(), f.policy, {
+      lookup: async () => answers,
+      dispatcherFor,
+    });
+
+  const earlier = fetch(() => oldClient);
+  void earlier.catch(() => {});
+  try {
+    await connecting.ready;
+    answers = f.addresses;
+    expect(await (await fetch(f.dispatcherFor)).text()).toBe("ok");
+    expect(f.clients).toHaveLength(1);
+    expect(oldClient.closed).toBe(true);
+    expect(oldClient.destroyed).toBe(false);
+    connectOld.release();
+    expect(await (await earlier).text()).toBe("ok");
+    expect(seen).toHaveLength(2);
+  } finally {
+    connectOld.release();
+    f.pool.close();
+    await earlier.catch(() => {});
+  }
+});
+
+it("keeps a body alive past the idle limit while reads make progress", async () => {
+  const f = poolFixture(10, 50);
+  let send = (_chunk: string) => {};
+  let finish = () => {};
+  handler = (_req, res) => {
+    res.write("first");
+    send = (chunk) => res.write(chunk);
+    finish = () => res.end();
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const response = await f.pool.fetchResponse(f.url, init(), f.policy, {
+      lookup: async () => f.addresses,
+      dispatcherFor: f.dispatcherFor,
+    });
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("Missing response body");
+    const decoder = new TextDecoder();
+    expect(decoder.decode((await reader.read()).value)).toBe("first");
+    for (const chunk of ["second", "third", "fourth"]) {
+      await vi.advanceTimersByTimeAsync(30);
+      send(chunk);
+      expect(decoder.decode((await reader.read()).value)).toBe(chunk);
+    }
+    finish();
+    expect((await reader.read()).done).toBe(true);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(f.clients[0]?.destroyed).toBe(true);
+  } finally {
+    finish();
+    f.pool.close();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["finalization", "progress timeout"])(
+  "cancels unread bodies and releases their checkout once on %s",
+  async (cleanup) => {
+    const f = poolFixture(10, 5000);
+    const closed = latch();
+    const finalizers = vi.spyOn(FinalizationRegistry.prototype, "register");
+    handler = (_req, res) => {
+      res.write("unread");
+      res.once("close", closed.release);
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const request = () =>
+        f.pool.fetchResponse(f.url, init(), f.policy, {
+          lookup: async () => f.addresses,
+          dispatcherFor: f.dispatcherFor,
+        });
+      const response = await request();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(f.clients[0]?.destroyed).toBe(false);
+      if (cleanup === "finalization") {
+        // Invoke the actual held callback deterministically. The test itself holds the body.
+        const registered = finalizers.mock.calls.find(([target]) => target === response.body);
+        const finalize = registered?.[1];
+        expect(typeof finalize).toBe("function");
+        (finalize as () => void)();
+      } else {
+        await vi.advanceTimersByTimeAsync(4990);
+      }
+      await closed.ready;
+      await expect(response.text()).rejects.toThrow(/stopped making progress|response abandoned/);
+      handler = (_req, res) => res.end("next");
+      expect(await (await request()).text()).toBe("next");
+      expect(f.clients).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(f.clients[0]?.destroyed).toBe(true);
+    } finally {
+      finalizers.mockRestore();
+      f.pool.close();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("keeps other tenants warm while a saturated tenant uses checked one-shot dispatchers", async () => {
+  const f = poolFixture();
+  handler = (req, res) => {
+    if (req.url === "/hold") res.write("partial");
+    else res.end("ok");
+  };
+  const acquire = (name: string, tenant: string, path: string, dns = f.addresses) => {
+    const url = `http://${name}.invalid:${port}${path}`;
+    return f.pool.fetchResponse(
+      url,
+      init(),
+      { ...f.policy, trustedOrigins: [new URL(url).origin] },
+      { lookup: async () => dns, dispatcherFor: f.dispatcherFor },
+      [tenant],
+      [],
+      [tenant, tenant],
+    );
+  };
+  const read = async (name: string, tenant: string) => (await acquire(name, tenant, "/ok")).text();
+  try {
+    expect(await read("other", "b")).toBe("ok");
+    const held = await Promise.all(
+      Array.from({ length: 16 }, (_, i) => acquire(`held-${i}`, "a", "/hold")),
+    );
+    expect(held).toHaveLength(16);
+    expect(f.clients).toHaveLength(17);
+    await expect(
+      acquire("fallback", "a", "/denied", [{ address: "169.254.169.254", family: 4 }]),
+    ).rejects.toMatchObject({ code: "net.private_address" });
+    expect(f.clients).toHaveLength(17);
+    expect(seen).toHaveLength(17);
+    expect(await read("fallback", "a")).toBe("ok");
+    expect(f.clients[17]?.destroyed).toBe(true);
+    expect(await read("fallback", "a")).toBe("ok");
+    expect(f.clients[18]?.destroyed).toBe(true);
+    expect(await read("other", "b")).toBe("ok");
+    expect(f.clients).toHaveLength(19);
+    expect(f.clients[0]?.destroyed).toBe(false);
+    await Promise.all(held.map((response) => response.body?.cancel()));
+  } finally {
+    f.pool.close();
+  }
+});
+
+it.each(["empty", "error", "cancel"])(
+  "releases the streaming checkout once on %s",
+  async (kind) => {
+    const f = poolFixture(15);
+    const finish = latch();
+    handler = (_req, res) => {
+      if (seen.length > 1) res.end("next");
+      else if (kind === "empty") res.writeHead(204).end();
+      else {
+        res.write("partial");
+        if (kind === "error") void finish.ready.then(() => res.destroy());
+      }
+    };
+    const request = () =>
+      f.pool.fetchResponse(f.url, init(), f.policy, {
+        lookup: async () => f.addresses,
+        dispatcherFor: f.dispatcherFor,
+      });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const response = await request();
+      if (kind === "empty") expect(response.body).toBeNull();
+      else if (kind === "error") {
+        finish.release();
+        await expect(response.text()).rejects.toThrow();
+      } else {
+        await response.body?.cancel();
+        await response.body?.cancel();
+      }
+      expect(await (await request()).text()).toBe("next");
+      expect(f.clients).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(15);
+      expect(f.clients[0]?.destroyed).toBe(true);
+    } finally {
+      finish.release();
+      f.pool.close();
+      vi.useRealTimers();
     }
   },
 );

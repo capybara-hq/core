@@ -439,6 +439,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     ensureCurrent();
     return {
       origin,
+      authorityKey: ref.name,
       async resolve() {
         ensureCurrent();
         const value = await store.readReference(org, ref.name, ref).catch(() => refuse());
@@ -449,6 +450,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         protect(scope, value);
         return {
           value,
+          authoritySignal: authorized,
           signal: AbortSignal.any([
             authorized,
             signal,
@@ -514,6 +516,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       // A platform setup probe must satisfy broker policy unless the host uses a live alias.
       org === undefined ? authorize : undefined,
       credential,
+      scope.authoritySignal,
     );
   };
   const dispatch: Record<string, Dispatch> = {

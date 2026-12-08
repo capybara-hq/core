@@ -87,6 +87,8 @@ export function proxyLabel(proxy: URL): string {
 export type ProxyTls = {
   ca?: string | string[];
   allowH2?: boolean;
+  connections?: number;
+  signal?: AbortSignal;
   proxyCa?: string | string[];
   tunnelTimeoutMs?: number;
 };
@@ -161,13 +163,23 @@ export function proxyAgent(proxyUrl: string, tls: ProxyTls = {}): Agent {
     const target = normalizeHost(opts.hostname);
     const port = opts.port || "443";
     const authority = `${isIP(target) === 6 ? `[${target}]` : target}:${port}`;
-    const fail = (e: Error) => callback(e, null);
+    let pending: Socket | undefined;
+    const stop = () => pending?.destroy(new Error("Egress client retired"));
+    const complete: ConnectCallback = (...args) => {
+      tls.signal?.removeEventListener("abort", stop);
+      callback(...args);
+    };
+    const fail = (e: Error) => complete(e, null);
+    if (tls.signal?.aborted) {
+      fail(new Error("Egress client retired"));
+      return;
+    }
     if (opts.protocol !== "https:") {
       fail(new Error("only https targets are sent through the egress proxy"));
       return;
     }
     const deadline = Date.now() + tunnelTimeoutMs;
-    proxyConnect(
+    pending = proxyConnect(
       {
         protocol: proxy.protocol,
         hostname: proxyHost,
@@ -204,7 +216,10 @@ export function proxyAgent(proxyUrl: string, tls: ProxyTls = {}): Agent {
               );
               return;
             }
-            targetConnect({ ...opts, httpSocket: s } as ConnectOpts, callback);
+            pending = targetConnect(
+              { ...opts, httpSocket: s } as ConnectOpts,
+              complete,
+            ) as unknown as Socket;
           },
           (e: Error) => {
             clearTimeout(timer);
@@ -213,10 +228,11 @@ export function proxyAgent(proxyUrl: string, tls: ProxyTls = {}): Agent {
           },
         );
       },
-    );
+    ) as unknown as Socket;
+    tls.signal?.addEventListener("abort", stop, { once: true });
   };
   return new Agent({
     connect: connect as never,
-    ...(tls.allowH2 && { allowH2: true, connections: 1 }),
+    ...(tls.allowH2 && { allowH2: true, connections: tls.connections ?? 1 }),
   });
 }

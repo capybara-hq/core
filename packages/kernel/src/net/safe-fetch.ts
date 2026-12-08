@@ -1,6 +1,6 @@
 import type { LookupAddress } from "node:dns";
-import { isIP } from "node:net";
-import { Agent, fetch as undiciFetch } from "undici";
+import { isIP, type Socket } from "node:net";
+import { Agent, buildConnector, fetch as undiciFetch } from "undici";
 import { bypassesProxy, proxyAgent } from "./proxy.js";
 import {
   hostEntryExempts,
@@ -17,9 +17,9 @@ import {
  * - https only; plain http only for a loopback host under `allowInsecureLoopback` (testing), or
  *   to exactly a `trustedOrigins` origin the admin configured as http (an internal npm registry);
  * - the host is resolved once by {@link resolvePublic} and the connection goes to the checked
- *   addresses: a per-request undici `Agent` whose `connect.lookup` answers only those addresses,
+ *   addresses: an undici `Agent` whose `connect.lookup` answers only those addresses,
  *   so there is no second DNS lookup (no rebinding), while the Host header and TLS SNI keep the
- *   original hostname;
+ *   original hostname. Standalone callers use one agent per request;
  * - with `policy.proxy` (`net.httpsProxy`), an https URL whose host is not loopback and not in
  *   `noProxy` tunnels through the proxy (`proxy.ts`) instead: the host is not resolved locally
  *   (the proxy resolves it and owns SSRF protection for the resolved address), but an IP-literal
@@ -66,11 +66,36 @@ function pinnedLookup(ips: string[]): PinnedLookup {
  */
 export function pinnedAgent(
   ips: string[],
-  tls: { ca?: string | string[]; allowH2?: boolean } = {},
+  tls: {
+    ca?: string | string[];
+    allowH2?: boolean;
+    connections?: number;
+    signal?: AbortSignal;
+  } = {},
 ): Agent {
+  const options = { lookup: pinnedLookup(ips), ...(tls.ca !== undefined && { ca: tls.ca }) };
+  const signal = tls.signal;
+  if (!signal) {
+    return new Agent({
+      ...(tls.allowH2 && { allowH2: true, connections: tls.connections ?? 1 }),
+      connect: options as never,
+    });
+  }
+  const connect = buildConnector({ ...options, allowH2: tls.allowH2 ?? true } as never);
   return new Agent({
-    ...(tls.allowH2 && { allowH2: true, connections: 1 }),
-    connect: { lookup: pinnedLookup(ips), ...(tls.ca !== undefined && { ca: tls.ca }) } as never,
+    ...(tls.allowH2 && { allowH2: true, connections: tls.connections ?? 1 }),
+    connect(opts, callback) {
+      let socket: Socket | undefined;
+      let connected = false;
+      const stop = () => socket?.destroy(new Error("Egress client retired"));
+      socket = connect(opts, (...args) => {
+        connected = true;
+        signal.removeEventListener("abort", stop);
+        callback(...args);
+      }) as unknown as Socket;
+      if (signal.aborted) stop();
+      else if (!connected) signal.addEventListener("abort", stop, { once: true });
+    },
   });
 }
 

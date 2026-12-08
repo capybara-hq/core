@@ -19,6 +19,8 @@ export async function readIsolatedGrant(
 
 export interface IsolatedInvocationGrant {
   signal: AbortSignal;
+  /** The org grant outlives any individual invocation of this revision. */
+  authoritySignal?: AbortSignal;
   release(): void;
   /** Whether this admission checked the grant against PostgreSQL (a cold grant, for metrics). */
   checked?: boolean;
@@ -161,6 +163,7 @@ export class IsolatedInvocationGrants {
     entry.calls += 1;
     return {
       checked,
+      authoritySignal: entry.abort.signal,
       signal: AbortSignal.any([entry.abort.signal, call.signal]),
       release: () => {
         if (call.signal.aborted) return;
