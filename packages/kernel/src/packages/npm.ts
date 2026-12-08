@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import semver from "semver";
+import type { KernelFetch } from "../net/kernel-fetch-owner.js";
 import { type LookupFn, NetDeniedError, type NetPolicy } from "../net/public-address.js";
 import { safeFetch } from "../net/safe-fetch.js";
 
@@ -69,6 +70,8 @@ export interface NpmFetchConfig {
   net: NetPolicy;
   /** Tests only: replaces the DNS lookup. */
   lookup?: LookupFn;
+  /** The owner's transport (connection reuse); default: one dispatcher per request. */
+  fetch?: KernelFetch;
 }
 
 /** packument（包元数据）的大小上限：热门包的完整元数据可以有几十 MB，插件包不会这么多。 */
@@ -123,7 +126,7 @@ export async function readCapped(
  * a network error or a non-2xx answer is an {@link NpmFetchError} with an English message.
  */
 export async function npmGet(
-  cfg: Pick<NpmFetchConfig, "net" | "lookup">,
+  cfg: Pick<NpmFetchConfig, "net" | "lookup" | "fetch">,
   url: URL,
   headers: Record<string, string>,
   signal: AbortSignal,
@@ -131,7 +134,7 @@ export async function npmGet(
 ): Promise<Response> {
   let res: Response;
   try {
-    res = await safeFetch(
+    res = await (cfg.fetch ?? safeFetch)(
       url.toString(),
       { headers, signal },
       cfg.net,

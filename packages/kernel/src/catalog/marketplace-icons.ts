@@ -6,6 +6,7 @@ import {
   marketplaceEntryIcon,
   PLUGIN_MANIFEST_FILE,
 } from "@capybara-hq/plugin-sdk";
+import type { KernelFetch } from "../net/kernel-fetch-owner.js";
 import { type LookupFn, NetDeniedError, type NetPolicy } from "../net/public-address.js";
 import { safeFetch } from "../net/safe-fetch.js";
 import { packagePath } from "../packages/tgz.js";
@@ -65,14 +66,14 @@ export function checkMarketplaceIcon(name: string, data: Uint8Array): CheckedIco
  */
 export async function fetchMarketplaceIcon(
   url: string,
-  o: { net: NetPolicy; signal: AbortSignal; lookup?: LookupFn },
+  o: { net: NetPolicy; signal: AbortSignal; lookup?: LookupFn; fetch?: KernelFetch },
 ): Promise<CheckedIcon | string> {
   const problem = marketplaceUrlProblem(url, o.net.allowInsecureLoopback);
   if (problem !== null) return `invalid icon URL: ${problem}`;
   const target = new URL(url);
   const signal = AbortSignal.any([o.signal, AbortSignal.timeout(MARKETPLACE_ICON_TIMEOUT_MS)]);
   try {
-    const res = await safeFetch(target.href, { signal }, o.net, {
+    const res = await (o.fetch ?? safeFetch)(target.href, { signal }, o.net, {
       maxBytes: MARKETPLACE_ICON_MAX_BYTES,
       ...(o.lookup !== undefined && { lookup: o.lookup }),
     });

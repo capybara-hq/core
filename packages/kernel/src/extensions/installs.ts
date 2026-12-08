@@ -1,5 +1,5 @@
 import { type PluginExtensionSection, SDK_VERSION } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, type OnModuleDestroy } from "@nestjs/common";
 import { sql } from "kysely";
 import type { core } from "zod";
 import { marketplaceNetPolicy } from "../catalog/marketplace-fetch.js";
@@ -14,6 +14,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KEYRING } from "../infra/tokens.js";
+import { FetchOwners } from "../net/kernel-fetch-owner.js";
 import {
   fetchNpmPackage,
   IntegrityMismatchError,
@@ -145,7 +146,10 @@ const NPM_TIMEOUT_MS = 120_000;
  * shared by every replica; the extension host reads the desired state from here (one way).
  */
 @Injectable()
-export class ExtensionInstalls {
+export class ExtensionInstalls implements OnModuleDestroy {
+  /** Registry metadata, tarballs and attestations: one credential context, the deployment's. */
+  private readonly transport = new FetchOwners();
+
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
@@ -157,6 +161,22 @@ export class ExtensionInstalls {
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(KEYRING) private readonly keyring: Keyring,
   ) {}
+
+  onModuleDestroy(): void {
+    this.transport.close();
+  }
+
+  /** The registry client config; the token goes only to the registry origin (packages/npm.ts). */
+  private npmConfig(): NpmFetchConfig {
+    const c = this.config.get();
+    return {
+      registry: c.packages.npmRegistry,
+      maxBytes: c.packages.maxBytes,
+      net: marketplaceNetPolicy(c),
+      ...(c.packages.npmToken !== undefined && { token: c.packages.npmToken }),
+      fetch: this.transport.fetch,
+    };
+  }
 
   /**
    * An extension's effective deployment config, not validated yet (C10): the startup config
@@ -352,13 +372,7 @@ export class ExtensionInstalls {
     input: { package: string; version?: string },
     signal?: AbortSignal,
   ): Promise<{ bytes: Uint8Array; version: string; integrity: string }> {
-    const c = this.config.get();
-    const cfg: NpmFetchConfig = {
-      registry: c.packages.npmRegistry,
-      maxBytes: c.packages.maxBytes,
-      net: marketplaceNetPolicy(c),
-      ...(c.packages.npmToken !== undefined && { token: c.packages.npmToken }),
-    };
+    const cfg = this.npmConfig();
     const timeout = AbortSignal.timeout(NPM_TIMEOUT_MS);
     try {
       return await fetchNpmPackage(
@@ -405,13 +419,7 @@ export class ExtensionInstalls {
     input: { package: string; version: string; integrity?: string },
     signal?: AbortSignal,
   ): Promise<ProvenanceResult> {
-    const c = this.config.get();
-    const cfg: NpmFetchConfig = {
-      registry: c.packages.npmRegistry,
-      maxBytes: c.packages.maxBytes,
-      net: marketplaceNetPolicy(c),
-      ...(c.packages.npmToken !== undefined && { token: c.packages.npmToken }),
-    };
+    const cfg = this.npmConfig();
     const timeout = AbortSignal.timeout(PROVENANCE_TIMEOUT_MS);
     return fetchProvenance(
       cfg,
@@ -435,13 +443,7 @@ export class ExtensionInstalls {
     provenance: ProvenanceResult;
     publisher: { evidence: PublisherEvidence; digest?: string };
   }> {
-    const c = this.config.get();
-    const cfg: NpmFetchConfig = {
-      registry: c.packages.npmRegistry,
-      maxBytes: c.packages.maxBytes,
-      net: marketplaceNetPolicy(c),
-      ...(c.packages.npmToken !== undefined && { token: c.packages.npmToken }),
-    };
+    const cfg = this.npmConfig();
     const { provenance, attestation } = await fetchAttestationEvidence(
       cfg,
       { name: input.package, version: input.version, integrity: input.integrity },
@@ -464,13 +466,7 @@ export class ExtensionInstalls {
     signal: AbortSignal | undefined,
     codes: { mismatch: ErrorCode; failed: ErrorCode; against: string },
   ): Promise<{ bytes: Uint8Array; version: string; integrity: string }> {
-    const c = this.config.get();
-    const cfg: NpmFetchConfig = {
-      registry: c.packages.npmRegistry,
-      maxBytes: c.packages.maxBytes,
-      net: marketplaceNetPolicy(c),
-      ...(c.packages.npmToken !== undefined && { token: c.packages.npmToken }),
-    };
+    const cfg = this.npmConfig();
     const timeout = AbortSignal.timeout(NPM_TIMEOUT_MS);
     try {
       return await fetchNpmPackage(

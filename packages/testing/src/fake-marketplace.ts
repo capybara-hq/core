@@ -19,6 +19,8 @@ export interface FakeMarketplace {
   setRedirect(location: string | null): void;
   /** The requests received, in order (absent headers omitted). */
   requests: FakeMarketplaceRequest[];
+  /** TCP connections accepted so far (connection reuse checks). */
+  readonly sockets: number;
   stop(): Promise<void>;
 }
 
@@ -62,8 +64,13 @@ export async function startFakeMarketplace(opts: { manifest: unknown }): Promise
       })
       .end(body);
   });
+  let sockets = 0;
+  server.on("connection", () => sockets++);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
+    get sockets() {
+      return sockets;
+    },
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/marketplace.json`,
     setManifest,
     setRedirect: (l) => {

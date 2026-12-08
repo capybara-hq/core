@@ -16,6 +16,7 @@ import { PluginPackageError, withoutRemovedManifestFields } from "../catalog/plu
 import { isClaudePluginTree, translateClaudePlugin } from "../claude-code/translate.js";
 import type { KernelConfig } from "../config/schema.js";
 import { ApiError } from "../errors.js";
+import { KernelFetchOwner } from "../net/kernel-fetch-owner.js";
 import {
   fetchNpmPackage,
   IntegrityMismatchError,
@@ -126,14 +127,36 @@ export async function resolveBootstrapPackages(
   const fetchPackage = o.fetch ?? fetchNpmPackage;
   const signal = o.signal ?? new AbortController().signal;
   const where = o.dir !== undefined ? o.dir : "the bootstrap directory (config bootstrap.dir)";
-  for (const e of manifest.plugins) {
-    signal.throwIfAborted();
-    try {
-      out.set(e.name, await obtain(e));
-    } catch (err) {
-      if (signal.aborted || !(err instanceof ApiError) || o.soft?.(e) !== true) throw err;
-      o.failed?.set(e.name, err);
+  // Connection reuse for this run: one owner for the registry (the deployment's token) and one
+  // per marketplace for its git entries (that marketplace's token), each created on first use
+  // (an offline run creates none) and closed when the run ends
+  let registryOwner: KernelFetchOwner | undefined;
+  const registryFetch = () => {
+    if (!registryOwner) registryOwner = new KernelFetchOwner();
+    return registryOwner.fetch;
+  };
+  const gitOwners = new Map<string, KernelFetchOwner>();
+  const gitFetch = (marketplace: string) => {
+    let owner = gitOwners.get(marketplace);
+    if (!owner) {
+      owner = new KernelFetchOwner();
+      gitOwners.set(marketplace, owner);
     }
+    return owner.fetch;
+  };
+  try {
+    for (const e of manifest.plugins) {
+      signal.throwIfAborted();
+      try {
+        out.set(e.name, await obtain(e));
+      } catch (err) {
+        if (signal.aborted || !(err instanceof ApiError) || o.soft?.(e) !== true) throw err;
+        o.failed?.set(e.name, err);
+      }
+    }
+  } finally {
+    registryOwner?.close();
+    for (const owner of gitOwners.values()) owner.close();
   }
   return out;
 
@@ -164,6 +187,7 @@ export async function resolveBootstrapPackages(
               ...(npmToken !== undefined && { token: npmToken }),
               maxBytes,
               net: marketplaceNetPolicy(o.config),
+              fetch: registryFetch(),
             },
             e.npm,
             e.version,
@@ -220,6 +244,7 @@ export async function resolveBootstrapPackages(
           net: marketplaceNetPolicy(o.config),
           maxBytes,
           signal,
+          fetch: gitFetch(m.name),
           ...(token !== undefined && {
             token,
             tokenOrigin: u.origin,

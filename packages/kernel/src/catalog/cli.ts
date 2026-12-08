@@ -73,6 +73,8 @@ export async function loadCliObjectStore(
   >,
   log: Pick<KernelLogger, "warn">,
   syncDir: string,
+  /** The CLI's lifetime: ends the selected store's reused connections on close. */
+  stop: AbortSignal = new AbortController().signal,
 ): Promise<CliObjectStore> {
   const providers = cli.inspected.filter((p) =>
     p.manifest.provides.includes(OBJECT_STORE_EXTENSION_POINT),
@@ -107,6 +109,8 @@ export async function loadCliObjectStore(
     const declared = new Set(permissionKeys(permissions));
     const served = revisionServingKeys(permissions, grant);
     let store: ObjectStore | undefined;
+    // this revision's ctx.net reuses connections until its setup is abandoned or the CLI closes
+    const retired = new AbortController();
     const ctx = new Proxy(
       {
         config,
@@ -135,7 +139,8 @@ export async function loadCliObjectStore(
               reason: grant.refusedKeys.includes(key) ? "revoked" : "ungranted",
             };
           },
-          signal: new AbortController().signal,
+          signal: AbortSignal.any([retired.signal, stop]),
+          reuseConnections: true,
         }),
       },
       {
@@ -151,9 +156,13 @@ export async function loadCliObjectStore(
     } catch (err) {
       log.warn("the CLI cannot set up the object store extension", { plugin: name, err });
       reasons.push(`${name} needs more than ctx.config, ctx.provide and ctx.net`);
+      retired.abort();
       return undefined;
     }
-    if (!store) reasons.push(`${name} provided no object store`);
+    if (!store) {
+      reasons.push(`${name} provided no object store`);
+      retired.abort();
+    }
     return store;
   };
   for (const provider of admission === undefined ? [] : providers) {
@@ -300,12 +309,14 @@ export async function openCatalogCli(
     modules: [CatalogImportModule, CatalogModule],
   });
   let syncDir: string | undefined;
+  // the selected object store's connections live as long as this CLI context
+  const netStop = new AbortController();
   const removeSyncDir = async () => {
     if (syncDir !== undefined) await rm(syncDir, { recursive: true, force: true }).catch(() => {});
   };
   try {
     syncDir = await mkdtemp(join(tmpdir(), "capybara-cli-"));
-    const { store, ...rest } = await loadCliObjectStore(cli, log, syncDir);
+    const { store, ...rest } = await loadCliObjectStore(cli, log, syncDir, netStop.signal);
     const storage = new CliStorage(
       {
         provider: () => store,
@@ -327,11 +338,13 @@ export async function openCatalogCli(
       imports,
       updater: cli.app.get(PlatformPluginUpdater),
       async close() {
+        netStop.abort();
         await cli.close();
         await removeSyncDir();
       },
     };
   } catch (e) {
+    netStop.abort();
     await cli.close();
     await removeSyncDir();
     throw e;

@@ -171,7 +171,7 @@ export async function fetchNpmAttestations(
       `-/npm/v1/attestations/${name.replace("/", scopeSeparator)}@${encodeURIComponent(version)}`,
       registry,
     );
-    const res = await safeFetch(
+    const res = await (cfg.fetch ?? safeFetch)(
       url.toString(),
       {
         headers: {

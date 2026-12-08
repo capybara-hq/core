@@ -15,6 +15,7 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { LockedInterval } from "../infra/schedule/locked-interval.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { type KernelFetch, KernelFetchOwner } from "../net/kernel-fetch-owner.js";
 import { PLUGINS_RECONCILE_TOPIC } from "./lifecycle-topics.js";
 
 export const PUBLISHER_PROOF_RECHECK_JOB = "extension-publisher-proof-recheck";
@@ -27,6 +28,13 @@ const PUBLISHER_PROOF_RECHECK_PERIOD_MS = 15 * 60_000;
 export const PUBLISHER_PROOF_RETRY_MS = 6 * 60 * 60_000;
 /** Revisions checked per tick (each is one bounded attestation fetch). */
 const PUBLISHER_PROOF_BATCH = 20;
+
+type PublisherProofRow = {
+  item_id: string;
+  version: string;
+  integrity: string | null;
+  package_name: string | null;
+};
 
 /**
  * Records the publisher proof of installed official-marketplace revisions imported before the
@@ -92,6 +100,30 @@ export class PublisherProofRecheckJob {
       .execute();
     let recorded = 0;
     let failed = 0;
+    // the pass's registry requests share connections; closed when the pass ends
+    const transport = new KernelFetchOwner();
+    try {
+      await this.recheckRows(rows, transport.fetch, stop, (proof) => {
+        if (proof) recorded += 1;
+        else failed += 1;
+      });
+    } finally {
+      transport.close();
+    }
+    if (recorded > 0) {
+      this.log.info("recorded official publisher proofs of installed revisions", { recorded });
+      await this.bus.publish(PLUGINS_RECONCILE_TOPIC, {});
+    }
+    return { recorded, failed };
+  }
+
+  private async recheckRows(
+    rows: readonly PublisherProofRow[],
+    fetch: KernelFetch,
+    stop: AbortSignal | undefined,
+    counted: (recorded: boolean) => void,
+  ): Promise<void> {
+    const db = this.kdb.db;
     for (const row of rows) {
       if (stop?.aborted) break;
       const revision = {
@@ -102,12 +134,17 @@ export class PublisherProofRecheckJob {
       let detail: Record<string, unknown>;
       try {
         detail = {
-          publisherProof: await requireMarketplacePublisher(this.config.get(), revision, stop),
+          publisherProof: await requireMarketplacePublisher(
+            this.config.get(),
+            revision,
+            stop,
+            fetch,
+          ),
         };
-        recorded += 1;
+        counted(true);
       } catch (err) {
         if (stop?.aborted) break;
-        failed += 1;
+        counted(false);
         const reason = err instanceof Error ? err.message : String(err);
         const transient = publisherCheckTransient(err);
         this.log.warn("cannot verify the official publisher of an installed revision", {
@@ -141,10 +178,5 @@ export class PublisherProofRecheckJob {
         .where(sql<boolean>`NOT (coalesce(source_detail, '{}'::jsonb) ? 'publisherProof')`)
         .execute();
     }
-    if (recorded > 0) {
-      this.log.info("recorded official publisher proofs of installed revisions", { recorded });
-      await this.bus.publish(PLUGINS_RECONCILE_TOPIC, {});
-    }
-    return { recorded, failed };
   }
 }

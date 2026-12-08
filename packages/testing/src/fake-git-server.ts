@@ -72,6 +72,8 @@ export interface FakeGitServer {
   /** The requests received, in order. */
   requests: FakeGitRequest[];
   stop(): Promise<void>;
+  /** TCP connections accepted so far (connection reuse checks). */
+  readonly sockets: number;
 }
 
 const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/;
@@ -355,6 +357,8 @@ export async function startFakeGitServer(
       send(a);
     });
   });
+  let sockets = 0;
+  server.on("connection", () => sockets++);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as AddressInfo).port;
   const stopServer = async (): Promise<void> => {
@@ -468,6 +472,9 @@ export async function startFakeGitServer(
       );
     },
     requests,
+    get sockets() {
+      return sockets;
+    },
     stop: stopServer,
   };
   try {

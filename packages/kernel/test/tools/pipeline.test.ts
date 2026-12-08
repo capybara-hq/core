@@ -41,6 +41,7 @@ import { assistantIdemKey, modelCallIdemKey } from "../../src/runtime/model-call
 import type { Breaker } from "../../src/tools/breaker.js";
 import { notLoadedText, toolSearchTool } from "../../src/tools/builtins/tool-search.js";
 import { callScopeOf, whileDeviceStarting } from "../../src/tools/call-scope.js";
+import { ConnectorDisabled } from "../../src/tools/connector-disabled.js";
 import { type ConnectorAuth, CredentialMissing } from "../../src/tools/credentials.js";
 import type { ToolOutputs } from "../../src/tools/outputs.js";
 import {
@@ -212,6 +213,10 @@ let decidePolicy: DecidePolicy | undefined;
 let afterExecute: ((runId: string, callId: string) => Promise<void>) | undefined;
 /** Plugin hooks given to the pipeline (a fake registry). */
 let pluginHooks: HookRunner | undefined;
+/** Runs at the credential boundary (the initial read or the refresh after a 401); may throw. */
+let credentialHook:
+  | ((at: "injection" | "refresh", orgId: string, connectorId: string) => Promise<void>)
+  | undefined;
 /** The effective configs the pipeline reads (layering spec A §6); undefined = the helper's default. */
 let effective: PipelineTestDeps["effective"];
 /** The org tool switches the pipeline reads (layering spec A §7); undefined = none off. */
@@ -239,11 +244,14 @@ function pipeline(
             : undefined,
     },
     credentials: {
-      async injection(_orgId: string, connectorId: string, auth: ConnectorAuth) {
+      async injection(orgId: string, connectorId: string, auth: ConnectorAuth) {
+        await credentialHook?.("injection", orgId, connectorId);
         if (auth.type === "none") return { headers: {} };
         throw new CredentialMissing(connectorId, auth.ownership);
       },
-      async onUnauthorized() {},
+      async onUnauthorized(orgId: string, connectorId: string) {
+        await credentialHook?.("refresh", orgId, connectorId);
+      },
     },
     breaker,
     outputs,
@@ -298,6 +306,7 @@ beforeEach(async () => {
   decidePolicy = undefined;
   afterExecute = undefined;
   pluginHooks = undefined;
+  credentialHook = undefined;
   effective = undefined;
   switches = undefined;
   unavailable = [];
@@ -1562,6 +1571,37 @@ describe("ToolPipeline.runStep", () => {
     const evs = await runCalls(calls);
     expect(conn.calls).toBe(6);
     expect(resultsOf(evs).every((r) => r.isError && r.content === "bad input")).toBe(true);
+  });
+
+  it("a connector disabled during the credential read is a tool error, not a run failure or a breaker failure", async () => {
+    credentialHook = async (at) => {
+      if (at === "injection") throw new ConnectorDisabled();
+    };
+    const evs = await runCalls([{ id: "c1", name: "mcp__docs__read", input: {} }]);
+    expect(resultsOf(evs)[0]).toMatchObject({
+      isError: true,
+      content: "The connector is disabled; ask an administrator to enable it",
+    });
+    expect(conn.opened).toBe(0);
+    expect(await redis.exists(`capk:breaker:${seed.orgId}:${connectorId}`)).toBe(0);
+  });
+
+  it("a connector disabled during the refresh after a 401 is a tool error and leaves the breaker alone", async () => {
+    credentialHook = async (at) => {
+      if (at === "refresh") throw new ConnectorDisabled();
+    };
+    connCall = async () => {
+      // a connector retries once after 401 and lets the refresh error through
+      await lastOpen?.onUnauthorized?.();
+      throw new Error("unreachable");
+    };
+    const evs = await runCalls([{ id: "c1", name: "mcp__docs__read", input: {} }]);
+    expect(resultsOf(evs)[0]).toMatchObject({
+      isError: true,
+      content: "The connector is disabled; ask an administrator to enable it",
+    });
+    expect(conn.closed).toBe(1);
+    expect(await redis.exists(`capk:breaker:${seed.orgId}:${connectorId}`)).toBe(0);
   });
 
   it("个人凭据缺失：写 connection_required 与可执行的错误结果；不计入熔断", async () => {
