@@ -4,6 +4,7 @@ import { metrics } from "@opentelemetry/api";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
+import { LaneGroup, laneClassOf, laneSlots } from "../../src/extensions/isolated/lane-groups.js";
 import {
   type BrokerCall,
   type Invocation,
@@ -21,6 +22,7 @@ import type {
 import {
   IsolatedRpcError,
   IsolatedRpcPeer,
+  MAX_ISOLATED_RPC_IN_FLIGHT,
   RpcByteChunk,
   type RpcHandler,
 } from "../../src/extensions/isolated/rpc.js";
@@ -132,6 +134,7 @@ beforeEach(() => {
       finish = resolve;
     });
     const peer = new IsolatedRpcPeer(input, output, {
+      limits: { inFlight: MAX_ISOLATED_RPC_IN_FLIGHT },
       onClose: () => {
         live.delete(peer);
         finish();
@@ -184,7 +187,9 @@ function org(orgId: string, role: ServingRole = "api", signal?: AbortSignal): In
 }
 
 it("evicts the least recently used idle lane when a fifth organization arrives", async () => {
-  const lanes = supervisor();
+  const lanes = supervisor(
+    new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, servingLanes: 4 })),
+  );
   await lanes.register();
   for (const name of ["a", "b", "c", "d", "a", "e"]) {
     await expect(lanes.invoke("run", [name], org(name))).resolves.toBe(name);
@@ -258,7 +263,9 @@ it("gives an org lane gate tokens while a call is live and never the database pa
 });
 
 it("waits for a serving lane while running setup in the reserved slot", async () => {
-  const lanes = supervisor();
+  const lanes = supervisor(
+    new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, servingLanes: 4 })),
+  );
   await lanes.register();
   const started = gate();
   const release = gate();
@@ -307,7 +314,9 @@ it("binds invocation handles to their admitted organization and serving role", a
     }
     if (mode === "probe") {
       await expect(call("invented")).rejects.toMatchObject({ code: "refused" });
-      await expect(call(firstHandle)).rejects.toMatchObject({ code: "refused" });
+      if (name === "third")
+        await expect(call(firstHandle)).rejects.toMatchObject({ code: "refused" });
+      else await expect(call(firstHandle)).resolves.toEqual({ org: "a", role: "api" });
       await expect(
         lane.peer.call("broker.scope", { invocation, args: [], orgId: "forged" }),
       ).rejects.toMatchObject({ code: "refused" });
@@ -425,21 +434,23 @@ it("pauses unconfirmed removals while no lane supervisor is live and resumes wit
   await previous.close();
   await vi.advanceTimersByTimeAsync(1_000);
   expect(retryRemove).not.toHaveBeenCalled();
-  expect(quota.atCapacity("control")).toBe(true);
+  expect(quota.atCapacity("registration")).toBe(true);
 
   const replacement = supervisor(quota, "revision-b");
   const registration = replacement.register();
   await vi.advanceTimersByTimeAsync(250);
   expect(retryRemove).toHaveBeenCalledTimes(1);
-  expect(quota.atCapacity("control")).toBe(true);
+  expect(quota.atCapacity("registration")).toBe(true);
 
   await vi.advanceTimersByTimeAsync(500);
   expect(retryRemove).toHaveBeenCalledTimes(2);
   await expect(registration).resolves.toEqual([]);
 });
 
-it("bounds each role queue and rotates admission across organizations", async () => {
-  const lanes = supervisor();
+it("bounds one org queue across roles and rotates admission across organizations", async () => {
+  const lanes = supervisor(
+    new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, servingLanes: 4 })),
+  );
   await lanes.register();
   const ready = gate();
   const active = new Map(["a", "b", "c", "d"].map((name) => [name, gate()]));
@@ -458,10 +469,11 @@ it("bounds each role queue and rotates admission across organizations", async ()
   const cancel = new AbortController();
   const cancelled = lanes.invoke("run", ["cancelled"], org("e", "gateway", cancel.signal));
   const rejection = expect(cancelled).rejects.toMatchObject({ code: "cancelled" });
-  const first = lanes.invoke("run", ["e-api"], org("e"));
-  const second = lanes.invoke("run", ["e-worker"], org("e", "worker"));
-  const third = lanes.invoke("run", ["e-worker-2"], org("e", "worker"));
-  const sameRole = Array.from({ length: 3 }, (_, index) => lanes.invoke("run", [index], org("e")));
+  const queued = [
+    lanes.invoke("run", ["e-api"], org("e")),
+    lanes.invoke("run", ["e-worker"], org("e", "worker")),
+    lanes.invoke("run", ["e-worker-2"], org("e", "worker")),
+  ];
   const other = lanes.invoke("run", ["f"], org("f"));
   try {
     await expect(lanes.invoke("run", ["overflow"], org("e"))).rejects.toMatchObject({
@@ -471,12 +483,13 @@ it("bounds each role queue and rotates admission across organizations", async ()
     await rejection;
     active.get("a")?.resolve();
     active.get("b")?.resolve();
-    await expect(Promise.all([first, other])).resolves.toEqual(["e-api", "f"]);
+    await expect(other).resolves.toBe("f");
     const newcomers = created.filter((lane) => lane.org === "e" || lane.org === "f");
     expect(newcomers.slice(0, 2).map((lane) => lane.org)).toEqual(["e", "f"]);
+    await expect(Promise.all(queued)).resolves.toEqual(["e-api", "e-worker", "e-worker-2"]);
   } finally {
     for (const held of active.values()) held.resolve();
-    await Promise.allSettled([...running, first, second, third, ...sameRole, other]);
+    await Promise.allSettled([...running, ...queued, other]);
   }
 });
 
@@ -489,12 +502,17 @@ it("admits eight simultaneous calls to a warm lane without consuming its queue",
   await expect(Promise.all(wave)).resolves.toEqual(args);
 });
 
-it("serves 32 overlapping broker requests from four warm org lanes", async () => {
+it.each([
+  ["refuses another serving callback", "org"],
+  ["admits a setup check callback", "setupCheck"],
+] as const)("%s while serving callbacks fill the shared ceiling", async (_title, mode) => {
   const entered = gate();
   const release = gate();
   let active = 0;
   const lanes = supervisor(undefined, undefined, undefined, async (_method, _args, scope) => {
-    if (++active === 32) entered.resolve();
+    if (scope.mode === "setupCheck") return "checked";
+    if (++active > 32) return "unexpected callback";
+    if (active === 32) entered.resolve();
     await release.promise;
     return scope.orgId;
   });
@@ -512,68 +530,52 @@ it("serves 32 overlapping broker requests from four warm org lanes", async () =>
   try {
     await Promise.race([entered.promise, wave]);
     expect(active).toBe(32);
+    if (mode === "setupCheck") {
+      await expect(
+        lanes.invoke("setup.check:probe", ["setup"], { mode, orgId: "setup" }),
+      ).resolves.toBe("checked");
+    } else {
+      await expect(lanes.invoke("run", ["a"], org("a"))).rejects.toMatchObject({
+        code: "overloaded",
+      });
+    }
   } finally {
     release.resolve();
   }
   await expect(wave).resolves.toEqual(requested);
 });
 
-it("admits an organization's worker call behind an API waiter", async () => {
+it("runs up to two ephemeral setup checks and refuses one queued for ten seconds", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
-  const lanes = supervisor();
-  await lanes.register();
-  await lanes.invoke("run", ["worker"], org("a", "worker"));
-  const started = Array.from({ length: 8 }, gate);
-  const reset = gate();
-  handleInvocation = async (_method, payload) => {
-    const [arg] = (payload as Request).args;
-    if (typeof arg === "number") {
-      started[arg]?.resolve();
-      await reset.promise;
-    }
-    return arg;
-  };
-  const active = [];
-  for (const [index, entered] of started.entries()) {
-    active.push(lanes.invoke("run", [index], org("a")));
-    await entered.promise;
-  }
-  const waiting = lanes.invoke("run", ["api"], org("a"));
-  let reply: unknown;
-  const worker = lanes.invoke("run", ["worker"], org("a", "worker")).then((value) => {
-    reply = value;
-  });
-  try {
-    await vi.advanceTimersByTimeAsync(0);
-    expect(reply).toBe("worker");
-  } finally {
-    reset.resolve();
-    await Promise.allSettled([...active, waiting, worker]);
-  }
-});
-
-it("queues concurrent setup checks in the reserved process slot", async () => {
-  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
-  const lanes = supervisor();
+  const lanes = supervisor(
+    new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, controlStartsPerSecond: 8 })),
+  );
   await lanes.register();
   const started = gate();
   const release = gate();
+  let active = 0;
   handleInvocation = async (_method, payload) => {
-    const [name] = (payload as Request).args;
-    if (name === "first") {
-      started.resolve();
-      await release.promise;
-    }
-    return name;
+    if (++active === 2) started.resolve();
+    await release.promise;
+    return (payload as Request).args[0];
   };
-  const first = lanes.invoke("check", ["first"], { orgId: "a", mode: "setupCheck" });
+  const running = ["a", "b"].map((orgId) =>
+    lanes.invoke("check", [orgId], { orgId, mode: "setupCheck" }),
+  );
   await started.promise;
-  const queued = lanes.invoke("check", ["second"], { orgId: "b", mode: "setupCheck" });
-  void queued.catch(() => {});
-  release.resolve();
-  await expect(first).resolves.toBe("first");
-  await vi.advanceTimersByTimeAsync(500);
-  await expect(queued).resolves.toBe("second");
+  const queued = lanes.invoke("check", ["c"], { orgId: "c", mode: "setupCheck" });
+  const refusal = expect(queued).rejects.toMatchObject({ code: "overloaded", reason: "deadline" });
+  try {
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(created.filter((lane) => lane.scope === "setupCheck")).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await refusal;
+    expect(created.filter((lane) => lane.scope === "setupCheck")).toHaveLength(2);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([...running, queued]);
+  }
+  expect(created.every((lane) => !live.has(lane.peer))).toBe(true);
 });
 
 it("returns the control process allowance after a failed removal recovers", async () => {
@@ -606,37 +608,46 @@ it("returns the control process allowance after a failed removal recovers", asyn
   expect(remove).toHaveBeenCalledTimes(4);
 });
 
-it("rejects excess ingress on its own lane and preserves another organization's capacity", async () => {
+it("does not double the callback burst when two revisions serve simultaneously", async () => {
   vi.useFakeTimers({ toFake: ["performance"] });
-  const lanes = supervisor();
-  await lanes.register();
-  await lanes.invoke("run", ["warm"], org("b"));
+  const quota = new IsolatedExtensionQuota(() => ({
+    ...STANDARD_CAPACITY,
+    ingressBytesPerSecond: 1024 * 1024,
+  }));
+  const previous = supervisor(quota, "revision-a");
+  const next = supervisor(quota, "revision-b");
+  await previous.register();
+  await next.register();
+  await previous.invoke("run", ["warm"], org("a"));
+  await next.invoke("run", ["warm"], org("b"));
+  const burst = gate();
+  let arrived = 0;
   handleInvocation = async (_method, payload) => {
     const { invocation, args } = payload as Request;
-    if (args[0] === "other") {
-      const other = created.find((lane) => lane.org === "b");
-      return other?.peer.call("broker.scope", { invocation, args: [] });
-    }
-    const current = created.find((lane) => lane.org === "a");
-    if (!current) throw new Error("Expected a serving lane");
+    const lane = created.find((entry) => entry.org === args[0]);
+    if (!lane) throw new Error("Expected a serving lane");
+    if (++arrived === 2) burst.resolve();
+    await burst.promise;
     const upload = new RpcByteChunk({ invocation, args: [] }, new Uint8Array(220 * 1024));
-    await expect(current.peer.call("broker.storage.write", upload)).resolves.toEqual({
-      org: "a",
-      role: "api",
-    });
-    await expect(current.peer.call("broker.storage.write", upload)).rejects.toMatchObject({
-      code: "overloaded",
-    });
-    return current.peer.call("broker.scope", { invocation, args: [] });
+    const outcomes: string[] = [];
+    for (let attempt = 0; attempt < (args[1] === "burst" ? 2 : 1); attempt++) {
+      try {
+        await lane.peer.call("broker.storage.write", upload);
+        outcomes.push("accepted");
+      } catch (error) {
+        if (!(error instanceof IsolatedRpcError)) throw error;
+        outcomes.push(error.code);
+      }
+    }
+    return outcomes;
   };
-  await expect(lanes.invoke("run", ["burst"], org("a"))).resolves.toEqual({
-    org: "a",
-    role: "api",
-  });
-  await expect(lanes.invoke("run", ["other"], org("b"))).resolves.toEqual({
-    org: "b",
-    role: "api",
-  });
+  const results = await Promise.all([
+    previous.invoke("run", ["a", "burst"], org("a")),
+    next.invoke("run", ["b", "burst"], org("b")),
+  ]);
+  expect(results.flat().sort()).toEqual(["accepted", "accepted", "overloaded", "overloaded"]);
+  vi.advanceTimersByTime(500);
+  await expect(next.invoke("run", ["b"], org("b"))).resolves.toEqual(["accepted"]);
 });
 
 it("does not log worker text even if it claims to be a PID 1 observation", async () => {
@@ -738,9 +749,11 @@ it("backs off registration failures across attempts of the same revision", async
   expect(onCrash).toHaveBeenLastCalledWith(2_000, "start_failed");
 });
 
-it("keeps the selected lane draining as warm organizations renew their calls", async () => {
+it("keeps a busy lane accepting calls while a different org waits for a process", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
-  const lanes = supervisor();
+  const lanes = supervisor(
+    new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, servingLanes: 4 })),
+  );
   await lanes.register();
   const oldestReady = gate();
   const ready = gate();
@@ -773,7 +786,8 @@ it("keeps the selected lane draining as warm organizations renew their calls", a
     void other.catch(() => {});
     await vi.advanceTimersByTimeAsync(0);
     expect(started).toContain("b-renewed");
-    expect(started).not.toContain("a-renewed");
+    expect(started).toContain("a-renewed");
+    expect(started).not.toContain("e");
 
     held.get("a-second")?.resolve();
     await active[1];
@@ -788,7 +802,9 @@ it("keeps the selected lane draining as warm organizations renew their calls", a
 
 it("rechecks a queued cold organization when an abandoned startup becomes idle", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
-  const lanes = supervisor();
+  const lanes = supervisor(
+    new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, servingLanes: 4 })),
+  );
   await lanes.register();
   const opening = gate();
   const initialized = gate();
@@ -835,40 +851,6 @@ it("rechecks a queued cold organization when an abandoned startup becomes idle",
   }
 });
 
-it("gives a reused serving slot its own ingress allowance", async () => {
-  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
-  const lanes = supervisor();
-  await lanes.register();
-  handleInvocation = async (_method, payload) => {
-    const { invocation, args } = payload as Request;
-    const [name] = args;
-    const lane = created.find((entry) => entry.org === name);
-    if (!lane) throw new Error("Expected a serving lane");
-    const upload = (size: number) =>
-      lane.peer.call(
-        "broker.storage.write",
-        new RpcByteChunk({ invocation, args: [] }, new Uint8Array(size * 1024)),
-      );
-    if (name === "a") {
-      await upload(220);
-      await upload(170);
-    }
-    if (name === "e") {
-      try {
-        await upload(220);
-      } catch (error) {
-        if (error instanceof IsolatedRpcError) return error.code;
-        throw error;
-      }
-    }
-    return name;
-  };
-  for (const name of ["a", "b", "c", "d"]) await lanes.invoke("run", [name], org(name));
-  const replacement = lanes.invoke("run", ["e"], org("e"));
-  await vi.advanceTimersByTimeAsync(250);
-  await expect(replacement).resolves.toBe("e");
-});
-
 it("revokes an idle organization's gate immediately and leaves other lanes available", async () => {
   const lanes = supervisor();
   await lanes.register();
@@ -910,7 +892,11 @@ it("revokes a gate while its serving lane is initializing", async () => {
 });
 
 it("shares a bounded preflight budget across organizations and releases reservations once", async () => {
-  const quota = new IsolatedExtensionQuota();
+  const quota = new IsolatedExtensionQuota(() => ({
+    ...STANDARD_CAPACITY,
+    servingLanes: 4,
+    callsPerLane: 8,
+  }));
   const lanes = supervisor(quota);
   await lanes.register();
   const held = Array.from({ length: 8 }, () => quota.admitPreflight("a"));
@@ -1018,7 +1004,7 @@ describe("capacity limits and metrics (task 1.2c)", () => {
     ).toBe(1);
     expect(
       await total("capybara.isolation.lane_utilization", { ...plugin, org: "big" }),
-    ).toBeCloseTo(1 / 8);
+    ).toBeCloseTo(1 / 32);
     // The busy lane books its running time at the flush checkpoint.
     const flushed = usage.take().increments;
     held.resolve();
@@ -1057,9 +1043,15 @@ describe("capacity limits and metrics (task 1.2c)", () => {
     expect(counted("small", "invocations")).toBe(1);
   });
 
-  it("rejects with a reason when the queue is full and applies a raised call limit to new admissions", async () => {
+  it("rejects when the queue is full and applies a raised queue limit to new admissions", async () => {
     // Three lanes' worth of calls per replica, one lane for the org, one call per lane.
-    let limits = { ...STANDARD_CAPACITY, servingLanes: 3, callsPerLane: 1, maxQueued: 1 };
+    let limits = {
+      ...STANDARD_CAPACITY,
+      servingLanes: 3,
+      maxLanesPerGroup: 1,
+      callsPerLane: 1,
+      maxQueued: 1,
+    };
     const quota = new IsolatedExtensionQuota(() => limits);
     const { observer } = observed("metrics-b");
     const lanes = supervisor(quota, "revision-b", vi.fn(), undefined, observer);
@@ -1084,10 +1076,10 @@ describe("capacity limits and metrics (task 1.2c)", () => {
     expect(
       await total("capybara.isolation.rejections", { plugin: "metrics-b", reason: "queue_full" }),
     ).toBe(1);
-    // Hot: a raised call limit admits the waiting call and the next one on the same lane.
-    limits = { ...limits, callsPerLane: 4, maxQueued: 4 };
-    await expect(lanes.invoke("run", ["raised"], org("a"))).resolves.toBe("raised");
+    limits = { ...limits, maxQueued: 4 };
+    const raised = lanes.invoke("run", ["raised"], org("a"));
     held.resolve();
+    await expect(raised).resolves.toBe("raised");
     await expect(holding).resolves.toBe("hold");
     await expect(waiting).resolves.toBe("queued");
     expect(created.filter((lane) => lane.scope === "org")).toHaveLength(1);
@@ -1164,5 +1156,303 @@ describe("capacity limits and metrics (task 1.2c)", () => {
         reason: "error",
       }),
     ).toBe(1);
+  });
+});
+
+describe("lane groups and classes", () => {
+  it("applies class limits and uses queue age independently of ready utilization", () => {
+    const streaming = { ...manifest, provides: ["channel@1"] };
+    expect(laneClassOf(streaming, "auto")).toBe("stream");
+    expect(laneClassOf(streaming, "standard")).toBe("standard");
+    expect(laneSlots(STANDARD_CAPACITY, "standard")).toEqual({ unary: 16, stream: 16 });
+    expect(laneSlots(STANDARD_CAPACITY, "stream")).toEqual({ unary: 32, stream: 200 });
+
+    const group = new LaneGroup("group", "org", "a");
+    group.waiting.push({ queuedAt: 0 });
+    group.slots.add({ ready: true, closing: false, calls: { unary: 1, stream: 0 }, idleSince: 0 });
+    expect(group.shouldGrow(STANDARD_CAPACITY, "standard", 49)).toBe(false);
+    expect(group.shouldGrow(STANDARD_CAPACITY, "standard", 50)).toBe(true);
+  });
+
+  it("admits a stream with every unary slot busy", async () => {
+    const quota = new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      maxLanesPerGroup: 1,
+      callsPerLane: 1,
+      standardStreamsPerLane: 1,
+    }));
+    const lanes = supervisor(quota);
+    await lanes.register();
+    const started = gate();
+    const release = gate();
+    handleInvocation = async (_method, payload) => {
+      const [name] = (payload as Request).args;
+      if (name === "unary") {
+        started.resolve();
+        await release.promise;
+      }
+      return name;
+    };
+    const unary = lanes.invoke("run", ["unary"], org("a"));
+    try {
+      await started.promise;
+      await expect(lanes.invoke("run", ["stream"], { ...org("a"), work: "stream" })).resolves.toBe(
+        "stream",
+      );
+      expect(created.filter(({ scope }) => scope === "org")).toHaveLength(1);
+    } finally {
+      release.resolve();
+      await unary;
+    }
+  });
+  it("keeps more than 32 stream calls in flight on one stream lane", async () => {
+    const quota = new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      laneClass: "stream",
+      maxLanesPerGroup: 1,
+    }));
+    const lanes = supervisor(quota);
+    await lanes.register();
+    await lanes.invoke("run", [], org("a"));
+    const entered = gate();
+    const release = gate();
+    let count = 0;
+    handleInvocation = async () => {
+      if (++count === 40) entered.resolve();
+      await release.promise;
+    };
+    const calls = Promise.all(
+      Array.from({ length: 40 }, () => lanes.invoke("run", [], { ...org("a"), work: "stream" })),
+    );
+    try {
+      await Promise.race([entered.promise, calls]);
+      expect(count).toBe(40);
+      expect(created.filter(({ scope }) => scope === "org")).toHaveLength(1);
+    } finally {
+      release.resolve();
+      await calls;
+    }
+  });
+
+  it("shares an org lane across roles and initializes a new child after reclaiming the slot", async () => {
+    const quota = new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, servingLanes: 1 }));
+    const lanes = supervisor(quota);
+    await lanes.register();
+    await lanes.invoke("run", ["a"], org("a"));
+    const first = created.at(-1);
+    await lanes.invoke("run", ["worker"], org("a", "worker"));
+    expect(created.at(-1)).toBe(first);
+    await lanes.invoke("run", ["b"], org("b"));
+    expect(first && live.has(first.peer)).toBe(false);
+    const second = created.at(-1);
+    expect(second?.peer).not.toBe(first?.peer);
+    expect(second?.init).toMatchObject({ mode: "org", orgId: "b" });
+    await lanes.invoke("run", ["deployment"], { mode: "deployment", role: "worker" });
+    expect(second && live.has(second.peer)).toBe(false);
+    expect(created.at(-1)?.peer).not.toBe(second?.peer);
+    expect(created.at(-1)?.init).toMatchObject({ mode: "deployment" });
+    expect(created.at(-1)?.init).not.toHaveProperty("orgId");
+  });
+
+  it("grows a busy group and reaps only idle slots after sustained low load", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const quota = new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      servingLanes: 2,
+      maxLanesPerGroup: 2,
+      callsPerLane: 2,
+      idleReapMs: 120_000,
+    }));
+    const lanes = supervisor(quota);
+    await lanes.register();
+    await lanes.invoke("run", ["warm"], org("a"));
+    const busy = created.at(-1);
+    const started = gate();
+    const release = gate();
+    let count = 0;
+    handleInvocation = async () => {
+      if (++count === 2) started.resolve();
+      await release.promise;
+    };
+    const active = Promise.all([
+      lanes.invoke("run", [], org("a")),
+      lanes.invoke("run", [], org("a")),
+    ]);
+    try {
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(created.filter(({ scope }) => scope === "org")).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(busy && live.has(busy.peer)).toBe(true);
+      expect(created.filter(({ scope, peer }) => scope === "org" && live.has(peer))).toHaveLength(
+        2,
+      );
+    } finally {
+      release.resolve();
+      await active;
+    }
+    await vi.advanceTimersByTimeAsync(59_000);
+    const oneStarted = gate();
+    const finishOne = gate();
+    handleInvocation = async () => {
+      oneStarted.resolve();
+      await finishOne.promise;
+    };
+    const one = lanes.invoke("run", [], org("a"));
+    try {
+      await oneStarted.promise;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(busy && live.has(busy.peer)).toBe(true);
+      expect(created.filter(({ scope, peer }) => scope === "org" && live.has(peer))).toHaveLength(
+        1,
+      );
+    } finally {
+      finishOne.resolve();
+      await one;
+    }
+  });
+
+  it("keeps the last lane warm through low load and reaps it only after the default idle timeout", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const lanes = supervisor();
+    await lanes.register();
+    await lanes.invoke("run", [], org("a"));
+    const original = created.at(-1);
+    for (let round = 0; round < 3; round++) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      await lanes.invoke("run", [], org("a"));
+      expect(created.at(-1)).toBe(original);
+    }
+    await vi.advanceTimersByTimeAsync(STANDARD_CAPACITY.idleReapMs - 1);
+    expect(original && live.has(original.peer)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(live.size).toBe(0);
+  });
+
+  it("counts pending lane capacity during a slow start beyond the queue growth threshold", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const quota = new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      callsPerLane: 2,
+    }));
+    const lanes = supervisor(quota);
+    await lanes.register();
+    const blocked = gate();
+    beforeInitialize = () => blocked.promise;
+    const calls = Promise.all(
+      Array.from({ length: 4 }, (_, index) => lanes.invoke("run", [index], org("a"))),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(STANDARD_CAPACITY.scaleUpQueueMs + 1);
+      expect(created.filter(({ scope }) => scope === "org")).toHaveLength(2);
+    } finally {
+      blocked.resolve();
+      await calls;
+    }
+  });
+
+  it("refuses the 33rd concurrent callback on a standard lane", async () => {
+    const entered = gate();
+    const release = gate();
+    let admitted = 0;
+    const quota = new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      // Give the RPC peer room to deliver more than 32 so the broker limit owns the refusal.
+      callsPerLane: 32,
+    }));
+    const lanes = supervisor(quota, "revision-a", vi.fn(), async () => {
+      if (++admitted > 32) return "unexpected callback";
+      if (admitted === 32) entered.resolve();
+      await release.promise;
+      return "accepted";
+    });
+    await lanes.register();
+    handleInvocation = async (_method, payload) => {
+      const { invocation } = payload as Request;
+      const lane = created.at(-1);
+      if (!lane) throw new Error("Expected a serving lane");
+      const request = () => lane.peer.call("broker.scope", { invocation, args: [] });
+      const pending = Array.from({ length: 32 }, request);
+      try {
+        await entered.promise;
+        await expect(request()).rejects.toMatchObject({ code: "overloaded" });
+      } finally {
+        release.resolve();
+        await Promise.allSettled(pending);
+      }
+    };
+    await lanes.invoke("run", [], org("a"));
+    expect(admitted).toBe(32);
+  });
+
+  it("reaps an idle slot at the configured idle timeout", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const quota = new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, idleReapMs: 1_000 }));
+    const lanes = supervisor(quota);
+    await lanes.register();
+    await lanes.invoke("run", [], org("a"));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(live.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(live.size).toBe(0);
+  });
+
+  it("clears an idle wakeup and a pending start on revocation", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const quota = new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, startsPerSecond: 1 }));
+    const lanes = supervisor(quota);
+    await lanes.register();
+    await lanes.invoke("run", ["warm"], org("a"));
+    const queued = lanes.invoke("run", ["cold"], org("b"));
+    const refusal = expect(queued).rejects.toMatchObject({ code: "refused" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBeGreaterThan(1);
+    lanes.revokeOrg();
+    await refusal;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(live.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("awaits child teardown and clears the scale timer on shutdown", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const lanes = supervisor();
+    await lanes.register();
+    await lanes.invoke("run", ["warm"], org("a"));
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    await lanes.close();
+    expect(live.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("charges standard and stream lanes against the same class-sized frame burst", () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const quota = new IsolatedExtensionQuota();
+    const standard = quota.process("serving", "standard");
+    const faster = quota.process("serving", "stream");
+    if (!standard || !faster) throw new Error("Expected both lanes to start");
+    try {
+      for (let i = 0; i < 2_500; i++) {
+        expect(standard.budget.take(1)).toBe(true);
+        for (let j = 0; j < 4; j++) expect(faster.budget.take(1)).toBe(true);
+      }
+      expect(standard.budget.take(1)).toBe(false);
+      expect(faster.budget.take(1)).toBe(false);
+    } finally {
+      standard.release();
+      faster.release();
+    }
+    const stream = new IsolatedExtensionQuota().process("serving", "stream");
+    if (!stream) throw new Error("Expected a stream lane");
+    try {
+      for (let i = 0; i < 20_000; i++)
+        if (!stream.budget.take(1)) throw new Error(`Frame ${i} refused`);
+      expect(stream.budget.take(1)).toBe(false);
+      vi.advanceTimersByTime(1_000);
+      expect(stream.budget.take(64 * 1024 * 1024)).toBe(true);
+      expect(stream.budget.take(1)).toBe(false);
+    } finally {
+      stream.release();
+    }
   });
 });

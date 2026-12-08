@@ -457,7 +457,7 @@ export function renderMarkdown(report: IsolationLoadReport): string {
   if (report.capacity) {
     const c = report.capacity.resolved;
     lines.push(
-      `- Capacity: \`${JSON.stringify(report.capacity.config)}\` -> preset ${c.preset}: ${c.servingLanes} serving lanes x ${c.callsPerLane} calls, ${c.maxQueued} queued (${c.maxQueuedPerLane} per lane key), ${c.preflightsPerOrg} preflights per org, ${c.maxQueueWaitMs} ms queue wait, ${c.ingressFramesPerSecond} frames/s ingress`,
+      `- Capacity: \`${JSON.stringify(report.capacity.config)}\` -> preset ${c.preset}: ${c.servingLanes} serving lanes (${c.maxLanesPerGroup} per group), class ${c.laneClass}, ${c.maxQueued} queued (${c.maxQueuedPerLane} per group), ${c.preflightsPerOrg} preflights per org, ${c.maxQueueWaitMs} ms queue wait, ${c.ingressFramesPerSecond} frames/s standard ingress`,
     );
   }
   if (load) {

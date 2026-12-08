@@ -1,0 +1,97 @@
+import { extensionPointRefs, type StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
+import type { IsolatedCapacity } from "../../config/capacity-presets.js";
+
+export type ServingLaneClass = "standard" | "stream";
+export type ServingMode = "org" | "deployment";
+export type WorkKind = "unary" | "stream";
+
+export function laneClassOf(
+  manifest: StaticExtensionManifest,
+  configured: IsolatedCapacity["laneClass"],
+): ServingLaneClass {
+  if (configured !== "auto") return configured;
+  return extensionPointRefs(manifest.provides ?? []).some((point) =>
+    /^(channel|model-provider)@/.test(point),
+  )
+    ? "stream"
+    : "standard";
+}
+
+export function laneSlots(limits: IsolatedCapacity, laneClass: ServingLaneClass) {
+  return laneClass === "standard"
+    ? { unary: limits.callsPerLane, stream: limits.standardStreamsPerLane }
+    : { unary: limits.streamCallsPerLane, stream: limits.streamStreamsPerLane };
+}
+
+export const SCALE_DOWN_MS = 60_000;
+const SCALE_UP_UTILIZATION = 0.7;
+const SCALE_DOWN_UTILIZATION = 0.3;
+
+export type LaneReservationState = {
+  calls: Record<WorkKind, number>;
+  ready: boolean;
+  closing: boolean;
+  idleSince: number;
+};
+
+export class LaneGroup<Slot extends LaneReservationState, Admission extends { queuedAt: number }> {
+  readonly slots = new Set<Slot>();
+  readonly waiting: Admission[] = [];
+  lowSince: number | undefined;
+  crashedAt: number | undefined;
+
+  constructor(
+    readonly key: string,
+    readonly mode: ServingMode,
+    readonly orgId: string | undefined,
+  ) {}
+
+  private utilization(slots: readonly Slot[], capacity: Record<WorkKind, number>): number {
+    if (slots.length === 0) return 0;
+    let unary = 0;
+    let streams = 0;
+    for (const slot of slots) {
+      unary += slot.calls.unary;
+      streams += slot.calls.stream;
+    }
+    return Math.max(
+      unary / (slots.length * capacity.unary),
+      streams / (slots.length * capacity.stream),
+    );
+  }
+
+  shouldGrow(limits: IsolatedCapacity, laneClass: ServingLaneClass, now: number): boolean {
+    if (this.slots.size >= limits.maxLanesPerGroup) return false;
+    const running = [...this.slots].filter((slot) => !slot.closing);
+    if (running.length === 0) return this.waiting.length > 0;
+    // Pending processes already add projected capacity. A queue timeout cannot launch repeatedly
+    // while another process is still initializing.
+    const ready = running.every((slot) => slot.ready);
+    if (!ready && this.waiting.length === 0) return false;
+    const oldest = this.waiting[0];
+    return (
+      this.utilization(running, laneSlots(limits, laneClass)) > SCALE_UP_UTILIZATION ||
+      (ready && oldest !== undefined && now - oldest.queuedAt >= limits.scaleUpQueueMs)
+    );
+  }
+
+  reapAt(limits: IsolatedCapacity, laneClass: ServingLaneClass, now: number): number {
+    if (this.waiting.length > 0) {
+      this.lowSince = undefined;
+      return Infinity;
+    }
+    const open = [...this.slots].filter((slot) => !slot.closing);
+    const idle = open.filter((slot) => slot.ready && slot.calls.unary + slot.calls.stream === 0);
+    // Preserve the last warm process until its own idle timeout. The short reap window
+    // only runs while the group has spare ready capacity throughout.
+    const canShrink =
+      open.length > 1 &&
+      idle.length > 0 &&
+      open.every((slot) => slot.ready) &&
+      this.utilization(open, laneSlots(limits, laneClass)) < SCALE_DOWN_UTILIZATION;
+    this.lowSince = canShrink ? (this.lowSince ?? now) : undefined;
+    let due = this.lowSince === undefined ? Infinity : this.lowSince + SCALE_DOWN_MS;
+    for (const slot of idle) due = Math.min(due, slot.idleSince + limits.idleReapMs);
+    return due;
+  }
+}

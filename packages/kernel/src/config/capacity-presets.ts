@@ -6,16 +6,8 @@
  * (out of range, wrong type) falls back to the preset and never fails startup: the schema catches
  * it per field and records the path, and the extension host logs the fallback.
  *
- * The `standard` preset is exactly the limits the isolated host had as constants before this
- * change, so a deployment that sets nothing keeps today's behaviour. The `dev` and `large` values
- * stay within today's lane model (one serving lane per role, mode and org). `large` sets the
- * ingress total to spec §6.2's abuse bound for the `standard` lane class (5,000 frames/s and
- * 16 MiB/s per extension per replica) and never above it. Until C2 that total is still split
- * across the extension's lanes (stopping the split is C2 work, §6.2), so each of its 10 lanes
- * (8 serving + 2 control) gets 500 frames/s and about 1.6 MiB/s, against about 102 frames/s and
- * 838 KB/s at `standard`. The VM baseline of 2026-12-05 traced nearly every `overloaded` refusal
- * to that per-lane share (`callback_budget`). The lane groups, classes and fair queuing of C2
- * replace several of these fields and revise the presets then (spec §3, "C1 note").
+ * Lane groups use a replica-local extension process ceiling and a separate group ceiling.
+ * Class-sized ingress is shared across every lane and revision of an extension on the replica.
  *
  * Per-extension and per-org overrides (`extension_capacity_overrides`, plan task 2.2e) layer on top
  * of {@link resolveCapacity}'s result; they are not part of the deployment config.
@@ -24,6 +16,8 @@
 export const CAPACITY_PRESETS = ["dev", "standard", "large"] as const;
 export type CapacityPreset = (typeof CAPACITY_PRESETS)[number];
 export const DEFAULT_CAPACITY_PRESET: CapacityPreset = "standard";
+export const CAPACITY_LANE_CLASSES = ["auto", "standard", "stream"] as const;
+export type CapacityLaneClass = (typeof CAPACITY_LANE_CLASSES)[number];
 
 interface CapacityFieldSpec {
   min: number;
@@ -41,17 +35,50 @@ export const CAPACITY_FIELDS = {
     min: 1,
     max: 64,
     hot: true,
-    description:
-      "Serving lanes (sandboxed processes) each isolated extension may run per replica; a lane serves one role, mode and org",
-    presets: { dev: 2, standard: 4, large: 8 },
+    description: "Serving lanes one isolated extension may run across groups per replica",
+    presets: { dev: 2, standard: 8, large: 16 },
+  },
+  maxLanesPerGroup: {
+    min: 1,
+    max: 64,
+    hot: true,
+    description: "Serving lanes for one revision, mode and org on a replica",
+    presets: { dev: 2, standard: 8, large: 16 },
   },
   callsPerLane: {
     min: 1,
     max: 256,
+    hot: false,
+    description: "Concurrent unary calls admitted by one standard lane",
+    presets: { dev: 16, standard: 16, large: 16 },
+  },
+  standardStreamsPerLane: {
+    min: 1,
+    max: 256,
+    hot: false,
+    description: "Concurrent streams admitted by one standard lane",
+    presets: { dev: 16, standard: 16, large: 16 },
+  },
+  streamCallsPerLane: {
+    min: 1,
+    max: 256,
+    hot: false,
+    description: "Concurrent unary calls admitted by one stream lane",
+    presets: { dev: 32, standard: 32, large: 32 },
+  },
+  streamStreamsPerLane: {
+    min: 1,
+    max: 1_024,
+    hot: false,
+    description: "Concurrent streams admitted by one stream lane",
+    presets: { dev: 200, standard: 200, large: 200 },
+  },
+  scaleUpQueueMs: {
+    min: 1,
+    max: 60_000,
     hot: true,
-    description:
-      "Concurrent calls one serving lane admits; the extension's calls per replica are capped at servingLanes x callsPerLane",
-    presets: { dev: 8, standard: 8, large: 16 },
+    description: "Queue age in milliseconds that can trigger a lane start",
+    presets: { dev: 50, standard: 50, large: 50 },
   },
   maxQueued: {
     min: 1,
@@ -65,8 +92,7 @@ export const CAPACITY_FIELDS = {
     min: 1,
     max: 4_096,
     hot: true,
-    description:
-      "Calls that may wait for one lane key (role, mode and org) of an extension per replica",
+    description: "Calls that may wait for one revision, mode and org group per replica",
     presets: { dev: 4, standard: 4, large: 8 },
   },
   maxQueueWaitMs: {
@@ -82,16 +108,15 @@ export const CAPACITY_FIELDS = {
     max: 1_024,
     hot: true,
     description:
-      "Calls of one org (or deployment role) that may resolve config and check their grant at once per extension and replica",
+      "Calls of one org (or the deployment) that may resolve config and check their grant at once per extension and replica",
     presets: { dev: 8, standard: 8, large: 16 },
   },
   controlLanes: {
     min: 1,
-    max: 16,
+    max: 2,
     hot: true,
-    description:
-      "Control lanes (registration and setup checks) each isolated extension may run at once per replica",
-    presets: { dev: 1, standard: 1, large: 2 },
+    description: "Ephemeral setup-check lanes each isolated extension may run at once per replica",
+    presets: { dev: 2, standard: 2, large: 2 },
   },
   controlWaiters: {
     min: 1,
@@ -104,16 +129,15 @@ export const CAPACITY_FIELDS = {
     min: 100,
     max: 60_000,
     hot: true,
-    description:
-      "Milliseconds a registration or setup check waits for a control lane before it is rejected",
-    presets: { dev: 2_000, standard: 2_000, large: 2_000 },
+    description: "Milliseconds a setup check waits for a control lane before it is rejected",
+    presets: { dev: 10_000, standard: 10_000, large: 10_000 },
   },
   startsPerSecond: {
     min: 1,
     max: 1_000,
     hot: true,
     description: "Serving lane starts per second per extension and replica",
-    presets: { dev: 4, standard: 4, large: 8 },
+    presets: { dev: 4, standard: 8, large: 8 },
   },
   controlStartsPerSecond: {
     min: 1,
@@ -127,23 +151,23 @@ export const CAPACITY_FIELDS = {
     max: 10_000_000,
     hot: true,
     description:
-      "RPC frames per second an extension's lanes may send to the kernel per replica, split evenly across servingLanes + controlLanes; a new lane takes its share",
-    presets: { dev: 512, standard: 512, large: 5_000 },
+      "Shared RPC frames per second per extension and replica at the standard class rate; stream traffic draws on the same ledger at four times the rate",
+    presets: { dev: 5_000, standard: 5_000, large: 5_000 },
   },
   ingressBytesPerSecond: {
     min: 65_536,
     max: 1_073_741_824,
     hot: true,
     description:
-      "RPC bytes per second an extension's lanes may send to the kernel per replica, split like ingressFramesPerSecond",
-    presets: { dev: 4 * MIB, standard: 4 * MIB, large: 16 * MIB },
+      "Shared RPC bytes per second per extension and replica at the standard class rate; stream traffic draws on the same ledger at four times the rate",
+    presets: { dev: 16 * MIB, standard: 16 * MIB, large: 16 * MIB },
   },
   idleReapMs: {
     min: 1_000,
     max: 3_600_000,
     hot: true,
     description: "Milliseconds a serving lane stays up without calls before it is stopped",
-    presets: { dev: 30_000, standard: 60_000, large: 60_000 },
+    presets: { dev: 30_000, standard: 120_000, large: 120_000 },
   },
   grantEpochMaxAgeMs: {
     min: 1_500,
@@ -175,13 +199,17 @@ export type CapacityField = keyof typeof CAPACITY_FIELDS;
 export const CAPACITY_FIELD_NAMES = Object.keys(CAPACITY_FIELDS) as CapacityField[];
 
 /** The resolved limits: every field has a value. */
-export type IsolatedCapacity = { readonly preset: CapacityPreset } & {
+export type IsolatedCapacity = {
+  readonly preset: CapacityPreset;
+  readonly laneClass: CapacityLaneClass;
+} & {
   readonly [K in CapacityField]: number;
 };
 
 /** The parsed config object: fields left out (or invalid) are undefined. */
 export type CapacityConfig = {
   preset?: CapacityPreset | undefined;
+  laneClass?: CapacityLaneClass | undefined;
 } & { [K in CapacityField]?: number | undefined };
 
 /** The config docs description of a field, with its preset values. */
@@ -206,7 +234,14 @@ export function resolveCapacity(config: CapacityConfig | undefined): IsolatedCap
     config?.preset !== undefined && CAPACITY_PRESETS.includes(config.preset)
       ? config.preset
       : DEFAULT_CAPACITY_PRESET;
-  const resolved: Record<string, number | CapacityPreset> = { preset };
+  const laneClass =
+    config?.laneClass && CAPACITY_LANE_CLASSES.includes(config.laneClass)
+      ? config.laneClass
+      : "auto";
+  const resolved: Record<string, number | CapacityPreset | CapacityLaneClass> = {
+    preset,
+    laneClass,
+  };
   for (const field of CAPACITY_FIELD_NAMES) {
     const value = config?.[field];
     resolved[field] = validCapacityValue(field, value)

@@ -28,6 +28,7 @@ import { autoApproveRefusal, isOfficialImage } from "./auto-approve.js";
 import {
   CAPACITY_FIELD_NAMES,
   CAPACITY_FIELDS,
+  CAPACITY_LANE_CLASSES,
   CAPACITY_PRESETS,
   type CapacityField,
   capacityDescription,
@@ -59,32 +60,51 @@ export function meta(opts: FieldMeta): FieldMeta {
  * stay; only a section that is not an object at all falls back whole.
  */
 const capacityShape = {
-  preset: z
-    .enum(CAPACITY_PRESETS)
-    .optional()
-    .catch(() => {
-      noteConfigFallback("extensionHost.capacity.preset");
-      return undefined;
-    })
-    .meta(
-      meta({
-        description: `Capacity preset that sets every default under extensionHost.capacity: dev (laptops and CI), standard (up to 10k members; exactly the isolated host's limits before presets existed) or large (10k to 100k members). Unset or invalid means ${DEFAULT_CAPACITY_PRESET}; a field set explicitly wins over its preset value. Changing it needs a restart`,
-      }),
-    ),
+  preset: platformOnly(
+    z
+      .enum(CAPACITY_PRESETS)
+      .optional()
+      .catch(() => {
+        noteConfigFallback("extensionHost.capacity.preset");
+        return undefined;
+      })
+      .meta(
+        meta({
+          description: `Capacity preset that sets every default under extensionHost.capacity: dev (laptops and CI), standard (up to 10k members) or large (10k to 100k members). Unset or invalid means ${DEFAULT_CAPACITY_PRESET}; a field set explicitly wins over its preset value. Changing it needs a restart`,
+        }),
+      ),
+  ),
+  laneClass: platformOnly(
+    z
+      .enum(CAPACITY_LANE_CLASSES)
+      .optional()
+      .catch(() => {
+        noteConfigFallback("extensionHost.capacity.laneClass");
+        return undefined;
+      })
+      .meta(
+        meta({
+          description:
+            "Deployment-wide lane class override for isolated revisions. Auto selects stream for model providers and channels and standard for other points; missing or invalid values use auto",
+        }),
+      ),
+  ),
   ...(Object.fromEntries(
     CAPACITY_FIELD_NAMES.map((field) => [
       field,
-      z
-        .number()
-        .int()
-        .min(CAPACITY_FIELDS[field].min)
-        .max(CAPACITY_FIELDS[field].max)
-        .optional()
-        .catch(() => {
-          noteConfigFallback(`extensionHost.capacity.${field}`);
-          return undefined;
-        })
-        .meta(meta({ hot: CAPACITY_FIELDS[field].hot, description: capacityDescription(field) })),
+      platformOnly(
+        z
+          .number()
+          .int()
+          .min(CAPACITY_FIELDS[field].min)
+          .max(CAPACITY_FIELDS[field].max)
+          .optional()
+          .catch(() => {
+            noteConfigFallback(`extensionHost.capacity.${field}`);
+            return undefined;
+          })
+          .meta(meta({ hot: CAPACITY_FIELDS[field].hot, description: capacityDescription(field) })),
+      ),
     ]),
   ) as {
     [K in CapacityField]: z.ZodCatch<z.ZodOptional<z.ZodNumber>>;

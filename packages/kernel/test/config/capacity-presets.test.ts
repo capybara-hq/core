@@ -23,23 +23,29 @@ const parse = (extensionHost: object) =>
   KernelConfigSchema.parse({ ...base, extensionHost }).extensionHost.capacity;
 
 describe("extensionHost.capacity presets", () => {
-  it("standard is exactly the isolated host's limits before presets existed", () => {
+  it("standard defaults to the C2 group and class limits", () => {
     expect(STANDARD_CAPACITY).toEqual({
       preset: "standard",
-      servingLanes: 4,
-      callsPerLane: 8,
+      laneClass: "auto",
+      servingLanes: 8,
+      maxLanesPerGroup: 8,
+      callsPerLane: 16,
+      standardStreamsPerLane: 16,
+      streamCallsPerLane: 32,
+      streamStreamsPerLane: 200,
+      scaleUpQueueMs: 50,
       maxQueued: 32,
       maxQueuedPerLane: 4,
       maxQueueWaitMs: 15_000,
       preflightsPerOrg: 8,
-      controlLanes: 1,
+      controlLanes: 2,
       controlWaiters: 4,
-      controlWaitMs: 2_000,
-      startsPerSecond: 4,
+      controlWaitMs: 10_000,
+      startsPerSecond: 8,
       controlStartsPerSecond: 2,
-      ingressFramesPerSecond: 512,
-      ingressBytesPerSecond: 4 * 1024 * 1024,
-      idleReapMs: 60_000,
+      ingressFramesPerSecond: 5_000,
+      ingressBytesPerSecond: 16 * 1024 * 1024,
+      idleReapMs: 120_000,
       grantEpochMaxAgeMs: 3_000,
       grantCacheEntries: 10_000,
       grantFullRevalidationMs: 300_000,
@@ -102,11 +108,13 @@ describe("extensionHost.capacity presets", () => {
     const config = resolveConfig(base, {
       CAPYBARA_EXTENSION_HOST__CAPACITY__PRESET: "large",
       CAPYBARA_EXTENSION_HOST__CAPACITY__SERVING_LANES: "6",
+      CAPYBARA_EXTENSION_HOST__CAPACITY__LANE_CLASS: "stream",
       CAPYBARA_EXTENSION_HOST__CAPACITY__CALLS_PER_LANE: "-3",
     });
     expect(resolveCapacity(config.extensionHost.capacity)).toMatchObject({
       preset: "large",
       servingLanes: 6,
+      laneClass: "stream",
       callsPerLane: CAPACITY_FIELDS.callsPerLane.presets.large,
     });
     takeConfigFallbacks();
@@ -117,17 +125,21 @@ describe("extensionHost.capacity presets", () => {
       field.path.startsWith("extensionHost.capacity."),
     );
     expect(fields.map((field) => field.path).sort()).toEqual(
-      ["preset", ...CAPACITY_FIELD_NAMES].map((name) => `extensionHost.capacity.${name}`).sort(),
+      ["preset", "laneClass", ...CAPACITY_FIELD_NAMES]
+        .map((name) => `extensionHost.capacity.${name}`)
+        .sort(),
     );
+    for (const field of fields) expect(field.meta?.platformOnly, field.path).toBe(true);
     const lanes = fields.find((field) => field.path === "extensionHost.capacity.servingLanes");
     expect(envName(lanes?.path ?? "")).toBe("CAPYBARA_EXTENSION_HOST__CAPACITY__SERVING_LANES");
-    expect(lanes?.meta?.description).toContain("dev 2, standard 4, large 8");
+    expect(lanes?.meta?.description).toContain("dev 2, standard 8, large 16");
     expect(fields.filter((field) => field.meta?.hot === true).map((field) => field.path)).toEqual(
       CAPACITY_HOT_PATHS,
     );
     // Values read once at host construction need a restart.
     expect(CAPACITY_HOT_PATHS).not.toContain("extensionHost.capacity.grantEpochMaxAgeMs");
     expect(CAPACITY_HOT_PATHS).not.toContain("extensionHost.capacity.preset");
+    expect(CAPACITY_HOT_PATHS).not.toContain("extensionHost.capacity.callsPerLane");
   });
 });
 

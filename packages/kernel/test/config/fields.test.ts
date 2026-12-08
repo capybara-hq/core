@@ -27,7 +27,8 @@ describe("configFields", () => {
     expect(fields.filter((f) => f.meta?.hot).map((f) => f.path)).toEqual([
       "platform.name",
       "extensionHost.capacity.servingLanes",
-      "extensionHost.capacity.callsPerLane",
+      "extensionHost.capacity.maxLanesPerGroup",
+      "extensionHost.capacity.scaleUpQueueMs",
       "extensionHost.capacity.maxQueued",
       "extensionHost.capacity.maxQueuedPerLane",
       "extensionHost.capacity.maxQueueWaitMs",

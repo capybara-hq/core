@@ -1,3 +1,4 @@
+import { resolveCapacity } from "@capybara-hq/kernel";
 import { describe, expect, it } from "vitest";
 import type { Arm } from "../src/isolation-load/arm.js";
 import { parseCli } from "../src/isolation-load/cli.js";
@@ -564,26 +565,7 @@ describe("isolated host metrics (task 1.2c)", () => {
       isolation: { available: true, image: `sha256:${"a".repeat(64)}` },
       capacity: {
         config: { preset: "large" },
-        resolved: {
-          preset: "large",
-          servingLanes: 8,
-          callsPerLane: 16,
-          maxQueued: 128,
-          maxQueuedPerLane: 8,
-          maxQueueWaitMs: 15_000,
-          preflightsPerOrg: 16,
-          controlLanes: 2,
-          controlWaiters: 8,
-          controlWaitMs: 2_000,
-          startsPerSecond: 8,
-          controlStartsPerSecond: 4,
-          ingressFramesPerSecond: 5_000,
-          ingressBytesPerSecond: 16 * 1024 * 1024,
-          idleReapMs: 60_000,
-          grantEpochMaxAgeMs: 3_000,
-          grantCacheEntries: 50_000,
-          grantFullRevalidationMs: 300_000,
-        },
+        resolved: resolveCapacity({ preset: "large" }),
       },
       arms: { control, isolated },
       revocation: { status: "skipped", reason: "one replica" },
@@ -591,7 +573,7 @@ describe("isolated host metrics (task 1.2c)", () => {
       notes: [],
     });
     expect(markdown).toContain(
-      '- Capacity: `{"preset":"large"}` -> preset large: 8 serving lanes x 16 calls',
+      '- Capacity: `{"preset":"large"}` -> preset large: 16 serving lanes (16 per group), class auto',
     );
     expect(markdown).toContain("## Isolated host metrics (§7, steady window)");
     expect(markdown).toContain(

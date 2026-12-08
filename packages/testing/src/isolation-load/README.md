@@ -6,9 +6,8 @@ today's per-lane PostgreSQL gate) and compares each value with the D3 budgets. P
 built the `ci` profile and the hook for the `full` profile.
 
 The isolated arm runs with `extensionHost.capacity` (plan task 1.2c): by default nothing is set,
-which is the `standard` preset, equal to the isolated host's limits before presets existed.
-`--capacity` passes a preset or explicit fields to compare. No lane-model change (C2, C3) has
-landed yet, so the harness measures what exists.
+which selects the `standard` preset for replica-local lane groups and scaling.
+`--capacity` passes a preset or explicit fields to compare.
 
 ## Running it
 
