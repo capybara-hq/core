@@ -85,8 +85,8 @@ describe("the admin nav", () => {
       expect(JSON.parse(screen.getByTestId("nav").textContent ?? "[]")).toEqual([
         [zh.admin.nav.groups.operations, 3],
         [zh.admin.nav.groups.access, 2],
-        [zh.admin.nav.groups.capabilities, 6],
-        [zh.admin.nav.groups.settings, 2],
+        [zh.admin.nav.groups.capabilities, 8],
+        [zh.admin.nav.groups.settings, 5],
       ]),
     );
   });
@@ -99,8 +99,8 @@ describe("the admin nav", () => {
       expect(JSON.parse(screen.getByTestId("nav").textContent ?? "[]")).toEqual([
         [zh.admin.nav.groups.operations, 3],
         [zh.admin.nav.groups.access, 2],
-        [zh.admin.nav.groups.capabilities, 5],
-        [zh.admin.nav.groups.settings, 2],
+        [zh.admin.nav.groups.capabilities, 7],
+        [zh.admin.nav.groups.settings, 5],
       ]),
     );
   });
