@@ -204,6 +204,7 @@ export class RotatingExtensionPool implements ExtensionDbPoolControl {
     private readonly onError: (error: Error) => void,
     private readonly opts: PgPoolOptions,
     private readonly credentials?: ExtensionDbCredentials,
+    private readonly trackCheckout?: () => () => void,
   ) {
     this.current = this.open(connection);
   }
@@ -221,13 +222,17 @@ export class RotatingExtensionPool implements ExtensionDbPoolControl {
       this.tracked = true;
       this.untrack = this.credentials?.track?.(this);
     }
+    // Keep the caller scope through the initial checkout and its credential-recovery retry.
+    const finishCheckout = this.trackCheckout?.();
     try {
       return await this.checkout();
     } catch (error) {
       if (!this.credentials || this.closing || !isAuthenticationFailure(error)) throw error;
       if (!(await this.recover())) throw error;
       // one retry on the credential that authenticated
-      return this.checkout();
+      return await this.checkout();
+    } finally {
+      finishCheckout?.();
     }
   }
 

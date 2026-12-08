@@ -64,6 +64,7 @@ export function createDb(
 export type PgPoolOptions = {
   connectTimeoutMs?: number | undefined;
   idleTimeoutMs?: number | undefined;
+  maxLifetimeSeconds?: number | undefined;
   onClientError?: ((err: Error) => void) | undefined;
   onConnect?: (client: pg.ClientBase) => Promise<void>;
   /**
@@ -104,6 +105,7 @@ export function createPgPool(
   const pool = new pg.Pool({
     ...(opts.password ? passwordFunctionTarget(url, opts.password) : { connectionString: url }),
     max: poolMax,
+    ...(opts.maxLifetimeSeconds !== undefined && { maxLifetimeSeconds: opts.maxLifetimeSeconds }),
     ...pgConnectOptions(opts),
     ...(opts.idleTimeoutMs !== undefined && { idleTimeoutMillis: opts.idleTimeoutMs }),
     // a client kept idle longer must notice a dead peer (a dropped VPN, a NAT timeout) by itself
