@@ -61,8 +61,6 @@ export const listChangedJobId = (connectorId: string, now = Date.now()): string 
 export const driftScanJobId = (connectorId: string, bucket: number): string =>
   `drift-${connectorId}-scan-${bucket}`;
 
-/** 个人凭据型连接器：最多依次尝试几个成员的凭据。 */
-
 export type DriftTrigger = "schedule" | "list_changed";
 
 export interface DriftChanges {

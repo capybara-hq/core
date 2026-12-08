@@ -91,15 +91,22 @@ export class CredentialMissing extends ApiError {
   constructor(
     readonly connectorId: string,
     readonly ownership: Ownership,
-    reconnect = false,
+    code:
+      | "credential.missing"
+      | "credential.reconnect_required"
+      | "oauth.reconnect_required" = "credential.missing",
   ) {
     super(
-      reconnect ? "oauth.reconnect_required" : "credential.missing",
-      reconnect
+      code,
+      code !== "credential.missing"
         ? "Reconnect the connector to approve the current credential destination"
         : `No credential configured for connector ${connectorId} (${ownership})`,
     );
     this.name = "CredentialMissing";
+  }
+
+  get reconnect(): boolean {
+    return this.code !== "credential.missing";
   }
 }
 
@@ -637,7 +644,7 @@ export class Credentials {
             !currentClient ||
             oauthAudience(current, currentClient) !== oauthAudience(endpoint, client)
           ) {
-            throw new CredentialMissing(connectorId, "personal", true);
+            throw new CredentialMissing(connectorId, "personal", "oauth.reconnect_required");
           }
         }
         if (use.operation !== "git") {
@@ -707,7 +714,9 @@ export class Credentials {
       this.log.warn("credential payload is corrupted", { connectorId });
       throw missing();
     }
-    if (personal && value?.audience !== personal.staticAudience) throw missing();
+    if (personal && value?.audience !== personal.staticAudience) {
+      throw new CredentialMissing(connectorId, "personal", "credential.reconnect_required");
+    }
     const injection = this.injectionFor(connectorId, auth, value);
     await personal?.finish();
     return injection;
@@ -784,7 +793,9 @@ export class Credentials {
         audience: string;
       }> | null;
       if (value === null || typeof value !== "object") throw missing();
-      if (personal && value.audience !== personal.staticAudience) throw missing();
+      if (personal && value.audience !== personal.staticAudience) {
+        throw new CredentialMissing(connectorId, "personal", "credential.reconnect_required");
+      }
       if (auth.type === "basic") {
         if (typeof value.username !== "string" || typeof value.password !== "string") {
           throw missing();
@@ -849,7 +860,7 @@ export class Credentials {
         throw new CredentialMissing(
           connectorId,
           e.owner.kind === "user" ? "personal" : auth.ownership,
-          e.audienceChanged,
+          e.audienceChanged ? "oauth.reconnect_required" : "credential.missing",
         );
       }
       throw e;

@@ -169,6 +169,25 @@ describe("Credentials 静态认证注入", () => {
     expect(err.message).toBe("No credential configured for connector app_nothing (personal)");
   });
 
+  it("requires reconnecting a saved personal credential without a destination binding", async () => {
+    const { createSecrets } = await import("../../src/ctx/secrets.js");
+    const auth = { type: "bearer", ownership: "personal" } as const;
+    await createSecrets(raw, ring, "kernel").set(
+      ORG,
+      "credentials:app:app_nothing:user:u1",
+      JSON.stringify({ token: TOKEN }),
+    );
+    await expect(personalInjection("app_nothing", "u1")).rejects.toMatchObject({
+      code: "credential.reconnect_required",
+      reconnect: true,
+    });
+
+    await creds.setStatic(ORG, "app_nothing", auth, user("u1"), { token: TOKEN });
+    expect(await personalInjection("app_nothing", "u1")).toEqual({
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    });
+  });
+
   it("clear 之后缺失", async () => {
     await creds.setStatic(ORG, "app_c", { type: "bearer", ownership: "personal" }, user("u1"), {
       token: TOKEN,

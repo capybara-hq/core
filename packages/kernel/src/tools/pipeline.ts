@@ -5254,11 +5254,10 @@ export class ToolPipeline {
             connectorId,
             connectorName: app.name,
             connectorSlug: app.slug,
-            ...(e.code === "oauth.reconnect_required" && { reconnect: true as const }),
-            message:
-              e.code === "oauth.reconnect_required"
-                ? `The user needs to reconnect ${app.name}. A connect card was shown; ask the user to reconnect, then retry.`
-                : personalMissingText(app.name),
+            ...(e.reconnect && { reconnect: true as const }),
+            message: e.reconnect
+              ? `The user needs to reconnect ${app.name}. A connect card was shown; ask the user to reconnect, then retry.`
+              : personalMissingText(app.name),
           }
         : { kind: "error", message: ORG_MISSING_TEXT };
     // Read the credential once first: a missing one (or a needs_config connector) is settled before
