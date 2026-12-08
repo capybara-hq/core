@@ -619,6 +619,7 @@ describe("ctx 按权限清单构造", () => {
         "provides:connector@1",
         "provides:counter@1",
         "provides:identity-source@1",
+        "provides:object-store@1",
         "provides:model-provider@2",
       ]),
       realmsRevoked: [],
@@ -652,7 +653,7 @@ describe("ctx 按权限清单构造", () => {
       get lookup(): () => string {
         return () => this.#secret;
       }
-      authorizeUrl(): string {
+      uri(_key: string): string {
         this.calls += 1;
         return this.#secret;
       }
@@ -671,21 +672,26 @@ describe("ctx 按权限清单构造", () => {
       const impl = new Provider();
       const ctx = createExtensionContext(
         { ...deps, leases },
-        mf({ provides: ["identity-source@1"] }),
+        mf({ provides: ["object-store@1"] }),
         {},
         undefined,
         { sha256: "b".repeat(64) },
       );
-      ctx.provide("identity-source@1", impl);
+      ctx.provide("object-store@1", impl);
       const served = (ctx as unknown as { provided: Map<string, unknown> }).provided.get(
-        "identity-source@1",
+        "object-store@1",
       ) as Provider;
       return { ctx, impl, served };
     };
 
-    it.each([false, true])(
-      "awaits initial confirmation for a Promise-returning connector (read fails: %s)",
-      async (fail) => {
+    it.each([
+      { point: "connector@1", method: "open", fail: false },
+      { point: "connector@1", method: "open", fail: true },
+      { point: "identity-source@1", method: "authorizeUrl", fail: false },
+      { point: "identity-source@1", method: "authorizeUrl", fail: true },
+    ] as const)(
+      "awaits initial confirmation for $point.$method (read fails: $fail)",
+      async ({ point, method, fail }) => {
         const started = gate();
         const release = gate();
         const { leases, world } = setup(() => {
@@ -695,27 +701,30 @@ describe("ctx 按权限清单构造", () => {
         world.fail = fail;
         const ctx = createExtensionContext(
           { ...deps, leases },
-          mf({ provides: ["connector@1"] }),
+          mf({ provides: [point] }),
           {},
           undefined,
           { sha256: "c".repeat(64) },
         );
-        const open = vi.fn(() => Promise.resolve({}));
-        ctx.provide("connector@1", { open });
-        const served = (ctx as unknown as { provided: Map<string, unknown> }).provided.get(
-          "connector@1",
-        ) as { open: typeof open };
+        // A trusted identity source may still return its URL synchronously.
+        const resultValue = method === "authorizeUrl" ? "https://example.com/authorize" : {};
+        const invoke = vi.fn(() =>
+          method === "open" ? Promise.resolve(resultValue) : resultValue,
+        );
+        ctx.provide(point, { [method]: invoke });
+        const served = ctx.provided.get(point) as Record<typeof method, () => Promise<unknown>>;
         try {
           await started.promise;
-          const result = served.open();
-          expect(open).not.toHaveBeenCalled();
+          const result = served[method]();
+          expect(result).toBeInstanceOf(Promise);
+          expect(invoke).not.toHaveBeenCalled();
           release.open();
           if (fail) {
             await expect(result).rejects.toBeInstanceOf(ExtensionPermissionError);
-            expect(open).not.toHaveBeenCalled();
+            expect(invoke).not.toHaveBeenCalled();
           } else {
-            await expect(result).resolves.toEqual({});
-            expect(open).toHaveBeenCalledOnce();
+            await expect(result).resolves.toEqual(resultValue);
+            expect(invoke).toHaveBeenCalledOnce();
           }
         } finally {
           release.open();
@@ -765,7 +774,7 @@ describe("ctx 按权限清单构造", () => {
       served.secret = "changed";
       expect(impl.secret).toBe("changed");
       await expect(served.lookup()).resolves.toBe("changed");
-      expect(served.authorizeUrl()).toBe("changed");
+      expect(served.uri("key")).toBe("changed");
       expect(impl.calls).toBe(1);
       await expect(served.later()).resolves.toBe("changed");
       await expect(served.nested.ping()).resolves.toBe("pong");
@@ -782,7 +791,7 @@ describe("ctx 按权限清单构造", () => {
       await leases.fence();
       const unconfirmed = { name: "ExtensionPermissionError" };
       await expect(served.search()).rejects.toMatchObject(unconfirmed);
-      expect(() => served.authorizeUrl()).toThrow(/cannot be confirmed right now/);
+      expect(() => served.uri("key")).toThrow(/cannot be confirmed right now/);
       // a method that answers with a promise is refused with a rejected promise
       const later = served.later();
       expect(later).toBeInstanceOf(Promise);
@@ -792,7 +801,7 @@ describe("ctx 按权限清单构造", () => {
       await expect(served.nested.deeper.sync()).rejects.toThrow(/cannot be confirmed right now/);
       world.fail = false;
       await leases.fence();
-      expect(served.authorizeUrl()).toBe("hidden");
+      expect(served.uri("key")).toBe("hidden");
       await ctx.close();
     });
 
@@ -804,9 +813,9 @@ describe("ctx 按权限清单构造", () => {
       world.hang = true;
       world.epoch = "2";
       world.now = 1_000;
-      expect(served.authorizeUrl()).toBe("hidden");
+      expect(served.uri("key")).toBe("hidden");
       world.now = 6_000;
-      expect(() => served.authorizeUrl()).toThrow(/cannot be confirmed right now/);
+      expect(() => served.uri("key")).toThrow(/cannot be confirmed right now/);
       await ctx.close();
     });
 
@@ -818,9 +827,9 @@ describe("ctx 按权限清单构造", () => {
       world.hang = true;
       void leases.fence();
       world.now = 4_000;
-      expect(served.authorizeUrl()).toBe("hidden");
+      expect(served.uri("key")).toBe("hidden");
       world.now = 5_500;
-      expect(() => served.authorizeUrl()).toThrow(/cannot be confirmed right now/);
+      expect(() => served.uri("key")).toThrow(/cannot be confirmed right now/);
       await ctx.close();
     });
 
@@ -950,7 +959,7 @@ describe("ctx 按权限清单构造", () => {
       world.hang = true;
       const ctx = createExtensionContext(
         { ...deps, leases },
-        mf({ provides: ["counter@1", "identity-source@1"] }),
+        mf({ provides: ["counter@1", "object-store@1"] }),
         {},
         undefined,
         {
@@ -961,7 +970,7 @@ describe("ctx 按权限清单构造", () => {
               ...granted,
               status: "partially_revoked",
               refused: new Set(["provides:counter@1"]),
-              serving: new Set(["provides:identity-source@1"]),
+              serving: new Set(["provides:object-store@1"]),
             },
             checkedAt: world.now,
           },
@@ -969,13 +978,13 @@ describe("ctx 按权限清单构造", () => {
       );
       const ping = vi.fn(() => "pong");
       ctx.provide("counter@1", { ping });
-      ctx.provide("identity-source@1", { authorizeUrl: () => "https://example.com" });
+      ctx.provide("object-store@1", { uri: (key: string) => `s3://example/${key}` });
       try {
         const counter = ctx.provided.get("counter@1") as { ping: typeof ping };
-        const identity = ctx.provided.get("identity-source@1") as { authorizeUrl(): string };
+        const store = ctx.provided.get("object-store@1") as { uri(key: string): string };
         expect(() => counter.ping()).toThrow(/not served by this revision's grant/);
         expect(ping).not.toHaveBeenCalled();
-        expect(identity.authorizeUrl()).toBe("https://example.com");
+        expect(store.uri("key")).toBe("s3://example/key");
       } finally {
         await ctx.close();
       }
@@ -1050,7 +1059,7 @@ describe("ctx 按权限清单构造", () => {
       const { world, leases } = setup();
       world.hang = true;
       const { ctx, served } = await provide(leases);
-      expect(() => served.authorizeUrl()).toThrow(/cannot be confirmed right now/);
+      expect(() => served.uri("key")).toThrow(/cannot be confirmed right now/);
       await ctx.close();
     });
   });
