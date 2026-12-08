@@ -31,6 +31,8 @@ it("scrapes every isolation metric under its §7 name", async () => {
   observer.laneStartFailed(call, "engine_capacity");
   observer.coldWait(call);
   observer.rejected(call, "queue_full");
+  observer.searchLogSuppressed(call);
+  observer.searchLogSuppressed(call);
   observer.streamOpened(call, "net");
   observer.streamFrame(call, "net");
   const stopLanes = observer.observeLanes(() => [
@@ -58,9 +60,13 @@ it("scrapes every isolation metric under its §7 name", async () => {
       "capybara_isolation_lanes",
       "capybara_isolation_queue_seconds",
       "capybara_isolation_rejections_total",
+      "capybara_isolation_search_logs_suppressed_total",
       "capybara_isolation_stream_frames_total",
       "capybara_isolation_streams",
     ]);
+    expect(text).toMatch(
+      /capybara_isolation_search_logs_suppressed_total\{[^}]*plugin="fixture"[^}]*\} 2/,
+    );
     expect(text).toContain('capybara_isolation_queue_seconds_bucket{plugin="fixture"');
     expect(text).toMatch(/capybara_isolation_lane_exits_total\{[^}]*reason="idle_reap"[^}]*\} 1/);
   } finally {

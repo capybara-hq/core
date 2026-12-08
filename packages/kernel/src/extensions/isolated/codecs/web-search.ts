@@ -65,6 +65,8 @@ export async function runSearch(
 ) {
   try {
     const { results } = await run();
+    // The child prefilters to bound the reply. The kernel WebSearch tool must still apply its
+    // authoritative filters to the returned results.
     const accepted = usable(results, call.allowedDomains, call.blockedDomains, call.maxResults);
     return checkControlReply({
       results: accepted.map(({ date, ...hit }) => ({

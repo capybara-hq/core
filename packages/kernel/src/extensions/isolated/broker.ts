@@ -723,7 +723,10 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       }
       if (scope.providerProbe && !Object.hasOwn(LOG_METHODS, name)) return refuse();
       if (Object.hasOwn(LOG_METHODS, name)) {
-        if (scope.privateSearch) return;
+        if (scope.privateSearch) {
+          observer?.searchLogSuppressed(callLabels(scope));
+          return;
+        }
         const [message] = args;
         if (typeof message !== "string" || message.length > LOG_INPUT_MAX || args.length > 2)
           return refuse();
