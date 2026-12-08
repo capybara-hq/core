@@ -115,7 +115,7 @@ export type CredentialPlacementDeclaration = CredentialOperation &
       }
   );
 
-function sortedJson(value: unknown): string {
+export function sortedJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(sortedJson).join(",")}]`;
   if (value !== null && typeof value === "object") {
     const object = value as Record<string, unknown>;
@@ -140,9 +140,8 @@ export function credentialPlacementKey({
 }: CredentialPlacementDeclaration): string {
   const digest = createHash("sha256").update(sortedJson(policy)).digest("hex");
   if (policy.scheme === "credential-exchange") {
-    // Like identity-source, the first slot names the exchange placement. The directory declaration
-    // ID identifies the reviewed endpoint and `bearer` names the final API request's placement.
-    return `permissions.net.credential-exchange:body-field:directory:${policy.id}:bearer:${digest}`;
+    const point = policy.operation.split(".")[0];
+    return `permissions.net.credential-exchange:body-field:${point}:${policy.id}:bearer:${digest}`;
   }
   return `permissions.net.${policy.scheme}:${policy.placement.kind}:${policy.id}:${digest}`;
 }

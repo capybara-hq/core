@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
@@ -8,6 +9,9 @@ import { join } from "node:path";
 import {
   type CredentialPlacementDeclaration,
   credentialPlacementKey,
+  PUSH_TOKEN_PLACEHOLDER,
+  type PushDeliveryEndpoint,
+  pushDeliveryKey,
   secret,
   secretReferenceKey,
 } from "@capybara-hq/plugin-sdk";
@@ -18,17 +22,19 @@ import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
-import { createExtensionNet } from "../../src/ctx/net.js";
+import { createExtensionNet, createPushEgress } from "../../src/ctx/net.js";
 import { createScopedSecrets } from "../../src/ctx/secrets.js";
 import { createDb } from "../../src/db/pool.js";
 import { GrantEpoch } from "../../src/extensions/grant-epoch.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { CodecInvocation, type CodecScope } from "../../src/extensions/isolated/codecs/index.js";
+import { pushDeliveryRequest } from "../../src/extensions/isolated/codecs/push-provider.js";
 import {
   ConfigCredentialBroker,
   type CredentialConfig,
 } from "../../src/extensions/isolated/credential-broker.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
+import { PushBroker, PushDeliveryBinding } from "../../src/extensions/isolated/push-broker.js";
 import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
 import { leaseStateOf, RevisionLeases } from "../../src/extensions/revocation-leases.js";
 import { selfSigned } from "../net/self-signed.js";
@@ -67,7 +73,11 @@ const pluginSource = `
 `;
 
 /** Launch the production child session and RPC peer in a separate process over test-owned pipes. */
-async function child(root: string, orgId: string, broker: ReturnType<typeof createIsolatedBroker>) {
+async function child(
+  root: string,
+  orgId: string | undefined,
+  broker: ReturnType<typeof createIsolatedBroker>,
+) {
   const worker = spawn(
     process.execPath,
     [
@@ -101,13 +111,24 @@ async function child(root: string, orgId: string, broker: ReturnType<typeof crea
   };
   try {
     await rpc.call("initialize", {
-      mode: "org",
-      orgId,
+      mode: orgId === undefined ? "deployment" : "org",
       nonce: "fixture-nonce",
       entry: "index.mjs",
-      db: { login: "secret_fixture", url: "postgresql://secret_fixture@localhost/db?host=%2Fgate" },
+      ...(orgId !== undefined && {
+        orgId,
+        db: {
+          login: "secret_fixture",
+          url: "postgresql://secret_fixture@localhost/db?host=%2Fgate",
+        },
+      }),
     });
-    await rpc.call("config.prepare", { orgId, version: "fixture-config", config: {}, retire: [] });
+    if (orgId !== undefined)
+      await rpc.call("config.prepare", {
+        orgId,
+        version: "fixture-config",
+        config: {},
+        retire: [],
+      });
   } catch (error) {
     await close();
     throw error;
@@ -115,6 +136,48 @@ async function child(root: string, orgId: string, broker: ReturnType<typeof crea
   let number = 0;
   return {
     close,
+    async push(origin: string, path: string, token: string, endpointId = "push") {
+      const invocation = `push-${++number}`;
+      const codec = new CodecInvocation<unknown, unknown>(
+        {
+          invocation,
+          mode: "deployment",
+          role: "worker",
+          revision: "fixture-sha256",
+          lane: "fixture-lane",
+        },
+        { maxTimeoutMs: 5000, parentDeadline: performance.now() + 5000, maxReferences: 1 },
+      );
+      const binding = new PushDeliveryBinding(() => token);
+      const request = pushDeliveryRequest(
+        codec,
+        binding,
+        { id: "registration", platform: "ios", appId: "fixture" },
+        {
+          title: "Notice",
+          body: "Body",
+          path: "/",
+          threadId: "thread",
+          collapseId: "collapse",
+          origin,
+        },
+        { publicConfig: { origin, path, endpointId }, credentialPresent: { key: true } },
+      );
+      active.set(invocation, { mode: "deployment", role: "worker", codec, signal: codec.signal });
+      try {
+        const answer = await rpc.call("invoke", {
+          invocation,
+          callback: "push-provider.send",
+          args: [request],
+        });
+        if (!binding.confirmResponse) throw new Error("No broker response");
+        await binding.confirmResponse();
+        return answer;
+      } finally {
+        codec.close();
+        active.delete(invocation);
+      }
+    },
     async invoke(
       input: Record<string, unknown>,
       provider?: {
@@ -600,6 +663,222 @@ it("evicts a cached directory token from the sibling through the grant epoch", a
     await Promise.all(lanes.map((lane) => lane.close()));
     vendor.closeAllConnections();
     await new Promise<void>((resolve) => vendor.close(() => resolve()));
+    await db.destroy();
+    await postgres.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("classifies a sanitized APNs response in the child and fences cached credentials across replicas", async () => {
+  const root = await mkdtemp(join(tmpdir(), "capybara-push-child-"));
+  const postgres = await startTestPostgres();
+  const db = createDb(postgres.url, 4);
+  const life = new AbortController();
+  const epochs: GrantEpoch[] = [];
+  const workers: Awaited<ReturnType<typeof child>>[] = [];
+  const registrationToken = "fixture-device/token";
+  const requests: { auth: string | undefined; path: string | undefined }[] = [];
+  const vendor = createServer({ cert, key }, (req, res) => {
+    requests.push({ auth: req.headers.authorization, path: req.url });
+    res.writeHead(410, { "x-echo": req.headers.authorization ?? "" });
+    res.write("fixture-device");
+    res.end("%2Ftoken");
+  });
+  const keyPair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  try {
+    await sql`create table push_test_grant (epoch integer not null, allowed boolean not null)`.execute(
+      db,
+    );
+    await sql`insert into push_test_grant values (1, true)`.execute(db);
+    const read = async () => {
+      const grant = (
+        await sql<{ epoch: number; allowed: boolean }>`select * from push_test_grant`.execute(db)
+      ).rows[0];
+      if (!grant) throw new Error("Push grant fixture is absent");
+      return grant;
+    };
+    await writeFile(
+      join(root, "index.mjs"),
+      `
+      export default {
+        name: "${plugin}", version: "1.0.0", sdk: "*", provides: ["push-provider@1"],
+        setup(ctx) {
+          ctx.provide("push-provider@1", {
+            apps: () => ["fixture"],
+            async send() { throw new Error("Trusted implementation must stay outside the child"); },
+            brokered: {
+              apps: () => ["fixture"],
+              template({ config, registration }) {
+                if (Object.hasOwn(registration, "token") || !config.credentialPresent.key)
+                  throw new Error("Unexpected child config");
+                const { origin, path, endpointId } = config.publicConfig;
+                return { endpointId, origin, method: "POST", path, body: { aps: { alert: "Notice" } } };
+              },
+              classify({ response, registration }) {
+                if (response.status !== 410 || response.body !== "[REDACTED]" ||
+                    response.headers.some(([name]) => name === "x-echo"))
+                  throw new Error("The response must be sanitized");
+                return { registrationId: registration.id, status: "unregistered" };
+              },
+            },
+          });
+        },
+      };
+    `,
+    );
+    vendor.listen(0, "127.0.0.1");
+    await once(vendor, "listening");
+    const { port } = vendor.address() as AddressInfo;
+    const origin = `https://vendor.test:${port}`;
+    const declaration: PushDeliveryEndpoint = {
+      id: "push",
+      origin,
+      method: "POST",
+      path: `/3/device/${PUSH_TOKEN_PLACEHOLDER}`,
+      token: { kind: "path-segment" },
+      credential: {
+        scheme: "apns-provider-token",
+        privateKeyField: "key",
+        teamIdField: "teamId",
+        keyIdField: "keyId",
+      },
+      purpose: { en: "Send a fixture push", zh: "发送测试通知" },
+    };
+    const other = { ...declaration, id: "other", path: `/other/${PUSH_TOKEN_PLACEHOLDER}` };
+    const permission = pushDeliveryKey(declaration);
+    const config = KernelConfigSchema.parse({
+      db: { url: "postgresql://test@localhost/db" },
+      redis: { url: "redis://localhost" },
+      masterKey: Buffer.alloc(32, 7).toString("base64"),
+      marketplaces: { official: { enabled: false } },
+    });
+    const connect = buildConnector({ ca: cert });
+    const replica = () => {
+      const epoch = new GrantEpoch({
+        read: async () => String((await read()).epoch),
+        maxAgeMs: 3_000,
+        onChange: () => {
+          void leases.epochChanged();
+        },
+        onSettleDeadline: () => leases.fenceStale(),
+        onExpired: () => leases.fenceAll(),
+      });
+      const leases = new RevisionLeases({
+        epochs: epoch,
+        read: async (keys) => {
+          const { allowed, epoch } = await read();
+          const state = leaseStateOf({
+            generation: epoch,
+            keys: [permission, pushDeliveryKey(other)],
+            disabledKeys: allowed ? [] : [permission],
+            retiredKeys: [],
+            retiredForcing: {},
+            realms: {},
+            state: "approved",
+          });
+          return new Map(keys.map((id) => [id, state]));
+        },
+        onUnload() {},
+        onRestored() {},
+      });
+      epochs.push(epoch);
+      const lease = leases.open({ plugin, sha256: "f".repeat(64), inProcess: false });
+      if (!lease) throw new Error("Expected a revision lease");
+      const egress = createPushEgress(
+        {
+          config: { get: () => config },
+          allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [] }) },
+          seams: {
+            lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+            dispatcherFor: () =>
+              new Agent({ connect: (opts, cb) => connect({ ...opts, hostname: "127.0.0.1" }, cb) }),
+          },
+        },
+        life.signal,
+      );
+      const pushBroker = new PushBroker({
+        revision: "fixture-sha256",
+        schema: z.object({
+          key: z.string().meta({ secret: true, platformOnly: true }),
+          teamId: z.string().meta({ platformOnly: true }),
+          keyId: z.string().meta({ platformOnly: true }),
+        }),
+        endpoints: [declaration, other],
+        config: () => ({
+          key: keyPair.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+          teamId: "TEAM000001",
+          keyId: "KEY0000001",
+        }),
+        retired: life.signal,
+        authorize: async (key) => {
+          if (!(await lease.check(key))) throw new Error("Denied");
+          const generation = lease.current()?.generation;
+          if (generation === undefined) throw new Error("No confirmed generation");
+          return { generation, signal: lease.signal(key) };
+        },
+        network: async () => true,
+        fetch: egress.fetch,
+        resetConnections: egress.reset,
+        rewritten() {},
+      });
+      return {
+        fence: () => lease.signal(permission),
+        broker: createIsolatedBroker({
+          plugin,
+          revision: "fixture-sha256",
+          pushBroker,
+          ctx: {} as KernelExtensionContext,
+          current: () => true,
+          network: async () => true,
+          effects() {
+            throw new Error("Unexpected effect");
+          },
+          keys() {
+            throw new Error("Unexpected key");
+          },
+        }),
+      };
+    };
+    const a = replica();
+    const b = replica();
+    const first = await child(root, undefined, a.broker);
+    workers.push(first);
+    const sibling = await child(root, undefined, b.broker);
+    workers.push(sibling);
+    for (const worker of workers) {
+      await expect(worker.push(origin, declaration.path, registrationToken)).resolves.toEqual([
+        { registrationId: "registration", status: "unregistered" },
+      ]);
+    }
+    expect(requests).toHaveLength(2);
+    expect(
+      requests.every(
+        ({ auth, path }) =>
+          auth?.startsWith("Bearer ") && path === "/3/device/fixture-device%2Ftoken",
+      ),
+    ).toBe(true);
+
+    const fenced = b.fence();
+    await sql`update push_test_grant set epoch = epoch + 1, allowed = false`.execute(db);
+    const revoked = performance.now();
+    await vi.waitFor(() => expect(fenced.aborted).toBe(true), { timeout: 5_000, interval: 50 });
+    expect(performance.now() - revoked).toBeLessThan(5_000);
+    await expect(sibling.push(origin, declaration.path, registrationToken)).rejects.toMatchObject({
+      code: "refused",
+    });
+    expect(requests).toHaveLength(2);
+    await expect(
+      sibling.push(origin, other.path, registrationToken, other.id),
+    ).resolves.toBeDefined();
+    expect(requests).toHaveLength(3);
+  } finally {
+    life.abort();
+    for (const epoch of epochs) epoch.stop();
+    await Promise.all(workers.map((worker) => worker.close()));
+    if (vendor.listening) {
+      vendor.closeAllConnections();
+      await new Promise<void>((resolve) => vendor.close(() => resolve()));
+    }
     await db.destroy();
     await postgres.stop();
     await rm(root, { recursive: true, force: true });

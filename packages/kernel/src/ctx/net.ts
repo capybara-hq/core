@@ -6,6 +6,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import type { Agent } from "undici";
 import type { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { PinnedClientPool } from "../net/pinned-client-pool.js";
 import { aliasConfigHint, BROKERED_ENDPOINT_PINS } from "../net/private-endpoint-preflight.js";
 import {
   aliasNetPolicy,
@@ -124,6 +125,46 @@ const PRIVATE_ENDPOINT_REFUSAL: Record<PrivateEndpointRefusal, string> = {
   unconfirmed: "the revision grant could not be confirmed; retry later",
   revoked: "the platform revoked the permission; ask a super admin to restore it",
 };
+
+/** Deployment push egress uses the configured proxy and no org or private-endpoint exemptions. */
+export function createPushEgress(deps: ExtensionNetServices, retired: AbortSignal) {
+  const pool = new PinnedClientPool();
+  let onConfigChange: (() => void) | undefined;
+  retired.addEventListener("abort", () => pool.close(), { once: true });
+  if (retired.aborted) pool.close();
+  return {
+    reset: () => pool.reset(),
+    onConfigChange(listener: () => void) {
+      onConfigChange = listener;
+    },
+    configChanged() {
+      if (onConfigChange) onConfigChange();
+      else pool.reset();
+    },
+    fetch<T>(
+      url: string,
+      init: RequestInit & { signal: AbortSignal },
+      consume: (response: Response) => Promise<T>,
+    ): Promise<T> {
+      const net = deps.config.get().net;
+      return pool.fetch(
+        url,
+        init,
+        {
+          allowInsecureLoopback: net.allowInsecureLoopback,
+          allowPrivateHosts: [],
+          trustedOrigins: [],
+          extension: { privateHint: "Push egress requires a public destination." },
+          ...(net.httpsProxy !== undefined && {
+            proxy: { url: net.httpsProxy, noProxy: net.noProxy },
+          }),
+        },
+        { ...deps.seams, maxBytes: 64 * 1024, redirects: "refuse" },
+        consume,
+      );
+    },
+  };
+}
 
 /**
  * `ctx.net` (plugin safe fetch spec): the kernel's guarded client (`safeFetch`) for URLs a person

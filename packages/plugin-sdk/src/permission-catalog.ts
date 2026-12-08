@@ -1,6 +1,7 @@
 import { credentialPlacementKey } from "./credential-placement.js";
 import { EXTENSION_POINTS } from "./extension-point.js";
 import type { ExtensionPermissions, PermissionPurpose } from "./permissions.js";
+import { pushDeliveryKey, pushExchangeKey } from "./push-delivery.js";
 import type { SecretReferenceUse } from "./secret-reference.js";
 
 /** An artifact's normalized declarations and kernel-discovered migration metadata. */
@@ -138,6 +139,11 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
   }
   for (const t of s.tables ?? []) keys.push(`table:${t}`);
   if (p.secrets) keys.push("permissions.secrets");
+  for (const item of p.pushDelivery ?? []) {
+    keys.push(pushDeliveryKey(item));
+    const exchange = pushExchangeKey(item);
+    if (exchange !== undefined) keys.push(exchange);
+  }
   for (const item of p.credentialPlacements ?? []) keys.push(credentialPlacementKey(item));
   for (const item of p.secretReferences ?? []) keys.push(secretReferenceKey(item.name, item));
   for (const item of p.secretsRawRead ?? []) keys.push(`${SECRET_RAW_READ_KEY_PREFIX}${item.name}`);
@@ -187,9 +193,10 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * Version of the canonical families, their review risks and their realm fit (2: realm fit, the
  * provider contracts' forcing keys and the isolated points joined the catalog; 3: private
  * endpoint aliases; 4: silent tool invocation; 5: scoped named secrets;
- * 6: reviewed config credential placement; 7: identity fields and personal credentials).
+ * 6: reviewed config credential placement; 7: identity fields and personal credentials;
+ * 8: reviewed push delivery).
  */
-export const PERMISSION_CATALOG_VERSION = 7;
+export const PERMISSION_CATALOG_VERSION = 8;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -347,6 +354,21 @@ export const PERMISSION_CATALOG = {
     pattern: /^permissions\.net\.bearer:(.+)$/,
     risk: "sensitive",
     reason: "Places a reviewed configuration credential on an approved outbound request.",
+  },
+  "permissions.net.basic": {
+    pattern: /^permissions\.net\.basic:push-delivery:(.+)$/,
+    risk: "sensitive",
+    reason: "Delivers a notification with a reviewed Basic credential.",
+  },
+  "permissions.net.apns-provider-token": {
+    pattern: /^permissions\.net\.apns-provider-token:push-delivery:(.+)$/,
+    risk: "sensitive",
+    reason: "Signs a credential for a reviewed push endpoint.",
+  },
+  "permissions.net.google-service-account": {
+    pattern: /^permissions\.net\.google-service-account:push-(?:delivery|exchange):(.+)$/,
+    risk: "sensitive",
+    reason: "Uses a service account to deliver notifications or exchange a signed assertion.",
   },
   "permissions.net.credential-exchange": {
     pattern: /^permissions\.net\.credential-exchange:(.+)$/,
@@ -519,6 +541,9 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "permissions.secrets.reference": "isolated",
     "permissions.net.bearer": "isolated",
     "permissions.net.credential-exchange": "isolated",
+    "permissions.net.basic": "isolated",
+    "permissions.net.apns-provider-token": "isolated",
+    "permissions.net.google-service-account": "isolated",
     "permissions.secrets.rawread": "isolated",
     "permissions.storage": "isolated",
     "permissions.kv": "isolated",
@@ -597,6 +622,11 @@ export function lintPermissionPurposes(
   if (raw) purposes.set(RAW_EGRESS_PERMISSION_KEY, raw.purpose);
   for (const e of input.permissions?.net?.privateEndpoints ?? []) {
     purposes.set(`${PRIVATE_ENDPOINT_KEY_PREFIX}${e.alias}`, e.purpose);
+  }
+  for (const item of input.permissions?.pushDelivery ?? []) {
+    purposes.set(pushDeliveryKey(item), item.purpose);
+    const exchange = pushExchangeKey(item);
+    if (exchange !== undefined) purposes.set(exchange, item.purpose);
   }
   for (const item of input.permissions?.credentialPlacements ?? []) {
     purposes.set(credentialPlacementKey(item), item.purpose);

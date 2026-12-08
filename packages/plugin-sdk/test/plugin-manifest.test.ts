@@ -10,6 +10,7 @@ import {
   PLUGIN_MANIFEST_LIMITS,
   type PluginManifest,
   PluginManifestSchema,
+  PUSH_TOKEN_PLACEHOLDER,
   parseConnectorTemplateFile,
   parsePluginManifest,
   pluginDescription,
@@ -1020,4 +1021,48 @@ describe("client section and suggestedAppearance", () => {
       "suggestedAppearance.theme names neon, which is not a theme of the plugin",
     ]);
   });
+});
+
+it("refuses reviewed push credentials unless the deployment field is a platform-only secret", () => {
+  const make = (secret: boolean, platformOnly: boolean, schemaSecret = secret) =>
+    withExtension({
+      extension: {
+        entry: "./dist/index.mjs",
+        configSchemas: {
+          deployment: {
+            type: "object",
+            properties: {
+              apiKey: {
+                type: "string",
+                ...(platformOnly && { "x-platform-only": true }),
+                ...(schemaSecret && { "x-secret": true }),
+              },
+            },
+          },
+        },
+        manifest: staticManifest({
+          provides: ["push-provider@1"],
+          config: { deployment: [{ path: "apiKey", secret, hot: false }] },
+          permissions: {
+            pushDelivery: [
+              {
+                id: "send",
+                origin: "https://push.example.com",
+                method: "POST",
+                path: `/send/${PUSH_TOKEN_PLACEHOLDER}`,
+                token: { kind: "path-segment" },
+                credential: { scheme: "bearer", field: "apiKey" },
+                purpose: { en: "Deliver a push", zh: "投递推送" },
+              },
+            ],
+          },
+        }),
+      },
+    });
+  expect(errorsOf(make(true, true))).toEqual([]);
+  for (const invalid of [make(true, false), make(false, true), make(true, true, false)]) {
+    expect(errorsOf(invalid)).toEqual(
+      expect.arrayContaining([expect.stringContaining("platform-only deployment fields")]),
+    );
+  }
 });

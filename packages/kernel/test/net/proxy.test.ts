@@ -1,5 +1,6 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer as createHttpServer, type IncomingMessage, type Server } from "node:http";
+import { createSecureServer } from "node:http2";
 import { createServer as createHttpsServer } from "node:https";
 import {
   type AddressInfo,
@@ -13,9 +14,10 @@ import tls from "node:tls";
 import { type FakeGitServer, startFakeGitServer } from "@capybara-hq/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { resolveGitCommit } from "../../src/catalog/git-source.js";
+import { PinnedClientPool } from "../../src/net/pinned-client-pool.js";
 import { bypassesProxy, proxyAgent, proxyUrlProblem } from "../../src/net/proxy.js";
 import { type LookupFn, NetDeniedError, type NetPolicy } from "../../src/net/public-address.js";
-import { pinnedAgent, safeFetch } from "../../src/net/safe-fetch.js";
+import { NetBodyTooLargeError, pinnedAgent, safeFetch } from "../../src/net/safe-fetch.js";
 import { selfSigned } from "./self-signed.js";
 
 const { cert, key } = selfSigned(
@@ -29,7 +31,7 @@ let target: Server;
 let targetPort: number;
 const targetSeen: { host: string | undefined; url: string }[] = [];
 
-type ProxyMode = "tunnel" | "refuse";
+type ProxyMode = "tunnel" | "refuse" | "unsupported";
 type ProxyLog = { connects: string[]; auth: (string | undefined)[] };
 let mode: ProxyMode = "tunnel";
 /** Where the proxy tunnels every CONNECT (it is the proxy that "resolves" the target). */
@@ -39,6 +41,10 @@ function onConnect(log: ProxyLog) {
   return (req: IncomingMessage, client: Socket, head: Buffer) => {
     log.connects.push(req.url ?? "");
     log.auth.push(req.headers["proxy-authorization"]);
+    if (mode === "unsupported") {
+      client.end("HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
     if (mode === "refuse") {
       client.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
       return;
@@ -74,7 +80,14 @@ const close = async (s: Server | undefined) => {
 beforeAll(async () => {
   target = createHttpsServer({ cert, key }, (req, res) => {
     targetSeen.push({ host: req.headers.host, url: req.url ?? "" });
-    res.end("ok");
+    if (req.url === "/pooled-redirect") {
+      res.writeHead(302, { location: "/pooled-redirect-destination" }).end();
+    } else if (req.url === "/pooled-oversize") {
+      res.write(Buffer.alloc(64 * 1024));
+      res.end("!");
+    } else {
+      res.end("ok");
+    }
   });
   targetPort = await listen(target);
   httpProxy = createHttpServer((_req, res) => res.writeHead(405).end());
@@ -458,4 +471,133 @@ describe("git through the egress proxy", () => {
     expect(httpLog.connects.every((c) => c === `git.example:${tunnelPort}`)).toBe(true);
     expect(httpLog.connects.length).toBeGreaterThan(0);
   });
+});
+
+describe("pooled HTTP/2 egress", () => {
+  it.each(["direct", "connect"] as const)(
+    "reuses a TLS session and retires it on reset (%s)",
+    async (route) => {
+      let completeHeldResponse = () => {};
+      let notifyReading = () => {};
+      const reading = new Promise<void>((resolve) => {
+        notifyReading = resolve;
+      });
+      const h2 = createSecureServer({ key, cert }, (request, response) => {
+        request.resume();
+        if (request.url === "/hold") {
+          response.write("http2");
+          completeHeldResponse = () => response.end("-complete");
+        } else response.end("http2");
+      });
+      const sessions = new Set<import("node:http2").ServerHttp2Session>();
+      const closed: Promise<unknown>[] = [];
+      h2.on("session", (session) => {
+        sessions.add(session);
+        closed.push(new Promise((resolve) => session.once("close", resolve)));
+        session.on("error", () => {});
+      });
+      await new Promise<void>((resolve) => h2.listen(0, "127.0.0.1", resolve));
+      const port = (h2.address() as AddressInfo).port;
+      tunnelPort = port;
+      const pool = new PinnedClientPool();
+      const targetUrl = `https://target.example:${port}/send`;
+      const net =
+        route === "connect"
+          ? policy()
+          : policy({ allowInsecureLoopback: true, trustedOrigins: [new URL(targetUrl).origin] });
+      if (route === "direct")
+        net.proxy = { url: net.proxy?.url ?? "", noProxy: ["target.example"] };
+      let lookups = 0;
+      let addresses = [{ address: "127.0.0.1", family: 4 }];
+      const lookup: LookupFn = async () => {
+        lookups++;
+        return addresses;
+      };
+      const request = (url = targetUrl, consume = (response: Response) => response.text()) =>
+        pool.fetch(
+          url,
+          { ...init(), method: "POST", body: "{}" },
+          net,
+          {
+            lookup: route === "connect" ? noLookup : lookup,
+            dispatcherFor: (ips) => pinnedAgent(ips, { ca: cert, allowH2: true }),
+            proxyDispatcherFor: (url) => proxyAgent(url, { ca: cert, allowH2: true }),
+          },
+          consume,
+        );
+      try {
+        expect(await request()).toBe("http2");
+        expect(await request()).toBe("http2");
+        expect(sessions.size).toBe(1);
+        expect(lookups).toBe(route === "direct" ? 2 : 0);
+        expect(httpLog.connects).toEqual(route === "connect" ? [`target.example:${port}`] : []);
+        if (route === "direct") {
+          const held = request(new URL("/hold", targetUrl).href, async (response) => {
+            notifyReading();
+            return response.text();
+          });
+          void held.catch(() => {});
+          await reading;
+          addresses = [...addresses, { address: "93.184.216.35", family: 4 }];
+          expect(await request()).toBe("http2");
+          expect(sessions.size).toBe(2);
+          completeHeldResponse();
+          await expect(held).resolves.toBe("http2-complete");
+        }
+        const beforeReset = sessions.size;
+        pool.reset();
+        await Promise.all(closed);
+        expect(await request()).toBe("http2");
+        expect(sessions.size).toBe(beforeReset + 1);
+      } finally {
+        completeHeldResponse();
+        pool.close();
+        for (const session of sessions) session.destroy();
+        await new Promise<void>((resolve) => h2.close(() => resolve()));
+      }
+    },
+  );
+
+  it("reports an egress proxy that cannot establish hostname CONNECT", async () => {
+    mode = "unsupported";
+    const pool = new PinnedClientPool();
+    try {
+      await expect(
+        pool.fetch(
+          `https://target.example:${targetPort}/push`,
+          init(),
+          policy(),
+          viaProxy,
+          (response) => response.text(),
+        ),
+      ).rejects.toMatchObject({ code: "egress.proxy_unsupported" });
+      expect(targetSeen).toHaveLength(0);
+    } finally {
+      pool.close();
+    }
+  });
+});
+
+it("refuses redirects and bounds streamed responses on pooled CONNECT", async () => {
+  const pool = new PinnedClientPool();
+  const origin = `https://target.example:${targetPort}`;
+  const request = (path: string) =>
+    pool.fetch(
+      origin + path,
+      init(),
+      policy(),
+      {
+        ...viaProxy,
+        maxBytes: 64 * 1024,
+        redirects: "refuse",
+      },
+      (response) => response.text(),
+    );
+  try {
+    await expect(request("/pooled-redirect")).rejects.toMatchObject({ code: "net.redirect" });
+    await expect(request("/pooled-oversize")).rejects.toBeInstanceOf(NetBodyTooLargeError);
+    expect(targetSeen.map(({ url }) => url)).toEqual(["/pooled-redirect", "/pooled-oversize"]);
+  } finally {
+    pool.close();
+  }
 });

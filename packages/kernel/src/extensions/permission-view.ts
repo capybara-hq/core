@@ -7,7 +7,10 @@ import {
   lintPermissionPurposes,
   type PermissionPurpose,
   PRIVATE_ENDPOINT_KEY_PREFIX,
+  PUSH_DELIVERY_KEY_PREFIXES,
   permissionCatalogMatches,
+  pushDeliveryKey,
+  pushExchangeKey,
   RAW_EGRESS_PERMISSION_KEY,
   SECRET_RAW_READ_KEY_PREFIX,
   SECRET_REFERENCE_KEY_PREFIX,
@@ -303,6 +306,8 @@ function keyItem(key: string): { category: Category; item: string } | null {
   if (rawRead !== null) return { category: "secrets", item: `raw-read:${rawRead}` };
   const reference = after(SECRET_REFERENCE_KEY_PREFIX);
   if (reference !== null) return { category: "secrets", item: `reference:${reference}` };
+  if (PUSH_DELIVERY_KEY_PREFIXES.some((prefix) => key.startsWith(prefix)))
+    return { category: "secrets", item: key };
   for (const prefix of CREDENTIAL_PLACEMENT_KEY_PREFIXES) {
     const placement = after(prefix);
     if (placement !== null) return { category: "secrets", item: `placement:${placement}` };
@@ -386,6 +391,20 @@ export function permissionGroups(
     .map((f) => `deployment:${f.path || "<root>"}`);
   const configFields = set.config.deployment.map((f) => `deployment:${f.path || "<root>"}`);
   const scopedSecretItems = new Map<string, { key: string; purpose: PermissionPurpose }>();
+  for (const item of p.pushDelivery ?? []) {
+    scopedSecretItems.set(
+      `push:${item.id} (${item.credential.scheme}): ${item.method} ${item.origin}${item.path}`,
+      { key: pushDeliveryKey(item), purpose: item.purpose },
+    );
+    const exchange = pushExchangeKey(item);
+    if (exchange !== undefined && item.credential.scheme === "google-service-account") {
+      const { origin, path } = item.credential.exchange;
+      scopedSecretItems.set(`push exchange:${item.id}: POST ${origin}${path}`, {
+        key: exchange,
+        purpose: item.purpose,
+      });
+    }
+  }
   for (const item of p.credentialPlacements ?? []) {
     const dest = `${item.method} ${destinationLabel(item.destination)}${item.pathPrefix}`;
     const source =

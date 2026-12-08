@@ -72,6 +72,8 @@ export type PushResult =
 export interface PushProvider {
   /** App ids (bundle / application ids) the configured credentials cover. */
   apps(): readonly string[] | Promise<readonly string[]>;
+  /** Optional isolated implementation shipped alongside the trusted implementation. */
+  brokered?: BrokeredPushProvider;
   send(args: {
     registrations: readonly PushTarget[];
     message: PushMessage;
@@ -103,14 +105,39 @@ export interface PushAppsRequest {
 /** Push provider contract for a brokered revision. Credentials stay with the broker. */
 export interface BrokeredPushProvider {
   apps(args: PushAppsRequest): readonly string[] | Promise<readonly string[]>;
-  send(args: PushCodecRequest & { signal: AbortSignal }): Promise<PushResult[]>;
+  template(
+    args: PushCodecRequest & { signal: AbortSignal },
+  ): PushDeliveryTemplate | Promise<PushDeliveryTemplate>;
+  classify(args: {
+    registration: PushRegistrationReference;
+    response: PushDeliveryResponse;
+    signal: AbortSignal;
+  }): PushResult | Promise<PushResult>;
+}
+
+/** An uncredentialed request matching exactly one manifest-reviewed endpoint. */
+export interface PushDeliveryTemplate {
+  endpointId: string;
+  origin: string;
+  method: "POST";
+  path: string;
+  headers?: readonly (readonly [string, string])[];
+  /** JSON payload. Put the literal registration placeholder at the reviewed pointer when required. */
+  body: unknown;
+}
+
+/** The broker's bounded response, with reflected credentials removed. */
+export interface PushDeliveryResponse {
+  status: number;
+  headers: readonly (readonly [string, string])[];
+  body: string;
 }
 
 const KINDS: readonly string[] = ["auth", "rate_limited", "transient"];
 
 /** null when `results` answers every registration exactly once, else the problem (no token in it). */
 export function checkPushResults(
-  registrations: readonly PushTarget[],
+  registrations: readonly Pick<PushTarget, "id">[],
   results: unknown,
 ): string | null {
   if (!Array.isArray(results)) return "push provider returned a non-array result";

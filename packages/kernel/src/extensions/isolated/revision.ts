@@ -10,7 +10,6 @@ import {
   HOOKS_AVAILABLE,
   type HookHandler,
   type PluginExtensionSection,
-  type PushProvider,
   type SetupCheckArgs,
   type SetupCheckResult,
   type ToolCallContext,
@@ -35,11 +34,16 @@ import {
 } from "../../db/extension-db.js";
 import type { ExtensionDbCredentials } from "../../db/extension-db-pool.js";
 import { assertSameMigrationDatabase } from "../../db/migrator.js";
-import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
+import { asPlatform, currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import type { RlsMode } from "../../infra/database/scoped-dialect.js";
 import { createRedactor } from "../../log.js";
 import { logContext } from "../../log-context.js";
 import { packagePath } from "../../packages/tgz.js";
+import {
+  ISOLATED_PUSH_SEND,
+  type KernelPushProvider,
+  PushProxyUnsupportedError,
+} from "../../push/isolated-delivery.js";
 import { toolCallDeadlines } from "../../tools/call-deadline.js";
 import { callScopeOf } from "../../tools/call-scope.js";
 import { untilAborted } from "../../until-aborted.js";
@@ -70,12 +74,11 @@ import {
 import { CODEC_RPC_CEILING_MS, CodecInvocation, CodecRegistry } from "./codecs/index.js";
 import { configuredReply, projectProviderConfig } from "./codecs/provider-config.js";
 import {
-  type PushCodecBroker,
   pushApps,
   pushAppsRequest,
+  pushDeliveryRequest,
   pushProviderCodec,
   pushReply,
-  pushRequest,
 } from "./codecs/push-provider.js";
 import {
   type TriggerSourceWithDeadline,
@@ -100,6 +103,7 @@ import {
 } from "./lanes.js";
 import type { IsolationObserver } from "./metrics.js";
 import type { GateRefusal } from "./postgres-gate.js";
+import { PushBroker, PushDeliveryBinding } from "./push-broker.js";
 import { IsolatedRpcError } from "./rpc.js";
 import { type ExtensionSandboxOptions, SANDBOX_POSTGRES_DIR } from "./sandbox.js";
 
@@ -370,8 +374,6 @@ interface RevisionOptions {
   rls: RlsMode;
   roles: readonly ServingRole[];
   broker: Omit<BrokerOptions, "ctx" | "redactLog" | "revision">;
-  /** Supplied by the push egress broker once scoped reference injection is available. */
-  pushBroker?: PushCodecBroker;
   authorize: (orgId?: string) => Promise<IsolatedInvocationGrant | undefined>;
   readOrgAdmissionPolicy?: ((orgId: string) => Promise<OrgAdmissionPolicy | undefined>) | undefined;
   effective: (
@@ -436,6 +438,40 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       const ctx = base as KernelExtensionContext;
       const credential = new IsolatedDbCredential(identity.login, identity, options.credentials);
       gateCredential = credential;
+      const retired = AbortSignal.any([options.signal, ctx.signal]);
+      const pushEgress = ctx.pushEgress;
+      const checkPushPermission = ctx.checkPushPermission;
+      const pushBroker =
+        config?.deployment &&
+        manifest.permissions?.pushDelivery?.length &&
+        pushEgress &&
+        checkPushPermission
+          ? new PushBroker({
+              revision: options.revision,
+              schema: config.deployment,
+              endpoints: manifest.permissions.pushDelivery,
+              config: () => ctx.config,
+              retired,
+              authorize: checkPushPermission,
+              network: (url) => options.broker.network(url),
+              fetch: pushEgress.fetch,
+              resetConnections: pushEgress.reset,
+              rewritten: () => {
+                options.observer?.credentialResponseRewrite({
+                  laneClass: "standard",
+                  mode: "deployment",
+                  role: "worker",
+                  orgId: undefined,
+                });
+              },
+              logRewrite: () => {
+                ctx.log.warn("Removed reflected push credentials from an upstream response", {
+                  revision: options.revision,
+                });
+              },
+            })
+          : undefined;
+      if (pushBroker) pushEgress?.onConfigChange(() => pushBroker.configChanged());
       const instance = new IsolatedLanes({
         sandbox,
         revision: options.revision,
@@ -465,6 +501,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         broker: createIsolatedBroker({
           ...options.broker,
           revision: options.revision,
+          ...(pushBroker && { pushBroker }),
           ctx,
           ...(config?.deployment &&
             manifest.permissions?.credentialPlacements?.length && {
@@ -531,7 +568,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
           {
             manifest,
             revision: options.revision,
-            pushBroker: options.pushBroker,
+            pushBroker,
             readOrgAdmissionPolicy: options.readOrgAdmissionPolicy,
             deploymentSchema: config?.deployment,
           },
@@ -559,6 +596,7 @@ type CodecCall = {
   providerProbe?: boolean;
   privateSearch?: boolean;
   credentialOperation?: CredentialConfig["operation"];
+  confirmResult?: () => Promise<void>;
 };
 
 type Meta = {
@@ -615,7 +653,7 @@ async function bind(
     deploymentSchema,
     readOrgAdmissionPolicy,
   }: Pick<RevisionOptions, "manifest" | "revision" | "readOrgAdmissionPolicy"> & {
-    pushBroker: PushCodecBroker | undefined;
+    pushBroker: PushBroker | undefined;
     deploymentSchema: z.core.$ZodType | undefined;
   },
 ) {
@@ -783,7 +821,12 @@ async function bind(
         };
         if (typeof args === "function") {
           if (!codec) throw new IsolatedRpcError("refused");
-          return (await lanes.invoke(id, () => args(codec, config), scope)) as T;
+          const result = (await lanes.invoke(id, () => args(codec, config), scope)) as T;
+          if (codecCall?.confirmResult) {
+            await asPlatform("Confirm the classified push delivery", codecCall.confirmResult);
+            codec.remainingMs();
+          }
+          return result;
         }
         return (await lanes.invoke(id, args, scope)) as T;
       } finally {
@@ -1082,7 +1125,7 @@ async function bind(
       break;
     }
     case "push-provider": {
-      const point: PushProvider = {
+      const point: KernelPushProvider = {
         apps: async () =>
           pushApps(
             await send(
@@ -1099,17 +1142,19 @@ async function bind(
               },
             ),
           ),
-        send: async ({ registrations, message, signal }) => {
-          const target = registrations[0];
-          if (!target || registrations.length !== 1 || !pushBroker)
-            throw new IsolatedRpcError("refused");
+        send: async () => {
+          throw new IsolatedRpcError("refused");
+        },
+        [ISOLATED_PUSH_SEND]: async ({ registration, openToken, message, signal }) => {
+          if (!pushBroker) throw new IsolatedRpcError("refused");
+          const binding = new PushDeliveryBinding(openToken);
           const reply = await send(
             descriptor.sendId,
             (codec) => [
-              pushRequest(
+              pushDeliveryRequest(
                 codec,
-                pushBroker,
-                target,
+                binding,
+                registration,
                 message,
                 pushAppsRequest(deploymentSchema, ctx.config),
               ),
@@ -1121,10 +1166,17 @@ async function bind(
                 method: "send",
                 deployment: true,
                 roles: ["worker"],
+                confirmResult: () => {
+                  if (!binding.confirmResponse) throw new IsolatedRpcError("refused");
+                  return binding.confirmResponse();
+                },
               },
             },
-          );
-          return pushReply(target, reply);
+          ).catch((error: unknown) => {
+            if (binding.proxyUnsupported) throw new PushProxyUnsupportedError();
+            throw error;
+          });
+          return pushReply(registration, reply);
         },
       };
       ctx.provide(pushProviderCodec.point, point);

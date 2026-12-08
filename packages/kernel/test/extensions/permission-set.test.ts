@@ -690,6 +690,48 @@ describe("versioned permission catalog", () => {
           },
         },
       ],
+      pushDelivery: [
+        {
+          id: "basic",
+          origin: "https://push.example.com",
+          method: "POST",
+          path: "/send",
+          token: { kind: "body-field", pointer: "/token" },
+          credential: { scheme: "basic", userField: "user", passwordField: "password" },
+          purpose,
+        },
+        {
+          id: "apns",
+          origin: "https://push.example.com",
+          method: "POST",
+          path: "/send",
+          token: { kind: "body-field", pointer: "/token" },
+          credential: {
+            scheme: "apns-provider-token",
+            privateKeyField: "key",
+            teamIdField: "team",
+            keyIdField: "keyId",
+          },
+          purpose,
+        },
+        {
+          id: "google",
+          origin: "https://push.example.com",
+          method: "POST",
+          path: "/send/__CAPYBARA_PUSH_PROJECT__",
+          token: { kind: "body-field", pointer: "/token" },
+          credential: {
+            scheme: "google-service-account",
+            accountField: "account",
+            exchange: {
+              origin: "https://auth.example.com",
+              path: "/token",
+              scope: "https://push.example.com/send",
+            },
+          },
+          purpose,
+        },
+      ],
       net: { privateEndpoints: [{ alias: "object-store", purpose }] },
     } satisfies Required<NonNullable<ExtensionManifest["permissions"]>>;
     expect(Object.keys(permissions).sort()).toEqual([...PERMISSION_DECLARATION_KEYS].sort());

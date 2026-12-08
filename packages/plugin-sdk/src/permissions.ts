@@ -11,6 +11,7 @@ import {
   normalizePermissionDeclarations,
   validPermissionPurpose,
 } from "./permission-declarations.js";
+import { type PushDeliveryEndpoint, pushDeliveryEndpointsSchema } from "./push-delivery.js";
 import {
   isCanonicalSecretOrigin,
   SCOPED_SECRET_DECLARATIONS_MAX,
@@ -54,6 +55,8 @@ export interface ExtensionPermissions {
   secrets?: boolean;
   /** Named org secrets the broker may use at one reviewed destination. */
   secretReferences?: SecretReferenceDeclaration[];
+  /** Reviewed endpoints for brokered notification delivery. */
+  pushDelivery?: PushDeliveryEndpoint[];
   /** Config-backed credentials available only to a reviewed isolated provider operation. */
   credentialPlacements?: CredentialPlacementDeclaration[];
   /** Named secrets this revision may read in plaintext in a verified org. */
@@ -235,6 +238,7 @@ export const PERMISSION_DECLARATION_KEYS = [
   "secrets",
   "secretReferences",
   "credentialPlacements",
+  "pushDelivery",
   "secretsRawRead",
   "http",
   "tools",
@@ -401,6 +405,13 @@ function validateNormalizedPermissions(
         errs.push("permissions.fullAccess.rawEgress needs a purpose with nonempty zh/en text");
       }
     }
+  }
+  if (
+    p.pushDelivery !== undefined &&
+    (!provides.includes("push-provider@1") ||
+      !pushDeliveryEndpointsSchema.safeParse(p.pushDelivery).success)
+  ) {
+    errs.push("permissions.pushDelivery requires push-provider@1 and unique reviewed endpoints");
   }
   if (p.credentialPlacements !== undefined) {
     const placements = credentialPlacementsSchema.safeParse(p.credentialPlacements);

@@ -287,9 +287,14 @@ export const BootstrapManifestSchema: z.ZodType<BootstrapManifest>;
 // @public
 export interface BrokeredPushProvider {
     apps(args: PushAppsRequest): readonly string[] | Promise<readonly string[]>;
-    send(args: PushCodecRequest & {
+    classify(args: {
+        registration: PushRegistrationReference;
+        response: PushDeliveryResponse;
         signal: AbortSignal;
-    }): Promise<PushResult[]>;
+    }): PushResult | Promise<PushResult>;
+    template(args: PushCodecRequest & {
+        signal: AbortSignal;
+    }): PushDeliveryTemplate | Promise<PushDeliveryTemplate>;
 }
 
 // @public
@@ -552,7 +557,7 @@ export function checkParamValue(schema: ParamSchema, v: unknown): string | undef
 export function checkPng(bytes: Uint8Array, maxBytes?: number): string | undefined;
 
 // @public
-export function checkPushResults(registrations: readonly PushTarget[], results: unknown): string | null;
+export function checkPushResults(registrations: readonly Pick<PushTarget, "id">[], results: unknown): string | null;
 
 // @public
 export function checkThemeReadability(_scheme: ThemeScheme, merged: MergedScheme, rules?: {
@@ -644,6 +649,9 @@ export const CONFIG_UI_LIMITS: {
 
 // @public
 export function configJsonSchema(schema: z.ZodTypeAny): JsonSchema;
+
+// @public
+export function configSchemaProperty(schema: JsonSchema | undefined, path: string): JsonSchema | undefined;
 
 // @public
 export interface ConfigUiHints {
@@ -2360,6 +2368,7 @@ export interface ExtensionPermissions {
     };
     personalCredentials?: boolean;
     policyHooks?: PolicyHook[];
+    pushDelivery?: PushDeliveryEndpoint[];
     queue?: boolean;
     secretReferences?: SecretReferenceDeclaration[];
     secrets?: boolean;
@@ -3715,7 +3724,7 @@ export interface NavStateV1 {
 }
 
 // @public
-export type NetDeniedCode = "net.insecure_url" | "net.private_address" | "net.dns_failed" | "net.redirect" | "net.proxy_refused";
+export type NetDeniedCode = "net.insecure_url" | "net.private_address" | "net.dns_failed" | "net.redirect" | "egress.proxy_unsupported" | "net.proxy_refused";
 
 // @public
 export class NetDeniedError extends Error {
@@ -4213,6 +4222,21 @@ export const PERMISSION_CATALOG: {
         readonly risk: "sensitive";
         readonly reason: "Places a reviewed configuration credential on an approved outbound request.";
     };
+    readonly "permissions.net.basic": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Delivers a notification with a reviewed Basic credential.";
+    };
+    readonly "permissions.net.apns-provider-token": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Signs a credential for a reviewed push endpoint.";
+    };
+    readonly "permissions.net.google-service-account": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Uses a service account to deliver notifications or exchange a signed assertion.";
+    };
     readonly "permissions.net.credential-exchange": {
         readonly pattern: RegExp;
         readonly risk: "sensitive";
@@ -4351,10 +4375,10 @@ export const PERMISSION_CATALOG: {
 };
 
 // @public
-export const PERMISSION_CATALOG_VERSION = 7;
+export const PERMISSION_CATALOG_VERSION = 8;
 
 // @public
-export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "net", "kv", "lock", "bus", "queue", "outbox", "secrets", "secretReferences", "credentialPlacements", "secretsRawRead", "http", "tools", "silentTools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people", "personalCredentials"];
+export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "net", "kv", "lock", "bus", "queue", "outbox", "secrets", "secretReferences", "credentialPlacements", "pushDelivery", "secretsRawRead", "http", "tools", "silentTools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people", "personalCredentials"];
 
 // @public
 export const PERMISSION_FAMILIES: PermissionFamily[];
@@ -4367,9 +4391,9 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
 
 // @public
 export function permissionCatalogMatches(key: string): {
-    family: "config.deployment" | "config.deployment.secret" | "execution.config.unsupported" | "execution.full-access" | "execution.provider.unsupported" | "host.no-isolation" | "migration.warnings" | "optional" | "optional.custodian" | "permissions.agents" | "permissions.bus" | "permissions.client" | "permissions.conversations" | "permissions.credentials.personal" | "permissions.deviceaccess" | "permissions.deviceaccess.host" | "permissions.deviceaccess.loopbackports" | "permissions.deviceaccess.siteaccess" | "permissions.dialin" | "permissions.fullaccess.rawegress" | "permissions.hooks.observe" | "permissions.hooks.policy" | "permissions.hooks.sensitive" | "permissions.http" | "permissions.inbox" | "permissions.kv" | "permissions.lock" | "permissions.models" | "permissions.net.bearer" | "permissions.net.credential-exchange" | "permissions.net.privateendpoints" | "permissions.network" | "permissions.outbox" | "permissions.people" | "permissions.people.fields" | "permissions.queue" | "permissions.secrets" | "permissions.secrets.rawread" | "permissions.secrets.reference" | "permissions.storage" | "permissions.tools" | "permissions.tools.silent" | "permissions.triggers" | "provides" | "provides.standard" | "requires" | "requires.custodian" | "setup.check" | "table" | "ui.action" | "ui.component" | "ui.embed" | "ui.query" | "ui.view";
+    family: "config.deployment" | "config.deployment.secret" | "execution.config.unsupported" | "execution.full-access" | "execution.provider.unsupported" | "host.no-isolation" | "migration.warnings" | "optional" | "optional.custodian" | "permissions.agents" | "permissions.bus" | "permissions.client" | "permissions.conversations" | "permissions.credentials.personal" | "permissions.deviceaccess" | "permissions.deviceaccess.host" | "permissions.deviceaccess.loopbackports" | "permissions.deviceaccess.siteaccess" | "permissions.dialin" | "permissions.fullaccess.rawegress" | "permissions.hooks.observe" | "permissions.hooks.policy" | "permissions.hooks.sensitive" | "permissions.http" | "permissions.inbox" | "permissions.kv" | "permissions.lock" | "permissions.models" | "permissions.net.apns-provider-token" | "permissions.net.basic" | "permissions.net.bearer" | "permissions.net.credential-exchange" | "permissions.net.google-service-account" | "permissions.net.privateendpoints" | "permissions.network" | "permissions.outbox" | "permissions.people" | "permissions.people.fields" | "permissions.queue" | "permissions.secrets" | "permissions.secrets.rawread" | "permissions.secrets.reference" | "permissions.storage" | "permissions.tools" | "permissions.tools.silent" | "permissions.triggers" | "provides" | "provides.standard" | "requires" | "requires.custodian" | "setup.check" | "table" | "ui.action" | "ui.component" | "ui.embed" | "ui.query" | "ui.view";
     risk: "custodian" | "fullAccess" | "informational" | "sensitive" | "standard";
-    reason: "Accepts connections from devices that use this protocol." | "Acts on the reviewed connector endpoint using the acting account's personal credential." | "Calls the model mapped to this declared purpose." | "Can deny the protected action at this mount." | "Can request a grant for a device loopback port." | "Can request approved actions on websites from the person's device." | "Contains migration statements that require review." | "Coordinates work using locks in the extension namespace." | "Creates a table in the extension database schema." | "Depends on a provider that handles a protected resource." | "Emits durable events of this type." | "Handles this named action for its extension UI." | "Handles this named query for its extension UI." | "Implements a kernel capability and sees the resource it serves." | "Implements this kernel capability." | "Lets the model run this tool without asking the person first; org and agent policies can still require approval." | "Makes network requests outside the kernel egress broker." | "Observes bounded metadata at this mount." | "Observes model or tool data at this mount." | "Orders startup after this extension point when present." | "Places a reviewed configuration credential on an approved outbound request." | "Posts to the inbox of members of enabled orgs." | "Publishes and receives events in the extension namespace." | "Reaches the private origin an operator configured under this alias." | "Reads a named organization secret in plaintext." | "Reads and writes keys in the extension namespace." | "Reads metadata for conversations about its own subjects." | "Reads opaque account IDs of org members." | "Reads or writes objects in its scoped storage prefix." | "Reads the reviewed identity field of org members." | "Reads which agents a member can use." | "Receives requests and data for this route and audience." | "Receives this field from effective configuration." | "Renders this named component in the app." | "Renders this named view through the kernel." | "Requires this extension point at startup." | "Runs this named tool with its input and scoped call context." | "Runs this read-only setup check." | "Runs this service outside the device sandbox." | "Runs with the privileges of the approved execution realm." | "Runs without a host isolation supervisor." | "Schedules work in the extension namespace." | "Sends requests and data to this destination." | "Serves an embedded page for this view." | "Stages durable effects in the extension namespace." | "Stores secrets in its approved namespace." | "Supplies client code for the app." | "The deployment config schema is outside the isolated tier's declarative subset." | "This provider contract does not yet have an isolated execution form." | "Uses a named organization secret at one reviewed HTTPS origin." | "Uses this confidential configuration field." | "Uses this service on a person's device.";
+    reason: "Accepts connections from devices that use this protocol." | "Acts on the reviewed connector endpoint using the acting account's personal credential." | "Calls the model mapped to this declared purpose." | "Can deny the protected action at this mount." | "Can request a grant for a device loopback port." | "Can request approved actions on websites from the person's device." | "Contains migration statements that require review." | "Coordinates work using locks in the extension namespace." | "Creates a table in the extension database schema." | "Delivers a notification with a reviewed Basic credential." | "Depends on a provider that handles a protected resource." | "Emits durable events of this type." | "Handles this named action for its extension UI." | "Handles this named query for its extension UI." | "Implements a kernel capability and sees the resource it serves." | "Implements this kernel capability." | "Lets the model run this tool without asking the person first; org and agent policies can still require approval." | "Makes network requests outside the kernel egress broker." | "Observes bounded metadata at this mount." | "Observes model or tool data at this mount." | "Orders startup after this extension point when present." | "Places a reviewed configuration credential on an approved outbound request." | "Posts to the inbox of members of enabled orgs." | "Publishes and receives events in the extension namespace." | "Reaches the private origin an operator configured under this alias." | "Reads a named organization secret in plaintext." | "Reads and writes keys in the extension namespace." | "Reads metadata for conversations about its own subjects." | "Reads opaque account IDs of org members." | "Reads or writes objects in its scoped storage prefix." | "Reads the reviewed identity field of org members." | "Reads which agents a member can use." | "Receives requests and data for this route and audience." | "Receives this field from effective configuration." | "Renders this named component in the app." | "Renders this named view through the kernel." | "Requires this extension point at startup." | "Runs this named tool with its input and scoped call context." | "Runs this read-only setup check." | "Runs this service outside the device sandbox." | "Runs with the privileges of the approved execution realm." | "Runs without a host isolation supervisor." | "Schedules work in the extension namespace." | "Sends requests and data to this destination." | "Serves an embedded page for this view." | "Signs a credential for a reviewed push endpoint." | "Stages durable effects in the extension namespace." | "Stores secrets in its approved namespace." | "Supplies client code for the app." | "The deployment config schema is outside the isolated tier's declarative subset." | "This provider contract does not yet have an isolated execution form." | "Uses a named organization secret at one reviewed HTTPS origin." | "Uses a service account to deliver notifications or exchange a signed assertion." | "Uses this confidential configuration field." | "Uses this service on a person's device.";
     declaration: string;
 }[];
 
@@ -4690,6 +4714,9 @@ export interface ProviderOpaque {
 }
 
 // @public
+export const PUSH_DELIVERY_KEY_PREFIXES: readonly ["permissions.net.bearer:push-delivery:", "permissions.net.basic:push-delivery:", "permissions.net.apns-provider-token:push-delivery:", "permissions.net.google-service-account:push-delivery:", "permissions.net.google-service-account:push-exchange:"];
+
+// @public
 export const PUSH_LIMITS: {
     readonly titleChars: 100;
     readonly bodyChars: 240;
@@ -4703,7 +4730,13 @@ export const PUSH_LIMITS: {
 };
 
 // @public
+export const PUSH_PROJECT_PLACEHOLDER = "__CAPYBARA_PUSH_PROJECT__";
+
+// @public
 export const PUSH_PROVIDER_EXTENSION_POINT = "push-provider@1";
+
+// @public
+export const PUSH_TOKEN_PLACEHOLDER = "__CAPYBARA_PUSH_TOKEN__";
 
 // @public
 export interface PushAppsRequest {
@@ -4727,6 +4760,37 @@ export interface PushCodecRequest {
 }
 
 // @public
+export function pushCredentialFields(credential: PushDeliveryEndpoint["credential"]): {
+    path: string;
+    secret: boolean;
+}[];
+
+// Warning: (ae-forgotten-export) The symbol "endpoint" needs to be exported by the entry point index.d.ts
+//
+// @public
+export type PushDeliveryEndpoint = z.infer<typeof endpoint>;
+
+// @public
+export function pushDeliveryKey(input: PushDeliveryEndpoint): string;
+
+// @public
+export interface PushDeliveryResponse {
+    body: string;
+    headers: readonly (readonly [string, string])[];
+    status: number;
+}
+
+// @public
+export interface PushDeliveryTemplate {
+    body: unknown;
+    endpointId: string;
+    headers?: readonly (readonly [string, string])[];
+    method: "POST";
+    origin: string;
+    path: string;
+}
+
+// @public
 export class PushError extends Error {
     constructor(message: string, opts: {
         kind: PushErrorKind;
@@ -4738,6 +4802,9 @@ export class PushError extends Error {
 
 // @public
 export type PushErrorKind = "auth" | "rate_limited" | "transient";
+
+// @public
+export function pushExchangeKey(item: PushDeliveryEndpoint): string | undefined;
 
 // @public
 export interface PushMessage {
@@ -4757,8 +4824,12 @@ export type PushPermission = "granted" | "denied" | "prompt";
 export type PushPlatform = "ios" | "android";
 
 // @public
+export function pushPointer(pointer: string): string[];
+
+// @public
 export interface PushProvider {
     apps(): readonly string[] | Promise<readonly string[]>;
+    brokered?: BrokeredPushProvider;
     send(args: {
         registrations: readonly PushTarget[];
         message: PushMessage;

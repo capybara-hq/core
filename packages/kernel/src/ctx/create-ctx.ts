@@ -137,7 +137,12 @@ import {
 import { guardDb } from "./guard-db.js";
 import { createKv } from "./kv.js";
 import { createLock } from "./lock.js";
-import { createExtensionNet, type ExtensionNetServices, type KernelExtensionNet } from "./net.js";
+import {
+  createExtensionNet,
+  createPushEgress,
+  type ExtensionNetServices,
+  type KernelExtensionNet,
+} from "./net.js";
 import { createPeopleContext } from "./people.js";
 import { createQueue } from "./queue.js";
 import { createScopedSecrets, createSecrets, type Keyring, type ScopedSecrets } from "./secrets.js";
@@ -611,6 +616,8 @@ export type UiResolution = ReturnType<typeof resolveUiSlots>;
 export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
   net: KernelExtensionNet;
   scopedSecrets?: ScopedSecrets;
+  pushEgress?: ReturnType<typeof createPushEgress>;
+  checkPushPermission?(key: string): Promise<{ signal: AbortSignal; generation: number }>;
   /** 本实例的登记账（C17）：每次登记记一笔，撤销时逐项撤销。 */
   ledger: RegistrationLedger;
   hasEffectQueue(name: string): boolean;
@@ -1864,6 +1871,18 @@ export function createExtensionContext(
 
   const ctx: Omit<KernelExtensionContext, GatedKey> = {
     ...(identity.inProcess === false && scopedSecrets !== undefined && { scopedSecrets }),
+    ...(identity.inProcess === false &&
+      deps.net !== undefined &&
+      perms.pushDelivery?.length && {
+        pushEgress: createPushEgress(deps.net, lifecycle.signal),
+        async checkPushPermission(key: string) {
+          if (!lease || currentScope()?.kind !== "platform") return deny(key);
+          await revoked(key);
+          const state = lease.current();
+          if (state?.generation === undefined) return deny(key);
+          return { signal: lease.signal(key), generation: state.generation };
+        },
+      }),
     kv: leased(createKv(deps.redis, name), "permissions.kv"),
     lock: {
       // record the lease taken: the instance's disposal releases it if still held; the

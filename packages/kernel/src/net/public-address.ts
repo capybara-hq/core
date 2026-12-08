@@ -212,6 +212,7 @@ export type NetDeniedCode =
   | "net.dns_failed"
   | "net.redirect"
   | "net.insecure_url"
+  | "egress.proxy_unsupported"
   | "net.proxy_refused";
 
 /** A download refused by the network rules. English message, safe to show. */

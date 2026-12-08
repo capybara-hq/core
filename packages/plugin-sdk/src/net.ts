@@ -29,6 +29,7 @@ export type NetDeniedCode =
   | "net.private_address"
   | "net.dns_failed"
   | "net.redirect"
+  | "egress.proxy_unsupported"
   | "net.proxy_refused";
 
 /**

@@ -38,9 +38,9 @@ import { projectProviderConfig } from "../../src/extensions/isolated/codecs/prov
 import {
   pushApps,
   pushAppsRequest,
+  pushDeliveryRequest,
   pushProviderCodec,
   pushReply,
-  pushRequest,
 } from "../../src/extensions/isolated/codecs/push-provider.js";
 import {
   triggerLink,
@@ -54,6 +54,7 @@ import {
   searchRequest,
   webSearchCodec,
 } from "../../src/extensions/isolated/codecs/web-search.js";
+import { PushDeliveryBinding } from "../../src/extensions/isolated/push-broker.js";
 import {
   decodeFrame,
   HEADER_BYTES,
@@ -338,7 +339,7 @@ describe("isolated codec invocation", () => {
 });
 
 describe("single-response provider codecs", () => {
-  it("bounds push metadata and refuses to prepare a send without a trusted broker", () => {
+  it("bounds push metadata and passes only a scoped registration handle", () => {
     const owned = invocation({ now: () => 0, parentDeadline: 100 });
     const registration = { id: "r1", platform: "ios" as const, appId: "a", token: "secret" };
     const message = {
@@ -363,13 +364,12 @@ describe("single-response provider codecs", () => {
       credentialPresent: { token: true, missing: false },
     });
     expect(() => pushApps(["a".repeat(256)])).toThrow(IsolatedRpcError);
-    expect(() => pushRequest(owned, undefined, registration, message, publicConfig)).toThrow(
-      IsolatedRpcError,
-    );
-    const broker = { bind: vi.fn((target: { token: string }) => target.token) };
-    const request = pushRequest(owned, broker, registration, message, publicConfig);
+    const openToken = vi.fn(() => registration.token);
+    const binding = new PushDeliveryBinding(openToken);
+    const request = pushDeliveryRequest(owned, binding, registration, message, publicConfig);
     expect(JSON.stringify(request)).not.toContain(registration.token);
-    expect(owned.resolveHandle(request.registration.handle, scope)).toBe(registration.token);
+    expect(owned.resolveHandle(request.registration.handle, scope)).toBe(binding);
+    expect(openToken).not.toHaveBeenCalled();
     expect(
       owned.resolveHandle(request.registration.handle, { ...scope, mode: "deployment" }),
     ).toBeUndefined();
@@ -377,15 +377,14 @@ describe("single-response provider codecs", () => {
       pushReply(registration, [{ registrationId: "other", status: "delivered" }]),
     ).toThrow(IsolatedRpcError);
     expect(() =>
-      pushRequest(
+      pushDeliveryRequest(
         owned,
-        broker,
-        { ...registration, token: "a".repeat(4097) },
+        binding,
+        { ...registration, appId: "a".repeat(256) },
         message,
         publicConfig,
       ),
     ).toThrow(IsolatedRpcError);
-    expect(broker.bind).toHaveBeenCalledExactlyOnceWith(registration, scope);
     owned.complete();
   });
 

@@ -197,8 +197,10 @@ export class ExtensionInstance {
 
   /** hot 字段改动：就地替换部署配置（插件下次读 `ctx.config` 拿到新值），不重新 setup（C10）。 */
   updateConfig(config: unknown, configHash: string): void {
+    const changed = this.hash !== configHash;
     this.live.value = config;
     this.hash = configHash;
+    if (changed) this.ctx.pushEgress?.configChanged();
   }
 
   /** 提供的能力（撤销后为空）。 */

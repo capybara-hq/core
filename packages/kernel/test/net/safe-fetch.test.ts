@@ -1,7 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fetch as undiciFetch } from "undici";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { PinnedClientPool } from "../../src/net/pinned-client-pool.js";
 import { type LookupFn, NetDeniedError, type NetPolicy } from "../../src/net/public-address.js";
 import {
   describeFetchError,
@@ -329,3 +330,215 @@ describe("describeFetchError", () => {
     expect(describeFetchError("x")).toBe("x");
   });
 });
+
+it("reuses a checked connection and drops it when DNS fails revalidation", async () => {
+  const pool = new PinnedClientPool();
+  const url = `http://pool.invalid:${port}/p`;
+  const policy = { ...LOOPBACK, trustedOrigins: [new URL(url).origin] };
+  const clients: ReturnType<typeof pinnedAgent>[] = [];
+  let addresses = ["127.0.0.1"];
+  const lookup: LookupFn = async () => addresses.map((address) => ({ address, family: 4 }));
+  const fetch = () =>
+    pool.fetch(
+      url,
+      init(),
+      policy,
+      {
+        lookup,
+        dispatcherFor(ips) {
+          const agent = pinnedAgent(ips);
+          clients.push(agent);
+          return agent;
+        },
+      },
+      (response) => response.text(),
+    );
+  try {
+    expect(await fetch()).toBe("ok");
+    expect(await fetch()).toBe("ok");
+    expect(clients).toHaveLength(1);
+    addresses = ["169.254.169.254"];
+    await expect(fetch()).rejects.toBeInstanceOf(NetDeniedError);
+    expect(clients[0]?.destroyed).toBe(true);
+  } finally {
+    pool.close();
+  }
+});
+
+function latch() {
+  let release = () => {};
+  const ready = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { ready, release };
+}
+
+function poolFixture(idleMs?: number) {
+  const pool = new PinnedClientPool(idleMs);
+  const url = `http://pool.invalid:${port}/p`;
+  const policy = { ...LOOPBACK, trustedOrigins: [new URL(url).origin] };
+  const clients: ReturnType<typeof pinnedAgent>[] = [];
+  const dispatcherFor = () => {
+    const agent = pinnedAgent(["127.0.0.1"]);
+    clients.push(agent);
+    return agent;
+  };
+  const addresses = [{ address: "93.184.216.34", family: 4 }];
+  const read = (response: Response) => response.text();
+  return { pool, url, policy, clients, dispatcherFor, addresses, read };
+}
+
+it.each(["changed addresses", "temporary DNS failure"])(
+  "retires an active resolver route without cutting off its response (%s)",
+  async (reason) => {
+    const f = poolFixture();
+    const reading = latch();
+    let finish = () => {};
+    let calls = 0;
+    handler = (_req, res) => {
+      if (++calls > 1) {
+        res.end("second");
+        return;
+      }
+      res.write("first");
+      finish = () => {
+        res.end(" complete");
+      };
+    };
+    const request = (lookup: LookupFn, consume = f.read) =>
+      f.pool.fetch(f.url, init(), f.policy, { lookup, dispatcherFor: f.dispatcherFor }, consume);
+    const first = request(
+      async () => [...f.addresses, { address: "93.184.216.35", family: 4 }],
+      (response) => {
+        reading.release();
+        return f.read(response);
+      },
+    );
+    try {
+      await reading.ready;
+      if (reason === "changed addresses") {
+        await expect(request(async () => f.addresses)).resolves.toBe("second");
+        expect(f.clients).toHaveLength(2);
+      } else {
+        await expect(
+          request(async () => {
+            throw new Error("DNS temporarily unavailable");
+          }),
+        ).rejects.toMatchObject({ code: "net.dns_failed" });
+      }
+      expect(f.clients[0]?.closed).toBe(true);
+      expect(f.clients[0]?.destroyed).toBe(false);
+      finish();
+      await expect(first).resolves.toBe("first complete");
+    } finally {
+      finish();
+      f.pool.close();
+      await first.catch(() => {});
+    }
+  },
+);
+
+it("keeps pools revision-local and only reclaims idle response checkouts", async () => {
+  const a = poolFixture(20);
+  const b = poolFixture(20);
+  const reading = latch();
+  const done = latch();
+  const request = (fixture: ReturnType<typeof poolFixture>, consume = fixture.read) =>
+    fixture.pool.fetch(
+      fixture.url,
+      init(),
+      fixture.policy,
+      {
+        lookup: async () => fixture.addresses,
+        dispatcherFor: fixture.dispatcherFor,
+      },
+      consume,
+    );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await request(a);
+    await request(b);
+    expect(a.clients[0]).not.toBe(b.clients[0]);
+    const active = request(a, async (response) => {
+      reading.release();
+      await done.ready;
+      return a.read(response);
+    });
+    await reading.ready;
+    await vi.advanceTimersByTimeAsync(20);
+    expect(a.clients[0]?.destroyed).toBe(false);
+    expect(b.clients[0]?.destroyed).toBe(true);
+    done.release();
+    await expect(active).resolves.toBe("ok");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(a.clients[0]?.destroyed).toBe(true);
+  } finally {
+    done.release();
+    a.pool.close();
+    b.pool.close();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["dns", "request", "response"])(
+  "fences pooled requests immediately during %s",
+  async (phase) => {
+    const f = poolFixture();
+    const entered = latch();
+    const resume = latch();
+    if (phase !== "dns") {
+      handler = (_req, res) => {
+        if (phase === "request") entered.release();
+        else res.write("partial");
+        void resume.ready.then(() => res.end("end"));
+      };
+    }
+    const inFlight = f.pool.fetch(
+      f.url,
+      init(),
+      f.policy,
+      {
+        async lookup() {
+          if (phase === "dns") {
+            entered.release();
+            await resume.ready;
+          }
+          return f.addresses;
+        },
+        dispatcherFor: f.dispatcherFor,
+      },
+      async (response) => {
+        entered.release();
+        await resume.ready;
+        return f.read(response);
+      },
+    );
+    try {
+      await entered.ready;
+      const captured = f.clients[0];
+      f.pool.reset();
+      await expect(inFlight).rejects.toThrow("Egress client retired");
+      if (phase === "dns") expect(f.clients).toHaveLength(0);
+      else expect(captured?.destroyed).toBe(true);
+      resume.release();
+      handler = (_req, res) => res.end("new epoch");
+      await expect(
+        f.pool.fetch(
+          f.url,
+          init(),
+          f.policy,
+          {
+            lookup: async () => f.addresses,
+            dispatcherFor: f.dispatcherFor,
+          },
+          f.read,
+        ),
+      ).resolves.toBe("new epoch");
+      expect(f.clients).toHaveLength(phase === "dns" ? 1 : 2);
+    } finally {
+      resume.release();
+      f.pool.close();
+      await inFlight.catch(() => {});
+    }
+  },
+);

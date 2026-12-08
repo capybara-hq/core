@@ -244,6 +244,7 @@
   "background/stop-failure.test.ts",
   "extensions/execution-realm.test.ts",
   "extensions/full-access-realms.test.ts",
+  "extensions/push-broker.test.ts",
   "extensions/review-hash.test.ts",
   "catalog/publisher-evidence.test.ts",
   "config/capacity-presets.test.ts",

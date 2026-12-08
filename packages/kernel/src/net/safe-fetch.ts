@@ -64,8 +64,12 @@ function pinnedLookup(ips: string[]): PinnedLookup {
  * An undici dispatcher whose connections go only to `ips` (already checked), whatever the URL's
  * hostname; the hostname still names the Host header and TLS SNI. One agent per download.
  */
-export function pinnedAgent(ips: string[], tls: { ca?: string | string[] } = {}): Agent {
+export function pinnedAgent(
+  ips: string[],
+  tls: { ca?: string | string[]; allowH2?: boolean } = {},
+): Agent {
   return new Agent({
+    ...(tls.allowH2 && { allowH2: true, connections: 1 }),
     connect: { lookup: pinnedLookup(ips), ...(tls.ca !== undefined && { ca: tls.ca }) } as never,
   });
 }
@@ -94,7 +98,12 @@ function capBody(body: ReadableStream<Uint8Array>, maxBytes: number): ReadableSt
   );
 }
 
+/** Routing material that has passed the same checks as an ordinary safe fetch. */
+export type CheckedFetchRoute = { ips: string[]; proxyUrl?: string };
+
 export type SafeFetchOptions = {
+  /** Host-only dispatcher owner. The caller releases it after consuming the body. */
+  acquireDispatcher?: (route: CheckedFetchRoute) => Agent;
   lookup?: LookupFn;
   maxBytes?: number;
   /** A 3xx response (other than 304): `refuse` (default) rejects with `net.redirect`, `return` returns it. */
@@ -250,10 +259,15 @@ async function safeFetchOnce(
   } finally {
     init.signal.removeEventListener("abort", onAbort);
   }
+  const route: CheckedFetchRoute =
+    proxied && proxy !== undefined ? { ips, proxyUrl: proxy.url } : { ips };
+  const owned = opts.acquireDispatcher === undefined;
+  init.signal.throwIfAborted();
   const agent =
-    proxied && proxy !== undefined
+    opts.acquireDispatcher?.(route) ??
+    (proxied && proxy !== undefined
       ? (opts.proxyDispatcherFor ?? proxyAgent)(proxy.url)
-      : (opts.dispatcherFor ?? pinnedAgent)(ips);
+      : (opts.dispatcherFor ?? pinnedAgent)(ips));
   let res: Awaited<ReturnType<typeof undiciFetch>>;
   try {
     res = await undiciFetch(target, {
@@ -262,13 +276,13 @@ async function safeFetchOnce(
       dispatcher: agent,
     } as Parameters<typeof undiciFetch>[1]);
   } catch (e) {
-    await agent.destroy().catch(() => {});
+    if (owned) await agent.destroy().catch(() => {});
     // a refusal raised while connecting (the proxy's answer to CONNECT) surfaces as itself
     const cause = (e as { cause?: unknown } | null)?.cause;
     throw cause instanceof NetDeniedError ? cause : e;
   }
   // close() waits for the in-flight request (the body still being read) before it closes
-  void agent.close().catch(() => {});
+  if (owned) void agent.close().catch(() => {});
   if (
     res.status >= 300 &&
     res.status < 400 &&

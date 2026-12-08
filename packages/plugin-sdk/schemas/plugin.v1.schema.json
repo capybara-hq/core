@@ -684,6 +684,219 @@
                     ]
                   }
                 },
+                "pushDelivery": {
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                      },
+                      "origin": {
+                        "type": "string"
+                      },
+                      "method": {
+                        "type": "string",
+                        "const": "POST"
+                      },
+                      "path": {
+                        "type": "string",
+                        "maxLength": 2048
+                      },
+                      "token": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "const": "path-segment"
+                              }
+                            },
+                            "required": [
+                              "kind"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "const": "body-field"
+                              },
+                              "pointer": {
+                                "type": "string",
+                                "maxLength": 256,
+                                "pattern": "^(?:\\/(?:[^~/]|~[01])+){1,12}$"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "pointer"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "credential": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "scheme": {
+                                "type": "string",
+                                "const": "bearer"
+                              },
+                              "field": {
+                                "type": "string",
+                                "maxLength": 160,
+                                "pattern": "^[a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)*$"
+                              }
+                            },
+                            "required": [
+                              "scheme",
+                              "field"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "scheme": {
+                                "type": "string",
+                                "const": "basic"
+                              },
+                              "userField": {
+                                "type": "string",
+                                "maxLength": 160,
+                                "pattern": "^[a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)*$"
+                              },
+                              "passwordField": {
+                                "type": "string",
+                                "maxLength": 160,
+                                "pattern": "^[a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)*$"
+                              }
+                            },
+                            "required": [
+                              "scheme",
+                              "userField",
+                              "passwordField"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "scheme": {
+                                "type": "string",
+                                "const": "apns-provider-token"
+                              },
+                              "privateKeyField": {
+                                "type": "string",
+                                "maxLength": 160,
+                                "pattern": "^[a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)*$"
+                              },
+                              "teamIdField": {
+                                "type": "string",
+                                "maxLength": 160,
+                                "pattern": "^[a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)*$"
+                              },
+                              "keyIdField": {
+                                "type": "string",
+                                "maxLength": 160,
+                                "pattern": "^[a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)*$"
+                              }
+                            },
+                            "required": [
+                              "scheme",
+                              "privateKeyField",
+                              "teamIdField",
+                              "keyIdField"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "scheme": {
+                                "type": "string",
+                                "const": "google-service-account"
+                              },
+                              "accountField": {
+                                "type": "string",
+                                "maxLength": 160,
+                                "pattern": "^[a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)*$"
+                              },
+                              "exchange": {
+                                "type": "object",
+                                "properties": {
+                                  "origin": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "type": "string",
+                                    "maxLength": 2048
+                                  },
+                                  "scope": {
+                                    "type": "string",
+                                    "maxLength": 512,
+                                    "pattern": "^https:\\/\\/[^\\s]+$"
+                                  }
+                                },
+                                "required": [
+                                  "origin",
+                                  "path",
+                                  "scope"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "scheme",
+                              "accountField",
+                              "exchange"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "purpose": {
+                        "type": "object",
+                        "properties": {
+                          "en": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 500
+                          },
+                          "zh": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 500
+                          }
+                        },
+                        "required": [
+                          "en",
+                          "zh"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "origin",
+                      "method",
+                      "path",
+                      "token",
+                      "credential",
+                      "purpose"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
                 "credentialPlacements": {
                   "minItems": 1,
                   "maxItems": 32,

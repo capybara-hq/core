@@ -86,6 +86,7 @@ export function proxyLabel(proxy: URL): string {
  */
 export type ProxyTls = {
   ca?: string | string[];
+  allowH2?: boolean;
   proxyCa?: string | string[];
   tunnelTimeoutMs?: number;
 };
@@ -150,6 +151,7 @@ export function proxyAgent(proxyUrl: string, tls: ProxyTls = {}): Agent {
     ...(tls.proxyCa !== undefined && { ca: tls.proxyCa }),
   } as buildConnector.BuildOptions);
   const targetConnect = buildConnector({
+    ...(tls.allowH2 && { allowH2: true }),
     ...(tls.ca !== undefined && { ca: tls.ca }),
   } as buildConnector.BuildOptions);
   const proxyPort = proxy.port || (proxy.protocol === "https:" ? "443" : "80");
@@ -193,7 +195,9 @@ export function proxyAgent(proxyUrl: string, tls: ProxyTls = {}): Agent {
               s.destroy();
               fail(
                 new NetDeniedError(
-                  "net.proxy_refused",
+                  status === 405 || status === 501
+                    ? "egress.proxy_unsupported"
+                    : "net.proxy_refused",
                   target,
                   `The egress proxy ${label} refused the connection to ${authority} (HTTP ${status}).`,
                 ),
@@ -211,5 +215,8 @@ export function proxyAgent(proxyUrl: string, tls: ProxyTls = {}): Agent {
       },
     );
   };
-  return new Agent({ connect: connect as never });
+  return new Agent({
+    connect: connect as never,
+    ...(tls.allowH2 && { allowH2: true, connections: 1 }),
+  });
 }

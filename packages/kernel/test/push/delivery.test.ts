@@ -10,7 +10,7 @@ import { getQueueToken } from "@nestjs/bullmq";
 import type { Job, Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -21,6 +21,7 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
 import { PUSH_SEND_TIMEOUT_MS } from "../../src/push/delivery.js";
+import { ISOLATED_PUSH_SEND, PushProxyUnsupportedError } from "../../src/push/isolated-delivery.js";
 import {
   conversationEventId,
   PUSH_DELIVER_JOB,
@@ -28,6 +29,7 @@ import {
   type PushDeliverData,
   pushDeliverJobId,
 } from "../../src/push/jobs.js";
+import { PushProviderHost } from "../../src/push/provider-host.js";
 import { PushTokenStore } from "../../src/push/token-store.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -197,6 +199,34 @@ describe("push delivery", () => {
     expect(job.attemptsMade).toBe(1);
     expect(sendsTo(id)).toEqual([{ registrationId: id, token: "plain-token-Qx7", message }]);
     expect(await registrationExists(id)).toBe(true);
+  });
+
+  it("drops unsupported kernel proxy deliveries without queue retries", async () => {
+    const id = await register("sealed-test-token");
+    const host = k.app.get(PushProviderHost);
+    const provider = host.provider("fake-push");
+    if (!provider) throw new Error("Expected a push provider");
+    const dispatch = vi.fn(async () => {
+      throw new PushProxyUnsupportedError();
+    });
+    const select = vi.spyOn(host, "provider").mockReturnValue(
+      Object.assign(
+        { apps: provider.apps.bind(provider), send: provider.send.bind(provider) },
+        {
+          [ISOLATED_PUSH_SEND]: dispatch,
+        },
+      ),
+    );
+    try {
+      const job = await settled((await owe(id)).jobId);
+      expect(job.returnvalue).toBe("dropped");
+      expect(job.attemptsMade).toBe(1);
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(await registrationExists(id)).toBe(true);
+      expect(lines.some((line) => line.includes("egress.proxy_unsupported"))).toBe(true);
+    } finally {
+      select.mockRestore();
+    }
   });
 
   it("deletes a registration whose token the provider reports dead", async () => {

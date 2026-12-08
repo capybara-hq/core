@@ -60,6 +60,7 @@ export interface PermissionSet {
   permissions: {
     secrets: boolean;
     secretReferences?: SecretReferenceDeclaration[];
+    pushDelivery?: NonNullable<ExtensionPermissions["pushDelivery"]>;
     credentialPlacements?: CredentialPlacementDeclaration[];
     secretsRawRead?: SecretRawReadDeclaration[];
     storage: boolean;
@@ -276,6 +277,9 @@ export function buildPermissionSet(input: {
     ...(input.purposes?.size && { purposes: Object.fromEntries(input.purposes) }),
     permissions: {
       secrets: p.secrets === true,
+      ...(p.pushDelivery?.length && {
+        pushDelivery: [...p.pushDelivery].sort((a, b) => cmp(a.id, b.id)),
+      }),
       ...(p.credentialPlacements?.length && {
         credentialPlacements: [...p.credentialPlacements].sort((a, b) => cmp(a.id, b.id)),
       }),
