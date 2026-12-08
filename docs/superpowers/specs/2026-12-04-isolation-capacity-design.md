@@ -581,10 +581,11 @@ shared one Node event loop. Two rules follow:
 - **Topology.** Every profile runs each kernel replica in its own process and the fake upstreams in
   a separate process. Each process reports its event-loop delay (`monitorEventLoopDelay`) and CPU.
 - **Reading the fairness budget on `ci`.**
-  - A run whose control arm rises by more than 20% marks the fairness budget "invalid:
-    host/harness saturated" instead of a miss.
-  - Otherwise the gate is the isolated rise minus the control rise, at most 20 percentage points on
-    two consecutive runs.
+  - A run whose control arm rises by more than 20% marks the absolute fairness budget line
+    "invalid: host/harness saturated" instead of a miss.
+  - The gate is the isolated rise minus the control rise, at most 20 percentage points on two
+    consecutive runs. It is reported as PASS or MISS in every run, including a run whose control
+    rise exceeds 20% (coordinator decision 2026-12-08).
   - The fair-queue wait and the reservation-to-send time each add at most 1 ms (or 20% of the
     baseline, whichever is larger) to the members' p95.
   - The absolute 20% rise is measured on reference-class hardware at sustainable load: recorded by
