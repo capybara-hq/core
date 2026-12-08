@@ -25,7 +25,21 @@ async function fixture(
   return { ...session, broker };
 }
 
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 const signal = new AbortController().signal;
+const fixtureConfigVersion = "fixture-config";
+const prepareFixtureConfig = (
+  handle: ReturnType<typeof createChildSession>["handle"],
+  config: unknown = {},
+  orgId?: string,
+) => handle("config.prepare", { version: fixtureConfigVersion, config, retire: [], orgId }, signal);
 const initialize = {
   entry: "index.mjs",
   nonce: "bootstrap-ticket",
@@ -55,14 +69,15 @@ it("registers callback descriptors and scopes broker calls to one invocation", a
     manifest: { name: "test-plugin" },
     callbacks: [{ kind: "tool", id: "tool:echo", spec: { name: "echo" } }],
   });
+  await prepareFixtureConfig(handle, { example: true });
   expect(
     await handle(
       "invoke",
       {
         callback: "tool:echo",
         invocation: "invocation-ticket",
+        configVersion: fixtureConfigVersion,
         args: ["question", {}],
-        config: { example: true },
       },
       signal,
     ),
@@ -160,13 +175,28 @@ it("expires broker authority when the callback returns", async () => {
     };
   `);
   await handle("initialize", initialize, signal);
+  await prepareFixtureConfig(handle);
   await handle(
     "invoke",
-    { callback: "tool:schedule", invocation: "one", args: [null, {}] },
+    {
+      callback: "tool:schedule",
+      invocation: "one",
+      configVersion: fixtureConfigVersion,
+      args: [null, {}],
+    },
     signal,
   );
   expect(
-    await handle("invoke", { callback: "tool:flush", invocation: "two", args: [null, {}] }, signal),
+    await handle(
+      "invoke",
+      {
+        callback: "tool:flush",
+        invocation: "two",
+        configVersion: fixtureConfigVersion,
+        args: [null, {}],
+      },
+      signal,
+    ),
   ).toContain("outside an invocation");
   expect(broker).not.toHaveBeenCalled();
 });
@@ -180,9 +210,9 @@ it("limits setup checks to header-free typed HEAD probes", async () => {
       setup(ctx) {
         ctx.setup.check("probe", {
           place: "extension-deployment",
-          async run({ mode }) {
+          async run({ mode, target, config }) {
             const result = await ctx.net.fetch("https://example.test/health", { method: mode });
-            return { status: result.status };
+            return { status: result.status, config, targetConfig: target.config };
           },
         });
       },
@@ -191,19 +221,25 @@ it("limits setup checks to header-free typed HEAD probes", async () => {
     async () => ({ status: 204 }),
   );
   await handle("initialize", { ...initialize, mode: "setupCheck" }, signal);
+  await prepareFixtureConfig(handle, { region: "one" });
   const invoke = (method: string) =>
     handle(
       "invoke",
       {
         callback: "setup.check:probe",
         invocation: "probe",
-        args: [{ mode: method }],
+        configVersion: fixtureConfigVersion,
+        args: [{ mode: method, target: { kind: "extension-deployment", plugin: "test-plugin" } }],
       },
       signal,
     );
   await expect(invoke("GET")).rejects.toThrow("HEAD probes");
   expect(broker).not.toHaveBeenCalled();
-  await expect(invoke("HEAD")).resolves.toEqual({ status: 204 });
+  await expect(invoke("HEAD")).resolves.toEqual({
+    status: 204,
+    config: { region: "one" },
+    targetConfig: { region: "one" },
+  });
   expect(broker).toHaveBeenCalledWith(
     "broker.net.probe",
     {
@@ -241,6 +277,7 @@ it("pulls binary network chunks only as the callback consumes them", async () =>
     },
   );
   await handle("initialize", initialize, signal);
+  await prepareFixtureConfig(handle);
   expect(broker).not.toHaveBeenCalled();
   await expect(
     handle(
@@ -248,6 +285,7 @@ it("pulls binary network chunks only as the callback consumes them", async () =>
       {
         callback: "tool:fetch",
         invocation: "fetch",
+        configVersion: fixtureConfigVersion,
         args: [null, {}],
       },
       signal,
@@ -275,11 +313,13 @@ it("ties a storage upload chunk to its invocation and upload handle", async () =
     async (method) => (method === "broker.storage.openPut" ? "upload-channel" : null),
   );
   await handle("initialize", initialize, signal);
+  await prepareFixtureConfig(handle);
   await handle(
     "invoke",
     {
       callback: "tool:upload",
       invocation: "upload-invocation",
+      configVersion: fixtureConfigVersion,
       args: [null, {}],
     },
     signal,
@@ -326,11 +366,13 @@ it("propagates caller cancellation into an active broker operation", async () =>
       }),
   );
   await handle("initialize", initialize, signal);
+  await prepareFixtureConfig(handle);
   const called = handle(
     "invoke",
     {
       callback: "tool:look-up",
       invocation: "active",
+      configVersion: fixtureConfigVersion,
       args: [null, {}],
     },
     caller.signal,
@@ -372,9 +414,15 @@ it("lets setup keep ctx.db and broker capabilities and resolves them inside a ca
     },
     signal,
   );
+  await prepareFixtureConfig(handle, {}, "org-a");
   const result = await handle(
     "invoke",
-    { callback: "tool:query", invocation: "one", args: [null, {}] },
+    {
+      callback: "tool:query",
+      invocation: "one",
+      configVersion: fixtureConfigVersion,
+      args: [null, {}],
+    },
     signal,
   );
   expect(result).toEqual({
@@ -387,8 +435,18 @@ it("lets setup keep ctx.db and broker capabilities and resolves them inside a ca
 it("refuses ctx.db in a call that runs without an organization", async () => {
   const { handle } = await fixture(keepsHandles);
   await handle("initialize", initialize, signal);
+  await prepareFixtureConfig(handle);
   expect(
-    await handle("invoke", { callback: "tool:query", invocation: "one", args: [null, {}] }, signal),
+    await handle(
+      "invoke",
+      {
+        callback: "tool:query",
+        invocation: "one",
+        configVersion: fixtureConfigVersion,
+        args: [null, {}],
+      },
+      signal,
+    ),
   ).toMatchObject({ sql: expect.stringContaining("runs without an organization") });
 });
 
@@ -427,9 +485,179 @@ it("keeps the setup handle inspectable and a Kysely instance outside a call", as
   `);
   try {
     await handle("initialize", initialize, signal);
+    await prepareFixtureConfig(handle);
   } finally {
     delete (globalThis as { capybaraProbe?: unknown }).capybaraProbe;
   }
   expect(seen.db).toBeInstanceOf(Kysely);
   expect(seen).toMatchObject({ hasThen: false, symbol: false, inspected: expect.any(String) });
+});
+
+it("validates each prepared config once and gives each invocation a separate deep copy", async () => {
+  const { handle, close } = await fixture(`
+    import { z } from ${JSON.stringify(import.meta.resolve("zod"))};
+    let parses = 0;
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
+      config: {
+        deployment: z.object({ nested: z.object({ value: z.string() }) })
+          .superRefine(() => { parses++; })
+      },
+      permissions: { tools: ["echo"] },
+      setup(ctx) {
+        ctx.tools.register({name: "echo", description: "Echo", inputSchema: {}}, async (mutate, call) => {
+          const snapshot = ctx.config.nested.value;
+          if (mutate) call.config.nested.value = "mutated";
+          return { snapshot, current: ctx.config.nested.value, parses };
+        });
+      }
+    };
+  `);
+  await handle("initialize", initialize, signal);
+  const prepare = (version: string, value: string, retire: string[] = []) =>
+    handle("config.prepare", { version, config: { nested: { value } }, retire }, signal);
+  const invoke = (version: string, mutate = false) =>
+    handle(
+      "invoke",
+      { callback: "tool:echo", invocation: "echo", args: [mutate, {}], configVersion: version },
+      signal,
+    );
+  try {
+    await expect(prepare("first", "original")).resolves.toBeNull();
+    await expect(invoke("first", true)).resolves.toEqual({
+      snapshot: "original",
+      current: "mutated",
+      parses: 1,
+    });
+    await expect(invoke("first")).resolves.toEqual({
+      snapshot: "original",
+      current: "original",
+      parses: 1,
+    });
+    await expect(prepare("second", "updated", ["first"])).resolves.toBeNull();
+    await expect(invoke("first")).rejects.toMatchObject({ code: "refused" });
+    await expect(invoke("second")).resolves.toEqual({
+      snapshot: "updated",
+      current: "updated",
+      parses: 2,
+    });
+  } finally {
+    await close();
+  }
+});
+
+it("refuses the wrong org and oversized or invalid config without returning values or versions", async () => {
+  const privateValue = "fixture-private-config-value";
+  const version = "fixture-private-transport-version";
+  const { handle, close, broker } = await fixture(
+    `
+    import { z } from ${JSON.stringify(import.meta.resolve("zod"))};
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
+      config: {
+        deployment: z.object({ secret: z.string() }).superRefine(({ secret }) => {
+          if (secret !== "accepted") throw new Error(secret);
+        })
+      },
+      setup() {}
+    };
+  `,
+    undefined,
+    { postgresDir: "/gate" },
+  );
+  await handle(
+    "initialize",
+    {
+      ...initialize,
+      mode: "org",
+      orgId: "org-a",
+      db: { login: "test_plugin", url: "postgresql://test_plugin@localhost/db?host=%2Fgate" },
+    },
+    signal,
+  );
+  try {
+    for (const [orgId, secret, code] of [
+      ["org-b", "accepted", "refused"],
+      ["org-a", privateValue.repeat(20_000), "invalid"],
+      ["org-a", privateValue, "refused"],
+    ]) {
+      const result = await handle(
+        "config.prepare",
+        { orgId, version, config: { secret }, retire: [] },
+        signal,
+      ).catch((error: unknown) => error);
+      expect(result).toMatchObject({ code });
+      expect(String(result)).not.toContain(privateValue);
+      expect(String(result)).not.toContain(version);
+    }
+    expect(broker).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
+
+it("shares preparation among concurrent calls and pins older snapshots until the calls settle", async () => {
+  const { IsolatedLaneConfig } = await import("../../src/extensions/isolated/lane-config.js");
+  const prepared = deferred();
+  const acknowledge = deferred();
+  const peer = {
+    call: vi.fn(async (_method: string, _frame: unknown) => {
+      prepared.resolve();
+      await acknowledge.promise;
+      return null;
+    }),
+    close: vi.fn(),
+  };
+  const lane = new IsolatedLaneConfig(peer, "org-a");
+  const old = { nested: { token: "fixture-old", region: "one" } };
+  const oldStarted = deferred<string>();
+  const finishOld = deferred();
+  const first = lane.withVersion(old, signal, async (version) => {
+    oldStarted.resolve(version);
+    await finishOld.promise;
+    return version;
+  });
+  await prepared.promise;
+  const follower = lane.withVersion(
+    { nested: { region: "one", token: "fixture-old" } },
+    signal,
+    async (v) => v,
+  );
+  expect(peer.call).toHaveBeenCalledTimes(1);
+  acknowledge.resolve();
+  const oldVersion = await oldStarted.promise;
+  expect(await follower).toBe(oldVersion);
+
+  const nextVersion = await lane.withVersion(
+    { nested: { token: "fixture-new" } },
+    signal,
+    async (v) => v,
+  );
+  expect(nextVersion).not.toBe(oldVersion);
+  expect(peer.call.mock.lastCall?.[1]).toMatchObject({ retire: [] });
+  finishOld.resolve();
+  await expect(first).resolves.toBe(oldVersion);
+
+  expect(peer.call.mock.lastCall).toEqual([
+    "config.retire",
+    { orgId: "org-a", retire: [oldVersion] },
+  ]);
+  await lane.withVersion({}, signal, async (v) => v);
+  expect(peer.call.mock.lastCall?.[1]).toMatchObject({ retire: [nextVersion] });
+  expect(peer.call).toHaveBeenCalledTimes(4);
+});
+
+it("refuses an oversized outgoing config without sending a frame or reflecting its content", async () => {
+  const { IsolatedLaneConfig } = await import("../../src/extensions/isolated/lane-config.js");
+  const peer = { call: vi.fn(), close: vi.fn() };
+  const lane = new IsolatedLaneConfig(peer, "org-a");
+  const invoke = vi.fn();
+  const secret = "fixture-large-secret";
+  const error = await lane
+    .withVersion({ secret: secret.repeat(20_000) }, signal, invoke)
+    .catch((error: unknown) => error);
+  expect(error).toMatchObject({ code: "invalid" });
+  expect(String(error)).not.toContain(secret);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(peer.call).not.toHaveBeenCalled();
 });

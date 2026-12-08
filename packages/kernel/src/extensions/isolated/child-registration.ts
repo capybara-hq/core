@@ -1,5 +1,6 @@
 import {
   type ExtensionContext,
+  type SetupCheckArgs,
   TRIGGER_SOURCE_EXTENSION_POINT,
   type TriggerSource,
   validateToolSpec,
@@ -86,8 +87,14 @@ export class ChildRegistrationLedger {
           this.add({ kind: "setup.check", id, target, place: def.place }, [
             [
               id,
-              ([arg], signal, config) =>
-                def.run(ChildRegistrationLedger.withCall(arg, signal, config)),
+              ([arg], signal, config) => {
+                const call = ChildRegistrationLedger.withCall<SetupCheckArgs>(arg, signal, config);
+                return def.run(
+                  call.target?.kind === "extension-deployment"
+                    ? { ...call, target: { ...call.target, config } }
+                    : call,
+                );
+              },
             ],
           ]);
         },

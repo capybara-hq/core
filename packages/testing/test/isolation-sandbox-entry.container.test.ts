@@ -245,10 +245,12 @@ describe.skipIf(isolationSkip !== null)(
     it("discards worker stderr before and after a successful initialization", async () => {
       const lane = await start(NOISY);
       await lane.ready;
+      const configVersion = "fixture-config";
+      await lane.peer.call("config.prepare", { version: configVersion, config: {}, retire: [] });
       await expect(
         lane.peer.call(
           "invoke",
-          { callback: "tool:leak", invocation: randomUUID(), args: [{}, {}] },
+          { callback: "tool:leak", invocation: randomUUID(), args: [{}, {}], configVersion },
           { timeoutMs: 15_000 },
         ),
       ).resolves.toBe("done");
