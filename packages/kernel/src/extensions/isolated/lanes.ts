@@ -1545,6 +1545,24 @@ export class IsolatedLanes {
               AbortSignal.any([requestSignal, end, ...(scope.signal ? [scope.signal] : [])]),
               scope.codec ? codecScope(identity, scope) : undefined,
             );
+          } catch (error) {
+            if (this.options.manifest.name === "isolation-load-connector") {
+              const describe = (value: unknown) =>
+                value instanceof Error
+                  ? {
+                      name: value.name,
+                      code: "code" in value ? value.code : undefined,
+                      message: value.message,
+                    }
+                  : undefined;
+              channel("capybara.test.isolation-load.broker-error").publish({
+                callId: scope.diagnosticCallId,
+                method,
+                error: describe(error),
+                cause: error instanceof Error ? describe(error.cause) : undefined,
+              });
+            }
+            throw error;
           } finally {
             releaseService();
           }

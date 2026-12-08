@@ -154,6 +154,7 @@ export default defineExtension({
                   code,
                   cause,
                   name: error instanceof Error ? error.name : undefined,
+                  message: error instanceof Error ? error.message : undefined,
                 },
               }),
             },
