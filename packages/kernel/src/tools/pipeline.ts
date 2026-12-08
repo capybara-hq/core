@@ -159,6 +159,7 @@ import {
 import { DEVICE_OF_ANOTHER_ACCOUNT_TEXT } from "./builtins/sandbox/device-owner.js";
 import { SendMessageInput } from "./builtins/send-message.js";
 import { isAlwaysLoaded, notLoadedText } from "./builtins/tool-search.js";
+import { toolCallDeadlines } from "./call-deadline.js";
 import {
   attachCallScope,
   type CallScope,
@@ -5375,10 +5376,12 @@ export class ToolPipeline {
     timeoutMs: number = this.config.get().tools.timeoutMs,
   ): Promise<{ value: T } | "timeout" | "aborted"> {
     if (runSignal.aborted) return "aborted";
+    const deadline = performance.now() + timeoutMs;
     const timeout = new AbortController();
     // 本进程发起的调用自己的计时器，结束即清除
     const timer = setTimeout(() => timeout.abort(), timeoutMs);
     const signal = AbortSignal.any([runSignal, timeout.signal]);
+    toolCallDeadlines.set(signal, deadline);
     let onAbort: () => void = () => {};
     const race = interrupt ? AbortSignal.any([signal, interrupt]) : signal;
     const stopped = new Promise<never>((_, reject) => {
@@ -5395,6 +5398,7 @@ export class ToolPipeline {
       throw e;
     } finally {
       clearTimeout(timer);
+      toolCallDeadlines.delete(signal);
       race.removeEventListener("abort", onAbort);
     }
   }

@@ -1718,7 +1718,8 @@ export type DirectEffectOptions = DurableEffectOptions & {
 
 // @public
 export interface Directory {
-    configured?(config: unknown): boolean;
+    configured?(config: unknown,
+    credentialPresent?: Readonly<Record<string, boolean>>): boolean | Promise<boolean>;
     listMembers(args: {
         config: unknown;
         orgId?: string;
@@ -2512,6 +2513,11 @@ export interface FilePreviewer {
 // @public
 export interface FilePreviewProvider {
     previewers: FilePreviewer[];
+}
+
+// @public
+export interface FilePreviewReadReference {
+    handle: CodecHandleId;
 }
 
 // @public
@@ -7011,7 +7017,8 @@ export type WebProviderErrorKind = "not_found" | "blocked" | "auth" | "rate_limi
 
 // @public
 export interface WebSearchProvider {
-    configured?(config: unknown): boolean;
+    configured?(config: unknown,
+    credentialPresent?: Readonly<Record<string, boolean>>): boolean | Promise<boolean>;
     search(args: {
         query: string;
         allowedDomains?: string[];

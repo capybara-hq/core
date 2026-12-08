@@ -42,11 +42,13 @@ import {
 } from "./child-protocol.js";
 import { ChildRegistrationLedger } from "./child-registration.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
+import { readPreview } from "./codecs/file-preview.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 
 type Invocation = {
   id: string;
   active: boolean;
+  providerProbe?: boolean;
   config: unknown;
   signal: AbortSignal;
 };
@@ -98,7 +100,9 @@ export function createChildSession(
 ) {
   const scope = new AsyncLocalStorage<Invocation>();
   const lifecycle = new AbortController();
-  const ledger = new ChildRegistrationLedger();
+  const ledger = new ChildRegistrationLedger((handle, size) =>
+    readPreview(size, () => broker("preview", "read", [handle])),
+  );
   const transactions = new WeakMap<object, Kysely<unknown>>();
   // This session never changes its org or mode after initialization.
   const configs = new Map<string, unknown>();
@@ -221,6 +225,7 @@ export function createChildSession(
         "ctx.db is usable only while the extension handles a call; keep the handle from setup and query it in the handler",
       );
     state.signal.throwIfAborted();
+    if (state.providerProbe) return unsupported();
     if (!database)
       throw new Error(
         mode === "setupCheck"
@@ -509,6 +514,8 @@ export function createChildSession(
       config:
         call.configVersion === undefined ? {} : structuredClone(configs.get(call.configVersion)),
       active: true,
+      providerProbe:
+        call.callback === "directory.configured" || call.callback === "web-search.configured",
       signal,
     };
     try {

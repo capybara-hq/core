@@ -24,7 +24,11 @@ export interface WebSearchProvider {
    * False when this org's effective config lacks what the provider needs (see `search`'s
    * `config`).
    */
-  configured?(config: unknown): boolean;
+  configured?(
+    config: unknown,
+    /** In isolation, flags by config field path replace credential values. */
+    credentialPresent?: Readonly<Record<string, boolean>>,
+  ): boolean | Promise<boolean>;
   search(args: {
     query: string;
     /** Hints only: the kernel filters the results again. */

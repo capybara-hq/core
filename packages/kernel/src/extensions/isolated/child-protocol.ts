@@ -9,6 +9,7 @@ import {
   type TriggerEventDeclaration,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
+import type { previewMetadata } from "./codecs/file-preview.js";
 import type { RpcByteChunk } from "./rpc.js";
 
 export const ISOLATED_PACKAGE_ROOT = "/app/extension";
@@ -70,7 +71,11 @@ export function invocationUsesConfig(callback: string): boolean {
   return (
     callback !== "trigger-source.subjectLink" &&
     callback !== "push-provider.apps" &&
-    callback !== "push-provider.send"
+    callback !== "push-provider.send" &&
+    callback !== "directory.configured" &&
+    callback !== "directory.listMembers" &&
+    callback !== "web-search.configured" &&
+    callback !== "web-search.search"
   );
 }
 
@@ -106,6 +111,9 @@ export type ChildCallback =
       appsId: "push-provider.apps";
       sendId: "push-provider.send";
     }
+  | { kind: "directory"; id: "directory"; configured: boolean }
+  | { kind: "web-search"; id: "web-search"; configured: boolean }
+  | { kind: "file-preview"; id: "file-preview"; previewers: z.infer<typeof previewMetadata>[] }
   | { kind: "bus"; id: string; topic: string };
 
 export interface ChildRegistration {

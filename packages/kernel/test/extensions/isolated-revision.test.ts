@@ -2,11 +2,13 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  type Directory,
   type PluginExtensionSection,
   type SetupCheckDefinition,
   staticPermissionDeclarations,
   type ToolHandler,
   type ToolSpec,
+  type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
@@ -28,6 +30,7 @@ import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { withJobContext, withLogContext } from "../../src/log-context.js";
+import { toolCallDeadlines } from "../../src/tools/call-deadline.js";
 
 const transport = vi.hoisted(() => ({
   invoke: vi.fn(async (_id: string, _args: readonly unknown[], _scope: Invocation) => ({
@@ -119,6 +122,7 @@ async function fixture(
   let registered: ToolSpec | undefined;
   let setupCheck: SetupCheckDefinition | undefined;
   let queue: ((data: unknown) => unknown) | undefined;
+  const providers = new Map<string, unknown>();
   let source: TriggerSourceWithDeadline | undefined;
   const logs: string[] = [];
   const effective = vi.fn(async () => ({ ok: true as const, config: { token: "config-sek" } }));
@@ -142,7 +146,8 @@ async function fixture(
         queue = run;
       },
     },
-    provide(_point: string, impl: TriggerSourceWithDeadline) {
+    provide(point: string, impl: TriggerSourceWithDeadline) {
+      providers.set(point, impl);
       source = impl;
     },
   } as unknown as KernelExtensionContext;
@@ -204,6 +209,7 @@ async function fixture(
     effective,
     queue: () => withOrgScope("org-a", () => queue?.({ job: "id" })),
     source: () => source,
+    providers,
     setupCheck: () =>
       setupCheck?.run({
         orgId: null,
@@ -620,6 +626,57 @@ it("releases a grant returned after the codec deadline without admitting the cal
     expect(transport.invoke).not.toHaveBeenCalled();
   } finally {
     vi.useRealTimers();
+    await adapter.dispose();
+  }
+});
+
+it("adapts configuration probes without sending credential values or allowing egress", async () => {
+  transport.register.mockResolvedValue([{ kind: "directory", id: "directory", configured: true }]);
+  transport.invoke.mockResolvedValueOnce(true as never);
+  const adapter = await fixture(["api"]);
+  try {
+    await adapter.setup();
+    const provider = adapter.providers.get("directory@1") as Directory;
+    await expect(
+      withOrgScope("org-a", () => provider.configured?.({ token: "secret canary" })),
+    ).resolves.toBe(true);
+    const [id, args, invocation] = transport.invoke.mock.calls[0] ?? [];
+    expect(id).toBe("directory.configured");
+    expect(args).toEqual([{ config: {}, credentialPresent: { token: true } }]);
+    expect(invocation).toMatchObject({
+      orgId: "org-a",
+      role: "api",
+      mode: "org",
+      config: {},
+      providerProbe: true,
+    });
+    expect(JSON.stringify(invocation)).not.toContain("secret canary");
+  } finally {
+    await adapter.dispose();
+  }
+});
+
+it("dispatches isolated search with the caller's absolute deadline and suppresses only that invocation's logs", async () => {
+  transport.register.mockResolvedValue([
+    { kind: "web-search", id: "web-search", configured: false },
+  ]);
+  transport.invoke.mockResolvedValueOnce({ results: [] } as never);
+  const adapter = await fixture(["worker"]);
+  try {
+    await adapter.setup();
+    const search = adapter.providers.get("web-search@1") as WebSearchProvider;
+    const signal = new AbortController().signal;
+    const deadline = performance.now() + 1_000;
+    toolCallDeadlines.set(signal, deadline);
+    await expect(
+      search.search({ orgId: "org-a", config: {}, maxResults: 1, query: "query canary", signal }),
+    ).resolves.toEqual({ results: [] });
+    expect(transport.invoke).toHaveBeenCalledWith(
+      "web-search.search",
+      expect.any(Function),
+      expect.objectContaining({ deadline, orgId: "org-a", role: "worker", privateSearch: true }),
+    );
+  } finally {
     await adapter.dispose();
   }
 });

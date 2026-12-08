@@ -1,5 +1,6 @@
 import {
   FILE_PREVIEW_EXTENSION_POINT,
+  type FilePreviewArgs,
   type FilePreviewConversationArgs,
   type FilePreviewer,
   type FilePreviewProvider,
@@ -18,6 +19,10 @@ import { ApiError } from "../errors.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { ExtensionHost } from "../extensions/host.js";
 import type { KeyedInflight } from "../extensions/inflight.js";
+import {
+  FILE_PREVIEW_TIMEOUT_MS,
+  previewSources,
+} from "../extensions/isolated/codecs/file-preview.js";
 import { PlatformCapabilityPolicy } from "../extensions/platform-capability-policy.js";
 import { isHtmlType, isSvgType } from "../html/html-type.js";
 import { audit } from "../identity/audit.js";
@@ -32,7 +37,7 @@ import { type BlobRef, BlobsService } from "./blobs.service.js";
 import { LibraryQuery } from "./library-query.js";
 
 /** Time limit of a previewer's render (UI refresh spec §5.3: 10 s on the conversation page). */
-export const FILE_PREVIEW_TIMEOUT_MS = 10_000;
+export { FILE_PREVIEW_TIMEOUT_MS };
 
 /** A previewer that takes a file, as listed for the conversation page. */
 export interface PreviewerItem {
@@ -538,7 +543,7 @@ export class PreviewerRegistry {
     const shown = previewableSkillFile(file);
     const l = await this.viewPreviewer(t.orgId, shown, t.plugin, t.id);
     // one deadline for the read and the render: the read uses part of the render's time limit
-    const deadline = Date.now() + this.timeoutMs;
+    const deadline = performance.now() + this.timeoutMs;
     const readTimeout = () =>
       new ApiError(
         "ui.timeout",
@@ -559,7 +564,7 @@ export class PreviewerRegistry {
       });
       throw readTimeout();
     }
-    const remaining = deadline - Date.now();
+    const remaining = deadline - performance.now();
     if (remaining <= 0) throw readTimeout();
     return this.renderWith(
       l,
@@ -627,6 +632,7 @@ export class PreviewerRegistry {
     const render = l.previewer.render;
     if (render === undefined) throw notFound();
     const maxBytes = l.previewer.maxBytes;
+    const deadline = performance.now() + timeoutMs;
     let granted = true;
     const expired = () => new Error("the file read grant has expired");
     const fields = { plugin: t.plugin, previewer: t.id, orgId: t.orgId };
@@ -646,7 +652,7 @@ export class PreviewerRegistry {
         fn: (signal) =>
           l.inflight.run(signal, async (s) => {
             try {
-              return await render.call(l.previewer, {
+              const args: FilePreviewArgs = {
                 ...identity,
                 locale: t.locale,
                 config: l.config,
@@ -667,7 +673,9 @@ export class PreviewerRegistry {
                   if (!granted || s.aborted) throw expired();
                   return bytes;
                 },
-              });
+              };
+              previewSources.set(args, { open, deadline });
+              return await render.call(l.previewer, args);
             } finally {
               granted = false;
             }

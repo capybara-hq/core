@@ -505,3 +505,24 @@ it("requires organization-scoped write authority without revealing the stored va
   expect(logs.join("")).toContain("[REDACTED]");
   expect(logs.join("")).not.toContain(setArgs[2]);
 });
+
+it("suppresses free-form logs only for isolated search", async () => {
+  const query = "private web query canary";
+  await broker("broker.log.warn", [query], { ...org, privateSearch: true }, current.signal);
+  await broker("broker.log.warn", ["ordinary plugin event"], org, current.signal);
+  expect(logs.join("")).not.toContain(query);
+  expect(logs.join("")).toContain("ordinary plugin event");
+});
+
+it("denies egress during a provider configuration probe", async () => {
+  network.mockResolvedValue(true);
+  await expect(
+    broker(
+      "broker.net.fetch",
+      ["https://example.test", { method: "GET", headers: [] }],
+      { ...org, providerProbe: true },
+      current.signal,
+    ),
+  ).rejects.toMatchObject({ code: "refused" });
+  expect(fetcher).not.toHaveBeenCalled();
+});

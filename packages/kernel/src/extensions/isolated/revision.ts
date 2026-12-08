@@ -3,8 +3,10 @@ import { basename, dirname } from "node:path";
 import {
   type AvailableHook,
   type ContextProvider,
+  type Directory,
   type ExtensionManifest,
   type ExtensionPointRef,
+  type FilePreviewProvider,
   HOOKS_AVAILABLE,
   type HookHandler,
   type PluginExtensionSection,
@@ -19,6 +21,7 @@ import {
   type UiQueryArgs,
   type UiRenderArgs,
   type UiView,
+  type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
 import { z } from "zod";
@@ -37,6 +40,7 @@ import type { RlsMode } from "../../infra/database/scoped-dialect.js";
 import { createRedactor } from "../../log.js";
 import { logContext } from "../../log-context.js";
 import { packagePath } from "../../packages/tgz.js";
+import { toolCallDeadlines } from "../../tools/call-deadline.js";
 import {
   assertIsolatedSection,
   assertIsolatedToolSchema,
@@ -53,7 +57,20 @@ import {
   counterCodec,
   counterRequest,
 } from "./codecs/counter.js";
+import { directoryCodec, directoryReply, directoryRequest } from "./codecs/directory.js";
+import {
+  filePreviewCodec,
+  previewInvocationRequest,
+  previewMetadata,
+  previewReply,
+  previewSources,
+} from "./codecs/file-preview.js";
 import { CODEC_RPC_CEILING_MS, CodecInvocation, CodecRegistry } from "./codecs/index.js";
+import {
+  configuredReply,
+  projectProviderConfig,
+  publicProviderConfig,
+} from "./codecs/provider-config.js";
 import {
   type PushCodecBroker,
   pushApps,
@@ -71,6 +88,7 @@ import {
   triggerVisibilityBatches,
   triggerVisible,
 } from "./codecs/trigger-source.js";
+import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.js";
 import { IsolatedDbCredential, refusalWarnings } from "./gate-credential.js";
 import {
   type Invocation,
@@ -86,7 +104,15 @@ import { IsolatedRpcError } from "./rpc.js";
 import { type ExtensionSandboxOptions, SANDBOX_POSTGRES_DIR } from "./sandbox.js";
 
 const codecRegistry = new CodecRegistry();
-for (const codec of [contextCodec, counterCodec, pushProviderCodec, triggerSourceCodec]) {
+for (const codec of [
+  contextCodec,
+  counterCodec,
+  directoryCodec,
+  filePreviewCodec,
+  pushProviderCodec,
+  triggerSourceCodec,
+  webSearchCodec,
+]) {
   codecRegistry.register(codec);
 }
 
@@ -150,6 +176,21 @@ const endpoints = z.discriminatedUnion("kind", [
     appsId: z.literal("push-provider.apps"),
     sendId: z.literal("push-provider.send"),
   }),
+  z.strictObject({
+    kind: z.literal("directory"),
+    id: z.literal("directory"),
+    configured: z.boolean(),
+  }),
+  z.strictObject({
+    kind: z.literal("web-search"),
+    id: z.literal("web-search"),
+    configured: z.boolean(),
+  }),
+  z.strictObject({
+    kind: z.literal("file-preview"),
+    id: z.literal("file-preview"),
+    previewers: z.array(previewMetadata).min(1).max(ISOLATED_MAX_CALLBACKS),
+  }),
   z.strictObject({ kind: z.literal("bus"), id: key, topic: key }),
 ]);
 
@@ -171,6 +212,9 @@ const KINDS = new Set([
   "context",
   "counter",
   "push-provider",
+  "directory",
+  "web-search",
+  "file-preview",
   "bus",
 ]);
 
@@ -227,14 +271,38 @@ export function registeredCallbacks(
         throw refuse(label, "input schema outside the isolated subset");
       }
     }
-    const additional =
-      endpoint.kind === "tool"
-        ? [endpoint.watchId]
-        : endpoint.kind === "trigger-source"
-          ? [endpoint.visibleId, endpoint.subjectLinkId]
-          : endpoint.kind === "push-provider"
-            ? [endpoint.appsId, endpoint.sendId]
-            : [];
+    let additional: (string | undefined)[] = [];
+    switch (endpoint.kind) {
+      case "tool":
+        additional = [endpoint.watchId];
+        break;
+      case "trigger-source":
+        additional = [endpoint.visibleId, endpoint.subjectLinkId];
+        break;
+      case "push-provider":
+        additional = [endpoint.appsId, endpoint.sendId];
+        break;
+      case "directory":
+        additional = [
+          "directory.listMembers",
+          endpoint.configured ? "directory.configured" : undefined,
+        ];
+        break;
+      case "web-search":
+        additional = [
+          "web-search.search",
+          endpoint.configured ? "web-search.configured" : undefined,
+        ];
+        break;
+      case "file-preview":
+        if (
+          new Set(endpoint.previewers.map((previewer) => previewer.id)).size !==
+          endpoint.previewers.length
+        )
+          throw refuse(label, "duplicate previewer id");
+        additional = endpoint.previewers.map((previewer) => previewer.renderId);
+        break;
+    }
     for (const id of [endpoint.id, ...additional]) {
       if (id === undefined) continue;
       if (ids.has(id)) throw refuse(label, "duplicate callback id");
@@ -469,6 +537,8 @@ type CodecCall = {
   deadline?: number | undefined;
   roles: readonly ServingRole[];
   deployment?: boolean;
+  providerProbe?: boolean;
+  privateSearch?: boolean;
 };
 
 type Meta = {
@@ -609,6 +679,8 @@ async function bind(
           receivedAt,
           grantChecked: grant.checked === true,
           ...(codec && { codec, deadline: codec.deadline }),
+          ...(codecCall?.providerProbe && { providerProbe: true }),
+          ...(codecCall?.privateSearch && { privateSearch: true }),
         };
         if (typeof args === "function") {
           if (!codec) throw new IsolatedRpcError("refused");
@@ -778,6 +850,134 @@ async function bind(
         },
       };
       ctx.provide(counterCodec.point, point);
+      break;
+    }
+    case "directory": {
+      const point: Directory = {
+        ...(descriptor.configured && {
+          configured: async (config: unknown, _presence?: unknown, orgId?: string) =>
+            configuredReply(
+              await send(
+                "directory.configured",
+                [projectProviderConfig(deploymentSchema, config)],
+                { orgId, config: {} },
+                {
+                  codecCall: {
+                    point: directoryCodec.point,
+                    method: "configured",
+                    roles: ["api", "gateway", "worker"],
+                    providerProbe: true,
+                  },
+                },
+              ),
+            ),
+        }),
+        listMembers: async ({ orgId, config, cursor, signal }) =>
+          directoryReply(
+            await send(
+              "directory.listMembers",
+              (codec) => [
+                directoryRequest({
+                  orgId: codec.laneScope().orgId,
+                  cursor,
+                  config: publicProviderConfig(deploymentSchema, config),
+                }),
+              ],
+              { orgId, config: {}, signal },
+              {
+                codecCall: {
+                  point: directoryCodec.point,
+                  method: "listMembers",
+                  roles: ["worker"],
+                },
+              },
+            ),
+          ),
+      };
+      ctx.provide(directoryCodec.point, point);
+      break;
+    }
+    case "web-search": {
+      const point: WebSearchProvider = {
+        ...(descriptor.configured && {
+          configured: async (config: unknown, _presence?: unknown, orgId?: string) =>
+            configuredReply(
+              await send(
+                "web-search.configured",
+                [projectProviderConfig(deploymentSchema, config)],
+                { orgId, config: {} },
+                {
+                  codecCall: {
+                    point: webSearchCodec.point,
+                    method: "configured",
+                    roles: ["api", "gateway", "worker"],
+                    providerProbe: true,
+                  },
+                },
+              ),
+            ),
+        }),
+        search: async ({ orgId, config, signal, ...args }) =>
+          searchReply(
+            await send(
+              "web-search.search",
+              (codec) => [
+                searchRequest({
+                  ...args,
+                  orgId: codec.laneScope().orgId,
+                  config: publicProviderConfig(deploymentSchema, config),
+                }),
+              ],
+              { orgId, config: {}, signal },
+              {
+                codecCall: {
+                  point: webSearchCodec.point,
+                  method: "search",
+                  deadline: toolCallDeadlines.get(signal),
+                  roles: ["api", "worker"],
+                  privateSearch: true,
+                },
+              },
+            ),
+            args.maxResults,
+          ),
+      };
+      ctx.provide(webSearchCodec.point, point);
+      break;
+    }
+    case "file-preview": {
+      const point: FilePreviewProvider = {
+        previewers: descriptor.previewers.map(({ renderId, embed, accepts, ...previewer }) => ({
+          ...previewer,
+          accepts: {
+            ...(accepts.mimeTypes !== undefined && { mimeTypes: accepts.mimeTypes }),
+            ...(accepts.extensions !== undefined && { extensions: accepts.extensions }),
+          },
+          ...(embed !== undefined && { embed }),
+          ...(renderId && {
+            render: async (args) => {
+              const source = previewSources.get(args);
+              if (!source) throw new IsolatedRpcError("refused");
+              return previewReply(
+                await send(
+                  renderId,
+                  (codec) => [previewInvocationRequest(args, previewer.maxBytes, codec)],
+                  args,
+                  {
+                    codecCall: {
+                      point: filePreviewCodec.point,
+                      method: "render",
+                      roles: ["api"],
+                      deadline: source.deadline,
+                    },
+                  },
+                ),
+              );
+            },
+          }),
+        })),
+      };
+      ctx.provide(filePreviewCodec.point, point);
       break;
     }
     case "push-provider": {

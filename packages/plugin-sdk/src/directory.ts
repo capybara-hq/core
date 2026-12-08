@@ -19,7 +19,11 @@ export interface Directory {
    * the schema counts as configured. Must be a pure function (no requests, never throws). `config`
    * is the effective config for the org (see `listMembers`' `config`).
    */
-  configured?(config: unknown): boolean;
+  configured?(
+    config: unknown,
+    /** In isolation, flags by config field path replace credential values. */
+    credentialPresent?: Readonly<Record<string, boolean>>,
+  ): boolean | Promise<boolean>;
   listMembers(args: {
     /**
      * The extension's effective config for this org: the platform's deployment config with the

@@ -4,6 +4,7 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import { isExtensionEnabled } from "./enabled.js";
+import type { ProviderConfigured } from "./isolated/codecs/provider-config.js";
 import { ExtensionRegistry } from "./registry.js";
 import { ExtensionStateModule } from "./state.module.js";
 
@@ -101,11 +102,14 @@ export class ExtensionPointServing {
       return undefined;
     }
     if (!effective.ok) return undefined;
-    const configured = (impl as { configured?: (config: unknown) => boolean }).configured;
+    const configured = (impl as { configured?: ProviderConfigured }).configured;
     if (typeof configured === "function") {
       let ok: boolean;
       try {
-        ok = configured.call(impl, effective.config) !== false;
+        ok =
+          (await (point === "directory" || point === "web-search"
+            ? configured.call(impl, effective.config, undefined, orgId)
+            : configured.call(impl, effective.config))) !== false;
       } catch (err) {
         log.warn("extension point provider excluded, configured() threw", {
           orgId,

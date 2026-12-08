@@ -1,19 +1,28 @@
 import {
   type BrokeredPushProvider,
   type ContextProvider,
+  type Directory,
   type ExtensionContext,
+  type FilePreviewArgs,
+  type FilePreviewProvider,
   type SetupCheckArgs,
   TRIGGER_SOURCE_EXTENSION_POINT,
   type TriggerSource,
   type UsageCounterReporter,
   validateToolSpec,
+  type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
 import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
 
 import { contextReply, contextRequest } from "./codecs/context.js";
 import { counterRequest } from "./codecs/counter.js";
+import { directoryReply, directoryRequest } from "./codecs/directory.js";
+import { previewMetadata, previewReply, previewRequest } from "./codecs/file-preview.js";
+import { checkControlReply } from "./codecs/framing.js";
+import { configuredReply, providerConfig } from "./codecs/provider-config.js";
 import { pushApps, pushChildAppsRequest, pushChildRequest } from "./codecs/push-provider.js";
 import { triggerLinkRequest, triggerVisibilityRequest } from "./codecs/trigger-source.js";
+import { runSearch, searchRequest } from "./codecs/web-search.js";
 
 type Handler = (
   args: unknown[],
@@ -29,6 +38,10 @@ export class ChildRegistrationLedger {
   private readonly handlers = new Map<string, Handler>();
   private sealed = false;
   private nextOrdinal = 0;
+
+  constructor(
+    private readonly readPreview?: (handle: string, size: number) => Promise<Uint8Array>,
+  ) {}
 
   get declarations(): ChildCallback[] {
     return structuredClone(this.callbacks);
@@ -60,6 +73,20 @@ export class ChildRegistrationLedger {
     if (typeof value !== "object" || value === null || Array.isArray(value))
       throw new Error("The isolated call context is invalid");
     return { ...value, config, signal } as T;
+  }
+
+  private configured(point: string, provider: Pick<Directory, "configured">): [string, Handler][] {
+    const configured = provider.configured?.bind(provider);
+    if (!configured) return [];
+    return [
+      [
+        `${point}.configured`,
+        async ([value]) => {
+          const { config, credentialPresent } = providerConfig(value);
+          return configuredReply(await configured(config, credentialPresent));
+        },
+      ],
+    ];
   }
 
   runners(): Runners {
@@ -123,6 +150,95 @@ export class ChildRegistrationLedger {
         },
       },
       provide: (point, impl) => {
+        if (point === "directory@1") {
+          const provider = impl as Directory;
+          if (typeof provider?.listMembers !== "function")
+            throw new Error("Invalid directory provider");
+          const handlers = this.configured("directory", provider);
+          handlers.push([
+            "directory.listMembers",
+            async ([value], signal) => {
+              const { cursor, ...call } = directoryRequest(value);
+              return checkControlReply(
+                directoryReply(
+                  await provider.listMembers({
+                    ...call,
+                    ...(cursor !== undefined && { cursor }),
+                    signal,
+                  }),
+                ),
+              );
+            },
+          ]);
+          this.add(
+            { kind: "directory", id: "directory", configured: handlers.length === 2 },
+            handlers,
+          );
+          return;
+        }
+        if (point === "web-search@1") {
+          const provider = impl as WebSearchProvider;
+          if (typeof provider?.search !== "function")
+            throw new Error("Invalid web search provider");
+          const handlers = this.configured("web-search", provider);
+          handlers.push([
+            "web-search.search",
+            ([value], signal) => {
+              const call = searchRequest(value);
+              return runSearch(call, () => provider.search({ ...call, signal }));
+            },
+          ]);
+          this.add(
+            { kind: "web-search", id: "web-search", configured: handlers.length === 2 },
+            handlers,
+          );
+          return;
+        }
+        if (point === "file-preview@1") {
+          const provider = impl as FilePreviewProvider;
+          if (!Array.isArray(provider?.previewers) || !provider.previewers.length)
+            throw new Error("Invalid file preview provider");
+          const handlers: [string, Handler][] = [];
+          const previewers = provider.previewers.map((previewer) => {
+            const { id, title, accepts, maxBytes, embed } = previewer;
+            const render = previewer.render?.bind(previewer);
+            const renderId = render && `file-preview.render:${id}`;
+            const descriptor = previewMetadata.parse({
+              id,
+              title,
+              accepts,
+              maxBytes,
+              renderId,
+              embed,
+            });
+            if (renderId && render)
+              handlers.push([
+                renderId,
+                async ([value], signal, config) => {
+                  const { handle, ...meta } = previewRequest(value);
+                  let read: Promise<Uint8Array> | undefined;
+                  const readPreview = this.readPreview;
+                  if (!readPreview || meta.file.size > maxBytes)
+                    throw new Error("Invalid file preview read grant");
+                  return previewReply(
+                    await render({
+                      ...meta,
+                      config,
+                      signal,
+                      read: () => {
+                        signal.throwIfAborted();
+                        read ??= readPreview(handle, meta.file.size);
+                        return read;
+                      },
+                    } as FilePreviewArgs),
+                  );
+                },
+              ]);
+            return descriptor;
+          });
+          this.add({ kind: "file-preview", id: "file-preview", previewers }, handlers);
+          return;
+        }
         if (point === "context@1") {
           const provider = impl as ContextProvider;
           if (typeof provider?.provide !== "function") throw new Error("Invalid context provider");

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { getEventListeners } from "node:events";
-import type { ExtensionPointRef } from "@capybara-hq/plugin-sdk";
-import { secret } from "@capybara-hq/plugin-sdk";
+import type { ExtensionPointRef, FilePreviewArgs } from "@capybara-hq/plugin-sdk";
+import { secret, WebProviderError } from "@capybara-hq/plugin-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { HookRegistry, type HookSource } from "../../src/extensions/hooks.js";
@@ -12,6 +12,15 @@ import {
   counterCodec,
   counterRequest,
 } from "../../src/extensions/isolated/codecs/counter.js";
+import { directoryCodec, directoryReply } from "../../src/extensions/isolated/codecs/directory.js";
+import {
+  filePreviewCodec,
+  previewInvocationRequest,
+  previewReply,
+  previewSources,
+  pullPreview,
+  readPreview,
+} from "../../src/extensions/isolated/codecs/file-preview.js";
 import {
   CODEC_CONTROL_BYTES,
   CODEC_CREDIT_BYTES,
@@ -26,6 +35,10 @@ import {
   type CodecScope,
 } from "../../src/extensions/isolated/codecs/index.js";
 import {
+  projectProviderConfig,
+  publicProviderConfig,
+} from "../../src/extensions/isolated/codecs/provider-config.js";
+import {
   pushApps,
   pushAppsRequest,
   pushProviderCodec,
@@ -38,6 +51,12 @@ import {
   triggerVisibilityBatches,
   triggerVisible,
 } from "../../src/extensions/isolated/codecs/trigger-source.js";
+import {
+  runSearch,
+  searchReply,
+  searchRequest,
+  webSearchCodec,
+} from "../../src/extensions/isolated/codecs/web-search.js";
 import {
   decodeFrame,
   HEADER_BYTES,
@@ -475,4 +494,189 @@ it("delivers one report per revision and preserves the hook-only adapter", async
   expect(oldHook).toHaveBeenCalledTimes(2);
   expect(report).toHaveBeenCalledTimes(3);
   expect(hook).not.toHaveBeenCalled();
+});
+
+describe("directory and web search codecs", () => {
+  it("binds the method limits and rejects malformed directory continuations", () => {
+    expect(directoryCodec.methods.configured.maxTimeoutMs).toBe(2_000);
+    expect(directoryCodec.methods.listMembers.maxTimeoutMs).toBe(60_000);
+    expect(webSearchCodec.methods.configured.maxTimeoutMs).toBe(2_000);
+    expect(() => directoryReply({ members: [], next: 42 })).toThrow(
+      new IsolatedRpcError("invalid"),
+    );
+    expect(directoryReply({ members: [] })).toEqual({ members: [] });
+  });
+
+  it("projects public config and refuses credential-dependent work without a broker", () => {
+    const schema = z.object({
+      nested: z.object({ token: secret(z.string()), region: z.string() }),
+    });
+    const config = { nested: { token: "credential canary", region: "region" } };
+    expect(projectProviderConfig(schema, config)).toEqual({
+      config: { nested: { region: "region" } },
+      credentialPresent: { "nested.token": true },
+    });
+    expect(() => publicProviderConfig(schema, config)).toThrow(new IsolatedRpcError("refused"));
+  });
+
+  it("limits accepted search results after filtering and carries only the error kind", async () => {
+    const call = searchRequest({
+      query: "private search canary",
+      config: {},
+      orgId: "org",
+      maxResults: 1,
+      allowedDomains: ["example.test"],
+    });
+    await expect(
+      runSearch(call, async () => ({
+        results: [
+          { title: "wrong domain", url: "https://other.test" },
+          { title: "first accepted", url: "https://example.test" },
+          { title: "overflow", url: "https://example.test/2" },
+        ],
+      })),
+    ).resolves.toEqual({ results: [{ title: "first accepted", url: "https://example.test/" }] });
+    const error = await runSearch(call, async () => {
+      throw new WebProviderError(call.query, { kind: "auth" });
+    });
+    expect(error).toEqual({ error: "auth" });
+    expect(() => searchReply(error, 1)).toThrow("Isolated search provider failed");
+  });
+
+  it("rejects a search response exceeding the byte cap even with one result", async () => {
+    const call = searchRequest({ query: "news", config: {}, orgId: "org", maxResults: 1 });
+    await expect(
+      runSearch(call, async () => ({
+        results: [
+          {
+            title: "news",
+            url: "https://example.test",
+            snippet: "界".repeat(CODEC_CONTROL_BYTES / 2),
+          },
+        ],
+      })),
+    ).rejects.toBeInstanceOf(IsolatedRpcError);
+  });
+});
+
+describe("file preview codec", () => {
+  function share(size: number, open: (signal: AbortSignal) => Promise<ReadableStream<Uint8Array>>) {
+    const call = invocation({ parentDeadline: performance.now() + 1000, maxTimeoutMs: 1000 });
+    const args: FilePreviewArgs = {
+      source: "share",
+      orgId: "org",
+      shareId: "share",
+      file: { id: "share", name: "notes.txt", size, contentType: "text/plain" },
+      locale: "en",
+      config: { url: "https://signed.example", key: "internal/storage/key" },
+      read: vi.fn(),
+      signal: call.signal,
+    };
+    previewSources.set(args, { open, deadline: call.deadline });
+    return { call, args };
+  }
+
+  it("puts only selected file metadata and an opaque reference in share Control", async () => {
+    const data = new Uint8Array(CODEC_CREDIT_BYTES + 1).fill(42);
+    const { call, args } = share(
+      data.length,
+      async () =>
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(data);
+            controller.close();
+          },
+        }),
+    );
+    try {
+      const control = previewInvocationRequest(args, data.length, call);
+      expect(control).toEqual({
+        source: "share",
+        orgId: "org",
+        shareId: "share",
+        file: args.file,
+        locale: "en",
+        handle: expect.stringMatching(/^[a-f0-9]{32}$/),
+      });
+      expect(JSON.stringify(control)).not.toMatch(
+        /signed\.example|internal\/storage\/key|bytes|accountId|conversationId/,
+      );
+      expect(() =>
+        pullPreview(control.handle, call, { ...scope, revision: "another" }, call.signal),
+      ).toThrow(new IsolatedRpcError("refused"));
+      expect(() =>
+        pullPreview(control.handle, call, { ...scope, lane: "another" }, call.signal),
+      ).toThrow(new IsolatedRpcError("refused"));
+      const sizes: number[] = [];
+      const out = await readPreview(data.length, async () => {
+        const chunk = await pullPreview(control.handle, call, scope, call.signal);
+        if (chunk instanceof RpcByteChunk) sizes.push(chunk.bytes.length);
+        return chunk;
+      });
+      expect(sizes).toEqual([CODEC_CREDIT_BYTES, 1]);
+      expect(out).toEqual(data);
+    } finally {
+      call.close();
+    }
+  });
+
+  it("cancels the selected file at the first oversized chunk", async () => {
+    const cancel = vi.fn();
+    const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+      controller.enqueue(new Uint8Array(3));
+    });
+    const open = vi.fn(async () => new ReadableStream({ pull, cancel }, { highWaterMark: 0 }));
+    const { call, args } = share(2, open);
+    try {
+      const control = previewInvocationRequest(args, 10, call);
+      await expect(pullPreview(control.handle, call, scope, call.signal)).rejects.toMatchObject({
+        code: "invalid",
+      });
+      expect(pull).toHaveBeenCalledTimes(1);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledTimes(1);
+    } finally {
+      call.close();
+    }
+  });
+
+  it("enforces both the view limits and the Control reply cap", () => {
+    const block = { kind: "markdown", text: "a short paragraph" };
+    expect(() => previewReply({ blocks: Array.from({ length: 51 }, () => block) })).toThrow(
+      new IsolatedRpcError("invalid"),
+    );
+    expect(() => previewReply({ blocks: [], extra: "界".repeat(CODEC_CONTROL_BYTES / 2) })).toThrow(
+      IsolatedRpcError,
+    );
+  });
+
+  it("closes a live reader at expiry and rejects a malformed view", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const cancel = vi.fn();
+      const { call, args } = share(
+        2,
+        async () =>
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(Uint8Array.of(1));
+            },
+            cancel,
+          }),
+      );
+      const control = previewInvocationRequest(args, 10, call);
+      await expect(pullPreview(control.handle, call, scope, call.signal)).resolves.toBeInstanceOf(
+        RpcByteChunk,
+      );
+      await vi.runOnlyPendingTimersAsync();
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(() => pullPreview(control.handle, call, scope, call.signal)).toThrow(
+        new IsolatedRpcError("refused"),
+      );
+      expect(filePreviewCodec.methods.render.maxTimeoutMs).toBe(10_000);
+      expect(() => previewReply({ blocks: "not a view" })).toThrow(new IsolatedRpcError("invalid"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
