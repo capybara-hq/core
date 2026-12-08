@@ -9,7 +9,11 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import type { NetPolicy } from "../net/public-address.js";
-import { safeFetch } from "../net/safe-fetch.js";
+import {
+  ConnectorEgress,
+  type ConnectorFetch,
+  withConnectorEgress,
+} from "../tools/connector-egress.js";
 import { type ConnectorAuth, CredentialMissing, Credentials } from "../tools/credentials.js";
 
 /**
@@ -112,6 +116,7 @@ export class GitIdentities {
     @Inject(CacheService) readonly cacheService: CacheService,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
     @Optional() @Inject(GIT_IDENTITY_API_BASE) private readonly apiBase?: GitIdentityApiBase,
+    @Optional() @Inject(ConnectorEgress) private readonly egress?: ConnectorEgress,
   ) {}
 
   /**
@@ -139,6 +144,7 @@ export class GitIdentities {
       .where("id", "=", connectorId)
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
+      .where("status", "=", "active")
       .executeTakeFirst();
     const entry = ((row?.git_hosts ?? []) as GitHostEntry[]).find((h) => h.host === host);
     if (row === undefined || entry === undefined) return null;
@@ -172,15 +178,30 @@ export class GitIdentities {
   async gitHubUser(
     orgId: string,
     connectorId: string,
-    _subject: string,
+    subject: string,
     host: string,
     _revision: string,
     req: { base: string; auth: ConnectorAuth; username: string; accountId: string },
   ): Promise<GitHubUser | null> {
+    return withConnectorEgress(
+      this.egress,
+      "git-identity",
+      { orgId, connectorId, ...(subject !== "org" && { accountId: subject }) },
+      (fetch) => this.lookupGitHubUser(orgId, connectorId, host, req, fetch),
+    );
+  }
+
+  private async lookupGitHubUser(
+    orgId: string,
+    connectorId: string,
+    host: string,
+    req: { base: string; auth: ConnectorAuth; username: string; accountId: string },
+    fetch: ConnectorFetch,
+  ): Promise<GitHubUser | null> {
     const { base, auth, accountId, username } = req;
     const config = this.config.get();
     const get = async (authorization: string) =>
-      safeFetch(
+      fetch(
         `${base}/user`,
         {
           headers: {
@@ -194,6 +215,15 @@ export class GitIdentities {
         { maxBytes: USER_MAX_BYTES },
       );
     try {
+      const active = await this.db.db
+        .selectFrom("connectors")
+        .select("id")
+        .where("id", "=", connectorId)
+        .where("org_id", "=", orgId)
+        .where("deleted_at", "is", null)
+        .where("status", "=", "active")
+        .executeTakeFirst();
+      if (!active) return null;
       const authorization = await this.credentials.gitAuthorization(
         orgId,
         connectorId,

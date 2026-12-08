@@ -3,6 +3,11 @@ import type { Logger } from "@capybara-hq/plugin-sdk";
 import { ToolError } from "@capybara-hq/plugin-sdk";
 import type { Redis } from "ioredis";
 import type { LockService } from "../../infra/lock/lock.service.js";
+import {
+  type ConnectorEgress,
+  type ConnectorFetch,
+  withConnectorEgress,
+} from "../connector-egress.js";
 import { oauthAudience } from "./delegated-use.js";
 import { type OAuthHttpOptions, OAuthSetupError, oauthFetch } from "./discovery.js";
 
@@ -208,7 +213,11 @@ export async function tokenRequest(
   const { headers, body: form } = tokenRequestInit(client, params);
   let res: Awaited<ReturnType<typeof oauthFetch>>;
   try {
-    res = await oauthFetch(client.tokenEndpoint, { method: "POST", headers, body: form }, http);
+    res = await oauthFetch(client.tokenEndpoint, { method: "POST", headers, body: form }, http, [
+      client.clientId,
+      client.clientSecret,
+      params.refresh_token,
+    ]);
   } catch (e) {
     if (e instanceof OAuthSetupError) throw e;
     throw new OAuthUnavailable();
@@ -288,6 +297,7 @@ export class OAuthTokens {
     private readonly redis: Pick<Redis, "exists">,
     private readonly http: () => OAuthHttpOptions,
     private readonly log: Logger,
+    private readonly egress?: ConnectorEgress,
   ) {}
 
   async accessToken(
@@ -351,12 +361,31 @@ export class OAuthTokens {
       const id = randomUUID();
       if (await this.locks.lease(key, id, ttlMs)) {
         try {
-          const rec = await this.store.readTokens(orgId, connectorId, owner);
-          checkAudience(rec, owner, audience);
-          const done = replaced(rec);
-          if (done !== undefined) return done;
-          if (rec === null && auth.type === "oauth_code") throw new OAuthReconnectRequired(owner);
-          return await this.obtain(orgId, connectorId, auth, owner, rec, key, id, ttlMs, audience);
+          return await withConnectorEgress(
+            this.egress,
+            "oauth-refresh",
+            { orgId, connectorId, ...(owner.kind === "user" && { accountId: owner.accountId }) },
+            async (fetch) => {
+              const rec = await this.store.readTokens(orgId, connectorId, owner);
+              checkAudience(rec, owner, audience);
+              const done = replaced(rec);
+              if (done !== undefined) return done;
+              if (rec === null && auth.type === "oauth_code")
+                throw new OAuthReconnectRequired(owner);
+              return this.obtain(
+                orgId,
+                connectorId,
+                auth,
+                owner,
+                rec,
+                key,
+                id,
+                ttlMs,
+                audience,
+                fetch,
+              );
+            },
+          );
         } finally {
           await this.locks.releaseIf(key, id).catch((err: unknown) => {
             this.log.warn("oauth refresh lock release failed", { connectorId, err });
@@ -389,6 +418,7 @@ export class OAuthTokens {
     lockId: string,
     lockTtlMs: number,
     audience: ExpectedOAuthAudience | undefined,
+    fetch: ConnectorFetch,
   ): Promise<string> {
     const client = await this.store.readClient(orgId, connectorId);
     if (!client) throw new OAuthReconnectRequired({ kind: "org" });
@@ -424,7 +454,7 @@ export class OAuthTokens {
             refresh_token: rec.refresh_token,
             resource: client.resource,
           },
-          this.http(),
+          { ...this.http(), fetch },
           { tokenTypes: auth.tokenTypes },
         );
         // 授权服务器不轮换时沿用旧 refresh token
@@ -435,7 +465,7 @@ export class OAuthTokens {
         next = await tokenRequest(
           client,
           { grant_type: "client_credentials", scope: scopes?.join(" "), resource: client.resource },
-          this.http(),
+          { ...this.http(), fetch },
           { tokenTypes: auth.tokenTypes },
         );
       }

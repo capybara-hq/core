@@ -8,7 +8,7 @@ import {
   ToolError,
   type ToolSpec,
 } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import { z } from "zod";
 import { connectorTemplateState } from "../catalog/component-state.js";
@@ -40,11 +40,13 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { type HintPublisher, publishCapabilities } from "../invalidation/audiences.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
+import { safeFetch } from "../net/safe-fetch.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { firstOrgOwner } from "../orgs/org-owner.js";
 import type { OrgRole } from "../orgs/roles.js";
 import { UUID_RE } from "../ui/registry.js";
 import { canonicalJson } from "./canonical-json.js";
+import { ConnectorEgress, type ConnectorFetch, withConnectorEgress } from "./connector-egress.js";
 import { type ConnectorSetup, connectorSetup, connectorSetups } from "./connector-setup.js";
 import {
   CONNECTOR_TOOLS_JOB,
@@ -472,6 +474,7 @@ export class ConnectorsService {
     @Inject(PluginGuides)
     private readonly guides: Pick<PluginGuides, "templateAck" | "connectorStates">,
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
+    @Optional() @Inject(ConnectorEgress) private readonly egress?: ConnectorEgress,
   ) {}
 
   /** The kernel-schema handle of the current context (its transaction, else the pool). */
@@ -573,8 +576,22 @@ export class ConnectorsService {
     endpoint: unknown,
     credential: unknown,
     publicUrl: string,
+    scope?: { orgId: string; connectorId?: string; accountId?: string | undefined },
   ): Promise<OAuthSetup> {
-    const http = oauthHttpOptions(this.config.get());
+    if (!scope) return this.prepareOAuthWithFetch(auth, endpoint, credential, publicUrl, safeFetch);
+    return withConnectorEgress(this.egress, "oauth-setup", scope, (fetch) =>
+      this.prepareOAuthWithFetch(auth, endpoint, credential, publicUrl, fetch),
+    );
+  }
+
+  private async prepareOAuthWithFetch(
+    auth: OAuthAuth,
+    endpoint: unknown,
+    credential: unknown,
+    publicUrl: string,
+    fetch: ConnectorFetch,
+  ): Promise<OAuthSetup> {
+    const http = { ...oauthHttpOptions(this.config.get()), fetch };
     const parseClient = (requireSecret: boolean) => parseOAuthClient(credential, requireSecret);
     const checked = (path: string, url: string) => {
       try {
@@ -769,7 +786,10 @@ export class ConnectorsService {
       throw new ApiError("connector.slug_taken", "Connector slug is already taken");
     }
     const oauth = isOAuth(auth)
-      ? await this.prepareOAuth(auth, endpoint, input.credential, publicUrl as string)
+      ? await this.prepareOAuth(auth, endpoint, input.credential, publicUrl as string, {
+          orgId,
+          accountId: actorAccountId,
+        })
       : undefined;
     let listed: { specs: unknown; resources: boolean } | undefined;
     if (auth.type !== "oauth_code") {
@@ -1326,6 +1346,7 @@ export class ConnectorsService {
         endpoint,
         credential,
         this.config.get().http.publicUrl ?? "",
+        { orgId, accountId: actorAccountId },
       );
       const token = oauth.tokens?.access_token;
       if (token) inject = async () => this.credentials.injectionFor("preview", auth, { token });
@@ -1799,6 +1820,9 @@ export class ConnectorsService {
         .where("org_id", "=", orgId)
         .execute();
     }
+    if (patch.status === "disabled" || gitChanged || ep?.destinationChanged) {
+      this.egress?.fenceAfterCommit({ orgId, connectorId });
+    }
     if (patch.status !== undefined && patch.status !== app.status) {
       publishCapabilities(this.hints, [orgId]);
     }
@@ -2016,6 +2040,7 @@ export class ConnectorsService {
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
       .execute();
+    this.egress?.fenceAfterCommit({ orgId, connectorId });
     publishCapabilities(this.hints, [orgId]);
     // its plugin is its owning switch now: a pending request for the connector is stale
     await cancelEnableRequestsOfConnector(
@@ -2127,6 +2152,7 @@ export class ConnectorsService {
       .where("id", "=", connectorId)
       .where("org_id", "=", orgId)
       .execute();
+    if (status === "disabled") this.egress?.fenceAfterCommit({ orgId, connectorId });
     if (status !== app.status) publishCapabilities(this.hints, [orgId]);
     if (status === "active" && app.status === "disabled") {
       await settleEnableRequests(
@@ -2632,7 +2658,11 @@ export class ConnectorsService {
     const current = await this.credentials.oauthClient(orgId, connectorId);
     if (!current) {
       // a dynamic registration is refused above, so the public URL is never used here
-      const first = await this.prepareOAuth(auth, endpoint, next, "");
+      const first = await this.prepareOAuth(auth, endpoint, next, "", {
+        orgId,
+        connectorId,
+        accountId: actorAccountId,
+      });
       await this.storeOAuthClient(
         orgId,
         connectorId,
@@ -2658,11 +2688,20 @@ export class ConnectorsService {
     let tokens: OAuthTokenRecord | undefined;
     if (auth.type === "oauth_client") {
       try {
-        tokens = await tokenRequest(
-          client,
-          { grant_type: "client_credentials", scope: (auth.scopes ?? client.scopes)?.join(" ") },
-          oauthHttpOptions(this.config.get()),
-          { tokenTypes: auth.tokenTypes },
+        tokens = await withConnectorEgress(
+          this.egress,
+          "oauth-setup",
+          { orgId, connectorId, accountId: actorAccountId },
+          (fetch) =>
+            tokenRequest(
+              client,
+              {
+                grant_type: "client_credentials",
+                scope: (auth.scopes ?? client.scopes)?.join(" "),
+              },
+              { ...oauthHttpOptions(this.config.get()), fetch },
+              { tokenTypes: auth.tokenTypes },
+            ),
         );
       } catch (e) {
         throw connectFailed(e);
@@ -2744,7 +2783,11 @@ export class ConnectorsService {
       async () => {
         const again = await this.credentials.oauthClient(orgId, connectorId);
         if (again) return again;
-        const { client } = await this.prepareOAuth(auth, app.endpoint, undefined, publicUrl);
+        const { client } = await this.prepareOAuth(auth, app.endpoint, undefined, publicUrl, {
+          orgId,
+          connectorId,
+          accountId,
+        });
         const discovered = isObj(app.endpoint) ? app.endpoint.url : undefined;
         return this.storeRegisteredClientIn(orgId, connectorId, accountId, client, discovered);
       },

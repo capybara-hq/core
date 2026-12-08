@@ -1,6 +1,7 @@
 import type { KernelConfig } from "../../config/schema.js";
 import { type LookupFn, NetDeniedError, type NetPolicy } from "../../net/public-address.js";
 import { NetBodyTooLargeError, safeFetch } from "../../net/safe-fetch.js";
+import type { ConnectorFetch } from "../connector-egress.js";
 import type { OAuthClientRecord, TokenAuthMethod } from "./tokens.js";
 
 /**
@@ -27,6 +28,7 @@ export interface OAuthHttpOptions {
   timeoutMs: number;
   /** Tests only: replaces the DNS lookup. */
   lookup?: LookupFn;
+  fetch?: ConnectorFetch;
 }
 
 /**
@@ -120,14 +122,19 @@ export async function oauthFetch(
   url: string,
   init: RequestInit,
   http: OAuthHttpOptions,
+  credential?: readonly (string | undefined)[],
 ): Promise<OAuthResponse> {
   checkOAuthUrl(url, http);
   let res: Response;
   try {
-    res = await safeFetch(url, { ...init, signal: AbortSignal.timeout(http.timeoutMs) }, http.net, {
-      maxBytes: MAX_BODY_BYTES,
-      ...(http.lookup !== undefined && { lookup: http.lookup }),
-    });
+    const fetch: ConnectorFetch = http.fetch ?? safeFetch;
+    res = await fetch(
+      url,
+      { ...init, signal: AbortSignal.timeout(http.timeoutMs) },
+      http.net,
+      { maxBytes: MAX_BODY_BYTES, ...(http.lookup !== undefined && { lookup: http.lookup }) },
+      credential,
+    );
   } catch (e) {
     if (e instanceof NetDeniedError && e.code === "net.private_address") {
       throw new OAuthSetupError("address_refused", `OAuth: ${e.message}`);

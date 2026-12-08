@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Logger } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { ApiError } from "../../errors.js";
 import { type HandoffRecord, handoffDonePath } from "../../handoff/handoff-paths.js";
@@ -12,6 +12,7 @@ import { TransactionHost } from "../../infra/database/transaction-host.js";
 import { Transactional } from "../../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, REDIS } from "../../infra/tokens.js";
 import { OrgLock } from "../../orgs/org-lock.js";
+import { ConnectorEgress, type ConnectorFetch, withConnectorEgress } from "../connector-egress.js";
 import { ConnectorsService } from "../connectors.service.js";
 import { type ConnectorAuth, Credentials, type OAuthAuth } from "../credentials.js";
 import { appendAuthorizationParams } from "./authorization-params.js";
@@ -92,6 +93,7 @@ export class OAuthFlow {
     @Inject(ConnectorsService)
     private readonly connectors: Pick<ConnectorsService, "refresh" | "clientForConnect">,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Optional() @Inject(ConnectorEgress) private readonly egress?: ConnectorEgress,
   ) {}
 
   /** 某成员首次成功连接、而连接器还没有工具快照时（A16：用该成员的 token 刷新工具清单）。 */
@@ -252,6 +254,20 @@ export class OAuthFlow {
   }
 
   private async completeCallback(rec: StateRecord, code: string): Promise<string> {
+    const { orgId, connectorId, accountId } = rec;
+    return withConnectorEgress(
+      this.egress,
+      "oauth-code",
+      { orgId, connectorId, accountId },
+      (fetch) => this.exchangeCallback(rec, code, fetch),
+    );
+  }
+
+  private async exchangeCallback(
+    rec: StateRecord,
+    code: string,
+    fetch: ConnectorFetch,
+  ): Promise<string> {
     const { orgId, connectorId, accountId, returnTo: back } = rec;
     const app = await this.app(orgId, connectorId);
     const client = app ? await this.credentials.oauthClient(orgId, connectorId) : null;
@@ -274,7 +290,7 @@ export class OAuthFlow {
           code_verifier: rec.verifier,
           resource: client.resource,
         },
-        oauthHttpOptions(this.config.get()),
+        { ...oauthHttpOptions(this.config.get()), fetch },
         { tokenTypes: (app.auth as unknown as OAuthAuth).tokenTypes },
       );
     } catch (e) {

@@ -4,7 +4,7 @@ import {
   marketplaceEntryVersion,
   type PluginManifest,
 } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import type { TranslationReport } from "../claude-code/report.js";
 import type { KernelSchemaDb, SourceFormat } from "../db/kernel-schema.js";
@@ -30,6 +30,7 @@ import { OrgLock } from "../orgs/org-lock.js";
 import type { OfficialPublisherProof } from "../packages/official-publisher.js";
 import { sameRepository } from "../packages/provenance.js";
 import { assertNotPlatformDefault } from "../themes/theme-usage.js";
+import { ConnectorEgress } from "../tools/connector-egress.js";
 import {
   countInstalls,
   inAuthorOrder,
@@ -365,6 +366,7 @@ export class CatalogService {
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(KernelEvents) private readonly events: KernelEvents,
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
+    @Optional() @Inject(ConnectorEgress) private readonly egress?: ConnectorEgress,
   ) {}
 
   /** The kernel-schema handle of the current context (the transaction, else the pool). */
@@ -1031,7 +1033,7 @@ export class CatalogService {
     // new item, whose install switches them back on (`relinkDeletedItemConnectors`). The super
     // admin's delete locked their orgs first; an owner's delete or an org deletion removes an
     // item no other org uses (P3-19), so its connectors are the owner org's, already locked
-    await switchOffItemConnectors(t, this.hints, itemId);
+    await switchOffItemConnectors(t, this.hints, itemId, this.egress);
     // Pending requests for a deleted item are pointless: cancel them in the same transaction
     await cancelPendingRequests(t, this.hints, { itemId }, actor, "item_removed", opts);
     await audit(t, {
