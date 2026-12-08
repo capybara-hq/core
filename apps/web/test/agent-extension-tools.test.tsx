@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import type { ExtensionToolsOffer } from "../src/lib/extensions";
+import { extensionToolsQuery } from "../src/lib/query/agents";
 import { renderEditAgent } from "./support/agents";
 import { bodyOf, json, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
@@ -315,15 +317,24 @@ describe("agent page Tools section: everything on by default, groups in a Sheet"
 
   it("the extension tools are part of the first paint (no browser read)", async () => {
     const browser = expectNoFirstPaintFetch();
-    const { calls } = await renderEditAgent({
+    const { calls, client } = await renderEditAgent({
       section: "tools",
       routes: {
         [`GET ${ORG}/agents/ag1`]: () => json(200, { agent: agentWith([]) }),
         [`GET ${ORG}/models`]: () => json(200, MODELS),
-        [`GET ${ORG}/tools/extensions`]: () => json(200, { extensions: [TODO] }),
+        [`GET ${ORG}/tools/extensions`]: () =>
+          json(200, {
+            extensions: [{ ...TODO, tools: [{ ...TODO.tools[0], defaultPolicy: "ask" }] }],
+          }),
       },
     });
     expect(calls.map((c) => c.url)).toContain(`${ORG}/tools/extensions`);
+    const cached = client.getQueryData<{ extensions: ExtensionToolsOffer[] }>(
+      extensionToolsQuery("o1").queryKey,
+    );
+    const tool = cached?.extensions[0]?.tools[0];
+    expect(tool).toMatchObject({ name: "write" });
+    expect(tool).not.toHaveProperty("defaultPolicy");
     expect(screen.getByRole("button", { name: "Configure Todo" })).toBeTruthy();
     await new Promise((r) => setTimeout(r, 50));
     expect(browser).toEqual([]);

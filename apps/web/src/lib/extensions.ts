@@ -291,7 +291,6 @@ export interface ExtensionToolOffer {
   /** The first line of the tool's (English) description. */
   description: string;
   annotations: Record<string, boolean>;
-  defaultPolicy: "allow" | "ask";
   /** The org turned this tool off: still listed, shown as off. */
   switchedOff: boolean;
 }
@@ -304,10 +303,28 @@ export interface ExtensionToolsOffer {
 }
 
 /** The tools of the extensions enabled in the org (`agents.use`), grouped by extension. */
-export const listExtensionTools = (orgId: string) =>
-  apiFetch<{ extensions: ExtensionToolsOffer[] }>(
+export async function listExtensionTools(
+  orgId: string,
+): Promise<{ extensions: ExtensionToolsOffer[] }> {
+  const { extensions } = await apiFetch<{ extensions: ExtensionToolsOffer[] }>(
     `/api/v1/orgs/${encodeURIComponent(orgId)}/tools/extensions`,
   );
+  return {
+    extensions: extensions.map(({ plugin, displayName, tools }) => ({
+      plugin,
+      displayName,
+      // The picker does not use the replica-local default, which can change after lease confirmation.
+      tools: tools.map(({ name, key, title, description, annotations, switchedOff }) => ({
+        name,
+        key,
+        title,
+        description,
+        annotations,
+        switchedOff,
+      })),
+    })),
+  };
+}
 
 /** Whether each `org-default` point has a provider for the org now (`agents.use`; no names). */
 export const listAvailableExtensionPoints = (orgId: string) =>
