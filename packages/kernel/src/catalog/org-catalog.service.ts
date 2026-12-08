@@ -282,7 +282,7 @@ export class OrgCatalogService {
    * agent templates.
    */
   /** The account is an admin or owner of the org, independently of any platform role. */
-  async isOrgAdmin(orgId: string, accountId: string): Promise<boolean> {
+  private async isOrgAdmin(orgId: string, accountId: string): Promise<boolean> {
     const m = await this.db
       .selectFrom("memberships")
       .select("role")

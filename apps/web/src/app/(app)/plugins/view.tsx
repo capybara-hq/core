@@ -7,7 +7,6 @@ import {
   DesktopOnly,
   initialOf,
   ListPage,
-  Stack,
   Text,
   versionLabel,
 } from "@capybara-hq/design";
@@ -153,7 +152,7 @@ function PluginList({
   orgId: string;
   header: Parameters<typeof ListPage>[0]["header"];
   sectionNav: NonNullable<Parameters<typeof ListPage>[0]["sectionNav"]>;
-  /** An org admin: the status links and the management sections show. */
+  /** Whether the viewer can open package management links. */
   manage: boolean;
   items: OrgCatalogItem[];
   extensions: OrgExtension[] | undefined;
@@ -236,23 +235,21 @@ function PluginList({
   ];
   return (
     <ListPage header={header} sectionNav={sectionNav}>
-      <Stack gap={24}>
-        <DataTable<OrgCatalogItem>
-          label={t("title")}
-          columns={columns}
-          rows={paged.rows}
-          paging={paged.paging}
-          rowKey={(i) => i.id}
-          rowLabel={(i) => displayNameOf(i, locale)}
-          rowHeight="roomy"
-          // a member opens it too: the plugin page is read-only for members (spec §1 "Members")
-          onOpen={(i: OrgCatalogItem) => router.push(`/plugins/${encodeURIComponent(i.id)}`)}
-          empty={{ title: t("empty") }}
-          {...(query !== "" && items.length > 0
-            ? { noResults: { description: t("noResults", { query }), onClear: clearSearch } }
-            : {})}
-        />
-      </Stack>
+      <DataTable<OrgCatalogItem>
+        label={t("title")}
+        columns={columns}
+        rows={paged.rows}
+        paging={paged.paging}
+        rowKey={(i) => i.id}
+        rowLabel={(i) => displayNameOf(i, locale)}
+        rowHeight="roomy"
+        // a member opens it too: the plugin page is read-only for members (spec §1 "Members")
+        onOpen={(i: OrgCatalogItem) => router.push(`/plugins/${encodeURIComponent(i.id)}`)}
+        empty={{ title: t("empty") }}
+        {...(query !== "" && items.length > 0
+          ? { noResults: { description: t("noResults", { query }), onClear: clearSearch } }
+          : {})}
+      />
     </ListPage>
   );
 }

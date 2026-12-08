@@ -665,7 +665,7 @@ function Page({ page }: { page: AdminPage }) {
     case "extensions":
       return <OrgExtensionsView />;
     case "capability-models":
-      return <OrgCapabilitiesModelsView />;
+      return <OrgCapabilitiesModelsView capability />;
     case "file-previews":
       return <FilePreviewsView />;
     case "web-tools":

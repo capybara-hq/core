@@ -3803,18 +3803,6 @@
       "at": "{file} 第 {line} 行",
       "clientTotal": "共 {files} 个文件，{size}"
     },
-    "pointDefaults": {
-      "title": "默认提供方",
-      "description": "有多个已启用的扩展提供同一种能力时，选择本组织使用哪一个。",
-      "none": "未选择",
-      "noneHint": "有多个扩展提供{point}。选定之前，用到它的工具不可用。",
-      "unavailable": "{extension}（不可用）",
-      "saved": "{point}现在使用「{extension}」。",
-      "points": {
-        "webSearch": "网页搜索",
-        "webFetch": "网页读取"
-      }
-    },
     "description": "本组织已安装的插件带来的扩展。组织级配置（例如本组织自己的 API Key）在这里填；更多扩展在插件页启用。",
     "platformHint": "平台为所有组织启用 · 组织不能停用",
     "needsConfig": "待配置",
@@ -7362,10 +7350,6 @@
     "title": "插件",
     "description": "平台提供给本组织的插件，和本组织申请到的。打开一个插件即可启用或停用它、配置它的扩展、查看它的组件。",
     "empty": "平台还没有向本组织提供插件。",
-    "tabs": {
-      "plugins": "插件",
-      "market": "市场"
-    },
     "state": {
       "on": "已启用",
       "off": "未启用",
@@ -7503,10 +7487,6 @@
       "managed": "由部署设置管理",
       "needsConfig": "需要配置",
       "extensionOff": "扩展已停用"
-    },
-    "deployment": {
-      "title": "部署扩展",
-      "description": "部署直接提供、不属于单个插件的扩展：在启动配置中声明，或由多个插件提供。"
     },
     "bundle": {
       "title": "插件状态",
@@ -8539,7 +8519,6 @@
     "maxEventRunsPerSubjectPerHour": "每个事项每小时运行次数",
     "maxEventRunsHelp": "一个自动化对同一事项每小时最多触发这么多次运行。",
     "eventSources": "事件来源",
-    "eventSourcesHelp": "未勾选的来源不会触发本组织的任何自动化。",
     "saveRepair": "保存列表",
     "invalid": "请输入不小于 1 的整数。",
     "save": "保存",

@@ -45,14 +45,14 @@ function TriggerSources({ orgId }: { orgId: string }) {
       updateOrgSettings(orgId, { automations: { eventSourcesOff } }),
     invalidates: () => [query.queryKey, key.orgSettings(), key.automationEventSources()],
   });
-  const frame = useOrgCapabilityFrame("triggerSources", { description: t("description") });
+  const frame = useOrgCapabilityFrame("triggerSources");
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
   const settings = read.kind === "ready" ? read.data : null;
   return (
     <SettingsPage
       nav={frame.nav}
       activeNav={frame.activeNav}
-      header={{ ...frame.header, path: frame.header.path }}
+      header={{ path: frame.path, title: frame.title, description: t("description") }}
     >
       {read.kind === "loading" ? (
         <FormSection id="trigger-sources" title={t("title")} loading={{ items: [{ lines: 2 }] }} />

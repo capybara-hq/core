@@ -3815,18 +3815,6 @@
       "at": "{file} line {line}",
       "clientTotal": "{files, plural, one {# file} other {# files}}, {size} in total"
     },
-    "pointDefaults": {
-      "title": "Default providers",
-      "description": "When several enabled extensions provide the same capability, choose the one this organization uses.",
-      "none": "Not selected",
-      "noneHint": "Several extensions provide {point}. Until you choose one, the tools that use it are unavailable.",
-      "unavailable": "{extension} (unavailable)",
-      "saved": "{point} now uses \"{extension}\".",
-      "points": {
-        "webSearch": "Web search",
-        "webFetch": "Web fetch"
-      }
-    },
     "description": "The extensions of the plugins installed in this organization. Fill in organization-level config (such as this organization's own API key) here; enable more on the Plugins page.",
     "platformHint": "Enabled for every organization by the platform · cannot be turned off here",
     "needsConfig": "Needs config",
@@ -7374,10 +7362,6 @@
     "title": "Plugins",
     "description": "The plugins the platform offers this organization and the ones it asked for. Open one to turn it on or off, set up its extension and see its components.",
     "empty": "The platform has not offered any plugins to this organization yet.",
-    "tabs": {
-      "plugins": "Plugins",
-      "market": "Marketplace"
-    },
     "state": {
       "on": "On",
       "off": "Off",
@@ -7515,10 +7499,6 @@
       "managed": "Managed in deployment settings",
       "needsConfig": "Needs configuration",
       "extensionOff": "Extension off"
-    },
-    "deployment": {
-      "title": "Deployment extensions",
-      "description": "Extensions the deployment provides without a single plugin of their own: declared in the startup configuration, or shipped by several plugins."
     },
     "bundle": {
       "title": "Plugin status",
@@ -8551,7 +8531,6 @@
     "maxEventRunsPerSubjectPerHour": "Runs per item per hour",
     "maxEventRunsHelp": "One automation starts at most this many runs for one item per hour.",
     "eventSources": "Event sources",
-    "eventSourcesHelp": "Unchecked sources start no automation of this organization.",
     "saveRepair": "Save the list",
     "invalid": "Enter a whole number of at least 1.",
     "save": "Save",

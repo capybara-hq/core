@@ -45,14 +45,14 @@ function ContextProviders({ orgId }: { orgId: string }) {
       setCapabilityProvider({ kind: "org", orgId, point: "context" }, name, enabled),
     invalidates: () => [query.queryKey],
   });
-  const frame = useOrgCapabilityFrame("context", { description: t("description") });
+  const frame = useOrgCapabilityFrame("context");
   if (providers.kind === "error") return <ErrorFrame reset={providers.retry} />;
   const rows = providers.kind === "ready" ? providers.data.providers : [];
   return (
     <SettingsPage
       nav={frame.nav}
       activeNav={frame.activeNav}
-      header={{ ...frame.header, path: frame.header.path }}
+      header={{ path: frame.path, title: frame.title, description: t("description") }}
     >
       {providers.kind === "loading" ? (
         <FormSection id="providers" title={t("providers")} loading={{ items: [{ lines: 2 }] }} />

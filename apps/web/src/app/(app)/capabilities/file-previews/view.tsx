@@ -16,7 +16,7 @@ export default function FilePreviewsView() {
     <SettingsPage
       nav={frame.nav}
       activeNav={frame.activeNav}
-      header={{ ...frame.header, path: frame.header.path }}
+      header={{ path: frame.path, title: frame.title }}
     >
       <FilePreviewersSection orgId={ws.orgId} canEdit={roleAtLeast(ws.role, "admin")} />
     </SettingsPage>

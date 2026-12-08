@@ -11,11 +11,13 @@ import { PlatformPluginUpdater } from "../../catalog/plugin-upgrade.js";
 import { OrgExtensionConfigs, type OrgExtensionView } from "../../extensions/org-config.js";
 import { ExtensionAvailability } from "../../extensions/unavailable.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
+import { roleAtLeast } from "../../orgs/roles.js";
 import { defineOperation, type OperationContext } from "../operation.js";
 import { PlatformOperations } from "../registry.js";
 import { viaAgent } from "./errors.js";
 import { assertNotOtherOrgs, otherOrgItems } from "./other-orgs.js";
 import { Cursor, pageOf, startOf } from "./paging.js";
+import { roleOf } from "./role.js";
 import { localized } from "./summary.js";
 import { roleFor, unavailableFields, unavailableMessage, unavailableNext } from "./unavailable.js";
 
@@ -141,7 +143,8 @@ export class PluginsOperations implements OnModuleInit {
     items: readonly OrgCatalogItem[],
     ctx: OperationContext,
   ): Promise<Map<string, BlockerView>> {
-    const manage = await this.orgCatalog.isOrgAdmin(ctx.orgId, ctx.actorAccountId);
+    const orgRole = await roleOf(this.kdb.db, ctx.orgId, ctx.actorAccountId);
+    const manage = orgRole !== null && roleAtLeast(orgRole, "admin");
     const [role, stopped] = manage
       ? await Promise.all([roleFor(this.kdb.db, ctx), this.stopped(items)])
       : (["member", new Map<string, PluginUnavailableReason>()] as const);

@@ -17,7 +17,7 @@ export const orgDirectories = (extensions: OrgExtension[]) =>
 
 export const orgTriggerSourceSettingsQuery = (orgId: string) =>
   defineQuery({
-    key: keys.org(orgId).capabilityProviders("trigger-source"),
+    key: keys.org(orgId).automationEventSourceSettings(),
     fn: ({ signal }) => listEventSourceSettings(orgId, signal),
     freshness: "live",
   });

@@ -20,7 +20,7 @@ export default function OrgCapabilitiesView() {
     <SettingsPage
       nav={frame.nav}
       activeNav={frame.activeNav}
-      header={{ ...frame.header, path: frame.header.path }}
+      header={{ path: frame.path, title: frame.title }}
       loading={{ sections: [] }}
     />
   );

@@ -69,7 +69,7 @@ function WebTools({ orgId, initial }: { orgId: string; initial: Tab }) {
       onSelect: () => selectTab(id),
     })),
   };
-  const frame = useOrgCapabilityFrame("webTools", header);
+  const frame = useOrgCapabilityFrame("webTools");
   if (points.kind === "error") return <ErrorFrame reset={points.retry} />;
   const selected =
     points.kind === "ready" ? points.data.points.find((item) => item.point === point) : undefined;
@@ -82,7 +82,7 @@ function WebTools({ orgId, initial }: { orgId: string; initial: Tab }) {
     <SettingsPage
       nav={frame.nav}
       activeNav={frame.activeNav}
-      header={{ ...frame.header, path: frame.header.path }}
+      header={{ path: frame.path, title: frame.title, ...header }}
     >
       <FormSection
         id="default-provider"
