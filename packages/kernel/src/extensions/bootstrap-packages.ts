@@ -131,6 +131,10 @@ export async function resolveBootstrapPackages(
   // per marketplace for its git entries (that marketplace's token), each created on first use
   // (an offline run creates none) and closed when the run ends
   let registryOwner: KernelFetchOwner | undefined;
+  const registryFetch = () => {
+    if (!registryOwner) registryOwner = new KernelFetchOwner();
+    return registryOwner.fetch;
+  };
   const gitOwners = new Map<string, KernelFetchOwner>();
   const gitFetch = (marketplace: string) => {
     let owner = gitOwners.get(marketplace);
@@ -183,7 +187,7 @@ export async function resolveBootstrapPackages(
               ...(npmToken !== undefined && { token: npmToken }),
               maxBytes,
               net: marketplaceNetPolicy(o.config),
-              fetch: (registryOwner ??= new KernelFetchOwner()).fetch,
+              fetch: registryFetch(),
             },
             e.npm,
             e.version,
