@@ -57,9 +57,8 @@ describe.each(pins.plugins)("$name $version in the isolated runtime", (pin) => {
       hostSdkVersion: SDK_VERSION,
     });
     expect(pkg.section.name).toBe(pin.name);
-    expect(revisionPlacement(pkg, permissionSetOfPackage(pkg), "available").server).toBe(
-      "isolated",
-    );
+    const permissions = permissionSetOfPackage(pkg);
+    expect(revisionPlacement(pkg, permissions, "available").server).toBe("isolated");
     const entry = packagePath(pkg.section.entry);
     const entryUrl = await syncPackage(staging, pkg.section.name, pkg.sha256, {
       get: async () => bytes,
@@ -122,6 +121,13 @@ describe.each(pins.plugins)("$name $version in the isolated runtime", (pin) => {
           entries.flatMap((entry) => (entry.kind === "tool" ? [entry.spec] : []));
         expect(specs(descriptors)).toEqual(specs(callbacks as ChildCallback[]));
         expect(descriptors.length).toBeGreaterThan(0);
+        const registeredNames = new Set(specs(descriptors).map((spec) => spec.name));
+        const silentTools = permissions.permissions.silentTools ?? [];
+        const expectedSilentCount = { collab: 13, "theme-cyberpunk": 0, todo: 1 };
+        expect(silentTools).toHaveLength(
+          expectedSilentCount[pin.name as keyof typeof expectedSilentCount],
+        );
+        expect(silentTools.filter((name) => !registeredNames.has(name))).toEqual([]);
       } finally {
         await session.close();
       }

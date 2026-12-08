@@ -1,10 +1,10 @@
 {
-  "manifestSha256": "082291e00d1de56ce3db280328b6f2b6e79b9b978677b74262b493c9355c20cb",
+  "manifestSha256": "07b78a1c0174d105ea08d4a94ff180903569269c8c3cc56ed53b274a931de3bc",
   "batchContract": 1,
   "reviewContract": 1,
   "catalog": 4,
   "reviews": {
-    "not_configured": "bootstrap:v1:daf356b377207e2ef01528f7d24cc8b5a0cd7b1dd07fef5ac71f628956b51550",
-    "available": "bootstrap:v1:272272f1412c5526cfbd095e9ac5baccf8a0b190bbeab56e6d8e08412056ef47"
+    "not_configured": "bootstrap:v1:ef695ac96b5a9c8bdf8b115270f8a5a649c39be4db85ad8156c7d14869c4be89",
+    "available": "bootstrap:v1:9a914757d1089644617b77494acdc86d92741060cd9daa8d2c814b6fe910b213"
   }
 }
