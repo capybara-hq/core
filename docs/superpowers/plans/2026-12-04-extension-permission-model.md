@@ -1,8 +1,10 @@
 # Extension permission model implementation plan
 
 **Status:** Phase 1 is complete; `rc.181` (1.5a enforcing cutover), `rc.182`, and `rc.183` (kernel
-`rc.155`) are released, and prod has been running `rc.183` since 2026-12-07. This plan implements
-two specs, both approved by the maintainer on 2026-12-04:
+`rc.155`) are released, and prod has been running `rc.183` since 2026-12-07. Phase 2 prerequisites
+are complete — #1622 (silent tool invocation moved to a reviewed permission, T1–T11, approved on
+prod `rc.185`) and #1627 (the `runc` 1.1.x swap race, fixed in #1678); Wave 2.1 starts on
+2026-12-08. This plan implements two specs, both approved by the maintainer on 2026-12-04:
 - the [extension permission model](../specs/2026-12-04-extension-permission-model-design.md) (#1373);
 - the [isolation capacity](../specs/2026-12-04-isolation-capacity-design.md) design (#1385,
   decisions D1–D4).
@@ -256,7 +258,8 @@ Three fixes landed for the isolated runtime as part of Phase 1 close-out: #1617 
 policy to `ask` and relaxing the tool input schema subset). Two follow-up items are prerequisites
 before entering Phase 2: #1622 (Option C: making silent tool invocation a reviewed permission,
 which removes the #1631 stopgap) and #1627 (root cause of the sandbox self-check exiting with
-status 78). Phase 2 isolation marking waits until both #1622 and #1627 are complete.
+status 78). Both are now complete (#1622 closed, #1678 merged). Phase 2 isolation marking waits
+until both #1622 and #1627 are complete.
 
 ## Phase 2: codecs, secrets and lane groups
 
