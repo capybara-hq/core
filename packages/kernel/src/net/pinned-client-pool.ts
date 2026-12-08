@@ -7,7 +7,7 @@ import { pinnedAgent, type SafeFetchOptions, safeFetch } from "./safe-fetch.js";
 
 const MAX_CLIENTS = 64;
 const MAX_CLIENTS_PER_TENANT = 16;
-const MAX_BODY_HOLD_MS = 5 * 60_000;
+const BODY_PROGRESS_TIMEOUT_MS = 5 * 60_000;
 const IDLE_MS = 30_000;
 
 type Entry = {
@@ -36,7 +36,7 @@ export class PinnedClientPool {
   constructor(
     private readonly idleMs = IDLE_MS,
     private readonly connections = 1,
-    private readonly bodyHoldMs = MAX_BODY_HOLD_MS,
+    private readonly bodyProgressMs = BODY_PROGRESS_TIMEOUT_MS,
   ) {}
 
   private destroy(origin: string, entry: Entry) {
@@ -222,7 +222,7 @@ export class PinnedClientPool {
         release();
         return response;
       }
-      return trackBody(response, streamSignal, release, this.bodyHoldMs);
+      return trackBody(response, streamSignal, release, this.bodyProgressMs);
     } catch (error) {
       // A failed address check retires the old route, unless a newer check replaced it or
       // only this caller was aborted.
@@ -243,7 +243,7 @@ function checkedOrigin(url: string): string | undefined {
 const abandonedBodies = new FinalizationRegistry<() => void>((cancel) => cancel());
 
 class BodyCheckout {
-  private readonly deadline: NodeJS.Timeout;
+  private readonly progressTimer: NodeJS.Timeout;
   private finished = false;
   private failure?: { reason: unknown };
 
@@ -251,12 +251,12 @@ class BodyCheckout {
     readonly reader: ReadableStreamDefaultReader<Uint8Array>,
     private readonly signal: AbortSignal,
     private readonly release: () => void,
-    holdMs: number,
+    progressMs: number,
   ) {
-    this.deadline = setTimeout(() => {
-      this.fail(new Error("Egress response checkout expired"));
-    }, holdMs);
-    this.deadline.unref();
+    this.progressTimer = setTimeout(() => {
+      this.fail(new Error("Egress response stopped making progress"));
+    }, progressMs);
+    this.progressTimer.unref();
     if (signal.aborted) this.abort();
     else signal.addEventListener("abort", this.abort, { once: true });
   }
@@ -272,6 +272,10 @@ class BodyCheckout {
     if (this.failure) throw this.failure.reason;
   }
 
+  recordProgress(bytes: number) {
+    if (bytes > 0) this.progressTimer.refresh();
+  }
+
   watch(body: ReadableStream<Uint8Array>) {
     if (!this.finished) {
       abandonedBodies.register(body, () => this.fail(new Error("Egress response abandoned")), this);
@@ -281,7 +285,7 @@ class BodyCheckout {
   finish() {
     if (this.finished) return;
     this.finished = true;
-    clearTimeout(this.deadline);
+    clearTimeout(this.progressTimer);
     this.signal.removeEventListener("abort", this.abort);
     abandonedBodies.unregister(this);
     this.release();
@@ -298,11 +302,11 @@ function trackBody(
   response: Response,
   signal: AbortSignal,
   release: () => void,
-  holdMs: number,
+  progressMs: number,
 ): Response {
   const reader = response.body?.getReader();
   if (!reader) return response;
-  const checkout = new BodyCheckout(reader, signal, release, holdMs);
+  const checkout = new BodyCheckout(reader, signal, release, progressMs);
   const body = new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
@@ -313,7 +317,10 @@ function trackBody(
           if (done) {
             controller.close();
             checkout.finish();
-          } else controller.enqueue(value);
+          } else {
+            checkout.recordProgress(value.byteLength);
+            controller.enqueue(value);
+          }
         } catch (error) {
           controller.error(error);
           checkout.finish();

@@ -376,8 +376,8 @@ function latch() {
   return { ready, release };
 }
 
-function poolFixture(idleMs?: number, holdMs?: number) {
-  const pool = new PinnedClientPool(idleMs, 1, holdMs);
+function poolFixture(idleMs?: number, progressMs?: number) {
+  const pool = new PinnedClientPool(idleMs, 1, progressMs);
   const url = `http://pool.invalid:${port}/p`;
   const policy = { ...LOOPBACK, trustedOrigins: [new URL(url).origin] };
   const clients: ReturnType<typeof pinnedAgent>[] = [];
@@ -686,8 +686,43 @@ it("retires an overlapping DNS set while an earlier connection is still pending"
   }
 });
 
-it.each(["finalization", "hold deadline"])(
-  "cancels unread bodies and returns their pooled capacity on %s",
+it("keeps a body alive past the idle limit while reads make progress", async () => {
+  const f = poolFixture(10, 50);
+  let send = (_chunk: string) => {};
+  let finish = () => {};
+  handler = (_req, res) => {
+    res.write("first");
+    send = (chunk) => res.write(chunk);
+    finish = () => res.end();
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const response = await f.pool.fetchResponse(f.url, init(), f.policy, {
+      lookup: async () => f.addresses,
+      dispatcherFor: f.dispatcherFor,
+    });
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("Missing response body");
+    const decoder = new TextDecoder();
+    expect(decoder.decode((await reader.read()).value)).toBe("first");
+    for (const chunk of ["second", "third", "fourth"]) {
+      await vi.advanceTimersByTimeAsync(30);
+      send(chunk);
+      expect(decoder.decode((await reader.read()).value)).toBe(chunk);
+    }
+    finish();
+    expect((await reader.read()).done).toBe(true);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(f.clients[0]?.destroyed).toBe(true);
+  } finally {
+    finish();
+    f.pool.close();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["finalization", "progress timeout"])(
+  "cancels unread bodies and releases their checkout once on %s",
   async (cleanup) => {
     const f = poolFixture(10, 5000);
     const closed = latch();
@@ -698,10 +733,12 @@ it.each(["finalization", "hold deadline"])(
     };
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const response = await f.pool.fetchResponse(f.url, init(), f.policy, {
-        lookup: async () => f.addresses,
-        dispatcherFor: f.dispatcherFor,
-      });
+      const request = () =>
+        f.pool.fetchResponse(f.url, init(), f.policy, {
+          lookup: async () => f.addresses,
+          dispatcherFor: f.dispatcherFor,
+        });
+      const response = await request();
       await vi.advanceTimersByTimeAsync(10);
       expect(f.clients[0]?.destroyed).toBe(false);
       if (cleanup === "finalization") {
@@ -714,7 +751,10 @@ it.each(["finalization", "hold deadline"])(
         await vi.advanceTimersByTimeAsync(4990);
       }
       await closed.ready;
-      await expect(response.text()).rejects.toThrow(/checkout expired|response abandoned/);
+      await expect(response.text()).rejects.toThrow(/stopped making progress|response abandoned/);
+      handler = (_req, res) => res.end("next");
+      expect(await (await request()).text()).toBe("next");
+      expect(f.clients).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(10);
       expect(f.clients[0]?.destroyed).toBe(true);
     } finally {
