@@ -71,6 +71,7 @@
   "extensions/db-login-state.test.ts",
   "extensions/isolated-broker.test.ts",
   "extensions/isolated-child.test.ts",
+  "extensions/isolated-codecs.test.ts",
   "extensions/isolated-official-setup.test.ts",
   "extensions/isolated-postgres-gate.test.ts",
   "extensions/isolated-metrics.test.ts",
