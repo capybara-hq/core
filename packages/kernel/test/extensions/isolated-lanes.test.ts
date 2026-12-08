@@ -1815,3 +1815,26 @@ it("never prepares a deployment config snapshot for the public-only codec callba
     expect(JSON.stringify(payload)).not.toContain("private");
   }
 });
+
+it("records a masked RPC error code while preserving the caller's deadline error", async () => {
+  vi.useFakeTimers({ toFake: ["performance"] });
+  const onMaskedInvokeError = vi.fn();
+  const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
+    onMaskedInvokeError,
+  });
+  await lanes.register();
+  handleInvocation = (_method, payload) => {
+    if ((payload as Request).args[0] === "late") vi.advanceTimersByTime(50);
+    throw new IsolatedRpcError("refused");
+  };
+
+  await expect(
+    lanes.invoke("run", ["prompt"], { ...org("budget"), deadline: performance.now() + 50 }),
+  ).rejects.toMatchObject({ code: "refused" });
+  expect(onMaskedInvokeError).not.toHaveBeenCalled();
+
+  await expect(
+    lanes.invoke("run", ["late"], { ...org("budget"), deadline: performance.now() + 50 }),
+  ).rejects.toMatchObject({ code: "deadline" });
+  expect(onMaskedInvokeError).toHaveBeenCalledExactlyOnceWith("refused");
+});

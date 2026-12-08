@@ -382,6 +382,11 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         signal: AbortSignal.any([options.signal, ctx.signal]),
         quota: options.quota,
         cleanupFault: options.cleanupFault,
+        onMaskedInvokeError: (code) =>
+          ctx.log.warn("Isolated invocation failed after its deadline", {
+            revision: options.revision,
+            originalCode: code,
+          }),
         ...(options.onCrash && { onCrash: options.onCrash }),
         ...(options.onStartFailure && { onStartFailure: options.onStartFailure }),
         ...(gateRefusal && { onGateRefusal: gateRefusal }),
