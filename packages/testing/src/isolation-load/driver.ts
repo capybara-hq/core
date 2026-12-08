@@ -131,7 +131,7 @@ export async function drive(opts: {
       key: `inbound-${++sequence}`,
     }),
     connector: (heavy) => ({
-      url: infra.mcp.url,
+      url: (heavy ? infra.heavyUpstream?.ready.mcp : undefined) ?? infra.mcp.url,
       key: `${heavy ? "heavy" : "key"}-${Math.floor(random() * 500)}`,
     }),
   };

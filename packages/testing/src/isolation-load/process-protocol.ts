@@ -30,12 +30,15 @@ export interface RemoteError {
 
 export type WorkerStart =
   | { role: "upstream" }
+  | { role: "heavy-upstream" }
   | { role: "replica"; kind: "control" | "isolated"; config: KernelConfig };
 
 export type UpstreamUrls = { model: string; channel: string; mcp: string };
 export type StartResult<T extends WorkerStart> = T extends { role: "upstream" }
   ? UpstreamUrls
-  : null;
+  : T extends { role: "heavy-upstream" }
+    ? Pick<UpstreamUrls, "mcp">
+    : null;
 
 interface Methods {
   phase: [{ phase: Phase | null }, ProcessPhase | null];
@@ -58,7 +61,7 @@ export type Request = {
 }[Method];
 
 export type ChildMessage =
-  | { type: "ready"; result: UpstreamUrls | null }
+  | { type: "ready"; result: StartResult<WorkerStart> }
   | { type: "failed"; error: RemoteError }
   | { type: "reply"; id: number; result: unknown }
   | { type: "reply"; id: number; error: RemoteError };

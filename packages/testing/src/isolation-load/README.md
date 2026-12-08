@@ -56,6 +56,18 @@ lane's Docker attach when its replica disappears. The sandbox supervisor termina
 on stdin EOF, and Docker removes the container. Startup, request and shutdown limits are 120 s,
 65 s and 15 s respectively. Logs are keyed by process role, arm and replica.
 
+## Upstream comparison
+
+`--split-heavy-upstream` runs heavy connector calls against a separate fake MCP process.
+Member and cold-probe traffic keeps using the shared fake MCP process. The two MCP endpoints
+use the same fixture behavior. Both modes produce the same offered workload. The report
+names the topology and records checkout and main-base SHAs when a Git checkout is available.
+
+To compare the modes on the same runner, dispatch the isolation-load workflow with
+`comparison_order` set to `shared-first` or `split-first`. Each dispatch builds the runtime
+once and writes both profiles to separate artifact directories. A regular CI run uses the
+shared upstream.
+
 ## Requirements
 
 Docker for the PostgreSQL, Valkey and HAProxy containers, and for the isolated arm the isolation

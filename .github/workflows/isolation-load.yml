@@ -9,6 +9,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      comparison_order:
+        description: Run one shared profile or a paired upstream comparison
+        type: choice
+        default: single
+        options: [single, shared-first, split-first]
   schedule:
     - cron: '25 19 * * *'
   pull_request:
@@ -48,6 +54,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -147,22 +154,46 @@ jobs:
       - name: Run the isolation-load ci profile
         id: harness
         if: success() || failure()
-        run: pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT"
+        env:
+          COMPARISON_ORDER: ${{ inputs.comparison_order || 'single' }}
+        shell: bash
+        run: |
+          case "$COMPARISON_ORDER" in
+            shared-first) modes=(shared split) ;;
+            split-first) modes=(split shared) ;;
+            *) modes=(shared) ;;
+          esac
+          for mode in "${modes[@]}"; do
+            options=()
+            [ "$mode" != split ] || options+=(--split-heavy-upstream)
+            output="$OUT"
+            [ "${#modes[@]}" -eq 1 ] || output="$OUT/$mode"
+            pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$output" "${options[@]}"
+          done
 
       - name: Require both arms
         if: steps.harness.outcome != 'skipped' && (success() || failure())
+        env:
+          COMPARISON_ORDER: ${{ inputs.comparison_order || 'single' }}
         shell: bash
         run: |
-          test -f "$OUT/report.json" || { echo "::error::No report.json"; exit 1; }
-          cat "$OUT/report.md" >> "$GITHUB_STEP_SUMMARY"
-          node -e '
+          reports=("$OUT/report.json")
+          if [ "${COMPARISON_ORDER:-single}" != single ]; then
+            reports=("$OUT/shared/report.json" "$OUT/split/report.json")
+          fi
+          for report in "${reports[@]}"; do
+            test -f "$report" || { echo "::error::Missing $report"; exit 1; }
+            cat "${report%.json}.md" >> "$GITHUB_STEP_SUMMARY"
+            node -e '
             const r = require(process.argv[1]);
             const fail = (m) => { console.log(`::error::${m}`); process.exit(1); };
             if (r.status !== "completed") fail(`The run did not complete: ${r.skipReason ?? r.status}`);
             if (!r.arms?.control || !r.arms?.isolated) fail("Both arms must run");
             for (const arm of Object.values(r.arms)) {
               const rows = arm.processes ?? [];
-              if (rows.length !== arm.replicas + 2 || new Set(rows.map(p => p.pid)).size !== rows.length
+              const extra = r.upstreamMode === "split" ? 1 : 0;
+              if (rows.length !== arm.replicas + 2 + extra
+                  || rows.filter(p => p.role === "heavy-upstream").length !== extra || new Set(rows.map(p => p.pid)).size !== rows.length
                   || rows.filter(p => p.role === "replica").length !== arm.replicas
                   || rows.filter(p => p.role === "driver").length !== 1
                   || rows.filter(p => p.role === "upstream").length !== 1) {
@@ -177,7 +208,8 @@ jobs:
               }
             }
             if (r.revocation?.status === "skipped") fail(`Revocation skipped: ${r.revocation.reason}`);
-          ' "$OUT/report.json"
+            ' "$report"
+          done
 
       - name: Collect the Engine log
         if: always()
@@ -191,7 +223,5 @@ jobs:
         with:
           name: isolation-load
           path: |
-            /tmp/isolation-load/report.*
-            /tmp/isolation-load/samples-*.jsonl
-            /tmp/isolation-load/logs
+            /tmp/isolation-load
           if-no-files-found: warn

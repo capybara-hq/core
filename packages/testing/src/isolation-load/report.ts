@@ -126,6 +126,8 @@ export interface IsolationLoadReport {
   capacity?: CapacityReport;
   arms: Partial<Record<ArmKind, ArmReport>>;
   overhead?: Overhead;
+  source?: { checkout: string | null; mainBase: string | null };
+  upstreamMode?: "split" | "shared";
   fairnessChecks?: ReturnType<typeof checkFairness>;
   revocation: RevocationResult;
   budgets: BudgetResult[];
@@ -690,6 +692,11 @@ export function renderMarkdown(report: IsolationLoadReport): string {
     return lines.join("\n");
   }
   const load = report.load;
+  if (report.source)
+    lines.push(
+      `- Checkout: ${report.source.checkout ?? "unavailable"}. Main base: ${report.source.mainBase ?? "unavailable"}.`,
+    );
+  if (report.upstreamMode) lines.push(`- MCP upstream topology: ${report.upstreamMode}`);
   lines.push(
     `- Host: ${report.host.platform}/${report.host.arch}, ${report.host.cpus} CPUs, ${mib(report.host.memoryBytes)}, Node ${report.host.node}`,
     `- Isolation: ${report.isolation.available ? `real supervisor, guard and per-lane PostgreSQL gate (image ${report.isolation.image})` : `not run (${report.isolation.reason})`}`,

@@ -18,7 +18,7 @@ export interface ProcessPhase {
 }
 
 export interface ProcessReport {
-  role: "driver" | "upstream" | "replica";
+  role: "driver" | "upstream" | "heavy-upstream" | "replica";
   pid: number;
   replica?: number;
   phases: ProcessPhase[];

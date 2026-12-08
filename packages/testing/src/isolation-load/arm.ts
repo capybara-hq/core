@@ -134,7 +134,12 @@ export async function startArm(opts: {
       await raw.destroy();
     }
     const orgId = await workerFor(0).request("createOrg", { login: ownerLogin });
-    await allowFakeOrigins(fresh.url, orgId, [infra.model.url, infra.channel.url, infra.mcp.url]);
+    await allowFakeOrigins(fresh.url, orgId, [
+      infra.model.url,
+      infra.channel.url,
+      infra.mcp.url,
+      ...(infra.heavyUpstream ? [infra.heavyUpstream.ready.mcp] : []),
+    ]);
 
     return {
       kind,

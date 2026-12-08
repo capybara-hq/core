@@ -41,6 +41,7 @@ export interface Infra {
   mcp: { url: string };
   processes: LoadProcessGroup;
   upstream: LoadWorker<{ role: "upstream" }>;
+  heavyUpstream?: LoadWorker<{ role: "heavy-upstream" }>;
   isolation?: IsolationStack;
   stop(): Promise<void>;
 }
@@ -125,6 +126,7 @@ async function startGuard(profile: IsolationProfile): Promise<ChildProcess> {
 export async function startInfra(opts: {
   workDir: string;
   isolation?: IsolationProfile | undefined;
+  splitHeavyUpstream?: boolean | undefined;
 }): Promise<Infra> {
   const processes = new LoadProcessGroup();
   const stops: (() => Promise<unknown>)[] = [];
@@ -154,6 +156,9 @@ export async function startInfra(opts: {
     if (pg.status === "rejected") throw pg.reason;
     if (redis.status === "rejected") throw redis.reason;
     const upstream = await processes.start("upstream", opts.workDir, { role: "upstream" });
+    const heavyUpstream = opts.splitHeavyUpstream
+      ? await processes.start("heavy-upstream", opts.workDir, { role: "heavy-upstream" })
+      : undefined;
     const { model, channel, mcp } = upstream.ready;
 
     let isolation: IsolationStack | undefined;
@@ -167,6 +172,7 @@ export async function startInfra(opts: {
       channel: { url: channel },
       mcp: { url: mcp },
       upstream,
+      ...(heavyUpstream && { heavyUpstream }),
       processes,
       ...(isolation && { isolation }),
       stop,

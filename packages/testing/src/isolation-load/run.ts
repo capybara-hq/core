@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { arch, cpus, platform, totalmem } from "node:os";
 import { join } from "node:path";
@@ -22,6 +23,23 @@ import {
 } from "./report.js";
 import { checkSiblingRevocation, type RevocationResult } from "./revocation.js";
 
+function sourceRevision(): { checkout: string | null; mainBase: string | null } {
+  const git = (...args: string[]) => {
+    try {
+      return execFileSync("git", args, {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    } catch {
+      return null;
+    }
+  };
+  return {
+    checkout: git("rev-parse", "HEAD"),
+    mainBase: git("merge-base", "HEAD", "refs/remotes/origin/main"),
+  };
+}
+
 export interface RunOptions {
   profile: IsolationLoadProfile;
   /** Directory for report.json, report.md, the per-arm samples and the kernel logs. */
@@ -32,6 +50,7 @@ export interface RunOptions {
   coldBursts?: number;
   /** Runs only the in-process arm, for harness development on hosts without the isolation profile. */
   controlOnly?: boolean;
+  splitHeavyUpstream?: boolean;
   seed?: number;
   /** `extensionHost.capacity` of the isolated arm (default: none, the `standard` preset). */
   capacity?: CapacityConfig;
@@ -127,6 +146,7 @@ function skippedReport(
 export async function runIsolationLoad(options: RunOptions): Promise<RunResult> {
   const log = options.log ?? (() => {});
   const startedAt = new Date();
+  const source = sourceRevision();
   assertRunnable(options.profile);
   const profile = defineProfile({
     ...options.profile,
@@ -169,7 +189,11 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
   log(
     `Starting PostgreSQL, Valkey and the fake servers${isolation ? ", the guard and HAProxy" : ""}`,
   );
-  const infra: Infra = await startInfra({ workDir: options.outDir, isolation });
+  const infra: Infra = await startInfra({
+    workDir: options.outDir,
+    isolation,
+    splitHeavyUpstream: options.splitHeavyUpstream,
+  });
   const arms: Partial<Record<ArmKind, ArmReport>> = {};
   let revocation: RevocationResult = {
     status: "skipped",
@@ -195,6 +219,11 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         const meter = processMeter();
         const driver: ProcessReport = { role: "driver", pid: process.pid, phases: [] };
         const upstream: ProcessReport = { role: "upstream", pid: infra.upstream.pid, phases: [] };
+        const heavyUpstream: ProcessReport | undefined = infra.heavyUpstream && {
+          role: "heavy-upstream",
+          pid: infra.heavyUpstream.pid,
+          phases: [],
+        };
         const replicaReports: ProcessReport[] = arm.replicas.map(({ index, pid }) => ({
           role: "replica",
           replica: index,
@@ -204,11 +233,13 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         const onPhase = async (phase: Phase | null) => {
           const local = meter.transition(phase);
           if (local) driver.phases.push(local);
-          const [fake, children] = await Promise.all([
+          const [fake, children, heavyFake] = await Promise.all([
             infra.upstream.request("phase", { phase }),
             arm.phase(phase),
+            infra.heavyUpstream?.request("phase", { phase }),
           ]);
           if (fake) upstream.phases.push(fake);
+          if (heavyFake) heavyUpstream?.phases.push(heavyFake);
           children.forEach((sample, index) => {
             if (sample) replicaReports[index]?.phases.push(sample);
           });
@@ -256,7 +287,12 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         );
         arms[kind] = {
           ...armReport(kind, replicas, driven, samples, measured),
-          processes: [driver, upstream, ...replicaReports],
+          processes: [
+            driver,
+            upstream,
+            ...(heavyUpstream ? [heavyUpstream] : []),
+            ...replicaReports,
+          ],
         };
         if (kind === "isolated") {
           log("Checking revocation on the sibling replica");
@@ -320,6 +356,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         seed,
       },
       capacity: { config: capacity, resolved },
+      upstreamMode: infra.heavyUpstream ? "split" : "shared",
+      source,
       arms,
       ...(fairnessChecks && { fairnessChecks }),
       ...(overhead && { overhead }),

@@ -56,7 +56,9 @@ describe("isolation load child processes", () => {
       const measured = await upstream.request("phase", { phase: null });
       expect(measured).toMatchObject({ pid: upstream.pid, phase: "steady-a" });
       expect(measured?.eventLoopDelayMs).toHaveProperty("p99");
-      const sibling = await group.start("sibling-upstream", dir, { role: "upstream" });
+      const sibling = await group.start("heavy-upstream", dir, { role: "heavy-upstream" });
+      expect(sibling.pid).not.toBe(upstream.pid);
+      expect(sibling.ready.mcp).not.toBe(upstream.ready.mcp);
       process.kill(upstream.pid, "SIGKILL");
       await group.failed;
       expect(group.signal.reason).toEqual(
@@ -207,12 +209,20 @@ describe("profiles", () => {
     expect(() => parseDuration("soon")).toThrow(/Invalid duration/);
     expect(
       parseCli(["--", "--profile", "ci", "--duration", "60s", "--out", "x", "--control-only"]),
-    ).toEqual({ profile: ciProfile, durationMs: 60_000, out: "x", controlOnly: true });
+    ).toEqual({
+      profile: ciProfile,
+      durationMs: 60_000,
+      out: "x",
+      controlOnly: true,
+      splitHeavyUpstream: false,
+    });
     expect(parseCli(["--capacity", '{"preset":"large","callsPerLane":16}'])).toMatchObject({
       capacity: { preset: "large", callsPerLane: 16 },
     });
     expect(() => parseCli(["--capacity", "large"])).toThrow(/JSON object/);
     expect(() => parseCli(["--capacity", "[1]"])).toThrow(/JSON object/);
+    expect(parseCli(["--split-heavy-upstream"])).toMatchObject({ splitHeavyUpstream: true });
+    expect(parseCli([])).toMatchObject({ splitHeavyUpstream: false });
     expect(parseCli(["--help"])).toBeUndefined();
     expect(() => parseCli(["--cold-bursts", "0"])).toThrow(/positive integer/);
     expect(() => parseCli(["--profile", "huge"])).toThrow(/Unknown profile/);

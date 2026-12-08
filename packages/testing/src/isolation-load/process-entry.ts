@@ -14,6 +14,11 @@ async function start(config: WorkerStart) {
     const upstream = await startUpstreams();
     return { replica: null, ready: upstream.urls, stop: upstream.stop };
   }
+  if (config.role === "heavy-upstream") {
+    const { startMcpUpstream } = await import("./upstream-worker.js");
+    const upstream = await startMcpUpstream();
+    return { replica: null, ready: { mcp: upstream.url }, stop: upstream.stop };
+  }
   const { startReplica } = await import("./replica-worker.js");
   const replica = await startReplica(config);
   return { replica, ready: null, stop: replica.stop };

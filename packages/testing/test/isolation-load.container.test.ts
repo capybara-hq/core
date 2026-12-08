@@ -100,13 +100,15 @@ function expectShape(report: IsolationLoadReport, replicas = 2) {
       expect(["PASS", "MISS", "SKIPPED"]).toContain(budget.status);
     }
   }
+  const extra = report.upstreamMode === "split" ? 1 : 0;
   for (const arm of Object.values(report.arms)) {
     const processes = arm.processes ?? [];
-    expect(processes).toHaveLength(replicas + 2);
-    expect(new Set(processes.map((entry) => entry.pid)).size).toBe(replicas + 2);
+    expect(processes).toHaveLength(replicas + 2 + extra);
+    expect(new Set(processes.map((entry) => entry.pid)).size).toBe(replicas + 2 + extra);
     expect(processes.find((entry) => entry.role === "driver")?.pid).toBe(process.pid);
     expect(processes.filter((entry) => entry.role === "replica")).toHaveLength(replicas);
     expect(processes.filter((entry) => entry.role === "upstream")).toHaveLength(1);
+    expect(processes.filter((entry) => entry.role === "heavy-upstream")).toHaveLength(extra);
     for (const entry of processes) {
       expect(entry.phases.map((phase) => phase.phase)).toEqual(["warmup", "steady-a", "steady-b"]);
       for (const phase of entry.phases) {
@@ -345,9 +347,11 @@ describe.skipIf(docker !== null)(
           profile: { ...ciProfile, replicas: [replicas] },
           outDir: dir,
           controlOnly: true,
+          splitHeavyUpstream: replicas === 2,
           ...SMOKE,
         });
         expect(broken).toBeUndefined();
+        expect(report.upstreamMode).toBe(replicas === 2 ? "split" : "shared");
         expectShape(report, replicas);
         expect(report.arms.isolated).toBeUndefined();
         expect(report.isolation).toEqual({
