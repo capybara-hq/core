@@ -1667,7 +1667,7 @@ describe("lane groups and classes", () => {
 
   it("keeps a dominant principal together as members arrive, until its work drains", () => {
     const group = new LaneGroup("group", "org", "a");
-    const limits = { ...STANDARD_CAPACITY, callsPerLane: 4 };
+    const limits = { ...STANDARD_CAPACITY, callsPerLane: 8 };
     const lane = (cpu: number) => ({
       ready: true,
       closing: false,
@@ -1680,17 +1680,23 @@ describe("lane groups and classes", () => {
     const second = lane(0.1);
     group.slots.add(first);
     group.slots.add(second);
-    group.changeReservation(first, "unary", "heavy", 1);
+    // The heavy burst initially has four calls on one lane. Its reservations then fall
+    // below the share while new members keep arriving.
+    for (let i = 0; i < 4; i++) group.changeReservation(first, "unary", "heavy", 1);
+    expect(group.pickSlot("unary", "heavy", true, limits, "standard", 0)).toBe(first);
+    for (let i = 0; i < 3; i++) group.changeReservation(first, "unary", "heavy", -1);
     for (const member of ["member-a", "member-b", "member-c"]) {
       group.changeWaiting(member, 1);
       expect(group.pickSlot("unary", member, true, limits, "standard", 0)).toBe(second);
       expect(group.pickSlot("unary", "heavy", true, limits, "standard", 0)).toBe(first);
-      group.changeReservation(first, "unary", "heavy", 1);
+      for (let i = 0; i < 3; i++) group.changeReservation(first, "unary", "heavy", 1);
       expect(group.pickSlot("unary", "heavy", true, limits, "standard", 0)).toBe(second);
-      group.changeReservation(first, "unary", "heavy", -1);
+      for (let i = 0; i < 3; i++) group.changeReservation(first, "unary", "heavy", -1);
       group.changeWaiting(member, -1);
     }
     group.changeReservation(first, "unary", "heavy", -1);
+    expect(group.pickSlot("unary", "heavy", true, limits, "standard", 0)).toBe(second);
+    group.changeReservation(first, "unary", "heavy", 1);
     expect(group.pickSlot("unary", "heavy", true, limits, "standard", 0)).toBe(second);
   });
 
