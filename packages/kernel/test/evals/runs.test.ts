@@ -284,6 +284,18 @@ async function getRun(runId: string): Promise<EvalRunView> {
   return (res.json() as { run: EvalRunView }).run;
 }
 
+// Workers commit result rows before recounting the parent run.
+const waitForRunStatus = (runId: string, status: EvalRunView["status"]) =>
+  waitFor(
+    async () => {
+      const run = await getRun(runId);
+      return run.status === status ? run : null;
+    },
+    10_000,
+    `run ${status}`,
+    100,
+  );
+
 async function allResults(runId: string): Promise<EvalResultView[]> {
   const res = await admin({ method: "GET", url: `${runsUrl()}/${runId}/results?size=100` });
   expect(res.statusCode, res.body).toBe(200);
@@ -795,15 +807,7 @@ describe("运行", () => {
     expect(failed[0]?.error).toMatchObject({ code: "model.invalid_request" });
     // 2 次可重试失败 + 1 次不可重试 + 3 次成功
     expect(s.requests).toHaveLength(6);
-    const finished = await waitFor(
-      async () => {
-        const r = await getRun(run.id);
-        return r.status === "completed" ? r : null;
-      },
-      10_000,
-      "completed",
-      100,
-    );
+    const finished = await waitForRunStatus(run.id, "completed");
     // 3 次成功各 100；3 次失败的尝试按估算另计（> 0）
     expect(finished.tokensUsed).toBeGreaterThan(300);
     expect(finished.summary).toMatchObject({ done: 3, errors: 1, skipped: 0 });
@@ -901,7 +905,8 @@ describe("失败计费与熔断", () => {
       },
     });
     expect(evalModelState().requests).toHaveLength(0);
-    expect((await getRun(run.id)).tokensUsed).toBe(0);
+    const final = await waitForRunStatus(run.id, "completed");
+    expect(final.tokensUsed).toBe(0);
   });
 
   it("prices streamed output on an incomplete attempt and caps its combined tokens", async () => {
@@ -924,8 +929,7 @@ describe("失败计费与熔断", () => {
       tokenCap: 50,
     });
     const results = await settled(run.id);
-    const final = await getRun(run.id);
-    expect(final.status).toBe("capped");
+    const final = await waitForRunStatus(run.id, "capped");
     // 输入按估算器（> 0）+ 输出 400 字符 / 4 = 100
     expect(final.tokensUsed).toBeGreaterThan(100);
     const charge = await db
@@ -942,7 +946,7 @@ describe("失败计费与熔断", () => {
     expect(results.map((r) => r.status)).toEqual(["skipped", "skipped"]);
   });
 
-  it("没有流出内容就失败的请求同样计费", async () => {
+  it("charges for requests that fail before streaming any content", async () => {
     const setId = await seededSet(1);
     const s = evalModelState();
     s.failures = [
@@ -951,8 +955,7 @@ describe("失败计费与熔断", () => {
     ];
     const run = await startRun(setId, { mode: "step", candidate: { model: EVAL_1 } });
     await settled(run.id);
-    const final = await getRun(run.id);
-    expect(final.status).toBe("completed");
+    const final = await waitForRunStatus(run.id, "completed");
     expect(final.summary).toMatchObject({ errors: 2, done: 0 });
     expect(final.tokensUsed).toBeGreaterThan(0);
   });
@@ -968,21 +971,13 @@ describe("失败计费与熔断", () => {
     const results = await settled(run.id, 30_000);
     expect(results.map((r) => r.status)).toEqual(["done", "done"]);
     expect(s.requests).toHaveLength(4);
+    const final = await waitForRunStatus(run.id, "completed");
     const row = await db
       .selectFrom("eval_runs")
-      .select(["status", "consecutive_errors"])
+      .select("consecutive_errors")
       .where("id", "=", run.id)
       .executeTakeFirstOrThrow();
     expect(row.consecutive_errors).toBe(0);
-    const final = await waitFor(
-      async () => {
-        const r = await getRun(run.id);
-        return r.status === "completed" ? r : null;
-      },
-      10_000,
-      "completed",
-      100,
-    );
     expect(final.summary).toMatchObject({ done: 2, errors: 0 });
   });
 
@@ -1111,15 +1106,7 @@ describe("按用例校验候选参数", () => {
     const sent = evalModelState().requests;
     expect(sent).toHaveLength(2);
     expect(sent.every((r) => r.params["model-eval.level"] === 2)).toBe(true);
-    const final = await waitFor(
-      async () => {
-        const r = await getRun(run.id);
-        return r.status === "completed" ? r : null;
-      },
-      10_000,
-      "completed",
-      100,
-    );
+    const final = await waitForRunStatus(run.id, "completed");
     expect(final.casesDone).toBe(2);
 
     // 只剩不合法的用例：不建运行，直接 400
