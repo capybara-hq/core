@@ -3,6 +3,8 @@ import {
   CREDENTIAL_PLACEMENT_KEY_PREFIXES,
   type CredentialDestination,
   credentialPlacementKey,
+  IDENTITY_EXCHANGE_KEY_PREFIX,
+  identityExchangeKey,
   type LocalizedName,
   lintPermissionPurposes,
   type PermissionPurpose,
@@ -301,6 +303,10 @@ const itemOf = (category: Category, value: string): PermissionItem => {
 /** 权限键（{@link permissionKeys} 的格式）所属的类别与展示项；不属于敏感判定相关类别的返回 null。 */
 function keyItem(key: string): { category: Category; item: string } | null {
   const after = (prefix: string) => (key.startsWith(prefix) ? key.slice(prefix.length) : null);
+  if (key.startsWith(IDENTITY_EXCHANGE_KEY_PREFIX)) {
+    const destination = key.slice(IDENTITY_EXCHANGE_KEY_PREFIX.length, key.lastIndexOf(":"));
+    return { category: "secrets", item: `credential-exchange:${destination}` };
+  }
   if (key === "permissions.secrets") return { category: "secrets", item: "secret store" };
   const rawRead = after(SECRET_RAW_READ_KEY_PREFIX);
   if (rawRead !== null) return { category: "secrets", item: `raw-read:${rawRead}` };
@@ -427,6 +433,12 @@ export function permissionGroups(
     scopedSecretItems.set(`raw-read:${item.name}`, {
       key: `${SECRET_RAW_READ_KEY_PREFIX}${item.name}`,
       purpose: item.purpose,
+    });
+  }
+  if (p.identityPolicy) {
+    scopedSecretItems.set(`credential-exchange:${p.identityPolicy.tokenUrl}`, {
+      key: identityExchangeKey(p.identityPolicy),
+      purpose: p.identityPolicy.purpose,
     });
   }
   const secretItems = [

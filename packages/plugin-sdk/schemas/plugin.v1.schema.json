@@ -1297,6 +1297,352 @@
                     ]
                   }
                 },
+                "identityPolicy": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "object",
+                      "properties": {
+                        "en": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 160
+                        },
+                        "zh": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 160
+                        }
+                      },
+                      "required": [
+                        "en",
+                        "zh"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "tenant": {
+                      "type": "object",
+                      "properties": {
+                        "label": {
+                          "type": "object",
+                          "properties": {
+                            "en": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 160
+                            },
+                            "zh": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 160
+                            }
+                          },
+                          "required": [
+                            "en",
+                            "zh"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "help": {
+                          "type": "object",
+                          "properties": {
+                            "en": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 160
+                            },
+                            "zh": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 160
+                            }
+                          },
+                          "required": [
+                            "en",
+                            "zh"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "pattern": {
+                          "type": "string",
+                          "maxLength": 128
+                        },
+                        "placeholder": {
+                          "type": "string",
+                          "maxLength": 160
+                        },
+                        "neverTrusted": {
+                          "maxItems": 24,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 160
+                          }
+                        }
+                      },
+                      "required": [
+                        "label"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "authorizeUrl": {
+                      "type": "string",
+                      "maxLength": 320
+                    },
+                    "authorizeParams": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "pattern": "^[a-z_]{1,50}$"
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
+                    "tokenUrl": {
+                      "type": "string",
+                      "maxLength": 320
+                    },
+                    "body": {
+                      "type": "string",
+                      "enum": [
+                        "form",
+                        "json"
+                      ]
+                    },
+                    "clientIdField": {
+                      "type": "string",
+                      "maxLength": 200,
+                      "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$"
+                    },
+                    "clientSecretField": {
+                      "type": "string",
+                      "maxLength": 200,
+                      "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$"
+                    },
+                    "publicFields": {
+                      "maxItems": 24,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 200,
+                        "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$"
+                      }
+                    },
+                    "allowedTenantsField": {
+                      "type": "string",
+                      "maxLength": 200,
+                      "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$"
+                    },
+                    "pkce": {
+                      "type": "boolean"
+                    },
+                    "purpose": {
+                      "type": "object",
+                      "properties": {
+                        "en": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1024
+                        },
+                        "zh": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1024
+                        }
+                      },
+                      "required": [
+                        "en",
+                        "zh"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "verification": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "oidc"
+                            },
+                            "issuers": {
+                              "minItems": 1,
+                              "maxItems": 4,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 320
+                              }
+                            },
+                            "jwksUrl": {
+                              "type": "string",
+                              "maxLength": 320
+                            },
+                            "algorithms": {
+                              "minItems": 1,
+                              "maxItems": 2,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "RS256",
+                                  "ES256"
+                                ]
+                              }
+                            },
+                            "requiredClaims": {
+                              "maxItems": 24,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_:-]{1,80}$"
+                              }
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "issuers",
+                            "jwksUrl",
+                            "algorithms",
+                            "requiredClaims"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "profile"
+                            },
+                            "profileUrl": {
+                              "type": "string",
+                              "maxLength": 320
+                            },
+                            "envelope": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_:-]{1,80}$"
+                            },
+                            "expectedTenantField": {
+                              "type": "string",
+                              "maxLength": 200,
+                              "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$"
+                            },
+                            "requiredClaims": {
+                              "maxItems": 24,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_:-]{1,80}$"
+                              }
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "profileUrl",
+                            "expectedTenantField",
+                            "requiredClaims"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "mapping": {
+                      "type": "object",
+                      "properties": {
+                        "subject": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_:-]{1,80}$"
+                        },
+                        "tenant": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "claim"
+                                },
+                                "field": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_:-]{1,80}$"
+                                },
+                                "fallback": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 160
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "field"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "fixed"
+                                },
+                                "value": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 160
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "value"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "email": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_:-]{1,80}$"
+                        },
+                        "emailVerified": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_:-]{1,80}$"
+                        },
+                        "displayName": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_:-]{1,80}$"
+                        },
+                        "avatarUrl": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_:-]{1,80}$"
+                        }
+                      },
+                      "required": [
+                        "subject",
+                        "tenant"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "label",
+                    "authorizeUrl",
+                    "tokenUrl",
+                    "body",
+                    "clientIdField",
+                    "clientSecretField",
+                    "publicFields",
+                    "pkce",
+                    "purpose",
+                    "verification",
+                    "mapping"
+                  ],
+                  "additionalProperties": false
+                },
                 "secretReferences": {
                   "minItems": 1,
                   "maxItems": 64,

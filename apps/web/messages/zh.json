@@ -6893,6 +6893,7 @@
           "permissions_secrets": "存储密钥",
           "permissions_secrets_reference": "在已审阅的 HTTPS 源使用指定密钥",
           "permissions_secrets_rawread": "读取指定密钥的明文",
+          "permissions_net_credential-exchange": "在已审阅的端点交换凭据",
           "permissions_storage": "对象存储",
           "permissions_kv": "键值存储",
           "permissions_lock": "分布式锁",

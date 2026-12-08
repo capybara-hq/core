@@ -9,6 +9,8 @@ import {
   type FilePreviewProvider,
   HOOKS_AVAILABLE,
   type HookHandler,
+  type IdentitySource,
+  identityExchangeKey,
   type PluginExtensionSection,
   type SetupCheckArgs,
   type SetupCheckResult,
@@ -71,6 +73,13 @@ import {
   previewReply,
   previewSources,
 } from "./codecs/file-preview.js";
+import {
+  checkIdentityAuthorizeUrl,
+  identityConfig,
+  identityExchange,
+  identitySourceCodec,
+  isolatedIdentityRevision,
+} from "./codecs/identity-source.js";
 import { CODEC_RPC_CEILING_MS, CodecInvocation, CodecRegistry } from "./codecs/index.js";
 import { configuredReply, projectProviderConfig } from "./codecs/provider-config.js";
 import {
@@ -113,6 +122,7 @@ for (const codec of [
   counterCodec,
   directoryCodec,
   filePreviewCodec,
+  identitySourceCodec,
   pushProviderCodec,
   triggerSourceCodec,
   webSearchCodec,
@@ -195,6 +205,11 @@ const endpoints = z.discriminatedUnion("kind", [
     id: z.literal("file-preview"),
     previewers: z.array(previewMetadata).min(1).max(ISOLATED_MAX_CALLBACKS),
   }),
+  z.strictObject({
+    kind: z.literal("identity-source"),
+    id: z.literal("identity-source.authorizeUrl"),
+    callbackId: z.literal("identity-source.callback"),
+  }),
   z.strictObject({ kind: z.literal("bus"), id: key, topic: key }),
 ]);
 
@@ -219,6 +234,7 @@ const KINDS = new Set([
   "directory",
   "web-search",
   "file-preview",
+  "identity-source",
   "bus",
 ]);
 
@@ -285,6 +301,9 @@ export function registeredCallbacks(
         break;
       case "push-provider":
         additional = [endpoint.appsId, endpoint.sendId];
+        break;
+      case "identity-source":
+        additional = [endpoint.callbackId];
         break;
       case "directory":
         additional = [
@@ -555,6 +574,12 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             }),
         },
       );
+      if (
+        manifest.provides.includes(identitySourceCodec.point) &&
+        (descriptors.length !== 1 || descriptors[0]?.kind !== "identity-source")
+      ) {
+        throw new IsolatedRpcError("refused");
+      }
       for (const descriptor of descriptors) {
         await bind(
           ctx,
@@ -678,12 +703,14 @@ async function bind(
       dispatchCall = toolCall,
       orgIngress = false,
       codecCall,
+      finish,
     }: {
       setupCheck?: boolean;
       toolCall?: ToolCallContext;
       dispatchCall?: ToolCallContext;
       orgIngress?: boolean;
       codecCall?: CodecCall;
+      finish?: (value: unknown) => T | Promise<T>;
     } = {},
   ): Promise<T> => {
     const ambient = currentScope();
@@ -835,7 +862,10 @@ async function bind(
     };
     if (!codec) return invoke();
     try {
-      const value = await codec.run(invoke);
+      const value = await codec.run(async () => {
+        const reply = await invoke();
+        return finish ? finish(reply) : reply;
+      });
       codec.complete();
       return value;
     } finally {
@@ -1122,6 +1152,79 @@ async function bind(
         })),
       };
       ctx.provide(filePreviewCodec.point, point);
+      break;
+    }
+    case "identity-source": {
+      const policy = manifest.permissions?.identityPolicy;
+      if (!policy || !manifest.provides.includes(identitySourceCodec.point)) {
+        throw new IsolatedRpcError("refused");
+      }
+      const point: IdentitySource & { [isolatedIdentityRevision]: string } = {
+        [isolatedIdentityRevision]: revision,
+        label: policy.label,
+        ...(policy.tenant && { tenant: policy.tenant }),
+        async authorizeUrl(args) {
+          const config = identityConfig(deploymentSchema, args.config, policy);
+          const { redirectUri, state, nonce } = args;
+          const reply = await send(
+            id,
+            [
+              {
+                config: config.projection,
+                redirectUri,
+                state,
+                nonce,
+                ...(policy.pkce && {
+                  codeChallenge: args.codeChallenge,
+                  codeChallengeMethod: args.codeChallengeMethod,
+                }),
+              },
+            ],
+            { config: undefined, signal: args.signal },
+            {
+              codecCall: {
+                point: identitySourceCodec.point,
+                method: "authorizeUrl",
+                deployment: true,
+                roles: ["api"],
+              },
+              finish: (value) => checkIdentityAuthorizeUrl(value, policy, config.clientId, args),
+            },
+          );
+          return reply;
+        },
+        async callback(args) {
+          const config = identityConfig(deploymentSchema, args.config, policy);
+          const exchange = identityExchange(ctx, manifest.name, policy, config, args);
+          return send(
+            descriptor.callbackId,
+            (codec) => [
+              {
+                config: config.projection,
+                exchange: codec.issueHandle(exchange),
+                redirectUri: args.redirectUri,
+                nonce: args.nonce,
+              },
+            ],
+            { config: undefined, signal: args.signal },
+            {
+              codecCall: {
+                point: identitySourceCodec.point,
+                method: "callback",
+                deployment: true,
+                roles: ["api"],
+              },
+              async finish(value) {
+                const granted = await ctx.identityExchangeGrant?.(identityExchangeKey(policy));
+                if (!granted || granted.aborted || args.signal.aborted)
+                  throw new IsolatedRpcError("refused");
+                return exchange.redeem(value);
+              },
+            },
+          );
+        },
+      };
+      ctx.provide(identitySourceCodec.point, point);
       break;
     }
     case "push-provider": {

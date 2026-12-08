@@ -1,3 +1,126 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+
+const claim = z.string().regex(/^[A-Za-z0-9_:-]{1,80}$/);
+const field = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/)
+  .max(200);
+const httpsEndpoint = z
+  .string()
+  .max(320)
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return (
+        url.protocol === "https:" &&
+        url.href === value &&
+        !url.username &&
+        !url.password &&
+        !url.hash &&
+        !url.search
+      );
+    } catch {
+      return false;
+    }
+  });
+const identityLabel = z.strictObject({
+  en: z.string().trim().min(1).max(160),
+  zh: z.string().trim().min(1).max(160),
+});
+const identityMap = z.strictObject({
+  subject: claim,
+  tenant: z.discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.literal("claim"),
+      field: claim,
+      fallback: z.string().min(1).max(160).optional(),
+    }),
+    z.strictObject({ kind: z.literal("fixed"), value: z.string().min(1).max(160) }),
+  ]),
+  email: claim.optional(),
+  emailVerified: claim.optional(),
+  displayName: claim.optional(),
+  avatarUrl: claim.optional(),
+});
+const identityPolicy = z.strictObject({
+  label: identityLabel,
+  tenant: z
+    .strictObject({
+      label: identityLabel,
+      help: identityLabel.optional(),
+      pattern: z.string().max(128).optional(),
+      placeholder: z.string().max(160).optional(),
+      neverTrusted: z.array(z.string().min(1).max(160)).max(24).optional(),
+    })
+    .optional(),
+  authorizeUrl: httpsEndpoint,
+  authorizeParams: z
+    .record(z.string().regex(/^[a-z_]{1,50}$/), z.string().max(2048))
+    .refine((value) => Object.keys(value).length <= 12)
+    .optional(),
+  tokenUrl: httpsEndpoint,
+  body: z.enum(["form", "json"]),
+  clientIdField: field,
+  clientSecretField: field,
+  publicFields: z.array(field).max(24),
+  allowedTenantsField: field.optional(),
+  pkce: z.boolean(),
+  purpose: z.strictObject({
+    en: z.string().trim().min(1).max(1024),
+    zh: z.string().trim().min(1).max(1024),
+  }),
+  verification: z.discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.literal("oidc"),
+      issuers: z.array(z.string().min(1).max(320)).min(1).max(4),
+      jwksUrl: httpsEndpoint,
+      algorithms: z
+        .array(z.enum(["RS256", "ES256"]))
+        .min(1)
+        .max(2),
+      requiredClaims: z.array(claim).max(24),
+    }),
+    z.strictObject({
+      kind: z.literal("profile"),
+      profileUrl: httpsEndpoint,
+      envelope: claim.optional(),
+      expectedTenantField: field,
+      requiredClaims: z.array(claim).max(24),
+    }),
+  ]),
+  mapping: identityMap,
+});
+
+/** Reviewed deployment identity policy for the brokered identity-source callback. */
+export type IdentityPolicy = z.infer<typeof identityPolicy>;
+export const identityPolicySchema: z.ZodType<IdentityPolicy> = identityPolicy;
+export const IDENTITY_EXCHANGE_KEY_PREFIX =
+  "permissions.net.credential-exchange:body-field:identity-source:";
+
+/** Bind the complete reviewed policy, including profile and claim mapping, to the exchange grant. */
+export function identityExchangeKey(policy: IdentityPolicy): string {
+  const normalized = identityPolicy.parse(policy);
+  const { purpose: _purpose, ...binding } = normalized;
+  const digest = createHash("sha256").update(JSON.stringify(binding)).digest("hex");
+  return `${IDENTITY_EXCHANGE_KEY_PREFIX}${normalized.tokenUrl}:${digest}`;
+}
+
+declare const identityExchangeBrand: unique symbol;
+declare const identityEvidenceBrand: unique symbol;
+
+/** One-use credential exchange owned by the current isolated OAuth callback. */
+export type IdentityExchangeReference = string & { readonly [identityExchangeBrand]: true };
+
+/** One-use proof of the identity the host verified during this callback. */
+export type IdentityEvidence = string & { readonly [identityEvidenceBrand]: true };
+
+/** Only the host's approved identity projection crosses the child boundary. */
+export interface IdentityExchangeResult {
+  evidence: IdentityEvidence;
+  identity: ExternalIdentity;
+}
+
 /**
  * An external identity; login, channel inbound and directory all use the same (source, externalId)
  * key.
@@ -22,13 +145,13 @@ export interface IdentitySourceTenant {
   /** The field label in Chinese and English, e.g. the Slack workspace ID. */
   label: { zh: string; en: string };
   /** Where to find the tenant id. */
-  help?: { zh: string; en: string };
+  help?: { zh: string; en: string } | undefined;
   /** A regular expression (JavaScript syntax) a tenant id must match, e.g. `^T[A-Z0-9]+$`. */
-  pattern?: string;
+  pattern?: string | undefined;
   /** An example tenant id shown as the placeholder. */
-  placeholder?: string;
+  placeholder?: string | undefined;
   /** Tenant ids that may never be trusted for email merge (Google: `consumer`). */
-  neverTrusted?: string[];
+  neverTrusted?: string[] | undefined;
 }
 
 /**
@@ -81,10 +204,12 @@ export interface IdentitySource {
      * PKCE challenge (base64url(SHA-256(codeVerifier))); the kernel always provides it, old kernels
      * do not.
      */
-    codeChallenge?: string;
+    codeChallenge?: string | undefined;
     /** The PKCE challenge algorithm; the kernel uses only `"S256"`. */
-    codeChallengeMethod?: "S256";
-  }): string;
+    codeChallengeMethod?: "S256" | undefined;
+    /** Bounds an asynchronous authorization adapter. */
+    signal?: AbortSignal;
+  }): string | Promise<string>; // TODO: Require asynchronous authorization after official plugins are republished and pinned.
   callback(args: {
     config: unknown;
     redirectUri: string;
@@ -95,8 +220,11 @@ export interface IdentitySource {
      * The PKCE verifier matching this flow's `codeChallenge`; the kernel always provides it, old
      * kernels do not.
      */
+    // TODO: Remove the plaintext verifier and legacy result after the official pin update.
     codeVerifier?: string;
-  }): Promise<ExternalIdentity>;
+    /** Present only in an isolated login callback. Redeem it through ctx.net. */
+    exchange?: IdentityExchangeReference;
+  }): Promise<ExternalIdentity | { evidence: IdentityEvidence }>;
 }
 
 /**

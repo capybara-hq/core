@@ -79,6 +79,7 @@ export function childNet(
   probeOnly: () => boolean,
 ): ExtensionContext["net"] {
   return {
+    exchangeIdentity: (exchange) => call("net", "exchangeIdentity", [exchange], currentSignal()),
     async fetch(url, init, opts) {
       const active = currentSignal();
       const request = new Request(url, init);

@@ -1,3 +1,4 @@
+import type { IdentityExchangeReference, IdentitySource } from "@capybara-hq/plugin-sdk";
 import {
   type BrokeredPushProvider,
   type ContextProvider,
@@ -16,12 +17,16 @@ import {
   type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
 import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
-
 import { contextReply, contextRequest } from "./codecs/context.js";
 import { counterRequest } from "./codecs/counter.js";
 import { directoryReply, directoryRequest } from "./codecs/directory.js";
 import { previewMetadata, previewReply, previewRequest } from "./codecs/file-preview.js";
 import { checkControlReply } from "./codecs/framing.js";
+import {
+  identityAuthorizeRequest,
+  identityCallbackReply,
+  identityCallbackRequest,
+} from "./codecs/identity-source.js";
 import { configuredReply, providerConfig } from "./codecs/provider-config.js";
 import { pushApps, pushChildAppsRequest, pushChildRequest } from "./codecs/push-provider.js";
 import { triggerLinkRequest, triggerVisibilityRequest } from "./codecs/trigger-source.js";
@@ -245,6 +250,45 @@ export class ChildRegistrationLedger {
             return descriptor;
           });
           this.add({ kind: "file-preview", id: "file-preview", previewers }, handlers);
+          return;
+        }
+        if (point === "identity-source@1") {
+          const provider = impl as IdentitySource;
+          if (
+            typeof provider?.authorizeUrl !== "function" ||
+            typeof provider?.callback !== "function"
+          )
+            throw new Error("Invalid identity source");
+          this.add(
+            {
+              kind: "identity-source",
+              id: "identity-source.authorizeUrl",
+              callbackId: "identity-source.callback",
+            },
+            [
+              [
+                "identity-source.authorizeUrl",
+                async ([value], signal) =>
+                  provider.authorizeUrl({ ...identityAuthorizeRequest(value), signal }),
+              ],
+              [
+                "identity-source.callback",
+                async ([value], signal) => {
+                  const data = identityCallbackRequest(value);
+                  return identityCallbackReply(
+                    await provider.callback({
+                      config: data.config,
+                      exchange: data.exchange as IdentityExchangeReference,
+                      redirectUri: data.redirectUri,
+                      nonce: data.nonce,
+                      query: {},
+                      signal,
+                    }),
+                  );
+                },
+              ],
+            ],
+          );
           return;
         }
         if (point === "context@1") {

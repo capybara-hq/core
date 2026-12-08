@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
+import type { IdentityPolicy } from "@capybara-hq/plugin-sdk";
 import {
   type CredentialPlacementDeclaration,
   permissionKeys as catalogPermissionKeys,
@@ -59,6 +60,7 @@ export interface PermissionSet {
   purposes?: Record<string, PermissionPurpose>;
   permissions: {
     secrets: boolean;
+    identityPolicy?: IdentityPolicy;
     secretReferences?: SecretReferenceDeclaration[];
     pushDelivery?: NonNullable<ExtensionPermissions["pushDelivery"]>;
     credentialPlacements?: CredentialPlacementDeclaration[];
@@ -283,6 +285,7 @@ export function buildPermissionSet(input: {
       ...(p.credentialPlacements?.length && {
         credentialPlacements: [...p.credentialPlacements].sort((a, b) => cmp(a.id, b.id)),
       }),
+      ...(p.identityPolicy !== undefined && { identityPolicy: p.identityPolicy }),
       ...(p.secretReferences?.length && {
         secretReferences: [...p.secretReferences].sort((a, b) =>
           cmp(secretReferenceKey(a.name, a), secretReferenceKey(b.name, b)),

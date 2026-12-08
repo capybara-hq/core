@@ -2,15 +2,24 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  configJsonSchema,
   type Directory,
+  type ExtensionPointRef,
+  type IdentitySource,
+  identityPolicySchema,
   type PluginExtensionSection,
   type SetupCheckDefinition,
+  secret,
+  staticManifestOf,
   staticPermissionDeclarations,
   type ToolHandler,
   type ToolSpec,
   type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
+import type { Redis } from "ioredis";
 import { beforeEach, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { KernelConfigSchema } from "../../src/config/schema.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import type { ExtensionDbCredentials } from "../../src/db/extension-db-pool.js";
 import { isolatedConfigFingerprint } from "../../src/extensions/effective-config.js";
@@ -28,6 +37,9 @@ import type {
 import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
+import type { ExternalIdentities } from "../../src/identity/external.js";
+import type { SessionStepUp } from "../../src/identity/session-step-up.js";
+import { SsoFlow } from "../../src/identity/sso.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { withJobContext, withLogContext } from "../../src/log-context.js";
@@ -119,7 +131,12 @@ async function fixture(
   credentials?: ExtensionDbCredentials,
   authorize?: () => Promise<IsolatedInvocationGrant | undefined>,
   readOrgAdmissionPolicy?: (orgId: string) => Promise<OrgAdmissionPolicy | undefined>,
+  identity?: {
+    section: PluginExtensionSection;
+    context: Pick<KernelExtensionContext, "net" | "identityExchangeGrant">;
+  },
 ) {
+  const reviewedSection = identity?.section ?? section;
   let current = true;
   let handler: ToolHandler | undefined;
   let registered: ToolSpec | undefined;
@@ -127,6 +144,7 @@ async function fixture(
   let queue: ((data: unknown) => unknown) | undefined;
   const providers = new Map<string, unknown>();
   let source: TriggerSourceWithDeadline | undefined;
+  let identitySource: IdentitySource | undefined;
   const logs: string[] = [];
   const effective = vi.fn(async () => ({ ok: true as const, config: { token: "config-sek" } }));
   const ctx = {
@@ -149,22 +167,26 @@ async function fixture(
         queue = run;
       },
     },
-    provide(point: string, impl: TriggerSourceWithDeadline) {
+    provide(point: string, impl: TriggerSourceWithDeadline | IdentitySource) {
       providers.set(point, impl);
-      source = impl;
+      if (point === "identity-source@1") identitySource = impl as IdentitySource;
+      else source = impl as TriggerSourceWithDeadline;
     },
+    ...identity?.context,
   } as unknown as KernelExtensionContext;
   const adapter = await isolatedRevision({
     manifest: {
-      name: section.manifest.name,
-      version: section.manifest.version,
-      sdk: section.manifest.sdk,
-      provides: [],
-      permissions: staticPermissionDeclarations(section.manifest).permissions,
+      name: reviewedSection.manifest.name,
+      version: reviewedSection.manifest.version,
+      sdk: reviewedSection.manifest.sdk,
+      provides: staticPermissionDeclarations(reviewedSection.manifest)
+        .provides as ExtensionPointRef[],
+      permissions: staticPermissionDeclarations(reviewedSection.manifest).permissions,
       setup() {},
     },
     revision: "reviewed-digest",
-    section,
+    section: reviewedSection,
+    ...(identity && { grant: { identitySourceFixture: true } }),
     identity: {
       login: "extension_login",
       url: "postgresql://extension_login:dedicated-password@localhost/db",
@@ -214,6 +236,7 @@ async function fixture(
     queue: () => withOrgScope("org-a", () => queue?.({ job: "id" })),
     source: () => source,
     providers,
+    identitySource: () => identitySource,
     setupCheck: () =>
       setupCheck?.run({
         orgId: null,
@@ -799,5 +822,248 @@ it("dispatches isolated search with the caller's absolute deadline and suppresse
     );
   } finally {
     await adapter.dispose();
+  }
+});
+
+it("carries an isolated identity-source callback through the child and returns only verified evidence", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cap-isolated-identity-"));
+  const key = "host-client-secret";
+  const policy = identityPolicySchema.parse({
+    label: { en: "Identity", zh: "身份" },
+    authorizeUrl: "https://identity.example/authorize",
+    tokenUrl: "https://identity.example/token",
+    body: "json",
+    clientIdField: "clientId",
+    clientSecretField: "secret",
+    publicFields: ["forge"],
+    pkce: true,
+    purpose: { en: "Verify sign-in.", zh: "验证登录。" },
+    verification: {
+      kind: "profile",
+      profileUrl: "https://identity.example/profile",
+      envelope: "data",
+      expectedTenantField: "tenant",
+      requiredClaims: ["id", "tenant"],
+    },
+    mapping: { subject: "id", tenant: { kind: "claim", field: "tenant" } },
+  });
+  const platform = { platformOnly: true, description: "Fixture" };
+  const schema = z.object({
+    clientId: z.string().meta(platform),
+    secret: secret(z.string()).meta({ ...platform, secret: true }),
+    tenant: z.string().meta(platform),
+    forge: z.boolean().meta(platform),
+  });
+  const manifest = {
+    name: "isolated",
+    version: "1.0.0",
+    sdk: "*",
+    provides: ["identity-source@1" as const],
+    permissions: { identityPolicy: policy },
+    config: { deployment: schema },
+    setup() {},
+  };
+  const config = { clientId: "client", secret: key, tenant: "team", forge: false };
+  const expectedToken = "host-access-token";
+  const recordedVerifiers: string[] = [];
+  const request = vi.fn<KernelExtensionContext["net"]["fetch"]>(async (destination, init) => {
+    if (destination === policy.tokenUrl) {
+      expect(init?.redirect).toBe("error");
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      expect(body).toMatchObject({ code: "host-code", client_secret: key });
+      expect(body.code_verifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      recordedVerifiers.push(String(body.code_verifier));
+      return Response.json({ access_token: expectedToken, token_type: "Bearer" });
+    }
+    expect(destination).toBe("https://identity.example/profile");
+    expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${expectedToken}`);
+    return Response.json({ data: { id: "verified", tenant: "team" } });
+  });
+  const identityExchangeGrant = vi.fn(async () => new AbortController().signal);
+  const adapter = await fixture(["api"], undefined, undefined, undefined, {
+    section: {
+      entry: "./index.mjs",
+      manifest: staticManifestOf(manifest),
+      configSchemas: { deployment: configJsonSchema(schema) },
+    },
+    context: { net: { fetch: request }, identityExchangeGrant },
+  });
+  let bound: Invocation | undefined;
+  const brokerReplies: unknown[] = [];
+  const calls: unknown[] = [];
+  const child = createChildSession(root, async (method, frame, { signal }) => {
+    if (!bound || frame instanceof RpcByteChunk || !transport.broker) {
+      throw new Error("Unexpected broker frame");
+    }
+    const result = await transport.broker(method, frame.args, bound, signal);
+    brokerReplies.push(result);
+    return structuredClone(result);
+  });
+  try {
+    await writeFile(
+      join(root, "index.mjs"),
+      `
+      export default {
+        name: "isolated", version: "1.0.0", sdk: "*", provides: ["identity-source@1"],
+        permissions: { identityPolicy: ${JSON.stringify(policy)} },
+        setup(ctx) {
+          ctx.provide("identity-source@1", {
+            label: { en: "Worker label", zh: "子进程标签" },
+            async authorizeUrl({config, redirectUri, state, codeChallenge, codeChallengeMethod}) {
+              const url = new URL("https://identity.example/authorize");
+              url.search = new URLSearchParams({response_type: "code", client_id: config.clientId,
+                redirect_uri: redirectUri, state, code_challenge: codeChallenge,
+                code_challenge_method: codeChallengeMethod}).toString();
+              return url.href;
+            },
+            async callback({exchange, config}) {
+              const { evidence } = await ctx.net.exchangeIdentity(exchange);
+              if (config.forge) return { source: "isolated:team", tenantId: "team", externalId: "forged" };
+              return { evidence };
+            },
+          });
+        },
+      };
+    `,
+    );
+    const initialized = (await child.handle(
+      "initialize",
+      {
+        entry: "index.mjs",
+        nonce: "start",
+        mode: "deployment",
+      },
+      call.signal,
+    )) as { callbacks: unknown };
+    transport.register.mockResolvedValue(initialized.callbacks);
+    transport.invoke.mockImplementation((async (
+      callback,
+      arg: readonly unknown[] | (() => readonly unknown[]),
+      scope,
+    ) => {
+      const codec = scope.codec;
+      if (!codec) throw new Error("Missing codec admission");
+      const deadline = scope.deadline;
+      expect(deadline).toBe(codec.deadline);
+      expect(scope.config).toBeUndefined();
+      codec.bindLane({ ...codec.scope, lane: "test-api-lane" });
+      bound = scope;
+      try {
+        const args = typeof arg === "function" ? arg() : arg;
+        calls.push(args);
+        return await child.handle(
+          "invoke",
+          {
+            callback,
+            invocation: codec.scope.invocation,
+            args: structuredClone(args),
+          },
+          call.signal,
+        );
+      } finally {
+        bound = undefined;
+      }
+    }) as Parameters<typeof transport.invoke.mockImplementation>[0]);
+    await adapter.setup();
+    const source = adapter.identitySource();
+    if (!source) throw new Error("Identity source is unavailable");
+    expect(source.label).toEqual(policy.label);
+    const states = new Map<string, string>();
+    const redis = {
+      async set(key: string, value: string) {
+        states.set(key, value);
+      },
+      async getdel(key: string) {
+        const value = states.get(key);
+        states.delete(key);
+        return value ?? null;
+      },
+    } as unknown as Redis;
+    const kernel = KernelConfigSchema.parse({
+      db: { url: "postgresql://fixture@localhost/db" },
+      redis: { url: "redis://localhost" },
+      masterKey: Buffer.alloc(32, 7).toString("base64"),
+      http: { publicUrl: "https://capybara.example" },
+      marketplaces: { official: { enabled: false } },
+    });
+    const active = { sha256: "reviewed-digest", configHash: "current-config" } as ReturnType<
+      import("../../src/extensions/registry.js").ExtensionRegistry["current"]
+    >;
+    const decideSignIn = vi.fn(async (identity: unknown) => ({
+      identity,
+      decision: { kind: "signin", accountId: "verified-account" },
+    }));
+    const verifySso = vi.fn();
+    const createLinkTicket = vi.fn();
+    const flow = () =>
+      new SsoFlow(
+        redis,
+        { get: () => kernel },
+        { current: () => active, deploymentConfig: () => config },
+        {
+          enabled: async () => [
+            {
+              plugin: "isolated",
+              source,
+              settings: {
+                plugin: "isolated",
+                enabled: true,
+                signUp: "create",
+                trustedTenants: [],
+              },
+            },
+          ],
+        },
+        { decideSignIn } as unknown as ExternalIdentities,
+        { create: createLinkTicket },
+        createLogger("error"),
+        { verifySso } as unknown as SessionStepUp,
+      );
+    const first = flow();
+    const sibling = flow();
+    const binding = "browser-binding";
+    const authorize = async () =>
+      new URL(await first.start("isolated", "/", binding)).searchParams.get("state") ?? "";
+    const state = await authorize();
+    expect(state).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    await expect(
+      sibling.callback("isolated", { state, code: "host-code" }, binding),
+    ).resolves.toMatchObject({
+      ok: true,
+      kind: "signin",
+      accountId: "verified-account",
+    });
+    expect(decideSignIn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ externalId: "verified", source: "isolated:team" }),
+      { intent: "signin", signUp: "create" },
+    );
+    decideSignIn.mockClear();
+    await expect(
+      first.callback("isolated", { state, code: "host-code" }, binding),
+    ).resolves.toEqual({
+      ok: false,
+      error: "sso.state_invalid",
+    });
+    expect(decideSignIn).not.toHaveBeenCalled();
+    expect(createLinkTicket).not.toHaveBeenCalled();
+    expect(verifySso).not.toHaveBeenCalled();
+
+    config.forge = true;
+    const hostileState = await authorize();
+    await expect(
+      sibling.callback("isolated", { state: hostileState, code: "host-code" }, binding),
+    ).resolves.toMatchObject({ ok: false, error: "sso.provider_error" });
+    expect(decideSignIn).not.toHaveBeenCalled();
+    expect(createLinkTicket).not.toHaveBeenCalled();
+    expect(verifySso).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(4);
+    const exposed = JSON.stringify({ calls, brokerReplies });
+    expect(exposed).not.toMatch(/host-client-secret|host-access-token|host-code/);
+    expect(recordedVerifiers).toHaveLength(2);
+    for (const verifier of recordedVerifiers) expect(exposed).not.toContain(verifier);
+  } finally {
+    await child.close();
+    await adapter.dispose();
+    await rm(root, { force: true, recursive: true });
   }
 });
