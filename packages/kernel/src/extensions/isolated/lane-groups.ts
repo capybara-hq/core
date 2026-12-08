@@ -82,7 +82,7 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
 
   changeWaiting(principal: string, delta: 1 | -1): void {
     changeCount(this.waitingByPrincipal, principal, delta);
-    this.forgetDrained(principal);
+    this.forgetIfDrained(principal);
   }
 
   changeReservation(slot: Slot, work: WorkKind, principal: string, delta: 1 | -1): void {
@@ -90,7 +90,7 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
     if (work === "unary") {
       changeCount(slot.unaryByPrincipal, principal, delta);
       changeCount(this.unaryByPrincipal, principal, delta);
-      this.forgetDrained(principal);
+      this.forgetIfDrained(principal);
     }
   }
 
@@ -102,7 +102,8 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
   // A burst keeps its affinity while it has reservations or queued calls in this group. All of
   // its reservations can finish together, e.g. after a kernel event-loop pause, while its next
   // calls still wait; treating that instant as drained would move the burst onto another lane.
-  private forgetDrained(principal: string): void {
+  // Also called when a call that was picked a lane is refused before it queued or reserved.
+  forgetIfDrained(principal: string): void {
     if (this.unaryByPrincipal.has(principal) || this.waitingByPrincipal.has(principal)) return;
     this.dominantPrincipals.delete(principal);
     this.homes.delete(principal);
@@ -127,7 +128,7 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
     const running = this.unaryByPrincipal.get(principal) ?? 0;
     const demand = running + Math.max(1, this.waitingByPrincipal.get(principal) ?? 0);
     // A principal whose demand reaches its per-lane share is a burst. It gets one home lane and
-    // keeps it until its work in this group drains (forgetDrained), so it is neither spread over
+    // keeps it until its work in this group drains (forgetIfDrained), so it is neither spread over
     // the group nor moved when its concurrency dips. Other callers avoid home lanes while they can.
     if (work === "unary" && demand >= cap) this.dominantPrincipals.add(principal);
     const dominant = work === "unary" && this.dominantPrincipals.has(principal);

@@ -1758,6 +1758,31 @@ describe("lane groups and classes", () => {
     expect(reserve("heavy")).toBe(cool);
   });
 
+  it("drops a burst's home when the call that picked it is refused before it queues", () => {
+    const group = new LaneGroup("group", "org", "a");
+    // One slot per lane makes the share one call, so a single call already counts as a burst.
+    const limits = { ...STANDARD_CAPACITY, callsPerLane: 1 };
+    const lane = (cpu: number) => ({
+      ready: true,
+      closing: false,
+      calls: { unary: 0, stream: 0 },
+      idleSince: 0,
+      unaryByPrincipal: new Map<string, number>(),
+      pressure: () => ({ cpu, throttled: 0 }),
+    });
+    const cool = lane(0);
+    const warm = lane(0.5);
+    group.slots.add(cool);
+    group.slots.add(warm);
+    expect(group.pickSlot("unary", "burst", true, limits, "standard", 0)).toBe(cool);
+    // While the burst keeps that home, other callers avoid it.
+    expect(group.pickSlot("unary", "member", true, limits, "standard", 0)).toBe(warm);
+    // The kernel refuses the burst's call with queue_full: it never queued or reserved.
+    group.forgetIfDrained("burst");
+    group.forgetIfDrained("member");
+    expect(group.pickSlot("unary", "member", true, limits, "standard", 0)).toBe(cool);
+  });
+
   it.each([3, 4])(
     "contains forged high and low pressure with %i serving lanes",
     async (servingLanes) => {

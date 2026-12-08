@@ -1083,6 +1083,8 @@ export class IsolatedLanes {
     }
     const limits = this.limits;
     if (fair.isFull(identity, limits) || (group?.waiting.length ?? 0) >= limits.maxQueuedPerLane) {
+      // Picking the warm lane above may have marked a burst that now never queues or reserves.
+      group?.forgetIfDrained(identity.principal);
       return Promise.reject(this.reject(labels, "queue_full"));
     }
     return this.enqueue(
