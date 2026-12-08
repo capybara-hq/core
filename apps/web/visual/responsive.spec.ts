@@ -97,7 +97,10 @@ for (const theme of THEMES) {
 
       for (const p of ADMIN_PAGES) {
         test(`org ${p}`, async ({ page }) => {
-          if (p.startsWith("slack-")) {
+          if (p === "directory") {
+            // Match the baseline's hour so the next scheduled sync stays fixed.
+            await page.clock.setFixedTime(new Date("2026-12-08T00:00:00Z"));
+          } else if (p.startsWith("slack-")) {
             // The Slack fixture shows its directory sync as an age, which otherwise changes hourly.
             await page.clock.setFixedTime(new Date("2026-12-04T12:00:00Z"));
           }
