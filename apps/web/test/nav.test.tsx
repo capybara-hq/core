@@ -538,7 +538,7 @@ describe("statusPrompt", () => {
   });
 });
 
-describe("AppFrame: the desktop-only notice on touch for a plugin's package and extension pages", () => {
+describe("AppFrame: the desktop-only notice on touch for Customize management pages", () => {
   const as = (role: "member" | "admin") => ({
     ...ME,
     account: { ...ME.account, isSuperAdmin: false },
@@ -546,7 +546,7 @@ describe("AppFrame: the desktop-only notice on touch for a plugin's package and 
   });
   const notice = () => screen.queryAllByText(zh.desktopOnly.title).length > 0;
 
-  it.each(["/plugins/i1", "/plugins/extensions/web-search"])(
+  it.each(["/plugins/i1", "/plugins/extensions/web-search", "/capabilities/file-previews"])(
     "a member on touch reads %s (no configuration there)",
     (path) => {
       stubPointer(true, 390);
@@ -557,16 +557,18 @@ describe("AppFrame: the desktop-only notice on touch for a plugin's package and 
     },
   );
 
-  it.each(["/plugins/i1", "/plugins/extensions/web-search", "/plugins/i1/enable"])(
-    "an org admin on touch gets the notice on %s",
-    (path) => {
-      stubPointer(true, 390);
-      resetNavigation(path);
-      renderShell(shellOf(as("admin")));
-      expect(notice()).toBe(true);
-      expect(screen.queryByText("page body")).toBeNull();
-    },
-  );
+  it.each([
+    "/plugins/i1",
+    "/plugins/extensions/web-search",
+    "/plugins/i1/enable",
+    "/capabilities/file-previews",
+  ])("an org admin on touch gets the notice on %s", (path) => {
+    stubPointer(true, 390);
+    resetNavigation(path);
+    renderShell(shellOf(as("admin")));
+    expect(notice()).toBe(true);
+    expect(screen.queryByText("page body")).toBeNull();
+  });
 
   it("enabling a plugin stays desktop-only for a member on touch", () => {
     stubPointer(true, 390);
@@ -604,6 +606,29 @@ describe("AppFrame contexts", () => {
     const nav = screen.getByRole("navigation", { name: "主导航" });
     const plugins = await within(nav).findByRole("link", { name: /^插件.*3/ });
     expect(plugins.getAttribute("href")).toBe("/admin/plugins");
+  });
+
+  it.each([
+    ["/marketplace", "admin", "/skills"],
+    ["/plugins/extensions/web-search", "member", "/skills"],
+    ["/capabilities/web-tools?tab=fetch", "admin", "/skills"],
+    ["/capabilities/file-previews", "member", "/skills"],
+    ["/connectors", "guest", "/connectors"],
+  ] as const)("Customize is the one current workspace item at %s for %s", (path, role, landing) => {
+    stubPointer(false);
+    resetNavigation(path);
+    renderShell(
+      shellOf({
+        ...ME,
+        memberships: ME.memberships.map((membership) => ({ ...membership, role })),
+      }),
+    );
+    const nav = screen.getByRole("navigation", { name: "主导航" });
+    const customize = within(nav).getByRole("link", { name: zh.nav.personalize });
+    expect(customize.getAttribute("href")).toBe(landing);
+    expect(customize.getAttribute("aria-current")).toBe("page");
+    const agents = within(nav).getByRole("link", { name: zh.nav.agents });
+    expect(agents.getAttribute("aria-current")).toBeNull();
   });
 
   it("the new conversation is the home: on / 新会话 is the current nav item", () => {
