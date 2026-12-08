@@ -85,7 +85,7 @@ test("IM binding: enable fake channel → create connection → sign in and conf
 
   // 3. Customize → its section nav's Channels link → a new connection
   await (await mainNavLink(page, zh.nav.personalize)).click();
-  await expect(page).toHaveURL(/\/skills$/);
+  await expect(page).toHaveURL(/\/marketplace$/);
   await page.getByRole("link", { name: zh.nav.channels, exact: true }).click();
   await expect(page).toHaveURL(/\/channels$/);
   await page.getByRole("link", { name: zh.channels.new }).click();

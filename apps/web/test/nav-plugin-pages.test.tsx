@@ -140,7 +140,7 @@ describe("the compact drawer", () => {
       item("wide", "primary", "hidden"),
     ]);
     // Customize first, then the primary plugin pages
-    expect(d.primaryExtensions?.map((x) => x.href)).toEqual(["/skills", "/p/acme/board"]);
+    expect(d.primaryExtensions?.map((x) => x.href)).toEqual(["/plugins", "/p/acme/board"]);
     // a primary entry carries its own icon; the More group keeps the extension icon
     expect(d.primaryExtensions?.map((x) => x.icon)).toEqual(["sliders", "user"]);
     expect(d.more.find((m) => m.href === "/p/acme/plain")?.icon).toBe("extension");
