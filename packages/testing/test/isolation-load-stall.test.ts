@@ -44,12 +44,13 @@ describe("isolation load stall attribution", () => {
     const analysis = analyzeStalls({
       record: record({
         gcEntries: [
-          { start: 2_000, durationMs: 500, kind: 2, flags: 0 },
+          { start: 2_000, durationMs: 500, kind: 4, flags: 0 },
           { start: 5_000, durationMs: 3, kind: 1, flags: 0 },
         ],
         timerGaps: [
-          { due: 1_990, observed: 2_560, lateMs: 570 },
+          { due: 1_990, observed: 2_510, lateMs: 520 },
           { due: 2_520, observed: 3_300, lateMs: 780 },
+          { due: 3_310, observed: 3_500, lateMs: 190 },
           { due: 8_000, observed: 8_100, lateMs: 100 },
         ],
       }),
@@ -58,21 +59,24 @@ describe("isolation load stall attribution", () => {
         { gc: "mc", pause: 500, phases: { mark: 300, sweep: 20 } },
       ],
     });
-    const [during, after, alone] = analysis.gaps;
+    const [during, after, chained, alone] = analysis.gaps;
     expect(during?.gcOverlapMs).toBe(500);
     expect(during?.afterMajorGcMs).toBeNull();
     expect(during?.majorGc?.nvp?.phases.mark).toBe(300);
     expect(after?.gcOverlapMs).toBe(0);
-    expect(after?.afterMajorGcMs).toBe(20);
+    expect(after?.afterMajorGcMs).toBe(10);
     expect(after?.majorGc?.start).toBe(2_000);
+    // The cleanup after one collection can block the loop several times in a row.
+    expect(chained?.afterMajorGcMs).toBe(10);
+    expect(chained?.majorGc?.start).toBe(2_000);
     expect(alone?.afterMajorGcMs).toBeNull();
     expect(alone?.majorGc).toBeNull();
     expect(analysis.totals).toEqual({
-      gaps: 3,
-      lateMs: 1_450,
+      gaps: 4,
+      lateMs: 1_590,
       gcOverlapMs: 500,
-      postMajorGcMs: 780,
-      unattributedMs: 170,
+      postMajorGcMs: 970,
+      unattributedMs: 120,
     });
   });
 

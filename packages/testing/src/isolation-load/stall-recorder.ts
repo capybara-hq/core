@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
 import { join } from "node:path";
-import { type PerformanceEntry, PerformanceObserver } from "node:perf_hooks";
+import { constants, type PerformanceEntry, PerformanceObserver } from "node:perf_hooks";
 import { getHeapSpaceStatistics, setFlagsFromString } from "node:v8";
 import type { Phase } from "./process-metrics.js";
 import { SCHED_SAMPLER_SOURCE } from "./sched-sampler.js";
@@ -26,7 +26,7 @@ export interface StallGcEntry {
   /** Monotonic start in ms. */
   start: number;
   durationMs: number;
-  /** perf_hooks `detail.kind`: 1 minor, 2 major, 4 incremental, 8 weak callbacks. */
+  /** perf_hooks `detail.kind` (`constants.NODE_PERFORMANCE_GC_*`: 1 minor, 4 major, 8 incremental, 16 weak callbacks). */
   kind: number;
   flags: number;
 }
@@ -167,7 +167,7 @@ export function stallRecorder(directory: string) {
         flags: detail?.flags ?? 0,
       });
       // The observer runs in a task after the collection: the used size here is what survived.
-      if (kind === 2) record.heap.push(heapSample(true));
+      if (kind === constants.NODE_PERFORMANCE_GC_MAJOR) record.heap.push(heapSample(true));
     }
   };
 
@@ -227,6 +227,8 @@ export function stallRecorder(directory: string) {
       // replica log; the analysis picks the lines out of it.
       setFlagsFromString("--trace-gc-nvp");
       observer.observe({ entryTypes: ["gc"] });
+      // Profiler start blocks the loop once; the gap clock starts after it.
+      await session.post("Profiler.start");
       let due = monotonicMs() + LOOP_TICK_MS;
       tick = setInterval(() => {
         const observed = monotonicMs();
@@ -236,7 +238,6 @@ export function stallRecorder(directory: string) {
       }, LOOP_TICK_MS).unref();
       heapTimer = setInterval(() => record?.heap.push(heapSample()), HEAP_EVERY_MS).unref();
       active = true;
-      await session.post("Profiler.start");
     },
     close() {
       stopTimers();

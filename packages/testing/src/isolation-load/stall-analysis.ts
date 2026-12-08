@@ -1,3 +1,4 @@
+import { constants } from "node:perf_hooks";
 import type { SchedRow } from "./sched-sampler.js";
 import type { StallGcEntry, StallRecord, StallTimerGap } from "./stall-recorder.js";
 
@@ -9,7 +10,8 @@ import type { StallGcEntry, StallRecord, StallTimerGap } from "./stall-recorder.
 
 /** A gap that starts this soon after a major collection ended counts as following it. */
 export const POST_GC_WINDOW_MS = 50;
-const MAJOR = 2;
+/** perf_hooks `NODE_PERFORMANCE_GC_MAJOR`. */
+const MAJOR = constants.NODE_PERFORMANCE_GC_MAJOR;
 
 export interface CpuProfile {
   nodes: Array<{
@@ -37,7 +39,10 @@ export interface GapAttribution {
   lateMs: number;
   /** Time of the gap covered by recorded collections. */
   gcOverlapMs: number;
-  /** Ms between the end of the last major collection and the gap's start, when within the window. */
+  /**
+   * Ms between the end of the major collection (or of the previous gap chained to it) and the
+   * gap's start, when within the window; null otherwise.
+   */
   afterMajorGcMs: number | null;
   /** The major collection the gap overlaps or follows, with its trace-gc-nvp phases. */
   majorGc: { start: number; durationMs: number; nvp?: NvpRecord } | null;
@@ -164,49 +169,61 @@ export function analyzeStalls(input: {
   const samples = input.profile ? profileSamples(input.profile) : [];
   const nodes = new Map(input.profile?.nodes.map((n) => [n.id, n]));
 
-  const gaps = [...record.timerGaps]
-    .sort((a, b) => a.due - b.due)
-    .map((gap: StallTimerGap): GapAttribution => {
-      const gcOverlapMs = record.gcEntries.reduce(
-        (sum: number, e: StallGcEntry) =>
-          sum + overlap(gap.due, gap.observed, e.start, e.start + e.durationMs),
-        0,
-      );
-      const overlapping = majors.find(
-        (m) => overlap(gap.due, gap.observed, m.start, m.start + m.durationMs) > 0,
-      );
-      const preceding = [...majors]
-        .reverse()
-        .find(
-          (m) =>
-            m.start + m.durationMs <= gap.due &&
-            gap.due - (m.start + m.durationMs) <= POST_GC_WINDOW_MS,
-        );
-      const counts = new Map<string, number>();
-      let inside = 0;
-      for (const sample of samples) {
-        if (sample.at < gap.due || sample.at > gap.observed) continue;
-        inside++;
-        const name = functionName(nodes.get(sample.node));
-        counts.set(name, (counts.get(name) ?? 0) + 1);
-      }
-      const major = overlapping ?? preceding ?? null;
-      return {
-        due: gap.due,
-        observed: gap.observed,
-        lateMs: gap.lateMs,
-        gcOverlapMs,
-        afterMajorGcMs:
-          !overlapping && preceding ? gap.due - (preceding.start + preceding.durationMs) : null,
-        majorGc: major,
-        topFunctions: [...counts]
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 8)
-          .map(([name, n]) => ({ name, samples: n })),
-        profileSamples: inside,
-        scheduler: schedulerOver(rows, gap.due, gap.observed),
-      };
-    });
+  const sorted = [...record.timerGaps].sort((a, b) => a.due - b.due);
+  const gcEnd = (m: { start: number; durationMs: number }) => m.start + m.durationMs;
+  // A gap follows a major collection when it starts within the window after the collection or
+  // after an earlier gap that already follows it: the cleanup after one collection can block
+  // the loop several times in a row.
+  const follows = new Map<StallTimerGap, { major: (typeof majors)[number]; sinceMs: number }>();
+  let chain: { major: (typeof majors)[number]; end: number } | undefined;
+  for (const gap of sorted) {
+    const during = majors.find((m) => overlap(gap.due, gap.observed, m.start, gcEnd(m)) > 0);
+    if (during) {
+      chain = { major: during, end: Math.max(gap.observed, gcEnd(during)) };
+      continue;
+    }
+    const before = [...majors].reverse().find((m) => gcEnd(m) <= gap.due);
+    if (before && chain?.major !== before) chain = { major: before, end: gcEnd(before) };
+    if (chain && gap.due - chain.end <= POST_GC_WINDOW_MS) {
+      follows.set(gap, { major: chain.major, sinceMs: Math.max(0, gap.due - chain.end) });
+      chain.end = Math.max(chain.end, gap.observed);
+    }
+  }
+
+  const gaps = sorted.map((gap: StallTimerGap): GapAttribution => {
+    const gcOverlapMs = record.gcEntries.reduce(
+      (sum: number, e: StallGcEntry) =>
+        sum + overlap(gap.due, gap.observed, e.start, e.start + e.durationMs),
+      0,
+    );
+    const overlapping = majors.find(
+      (m) => overlap(gap.due, gap.observed, m.start, m.start + m.durationMs) > 0,
+    );
+    const preceding = follows.get(gap);
+    const counts = new Map<string, number>();
+    let inside = 0;
+    for (const sample of samples) {
+      if (sample.at < gap.due || sample.at > gap.observed) continue;
+      inside++;
+      const name = functionName(nodes.get(sample.node));
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    const major = overlapping ?? preceding?.major ?? null;
+    return {
+      due: gap.due,
+      observed: gap.observed,
+      lateMs: gap.lateMs,
+      gcOverlapMs,
+      afterMajorGcMs: !overlapping && preceding ? preceding.sinceMs : null,
+      majorGc: major,
+      topFunctions: [...counts]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 8)
+        .map(([name, n]) => ({ name, samples: n })),
+      profileSamples: inside,
+      scheduler: schedulerOver(rows, gap.due, gap.observed),
+    };
+  });
 
   const lateMs = gaps.reduce((s, g) => s + g.lateMs, 0);
   const gcOverlapMs = gaps.reduce((s, g) => s + Math.min(g.gcOverlapMs, g.lateMs), 0);
@@ -246,6 +263,9 @@ export function analyzeStalls(input: {
 }
 
 const ms = (value: number) => value.toFixed(1);
+/** trace-gc-nvp fields that are not phase times of the pause. */
+const NVP_NOT_TIME =
+  /^(mutator|time_to_safepoint|incremental.*|background\..*|.*(size|limit|rate|speed|throughput|ratio|count|chunks|allocated|promoted|capacity|memory|died|survived).*)$/;
 const mib = (bytes: number) => (bytes / 2 ** 20).toFixed(0);
 
 /** The Markdown summary posted with a run; `heavyCalls` scales the composite counts per call. */
@@ -285,7 +305,7 @@ export function renderStallMarkdown(analysis: StallAnalysis, heavyCalls?: number
   for (const gc of analysis.majorGcs) {
     const phases = gc.nvp
       ? Object.entries(gc.nvp.phases)
-          .filter(([k]) => !["mutator", "time_to_safepoint"].includes(k) && !k.includes("."))
+          .filter(([k]) => !NVP_NOT_TIME.test(k))
           .sort((a, b) => b[1] - a[1])
           .slice(0, 6)
           .map(([k, v]) => `${k} ${ms(v)}`)
