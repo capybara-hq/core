@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-presets.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
+import { untilAborted } from "../../until-aborted.js";
 import {
   CHILD_INGRESS_UPDATE,
   childIngressLimits,
@@ -11,6 +12,13 @@ import {
 import { ISOLATED_GATE_TOKEN, invocationUsesConfig } from "./child-protocol.js";
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
 import type { CredentialConfig } from "./credential-broker.js";
+import {
+  type LaneDemandSample,
+  MINUTE_MS,
+  ServingDemand,
+  type ServingGroupKey,
+  warmLaneFloor,
+} from "./demand.js";
 import {
   type IsolatedPgAcquireDiagnostic,
   type IsolatedServingDiagnostic,
@@ -135,6 +143,14 @@ export interface IsolatedLaneOptions {
   broker: BrokerCall;
   quota: IsolatedExtensionQuota;
   revision: string;
+  demand?:
+    | {
+        configuredFloor(): number | undefined;
+        report(samples: readonly LaneDemandSample[]): void;
+        forget(orgId?: string): void;
+        authorize(group: ServingGroupKey, staging: boolean): Promise<boolean>;
+      }
+    | undefined;
   /**
    * A lane failed: its sandbox exited unexpectedly (`exited`) or its start failed (`start_failed`).
    * The revision backs off for `retryAfterMs`. A guard capacity refusal is not a failure.
@@ -516,6 +532,7 @@ type ServingReservation = {
 type QueueDeadline = { at: number; caller: boolean };
 
 interface Admission {
+  demand: ServingDemand | undefined;
   request: FairRequest;
   signal: AbortSignal;
   deadline: QueueDeadline;
@@ -530,6 +547,10 @@ interface Admission {
 }
 
 type ServingGroup = LaneGroup<ServingLane, Admission>;
+
+export interface WarmLaneTarget extends ServingGroupKey {
+  count: number;
+}
 
 interface ControlAdmission {
   mode: "registration" | "setupCheck";
@@ -607,6 +628,12 @@ export class IsolatedLanes {
   private expected: string | undefined;
   private wake: ReturnType<typeof setTimeout> | undefined;
   private closing: Promise<void> | undefined;
+  private demandAt = performance.now() + MINUTE_MS;
+  private readonly warmWaiters = new Set<() => void>();
+  private readonly warming = new Map<
+    ServingGroup,
+    { reason: "prewarm" | "cutover"; signal: AbortSignal }
+  >();
 
   constructor(private readonly options: IsolatedLaneOptions) {
     this.laneClass = laneClassOf(options.manifest, options.quota.limits().laneClass);
@@ -621,6 +648,10 @@ export class IsolatedLanes {
         () => {
           this.clearWake();
           this.rejectQueued();
+          this.options.demand?.forget();
+          this.warming.clear();
+          this.checkingWarm.clear();
+          for (const wake of this.warmWaiters) wake();
           unwatch();
           unobserve?.();
           uncheckpoint?.();
@@ -632,6 +663,108 @@ export class IsolatedLanes {
 
   private get limits(): IsolatedCapacity {
     return this.options.quota.limits();
+  }
+
+  private getGroup(mode: ServingMode, orgId: string | undefined): ServingGroup {
+    const key = JSON.stringify([this.options.revision, mode, orgId]);
+    const existing = this.groups.get(key);
+    if (existing) return existing;
+    const group = new LaneGroup<ServingLane, Admission>(key, mode, orgId);
+    this.startDemandHistory(group);
+    this.groups.set(key, group);
+    return group;
+  }
+
+  private startDemandHistory(group: ServingGroup): void {
+    if (
+      group.demand ||
+      !this.options.demand ||
+      this.groups.size >= this.limits.maxQueued + this.limits.servingLanes
+    )
+      return;
+    group.demand = new ServingDemand(performance.now());
+    group.minWarm = this.configuredWarmFloor();
+  }
+
+  warmTargets(): WarmLaneTarget[] {
+    return [...this.groups.values()].flatMap((group) => {
+      const count = this.readyLanes(group);
+      return count ? [{ mode: group.mode, orgId: group.orgId, count }] : [];
+    });
+  }
+
+  startupWarmTargets(samples: readonly LaneDemandSample[], replicas: number): WarmLaneTarget[] {
+    return samples.map(({ mode, orgId, demand }) => ({
+      mode,
+      orgId,
+      count: this.warmFloor({
+        unary: Math.ceil(demand.unary / replicas),
+        stream: Math.ceil(demand.stream / replicas),
+      }),
+    }));
+  }
+
+  /** Keeps serving admission independent of staging and respects the shared process quota. */
+  async prewarm(
+    targets: readonly WarmLaneTarget[],
+    signal: AbortSignal,
+    reason: "prewarm" | "cutover",
+  ): Promise<boolean> {
+    if (targets.length === 0) return true;
+    const stopped = AbortSignal.any([signal, this.lifetime]);
+    if (stopped.aborted) return false;
+    const groups = targets
+      .filter(({ count }) => count > 0)
+      .map(({ mode, orgId, count }) => {
+        const group = this.getGroup(mode, orgId);
+        group.stagingWarm = Math.min(count, this.limits.maxLanesPerGroup);
+        if (reason === "prewarm")
+          group.startupWarm = Math.max(group.startupWarm, group.stagingWarm);
+        this.warming.set(group, { reason, signal: stopped });
+        return group;
+      });
+    if (groups.length === 0) return true;
+    let check: () => void = () => {};
+    const ready = new Promise<boolean>((resolve) => {
+      check = () => {
+        if (groups.some((group) => !this.warming.has(group))) resolve(false);
+        else if (groups.every((group) => this.readyLanes(group) >= group.stagingWarm))
+          resolve(true);
+      };
+      this.warmWaiters.add(check);
+      check();
+    });
+    try {
+      this.schedule();
+      return await untilAborted(ready, stopped);
+    } catch {
+      return false;
+    } finally {
+      this.warmWaiters.delete(check);
+      for (const group of groups) {
+        this.warming.delete(group);
+        this.checkingWarm.delete(group);
+        group.stagingWarm = 0;
+      }
+      this.schedule();
+    }
+  }
+
+  private readyLanes(group: ServingGroup): number {
+    return [...group.slots].filter((slot) => slot.ready && !slot.closing).length;
+  }
+
+  private configuredWarmFloor(): number {
+    return this.options.demand?.configuredFloor() ?? (this.laneClass === "stream" ? 1 : 0);
+  }
+
+  private warmFloor(demand: LaneDemandSample["demand"]): number {
+    return warmLaneFloor(
+      demand,
+      laneSlots(this.limits, this.laneClass),
+      this.configuredWarmFloor(),
+      this.limits.maxLanesPerGroup,
+    );
   }
 
   /** The serving and control lanes as the gauges see them. */
@@ -929,7 +1062,7 @@ export class IsolatedLanes {
     if (deadline.at <= performance.now()) return Promise.reject(this.expired(labels, deadline));
     if (signal.aborted) return Promise.reject(new IsolatedRpcError("cancelled"));
     const key = JSON.stringify([this.options.revision, mode, orgId]);
-    let group = this.groups.get(key);
+    const group = this.groups.get(key);
     const fair = this.options.quota.admission;
     const identity = {
       ...fairnessKey(orgId, scope.admission),
@@ -937,8 +1070,8 @@ export class IsolatedLanes {
       policy: scope.orgAdmissionPolicy,
     };
     const warm = group && this.availableSlot(group, work, true);
-    if (warm && fair.size === 0 && !this.blocked(identity)) {
-      const reservation = this.claim(warm, identity);
+    if (group && warm && fair.size === 0 && !this.blocked(identity)) {
+      const reservation = this.claim(group, warm, identity);
       this.schedule();
       return Promise.resolve(reservation);
     }
@@ -946,11 +1079,14 @@ export class IsolatedLanes {
     if (fair.isFull(identity, limits) || (group?.waiting.length ?? 0) >= limits.maxQueuedPerLane) {
       return Promise.reject(this.reject(labels, "queue_full"));
     }
-    if (!group) {
-      group = new LaneGroup(key, mode, orgId);
-      this.groups.set(key, group);
-    }
-    return this.enqueue(group, signal, labels, deadline, identity, warm !== undefined);
+    return this.enqueue(
+      group ?? this.getGroup(mode, orgId),
+      signal,
+      labels,
+      deadline,
+      identity,
+      warm !== undefined,
+    );
   }
 
   private enqueue(
@@ -976,7 +1112,9 @@ export class IsolatedLanes {
         ...identity,
         admit: () => this.tryAdmission(group, admission),
       };
+      this.startDemandHistory(group);
       const admission: Admission = {
+        demand: group.demand,
         request,
         signal,
         deadline,
@@ -994,6 +1132,7 @@ export class IsolatedLanes {
         },
       };
       group.waiting.push(admission);
+      admission.demand?.change(admission.work, 1, performance.now());
       // A warm arrival can run the next fair turn immediately. Older eligible
       // work still has its place, and a same-turn reservation needs no timer.
       if (warm && !this.blocked(identity)) this.options.quota.admission.admitNext();
@@ -1010,13 +1149,22 @@ export class IsolatedLanes {
 
   private remove(group: ServingGroup, admission: Admission, admitted = false): void {
     if (!group.remove(admission)) return;
+    admission.demand?.change(admission.work, -1, performance.now());
     if (!admitted) admission.removeFair();
     admission.cleanup();
     this.forgetEmptyGroup(group);
   }
 
   private forgetEmptyGroup(group: ServingGroup): void {
-    if (group.slots.size === 0 && group.waiting.length === 0 && group.crashedAt === undefined)
+    if (
+      group.slots.size === 0 &&
+      group.waiting.length === 0 &&
+      group.crashedAt === undefined &&
+      group.minWarm === 0 &&
+      group.startupWarm === 0 &&
+      !this.warming.has(group) &&
+      (!group.demand || group.demand.idleForWindow(performance.now()))
+    )
       this.groups.delete(group.key);
   }
 
@@ -1092,7 +1240,7 @@ export class IsolatedLanes {
       }
     }
     if (!slot) return false;
-    const reservation = this.claim(slot, admission.request, "queued");
+    const reservation = this.claim(group, slot, admission.request, "queued");
     this.remove(group, admission, true);
     admission.resolve(reservation);
     this.schedule();
@@ -1116,6 +1264,7 @@ export class IsolatedLanes {
   }
 
   private claim(
+    group: ServingGroup,
     slot: ServingLane,
     request: Omit<FairRequest, "admit">,
     path: AdmissionPath = "fast",
@@ -1125,6 +1274,10 @@ export class IsolatedLanes {
     const releaseFair = quota.admission.reserve(request);
     if (this.callsOn(slot) === 0) slot.busySince = performance.now();
     slot.calls[request.work]++;
+    this.startDemandHistory(group);
+    // A revoked group may begin a new sample history before its old calls finish.
+    const demand = group.demand;
+    demand?.change(request.work, 1, performance.now());
     slot.lastUsed = ++this.sequence;
     return {
       slot,
@@ -1133,6 +1286,7 @@ export class IsolatedLanes {
         diagnostic: this.servingDiagnostic(slot, request),
       }),
       release: () => {
+        demand?.change(request.work, -1, performance.now());
         releaseFair();
         releaseCall();
       },
@@ -1177,12 +1331,16 @@ export class IsolatedLanes {
     if (oldest) this.evict(oldest);
   }
 
-  private startServing(group: ServingGroup): ServingLane | undefined {
+  private startServing(
+    group: ServingGroup,
+    warmReason?: "prewarm" | "cutover",
+  ): ServingLane | undefined {
     const lease = this.options.quota.process("serving", this.laneClass);
     if (!lease) return;
     const stop = new AbortController();
     const end = AbortSignal.any([this.lifetime, stop.signal]);
-    const reason: LaneStartReason = group.crashedAt === undefined ? "demand" : "crash";
+    const reason: LaneStartReason =
+      warmReason ?? (group.crashedAt === undefined ? "demand" : "crash");
     group.crashedAt = undefined;
     const opening = this.start(
       group.mode,
@@ -1236,6 +1394,25 @@ export class IsolatedLanes {
     let next = this.waitingControl.some(({ mode }) => !quota.atCapacity(mode))
       ? quota.nextStart("control", now)
       : Infinity;
+    if (this.options.demand && this.groups.size > 0) {
+      if (this.demandAt <= now) {
+        this.demandAt = now + MINUTE_MS;
+        const samples: LaneDemandSample[] = [];
+        for (const group of this.groups.values()) {
+          if (!group.demand) continue;
+          const demand = group.demand.percentile(now);
+          group.minWarm = this.warmFloor(demand);
+          // Retain the startup estimate until a complete local demand window replaces it.
+          if (group.demand.hasFullWindow(now)) group.startupWarm = 0;
+          if (demand.unary || demand.stream)
+            samples.push({ mode: group.mode, orgId: group.orgId, demand });
+          this.forgetEmptyGroup(group);
+        }
+        this.options.demand.report(samples);
+      }
+      next = Math.min(next, this.demandAt);
+    }
+    for (const check of this.warmWaiters) check();
     for (const group of this.groups.values()) {
       if (group.crashedAt !== undefined) {
         const forgetAt = group.crashedAt + CRASH_HISTORY_MS;
@@ -1248,6 +1425,16 @@ export class IsolatedLanes {
       if (!backingOff && group.shouldGrow(limits, this.laneClass, now)) {
         if (group.waiting.length === 0) this.startServing(group);
         if (!quota.atCapacity("serving")) next = Math.min(next, quota.nextStart("serving", now));
+      }
+      if (!backingOff && group.waiting.length === 0 && quota.admission.size === 0) {
+        const count = [...group.slots].filter((slot) => !slot.closing).length;
+        if (count < group.warmFloor(limits) && !quota.atCapacity("serving")) {
+          const retryAt = quota.nextStart("serving", now);
+          if (retryAt <= now + 1 || retryAt === Infinity) {
+            this.authorizeWarm(group);
+          }
+          next = Math.min(next, quota.nextStart("serving", now));
+        }
       }
       const oldest = group.waiting[0];
       if (oldest && oldest.queuedAt + limits.scaleUpQueueMs > now)
@@ -1276,6 +1463,41 @@ export class IsolatedLanes {
       this.wake = setTimeout(() => this.schedule(), Math.max(1, Math.ceil(next - now)));
       this.wake.unref();
     }
+  }
+
+  private readonly checkingWarm = new Map<ServingGroup, Promise<boolean>>();
+
+  private authorizeWarm(group: ServingGroup): void {
+    if (this.checkingWarm.has(group)) return;
+    const staging = this.warming.get(group);
+    if (staging?.signal.aborted) return;
+    const reason = staging?.reason ?? "prewarm";
+    if (!this.options.demand) {
+      if (staging) this.startServing(group, reason);
+      return;
+    }
+    const eligible = this.options.demand.authorize(group, staging !== undefined);
+    this.checkingWarm.set(group, eligible);
+    void eligible
+      .catch(() => false)
+      .then((allowed) => {
+        if (this.checkingWarm.get(group) !== eligible) return;
+        this.checkingWarm.delete(group);
+        if (this.lifetime.aborted || staging?.signal.aborted || this.warming.get(group) !== staging)
+          return;
+        if (!allowed) {
+          this.warming.delete(group);
+          group.stagingWarm = 0;
+          group.minWarm = 0;
+          group.startupWarm = 0;
+          group.demand = undefined;
+          this.forgetEmptyGroup(group);
+        } else if (!this.options.quota.admission.size && !group.waiting.length) {
+          const count = [...group.slots].filter((slot) => !slot.closing).length;
+          if (count < group.warmFloor(this.limits)) this.startServing(group, reason);
+        }
+        this.schedule();
+      });
   }
 
   private retire(slot: ServingLane): void {
@@ -1704,9 +1926,16 @@ export class IsolatedLanes {
   /** Stop the admitted processes and PostgreSQL gates while their grant is revoked. */
   revokeOrg(orgId?: string): void {
     this.clearWake();
+    this.options.demand?.forget(orgId);
     for (const group of this.groups.values()) {
       if (orgId !== undefined && group.orgId !== orgId) continue;
       group.crashedAt = undefined;
+      group.minWarm = 0;
+      group.startupWarm = 0;
+      group.stagingWarm = 0;
+      group.demand = undefined;
+      this.warming.delete(group);
+      this.checkingWarm.delete(group);
       for (const admission of [...group.waiting]) {
         this.remove(group, admission);
         admission.reject(new IsolatedRpcError("refused"));

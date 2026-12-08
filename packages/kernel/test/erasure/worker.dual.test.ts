@@ -220,6 +220,20 @@ it("rechecks an earlier prefix purge and resumes on another replica after a stor
       { org_id: survivor, action: "org.created" },
     ])
     .execute();
+  await db
+    .insertInto("extension_lane_demand")
+    .values(
+      [f.orgId, survivor, null].map((orgId) => ({
+        plugin: "erasure-demand",
+        revision: "fixture",
+        mode: orgId === null ? ("deployment" as const) : ("org" as const),
+        org_id: orgId,
+        sampled_at: new Date(),
+        unary_demand: 1,
+        stream_demand: 0,
+      })),
+    )
+    .execute();
   const storageA = first.app.get(StorageService);
   const storageB = second.app.get(StorageService);
   await storageA
@@ -254,6 +268,14 @@ it("rechecks an earlier prefix purge and resumes on another replica after a stor
   expect(
     await db.selectFrom("audit_events").select("org_id").where("org_id", "=", survivor).execute(),
   ).toEqual([{ org_id: survivor }]);
+  expect(
+    await db
+      .selectFrom("extension_lane_demand")
+      .select("org_id")
+      .where("plugin", "=", "erasure-demand")
+      .orderBy("org_id")
+      .execute(),
+  ).toEqual([{ org_id: survivor }, { org_id: null }]);
   expect(await storageB.kernel(f.orgId).head("late.txt")).toBeNull();
   expect(await storageB.kernel(survivor).head("keep.txt")).not.toBeNull();
 });

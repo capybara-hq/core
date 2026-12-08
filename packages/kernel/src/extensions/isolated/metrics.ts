@@ -35,7 +35,13 @@ export type LaneMode = "org" | "deployment" | "setupCheck" | "registration";
 export type LaneState = "starting" | "warm" | "busy" | "draining";
 export type AdmissionPath = "fast" | "queued";
 /** `crash`: the start that replaces a serving lane whose sandbox exited unexpectedly. */
-export type LaneStartReason = "demand" | "crash" | "registration" | "setup_check";
+export type LaneStartReason =
+  | "demand"
+  | "prewarm"
+  | "cutover"
+  | "crash"
+  | "registration"
+  | "setup_check";
 /**
  * Why an initialized lane ended: `normal` (a planned close: registration or setup check done,
  * room made for another lane, shutdown), `idle_reap`, `crash` (the sandbox exited unexpectedly)
@@ -95,6 +101,7 @@ interface Instruments {
   pgAcquire: Histogram;
   principalDeferrals: Counter;
   capacityOverrideReadFailures: Counter;
+  cutoverColdFallbacks: Counter;
   overhead: Histogram;
   laneStarts: Counter;
   startSeconds: Histogram;
@@ -135,6 +142,10 @@ function create(meter: Meter): Instruments {
         description: "Org admission override reads that fell back to preset capacity",
       },
     ),
+    cutoverColdFallbacks: meter.createCounter("capybara.isolation.cutover_cold_fallbacks", {
+      unit: "{cutover}",
+      description: "Isolated revision cutovers that reached their warm-up deadline",
+    }),
     overhead: meter.createHistogram("capybara.isolation.call_overhead_seconds", {
       ...seconds,
       description:
@@ -447,6 +458,13 @@ export class IsolationObserver {
 
   laneStartFailed(call: CallLabels, reason: LaneStartFailure): void {
     instruments().startFailures.add(1, { ...this.labels(call), reason });
+  }
+
+  cutoverColdFallback(): void {
+    instruments().cutoverColdFallbacks.add(1, {
+      plugin: this.plugin,
+      revision: this.revisionLabel,
+    });
   }
 
   coldWait(call: CallLabels): void {

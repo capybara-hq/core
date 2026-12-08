@@ -1,5 +1,6 @@
 import { extensionPointRefs, type StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import type { IsolatedCapacity } from "../../config/capacity-presets.js";
+import type { ServingDemand } from "./demand.js";
 
 export type ServingLaneClass = "standard" | "stream";
 export type ServingMode = "org" | "deployment";
@@ -39,6 +40,10 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
   readonly waiting: Admission[] = [];
   lowSince: number | undefined;
   crashedAt: number | undefined;
+  demand: ServingDemand | undefined;
+  minWarm = 0;
+  stagingWarm = 0;
+  startupWarm = 0;
 
   constructor(
     readonly key: string,
@@ -82,12 +87,24 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
     );
   }
 
+  warmFloor(limits: IsolatedCapacity): number {
+    return Math.min(
+      limits.maxLanesPerGroup,
+      Math.max(this.minWarm, this.stagingWarm, this.startupWarm),
+    );
+  }
+
   reapAt(limits: IsolatedCapacity, laneClass: ServingLaneClass, now: number): number {
     if (this.waiting.length > 0) {
       this.lowSince = undefined;
       return Infinity;
     }
     const open = [...this.slots].filter((slot) => !slot.closing);
+    const floor = this.warmFloor(limits);
+    if (open.length <= floor) {
+      this.lowSince = undefined;
+      return Infinity;
+    }
     const idle = open.filter((slot) => slot.ready && slot.calls.unary + slot.calls.stream === 0);
     // Preserve the last warm process until its own idle timeout. The short reap window
     // only runs while the group has spare ready capacity throughout.

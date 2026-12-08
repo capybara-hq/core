@@ -11,6 +11,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { CapacityOverrides } from "../../src/extensions/isolated/capacity-overrides.js";
+import { LaneDemandStore, MINUTE_MS } from "../../src/extensions/isolated/demand.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { SuperAdminLock } from "../../src/identity/super-admin.js";
 import { CacheService } from "../../src/infra/cache/cache.service.js";
@@ -420,4 +421,43 @@ it("treats a malformed scope as inherited without discarding the other scope", a
     extension: { maxLanesPerGroup: 3 },
     org: null,
   });
+});
+
+it("merges replica demand only within the same minute and keeps org rows isolated", async () => {
+  const store = kernel.app.get(LaneDemandStore);
+  const revision = "test-demand";
+  const now = Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS - MINUTE_MS;
+  const report = (orgId: string, unary: number, stream: number, replicas: number, at: number) =>
+    store.write(
+      [
+        {
+          plugin,
+          revision,
+          replicas,
+          samples: [{ mode: "org", orgId, demand: { unary, stream } }],
+        },
+      ],
+      at,
+    );
+  await Promise.all([
+    report(orgA, 8, 2, 2, now),
+    report(orgA, 5, 8, 2, now),
+    report(orgB, 12, 0, 1, now),
+  ]);
+  expect(await store.read(plugin, revision, 8)).toEqual(
+    expect.arrayContaining([
+      { mode: "org", orgId: orgA, demand: { unary: 16, stream: 16 } },
+      { mode: "org", orgId: orgB, demand: { unary: 12, stream: 0 } },
+    ]),
+  );
+  await report(orgA, 3, 0, 2, now + MINUTE_MS);
+  await report(orgA, 80, 40, 2, now);
+  const visible = await withOrgScope(orgA, () =>
+    peerDb
+      .selectFrom("extension_lane_demand")
+      .where("revision", "=", revision)
+      .select(["org_id", "unary_demand", "stream_demand"])
+      .execute(),
+  );
+  expect(visible).toEqual([{ org_id: orgA, unary_demand: 6, stream_demand: 0 }]);
 });
