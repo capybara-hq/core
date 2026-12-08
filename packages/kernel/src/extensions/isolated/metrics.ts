@@ -119,7 +119,8 @@ function create(meter: Meter): Instruments {
     }),
     pgAcquire: meter.createHistogram("capybara.isolation.pg_acquire_seconds", {
       ...seconds,
-      description: "Sampled time to acquire a PostgreSQL connection from an isolated lane's pool",
+      description:
+        "Child-reported PostgreSQL pool acquisition time for the isolated lane (untrusted)",
     }),
     principalDeferrals: meter.createCounter("capybara.isolation.principal_deferrals", {
       unit: "{call}",

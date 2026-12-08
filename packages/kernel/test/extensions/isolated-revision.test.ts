@@ -17,6 +17,7 @@ import { isolatedConfigFingerprint } from "../../src/extensions/effective-config
 import type { IsolatedInvocationGrant } from "../../src/extensions/isolated/authorization.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
 import type { TriggerSourceWithDeadline } from "../../src/extensions/isolated/codecs/trigger-source.js";
+import type { OrgAdmissionPolicy } from "../../src/extensions/isolated/fair-queue.js";
 import { IsolatedLaneConfig } from "../../src/extensions/isolated/lane-config.js";
 import type {
   BrokerCall,
@@ -117,6 +118,7 @@ async function fixture(
   roles: ServingRole[] = ["api", "worker"],
   credentials?: ExtensionDbCredentials,
   authorize?: () => Promise<IsolatedInvocationGrant | undefined>,
+  readOrgAdmissionPolicy?: (orgId: string) => Promise<OrgAdmissionPolicy | undefined>,
 ) {
   let current = true;
   let handler: ToolHandler | undefined;
@@ -184,6 +186,7 @@ async function fixture(
     rls: "enforce",
     roles,
     effective,
+    readOrgAdmissionPolicy,
     authorize:
       authorize ??
       (async () => (current ? { signal: new AbortController().signal, release() {} } : undefined)),
@@ -341,6 +344,39 @@ it("leaves non-tool callbacks in the org service bucket", async () => {
     [{ job: "id" }],
     expect.objectContaining({ orgId: "org-a", admission: undefined, deadline: undefined }),
   );
+});
+
+it("passes the current org admission override to serving calls", async () => {
+  const initial = { weight: 2, maxShare: 0.25 };
+  const updated = { weight: 4, maxShare: 0.5 };
+  const read = vi
+    .fn<(orgId: string) => Promise<OrgAdmissionPolicy>>()
+    .mockResolvedValueOnce(initial)
+    .mockResolvedValueOnce(updated);
+  const adapter = await fixture(undefined, undefined, undefined, read);
+  await adapter.setup();
+
+  await adapter.tool();
+  expect(transport.invoke.mock.lastCall?.[2].orgAdmissionPolicy).toEqual(initial);
+  await adapter.tool();
+  expect(transport.invoke.mock.lastCall?.[2].orgAdmissionPolicy).toEqual(updated);
+  expect(read.mock.calls).toEqual([["org-a"], ["org-a"]]);
+
+  adapter.replace();
+  await expect(adapter.tool()).rejects.toMatchObject({ code: "refused" });
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("uses the admission defaults when reading an org override fails", async () => {
+  const read = vi
+    .fn<(orgId: string) => Promise<OrgAdmissionPolicy>>()
+    .mockRejectedValueOnce(new Error("Capacity storage unavailable"));
+  const adapter = await fixture(undefined, undefined, undefined, read);
+  await adapter.setup();
+
+  await adapter.tool();
+  expect(read).toHaveBeenCalledExactlyOnceWith("org-a");
+  expect(transport.invoke.mock.lastCall?.[2].orgAdmissionPolicy).toBeUndefined();
 });
 
 it("refuses a synchronous org callback that has no resolved config", async () => {

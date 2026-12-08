@@ -100,6 +100,24 @@ describe("isolated fair queue", () => {
     expect(queue.blockedBy(service, limits, 12)).toBeUndefined();
   });
 
+  it("uses the updated org share for new reservations", () => {
+    const queue = new FairQueue();
+    const active = request("a", "first", "thread", () => true);
+    const next = request("a", "second", "thread", () => true, 2);
+    const release = queue.reserve(active);
+    const remove = queue.add(request("b", "other", "thread", () => false));
+
+    expect(queue.blockedBy({ ...next, policy: { weight: 2, maxShare: 0.25 } }, limits, 4)).toBe(
+      "org",
+    );
+    expect(
+      queue.blockedBy({ ...next, policy: { weight: 2, maxShare: 0.5 } }, limits, 4),
+    ).toBeUndefined();
+
+    remove();
+    release();
+  });
+
   it("enforces queue caps independently of invocation group and ignores a blocked conversation", () => {
     const queue = new FairQueue();
     const blocked = request("a", "actor", "x", () => false);

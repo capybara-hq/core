@@ -87,6 +87,7 @@ import {
 } from "./codecs/trigger-source.js";
 import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
+import type { OrgAdmissionPolicy } from "./fair-queue.js";
 import { IsolatedDbCredential, refusalWarnings } from "./gate-credential.js";
 import {
   type Invocation,
@@ -371,6 +372,7 @@ interface RevisionOptions {
   /** Supplied by the push egress broker once scoped reference injection is available. */
   pushBroker?: PushCodecBroker;
   authorize: (orgId?: string) => Promise<IsolatedInvocationGrant | undefined>;
+  readOrgAdmissionPolicy?: ((orgId: string) => Promise<OrgAdmissionPolicy | undefined>) | undefined;
   effective: (
     orgId: string,
   ) => Promise<{ ok: boolean; config?: unknown; source?: "platform" | "copy" }>;
@@ -529,6 +531,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             manifest,
             revision: options.revision,
             pushBroker: options.pushBroker,
+            readOrgAdmissionPolicy: options.readOrgAdmissionPolicy,
             deploymentSchema: config?.deployment,
           },
         );
@@ -582,7 +585,8 @@ async function bind(
     revision,
     pushBroker,
     deploymentSchema,
-  }: Pick<RevisionOptions, "manifest" | "revision"> & {
+    readOrgAdmissionPolicy,
+  }: Pick<RevisionOptions, "manifest" | "revision" | "readOrgAdmissionPolicy"> & {
     pushBroker: PushCodecBroker | undefined;
     deploymentSchema: z.core.$ZodType | undefined;
   },
@@ -677,6 +681,7 @@ async function bind(
       }
       let config = meta.config;
       let credentialConfig: CredentialConfig | undefined;
+      let orgAdmissionPolicy: OrgAdmissionPolicy | undefined;
       let grant: IsolatedInvocationGrant | undefined;
       try {
         if (codecCall?.credentialOperation && orgId !== undefined) {
@@ -704,6 +709,14 @@ async function bind(
           config = resolved.config;
         }
         grant = await authorize(orgId);
+        if (grant && orgId !== undefined && !setupCheck && !grant.signal.aborted) {
+          // Keep the lookup in the bounded preflight. The scheduler only sees the resolved policy.
+          try {
+            orgAdmissionPolicy = await readOrgAdmissionPolicy?.(orgId);
+          } catch {
+            // An unavailable capacity store leaves the preset in effect for this call.
+          }
+        }
       } finally {
         releaseAdmission();
       }
@@ -720,6 +733,7 @@ async function bind(
           },
           deadline: codec?.deadline ?? facts?.deadlineAt,
           diagnosticCallId: dispatchCall?.callId,
+          orgAdmissionPolicy,
           orgId,
           role,
           mode: setupCheck ? "setupCheck" : mode,

@@ -141,8 +141,8 @@ Profiles are data (`profile.ts` validates them with zod), in `profiles/`:
   workflow (4.1f) come with those tasks.
 
 The fairness report includes baseline and loaded member admission and dispatch timings on the
-replica carrying the heavy connector calls. It also records PostgreSQL acquisition time by lane
-and separates the host's direct and queued admission histograms. Linux runners with a readable
+replica carrying the heavy connector calls. It also records child-reported PostgreSQL acquisition
+time by lane as untrusted telemetry and separates the host's direct and queued admission histograms. Linux runners with a readable
 cgroup v2 collect each sandbox lane's CPU use and throttled periods. These diagnostics leave the
 end-to-end member p95 calculation and the offered workload unchanged.
 

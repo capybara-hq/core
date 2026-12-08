@@ -591,7 +591,7 @@ function renderHeavyDiagnostics(
     if (pgByLane.length > 0) {
       lines.push(
         "",
-        "| Lane | PG acquire p95 without heavy (n) | PG acquire p95 with heavy (n) |",
+        "| Lane | Child-reported PG acquire p95 without heavy (n) | Child-reported PG acquire p95 with heavy (n) |",
         "| --- | ---: | ---: |",
       );
       for (const lane of pgByLane) {
