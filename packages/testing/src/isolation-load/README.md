@@ -56,6 +56,41 @@ lane's Docker attach when its replica disappears. The sandbox supervisor termina
 on stdin EOF, and Docker removes the container. Startup, request and shutdown limits are 120 s,
 65 s and 15 s respectively. Logs are keyed by process role, arm and replica.
 
+## Upstream comparison
+
+`--split-heavy-upstream` runs heavy connector calls against a separate fake MCP process.
+Member and cold-probe traffic keeps using the shared fake MCP process. The two MCP endpoints
+use the same fixture behavior. Both modes produce the same offered workload. The report
+names the topology and records checkout and main-base SHAs when a Git checkout is available.
+
+To compare the modes on the same runner, dispatch the isolation-load workflow with
+`comparison_order` set to `shared-first` or `split-first`. Each dispatch builds the runtime
+once and writes both profiles to separate artifact directories. A regular CI run uses the
+shared upstream.
+
+`--diagnostics` adds fixture timing, MCP request observations and sparse service and CPU
+probes. Use the workflow's `diagnostics` input for a paired diagnostic comparison. Repeat
+the pair in opposite order and make a matched run from the same commit with diagnostics
+off to estimate measurement overhead. The Markdown report records the mode and SHAs.
+Artifacts include raw member calls, MCP visits and resource observations when available.
+
+The driver stamps send and receive, the replica stamps acceptance and completion, and the
+fixture stamps its own operation spans. Fake MCP service time begins at its HTTP callback
+and ends when the response finishes. Only the per-call ID and request metadata enter its
+artifact. The report uses that ID to count observed HTTP requests. Redis PING and PostgreSQL
+SELECT 1 are separate client probes from each replica. Fixture KV and SQL spans include
+broker and connection costs on their actual paths. PostgreSQL wait events are sampled
+for the whole arm database and include backend counts by harness category, excluding raw logins and SQL text.
+
+On Linux the optional sampler reads host and cgroup CPU pressure and main-thread scheduler
+wait. CI enables the kernel's scheduler counters for the diagnostic run. Counters that
+are disabled, inaccessible or missing after a process exits are reported as unavailable.
+These measures are per-phase observations. Individual stage p95s are marginal percentiles
+and cannot be added to reconstruct end-to-end p95. The raw call samples include signed
+residuals for handler time outside MCP, external IPC and queueing, and uncovered replica time.
+The replica-latency and driver-RTT tails each show the selected count, the complete paired
+count and arithmetic means over those same paired calls.
+
 ## Requirements
 
 Docker for the PostgreSQL, Valkey and HAProxy containers, and for the isolated arm the isolation

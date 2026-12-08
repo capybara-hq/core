@@ -13,6 +13,7 @@ import { z } from "zod";
 const Input = z.object({
   url: z.string().min(1).max(512),
   key: z.string().min(1).max(128),
+  diagnosticId: z.string().max(80).optional(),
 });
 
 const LOOKUP: ToolSpec = {
@@ -74,8 +75,11 @@ export default defineExtension({
       const startedAt = now();
       const parsed = Input.safeParse(input);
       if (!parsed.success) throw new ToolError("Pass { url, key }.");
-      const { url, key } = parsed.data;
+      const { url, key, diagnosticId } = parsed.data;
+      const mark = () => (diagnosticId === undefined ? 0 : performance.now());
+      const getAt = mark();
       const cached = await ctx.kv.get(`lookup:${key}`);
+      const sqlAt = mark();
       const row = (await ctx.db
         .selectFrom("lookups")
         .select("hits")
@@ -88,12 +92,14 @@ export default defineExtension({
         .values({ org_id: call.orgId, key, hits })
         .onConflict((conflict) => conflict.columns(["org_id", "key"]).doUpdateSet({ hits }))
         .execute();
+      const upstreamAt = mark();
       const response = await ctx.net.fetch(url, {
         method: "POST",
         headers: {
           accept: "application/json, text/event-stream",
           "content-type": "application/json",
           "mcp-protocol-version": "2025-06-18",
+          ...(diagnosticId && { "x-capybara-load-call": diagnosticId }),
         },
         body: JSON.stringify({
           jsonrpc: "2.0",
@@ -108,18 +114,33 @@ export default defineExtension({
           `The fake MCP server answered HTTP ${response.status}; check its URL and retry.`,
         );
       const answer = McpAnswer.safeParse(await response.json());
+      const upstreamEndedAt = mark();
       const text = answer.success ? answer.data.result.content[0]?.text : undefined;
       if (text === undefined)
         throw new ToolError(
           "The fake MCP server returned no text; check its lookup tool and retry.",
         );
+      const setAt = mark();
       await ctx.kv.set(`lookup:${key}`, text, { ttlSeconds: 60 });
+      const setEndedAt = mark();
       const finishedAt = now();
       return {
         content: [
           {
             type: "text",
-            text: JSON.stringify({ startedAt, finishedAt, hits, cached: cached !== null }),
+            text: JSON.stringify({
+              startedAt,
+              finishedAt,
+              hits,
+              cached: cached !== null,
+              ...(diagnosticId && {
+                connectorTiming: {
+                  kvMs: sqlAt - getAt + setEndedAt - setAt,
+                  sqlMs: upstreamAt - sqlAt,
+                  upstreamMs: upstreamEndedAt - upstreamAt,
+                },
+              }),
+            }),
           },
         ],
       };

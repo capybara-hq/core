@@ -16,6 +16,8 @@ const USAGE = `Usage: pnpm --filter @capybara-hq/testing isolation-load [options
   --out <dir>         report directory (default: a new directory under the system temp dir)
   --seed <n>          schedule seed (default 1)
   --control-only      run only the in-process arm (hosts without the isolation profile)
+  --split-heavy-upstream  route heavy connector calls to a separate fake MCP process
+  --diagnostics       collect per-call and shared resource diagnostics
   --capacity <json>   extensionHost.capacity of the isolated arm, e.g. '{"preset":"large"}' or
                       '{"callsPerLane":16,"servingLanes":8}' (default: none, the standard preset)
 
@@ -30,6 +32,8 @@ interface CliOptions {
   coldBursts?: number;
   seed?: number;
   controlOnly: boolean;
+  splitHeavyUpstream: boolean;
+  diagnostics?: boolean;
   capacity?: CapacityConfig;
 }
 
@@ -45,6 +49,8 @@ export function parseCli(argv: string[]): CliOptions | undefined {
       out: { type: "string" },
       seed: { type: "string" },
       "control-only": { type: "boolean", default: false },
+      "split-heavy-upstream": { type: "boolean", default: false },
+      diagnostics: { type: "boolean", default: false },
       capacity: { type: "string" },
       help: { type: "boolean", default: false },
     },
@@ -73,6 +79,8 @@ export function parseCli(argv: string[]): CliOptions | undefined {
   return {
     profile: profileNamed(values.profile),
     controlOnly: values["control-only"],
+    splitHeavyUpstream: values["split-heavy-upstream"],
+    ...(values.diagnostics && { diagnostics: true }),
     ...(values.out !== undefined && { out: values.out }),
     ...(values.duration !== undefined && { durationMs: parseDuration(values.duration) }),
     ...(values.warmup !== undefined && { warmupMs: parseDuration(values.warmup) }),

@@ -129,6 +129,14 @@ export interface FakeMcpServerOptions {
   };
   /** 前 n 个 HTTP 请求无条件返回 401（模拟凭据过期后刷新）。 */
   unauthorizedTimes?: number;
+  /** Observes a request from entry to response finish or early close. */
+  onRequestComplete?: (
+    observation: FakeMcpRequest & {
+      elapsedMs: number;
+      status: number;
+      completed: boolean;
+    },
+  ) => void;
   /** 每次工具调用（在处理函数之前）调用。 */
   onCall?: (info: FakeMcpCallInfo) => void;
   /**
@@ -352,6 +360,22 @@ export async function startFakeMcpServer(opts: FakeMcpServerOptions): Promise<Fa
   };
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
+    const observe = opts.onRequestComplete;
+    const started = observe ? performance.now() : 0;
+    const headers = headersOf(req);
+    let method: string | undefined;
+    if (observe) {
+      res.once("close", () =>
+        observe({
+          httpMethod: req.method ?? "GET",
+          method,
+          headers,
+          elapsedMs: performance.now() - started,
+          status: res.statusCode,
+          completed: res.writableFinished,
+        }),
+      );
+    }
     const path = new URL(req.url ?? "/", base).pathname;
     if (prm && req.method === "GET") {
       const at = prm.advertise === "header" ? PRM_HEADER_PATH : PRM_WELL_KNOWN_PATH;
@@ -371,7 +395,6 @@ export async function startFakeMcpServer(opts: FakeMcpServerOptions): Promise<Fa
         return send(res, 404, "Not Found");
       }
     }
-    const headers = headersOf(req);
     const raw = req.method === "POST" ? await readBody(req) : "";
     let body: unknown;
     try {
@@ -379,7 +402,7 @@ export async function startFakeMcpServer(opts: FakeMcpServerOptions): Promise<Fa
     } catch {
       body = raw;
     }
-    const method =
+    method =
       typeof body === "object" && body !== null && !Array.isArray(body)
         ? ((body as { method?: unknown }).method as string | undefined)
         : undefined;

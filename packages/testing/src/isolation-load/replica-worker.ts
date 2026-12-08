@@ -20,6 +20,7 @@ import { createOrg, enableOrgExtension, login, waitFor } from "../kernel-helpers
 import { now } from "./clock.js";
 import { installHostMetrics } from "./host-metrics.js";
 import { FIXTURE_NAMES, WORKLOADS, type Workload } from "./infra.js";
+import type { Phase } from "./process-metrics.js";
 import {
   type Argument,
   type CallResult,
@@ -27,6 +28,7 @@ import {
   remoteError,
   type WorkerStart,
 } from "./process-protocol.js";
+import { serviceProbes } from "./service-probes.js";
 
 const CALL_SHAPE = { agentId: "isolation-load-agent", conversationId: "isolation-load" };
 
@@ -80,9 +82,11 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     pgChannel.subscribe(observePg);
   }
 
+  const probes = config.diagnostics ? serviceProbes(config.config) : undefined;
   const loginOwner = (owner: string) => login({ http: kernelAppHttp(app) }, owner);
   return {
     async stop() {
+      await probes?.stop();
       if (config.kind === "isolated") {
         servingChannel.unsubscribe(observeServing);
         pgChannel.unsubscribe(observePg);
@@ -90,6 +94,10 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       await closeKernelApp(app);
     },
     pgAcquires: () => pgAcquires,
+    phase: (phase: Phase | null) => probes?.setPhase(phase),
+    async serviceProbes() {
+      return (await probes?.samples()) ?? [];
+    },
     metrics: () => metrics.collect(),
     async createOrg({ login: owner }: Argument<"createOrg">) {
       const req = await loginOwner(owner);

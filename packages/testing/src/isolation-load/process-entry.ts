@@ -11,12 +11,27 @@ type Incoming = { config: WorkerStart } | Request;
 async function start(config: WorkerStart) {
   if (config.role === "upstream") {
     const { startUpstreams } = await import("./upstream-worker.js");
-    const upstream = await startUpstreams();
-    return { replica: null, ready: upstream.urls, stop: upstream.stop };
+    const upstream = await startUpstreams(config.diagnostics);
+    return {
+      replica: null,
+      ready: upstream.urls,
+      stop: upstream.stop,
+      observations: upstream.takeObservations,
+    };
+  }
+  if (config.role === "heavy-upstream") {
+    const { startMcpUpstream } = await import("./upstream-worker.js");
+    const upstream = await startMcpUpstream(config.diagnostics);
+    return {
+      replica: null,
+      ready: { mcp: upstream.url },
+      stop: upstream.stop,
+      observations: upstream.takeObservations,
+    };
   }
   const { startReplica } = await import("./replica-worker.js");
   const replica = await startReplica(config);
-  return { replica, ready: null, stop: replica.stop };
+  return { replica, ready: null, stop: replica.stop, observations: null };
 }
 
 const meter = processMeter();
@@ -50,8 +65,17 @@ process.on(
 );
 
 async function call(request: Request): Promise<unknown> {
-  if (request.method === "phase") return meter.transition(request.argument.phase);
-  const replica = (await running)?.replica;
+  if (request.method === "phase") {
+    const phase = request.argument.phase;
+    (await running)?.replica?.phase(phase);
+    return meter.transition(phase);
+  }
+  const worker = await running;
+  if (request.method === "upstreamObservations") {
+    if (!worker?.observations) throw new Error("The command needs an upstream worker");
+    return worker.observations();
+  }
+  const replica = worker?.replica;
   if (!replica) throw new Error("The command needs a started replica");
   switch (request.method) {
     case "call":
@@ -66,6 +90,8 @@ async function call(request: Request): Promise<unknown> {
       return replica.fence(request.argument);
     case "metrics":
       return replica.metrics();
+    case "serviceProbes":
+      return replica.serviceProbes();
     case "pgAcquires":
       return replica.pgAcquires();
   }

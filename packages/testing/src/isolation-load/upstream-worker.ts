@@ -2,7 +2,9 @@ import { startFakeChannelServer } from "../fake-channel.js";
 import { startFakeMcpServer } from "../fake-mcp-server.js";
 import { startFakeModelServer } from "../fake-model-server.js";
 
-export async function startUpstreams() {
+import type { UpstreamObservations } from "./process-protocol.js";
+
+export async function startUpstreams(diagnostics = false) {
   const stops: (() => Promise<unknown>)[] = [];
   const stop = async () => {
     for (const close of stops.reverse()) await close().catch(() => {});
@@ -24,36 +26,77 @@ export async function startUpstreams() {
     stops.push(() => model.stop());
     const channel = await startFakeChannelServer();
     stops.push(() => channel.stop());
-    const mcp = await startFakeMcpServer({
-      tools: [
-        {
-          name: "lookup",
-          description: "Look a key up.",
-          inputSchema: { type: "object", properties: { key: { type: "string" } } },
-          handler: async (info) => {
-            const key = String(info.args.key);
-            // Keep heavy requests in flight long enough to overlap after staggered preflights.
-            if (key.startsWith("heavy-")) await new Promise((resolve) => setTimeout(resolve, 25));
-            return { content: [{ type: "text", text: `value-of-${key}` }] };
-          },
-        },
-      ],
-    });
-    stops.push(() => mcp.stop());
-    // The fake servers keep every request for assertions; a load run does not need them.
+    const mcp = await startMcpUpstream(diagnostics);
+    stops.push(mcp.stop);
+    // A load run does not need the fake servers' assertion history.
     const trim = setInterval(() => {
       model.requests.length = 0;
-      mcp.calls.length = 0;
-      mcp.requests.length = 0;
       channel.sent.length = 0;
       channel.updated.length = 0;
-    }, 5_000);
-    trim.unref();
+    }, 5_000).unref();
     stops.push(async () => clearInterval(trim));
 
-    return { urls: { model: model.url, channel: channel.url, mcp: mcp.url }, stop };
+    return {
+      urls: { model: model.url, channel: channel.url, mcp: mcp.url },
+      stop,
+      takeObservations: mcp.takeObservations,
+    };
   } catch (error) {
     await stop();
     throw error;
   }
+}
+
+export async function startMcpUpstream(diagnostics = false) {
+  let observations: UpstreamObservations = { visits: [], dropped: 0 };
+  const mcp = await startFakeMcpServer({
+    ...(diagnostics && {
+      onRequestComplete(observation) {
+        const id = observation.headers["x-capybara-load-call"];
+        if (!id || !/^load-(?:control|isolated)-[0-9]+$/.test(id)) return;
+        if (observations.visits.length >= 250_000) {
+          observations.dropped++;
+          return;
+        }
+        const { httpMethod, method, elapsedMs, status, completed } = observation;
+        observations.visits.push({
+          id,
+          httpMethod,
+          elapsedMs,
+          status,
+          completed,
+          ...(method && { method }),
+        });
+      },
+    }),
+    tools: [
+      {
+        name: "lookup",
+        description: "Look a key up.",
+        inputSchema: { type: "object", properties: { key: { type: "string" } } },
+        handler: async (info) => {
+          const key = String(info.args.key);
+          // Keep heavy requests in flight long enough to overlap after staggered preflights.
+          if (key.startsWith("heavy-")) await new Promise((resolve) => setTimeout(resolve, 25));
+          return { content: [{ type: "text", text: `value-of-${key}` }] };
+        },
+      },
+    ],
+  });
+  const trim = setInterval(() => {
+    mcp.calls.length = 0;
+    mcp.requests.length = 0;
+  }, 5_000).unref();
+  return {
+    url: mcp.url,
+    takeObservations() {
+      const batch = observations;
+      observations = { visits: [], dropped: 0 };
+      return batch;
+    },
+    async stop() {
+      clearInterval(trim);
+      await mcp.stop();
+    },
+  };
 }

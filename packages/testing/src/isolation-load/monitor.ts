@@ -3,6 +3,12 @@ import { now } from "./clock.js";
 import { engineGet } from "./environment.js";
 import type { HostSnapshot, MetricPoint } from "./host-metrics.js";
 import { createLaneCpuSampler, type LaneCpuSample } from "./lane-cpu.js";
+import {
+  type ResourceSnapshot,
+  readCpuPressure,
+  readSchedulerWait,
+  type ServiceWait,
+} from "./resource-diagnostics.js";
 
 /**
  * Resource sampling during one arm, once a second: process CPU and memory, the PostgreSQL backends
@@ -24,6 +30,7 @@ export interface MonitorResult {
   /** Snapshots of the isolated host's metrics, one per tick and one at stop. */
   host: HostSnapshot[];
   laneCpu?: LaneCpuSample[];
+  diagnostics?: ResourceSnapshot[];
 }
 
 const SANDBOX_FILTER = encodeURIComponent(
@@ -42,6 +49,7 @@ export function startMonitor(opts: {
   /** Reads the isolated host's metrics (absent: none are sampled). */
   hostMetrics?: { collect(): Promise<MetricPoint[]> } | undefined;
   intervalMs?: number;
+  diagnosticPids?: Record<string, number> | undefined;
 }): { stop(kernel: MonitorResult["kernel"]): Promise<MonitorResult> } {
   const interval = opts.intervalMs ?? 1_000;
   const backends: number[] = [];
@@ -51,7 +59,10 @@ export function startMonitor(opts: {
   const cpu: number[] = [];
   const host: HostSnapshot[] = [];
   const laneCpu: LaneCpuSample[] = [];
-  const sampleLaneCpu = opts.engineSocket ? createLaneCpuSampler(opts.engineSocket) : undefined;
+  const diagnostics: ResourceSnapshot[] = [];
+  const sampleLaneCpu = opts.engineSocket
+    ? createLaneCpuSampler(opts.engineSocket, opts.diagnosticPids !== undefined)
+    : undefined;
   const previousCpu = new Map<string, { at: number; usage: number }>();
   const client = new pg.Client({
     connectionString: opts.adminUrl,
@@ -99,9 +110,50 @@ export function startMonitor(opts: {
     host.push({ at, points: await opts.hostMetrics.collect() });
   };
 
+  const sampleResources = async (pids: Record<string, number>) => {
+    const at = now();
+    const [pressure, scheduler, waits] = await Promise.all([
+      readCpuPressure("/proc/pressure/cpu"),
+      Promise.all(
+        Object.entries(pids).map(
+          async ([label, pid]) => [label, await readSchedulerWait(pid)] as const,
+        ),
+      ),
+      connected.then((ok) =>
+        ok
+          ? client
+              .query<ServiceWait>(
+                `SELECT CASE
+                      WHEN application_name = 'isolation-load-probe' THEN 'service-probe'
+                      WHEN usename = 'capybara_runtime' THEN 'kernel'
+                      WHEN starts_with(usename::text, 'cap_ext_') THEN 'extension'
+                      ELSE 'other'
+                    END AS backend,
+                    state, wait_event_type AS type, wait_event AS event, count(*)::int AS backends
+               FROM pg_stat_activity
+              WHERE datname = $1 AND pid <> pg_backend_pid()
+              GROUP BY 1, state, wait_event_type, wait_event`,
+                [opts.database],
+              )
+              .then(
+                (result) => result.rows,
+                () => null,
+              )
+          : null,
+      ),
+    ]);
+    diagnostics.push({
+      at,
+      host: pressure && { someUs: pressure.someUs, fullUs: null },
+      scheduler: Object.fromEntries(scheduler),
+      postgresWaits: waits,
+    });
+  };
+
   const tick = async () => {
     try {
       await sampleHost();
+      if (opts.diagnosticPids) await sampleResources(opts.diagnosticPids);
       if (await connected) {
         const rows = await client.query<{ login: string; n: number }>(
           "SELECT usename AS login, count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 GROUP BY usename",
@@ -149,6 +201,7 @@ export function startMonitor(opts: {
           },
         }),
         host,
+        ...(opts.diagnosticPids && { diagnostics }),
         ...(laneCpu.length > 0 && { laneCpu }),
       };
     },
