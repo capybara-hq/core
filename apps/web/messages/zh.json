@@ -2281,6 +2281,7 @@
       "connectors": "连接器",
       "themes": "主题",
       "models": "模型",
+      "usage": "用量",
       "settings": "部署设置",
       "templates": "模板",
       "market": "市场",
@@ -4814,6 +4815,15 @@
         "runsIncomplete": "受数据保留规则或删除影响，自 {date} 起的运行记录不完整。",
         "historicalUnknownTokens": "{count, number} 个历史价格未知的 token",
         "images": "生成图片 {count, number} 张",
+        "page": {
+          "sources": "计数来源",
+          "window": "统计区间为 {from} 至 {to}（{zone}），不含结束时刻。",
+          "computedAt": "报表生成于 {date}。",
+          "platformSource": "平台汇总",
+          "platformSources": "运行记录和已记录的模型用量。",
+          "extensionCounters": "扩展计数",
+          "noCounterSources": "尚无扩展计数来源。"
+        },
         "ranking": {
           "title": "组织排行",
           "org": "组织",

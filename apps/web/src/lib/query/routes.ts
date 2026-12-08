@@ -467,6 +467,11 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
         : [],
   },
   {
+    pattern: "/admin/usage",
+    none: "Usage is requested in the browser's time zone after hydration.",
+    queries: () => [],
+  },
+  {
     pattern: "/admin/audit",
     // Super admins: the address's page of the platform log (or an org's) under its filters, the
     // actors of that log and the orgs (the Actor and Org filters' options), so the filter bar

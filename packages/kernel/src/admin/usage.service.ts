@@ -81,6 +81,8 @@ export interface UsageOrg {
  * used the most tokens (the rest summed in `otherOrgs`).
  */
 export interface AdminUsageWeek {
+  /** When the cached aggregate was computed, in UTC. */
+  computedAt: string;
   /** Start of the first day in `tz` (ISO 8601, UTC). */
   from: string;
   /** End of today in `tz`, exclusive (ISO 8601, UTC). */
@@ -174,7 +176,7 @@ export class AdminUsageService {
   }
 
   /** The cache key holds the zone and the first day: a new day starts a new entry. */
-  @Cacheable({ key: "admin-usage-retention-coverage:#{0}:#{1}", ttl: USAGE_CACHE_TTL })
+  @Cacheable({ key: "admin-usage-snapshot:#{0}:#{1}", ttl: USAGE_CACHE_TTL })
   protected async cachedWeek(tz: string, firstDay: string): Promise<AdminUsageWeek> {
     try {
       return await this.aggregate(tz, firstDay);
@@ -249,6 +251,7 @@ export class AdminUsageService {
             .execute();
     const nameOf = new Map(names.map((n) => [n.id, n.name]));
     return {
+      computedAt: new Date(this.now()).toISOString(),
       from: from.toISOString(),
       to: to.toISOString(),
       tz,

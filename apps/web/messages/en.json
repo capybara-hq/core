@@ -2293,6 +2293,7 @@
       "connectors": "Connectors",
       "themes": "Themes",
       "models": "Models",
+      "usage": "Usage",
       "settings": "Deployment settings",
       "templates": "Templates",
       "market": "Marketplace",
@@ -4826,6 +4827,15 @@
         "runsIncomplete": "Run history is incomplete from {date} due to data retention or deletion.",
         "historicalUnknownTokens": "{count, number} tokens with unknown historical prices",
         "images": "{count, plural, one {# image generated} other {# images generated}}",
+        "page": {
+          "sources": "Counter sources",
+          "window": "Reporting window {from} to {to} ({zone}). The end is exclusive.",
+          "computedAt": "Report computed at {date}.",
+          "platformSource": "Platform totals",
+          "platformSources": "Run history and recorded model usage.",
+          "extensionCounters": "Extension counters",
+          "noCounterSources": "No extension counter sources."
+        },
         "ranking": {
           "title": "Top organizations",
           "org": "Organization",

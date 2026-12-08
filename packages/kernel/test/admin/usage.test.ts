@@ -303,10 +303,35 @@ describe("AdminUsageService.week", () => {
     expect(week.orgs[0]?.cost).toEqual(exact);
   });
 
+  it("timestamps an empty snapshot covering the spring DST change in the requested zone", async () => {
+    const now = Date.parse("2026-03-10T16:00:00Z");
+    const week = await replica({ now: () => now }).week("America/New_York");
+    expect(week).toMatchObject({
+      computedAt: new Date(now).toISOString(),
+      from: "2026-03-04T05:00:00.000Z",
+      to: "2026-03-11T04:00:00.000Z",
+      tz: "America/New_York",
+      orgs: [],
+    });
+    expect(week.days.map((d) => d.date)).toEqual([
+      "2026-03-04",
+      "2026-03-05",
+      "2026-03-06",
+      "2026-03-07",
+      "2026-03-08",
+      "2026-03-09",
+      "2026-03-10",
+    ]);
+    for (const day of week.days) {
+      expect(day).toMatchObject({ runs: 0, tokens: zero, images: 0, cost: emptyCost });
+    }
+  });
+
   it("UTC: seven calendar days, zero-filled, every run kind and token source, no prices", async () => {
     await seedTwoOrgs();
     const week = await replica().week("UTC");
     expect(week).toEqual({
+      computedAt: new Date(NOW).toISOString(),
       retentionCoverage: { usageIncompleteSince: null, runsIncompleteSince: null },
       from: "2026-11-05T00:00:00.000Z",
       to: "2026-11-12T00:00:00.000Z",
@@ -497,7 +522,17 @@ describe("AdminUsageService.week", () => {
     });
     // no per-account, per-agent or per-conversation numbers (spec §9)
     expect(Object.keys(week).sort()).toEqual(
-      ["cost", "days", "from", "orgs", "otherOrgs", "retentionCoverage", "to", "tz"].sort(),
+      [
+        "computedAt",
+        "cost",
+        "days",
+        "from",
+        "orgs",
+        "otherOrgs",
+        "retentionCoverage",
+        "to",
+        "tz",
+      ].sort(),
     );
     for (const o of week.orgs)
       expect(Object.keys(o).sort()).toEqual(["cost", "images", "name", "orgId", "runs", "tokens"]);
@@ -520,9 +555,7 @@ describe("AdminUsageService.week", () => {
     expect(other).toEqual(first);
     expect(q1).toHaveBeenCalledTimes(1);
     expect(q2).not.toHaveBeenCalled();
-    const ttl = await new Redis(rdc.url).ttl(
-      "cache:admin-usage-retention-coverage:Asia/Shanghai:2026-11-05",
-    );
+    const ttl = await new Redis(rdc.url).ttl("cache:admin-usage-snapshot:Asia/Shanghai:2026-11-05");
     expect(ttl).toBeGreaterThan(290);
     expect(ttl).toBeLessThanOrEqual(300);
     // another zone is its own entry
