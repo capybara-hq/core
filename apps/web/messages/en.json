@@ -21,11 +21,20 @@
       "title": "Extensions",
       "description": "View the extensions available in your organization and open them to manage their settings.",
       "readOnly": "View extensions and their capabilities. Org admins manage configuration and availability.",
+      "packages": "Packages",
+      "allStates": "All states",
+      "allCapabilities": "All capabilities",
+      "states": {
+        "unavailable": "Unavailable",
+        "needsConfig": "Needs configuration",
+        "on": "On",
+        "off": "Off"
+      },
       "capabilities": "Capabilities",
       "status": "Status",
       "search": "Search extensions",
       "empty": "No scoped extensions",
-      "noMatches": "No extensions match this search."
+      "noMatches": "No extensions match these filters."
     },
     "webTools": {
       "description": "Choose the providers your organization uses for web search and reading.",
@@ -99,6 +108,7 @@
     "providerToggle": "Allow {name}",
     "available": "Available",
     "paused": "Paused",
+    "unavailable": "Unavailable",
     "empty": "No extension currently provides this capability.",
     "loadFailed": "Could not load provider status.",
     "builtinLogin": "Built-in login",
@@ -154,8 +164,6 @@
       "empty": "No platform extensions are installed or configured.",
       "noResults": "No extension matches these filters.",
       "reason": {
-        "enabled": "Running",
-        "disabled": "Stopped",
         "pending_approval": "Waiting for approval",
         "pending_config": "Configuration required",
         "pending_migration": "Waiting for database migrations",
@@ -4745,7 +4753,7 @@
       "groups": {
         "operations": "Operations",
         "access": "Access",
-        "capabilities": "Capabilities",
+        "capabilities": "Functions",
         "settings": "Settings"
       },
       "overview": "Overview",
@@ -4758,8 +4766,13 @@
       "agents": "Agents",
       "connectors": "Connectors",
       "themes": "Themes",
-      "models": "Models",
-      "plugins": "Plugins"
+      "plugins": "Plugins",
+      "marketplace": "Marketplace",
+      "extensions": "Extensions",
+      "capabilities": "Capabilities",
+      "push": "Push",
+      "storage": "Storage",
+      "usage": "Usage"
     },
     "overview": {
       "intro": "Manage the whole deployment: accounts, organizations, extensions and deployment settings.",
@@ -5537,6 +5550,7 @@
       "noMatch": "No organizations match the search."
     },
     "settings": {
+      "loginMethodsMoved": { "title": "Login methods moved", "link": "Open Login methods" },
       "allowedProfiles": {
         "title": "Allowed permission profiles",
         "description": "Set the profiles organizations can make available to their members."

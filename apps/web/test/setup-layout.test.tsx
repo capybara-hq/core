@@ -116,8 +116,8 @@ describe("setup layout scope", () => {
     expect(router.replace).not.toHaveBeenCalled();
   });
 
-  it("a step page (/settings/models) renders inside the setup frame; the sidebar leads back", () => {
-    resetNavigation("/settings/models");
+  it("a step page (/capabilities/models) renders inside the setup frame; the sidebar leads back", () => {
+    resetNavigation("/capabilities/models");
     renderFrame();
     expect(screen.getByText("page body")).toBeTruthy();
     expect(setupPage()).not.toBeNull();
@@ -158,9 +158,9 @@ describe("setup layout scope", () => {
     // redirected there by next.config first, so the frame never sees it)
     expect(setupRouteOf("/")).toBe("home");
     expect(setupRouteOf("/chat")).toBe("redirect");
-    expect(setupRouteOf("/settings/models/model-fake")).toBe("step");
+    expect(setupRouteOf("/capabilities/models/model-fake")).toBe("step");
     for (const p of [
-      "/settings/models",
+      "/capabilities/models",
       "/settings/members",
       "/agents/new",
       "/agents/a1",
@@ -497,7 +497,7 @@ describe("the checklist by role", () => {
     renderFrame();
     const model = step(sl.steps.model);
     expect(within(model).getByRole("link", { name: s.model.action }).getAttribute("href")).toBe(
-      "/admin/models",
+      "/admin/capabilities/models",
     );
     // creating an agent waits for the model: only the reason, no disabled button, no 待办 label
     const agent = step(sl.steps.agent);
@@ -513,10 +513,10 @@ describe("the checklist by role", () => {
       const model = step(sl.steps.model);
       expect(
         within(model).getByRole("link", { name: s.model.enableAction }).getAttribute("href"),
-      ).toBe("/settings/models");
+      ).toBe("/capabilities/models");
       expect(within(model).getByText(s.model.enableDescription)).toBeTruthy();
       expect(screen.queryByText(sl.waitingDeployment)).toBeNull();
-      expect(setupSidebar()?.querySelector('a[href="/settings/models"]')).not.toBeNull();
+      expect(setupSidebar()?.querySelector('a[href="/capabilities/models"]')).not.toBeNull();
       cleanup();
     }
   });
@@ -536,7 +536,7 @@ describe("the checklist by role", () => {
     });
     const model = step(sl.steps.model);
     expect(within(model).getByRole("link", { name: s.model.action }).getAttribute("href")).toBe(
-      "/settings/models",
+      "/capabilities/models",
     );
     expect(within(model).queryByRole("link", { name: s.model.enableAction })).toBeNull();
     // the platform left the key empty: never "the platform provides models" (#1226)
@@ -557,7 +557,7 @@ describe("the checklist by role", () => {
     expect(within(model).queryByText(s.model.enableDescription)).toBeNull();
     expect(
       within(model).getByRole("link", { name: s.model.enableAction }).getAttribute("href"),
-    ).toBe("/settings/models");
+    ).toBe("/capabilities/models");
     cleanup();
     renderFrame({ me: memberMe("member"), readiness: ownKey });
     model = step(sl.steps.model);
@@ -575,7 +575,7 @@ describe("the checklist by role", () => {
   });
 
   it("Settings → Models is the model step in the setup sidebar", () => {
-    resetNavigation("/settings/models");
+    resetNavigation("/capabilities/models");
     renderFrame({ me: memberMe("admin"), readiness: ORG_FIXABLE });
     const current = setupSidebar()?.querySelector('[aria-current="page"]');
     expect(current?.textContent).toContain(sl.steps.model);
@@ -631,7 +631,7 @@ describe("the checklist by role", () => {
     const go = (path: string) => {
       pathname.current = path;
     };
-    resetNavigation("/settings/models");
+    resetNavigation("/capabilities/models");
     const view = renderFrame();
     expect(router.refresh).not.toHaveBeenCalled();
     // new props on the same route (a refresh's answer): no further refresh
@@ -684,12 +684,12 @@ describe("the checklist by role", () => {
     expect(setupSidebar()?.querySelector('a[href="/admin"]')).toBeNull();
   });
 
-  it("completed model step links to the org models page for org admins (even super admins), else /admin/models for super admins, else no link", () => {
+  it("completed model step links to the org models page for org admins (even super admins), else /admin/capabilities/models for super admins, else no link", () => {
     const cases: readonly [string, Me, string | null][] = [
-      ["super admin + org owner", ME, "/settings/models"],
-      ["super admin + org admin", memberMe("admin", true), "/settings/models"],
-      ["super admin only (not org admin)", memberMe("member", true), "/admin/models"],
-      ["org admin", memberMe("admin"), "/settings/models"],
+      ["super admin + org owner", ME, "/capabilities/models"],
+      ["super admin + org admin", memberMe("admin", true), "/capabilities/models"],
+      ["super admin only (not org admin)", memberMe("member", true), "/admin/capabilities/models"],
+      ["org admin", memberMe("admin"), "/capabilities/models"],
       ["member", memberMe("member"), null],
     ];
     for (const [label, me, expectedHref] of cases) {

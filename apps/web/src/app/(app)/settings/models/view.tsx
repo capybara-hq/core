@@ -7,7 +7,7 @@ import {
   type PageHeaderProps,
   SettingsPage,
 } from "@capybara-hq/design";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { NoAccess } from "../../../../components/NoAccess";
@@ -20,7 +20,7 @@ import { useOrgCapabilityNav } from "../../../../components/org-capabilities/nav
 import { usePurposeDrafts } from "../../../../components/PurposeEditor";
 import { useOrgSettingsNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
-import type { ProviderModels } from "../../../../lib/agents";
+import { type ProviderModels, setupReady } from "../../../../lib/agents";
 import type { OrgExtension } from "../../../../lib/extensions";
 import {
   type ModelsTab,
@@ -36,6 +36,7 @@ import { keys } from "../../../../lib/query/keys";
 import { useAppMutation } from "../../../../lib/query/mutation";
 import { usePageQuery } from "../../../../lib/query/page-query";
 import { modelsCatalogQuery, orgPurposesQuery } from "../../../../lib/query/settings";
+import { readinessQuery } from "../../../../lib/query/shell";
 import { useWorkspace } from "../../../../lib/query/workspace";
 import { useUrlTab } from "../../../../lib/url-tab";
 import NotFound from "../../not-found";
@@ -100,6 +101,8 @@ function OrgModels({
   const capabilityNav = useOrgCapabilityNav();
   const nav = capability ? capabilityNav : settingsNav;
   const tc = useTranslations("capabilityEntry");
+  const readiness = useQuery(readinessQuery(orgId)).data;
+  const setup = readiness !== undefined && !setupReady(readiness);
   const purposes = usePageQuery(orgPurposesQuery(orgId));
   const models = usePageQuery(allModelsQuery(orgId));
   const catalog = usePageQuery(modelsCatalogQuery(orgId));
@@ -148,7 +151,7 @@ function OrgModels({
   return (
     <ModelsBody
       orgId={orgId}
-      capability={capability}
+      capability={capability && !setup}
       nav={nav}
       superAdmin={superAdmin}
       header={header}
@@ -256,10 +259,7 @@ function ModelsBody({
           {...(superAdmin
             ? {
                 action: (
-                  <LinkButton
-                    href={capability ? "/admin/capabilities/models" : "/admin/models"}
-                    variant="primary"
-                  >
+                  <LinkButton href="/admin/capabilities/models" variant="primary">
                     {t("org.toAdminModels")}
                   </LinkButton>
                 ),

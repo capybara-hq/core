@@ -192,9 +192,15 @@ const purposeBox = async (purpose: string) =>
     }),
   );
 
-beforeAll(() => preloadRoute("/admin/models", "/admin/models/alpha", "/settings/models"));
+beforeAll(() =>
+  preloadRoute(
+    "/admin/capabilities/models",
+    "/admin/capabilities/models/alpha",
+    "/capabilities/models",
+  ),
+);
 beforeEach(() => {
-  resetNavigation("/admin/models");
+  resetNavigation("/admin/capabilities/models");
   // The tabs and the open provider live in the address: every test starts on a bare one
   window.history.replaceState(null, "", "/");
 });
@@ -204,9 +210,9 @@ afterEach(() => {
 });
 
 describe("导航", () => {
-  it("/settings/models belongs to Settings", () => {
-    expect(activeNavOf("/settings/models")).toBe("settings");
-    expect(activeNavOf("/admin/models")).toBe("admin");
+  it("/capabilities/models belongs to Settings", () => {
+    expect(activeNavOf("/capabilities/models")).toBe("settings");
+    expect(activeNavOf("/admin/capabilities/models")).toBe("admin");
   });
 });
 
@@ -216,9 +222,13 @@ describe("Admin model services and provider details", () => {
     async (locale) => {
       const m = msgs[locale];
       adminRoutes();
-      const { container } = await renderRouteWithCache("/admin/models/alpha", lastStubRoutes(), {
-        locale,
-      });
+      const { container } = await renderRouteWithCache(
+        "/admin/capabilities/models/alpha",
+        lastStubRoutes(),
+        {
+          locale,
+        },
+      );
       // The sidebar provides navigation; the provider has its own detail frame.
       expect(template("DetailPage")).not.toBeNull();
       expect(container.querySelector(".cb-settings-nav")).toBeNull();
@@ -261,7 +271,7 @@ describe("Admin model services and provider details", () => {
   it.each(LOCALES)("shows a failed connection and opens its configuration (%s)", async (locale) => {
     const m = msgs[locale];
     adminRoutes();
-    await renderRouteWithCache("/admin/models/broken", lastStubRoutes(), { locale });
+    await renderRouteWithCache("/admin/capabilities/models/broken", lastStubRoutes(), { locale });
     expect(screen.getByRole("heading", { level: 1, name: "broken" })).toBeTruthy();
     expect(
       screen.getByText(fill(m.models.admin.providerError, { provider: "broken" })),
@@ -298,13 +308,13 @@ describe("Admin model services and provider details", () => {
           }),
         "GET /api/v1/admin/extensions/own/org-overrides": () => json(200, { overrides: [] }),
       });
-      resetNavigation("/admin/models/own");
-      await renderRouteWithCache("/admin/models/own", lastStubRoutes(), { locale });
+      resetNavigation("/admin/capabilities/models/own");
+      await renderRouteWithCache("/admin/capabilities/models/own", lastStubRoutes(), { locale });
       const d = m.models.admin.detail;
       expect(screen.getByText(fill(d.orgConfigured, { provider: "own" }))).toBeTruthy();
       const header = within(screen.getByRole("banner"));
       expect(header.getByRole("link", { name: m.path.admin.models }).getAttribute("href")).toBe(
-        "/admin/models",
+        "/admin/capabilities/models",
       );
       expect(header.getByText("own · v1.0.0")).toBeTruthy();
       expect(header.getByRole("link", { name: d.extension }).getAttribute("href")).toBe(
@@ -338,8 +348,10 @@ describe("Admin model services and provider details", () => {
         fail ? json(500, { error: { code: "internal", message: "boom" } }) : json(200, config),
       "GET /api/v1/admin/extensions/own/org-overrides": () => json(200, { overrides: [] }),
     });
-    resetNavigation("/admin/models/own");
-    await renderRouteWithCache("/admin/models/own", lastStubRoutes(), { locale: "en" });
+    resetNavigation("/admin/capabilities/models/own");
+    await renderRouteWithCache("/admin/capabilities/models/own", lastStubRoutes(), {
+      locale: "en",
+    });
     const user = userEvent.setup();
     await user.click(
       screen.getByRole("button", { name: en.models.admin.detail.configurePlatform }),
@@ -358,7 +370,7 @@ describe("Admin model services and provider details", () => {
         "GET /api/v1/admin/marketplaces/entries": () =>
           json(200, { items: [{ name: "market-only" }] }),
       });
-      const route = `/admin/models/${plugin}`;
+      const route = `/admin/capabilities/models/${plugin}`;
       await expect(renderRouteWithCache(route, lastStubRoutes())).rejects.toThrow(
         "NEXT_HTTP_ERROR_FALLBACK;404",
       );
@@ -367,9 +379,13 @@ describe("Admin model services and provider details", () => {
 
   it("uses the admin access gate before resolving the provider", async () => {
     adminRoutes();
-    const { calls } = await renderRouteWithCache("/admin/models/unknown", lastStubRoutes(), {
-      me: NOT_ADMIN,
-    });
+    const { calls } = await renderRouteWithCache(
+      "/admin/capabilities/models/unknown",
+      lastStubRoutes(),
+      {
+        me: NOT_ADMIN,
+      },
+    );
     expect(template("StatusPage")?.getAttribute("data-kind")).toBe("no-access");
     expect(calls.some((call) => call.url.includes("/admin/"))).toBe(false);
   });
@@ -392,7 +408,7 @@ describe("Admin model services and provider details", () => {
         "PUT /api/v1/admin/model-prices": () =>
           json(200, { prices: [PRICE, next], currency: "EUR" }),
       });
-      await renderRouteWithCache("/admin/models/alpha", lastStubRoutes(), { locale });
+      await renderRouteWithCache("/admin/capabilities/models/alpha", lastStubRoutes(), { locale });
       const table = await screen.findByRole("table", { name: "alpha" });
       const inTable = within(table);
       const row = () => inTable.getByText("Alpha Small").closest("tr") as HTMLElement;
@@ -434,7 +450,7 @@ describe("Admin model services and provider details", () => {
         json(200, { ...ADMIN_MODELS, prices: [{ ...PRICE, cacheWritePerMTokByTtl: { 300: 0 } }] }),
       "PUT /api/v1/admin/model-prices": () => json(200, { prices: [PRICE], currency: "EUR" }),
     });
-    await renderRouteWithCache("/admin/models/alpha", lastStubRoutes());
+    await renderRouteWithCache("/admin/capabilities/models/alpha", lastStubRoutes());
     const table = await screen.findByRole("table", { name: "alpha" });
     const inTable = within(table);
     const row = inTable.getByText("Alpha Large").closest("tr") as HTMLElement;
@@ -461,7 +477,7 @@ describe("Admin model services and provider details", () => {
   it("disables saving invalid prices or prices without an output rate", async () => {
     const p = en.models.admin.price;
     const calls = adminRoutes();
-    await renderRouteWithCache("/admin/models/alpha", lastStubRoutes());
+    await renderRouteWithCache("/admin/capabilities/models/alpha", lastStubRoutes());
     const table = await screen.findByRole("table", { name: "alpha" });
     const inTable = within(table);
     const row = inTable.getByText("Alpha Small").closest("tr") as HTMLElement;
@@ -485,7 +501,7 @@ describe("Admin model services and provider details", () => {
     const calls = adminRoutes({
       "PUT /api/v1/admin/model-prices": () => json(200, { prices: [], currency: "EUR" }),
     });
-    await renderRouteWithCache("/admin/models/alpha", lastStubRoutes());
+    await renderRouteWithCache("/admin/capabilities/models/alpha", lastStubRoutes());
     const table = await screen.findByRole("table", { name: "alpha" });
     const row = () => within(table).getByText("Alpha Large").closest("tr") as HTMLElement;
     const user = userEvent.setup();
@@ -519,7 +535,9 @@ describe("Admin model services and provider details", () => {
           });
         },
       });
-      await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes(), { locale });
+      await renderRouteWithCache("/admin/capabilities/models?tab=purposes", lastStubRoutes(), {
+        locale,
+      });
       expect(await screen.findByText(EVAL_UNSET_WARNING[locale])).toBeTruthy();
       // The eval row carries the warning (a warn line with its icon), not a line above the rows
       expect((await purposeBox("eval")).getByText(EVAL_UNSET_WARNING[locale])).toBeTruthy();
@@ -577,7 +595,7 @@ describe("Admin model services and provider details", () => {
           },
         }),
     });
-    await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes());
+    await renderRouteWithCache("/admin/capabilities/models?tab=purposes", lastStubRoutes());
     const ev = await purposeBox("eval");
     const user = userEvent.setup();
     await pickOption(
@@ -605,7 +623,7 @@ describe("Admin model services and provider details", () => {
       "GET /api/v1/admin/model-purposes": () =>
         json(200, { purposes: [pluginView({ description: null })] }),
     });
-    await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes());
+    await renderRouteWithCache("/admin/capabilities/models?tab=purposes", lastStubRoutes());
     expect(await screen.findByRole("heading", { name: "Summarize" })).toBeTruthy();
     const section = purposeRow("notes.summarize");
     expect(section).not.toBeNull();
@@ -614,7 +632,7 @@ describe("Admin model services and provider details", () => {
 
   it("非超级管理员：没有访问权限，不请求后台接口", async () => {
     const calls = stubApi({});
-    await renderRouteWithCache("/admin/models", lastStubRoutes(), { me: NOT_ADMIN });
+    await renderRouteWithCache("/admin/capabilities/models", lastStubRoutes(), { me: NOT_ADMIN });
     expect(template("StatusPage")?.getAttribute("data-kind")).toBe("no-access");
     expect(calls).toEqual([]);
   });
@@ -623,7 +641,7 @@ describe("Admin model services and provider details", () => {
 describe("one box is enough (acceptance item AB)", () => {
   const noNested = () => expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
 
-  it("/admin/models: purpose sections are siblings and use columns from three", async () => {
+  it("/admin/capabilities/models: purpose sections are siblings and use columns from three", async () => {
     const three = [
       evalView(),
       evalView({ purpose: "title", label: { zh: "会话标题", en: "Conversation titles" } }),
@@ -632,7 +650,7 @@ describe("one box is enough (acceptance item AB)", () => {
     adminRoutes({
       "GET /api/v1/admin/model-purposes": () => json(200, { purposes: three }),
     });
-    await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes());
+    await renderRouteWithCache("/admin/capabilities/models?tab=purposes", lastStubRoutes());
     const ev = await purposeBox("eval");
     const sections = [...document.querySelectorAll<HTMLElement>('[data-part="form-section"]')];
     expect(sections.map((s) => s.getAttribute("aria-label"))).toEqual([
@@ -659,7 +677,7 @@ describe("one box is enough (acceptance item AB)", () => {
     noNested();
   });
 
-  it("/admin/models 用途默认: a chosen model's parameters fold, closed, with no box inside", async () => {
+  it("/admin/capabilities/models 用途默认: a chosen model's parameters fold, closed, with no box inside", async () => {
     adminRoutes({
       "GET /api/v1/admin/model-purposes": () =>
         json(200, {
@@ -677,7 +695,7 @@ describe("one box is enough (acceptance item AB)", () => {
           ],
         }),
     });
-    await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes());
+    await renderRouteWithCache("/admin/capabilities/models?tab=purposes", lastStubRoutes());
     const ev = await purposeBox("eval");
     const toggle = paramsToggle(ev);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -694,14 +712,14 @@ describe("one box is enough (acceptance item AB)", () => {
     noNested();
   });
 
-  it("/admin/models 用途默认 while loading: the purposes' sections, already in columns", async () => {
+  it("/admin/capabilities/models 用途默认 while loading: the purposes' sections, already in columns", async () => {
     stubApi({
       "GET /api/v1/admin/models": () => json(200, ADMIN_MODELS),
       "GET /api/v1/admin/model-purposes": () => new Promise<Response>(() => {}),
       "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
       "GET /api/v1/admin/marketplaces/entries": () => json(200, { items: [] }),
     });
-    await renderRouteEmptyCache("/admin/models?tab=purposes", lastStubRoutes());
+    await renderRouteEmptyCache("/admin/capabilities/models?tab=purposes", lastStubRoutes());
     const first = await vi.waitFor(() => {
       const el = document.querySelector('[data-part="form-section"]');
       if (el === null) throw new Error("no loading sections yet");
@@ -714,7 +732,7 @@ describe("one box is enough (acceptance item AB)", () => {
 
   it("lists installed providers once and opens a separate detail from the title link", async () => {
     adminRoutes();
-    const { navigate } = await renderRouteWithCache("/admin/models", lastStubRoutes());
+    const { navigate } = await renderRouteWithCache("/admin/capabilities/models", lastStubRoutes());
     const list = screen.getByRole("list", { name: en.models.admin.setup.title });
     const rows = within(list).getAllByRole("listitem");
     expect(rows).toHaveLength(4);
@@ -735,7 +753,7 @@ describe("one box is enough (acceptance item AB)", () => {
       screen.queryByText(fill(en.models.admin.providers.description, { currency: "EUR" })),
     ).toBeNull();
     const href = within(list).getByRole("link", { name: "alpha" }).getAttribute("href");
-    expect(href).toBe("/admin/models/alpha");
+    expect(href).toBe("/admin/capabilities/models/alpha");
     expect(within(rows[0] as HTMLElement).getByText("alpha · v1.0.0")).toBeTruthy();
     expect(document.querySelector('[data-columns="list-detail"]')).toBeNull();
 
@@ -768,22 +786,22 @@ describe("one box is enough (acceptance item AB)", () => {
       "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
       "GET /api/v1/admin/marketplaces/entries": () => json(200, { items: [] }),
     });
-    await renderRouteEmptyCache("/admin/models", lastStubRoutes());
+    await renderRouteEmptyCache("/admin/capabilities/models", lastStubRoutes());
     expect(await screen.findByText(en.models.admin.setup.title)).toBeTruthy();
     expect(document.querySelectorAll('[data-part="form-section"]')).toHaveLength(1);
     expect(document.querySelector('[data-part="table"]')).toBeNull();
     noNested();
   });
 
-  it("/settings/models: purpose sections stack beside the settings navigation", async () => {
-    resetNavigation("/settings/models");
+  it("/capabilities/models: purpose sections stack beside the settings navigation", async () => {
+    resetNavigation("/capabilities/models");
     stubApi({
       "GET /api/v1/orgs/o1/model-purposes": () => json(200, { purposes: [evalView()] }),
       "GET /api/v1/orgs/o1/models": () => json(200, { providers: [ALPHA] }),
       "GET /api/v1/orgs/o1/models/catalog": () => json(200, { providers: [ALPHA] }),
       "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
     });
-    await renderRouteWithCache("/settings/models?tab=purposes", lastStubRoutes());
+    await renderRouteWithCache("/capabilities/models?tab=purposes", lastStubRoutes());
     const ev = await purposeBox("eval");
     expect(ev.getByText(EVAL_UNSET_WARNING.en)).toBeTruthy();
     const section = purposeRow("eval") as HTMLElement;
@@ -796,7 +814,7 @@ describe("one box is enough (acceptance item AB)", () => {
 });
 
 describe("provider icons (maintainer decision 2026-11-08)", () => {
-  it("/admin/models: a provider row draws its plugin's icon, one without its initial", async () => {
+  it("/admin/capabilities/models: a provider row draws its plugin's icon, one without its initial", async () => {
     const icon = "/api/v1/admin/catalog/items/i1/icon?v=1.0.0";
     adminRoutes({
       "GET /api/v1/admin/models": () =>
@@ -808,7 +826,7 @@ describe("provider icons (maintainer decision 2026-11-08)", () => {
           ],
         }),
     });
-    await renderRouteWithCache("/admin/models", lastStubRoutes());
+    await renderRouteWithCache("/admin/capabilities/models", lastStubRoutes());
     const list = await screen.findByRole("list", { name: en.models.admin.setup.title });
     const tiles = [...list.querySelectorAll<HTMLElement>('[data-part="object-mark"]')];
     expect(tiles).toHaveLength(4);
@@ -823,7 +841,7 @@ describe("provider icons (maintainer decision 2026-11-08)", () => {
 describe("sub-agent model tiers on the purposes page", () => {
   it.each(LOCALES)("the three tiers show the description from the API (%s)", async (locale) => {
     const description = { zh: "派发档位说明。", en: "Details for the dispatch tier." };
-    resetNavigation("/settings/models");
+    resetNavigation("/capabilities/models");
     const tier = (purpose: string, en: string) =>
       evalView({ purpose, label: { zh: en, en }, description });
     stubApi({
@@ -840,7 +858,7 @@ describe("sub-agent model tiers on the purposes page", () => {
       "GET /api/v1/orgs/o1/models/catalog": () => json(200, { providers: [ALPHA] }),
       "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
     });
-    await renderRouteWithCache("/settings/models?tab=purposes", lastStubRoutes(), { locale });
+    await renderRouteWithCache("/capabilities/models?tab=purposes", lastStubRoutes(), { locale });
     const box = (p: string) =>
       vi.waitFor(() => {
         const el = purposeRow(p);
@@ -855,7 +873,7 @@ describe("sub-agent model tiers on the purposes page", () => {
 
   it.each(LOCALES)("the title purpose shows the description from the API (%s)", async (locale) => {
     const description = { zh: "会话标题用途说明。", en: "Details for conversation titles." };
-    resetNavigation("/settings/models");
+    resetNavigation("/capabilities/models");
     stubApi({
       "GET /api/v1/orgs/o1/model-purposes": () =>
         json(200, {
@@ -871,12 +889,12 @@ describe("sub-agent model tiers on the purposes page", () => {
       "GET /api/v1/orgs/o1/models/catalog": () => json(200, { providers: [ALPHA] }),
       "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
     });
-    await renderRouteWithCache("/settings/models?tab=purposes", lastStubRoutes(), { locale });
+    await renderRouteWithCache("/capabilities/models?tab=purposes", lastStubRoutes(), { locale });
     expect((await purposeBox("title")).getByText(description[locale])).toBeTruthy();
   });
 });
 
-describe("/settings/models（组织管理员）", () => {
+describe("/capabilities/models（组织管理员）", () => {
   const orgRoutes = (purposes: unknown[], extra: Record<string, (c: Call) => Response> = {}) =>
     stubApi({
       "GET /api/v1/orgs/o1/model-purposes": () => json(200, { purposes }),
@@ -891,7 +909,7 @@ describe("/settings/models（组织管理员）", () => {
     async (locale) => {
       const m = msgs[locale];
       const def = target("alpha-small");
-      resetNavigation("/settings/models");
+      resetNavigation("/capabilities/models");
       const calls = orgRoutes([evalView({ default: def, effective: def })], {
         "PUT /api/v1/orgs/o1/model-purposes/eval": (c) => {
           const t = (bodyOf(c) as { target: unknown }).target;
@@ -901,14 +919,14 @@ describe("/settings/models（组织管理员）", () => {
         },
       });
       const { container } = await renderRouteWithCache(
-        "/settings/models?tab=purposes",
+        "/capabilities/models?tab=purposes",
         lastStubRoutes(),
         { locale },
       );
       expect(template("SettingsPage")).not.toBeNull();
       const current = container.querySelector('.cb-settings-nav [aria-current="page"]');
       expect(current?.textContent).toBe(m.connections.nav.models);
-      expect(current?.getAttribute("href")).toBe("/settings/models");
+      expect(current?.getAttribute("href")).toBe("/capabilities/models");
       const ev = await purposeBox("eval");
       // The deployment default rides on the select's default option, not a line of its own
       const defText = fill(m.models.purpose.useDefault, { target: "alpha / Alpha Small" });
@@ -948,9 +966,9 @@ describe("/settings/models（组织管理员）", () => {
   );
 
   it("shows the unset warning from the API when neither deployment default nor org override is set", async () => {
-    resetNavigation("/settings/models");
+    resetNavigation("/capabilities/models");
     orgRoutes([evalView()]);
-    await renderRouteWithCache("/settings/models?tab=purposes", lastStubRoutes());
+    await renderRouteWithCache("/capabilities/models?tab=purposes", lastStubRoutes());
     expect(await screen.findByText(EVAL_UNSET_WARNING.en)).toBeTruthy();
     const ev = await purposeBox("eval");
     expect(ev.getByRole("combobox", { name: en.models.purpose.model }).textContent).toContain(
@@ -959,9 +977,9 @@ describe("/settings/models（组织管理员）", () => {
   });
 
   it("设置导航：管理员看到「模型用途」", async () => {
-    resetNavigation("/settings/models");
+    resetNavigation("/capabilities/models");
     orgRoutes([evalView()]);
-    await renderRouteWithCache("/settings/models", lastStubRoutes());
+    await renderRouteWithCache("/capabilities/models", lastStubRoutes());
     expect(await screen.findByRole("link", { name: en.connections.nav.models })).toBeTruthy();
   });
 });
@@ -1008,7 +1026,9 @@ describe("the image purpose", () => {
 
   it("the image purpose offers only image models", async () => {
     routes(imageView());
-    await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes(), { locale: "en" });
+    await renderRouteWithCache("/admin/capabilities/models?tab=purposes", lastStubRoutes(), {
+      locale: "en",
+    });
     const box = await purposeBox("image");
     const labels = fieldOptionLabels(box.getByRole("combobox", { name: en.models.purpose.model }));
     expect(labels.some((l) => l.includes("Pix One"))).toBe(true);
@@ -1017,14 +1037,18 @@ describe("the image purpose", () => {
 
   it.each(LOCALES)("shows unsetWarning in the viewer locale when present (%s)", async (locale) => {
     routes(imageView({ unsetWarning: IMAGE_WARNING }));
-    await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes(), { locale });
+    await renderRouteWithCache("/admin/capabilities/models?tab=purposes", lastStubRoutes(), {
+      locale,
+    });
     const box = await purposeBox("image");
     expect(box.getByText(IMAGE_WARNING[locale])).toBeTruthy();
   });
 
   it("hides the warning when unsetWarning is null", async () => {
     routes(imageView({ unsetWarning: null }));
-    await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes(), { locale: "en" });
+    await renderRouteWithCache("/admin/capabilities/models?tab=purposes", lastStubRoutes(), {
+      locale: "en",
+    });
     const box = await purposeBox("image");
     expect(box.queryByText(IMAGE_WARNING.en)).toBeNull();
     cleanup();
@@ -1032,7 +1056,9 @@ describe("the image purpose", () => {
       "GET /api/v1/admin/model-purposes": () =>
         json(200, { purposes: [evalView({ unsetWarning: null }), imageView()] }),
     });
-    await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes(), { locale: "en" });
+    await renderRouteWithCache("/admin/capabilities/models?tab=purposes", lastStubRoutes(), {
+      locale: "en",
+    });
     expect((await purposeBox("eval")).queryByText(EVAL_UNSET_WARNING.en)).toBeNull();
     expect((await purposeBox("image")).queryByText(IMAGE_WARNING.en)).toBeNull();
   });
@@ -1062,7 +1088,9 @@ describe("the compaction purpose", () => {
         return json(200, { purpose: compactionView({ default: t, effective: t }) });
       },
     });
-    await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes(), { locale });
+    await renderRouteWithCache("/admin/capabilities/models?tab=purposes", lastStubRoutes(), {
+      locale,
+    });
     const box = await purposeBox("compaction");
     expect(box.getByText(description[locale])).toBeTruthy();
     const user = userEvent.setup();

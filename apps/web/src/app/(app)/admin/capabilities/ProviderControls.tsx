@@ -59,6 +59,10 @@ function ProviderControl({
   );
 }
 
+function providerStatusKey(provider: CapabilityProviderView) {
+  return !provider.enabled ? "paused" : provider.effective ? "available" : "unavailable";
+}
+
 export function ProvidersSection({
   point,
   providers,
@@ -115,7 +119,7 @@ export function ProvidersSection({
             href={adminExtensionHref({ name: provider.extension })}
             marks={
               <Badge tone={provider.effective ? "accent" : "default"}>
-                {t(provider.effective ? "available" : "paused")}
+                {t(providerStatusKey(provider))}
               </Badge>
             }
             actions={

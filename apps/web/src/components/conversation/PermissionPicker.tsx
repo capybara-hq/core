@@ -82,7 +82,7 @@ export function recordedProfile(
 }
 
 /** The model-purposes settings where an org admin sets the review model. */
-export const REVIEW_MODEL_SETTINGS = "/settings/models?tab=purposes";
+export const REVIEW_MODEL_SETTINGS = "/capabilities/models?tab=purposes";
 
 type Reason = "checking" | "checkFailed";
 

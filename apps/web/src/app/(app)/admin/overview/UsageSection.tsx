@@ -178,7 +178,7 @@ function UsageWeek({ week, t, showSources }: { week: AdminUsageWeek; t: T; showS
             ? t.rich("totalPartial", {
                 total,
                 coverage,
-                link: (text) => <TextLink href="/admin/models">{text}</TextLink>,
+                link: (text) => <TextLink href="/admin/capabilities/models">{text}</TextLink>,
               })
             : total}
         </Text>

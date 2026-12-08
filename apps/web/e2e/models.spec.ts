@@ -34,9 +34,9 @@ const MODEL_FAKE = "模拟模型";
 /**
  * The model service detail and the purpose defaults of the admin and org models pages.
  */
-const ADMIN_MODELS = "/admin/models/model-fake";
-const ADMIN_PURPOSES = "/admin/models?tab=purposes";
-const ORG_PURPOSES = "/settings/models?tab=purposes";
+const ADMIN_MODELS = "/admin/capabilities/models/model-fake";
+const ADMIN_PURPOSES = "/admin/capabilities/models?tab=purposes";
+const ORG_PURPOSES = "/capabilities/models?tab=purposes";
 
 /**
  * model-fake's chat models table on the 模型 tab: one table per model kind, named by the provider,
@@ -56,11 +56,11 @@ test("admin model pricing and eval defaults carry into organization settings", a
   await signIn(page);
 
   // Edit fake-1 from the model service detail after following its list link.
-  await page.goto("/admin/models");
+  await page.goto("/admin/capabilities/models");
   await hydrated(page);
   await page
-    .getByRole("list", { name: M.admin.setup.title })
-    .getByRole("link", { name: MODEL_FAKE, exact: true })
+    .getByRole("list", { name: zh.platformCapability.providers })
+    .getByRole("link", { name: zh.platformCapability.modelDetails, exact: true })
     .click();
   await expect(page).toHaveURL(new RegExp(`${ADMIN_MODELS}$`));
   await expect(page.locator('[data-template="DetailPage"]')).toBeVisible();
@@ -135,11 +135,14 @@ test("the compact model list opens the provider detail and missing providers sho
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await signIn(page);
-  await page.goto("/admin/models");
+  await page.goto("/admin/capabilities/models");
   await hydrated(page);
 
-  const list = page.getByRole("list", { name: M.admin.setup.title });
-  const provider = list.getByRole("link", { name: MODEL_FAKE, exact: true });
+  const list = page.getByRole("list", { name: zh.platformCapability.providers });
+  const provider = list.getByRole("link", {
+    name: zh.platformCapability.modelDetails,
+    exact: true,
+  });
   await expect(provider).toBeVisible();
   await provider.click();
   await expect(page).toHaveURL(new RegExp(`${ADMIN_MODELS}$`));
@@ -147,30 +150,55 @@ test("the compact model list opens the provider detail and missing providers sho
   await expect(page.getByRole("heading", { level: 1, name: MODEL_FAKE })).toBeVisible();
   await expect(chatTable(page)).toBeVisible();
 
-  await page.goto("/admin/models/unknown-model-service");
+  await page.goto("/admin/capabilities/models/unknown-model-service");
   await expect(page.locator('[data-template="StatusPage"][data-kind="404"]')).toBeVisible();
 });
 
-test("the compact organization model list opens a separate detail with its organization switch", async ({
+test("the compact organization model list opens a separate detail with model controls", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await signIn(page);
-  await page.goto("/settings/models");
+  await page.goto("/capabilities/models");
   await hydrated(page);
 
   const list = page.getByRole("list", { name: M.org.providers.title });
   await list.getByRole("link", { name: MODEL_FAKE, exact: true }).click();
-  await expect(page).toHaveURL(/\/settings\/models\/model-fake$/);
+  await expect(page).toHaveURL(/\/capabilities\/models\/model-fake$/);
   await expect(list).toHaveCount(0);
   await expect(page.getByRole("heading", { level: 1, name: MODEL_FAKE })).toBeVisible();
   await expect(
     page.getByRole("switch", {
       name: M.org.providers.enableLabel.replace("{plugin}", MODEL_FAKE),
     }),
-  ).toBeVisible();
+  ).toHaveCount(0);
   await expect(chatTable(page)).toBeVisible();
   await expect(
     page.getByRole("columnheader", { name: M.admin.columns.input, exact: true }),
   ).toHaveCount(0);
+});
+
+test("moved capability URLs preserve their query and browser fragment", async ({ page }) => {
+  await signIn(page);
+  const redirects = [
+    ["/admin/plugins/market", "/admin/marketplace", "sourceId=official&q=capybara"],
+    ["/admin/plugins/sources", "/admin/marketplace/sources", "q=official"],
+    ["/admin/models", "/admin/capabilities/models", "tab=purposes"],
+    ["/admin/models/model-fake", ADMIN_MODELS, "q=fake-1"],
+    ["/settings/models", "/capabilities/models", "tab=purposes"],
+    ["/settings/models/model-fake", "/capabilities/models/model-fake", "q=fake-1"],
+    ["/admin/settings", "/admin/capabilities/login-methods", "tab=login&q=slack"],
+  ];
+  for (const [source, destination, query] of redirects) {
+    await page.goto(`${source}?${query}#legacy-anchor`);
+    const url = new URL(page.url());
+    expect(url.pathname).toBe(destination);
+    expect(url.searchParams.toString()).toBe(new URLSearchParams(query).toString());
+    expect(url.hash).toBe("#legacy-anchor");
+  }
+  await page.goto("/admin/settings#login-methods");
+  await expect(page.locator("#login-methods").getByRole("link")).toHaveAttribute(
+    "href",
+    "/admin/capabilities/login-methods",
+  );
 });

@@ -1,4 +1,8 @@
 import { pluginTabs } from "../../lib/admin-tabs";
+import {
+  PLATFORM_CAPABILITY_SECTIONS,
+  PLATFORM_MARKETPLACE_TABS,
+} from "../../lib/capability-routes";
 import { evalsTabs } from "../../lib/evals-tabs";
 import { adminItemTabs } from "../admin-item-tabs";
 import { ADMIN_PAGES } from "../admin-nav";
@@ -23,6 +27,8 @@ export const FIRST_LEVEL_ROUTES: ReadonlySet<string> = new Set([
   ...ORG_SETTINGS_HREFS,
   ...ACCOUNT_HREFS,
   ...ADMIN_PAGES.map((p) => p.href),
+  ...PLATFORM_CAPABILITY_SECTIONS.map(({ href }) => href),
+  ...PLATFORM_MARKETPLACE_TABS.map(({ href }) => href),
   ...(["agents", "connectors"] as const).flatMap((k) =>
     adminItemTabs(k, "items", { items: "", templates: "" }).tabs.map((t) => t.href ?? ""),
   ),

@@ -82,14 +82,14 @@ and contribute no inferred counts. The report reads observations on demand and r
 | `/admin/plugins/sources` | Redirect to `/admin/marketplace/sources`. Market source management belongs with the market; reuse existing `/admin/marketplaces` APIs. |
 | `/admin/plugins`, `/admin/plugins/:itemId` | Same addresses for imported packages and package detail. Links to extension detail use `/admin/plugins/extensions/:name`. |
 | Extension detail only | Add index `/admin/plugins/extensions`, with static route precedence over the package ID and extension name. Details stay at their existing URLs. |
-| `/admin/settings#login-methods` | Add `/admin/capabilities/login-methods`. Keep a linked anchor in deployment settings for old fragment bookmarks (server redirects cannot read the fragment). Retain `LoginMethodSheet` actions and link to extension configuration. |
+| `/admin/settings?tab=login`, `/admin/settings#login-methods` | Redirect the query-based link and add `/admin/capabilities/login-methods`. Keep a linked anchor in deployment settings for old fragment bookmarks (server redirects cannot read the fragment). Retain `LoginMethodSheet` actions and link to extension configuration. |
 | Org `/plugins` in-page market tab | Move marketplace to `/marketplace`; `/plugins` stays package inventory. Add `/plugins/extensions` for the org-scoped extension inventory. Existing in-page tab has no own address. |
-| `/settings/models`, `/settings/models/:plugin` | Redirect to `/capabilities/models`, `/capabilities/models/:plugin` respectively. Preserve valid query. |
+| `/settings/models`, `/settings/models/:plugin` | Redirect to `/capabilities/models`, `/capabilities/models/:plugin` respectively. Preserve valid query. The setup checklist keeps model setup actions available until the org has a usable model and an agent. |
 | `/admin/models`, `/admin/models/:plugin` | Redirect to `/admin/capabilities/models` and its provider detail. Keep existing API paths. |
 | `/settings/appearance#file-previewers` | Keep Appearance and link from its old anchor to `/capabilities/file-previews`. |
 | `/settings/automations` | Keep the settings page and link from its former Event Sources placement to `/capabilities/trigger-sources`. |
 | `/admin/capabilities`, `/capabilities` | Land on the first allowed capability section, with stable sub-routes and a role-aware active item. The existing sidebar 个性化 entry keeps its role-aware landing links. |
-| Existing channels, devices, connector, theme and member routes | Keep their routes. Directory is a route-backed tab on Members. |
+| Existing channels, devices, connector, theme and member routes | Keep their routes. Directory is the `?tab=directory` tab on Members. |
 
 New links should target canonical pages. Use simple web redirects for moved routes before 0.1.0, without keeping duplicate page implementations.
 

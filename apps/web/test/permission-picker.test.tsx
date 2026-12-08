@@ -726,7 +726,7 @@ describe("the review model settings link", () => {
     mount({ deviceId: "d1" });
     const menu = await openMenu(user);
     await user.click(within(menu).getByRole("menuitem", { name: "Set up the review model" }));
-    expect(router.push).toHaveBeenCalledWith("/settings/models?tab=purposes");
+    expect(router.push).toHaveBeenCalledWith("/capabilities/models?tab=purposes");
   });
 
   it("a member gets no settings link", async () => {

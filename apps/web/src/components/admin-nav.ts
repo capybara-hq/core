@@ -7,7 +7,7 @@ import { usePlatformPages } from "./extension-ui/ExtensionSlot";
 
 /**
  * The admin console's navigation in its four groups (org usability spec "Platform nav", maintainer
- * decision 2026-12-02): Operations, Access, Capabilities (the extensions' platform pages follow
+ * decision 2026-12-02): Operations, Access, Functions (the extensions' platform pages follow
  * its core entries) and Settings. Agents and Connectors open their instance lists (maintainer
  * decision 2026-12-04). The `match` prefix keeps each item current on its Templates tab and details.
  */
@@ -30,25 +30,30 @@ export const ADMIN_GROUPS = [
   {
     id: "capabilities",
     pages: [
+      { id: "marketplace", href: "/admin/marketplace" },
       { id: "plugins", href: "/admin/plugins" },
-      { id: "skills", href: "/admin/skills" },
+      { id: "extensions", href: "/admin/plugins/extensions" },
       {
         id: "agents",
         href: "/admin/agents",
         match: "/admin/agents",
       },
+      { id: "skills", href: "/admin/skills" },
       {
         id: "connectors",
         href: "/admin/connectors",
         match: "/admin/connectors",
       },
-      { id: "models", href: "/admin/models" },
+      { id: "capabilities", href: "/admin/capabilities" },
     ],
   },
   {
     id: "settings",
     pages: [
       { id: "themes", href: "/admin/themes" },
+      { id: "push", href: "/admin/push" },
+      { id: "storage", href: "/admin/storage" },
+      { id: "usage", href: "/admin/usage" },
       { id: "settings", href: "/admin/settings" },
     ],
   },

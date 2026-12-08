@@ -21,6 +21,7 @@ describe("desktopOnly routes", () => {
     expect([...DESKTOP_ONLY_PREFIXES]).toEqual([
       "/plugins/[itemId]",
       "/plugins/extensions",
+      "/marketplace",
       "/capabilities/models",
       "/capabilities/web-tools",
       "/capabilities/context",

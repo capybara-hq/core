@@ -144,7 +144,7 @@ export function OrgModelProviders({
       meta: `${plugin} · ${versionLabel(r.ext.version)}`,
       ...(r.ext.enabled && !r.unavailable
         ? {
-            href: `${capability ? "/capabilities/models" : "/settings/models"}/${encodeURIComponent(plugin)}`,
+            href: `/capabilities/models/${encodeURIComponent(plugin)}`,
           }
         : {}),
       status,

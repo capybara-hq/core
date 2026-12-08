@@ -139,6 +139,26 @@ describe("platform capability pages", () => {
     },
   );
 
+  it("distinguishes an unavailable provider from one paused by the platform", async () => {
+    const path = "/api/v1/admin/capability-availability/device-provider";
+    stubApi({
+      [`GET ${API}`]: () => json(200, { extensions: [extension], drainSeconds: 30 }),
+      [`GET ${path}`]: () =>
+        json(200, {
+          providers: [
+            { point: "device-provider", extension: "slack", enabled: true, effective: false },
+            { point: "device-provider", extension: "paused", enabled: false, effective: false },
+          ],
+        }),
+    });
+    await open("/admin/capabilities/devices");
+    expect(await screen.findByText(copy.unavailable)).not.toBeNull();
+    expect(screen.getByText(copy.paused)).not.toBeNull();
+    expect(screen.getByRole("switch", { name: "Allow Slack" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+  });
+
   it("uses the first repeated market filter and web tab for both page props and prefetch", async () => {
     const filters = { sourceId: ["official", "other"], q: [" search ", "ignore"] };
     const marketUrl = new URLSearchParams([
@@ -296,7 +316,7 @@ describe("platform capability pages", () => {
       [...initial, ...calls].some((call) =>
         call.url.startsWith("/api/v1/admin/marketplaces/entries"),
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("finds live packages beyond the initial catalog page and keeps links when a name lookup fails", async () => {

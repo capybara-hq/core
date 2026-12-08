@@ -21,11 +21,20 @@
       "title": "扩展",
       "description": "查看本组织可用的扩展，并打开详情管理设置。",
       "readOnly": "查看扩展及其能力。组织管理员管理配置与可用性。",
+      "packages": "插件",
+      "allStates": "全部状态",
+      "allCapabilities": "全部能力",
+      "states": {
+        "unavailable": "不可用",
+        "needsConfig": "需要配置",
+        "on": "已启用",
+        "off": "已停用"
+      },
       "capabilities": "能力",
       "status": "状态",
       "search": "搜索扩展",
       "empty": "本组织暂无扩展",
-      "noMatches": "没有符合搜索条件的扩展。"
+      "noMatches": "没有符合这些筛选条件的扩展。"
     },
     "webTools": {
       "description": "选择本组织用于网页搜索和读取的提供方。",
@@ -99,6 +108,7 @@
     "providerToggle": "允许 {name}",
     "available": "可用",
     "paused": "已暂停",
+    "unavailable": "不可用",
     "empty": "当前没有扩展提供此能力。",
     "loadFailed": "无法加载提供方状态。",
     "builtinLogin": "内置登录方式",
@@ -154,8 +164,6 @@
       "empty": "平台没有已安装或已配置的扩展。",
       "noResults": "没有符合条件的扩展。",
       "reason": {
-        "enabled": "运行中",
-        "disabled": "已停用",
         "pending_approval": "等待批准",
         "pending_config": "需要配置",
         "pending_migration": "等待数据库迁移",
@@ -4746,8 +4754,13 @@
       "agents": "智能体",
       "connectors": "连接器",
       "themes": "主题",
-      "models": "模型",
-      "plugins": "插件"
+      "plugins": "插件",
+      "marketplace": "市场",
+      "extensions": "扩展",
+      "capabilities": "能力",
+      "push": "推送",
+      "storage": "存储",
+      "usage": "用量"
     },
     "overview": {
       "intro": "管理整个部署：账号、组织、扩展与部署设置。",
@@ -5525,6 +5538,7 @@
       "noMatch": "没有匹配的组织。"
     },
     "settings": {
+      "loginMethodsMoved": { "title": "登录方式已迁移", "link": "打开登录方式" },
       "allowedProfiles": {
         "title": "允许的权限配置",
         "description": "设置组织可向成员开放的权限配置。"

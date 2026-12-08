@@ -156,6 +156,12 @@ describe("the path level follows navigation (maintainer decision 2026-11-29)", (
     expect(first).toContain("/settings/organization");
     expect(first).toContain("/account/profile");
   });
+  it("marketplace tabs and capability sections are peers, while model details have a back path", () => {
+    expect(pathLevel("/admin/marketplace/sources")).toBe("first");
+    expect(pathLevel("/admin/capabilities/models")).toBe("first");
+    expect(pathLevel("/admin/capabilities/web-tools")).toBe("first");
+    expect(pathLevel("/admin/capabilities/models/model-fake")).toBe("deeper");
+  });
   it("a page reached from inside a page is deeper", () => {
     for (const href of [
       "/agents/new",
@@ -174,7 +180,7 @@ describe("the path level follows navigation (maintainer decision 2026-11-29)", (
       "/admin/agents/a1",
       "/admin/agents/templates/t1",
       "/admin/plugins/import",
-      "/admin/plugins/sources",
+      "/admin/capabilities/models/model-fake",
       "/admin/plugins/i1",
       "/admin/plugins/extensions/memory",
     ]) {

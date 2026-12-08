@@ -28,33 +28,33 @@ export type ModelConfigCause = "org_fixable" | "credentials" | "platform";
 
 /**
  * Where a viewer fixes the models, the one rule of the setup checklist's model step and the run
- * row's "Configure model services": `org_fixable` on `/settings/models` for the org's admins,
+ * row's "Configure model services": `org_fixable` on `/capabilities/models` for the org's admins,
  * `credentials` there too for the org's admins (their own key, or the place to set one), else on
- * `/admin/models` for a super admin; `platform` on `/admin/models` for a super admin; null for
+ * `/admin/capabilities/models` for a super admin; `platform` on `/admin/capabilities/models` for a super admin; null for
  * anyone else (they wait).
  */
 export function modelConfigHref(
   cause: ModelConfigCause,
   v: ModelConfigViewer,
-): "/settings/models" | "/admin/models" | null {
-  if (cause === "org_fixable") return v.orgAdmin ? "/settings/models" : null;
-  if (cause === "credentials" && v.orgAdmin) return "/settings/models";
-  return v.superAdmin ? "/admin/models" : null;
+): "/capabilities/models" | "/admin/capabilities/models" | null {
+  if (cause === "org_fixable") return v.orgAdmin ? "/capabilities/models" : null;
+  if (cause === "credentials" && v.orgAdmin) return "/capabilities/models";
+  return v.superAdmin ? "/admin/capabilities/models" : null;
 }
 
 /**
- * Where a viewer fixes readiness `no_models` (providers on but giving no model): `/settings/models`
+ * Where a viewer fixes readiness `no_models` (providers on but giving no model): `/capabilities/models`
  * for the org's admins when the org can fix one of them (`orgCanFix`: its own key, a chat model it
- * switched off) or switch another provider on (`orgFixableProviders`); else `/admin/models` for a
+ * switched off) or switch another provider on (`orgFixableProviders`); else `/admin/capabilities/models` for a
  * super admin when the platform can (a failed list: the platform's config and key; no chat model the
  * org could switch on); null for anyone else (they wait, {@link noModelsWaitsFor}).
  */
 export function noModelsHref(
   r: Pick<OrgReadiness, "unusableProviders" | "orgFixableProviders">,
   v: ModelConfigViewer,
-): "/settings/models" | "/admin/models" | null {
-  if (v.orgAdmin && orgCanFixNoModels(r)) return "/settings/models";
-  if (v.superAdmin && platformCanFixNoModels(r)) return "/admin/models";
+): "/capabilities/models" | "/admin/capabilities/models" | null {
+  if (v.orgAdmin && orgCanFixNoModels(r)) return "/capabilities/models";
+  if (v.superAdmin && platformCanFixNoModels(r)) return "/admin/capabilities/models";
   return null;
 }
 

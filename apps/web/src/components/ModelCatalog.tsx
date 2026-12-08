@@ -102,7 +102,7 @@ function useKindColumns<M extends AdminModelInfo>(): (kind: ModelKind) => Column
  * order, each holding the kind's table with its count and 「全部关闭」 / 「全部开启」 (for the
  * kind's rows on screen) in the heading row and a switch per model. The switches change the
  * provider's disabled list: `onChange` gets only the ids whose state changes (`disable` /
- * `enable`); ids the page does not show keep their stored state. Used by `/settings/models` (the
+ * `enable`); ids the page does not show keep their stored state. Used by `/capabilities/models` (the
  * org's list) and `/admin/models/[plugin]` (the platform's, with price columns through `extras`).
  */
 export function ModelCatalog<M extends AdminModelInfo>({

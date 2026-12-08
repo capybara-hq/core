@@ -626,7 +626,7 @@ const ROUTE: Record<AdminPage, string> = {
   context: "/capabilities/context",
   "trigger-sources": "/capabilities/trigger-sources",
   directory: "/settings/members",
-  models: "/settings/models",
+  models: "/capabilities/models",
   plugin: `/plugins/${DETAIL_ITEM}`,
   "plugin-permissions": `/plugins/${DETAIL_ITEM}`,
   security: "/settings/security",

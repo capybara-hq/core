@@ -97,8 +97,8 @@ describe("the route table", () => {
   });
 
   it("prefetches the provider detail’s reads only for super admins", () => {
-    const match = matchRoute("/admin/models/model-fake");
-    expect(match?.entry.pattern).toBe("/admin/models/[plugin]");
+    const match = matchRoute("/admin/capabilities/models/model-fake");
+    expect(match?.entry.pattern).toBe("/admin/capabilities/models/[plugin]");
     expect(match?.params.plugin).toBe("model-fake");
     if (match === null) throw new Error("Missing provider detail route");
     const ctx = {
@@ -276,8 +276,8 @@ describe("the route table", () => {
   });
 
   it("prefetches the org model detail for organization admins", () => {
-    const match = matchRoute("/settings/models/model-fake");
-    expect(match?.entry.pattern).toBe("/settings/models/[plugin]");
+    const match = matchRoute("/capabilities/models/model-fake");
+    expect(match?.entry.pattern).toBe("/capabilities/models/[plugin]");
     expect(match?.params.plugin).toBe("model-fake");
     if (match === null) throw new Error("Missing organization model detail route");
     const ctx = {

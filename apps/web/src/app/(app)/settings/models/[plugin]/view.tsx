@@ -25,6 +25,7 @@ import {
   useOrgModelServiceActions,
 } from "../../../../../components/OrgModelProviders";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
+import { setupReady } from "../../../../../lib/agents";
 import type { OrgModelProvider } from "../../../../../lib/models";
 import { extensionHref } from "../../../../../lib/plugin-surface";
 import { orgExtensionsQuery } from "../../../../../lib/query/channels";
@@ -32,6 +33,7 @@ import { retryOnMountOf } from "../../../../../lib/query/client";
 import { keys } from "../../../../../lib/query/keys";
 import { usePageQuery } from "../../../../../lib/query/page-query";
 import { modelsCatalogQuery, orgPurposesQuery } from "../../../../../lib/query/settings";
+import { readinessQuery } from "../../../../../lib/query/shell";
 import { useWorkspace } from "../../../../../lib/query/workspace";
 
 export default function OrgModelProviderView({
@@ -58,6 +60,8 @@ function OrgModelServiceDetail({
   orgId: string;
   capability: boolean;
 }) {
+  const readiness = useQuery(readinessQuery(orgId)).data;
+  const setup = readiness !== undefined && !setupReady(readiness);
   const pw = usePathWord("org");
   const tc = useTranslations("capabilityEntry");
   const path = usePagePath(
@@ -65,7 +69,7 @@ function OrgModelServiceDetail({
     capability
       ? { label: tc("customize"), href: "/capabilities" }
       : pw("settings", "/settings/organization"),
-    pw("models", capability ? "/capabilities/models" : "/settings/models"),
+    pw("models", "/capabilities/models"),
   );
   const t = useTranslations("models");
   const extensions = usePageQuery(orgExtensionsQuery(orgId));
@@ -92,7 +96,7 @@ function OrgModelServiceDetail({
   }
 
   const provider = catalog.data.providers.find((entry) => entry.plugin === plugin);
-  if (capability && provider === undefined) notFound();
+  if (capability && !setup && provider === undefined) notFound();
   const name = row.label;
   // Configuration lives on the extension's tab of the Plugins surface
   const configHref = extensionHref(row.ext);
@@ -160,7 +164,7 @@ function OrgModelServiceDetail({
         ...(row.overrides
           ? { actions: [{ label: configure, variant: "primary", href: configHref }] }
           : {}),
-        ...(capability
+        ...(capability && !setup
           ? {}
           : {
               controls: (

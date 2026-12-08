@@ -182,7 +182,7 @@ function NewChannel({
               action: {
                 label: t("form.openMarket"),
                 variant: "primary" as const,
-                href: "/admin/plugins/market",
+                href: "/admin/marketplace",
               },
             }
           : { text: t("form.noChannelPluginAskSuperAdmin") };

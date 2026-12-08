@@ -41,8 +41,8 @@ vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 // The admin pages take their query and params from the address (a first load of that path)
 /** `/admin/plugins/import` with the address's query (a first load). */
 const importPath = () => `/admin/plugins/import${window.location.search}`;
-/** `/admin/plugins/market` with the address's query (a first load). */
-const entriesPath = () => `/admin/plugins/market${window.location.search}`;
+/** `/admin/marketplace` with the address's query (a first load). */
+const entriesPath = () => `/admin/marketplace${window.location.search}`;
 /** `/admin/plugins/<id>` (a first load). */
 const adminItemPath = () => `/admin/plugins/${encodeURIComponent(params.current.itemId ?? "")}`;
 const params = { current: {} as Record<string, string> };
@@ -3398,7 +3398,7 @@ const SOURCES = {
   ],
 };
 
-describe("/admin/plugins/sources: cards with a dialog", () => {
+describe("/admin/marketplace/sources: cards with a dialog", () => {
   const ACME_BASE = SOURCES.items[1] as (typeof SOURCES.items)[number];
   const OFFICIAL_BASE = SOURCES.items[0] as (typeof SOURCES.items)[number];
   const MANAGED = {
@@ -3466,7 +3466,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
         ...list([OFFICIAL, { ...ACME, lastStatus: "ok", lastError: null }]),
         "POST /api/v1/admin/marketplaces/s2/refresh": () => json(200, ACME),
       });
-      await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes(), { locale });
+      await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes(), { locale });
       expect(template("ListPage")).not.toBeNull();
       const acme = within(screen.getByRole("list", { name: m.title }))
         .getByText("Acme")
@@ -3492,7 +3492,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
 
   it("a failing source says the error once, under its name; 详情 shows the raw text", async () => {
     stubApi(list([OFFICIAL, ACME]));
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     const acme = card("Acme");
     // The state is the short label; the sentence is the description, said once
     expect(acme.querySelector('[data-part="object-card-state"]')?.textContent).toBe(
@@ -3512,7 +3512,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
 
   it("the official card is read-only: enable and disable only, no edit or delete; offline says so", async () => {
     stubApi(list([OFFICIAL], false));
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     expect(within(card(s.official)).getByText(s.officialNote)).toBeTruthy();
     // The switch is on the card; there is no menu (no edit, no delete)
     const official = card(s.official);
@@ -3525,7 +3525,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
     vi.unstubAllGlobals();
     // The deployment config turns it off: the offline note, no refresh, a read-only switch
     stubApi(list([{ ...OFFICIAL, enabled: false, disabledByConfig: true }], true));
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     const offlineCard = card(s.official);
     expect(within(offlineCard).getByText(s.offline)).toBeTruthy();
     expect(within(offlineCard).queryByRole("button", { name: s.refresh })).toBeNull();
@@ -3537,7 +3537,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
 
   it("a config-managed source has only its switch and refresh, and says it is managed", async () => {
     stubApi(list([MANAGED]));
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     expect(within(card("Managed")).getByText(s.managed, { exact: false })).toBeTruthy();
     const managed = card("Managed");
     const sw = within(managed).getByRole("switch") as HTMLButtonElement;
@@ -3550,7 +3550,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
       ...list([OFFICIAL, ACME]),
       "PATCH /api/v1/admin/marketplaces/s2": () => json(200, { ...ACME, enabled: false }),
     });
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     await userEvent
       .setup()
       .click(
@@ -3568,7 +3568,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
       "PATCH /api/v1/admin/marketplaces/s2": () =>
         json(500, { error: { code: "internal", message: "toggle boom" } }),
     });
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     const user = userEvent.setup();
     await user.click(within(card("Acme")).getByRole("button", { name: s.refresh }));
     const [first] = await screen.findAllByRole("alert");
@@ -3594,7 +3594,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
         },
       ]),
     );
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     const c = card("Acme git");
     expect(within(c).getByText(new RegExp(fill(s.gitInfo, { ref: "release" })))).toBeTruthy();
     expect(within(c).getByText(new RegExp(fill(s.lastCommit, { commit: "0123456" })))).toBeTruthy();
@@ -3614,7 +3614,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
   it("a long skipped list is listed in full in 详情", async () => {
     const many = Array.from({ length: 25 }, () => ({ name: "dup", reason: "invalid_entry" }));
     stubApi(list([{ ...GIT, skipped: many }]));
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     await open("Acme git");
     await userEvent.setup().click(screen.getByRole("menuitem", { name: s.details }));
     const dialog = await screen.findByRole("dialog");
@@ -3627,7 +3627,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
       ...list([OFFICIAL, ACME]),
       "PATCH /api/v1/admin/marketplaces/s2": () => json(200, { ...ACME, name: "Acme 2" }),
     });
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     await open("Acme");
     const user = userEvent.setup();
     await user.click(screen.getByRole("menuitem", { name: s.edit }));
@@ -3655,7 +3655,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
       ...list([ACME]),
       "PATCH /api/v1/admin/marketplaces/s2": () => json(200, ACME),
     });
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     await open("Acme");
     const user = userEvent.setup();
     await user.click(screen.getByRole("menuitem", { name: s.edit }));
@@ -3672,7 +3672,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
       ...list([ACME]),
       "DELETE /api/v1/admin/marketplaces/s2": () => new Response(null, { status: 204 }),
     });
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     await open("Acme");
     const user = userEvent.setup();
     await user.click(screen.getByRole("menuitem", { name: s.remove }));
@@ -3687,7 +3687,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
       ...list([OFFICIAL]),
       "POST /api/v1/admin/marketplaces": () => json(201, { ...GIT, id: "g2" }),
     });
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: en.catalog.admin.actions.addSource }));
     const dialog = await screen.findByRole("dialog");
@@ -3723,7 +3723,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
       ...list([OFFICIAL]),
       "POST /api/v1/admin/marketplaces": () => json(201, { ...ACME, id: "h3" }),
     });
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: en.catalog.admin.actions.addSource }));
     const dialog = await screen.findByRole("dialog");
@@ -3737,7 +3737,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
 
   it("详情 holds the official source's mirrors and a managed source's token note", async () => {
     stubApi(list([{ ...OFFICIAL, mirrors: ["https://mirror.example.com/m.json"] }, MANAGED]));
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     const user = userEvent.setup();
     // A menu of one item is that button on the card
     await user.click(within(card(s.official)).getByRole("button", { name: s.details }));
@@ -3752,7 +3752,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
       ...list([OFFICIAL]),
       "POST /api/v1/admin/marketplaces": () => json(201, { ...ACME, id: "h2" }),
     });
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: en.catalog.admin.actions.addSource }));
     const dialog = await screen.findByRole("dialog");
@@ -3771,7 +3771,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
 
   it("a typed git username is never overwritten by a suggestion", async () => {
     stubApi(list([OFFICIAL]));
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: en.catalog.admin.actions.addSource }));
     const dialog = await screen.findByRole("dialog");
@@ -3789,7 +3789,7 @@ describe("/admin/plugins/sources: cards with a dialog", () => {
 
   it("the search filters the sources by name or address", async () => {
     stubApi(list([OFFICIAL, ACME]));
-    await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes());
+    await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes());
     const user = userEvent.setup();
     await user.type(screen.getByRole("searchbox", { name: s.search }), "acme.com");
     expect(screen.queryByText(s.official)).toBeNull();
@@ -3827,7 +3827,7 @@ describe("marketplaces: the two tabs share one head", () => {
         "GET /api/v1/admin/marketplaces": () => json(200, SOURCES),
         "GET /api/v1/admin/marketplaces/entries": () => json(200, { items: [ENTRY] }),
       });
-      await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes(), { locale });
+      await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes(), { locale });
       const sourcesHead = head();
       expect(within(sourcesHead).getByText(m.marketplaces.description)).toBeTruthy();
       // a head without tabs: from 600 its search leads the filter row above the list (spec §4.2)
@@ -3836,7 +3836,7 @@ describe("marketplaces: the two tabs share one head", () => {
       expect(within(row).getByRole("searchbox", { name: m.marketplaces.search })).toBeTruthy();
       cleanup();
 
-      resetNavigation("/admin/plugins/market");
+      resetNavigation("/admin/marketplace");
       await renderRouteWithCache(entriesPath(), lastStubRoutes(), { locale });
       const entriesHead = head();
       expect(within(entriesHead).getByText(m.description)).toBeTruthy();
@@ -4059,10 +4059,10 @@ describe("/admin/plugins and marketplace entries", () => {
     });
     await renderRouteWithCache(entriesPath(), lastStubRoutes());
     expect(await screen.findByText(c.truncated)).toBeTruthy();
-    // The 插件 head with its tab 市场 active
+    // The standalone marketplace opens its Browse tab
     expect(
       screen
-        .getByRole("link", { name: new RegExp(`^${en.catalog.admin.tabs.market}`) })
+        .getByRole("link", { name: new RegExp(`^${en.platformCapability.market.browse}`) })
         .getAttribute("aria-current"),
     ).toBeTruthy();
     // object rows, not a table; no filter rail (the one radiogroup is the source scope)
@@ -4601,7 +4601,7 @@ describe("/admin/plugins and marketplace entries", () => {
     });
     await renderRouteWithCache(entriesPath(), lastStubRoutes());
     const link = await screen.findByRole("link", { name: en.catalog.admin.actions.sources });
-    expect(link.getAttribute("href")).toBe("/admin/plugins/sources");
+    expect(link.getAttribute("href")).toBe("/admin/marketplace/sources");
     expect(screen.queryByRole("link", { name: "Add marketplace source" })).toBeNull();
     expect(link.closest('[data-part="page-header"]')).toBeNull();
   });
@@ -6370,7 +6370,7 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     expect(tab(P.tabs.installed).getAttribute("href")).toBe("/admin/plugins");
     expect(tab(P.tabs.installed).getAttribute("aria-current")).toBeTruthy();
     expect(tab(P.tabs.installed).textContent).toMatch(/4/);
-    expect(tab(P.tabs.market).getAttribute("href")).toBe("/admin/plugins/market");
+    expect(tab(P.tabs.market).getAttribute("href")).toBe("/admin/marketplace");
     // pending items + pending requests
     expect(tab(P.tabs.pending).getAttribute("href")).toBe("/admin/plugins/pending");
     expect(tab(P.tabs.pending).textContent).toMatch(/2/);

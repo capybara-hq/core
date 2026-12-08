@@ -3,6 +3,7 @@
 import type { PageHeaderProps } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { usePagePath } from "../../../../components/shell/path";
+import { PLATFORM_MARKETPLACE_TABS } from "../../../../lib/capability-routes";
 
 export function useMarketplaceHead(activeTab: "browse" | "sources"): PageHeaderProps {
   const entry = useTranslations("capabilityEntry");
@@ -12,10 +13,7 @@ export function useMarketplaceHead(activeTab: "browse" | "sources"): PageHeaderP
   return {
     path,
     title,
-    tabs: [
-      { id: "browse", label: t("browse"), href: "/admin/marketplace" },
-      { id: "sources", label: t("sources"), href: "/admin/marketplace/sources" },
-    ],
+    tabs: PLATFORM_MARKETPLACE_TABS.map(({ id, href }) => ({ id, label: t(id), href })),
     activeTab,
   };
 }

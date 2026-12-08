@@ -6,6 +6,7 @@ import type { ComponentType, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import zh from "../messages/zh.json";
 import NewAgentPage from "../src/app/(app)/agents/new/page";
+import ModelsSettingsPage from "../src/app/(app)/capabilities/models/page";
 import ChannelDetailPage from "../src/app/(app)/channels/[id]/page";
 import NewChannelPage from "../src/app/(app)/channels/new/page";
 import ChannelsPage from "../src/app/(app)/channels/page";
@@ -22,7 +23,6 @@ import DeploymentExtensionPage from "../src/app/(app)/plugins/extensions/[name]/
 import PluginsPage from "../src/app/(app)/plugins/page";
 import OrgAuditPage from "../src/app/(app)/settings/audit/page";
 import MembersPage from "../src/app/(app)/settings/members/page";
-import ModelsSettingsPage from "../src/app/(app)/settings/models/page";
 import OrganizationPage from "../src/app/(app)/settings/organization/page";
 import SandboxPage from "../src/app/(app)/settings/sandbox/page";
 import TokensPage from "../src/app/(app)/settings/tokens/page";
@@ -204,8 +204,8 @@ const PAGES: [string, ComponentType | RoutePage, "member" | "admin", string][] =
     zh.roles.need.admin,
   ],
   [
-    "/settings/models",
-    route("/settings/models", () => ModelsSettingsPage({})),
+    "/capabilities/models",
+    route("/capabilities/models", () => ModelsSettingsPage({})),
     "admin",
     zh.roles.need.admin,
   ],

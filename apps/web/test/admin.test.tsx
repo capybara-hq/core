@@ -342,7 +342,7 @@ describe("/admin 概览（OverviewPage）", () => {
     const providers = box.getByRole("list", { name: o.groups.providers });
     expect(within(providers).getByText(o.problems.list_failed)).toBeTruthy();
     expect(within(providers).getByRole("link", { name: "model-openai" }).getAttribute("href")).toBe(
-      "/admin/models",
+      "/admin/capabilities/models",
     );
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
@@ -1508,7 +1508,7 @@ describe("/admin 概览（OverviewPage）", () => {
       expect(rows[3]?.[3]).toBe("0");
       const linkName = locale === "zh" ? "模型价格" : "Model prices";
       const link = within(box).getByRole("link", { name: linkName });
-      expect(link.getAttribute("href")).toBe("/admin/models");
+      expect(link.getAttribute("href")).toBe("/admin/capabilities/models");
       const total = fill(u.total, {
         runs: 812,
         tokens: formatCompact(21_700_000, locale),

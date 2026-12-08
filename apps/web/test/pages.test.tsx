@@ -223,13 +223,13 @@ describe("(app) 页面模板", () => {
   });
 
   it("a missing admin model provider links back to the models list", () => {
-    resetNavigation("/admin/models/missing-provider");
+    resetNavigation("/admin/capabilities/models/missing-provider");
     renderPage(<NotFound />, { locale: "zh" });
     const path = screen.getByRole("navigation", { name: "路径" });
     expect(path.textContent).toBe(`${zh.path.admin.root}/${zh.path.admin.models}/missing-provider`);
     expect(
       within(path).getByRole("link", { name: zh.path.admin.models }).getAttribute("href"),
-    ).toBe("/admin/models");
+    ).toBe("/admin/capabilities/models");
   });
 
   it("not-found keeps the personal settings scope and links to the translated parent page", () => {
@@ -246,7 +246,7 @@ describe("(app) 页面模板", () => {
     ["/account/notifications", `${zh.path.home.root}/${zh.connections.nav.notifications}`],
     ["/trajectories/c1", `acme/${zh.path.org.trajectories}/c1`],
     [
-      "/admin/plugins/market",
+      "/admin/marketplace",
       `${zh.path.admin.root}/${zh.path.admin.plugins}/${zh.path.admin.market}`,
     ],
   ])("the app error shows the localized path for %s with one failure title", (route, crumb) => {

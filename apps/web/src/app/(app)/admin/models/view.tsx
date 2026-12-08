@@ -1,10 +1,10 @@
 "use client";
 
 import {
+  Button,
   Callout,
   EmptyState,
   FormSection,
-  LinkButton,
   ListPage,
   LoadingFormSection,
   type PageHeaderProps,
@@ -23,7 +23,6 @@ import { usePurposeDrafts } from "../../../../components/PurposeEditor";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import {
   type AdminProvider,
-  isModelService,
   type ModelsTab,
   type PurposeTarget,
   type PurposeView,
@@ -112,7 +111,7 @@ function AdminModelsRead({
     activeTab: tab,
     description: t("admin.pageDescription"),
   };
-  if (!capability || tab === "purposes") {
+  {
     const reads = [models, purposes, extensions] as const;
     if (reads.some((r) => r.kind === "notFound")) return <NotFound />;
     for (const r of reads) if (r.kind === "error") return <ErrorFrame reset={r.retry} />;
@@ -211,13 +210,14 @@ function ModelsBody({
 
   return (
     <Frame header={header}>
-      {capability ? (
+      {extensions === undefined ? null : capability ? (
         <CapabilityModelServices
-          extensions={extensions?.extensions ?? []}
+          extensions={extensions.extensions}
+          drainSeconds={extensions.drainSeconds}
           providers={providers}
           orgId={orgId}
         />
-      ) : extensions === undefined ? null : (
+      ) : (
         <AdminModelServices
           extensions={extensions.extensions}
           providers={providers}
@@ -239,7 +239,7 @@ export type ModelsFrameProps = {
 function LegacyModelsFrame({ header, loading, actionRow, children }: ModelsFrameProps) {
   return (
     <ListPage
-      header={{ ...header, path: header.path }}
+      header={header}
       {...(loading ? { loading: { keep: true } } : {})}
       {...(actionRow === undefined ? {} : { actionRow })}
     >
@@ -248,11 +248,7 @@ function LegacyModelsFrame({ header, loading, actionRow, children }: ModelsFrame
   );
 }
 
-function CapabilityModelServices({
-  extensions,
-  providers,
-  orgId,
-}: Omit<ComponentProps<typeof AdminModelServices>, "drainSeconds">) {
+function CapabilityModelServices(props: ComponentProps<typeof AdminModelServices>) {
   const t = useTranslations("platformCapability");
   const ta = useTranslations("models.admin");
   const status = useTranslations("models.serviceStatus");
@@ -278,8 +274,8 @@ function CapabilityModelServices({
     );
   }
 
-  const modelOf = new Map(providers.map((provider) => [provider.plugin, provider]));
-  const extensionOf = new Map(extensions.map((extension) => [extension.name, extension]));
+  const modelOf = new Map(props.providers.map((provider) => [provider.plugin, provider]));
+  const extensionOf = new Map(props.extensions.map((extension) => [extension.name, extension]));
   const labels = read.data.providers.map(({ extension }) => {
     const known = extensionOf.get(extension);
     const model = modelOf.get(extension);
@@ -290,38 +286,53 @@ function CapabilityModelServices({
     };
   });
   return (
-    <ProvidersSection
-      point="model-provider"
-      providers={read.data.providers}
-      extensions={labels}
-      orgId={orgId}
-      emptyAction={<LinkButton href="/admin/marketplace">{ta("toMarket")}</LinkButton>}
-      details={({ extension }) => {
-        const model = modelOf.get(extension);
-        const known = extensionOf.get(extension);
-        if (model === undefined && (known === undefined || !isModelService(known))) return null;
-        const state =
-          model?.status === "error"
-            ? status("connectionFailed")
-            : model?.status === "org_configured"
-              ? status("orgConfigured")
-              : model === undefined
-                ? null
-                : status("modelCount", { count: model.models.length });
-        return (
-          <Stack direction="row" gap={8} align="center">
-            {state !== null && (
-              <Text variant="small" tone={model?.status === "error" ? "fail" : "muted"}>
-                {state}
-              </Text>
-            )}
-            {known !== undefined && (
-              <TextLink href={`/admin/capabilities/models/${encodeURIComponent(extension)}`}>
-                {t("modelDetails")}
-              </TextLink>
-            )}
-          </Stack>
-        );
+    <AdminModelServices
+      {...props}
+      providerSetup={{
+        registered: new Set(read.data.providers.map(({ extension }) => extension)),
+        render: (configure) => (
+          <ProvidersSection
+            point="model-provider"
+            providers={read.data.providers}
+            extensions={labels}
+            orgId={props.orgId}
+            details={({ extension }, label) => {
+              const model = modelOf.get(extension);
+              const known = extensionOf.get(extension);
+              const state =
+                model?.status === "error"
+                  ? status("connectionFailed")
+                  : model?.status === "org_configured"
+                    ? status("orgConfigured")
+                    : model === undefined
+                      ? null
+                      : status("modelCount", { count: model.models.length });
+              return (
+                <Stack direction="row" gap={8} align="center">
+                  {state !== null && (
+                    <Text variant="small" tone={model?.status === "error" ? "fail" : "muted"}>
+                      {state}
+                    </Text>
+                  )}
+                  {known !== undefined && (
+                    <TextLink href={`/admin/capabilities/models/${encodeURIComponent(extension)}`}>
+                      {t("modelDetails")}
+                    </TextLink>
+                  )}
+                  {known?.configurable && (
+                    <Button
+                      density="dense"
+                      aria-label={ta("setup.configureLabel", { plugin: label })}
+                      onClick={() => configure(extension)}
+                    >
+                      {ta("setup.configure")}
+                    </Button>
+                  )}
+                </Stack>
+              );
+            }}
+          />
+        ),
       }}
     />
   );

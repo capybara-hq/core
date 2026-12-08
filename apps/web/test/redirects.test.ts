@@ -115,6 +115,33 @@ describe("next.config redirects", () => {
     expect(existsSync(join(app, "admin/plugins/extensions/[name]/page.tsx"))).toBe(true);
   });
 
+  it("hands legacy capabilities and marketplace addresses over to the canonical pages", async () => {
+    const redirects = (await config.redirects()) as Redirect[];
+    for (const [source, target] of [
+      ["/admin/plugins/market", "/admin/marketplace"],
+      ["/admin/plugins/sources", "/admin/marketplace/sources"],
+      ["/admin/models", "/admin/capabilities/models"],
+      ["/admin/models/:plugin", "/admin/capabilities/models/:plugin"],
+      ["/settings/models", "/capabilities/models"],
+      ["/settings/models/:plugin", "/capabilities/models/:plugin"],
+    ]) {
+      expect(redirects).toContainEqual({ source, destination: target, permanent: false });
+      expect(redirects).toContainEqual({
+        source: `/:locale(zh|en)${source}`,
+        destination: `/:locale${target}`,
+        permanent: false,
+      });
+    }
+    const login = redirects.filter(({ source }) => source.endsWith("/admin/settings"));
+    expect(login).toHaveLength(2);
+    for (const redirect of login) {
+      expect(redirect).toMatchObject({
+        has: [{ type: "query", key: "tab", value: "login(?:-methods)?" }],
+        permanent: false,
+      });
+    }
+  });
+
   it("keeps the connector install redirect", async () => {
     const redirects = (await config.redirects()) as Redirect[];
     expect(redirects.some((r) => r.source === "/:locale(zh|en)/apps/new")).toBe(true);

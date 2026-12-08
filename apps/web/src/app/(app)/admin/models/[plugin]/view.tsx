@@ -15,7 +15,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { notFound } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
-import { type ComponentProps, type ComponentType, useState } from "react";
+import { useState } from "react";
 import { ErrorFrame } from "../../../../../components/ErrorFrame";
 import { useModelDisabling } from "../../../../../components/ModelDisabling";
 import { ModelServiceSheet } from "../../../../../components/ModelServiceSheet";
@@ -35,45 +35,16 @@ import { usePageQuery } from "../../../../../lib/query/page-query";
 import { useAdmin } from "../../../../../lib/query/workspace";
 import { ProviderModels } from "../ProviderModels";
 
-export default function AdminModelProviderView({
-  plugin,
-  capability = false,
-  frame: Frame = LegacyModelDetailFrame,
-}: {
-  plugin: string;
-  capability?: boolean;
-  frame?: ComponentType<ModelDetailFrameProps>;
-}) {
+export default function AdminModelProviderView({ plugin }: { plugin: string }) {
   const gate = useAdmin();
   if (gate.kind === "pending") return null;
   if (gate.kind === "noAccess") return <NoAccess need={gate.need} />;
-  return (
-    <ModelServiceDetail
-      key={plugin}
-      plugin={plugin}
-      orgId={gate.me.currentOrgId}
-      capability={capability}
-      frame={Frame}
-    />
-  );
+  return <ModelServiceDetail key={plugin} plugin={plugin} orgId={gate.me.currentOrgId} />;
 }
 
-function ModelServiceDetail({
-  plugin,
-  orgId,
-  capability,
-  frame: Frame,
-}: {
-  plugin: string;
-  orgId: string | null;
-  capability: boolean;
-  frame: ComponentType<ModelDetailFrameProps>;
-}) {
+function ModelServiceDetail({ plugin, orgId }: { plugin: string; orgId: string | null }) {
   const pw = usePathWord("admin");
-  const scope = usePagePath(
-    "admin",
-    pw("models", capability ? "/admin/capabilities/models" : "/admin/models"),
-  );
+  const scope = usePagePath("admin", pw("models", "/admin/capabilities/models"));
   const t = useTranslations("models");
   const lang = labelLocale(useLocale());
   const models = usePageQuery(adminModelsQuery());
@@ -86,7 +57,7 @@ function ModelServiceDetail({
   if (models.kind === "error") return <ErrorFrame reset={models.retry} />;
   if (extensions.kind === "loading" || models.kind === "loading") {
     return (
-      <Frame
+      <DetailPage
         header={{
           path: [...scope, { label: plugin }],
           title: "",
@@ -159,7 +130,7 @@ function ModelServiceDetail({
     }
   }
   return (
-    <Frame
+    <DetailPage
       header={{
         path: [...scope, { label: name }],
         title: name,
@@ -179,14 +150,8 @@ function ModelServiceDetail({
           onClose={() => setConfiguring(false)}
         />
       )}
-    </Frame>
+    </DetailPage>
   );
-}
-
-export type ModelDetailFrameProps = ComponentProps<typeof DetailPage>;
-
-function LegacyModelDetailFrame({ header, ...props }: ModelDetailFrameProps) {
-  return <DetailPage {...props} header={{ ...header, path: header.path }} />;
 }
 
 function ModelTables({

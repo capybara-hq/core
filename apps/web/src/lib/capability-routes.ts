@@ -15,6 +15,11 @@ export const PLATFORM_CAPABILITY_SECTIONS = [
   { id: "triggerSources", href: "/admin/capabilities/trigger-sources" },
 ] as const;
 
+export const PLATFORM_MARKETPLACE_TABS = [
+  { id: "browse", href: "/admin/marketplace" },
+  { id: "sources", href: "/admin/marketplace/sources" },
+] as const;
+
 export const ORG_CUSTOMIZE_RESOURCES = [
   { id: "marketplace", href: "/marketplace", min: "admin" },
   { id: "plugins", href: "/plugins", min: "member" },

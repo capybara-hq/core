@@ -226,17 +226,22 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
       [
         "功能",
         [
+          ["市场", "/admin/marketplace"],
           ["插件", "/admin/plugins"],
-          ["技能", "/admin/skills"],
+          ["扩展", "/admin/plugins/extensions"],
           ["智能体", "/admin/agents"],
+          ["技能", "/admin/skills"],
           ["连接器", "/admin/connectors"],
-          ["模型", "/admin/models"],
+          ["能力", "/admin/capabilities"],
         ],
       ],
       [
         "设置",
         [
           ["主题", "/admin/themes"],
+          ["推送", "/admin/push"],
+          ["存储", "/admin/storage"],
+          ["用量", "/admin/usage"],
           ["部署设置", "/admin/settings"],
         ],
       ],
@@ -246,7 +251,7 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
       {
         operations: "Operations",
         access: "Access",
-        capabilities: "Capabilities",
+        capabilities: "Functions",
         settings: "Settings",
       },
     ]);
@@ -278,11 +283,13 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
       string[],
     ][];
     expect(groups.find(([id]) => id === "capabilities")?.[1]).toEqual([
+      "市场",
       "插件",
-      "技能",
+      "扩展",
       "智能体",
+      "技能",
       "连接器",
-      "模型",
+      "能力",
       "看板 · acme",
       "看板 · beta",
     ]);
@@ -295,7 +302,11 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
     expect(activeAdminOf("/admin/agents/templates/a1", items)).toBe("agents");
     expect(activeAdminOf("/admin/connectors/templates", items)).toBe("connectors");
     expect(activeAdminOf("/admin/connectors/c1", items)).toBe("connectors");
-    expect(activeAdminOf("/admin/plugins/extensions/x", items)).toBe("plugins");
+    expect(activeAdminOf("/admin/plugins/extensions/x", items)).toBe("extensions");
+    expect(activeAdminOf("/admin/plugins/package-id", items)).toBe("plugins");
+    expect(activeAdminOf("/admin/marketplace/sources", items)).toBe("marketplace");
+    expect(activeAdminOf("/admin/capabilities/models/example", items)).toBe("capabilities");
+    expect(activeAdminOf("/admin/capabilities/web-tools", items)).toBe("capabilities");
     expect(activeAdminOf("/admin", items)).toBe("overview");
   });
 });
@@ -420,7 +431,6 @@ describe("org settings nav", () => {
       "appearance",
       "navigation",
       "members",
-      "models",
       "tokens",
       "shares",
       "audit",
@@ -582,14 +592,16 @@ describe("AppFrame contexts", () => {
   const renderFrame = () => renderShell(shellOf(ME));
 
   it("/admin/* renders the admin context: its items, the way back, no conversations", async () => {
-    resetNavigation("/admin/plugins/market");
+    resetNavigation("/admin/marketplace");
     renderFrame();
     expect(screen.getByText("page body")).toBeTruthy();
     const nav = screen.getByRole("navigation", { name: "主导航" });
     const plugins = within(nav).getByRole("link", { name: /^插件/ });
     expect(plugins.getAttribute("href")).toBe("/admin/plugins");
-    expect(plugins.getAttribute("aria-current")).toBe("page");
-    expect(within(nav).queryByRole("link", { name: /平台目录|^市场/ })).toBeNull();
+    expect(plugins.getAttribute("aria-current")).toBeNull();
+    const market = within(nav).getByRole("link", { name: "市场" });
+    expect(market.getAttribute("href")).toBe("/admin/marketplace");
+    expect(market.getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("link", { name: /~\/acme/ }).getAttribute("href")).toBe("/");
     expect(screen.queryByRole("region", { name: "会话" })).toBeNull();
   });

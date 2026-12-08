@@ -3,7 +3,7 @@ import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
-import OrgModelsView from "../src/app/(app)/settings/models/view";
+import OrgModelsView from "../src/app/(app)/capabilities/models/view";
 import type { OrgReadiness } from "../src/lib/agents";
 import type { Me } from "../src/lib/session";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
@@ -15,8 +15,8 @@ import { NOT_READY, renderFrame, shellOf } from "./support/shell";
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
 // Task 14 of the 2026-11-16 design review: one place to set up a model. The setup checklist, the
-// run row's fix entry and the models pages lead to /admin/models (super admins: deploy and configure
-// a model service) and /settings/models (org admins: turn a deployed one on in the org, or fill its
+// run row's fix entry and the models pages lead to /admin/capabilities/models (super admins: deploy and configure
+// a model service) and /capabilities/models (org admins: turn a deployed one on in the org, or fill its
 // config). Model providers are opt-in per org: readiness `org_fixable` while the platform offers one
 // this org has not switched on (or that waits for the org's config).
 
@@ -91,7 +91,7 @@ const CHAT = {
 };
 
 /**
- * The org's kernel for /settings/models: the extension list holds `exts`; turning one on answers it
+ * The org's kernel for /capabilities/models: the extension list holds `exts`; turning one on answers it
  * enabled and from then on the org's readiness, models and catalog have it.
  */
 function orgKernel(exts: Record<string, unknown>[], start: OrgReadiness = NOT_ENABLED) {
@@ -151,7 +151,7 @@ const gets = (calls: Call[], url: string) =>
   calls.filter((c) => c.method === "GET" && c.url === url).length;
 
 beforeEach(() => {
-  resetNavigation("/settings/models");
+  resetNavigation("/capabilities/models");
   window.history.replaceState(null, "", "/");
 });
 afterEach(() => {
@@ -170,14 +170,14 @@ describe("the opt-in provider case, end to end in the web app", () => {
     expect(step.getAttribute("data-state")).toBe("todo");
     expect(within(step).getByText(zh.chat.setup.model.enableDescription)).toBeTruthy();
     const go = within(step).getByRole("link", { name: zh.chat.setup.model.enableAction });
-    expect(go.getAttribute("href")).toBe("/settings/models");
+    expect(go.getAttribute("href")).toBe("/capabilities/models");
     // never the misleading "a super admin must set up a model service"
     expect(screen.queryByText(zh.setupLayout.model.needsDeploymentAdmin)).toBeNull();
     expect(screen.queryByText(zh.setupLayout.waitingDeployment)).toBeNull();
     home.unmount();
 
     // the step page in the setup frame: the warn line and the service with its switch
-    resetNavigation("/settings/models");
+    resetNavigation("/capabilities/models");
     renderFrame(shellOf(orgAdmin, { readiness: NOT_ENABLED }), <OrgModelsView />);
     expect(await screen.findByText(zh.models.org.providers.orgFixable)).toBeTruthy();
     const services = await screen.findByRole("list", { name: zh.models.org.providers.title });
@@ -217,13 +217,13 @@ describe("the opt-in provider case, end to end in the web app", () => {
     });
     expect(on.getAttribute("aria-checked")).toBe("true");
     expect(onRow.getByRole("link", { name: "Anthropic 模型" }).getAttribute("href")).toBe(
-      "/settings/models/anthropic",
+      "/capabilities/models/anthropic",
     );
   });
 
   it("enabling a service invalidates readiness, models, catalog and purposes", async () => {
     const { calls } = orgKernel([anthropic()]);
-    await renderRouteWithCache("/settings/models", lastStubRoutes(), {
+    await renderRouteWithCache("/capabilities/models", lastStubRoutes(), {
       me: orgAdmin,
       readiness: NOT_ENABLED,
     });
@@ -269,7 +269,7 @@ describe("setup steps for the model by role", () => {
   it("org_fixable: a super admin who owns the org turns it on in the org, not in the admin console", () => {
     renderFrame(shellOf(ME, { readiness: NOT_ENABLED }));
     const link = within(modelStep()).getByRole("link", { name: zh.chat.setup.model.enableAction });
-    expect(link.getAttribute("href")).toBe("/settings/models");
+    expect(link.getAttribute("href")).toBe("/capabilities/models");
   });
 
   it("org_fixable: a super admin who is a plain member waits like a member", () => {
@@ -285,7 +285,7 @@ describe("setup steps for the model by role", () => {
     expect(within(modelStep()).getByText(zh.setupLayout.model.waitingForOrgAdmin)).toBeTruthy();
   });
 
-  it("none: the super admin deploys one on /admin/models; an org admin waits for a super admin", () => {
+  it("none: the super admin deploys one on /admin/capabilities/models; an org admin waits for a super admin", () => {
     renderFrame(
       shellOf(ME, {
         readiness: {
@@ -298,7 +298,7 @@ describe("setup steps for the model by role", () => {
       }),
     );
     const link = within(modelStep()).getByRole("link", { name: zh.chat.setup.model.action });
-    expect(link.getAttribute("href")).toBe("/admin/models");
+    expect(link.getAttribute("href")).toBe("/admin/capabilities/models");
     expect(within(modelStep()).getByText(zh.chat.setup.model.description)).toBeTruthy();
     cleanup();
     renderFrame(
@@ -357,13 +357,13 @@ describe("setup steps while providers are on but give no model (no_models)", () 
     ) as HTMLElement;
   const problem = "DeepSeek 模型 列模型失败（密钥无效）";
 
-  it("a rejected platform key: not done; a super admin fixes it on /admin/models, the reason names the provider", () => {
+  it("a rejected platform key: not done; a super admin fixes it on /admin/capabilities/models, the reason names the provider", () => {
     renderFrame(shellOf(ME, { readiness: AUTH_FAILED(false) }));
     const step = modelStep();
     expect(step.getAttribute("data-state")).toBe("todo");
     expect(sidebarModel().getAttribute("data-state")).toBe("todo");
     const link = within(step).getByRole("link", { name: zh.chat.setup.model.fixAction });
-    expect(link.getAttribute("href")).toBe("/admin/models");
+    expect(link.getAttribute("href")).toBe("/admin/capabilities/models");
     expect(
       within(step).getByText(zh.chat.setup.model.noModelsAdminFix.replace("{problem}", problem)),
     ).toBeTruthy();
@@ -371,11 +371,11 @@ describe("setup steps while providers are on but give no model (no_models)", () 
     expect(screen.getAllByText(zh.setupLayout.agent.needsModel).length).toBeGreaterThan(0);
   });
 
-  it("a rejected key the org may replace with its own: the org admin fixes it on /settings/models", () => {
+  it("a rejected key the org may replace with its own: the org admin fixes it on /capabilities/models", () => {
     renderFrame(shellOf(orgAdmin, { readiness: AUTH_FAILED(true) }));
     const step = modelStep();
     const link = within(step).getByRole("link", { name: zh.chat.setup.model.fixAction });
-    expect(link.getAttribute("href")).toBe("/settings/models");
+    expect(link.getAttribute("href")).toBe("/capabilities/models");
     expect(
       within(step).getByText(zh.chat.setup.model.noModelsOrgFix.replace("{problem}", problem)),
     ).toBeTruthy();
@@ -441,7 +441,7 @@ describe("setup steps while providers are on but give no model (no_models)", () 
   });
 });
 
-describe("/settings/models: model services", () => {
+describe("/capabilities/models: model services", () => {
   it("joins service status by plugin and links only enabled services to their own details", async () => {
     const service = (plugin: string, enabled: boolean) =>
       anthropic({ plugin, enabled, displayName: null });
@@ -473,7 +473,7 @@ describe("/settings/models: model services", () => {
           ],
         }),
     });
-    const { navigate } = await renderRouteWithCache("/settings/models", lastStubRoutes());
+    const { navigate } = await renderRouteWithCache("/capabilities/models", lastStubRoutes());
     const list = await screen.findByRole("list", { name: en.models.org.providers.title });
     const row = (name: string) => within(within(list).getByText(name).closest("li") as HTMLElement);
     const alpha = row("alpha");
@@ -492,16 +492,16 @@ describe("/settings/models: model services", () => {
     expect(row("off").queryByRole("link")).toBeNull();
     expect(screen.queryByRole("table")).toBeNull();
     const href = alpha.getByRole("link", { name: "alpha" }).getAttribute("href");
-    expect(href).toBe("/settings/models/alpha");
-    resetNavigation("/settings/models/alpha");
-    await navigate("/settings/models/alpha");
+    expect(href).toBe("/capabilities/models/alpha");
+    resetNavigation("/capabilities/models/alpha");
+    await navigate("/capabilities/models/alpha");
     expect(screen.getByRole("table", { name: "alpha" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Claude X" })).toBeTruthy();
     expect(
       within(screen.getByRole("banner"))
         .getByRole("link", { name: en.path.org.models })
         .getAttribute("href"),
-    ).toBe("/settings/models");
+    ).toBe("/capabilities/models");
     expect(screen.queryByRole("columnheader", { name: en.models.admin.columns.input })).toBeNull();
   });
 
@@ -531,7 +531,7 @@ describe("/settings/models: model services", () => {
             ],
           }),
       });
-      await renderRouteWithCache("/settings/models/anthropic", lastStubRoutes(), {
+      await renderRouteWithCache("/capabilities/models/anthropic", lastStubRoutes(), {
         me: orgAdmin,
         readiness: NOT_ENABLED,
       });
@@ -571,7 +571,7 @@ describe("/settings/models: model services", () => {
 
   it("enables a previously disabled provider from its detail page", async () => {
     const { calls } = orgKernel([anthropic()]);
-    await renderRouteWithCache("/settings/models/anthropic", lastStubRoutes(), {
+    await renderRouteWithCache("/capabilities/models/anthropic", lastStubRoutes(), {
       me: orgAdmin,
       readiness: NOT_ENABLED,
     });
@@ -590,7 +590,7 @@ describe("/settings/models: model services", () => {
     async (plugin) => {
       orgKernel([anthropic({ plugin: "hidden", available: false }), SEARCH]);
       await expect(
-        renderRouteWithCache(`/settings/models/${plugin}`, lastStubRoutes()),
+        renderRouteWithCache(`/capabilities/models/${plugin}`, lastStubRoutes()),
       ).rejects.toThrow("NEXT_HTTP_ERROR_FALLBACK;404");
     },
   );
@@ -613,7 +613,7 @@ describe("/settings/models: model services", () => {
         pluginUsable: null,
       }),
     ]);
-    await renderRouteWithCache("/settings/models", lastStubRoutes(), {
+    await renderRouteWithCache("/capabilities/models", lastStubRoutes(), {
       me: orgAdmin,
       readiness: NOT_ENABLED,
     });
@@ -660,7 +660,7 @@ describe("/settings/models: model services", () => {
           details: [{ plugin: "memory" }],
         },
       });
-    await renderRouteWithCache("/settings/models", routes, {
+    await renderRouteWithCache("/capabilities/models", routes, {
       me: orgAdmin,
       readiness: NOT_ENABLED,
     });
@@ -695,7 +695,7 @@ describe("/settings/models: model services", () => {
       unusableProviders: [],
       agents: 0,
     });
-    await renderRouteWithCache("/settings/models", lastStubRoutes(), {
+    await renderRouteWithCache("/capabilities/models", lastStubRoutes(), {
       me: orgAdmin,
       readiness: {
         ...NOT_READY,
@@ -725,7 +725,7 @@ describe("/settings/models: model services", () => {
 
   it("links a super admin to platform settings for an unavailable service", async () => {
     orgKernel([anthropic({ available: false, reason: "needs_deployment_config" })]);
-    await renderRouteWithCache("/settings/models", lastStubRoutes());
+    await renderRouteWithCache("/capabilities/models", lastStubRoutes());
     const services = await screen.findByRole("list", { name: en.models.org.providers.title });
     expect(
       within(services).getByRole("link", { name: en.extensions.openAdmin }).getAttribute("href"),
@@ -750,7 +750,7 @@ describe("/settings/models: model services", () => {
       "PUT /api/v1/orgs/o1/extensions/anthropic": () =>
         json(200, { extension: { ...on, enabled: false } }),
     });
-    await renderRouteWithCache("/settings/models", lastStubRoutes(), {
+    await renderRouteWithCache("/capabilities/models", lastStubRoutes(), {
       me: orgAdmin,
       readiness: MODEL_READY,
     });
@@ -779,7 +779,7 @@ describe("/settings/models: model services", () => {
 
   it("switching a service on needs no confirmation", async () => {
     const { calls } = orgKernel([anthropic({ pluginUsable: true })], MODEL_READY);
-    await renderRouteWithCache("/settings/models", lastStubRoutes(), {
+    await renderRouteWithCache("/capabilities/models", lastStubRoutes(), {
       me: orgAdmin,
       readiness: MODEL_READY,
     });
@@ -811,7 +811,7 @@ describe("/settings/models: model services", () => {
       ],
       MODEL_READY,
     );
-    await renderRouteWithCache("/settings/models", lastStubRoutes(), {
+    await renderRouteWithCache("/capabilities/models", lastStubRoutes(), {
       me: orgAdmin,
       readiness: MODEL_READY,
     });
@@ -825,7 +825,7 @@ describe("/settings/models: model services", () => {
 
   it("no link to the Plugins page when every offered service is installed", async () => {
     orgKernel([anthropic({ pluginUsable: true })], MODEL_READY);
-    await renderRouteWithCache("/settings/models", lastStubRoutes(), {
+    await renderRouteWithCache("/capabilities/models", lastStubRoutes(), {
       me: orgAdmin,
       readiness: MODEL_READY,
     });
@@ -835,7 +835,7 @@ describe("/settings/models: model services", () => {
 
   it("only uninstalled services offered: the empty state links to the Plugins page", async () => {
     orgKernel([anthropic({ pluginUsable: false })], NOT_ENABLED);
-    await renderRouteWithCache("/settings/models", lastStubRoutes(), { me: orgAdmin });
+    await renderRouteWithCache("/capabilities/models", lastStubRoutes(), { me: orgAdmin });
     expect(await screen.findByText(en.models.org.noInstalledProviders)).toBeTruthy();
     expect(screen.getByRole("link", { name: en.models.org.toPlugins }).getAttribute("href")).toBe(
       "/plugins",
@@ -847,7 +847,7 @@ describe("/settings/models: model services", () => {
     ["a service the org may not switch", { switchable: false }],
   ])("%s on in the org: its state on a disabled switch", async (_what, over) => {
     orgKernel([anthropic({ enabled: true, ...over })], MODEL_READY);
-    await renderRouteWithCache("/settings/models", lastStubRoutes(), {
+    await renderRouteWithCache("/capabilities/models", lastStubRoutes(), {
       me: orgAdmin,
       readiness: MODEL_READY,
     });
@@ -871,7 +871,7 @@ describe("/settings/models: model services", () => {
         unusableProviders: [],
         agents: 0,
       });
-      await renderRouteWithCache("/settings/models", lastStubRoutes(), {
+      await renderRouteWithCache("/capabilities/models", lastStubRoutes(), {
         me,
         readiness: {
           ...NOT_READY,
@@ -883,13 +883,13 @@ describe("/settings/models: model services", () => {
       });
       expect(await screen.findByText(en.models.org.noProviders)).toBeTruthy();
       const to = screen.queryByRole("link", { name: en.models.org.toAdminModels });
-      expect(to?.getAttribute("href") ?? null).toBe(link ? "/admin/models" : null);
+      expect(to?.getAttribute("href") ?? null).toBe(link ? "/admin/capabilities/models" : null);
       expect(screen.queryByRole("list", { name: en.models.org.providers.title })).toBeNull();
     },
   );
 });
 
-describe("/admin/models: 模型服务", () => {
+describe("/admin/capabilities/models: 模型服务", () => {
   const SHA = "a".repeat(64);
   const deployed = (over: Record<string, unknown> = {}) => ({
     name: "anthropic",
@@ -937,6 +937,8 @@ describe("/admin/models: 模型服务", () => {
 
   function adminKernel(extensions: unknown[], items: unknown[]) {
     return stubApi({
+      "GET /api/v1/admin/capability-availability/model-provider": () =>
+        json(200, { providers: [] }),
       "GET /api/v1/admin/models": () => json(200, { providers: [], prices: [], currency: "EUR" }),
       "GET /api/v1/admin/model-purposes": () => json(200, { purposes: [] }),
       "GET /api/v1/admin/extensions": () => json(200, { extensions, drainSeconds: 30 }),
@@ -961,7 +963,7 @@ describe("/admin/models: 模型服务", () => {
     });
   }
 
-  beforeEach(() => resetNavigation("/admin/models"));
+  beforeEach(() => resetNavigation("/admin/capabilities/models"));
 
   it("links installed services to details and keeps their configure and marketplace install actions", async () => {
     const calls = adminKernel(
@@ -976,14 +978,14 @@ describe("/admin/models: 模型服务", () => {
         entry("old", ["provides:model-provider@1"], { compatible: false }),
       ],
     );
-    await renderRouteWithCache("/admin/models", lastStubRoutes());
+    await renderRouteWithCache("/admin/capabilities/models", lastStubRoutes());
     const list = await screen.findByRole("list", { name: en.models.admin.setup.title });
     const titles = [...list.querySelectorAll(".cb-item-list-title")].map((e) => e.textContent);
     expect(titles).toEqual(["Anthropic models", "openai"]);
     const anthropicRow = within(list).getByText("Anthropic models").closest("li") as HTMLElement;
     expect(
       within(anthropicRow).getByRole("link", { name: "Anthropic models" }).getAttribute("href"),
-    ).toBe("/admin/models/anthropic");
+    ).toBe("/admin/capabilities/models/anthropic");
     expect(within(anthropicRow).getByText(en.admin.extensions.status.pending_config)).toBeTruthy();
     const user = userEvent.setup();
     await user.click(
@@ -1016,7 +1018,7 @@ describe("/admin/models: 模型服务", () => {
       desired: { version: "0.1.0", sha256: SHA, state: "disabled" },
     });
     adminKernel([disabled], []);
-    await renderRouteWithCache("/admin/models", lastStubRoutes());
+    await renderRouteWithCache("/admin/capabilities/models", lastStubRoutes());
     const calls = stubApi({
       ...lastStubRoutes(),
       "POST /api/v1/admin/extensions/anthropic/enable": () =>
@@ -1037,7 +1039,7 @@ describe("/admin/models: 模型服务", () => {
     // an enabled service has no such button
     cleanup();
     adminKernel([deployed({ status: "enabled" })], []);
-    await renderRouteWithCache("/admin/models", lastStubRoutes());
+    await renderRouteWithCache("/admin/capabilities/models", lastStubRoutes());
     const again = await screen.findByRole("list", { name: en.models.admin.setup.title });
     expect(
       within(again).queryByRole("button", {
@@ -1048,9 +1050,9 @@ describe("/admin/models: 模型服务", () => {
 
   it("no model service anywhere: the list's empty state links to the marketplace", async () => {
     adminKernel([], [entry("lark", ["provides:channel@1"])]);
-    await renderRouteWithCache("/admin/models", lastStubRoutes());
+    await renderRouteWithCache("/admin/capabilities/models", lastStubRoutes());
     expect(await screen.findByText(en.models.admin.noProviders)).toBeTruthy();
     const links = screen.getAllByRole("link", { name: en.models.admin.toMarket });
-    expect(links.map((l) => l.getAttribute("href"))).toEqual(["/admin/plugins/market"]);
+    expect(links.map((l) => l.getAttribute("href"))).toEqual(["/admin/marketplace"]);
   });
 });

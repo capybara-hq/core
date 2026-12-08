@@ -77,11 +77,11 @@ const waitOf = (who: "orgAdmin" | "superAdmin", v: ModelConfigViewer): ModelWait
 
 /**
  * The model step and where it is fixed ({@link modelConfigHref}, the run row's rule too):
- * `/admin/models` while only the platform can help (super admins), `/settings/models` while the org
+ * `/admin/capabilities/models` while only the platform can help (super admins), `/capabilities/models` while the org
  * can fix it itself (`org_fixable`: a provider the platform offers is off here or waits for the
  * org's config; org admins, a super admin who is not one of them waits like a member). A done step
- * links to the org's models page (`/settings/models`) for org admins—even when they are also super
- * admins, since this checklist belongs to the org workspace—else `/admin/models` for a super admin
+ * links to the org's models page (`/capabilities/models`) for org admins—even when they are also super
+ * admins, since this checklist belongs to the org workspace—else `/admin/capabilities/models` for a super admin
  * who is not an org admin, or no link for other members. `no_models` (providers on, none gives a
  * model) is not done: it leads where {@link noModelsHref} says, else waits with `problem` (which
  * provider and why) before who it waits for.
@@ -94,7 +94,11 @@ function modelStep(
   problem: string | null,
 ): SetupStep {
   const base = { id: "model", label: t("steps.model") };
-  const own = v.orgAdmin ? "/settings/models" : v.superAdmin ? "/admin/models" : undefined;
+  const own = v.orgAdmin
+    ? "/capabilities/models"
+    : v.superAdmin
+      ? "/admin/capabilities/models"
+      : undefined;
   if (r.modelProvider === "ready")
     return { ...base, state: "done", ...(own !== undefined ? { href: own } : {}) };
   if (r.modelProvider === "no_models") {
@@ -153,9 +157,9 @@ export function isOnboardingDestination(pathname: string): boolean {
 /**
  * The setup sidebar's steps (web-SSR spec §4), by what the viewer may do (cosmetic; the kernel
  * decides). The model: when only the platform can help, a super admin deploys and configures a
- * provider on `/admin/models` and everyone else waits (an org admin for a super admin); when the
+ * provider on `/admin/capabilities/models` and everyone else waits (an org admin for a super admin); when the
  * platform offers one the org can switch on or configure (`org_fixable`), the org's admins do it
- * on `/settings/models` and the others wait for them. The agent: members and up create it once a
+ * on `/capabilities/models` and the others wait for them. The agent: members and up create it once a
  * model exists, guests wait for an admin. Optional steps cover organization setup for its admins
  * and personal setup for members.
  */
@@ -229,9 +233,9 @@ function noModelsDescription(
 ): string {
   const href = noModelsHref(r, v);
   const key =
-    href === "/settings/models"
+    href === "/capabilities/models"
       ? "noModelsOrgFix"
-      : href === "/admin/models"
+      : href === "/admin/capabilities/models"
         ? "noModelsAdminFix"
         : noModelsWaitsFor(r) === "orgAdmin"
           ? "noModelsAskOrgAdmin"
