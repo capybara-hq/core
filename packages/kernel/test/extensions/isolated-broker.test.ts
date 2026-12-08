@@ -9,6 +9,7 @@ import type { ExtensionEffects } from "../../src/ctx/durable-effects.service.js"
 import { createScopedSecrets } from "../../src/ctx/secrets.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
+import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { currentScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
@@ -53,6 +54,7 @@ const ctx = {
 } as unknown as KernelExtensionContext;
 const org: Invocation = { mode: "org", orgId: "org-a" };
 let broker: ReturnType<typeof createIsolatedBroker>;
+const observer = new IsolationObserver("isolated-fixture", "test", () => "other");
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -61,6 +63,7 @@ beforeEach(() => {
   logs.length = 0;
   broker = createIsolatedBroker({
     ctx,
+    observer,
     plugin: "isolated-fixture",
     current: allow,
     network,
@@ -506,12 +509,26 @@ it("requires organization-scoped write authority without revealing the stored va
   expect(logs.join("")).not.toContain(setArgs[2]);
 });
 
-it("suppresses free-form logs only for isolated search", async () => {
-  const query = "private web query canary";
-  await broker("broker.log.warn", [query], { ...org, privateSearch: true }, current.signal);
-  await broker("broker.log.warn", ["ordinary plugin event"], org, current.signal);
-  expect(logs.join("")).not.toContain(query);
-  expect(logs.join("")).toContain("ordinary plugin event");
+it("counts suppressed search logs and still logs ordinary plugin events", async () => {
+  const suppressed = vi.spyOn(observer, "searchLogSuppressed");
+  try {
+    const query = "private web query canary";
+    const search = { ...org, role: "worker" as const, privateSearch: true };
+    await broker("broker.log.warn", [query], search, current.signal);
+    await broker("broker.log.error", [query], search, current.signal);
+    await broker("broker.log.warn", ["ordinary plugin event"], org, current.signal);
+    expect(suppressed).toHaveBeenCalledTimes(2);
+    expect(suppressed).toHaveBeenCalledWith({
+      laneClass: "standard",
+      orgId: "org-a",
+      role: "worker",
+      mode: "org",
+    });
+    expect(logs.join("")).not.toContain(query);
+    expect(logs.join("")).toContain("ordinary plugin event");
+  } finally {
+    suppressed.mockRestore();
+  }
 });
 
 it("denies egress during a provider configuration probe", async () => {

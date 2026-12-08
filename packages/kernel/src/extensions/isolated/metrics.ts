@@ -98,6 +98,7 @@ interface Instruments {
   startFailures: Counter;
   coldWait: Counter;
   rejections: Counter;
+  searchLogsSuppressed: Counter;
   streams: UpDownCounter;
   streamFrames: Counter;
   lanes: ObservableGauge;
@@ -143,6 +144,10 @@ function create(meter: Meter): Instruments {
       unit: "{call}",
       description:
         "Isolated calls refused as overloaded before they reached a lane, and broker callbacks refused by a lane's budget or in-flight limit, by reason",
+    }),
+    searchLogsSuppressed: meter.createCounter("capybara.isolation.search_logs_suppressed", {
+      unit: "{log}",
+      description: "Plugin log calls suppressed during isolated web search",
     }),
     streams: meter.createUpDownCounter("capybara.isolation.streams", {
       unit: "{stream}",
@@ -399,6 +404,10 @@ export class IsolationObserver {
 
   rejected(call: CallLabels, reason: RejectionReason): void {
     instruments().rejections.add(1, { ...this.labels(call), reason });
+  }
+
+  searchLogSuppressed(call: CallLabels): void {
+    instruments().searchLogsSuppressed.add(1, this.labels(call));
   }
 
   streamOpened(call: CallLabels, kind: StreamKind): void {
