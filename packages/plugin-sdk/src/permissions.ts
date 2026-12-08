@@ -6,6 +6,7 @@ import { DEVICE_PROVIDER_EXTENSION_POINT, DEVICE_SERVICE_NAME_RE } from "./devic
 import { DIAL_IN_PROTOCOL_RE } from "./dial-in.js";
 import { POLICY_HOOKS, type PolicyHook } from "./hooks.js";
 import { HTTP_ACCESS, type HttpPermission } from "./http-access.js";
+import { type IdentityPolicy, identityPolicySchema } from "./identity.js";
 import { PRIVATE_ENDPOINT_ALIAS_RE, PRIVATE_ENDPOINT_DECLARATIONS_MAX } from "./net.js";
 import {
   normalizePermissionDeclarations,
@@ -51,6 +52,8 @@ export interface ExtensionPermissions {
    * (`net.privateEndpoints.<alias>` with this plugin in its `plugins`). One reviewed key per alias.
    */
   net?: { privateEndpoints: { alias: string; purpose: PermissionPurpose }[] };
+  /** Reviewed policy for the identity-source OAuth exchange. */
+  identityPolicy?: IdentityPolicy;
   /** Writes encrypted org secrets to the extension namespace. */
   secrets?: boolean;
   /** Named org secrets the broker may use at one reviewed destination. */
@@ -239,6 +242,7 @@ export const PERMISSION_DECLARATION_KEYS = [
   "secretReferences",
   "credentialPlacements",
   "pushDelivery",
+  "identityPolicy",
   "secretsRawRead",
   "http",
   "tools",
@@ -428,6 +432,14 @@ function validateNormalizedPermissions(
     }
   }
   if (p.net !== undefined) errs.push(...privateEndpointErrors(p.net));
+  if (p.identityPolicy !== undefined) {
+    if (!identityPolicySchema.safeParse(p.identityPolicy).success) {
+      errs.push("permissions.identityPolicy must be a valid reviewed identity policy");
+    }
+    if (!provides.includes("identity-source@1")) {
+      errs.push("permissions.identityPolicy requires providing identity-source@1");
+    }
+  }
   for (const field of ["secretReferences", "secretsRawRead"] as const) {
     if (p[field] !== undefined) errs.push(...scopedSecretErrors(field, p[field]));
   }

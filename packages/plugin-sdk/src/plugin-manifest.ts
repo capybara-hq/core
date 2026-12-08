@@ -14,6 +14,7 @@ import {
   type ExtensionDefinition,
 } from "./define-extension.js";
 import { GitSourceSchema } from "./git-hosts.js";
+import { identityPolicySchema } from "./identity.js";
 import { PRIVATE_ENDPOINT_ALIAS_RE, PRIVATE_ENDPOINT_DECLARATIONS_MAX } from "./net.js";
 import { extensionPointRefs } from "./permission-declarations.js";
 import { PERMISSION_PURPOSE_MAX_CHARS } from "./permissions.js";
@@ -297,6 +298,7 @@ const staticExtensionManifest = z.strictObject({
     silentTools: z.array(silentTool).optional(),
     pushDelivery: pushDeliveryEndpointsSchema.optional(),
     credentialPlacements: credentialPlacementsSchema.optional(),
+    identityPolicy: identityPolicySchema.optional(),
     secretReferences: z
       .array(
         z.strictObject({

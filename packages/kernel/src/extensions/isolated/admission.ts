@@ -256,6 +256,8 @@ export interface IsolatedSectionGrant {
    * (plan task 1.3b; the one divergence the execution-realm parity test records).
    */
   browserFullAccess?: boolean;
+  /** Exercises the identity adapter without changing production placement before 2.5a. */
+  identitySourceFixture?: true;
 }
 
 /**
@@ -270,7 +272,22 @@ export function assertIsolatedSection(
 ): void {
   const { manifest, client } = section;
   const permissions = manifest.permissions;
-  const isolatedPoint = (point: string) => ISOLATED_EXTENSION_POINTS.includes(point);
+  const identitySource = extensionPointRefs(manifest.provides).includes("identity-source@1");
+  const isolatedPoint = (point: string) =>
+    ISOLATED_EXTENSION_POINTS.includes(point) ||
+    (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource);
+  // This slice admits identity-only revisions so another callback cannot request raw config.
+  if (
+    identitySource &&
+    (!permissions?.identityPolicy ||
+      manifest.provides.length !== 1 ||
+      manifest.ui?.length ||
+      Object.keys(permissions).some((key) => key !== "identityPolicy" && key !== "net"))
+  ) {
+    throw new Error(
+      "Isolated identity sources require a reviewed policy and only network permissions",
+    );
+  }
   const inPage = grant.browserFullAccess === true;
   if (
     (!inPage && (client !== undefined || permissions?.client)) ||

@@ -19,6 +19,7 @@ import { credentialResponseSignals, type KernelNetCredential } from "../../ctx/n
 import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
 import { ISOLATED_MODEL_RESULT_BYTES } from "./child-protocol.js";
 import { pullPreview } from "./codecs/file-preview.js";
+import { consumeIdentityExchange } from "./codecs/identity-source.js";
 import type { CodecScope } from "./codecs/index.js";
 import type { ConfigCredentialBroker } from "./credential-broker.js";
 import type { BrokerCall, Invocation } from "./lanes.js";
@@ -819,6 +820,15 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
             .slice(0, LOG_MESSAGE_MAX),
         });
         return;
+      }
+      if (name === "net.exchangeIdentity") {
+        if (args.length !== 1 || org !== undefined || scope.mode !== "deployment" || !scope.codec) {
+          return refuse();
+        }
+        const operation = consumeIdentityExchange(scope.codec, args[0]);
+        const result = await operation.run(AbortSignal.any([signal, scope.codec.signal]));
+        if (!isCurrent(signal)) return refuse();
+        return result;
       }
       if (scope.mode === "setupCheck") {
         if (name !== "net.probe" || args.length !== 1) return refuse();

@@ -1,3 +1,4 @@
+import type { IdentityExchangeReference, IdentityExchangeResult } from "./identity.js";
 import type { SecretReference } from "./secret-reference.js";
 
 /**
@@ -64,6 +65,8 @@ export function isNetDeniedError(e: unknown): e is NetDeniedError {
  * it: a plugin that calls it raises its manifest's minimum `sdk` to the SDK release that added it.
  */
 export interface ExtensionNet {
+  /** Redeems the current isolated identity callback's approved OAuth transaction. */
+  exchangeIdentity?(exchange: IdentityExchangeReference): Promise<IdentityExchangeResult>;
   /**
    * The global `fetch` signature with the kernel's network rules applied: https only, except plain
    * http to an origin `http://host:port` a super admin allowed for `opts.orgId`, and to loopback

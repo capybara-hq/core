@@ -2,15 +2,25 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  configJsonSchema,
   type Directory,
+  type ExtensionPointRef,
+  type IdentitySource,
+  identityPolicySchema,
   type PluginExtensionSection,
   type SetupCheckDefinition,
+  secret,
+  staticManifestOf,
   staticPermissionDeclarations,
   type ToolHandler,
   type ToolSpec,
   type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
+import type { Redis } from "ioredis";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { beforeEach, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { KernelConfigSchema } from "../../src/config/schema.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import type { ExtensionDbCredentials } from "../../src/db/extension-db-pool.js";
 import { isolatedConfigFingerprint } from "../../src/extensions/effective-config.js";
@@ -28,6 +38,10 @@ import type {
 import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
+import { ExternalIdentities } from "../../src/identity/external.js";
+import { LoginSourcesService } from "../../src/identity/login-sources.js";
+import type { SessionStepUp } from "../../src/identity/session-step-up.js";
+import { SsoFlow } from "../../src/identity/sso.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { withJobContext, withLogContext } from "../../src/log-context.js";
@@ -119,7 +133,13 @@ async function fixture(
   credentials?: ExtensionDbCredentials,
   authorize?: () => Promise<IsolatedInvocationGrant | undefined>,
   readOrgAdmissionPolicy?: (orgId: string) => Promise<OrgAdmissionPolicy | undefined>,
+  identity?: {
+    section: PluginExtensionSection;
+    context: Pick<KernelExtensionContext, "net" | "identityExchangeGrant">;
+    network: (url: URL) => Promise<boolean>;
+  },
 ) {
+  const reviewedSection = identity?.section ?? section;
   let current = true;
   let handler: ToolHandler | undefined;
   let registered: ToolSpec | undefined;
@@ -127,6 +147,7 @@ async function fixture(
   let queue: ((data: unknown) => unknown) | undefined;
   const providers = new Map<string, unknown>();
   let source: TriggerSourceWithDeadline | undefined;
+  let identitySource: IdentitySource | undefined;
   const logs: string[] = [];
   const effective = vi.fn(async () => ({ ok: true as const, config: { token: "config-sek" } }));
   const ctx = {
@@ -149,22 +170,26 @@ async function fixture(
         queue = run;
       },
     },
-    provide(point: string, impl: TriggerSourceWithDeadline) {
+    provide(point: string, impl: TriggerSourceWithDeadline | IdentitySource) {
       providers.set(point, impl);
-      source = impl;
+      if (point === "identity-source@1") identitySource = impl as IdentitySource;
+      else source = impl as TriggerSourceWithDeadline;
     },
+    ...identity?.context,
   } as unknown as KernelExtensionContext;
   const adapter = await isolatedRevision({
     manifest: {
-      name: section.manifest.name,
-      version: section.manifest.version,
-      sdk: section.manifest.sdk,
-      provides: [],
-      permissions: staticPermissionDeclarations(section.manifest).permissions,
+      name: reviewedSection.manifest.name,
+      version: reviewedSection.manifest.version,
+      sdk: reviewedSection.manifest.sdk,
+      provides: staticPermissionDeclarations(reviewedSection.manifest)
+        .provides as ExtensionPointRef[],
+      permissions: staticPermissionDeclarations(reviewedSection.manifest).permissions,
       setup() {},
     },
     revision: "reviewed-digest",
-    section,
+    section: reviewedSection,
+    ...(identity && { grant: { identitySourceFixture: true } }),
     identity: {
       login: "extension_login",
       url: "postgresql://extension_login:dedicated-password@localhost/db",
@@ -193,7 +218,7 @@ async function fixture(
     broker: {
       plugin: "isolated",
       current: () => current,
-      network: async () => false,
+      network: identity?.network ?? (async () => false),
       effects: () => {
         throw new Error("No effects available");
       },
@@ -214,6 +239,7 @@ async function fixture(
     queue: () => withOrgScope("org-a", () => queue?.({ job: "id" })),
     source: () => source,
     providers,
+    identitySource: () => identitySource,
     setupCheck: () =>
       setupCheck?.run({
         orgId: null,
@@ -799,5 +825,502 @@ it("dispatches isolated search with the caller's absolute deadline and suppresse
     );
   } finally {
     await adapter.dispose();
+  }
+});
+
+const authorizeVariants = {
+  origin: (url: URL) => {
+    url.hostname = "elsewhere.example";
+  },
+  path: (url: URL) => {
+    url.pathname = "/unreviewed";
+  },
+  http: (url: URL) => {
+    url.protocol = "http:";
+  },
+  extraParameter: (url: URL) => {
+    url.searchParams.set("extra", "unreviewed");
+  },
+  missingState: (url: URL) => {
+    url.searchParams.delete("state");
+  },
+  missingNonce: (url: URL) => {
+    url.searchParams.delete("nonce");
+  },
+  missingChallenge: (url: URL) => {
+    url.searchParams.delete("code_challenge");
+  },
+  wrongClient: (url: URL) => {
+    url.searchParams.set("client_id", "another");
+  },
+  tooLong: (url: URL) => {
+    url.searchParams.set("state", "a".repeat(8192));
+  },
+  hash: (url: URL) => {
+    url.hash = "unreviewed";
+  },
+  userinfo: (url: URL) => {
+    url.username = "unreviewed";
+  },
+};
+const oidcCases = [
+  "missingNonce",
+  "consumer",
+  "stringEmailVerified",
+  "missingEmailVerified",
+  "missingKid",
+  "disallowedAlgorithm",
+  "expired",
+  "wrongAzp",
+  "jwksNetworkDenied",
+];
+const unverifiedEmailCases = ["consumer", "stringEmailVerified", "missingEmailVerified"];
+const exchangeErrors = ["exchangeFailure", "exchangeRedirect", "exchangeOversize"];
+
+it.each([
+  "success",
+  "revisionChanged",
+  "configChanged",
+  "wrongTenant",
+  "disallowedTenant",
+  "revokedDuringExchange",
+  "revokedBeforeEvidence",
+  "exchangeNetworkDenied",
+  "profileNetworkDenied",
+  ...exchangeErrors,
+  ...Object.keys(authorizeVariants),
+  ...oidcCases.filter((kind) => kind !== "missingNonce"),
+])("enforces isolated SSO for %s", async (scenario) => {
+  const root = await mkdtemp(join(tmpdir(), "cap-isolated-identity-"));
+  const key = "host-client-secret";
+  const issuer = "https://identity.example";
+  const oidc = oidcCases.includes(scenario);
+  const rsa = oidc ? await generateKeyPair("RS256") : undefined;
+  const jwksUrl = `${issuer}/jwks`;
+  const profileUrl = `${issuer}/profile`;
+  let nonce = "";
+  const policy = identityPolicySchema.parse({
+    label: { en: "Identity", zh: "身份" },
+    tenant: { label: { en: "Tenant", zh: "租户" }, neverTrusted: ["consumer"] },
+    ...(scenario === "disallowedTenant" && { allowedTenantsField: "allowed" }),
+    authorizeUrl: "https://identity.example/authorize",
+    tokenUrl: "https://identity.example/token",
+    body: "json",
+    clientIdField: "clientId",
+    clientSecretField: "secret",
+    publicFields: ["forge"],
+    pkce: true,
+    purpose: { en: "Verify sign-in.", zh: "验证登录。" },
+    verification: oidc
+      ? { kind: "oidc", issuers: [issuer], jwksUrl, algorithms: ["RS256"], requiredClaims: [] }
+      : {
+          kind: "profile",
+          profileUrl,
+          envelope: "data",
+          expectedTenantField: "tenant",
+          requiredClaims: ["id", "tenant"],
+        },
+    mapping: oidc
+      ? {
+          subject: "sub",
+          tenant: { kind: "claim", field: "hd", fallback: "consumer" },
+          email: "email",
+          emailVerified: "email_verified",
+        }
+      : { subject: "id", tenant: { kind: "claim", field: "tenant" } },
+  });
+  const platform = { platformOnly: true, description: "Fixture" };
+  const schema = z.object({
+    clientId: z.string().meta(platform),
+    secret: secret(z.string()).meta({ ...platform, secret: true }),
+    tenant: z.string().meta(platform),
+    forge: z.boolean().meta(platform),
+    allowed: z.array(z.string()).meta(platform),
+  });
+  const manifest = {
+    name: "isolated",
+    version: "1.0.0",
+    sdk: "*",
+    provides: ["identity-source@1" as const],
+    permissions: { identityPolicy: policy },
+    config: { deployment: schema },
+    setup() {},
+  };
+  const config = {
+    clientId: "client",
+    secret: key,
+    tenant: "team",
+    forge: false,
+    allowed: ["other"],
+  };
+  const expectedToken = "host-access-token";
+  const recordedVerifiers: string[] = [];
+  const grant = new AbortController();
+  const network = vi.fn(
+    async (url: URL) =>
+      !(
+        (scenario === "exchangeNetworkDenied" && url.href === policy.tokenUrl) ||
+        (scenario === "profileNetworkDenied" && url.href === profileUrl) ||
+        (scenario === "jwksNetworkDenied" && url.href === jwksUrl)
+      ),
+  );
+  const request = vi.fn<KernelExtensionContext["net"]["fetch"]>(async (destination, init) => {
+    if (destination === policy.tokenUrl) {
+      expect(init?.redirect).toBe("error");
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      expect(body).toMatchObject({ code: "host-code", client_secret: key });
+      expect(body.code_verifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      recordedVerifiers.push(String(body.code_verifier));
+      if (scenario === "revokedDuringExchange") grant.abort();
+      if (scenario === "exchangeFailure") return new Response(key, { status: 502 });
+      if (scenario === "exchangeRedirect")
+        return new Response(key, {
+          status: 302,
+          headers: { location: `${issuer}/unreviewed` },
+        });
+      if (scenario === "exchangeOversize") return new Response(key.repeat(8_192));
+      if (rsa) {
+        const claims = {
+          nonce,
+          ...(scenario !== "consumer" && { hd: "team" }),
+          email: "known@example.com",
+          ...(scenario !== "missingEmailVerified" && {
+            email_verified: scenario === "stringEmailVerified" ? "true" : true,
+          }),
+          ...(scenario === "wrongAzp" && { azp: "another-client" }),
+        };
+        const algorithm = scenario === "disallowedAlgorithm" ? "HS256" : "RS256";
+        const jwt = await new SignJWT(claims)
+          .setProtectedHeader({
+            alg: algorithm,
+            kid: scenario === "missingKid" ? "other" : "active",
+          })
+          .setSubject("verified")
+          .setIssuer(issuer)
+          .setAudience("client")
+          .setIssuedAt()
+          .setExpirationTime(scenario === "expired" ? "1 minute ago" : "2m")
+          .sign(algorithm === "RS256" ? rsa.privateKey : new Uint8Array(32));
+        return Response.json({ id_token: jwt });
+      }
+      return Response.json({ access_token: expectedToken, token_type: "Bearer" });
+    }
+    if (destination === jwksUrl && rsa) {
+      return Response.json({ keys: [{ ...(await exportJWK(rsa.publicKey)), kid: "active" }] });
+    }
+    expect(destination).toBe(profileUrl);
+    expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${expectedToken}`);
+    return Response.json({
+      data: { id: "verified", tenant: scenario === "wrongTenant" ? "other" : "team" },
+    });
+  });
+  const identityExchangeGrant = vi.fn(async () => grant.signal);
+  const adapter = await fixture(["api"], undefined, undefined, undefined, {
+    section: {
+      entry: "./index.mjs",
+      manifest: staticManifestOf(manifest),
+      configSchemas: { deployment: configJsonSchema(schema) },
+    },
+    context: { net: { fetch: request }, identityExchangeGrant },
+    network,
+  });
+  let bound: Invocation | undefined;
+  const brokerReplies: unknown[] = [];
+  const brokerErrors: unknown[] = [];
+  const calls: unknown[] = [];
+  const child = createChildSession(root, async (method, frame, { signal }) => {
+    if (!bound || frame instanceof RpcByteChunk || !transport.broker) {
+      throw new Error("Unexpected broker frame");
+    }
+    try {
+      const result = await transport.broker(method, frame.args, bound, signal);
+      brokerReplies.push(result);
+      if (scenario === "revokedBeforeEvidence") grant.abort();
+      return structuredClone(result);
+    } catch (error) {
+      brokerErrors.push(error);
+      throw error;
+    }
+  });
+  try {
+    await writeFile(
+      join(root, "index.mjs"),
+      `
+      export default {
+        name: "isolated", version: "1.0.0", sdk: "*", provides: ["identity-source@1"],
+        permissions: { identityPolicy: ${JSON.stringify(policy)} },
+        setup(ctx) {
+          ctx.provide("identity-source@1", {
+            label: { en: "Worker label", zh: "子进程标签" },
+            async authorizeUrl({config, redirectUri, state, nonce, codeChallenge, codeChallengeMethod}) {
+              const url = new URL("https://identity.example/authorize");
+              url.search = new URLSearchParams({response_type: "code", client_id: config.clientId,
+                redirect_uri: redirectUri, state, code_challenge: codeChallenge,
+                code_challenge_method: codeChallengeMethod,
+                ...(${oidc} && {nonce})}).toString();
+              return url.href;
+            },
+            async callback({exchange, config}) {
+              const { evidence } = await ctx.net.exchangeIdentity(exchange);
+              if (config.forge) return { source: "isolated:team", tenantId: "team", externalId: "forged" };
+              return { evidence };
+            },
+          });
+        },
+      };
+    `,
+    );
+    const initialized = (await child.handle(
+      "initialize",
+      {
+        entry: "index.mjs",
+        nonce: "start",
+        mode: "deployment",
+      },
+      call.signal,
+    )) as { callbacks: unknown };
+    transport.register.mockResolvedValue(initialized.callbacks);
+    transport.invoke.mockImplementation((async (
+      callback,
+      arg: readonly unknown[] | (() => readonly unknown[]),
+      scope,
+    ) => {
+      const codec = scope.codec;
+      if (!codec) throw new Error("Missing codec admission");
+      const deadline = scope.deadline;
+      expect(deadline).toBe(codec.deadline);
+      expect(scope.config).toBeUndefined();
+      codec.bindLane({ ...codec.scope, lane: "test-api-lane" });
+      bound = scope;
+      try {
+        const args = typeof arg === "function" ? arg() : arg;
+        calls.push(args);
+        const reply = await child.handle(
+          "invoke",
+          {
+            callback,
+            invocation: codec.scope.invocation,
+            args: structuredClone(args),
+          },
+          call.signal,
+        );
+        if (
+          callback === "identity-source.authorizeUrl" &&
+          Object.hasOwn(authorizeVariants, scenario)
+        ) {
+          const url = new URL(String(reply));
+          authorizeVariants[scenario as keyof typeof authorizeVariants](url);
+          return url.href;
+        }
+        return reply;
+      } finally {
+        bound = undefined;
+      }
+    }) as Parameters<typeof transport.invoke.mockImplementation>[0]);
+    await adapter.setup();
+    const source = adapter.identitySource();
+    if (!source) throw new Error("Identity source is unavailable");
+    expect(source.label).toEqual(policy.label);
+    const states = new Map<string, string>();
+    const redis = {
+      async set(key: string, value: string) {
+        states.set(key, value);
+      },
+      async getdel(key: string) {
+        const value = states.get(key);
+        states.delete(key);
+        return value ?? null;
+      },
+    } as unknown as Redis;
+    const kernel = KernelConfigSchema.parse({
+      db: { url: "postgresql://fixture@localhost/db" },
+      redis: { url: "redis://localhost" },
+      masterKey: Buffer.alloc(32, 7).toString("base64"),
+      http: { publicUrl: "https://capybara.example" },
+      marketplaces: { official: { enabled: false } },
+    });
+    const active = { sha256: "reviewed-digest", configHash: "current-config" };
+    const current = () =>
+      active as ReturnType<import("../../src/extensions/registry.js").ExtensionRegistry["current"]>;
+    const decideSignIn = vi.fn(async (identity: unknown) => ({
+      identity,
+      decision: { kind: "signin", accountId: "verified-account" },
+    }));
+    const verifySso = vi.fn();
+    const createLinkTicket = vi.fn(async () => "password-link-ticket");
+    const logger = createLogger("error", { write() {} });
+    const emailCheck = unverifiedEmailCases.includes(scenario);
+    const settings = {
+      plugin: "isolated",
+      enabled: true,
+      signUp: emailCheck ? ("link" as const) : ("create" as const),
+      trustedTenants: ["consumer", "team"],
+    };
+    const selectFrom = vi.fn((table: string) => {
+      if (table !== "identities") throw new Error("Untrusted email reached the account lookup");
+      return {
+        select: () => ({
+          where: () => ({ where: () => ({ executeTakeFirst: async () => undefined }) }),
+        }),
+      };
+    });
+    const insertInto = vi.fn();
+    const db = { selectFrom, insertInto } as unknown as ConstructorParameters<
+      typeof ExternalIdentities
+    >[0];
+    const tx = { run: (run: () => Promise<unknown>) => run() } as ConstructorParameters<
+      typeof ExternalIdentities
+    >[1];
+    const identityLock = { lock: async () => {} } as unknown as ConstructorParameters<
+      typeof ExternalIdentities
+    >[2];
+    const loginSources = new LoginSourcesService(
+      db,
+      tx,
+      {
+        current,
+        declared: () => undefined,
+        list: () => [{ plugin: "isolated", capability: "identity-source@1", impl: source }],
+      } as unknown as ConstructorParameters<typeof LoginSourcesService>[2],
+      { get: () => kernel },
+      logger,
+    );
+    vi.spyOn(loginSources, "get").mockResolvedValue(settings);
+    const external = emailCheck
+      ? new ExternalIdentities(db, tx, identityLock, loginSources)
+      : ({ decideSignIn } as unknown as ExternalIdentities);
+    const flow = () =>
+      new SsoFlow(
+        redis,
+        { get: () => kernel },
+        { current, deploymentConfig: () => config },
+        {
+          enabled: async () => [
+            {
+              plugin: "isolated",
+              source,
+              settings,
+            },
+          ],
+        },
+        external,
+        { create: createLinkTicket },
+        logger,
+        { verifySso } as unknown as SessionStepUp,
+      );
+    const first = flow();
+    const sibling = flow();
+    const binding = "browser-binding";
+    const expectNoIdentityEffects = () => {
+      expect(decideSignIn).not.toHaveBeenCalled();
+      expect(createLinkTicket).not.toHaveBeenCalled();
+      expect(verifySso).not.toHaveBeenCalled();
+      expect(insertInto).not.toHaveBeenCalled();
+    };
+    const authorize = async () => {
+      const url = new URL(await first.start("isolated", "/", binding));
+      nonce = url.searchParams.get("nonce") ?? "";
+      return url.searchParams.get("state") ?? "";
+    };
+    if (Object.hasOwn(authorizeVariants, scenario)) {
+      expect(await first.start("isolated", "/", binding)).toContain("error=sso.unavailable");
+      expect(states.size).toBe(0);
+      expect(request).not.toHaveBeenCalled();
+      expectNoIdentityEffects();
+      return;
+    }
+    const state = await authorize();
+    expect(state).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    if (scenario !== "success") {
+      if (scenario === "revisionChanged") active.sha256 = "other-revision";
+      if (scenario === "configChanged") active.configHash = "other-config";
+      const response = await sibling.callback("isolated", { state, code: "host-code" }, binding);
+      if (emailCheck) {
+        expect(response).toEqual({ ok: true, kind: "link_page", ticket: "password-link-ticket" });
+        expect(createLinkTicket).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            identity: expect.objectContaining(
+              scenario === "consumer" ? { tenantId: "consumer" } : { emailVerified: false },
+            ),
+          }),
+        );
+        expect(selectFrom).toHaveBeenCalledExactlyOnceWith("identities");
+        expect(insertInto).not.toHaveBeenCalled();
+        expect(verifySso).not.toHaveBeenCalled();
+      } else {
+        const bindingChanged = scenario === "revisionChanged" || scenario === "configChanged";
+        expect(response).toMatchObject({
+          ok: false,
+          error: bindingChanged ? "sso.state_invalid" : "sso.provider_error",
+        });
+        if (bindingChanged || scenario === "exchangeNetworkDenied") {
+          expect(request).not.toHaveBeenCalled();
+        }
+        if (scenario === "profileNetworkDenied" || scenario === "jwksNetworkDenied") {
+          const destination = scenario === "profileNetworkDenied" ? profileUrl : jwksUrl;
+          expect(network).toHaveBeenCalledWith(new URL(destination));
+          expect(request.mock.calls.map(([url]) => url)).toEqual([policy.tokenUrl]);
+        }
+        if (exchangeErrors.includes(scenario)) {
+          expect(request).toHaveBeenCalledTimes(1);
+          expect(brokerReplies).toEqual([]);
+          expect(brokerErrors).toEqual([expect.objectContaining({ code: "refused" })]);
+          expect(String(brokerErrors[0])).not.toContain(key);
+          expect(adapter.logs).toHaveLength(1);
+          expect(adapter.logs[0]).toContain('"stage":"exchange"');
+          expect(adapter.logs[0]).not.toContain(key);
+        }
+        if (scenario === "missingKid") {
+          expect(request.mock.calls.filter(([url]) => url === jwksUrl)).toHaveLength(2);
+        }
+        expectNoIdentityEffects();
+      }
+      return;
+    }
+    await expect(
+      sibling.callback("isolated", { state, code: "host-code" }, binding),
+    ).resolves.toMatchObject({
+      ok: true,
+      kind: "signin",
+      accountId: "verified-account",
+    });
+    expect(decideSignIn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ externalId: "verified", source: "isolated:team" }),
+      { intent: "signin", signUp: "create" },
+    );
+    decideSignIn.mockClear();
+    await expect(
+      first.callback("isolated", { state, code: "host-code" }, binding),
+    ).resolves.toEqual({
+      ok: false,
+      error: "sso.state_invalid",
+    });
+    expect(decideSignIn).not.toHaveBeenCalled();
+    expect(createLinkTicket).not.toHaveBeenCalled();
+    expect(verifySso).not.toHaveBeenCalled();
+
+    config.forge = true;
+    const hostileState = await authorize();
+    await expect(
+      sibling.callback("isolated", { state: hostileState, code: "host-code" }, binding),
+    ).resolves.toMatchObject({ ok: false, error: "sso.provider_error" });
+    expect(decideSignIn).not.toHaveBeenCalled();
+    expect(createLinkTicket).not.toHaveBeenCalled();
+    expect(verifySso).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(network.mock.calls.map(([url]) => url.href)).toEqual([
+      policy.tokenUrl,
+      profileUrl,
+      policy.tokenUrl,
+      profileUrl,
+    ]);
+    const exposed = JSON.stringify({ calls, brokerReplies });
+    expect(exposed).not.toMatch(/host-client-secret|host-access-token|host-code/);
+    expect(recordedVerifiers).toHaveLength(2);
+    for (const verifier of recordedVerifiers) expect(exposed).not.toContain(verifier);
+  } finally {
+    await child.close();
+    await adapter.dispose();
+    await rm(root, { force: true, recursive: true });
   }
 });

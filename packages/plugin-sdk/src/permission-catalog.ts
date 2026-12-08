@@ -1,5 +1,6 @@
 import { credentialPlacementKey } from "./credential-placement.js";
 import { EXTENSION_POINTS } from "./extension-point.js";
+import { identityExchangeKey } from "./identity.js";
 import type { ExtensionPermissions, PermissionPurpose } from "./permissions.js";
 import { pushDeliveryKey, pushExchangeKey } from "./push-delivery.js";
 import type { SecretReferenceUse } from "./secret-reference.js";
@@ -145,6 +146,7 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
     if (exchange !== undefined) keys.push(exchange);
   }
   for (const item of p.credentialPlacements ?? []) keys.push(credentialPlacementKey(item));
+  if (p.identityPolicy) keys.push(identityExchangeKey(p.identityPolicy));
   for (const item of p.secretReferences ?? []) keys.push(secretReferenceKey(item.name, item));
   for (const item of p.secretsRawRead ?? []) keys.push(`${SECRET_RAW_READ_KEY_PREFIX}${item.name}`);
   if (p.storage) keys.push("permissions.storage");
@@ -194,9 +196,10 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * provider contracts' forcing keys and the isolated points joined the catalog; 3: private
  * endpoint aliases; 4: silent tool invocation; 5: scoped named secrets;
  * 6: reviewed config credential placement; 7: identity fields and personal credentials;
- * 8: reviewed push delivery).
+ * 8: reviewed push delivery; 9: reviewed identity exchange policies). Both targeted version 8
+ * during development.
  */
-export const PERMISSION_CATALOG_VERSION = 8;
+export const PERMISSION_CATALOG_VERSION = 9;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -631,6 +634,8 @@ export function lintPermissionPurposes(
   for (const item of input.permissions?.credentialPlacements ?? []) {
     purposes.set(credentialPlacementKey(item), item.purpose);
   }
+  const identityPolicy = input.permissions?.identityPolicy;
+  if (identityPolicy) purposes.set(identityExchangeKey(identityPolicy), identityPolicy.purpose);
   for (const item of input.permissions?.secretReferences ?? []) {
     purposes.set(secretReferenceKey(item.name, item), item.purpose);
   }

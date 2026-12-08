@@ -77,7 +77,9 @@ export function invocationUsesConfig(callback: string): boolean {
     callback !== "directory.configured" &&
     callback !== "directory.listMembers" &&
     callback !== "web-search.configured" &&
-    callback !== "web-search.search"
+    callback !== "web-search.search" &&
+    callback !== "identity-source.authorizeUrl" &&
+    callback !== "identity-source.callback"
   );
 }
 
@@ -116,6 +118,11 @@ export type ChildCallback =
   | { kind: "directory"; id: "directory"; configured: boolean }
   | { kind: "web-search"; id: "web-search"; configured: boolean }
   | { kind: "file-preview"; id: "file-preview"; previewers: z.infer<typeof previewMetadata>[] }
+  | {
+      kind: "identity-source";
+      id: "identity-source.authorizeUrl";
+      callbackId: "identity-source.callback";
+    }
   | { kind: "bus"; id: string; topic: string };
 
 export interface ChildRegistration {

@@ -42,6 +42,7 @@ import {
   type InboxCtx,
   InboxError,
   type InboxPost,
+  identityExchangeKey,
   type Logger,
   MODEL_PROVIDER_EXTENSION_POINT_V2,
   OBJECT_STORE_EXTENSION_POINT,
@@ -316,7 +317,6 @@ const PROVIDER_OBJECT_MEMBERS: Readonly<Record<string, readonly PropertyKey[]>> 
 /** SDK provider methods whose callers consume the result synchronously. */
 const SYNC_PROVIDER_METHODS: Readonly<Record<string, readonly PropertyKey[]>> = {
   [`${DEVICE_PROVIDER_EXTENSION_POINT}.dialIn`]: ["onClose"],
-  [IDENTITY_SOURCE_EXTENSION_POINT]: ["authorizeUrl"],
   [OBJECT_STORE_EXTENSION_POINT]: ["uri"],
   [TRIGGER_SOURCE_EXTENSION_POINT]: ["events"],
   [PUSH_PROVIDER_EXTENSION_POINT]: ["apps"],
@@ -618,6 +618,7 @@ export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
   scopedSecrets?: ScopedSecrets;
   pushEgress?: ReturnType<typeof createPushEgress>;
   checkPushPermission?(key: string): Promise<{ signal: AbortSignal; generation: number }>;
+  identityExchangeGrant?(key: string): Promise<AbortSignal>;
   /** 本实例的登记账（C17）：每次登记记一笔，撤销时逐项撤销。 */
   ledger: RegistrationLedger;
   hasEffectQueue(name: string): boolean;
@@ -1881,6 +1882,20 @@ export function createExtensionContext(
           const state = lease.current();
           if (state?.generation === undefined) return deny(key);
           return { signal: lease.signal(key), generation: state.generation };
+        },
+      }),
+    ...(identity.inProcess === false &&
+      perms.identityPolicy !== undefined && {
+        async identityExchangeGrant(key: string) {
+          if (
+            !lease ||
+            !perms.identityPolicy ||
+            identityExchangeKey(perms.identityPolicy) !== key
+          ) {
+            return refuse(key);
+          }
+          await revoked(key);
+          return leaseSignal(key);
         },
       }),
     kv: leased(createKv(deps.redis, name), "permissions.kv"),

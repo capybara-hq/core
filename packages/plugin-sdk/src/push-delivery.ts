@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { sortedJson } from "./credential-placement.js";
 import { isCanonicalSecretOrigin } from "./secret-reference.js";
+import { sortedJson } from "./sorted-json.js";
 
 /** The literal value in the reviewed path segment or JSON body slot. */
 export const PUSH_TOKEN_PLACEHOLDER = "__CAPYBARA_PUSH_TOKEN__";

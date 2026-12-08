@@ -71,21 +71,27 @@ describe("link page (dual replica)", () => {
     });
 
     const jar: Jar = new Map();
-    const call = async (index: number, method: string, path: string, body?: unknown) => {
+    const call = async (
+      index: number,
+      method: string,
+      path: string,
+      body?: unknown,
+      cookies = jar,
+    ) => {
       const res = await h.requestTo(index, path, {
         method,
         redirect: "manual",
         headers: {
           "x-capybara-csrf": "1",
-          ...(jar.size > 0 && {
-            cookie: [...jar].map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("; "),
+          ...(cookies.size > 0 && {
+            cookie: [...cookies].map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("; "),
           }),
           ...(body !== undefined && { "content-type": "application/json" }),
         },
         ...(body !== undefined && { body: JSON.stringify(body) }),
       });
       expect(replicaOf(res)).toBe(index);
-      absorb(jar, res);
+      absorb(cookies, res);
       const text = await res.text();
       return {
         status: res.status,
@@ -105,15 +111,25 @@ describe("link page (dual replica)", () => {
       challenge: authorize.searchParams.get("code_challenge") ?? "",
     });
     const state = authorize.searchParams.get("state") ?? "";
-    const cb = await call(
-      1,
-      "GET",
-      `/api/v1/auth/sso/fake-idp/callback?${new URLSearchParams({ state, code }).toString()}`,
-    );
+    const callbackPath = `/api/v1/auth/sso/fake-idp/callback?${new URLSearchParams({ state, code }).toString()}`;
+    const cb = await call(1, "GET", callbackPath);
     expect(cb.status).toBe(302);
     const page = `${PUBLIC}/login/link?ticket=`;
     expect(cb.location.startsWith(page)).toBe(true);
     const ticket = decodeURIComponent(cb.location.slice(page.length));
+
+    const replay = await call(0, "GET", callbackPath, undefined, new Map(jar));
+    expect(replay.location).toBe(`${PUBLIC}/login?error=sso.state_invalid`);
+    expect(
+      await db
+        .selectFrom("identities")
+        .select("account_id")
+        .where("source", "=", "fake-idp:t1")
+        .execute(),
+    ).toEqual([]);
+    expect(
+      await db.selectFrom("sessions").select("id").where("account_id", "=", alice.id).execute(),
+    ).toEqual([]);
 
     const view = await call(0, "GET", `/api/v1/auth/sso/link?ticket=${encodeURIComponent(ticket)}`);
     expect(view.status).toBe(200);

@@ -620,6 +620,25 @@ describe("versioned permission catalog", () => {
     );
     const permissions = {
       secrets: true,
+      identityPolicy: {
+        label: purpose,
+        authorizeUrl: "https://identity.example/authorize",
+        tokenUrl: "https://identity.example/token",
+        body: "form",
+        clientIdField: "clientId",
+        clientSecretField: "clientSecret",
+        publicFields: [],
+        pkce: true,
+        purpose,
+        verification: {
+          kind: "oidc",
+          issuers: ["https://identity.example"],
+          jwksUrl: "https://identity.example/jwks",
+          algorithms: ["RS256"],
+          requiredClaims: [],
+        },
+        mapping: { subject: "sub", tenant: { kind: "claim", field: "hd" } },
+      },
       secretReferences: [
         { name: "token", origin: "https://vendor.example", use: "bearer", purpose },
       ],

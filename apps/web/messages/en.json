@@ -6905,6 +6905,7 @@
           "permissions_secrets": "Stores secrets",
           "permissions_secrets_reference": "Uses a named secret at a reviewed HTTPS origin",
           "permissions_secrets_rawread": "Reads a named secret as plaintext",
+          "permissions_net_credential-exchange": "Exchanges a credential at the reviewed endpoint",
           "permissions_storage": "Object storage",
           "permissions_kv": "Key-value storage",
           "permissions_lock": "Distributed locks",
