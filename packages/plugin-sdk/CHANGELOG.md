@@ -1,5 +1,13 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.112
+
+### Patch Changes
+
+- cc5aaf7: Identity policies accept collision-resistant claim names: an absolute `https` URI with a lower-case
+  DNS host and plain path segments (no port, user, query or fragment), such as Slack's
+  `https://slack.com/team_id`. Simple claim names are unchanged.
+
 ## 0.1.0-rc.111
 
 ### Patch Changes
