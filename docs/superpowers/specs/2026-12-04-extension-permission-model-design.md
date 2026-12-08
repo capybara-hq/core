@@ -364,6 +364,127 @@ can declare a separate sensitive raw-read permission with names and scope. Keep 
 kernel custody, no enumeration and no cross-org reads or writes. Send decrypted config only
 when declared, current and needed by the invocation.
 
+### Brokered credential placement and push delivery
+
+The first secret reference contract (plan 2.2d) covers one shape: an org lane, a secret the plugin
+names in its own namespace, and a Bearer header for one reviewed HTTPS origin. Push delivery needs
+three things that shape does not cover:
+- It runs on the deployment worker lane, with no org.
+- The value to place is a kernel-held device registration token, not a plugin secret. APNs puts
+  it in the request path (`/3/device/<token>`); FCM and JPush put it in the JSON body.
+- Provider credentials are protocol credentials held in platform-only secret config fields:
+  - APNs signs an ES256 provider JWT with a `.p8` key and reuses it for about 40 minutes;
+  - FCM signs an RS256 assertion and exchanges it for an OAuth access token;
+  - JPush uses HTTP Basic with `appKey:masterSecret`.
+
+Until a broker covers these, the isolated `push-provider@1` send path stays fail closed (plan 2.3b)
+and the point is not marked isolatable.
+
+**Recommended design: a kernel-executed delivery template.** The isolated provider keeps the
+provider-specific message format. The kernel keeps every secret value and performs the request.
+
+1. **Reviewed declaration.** The manifest declares each delivery endpoint, reviewed as one
+   sensitive key per endpoint:
+   - the canonical HTTPS origin;
+   - the method;
+   - where the registration token goes: one path segment of a fixed path template, or one JSON
+     Pointer in the body;
+   - the auth scheme and the secret config fields it uses.
+
+   Changing the origin, the placement or the scheme requires a new review, as with 2.2d keys.
+   Optional review-time variants, such as the APNs sandbox origin, are separate declarations.
+2. **Invocation.** The kernel delivery job calls `send` with what 2.3b already passes: a
+   registration handle (an opaque, invocation-bound ID), the app ID, the message and public config.
+   The provider returns a **delivery template**: the declaration it uses, a path that contains the
+   placeholder exactly once at the declared segment, non-auth headers (for example `apns-topic`,
+   `apns-push-type`), and a JSON body that contains the placeholder exactly once at the declared
+   pointer.
+3. **Kernel execution.** The kernel validates the template against the reviewed declaration:
+   - the origin is the declared origin exactly, with no userinfo;
+   - the placeholder appears exactly once, in the declared place;
+   - there are no auth, cookie, host or forwarding headers;
+   - the size caps are respected.
+
+   The kernel then substitutes the device token, with the path segment percent-encoded, and attaches
+   the scheme's credential. It sends the request on its own egress path: redirects refused, DNS and
+   connection checks applied, HTTP/2 where the provider requires it (APNs).
+4. **Response.** The kernel strips authentication and cookie headers. It removes the device token
+   and the credential from the response headers and body (the bodies are small JSON errors). It
+   returns the sanitized status, headers and body to the provider, which classifies the result
+   with the existing `PushResult` rules. The child never sees the token or any credential.
+5. **Credential schemes, executed in the kernel.** This is a closed set, extended only by spec
+   change:
+   - `bearer`: one secret field as the token;
+   - `basic`: a public field or secret field as the user and a secret field as the password;
+   - `apns-provider-token`: the kernel signs the ES256 JWT (`iss` team ID, `kid` key ID, `iat`) from
+     the `.p8` field, and caches it per revision and config fingerprint for at most 40 minutes;
+   - `google-service-account`: the kernel signs the RS256 JWT-bearer assertion for the declared
+     scope, exchanges it at the declared token endpoint (itself a reviewed origin), and caches the
+     access token until shortly before expiry.
+
+   Caches are sealed kernel state keyed by revision and config fingerprint, and they are dropped on
+   config change or revocation.
+
+**Why this design over the alternatives.**
+- **One-time references for the credential only, with the provider building the request through
+  `ctx.net`:** this still needs the token placement rules and kernel signing (a raw `.p8` or
+  service-account key cannot be a Bearer reference), so it is the same work with a larger child
+  surface.
+- **Provider-specific push code in the kernel:** moves vendor formats into the kernel and breaks
+  the extension model.
+- **A raw-read grant for the keys and tokens:** contradicts the `push-provider@1` exposure row
+  ("device tokens and provider credentials go to the reviewed push endpoint through the broker").
+
+The template keeps vendor formats in the plugin, keeps the kernel's part protocol-generic (four
+schemes and two placements), and the same placement and scheme machinery serves the other points
+below.
+
+**Rulings (coordinator decision 2026-12-08, under the maintainer's authorization to follow the
+recommendation):**
+1. **Closed scheme set.**
+   - Credential schemes: `bearer`, `basic`, `apns-provider-token`, `google-service-account`, and
+     `credential-exchange`. The exchange scheme covers client credentials sent in a body to a
+     reviewed exchange endpoint for a bearer token, as Lark's `tenant_access_token` does; the
+     exchange endpoint is itself a reviewed origin.
+   - Placements: path segment, JSON body pointer, `named-header` and `body-field`.
+   - Each scheme has its own catalog key prefix. The keys are sensitive and revocable one by one.
+   - New schemes or placements require a spec change.
+2. **Kernel token caches.**
+   - Signed provider tokens and exchanged access tokens are cached in the kernel, keyed by revision
+     and config fingerprint.
+   - APNs tokens live at most 40 minutes. Google and exchange tokens live for their `expires_in`
+     minus a margin.
+   - A cache is cleared on config change, on revocation and when the revision is retired.
+   - Caches are in-process and per replica. They hold derived values, not shared state; a lost
+     entry is signed or exchanged again.
+3. **HTTP/2 and connection reuse.**
+   - The broker holds one pinned, reusable HTTP/2 client per revision and origin.
+   - It repeats the connection checks when DNS changes, closes the client when idle, and closes it
+     immediately on revocation.
+4. **Tokens or credentials in responses.** The kernel rewrites them out of the headers and body
+   and does not refuse the response. Each rewrite is counted in a metric and logged without the
+   value.
+
+**Destination rule for platform secrets (same decision).** A request carrying a platform secret,
+whether a secret config field or a provider credential, may go only to a manifest-reviewed origin
+or to a URL taken from a **platform-only** config field. A URL from an org-overridable field never
+receives a platform secret; an org could point it at a server it controls. A secret from an
+org's own overridable config may go to that org's own overridable URL, under the org's network
+allowances and the declared scheme.
+
+**Coverage of other points.** The 2.2d Bearer reference covers plugin-named namespace secrets at a
+fixed origin. Against today's official providers:
+
+| Point and provider | Credential | Covered by 2.2d? | Gap |
+| --- | --- | --- | --- |
+| `directory@1` Slack | `xoxb` bot token in an org-overridable secret config field; Bearer to the Slack Web API (`apiUrl` is platform-only) | No | Secret **config fields** as a reference source (2.2d covers `ctx.secrets` only) |
+| `directory@1` Lark | `appId` and `appSecret` (org config) exchanged at `tenant_access_token/internal`, with the secret in the JSON body, for a Bearer token | No | A **credential exchange** scheme (client credentials in the body, token cached) as well as config fields |
+| `web-search@1` Jina | `apiKey` secret config field; Bearer to `searchUrl` (default `https://s.jina.ai`, configurable) | Partly | Config-field source, plus a **destination from operator config** instead of a manifest origin (only a platform-only URL may carry a platform secret; an org-overridable URL must not) |
+| `web-search@1` typical third parties (not official today) | API key in a named header (`X-Subscription-Token`, `Ocp-Apim-Subscription-Key`), in a query parameter, or in the JSON body | No | **Header-name** and **body-field** placements (the same placement machinery as push); query-string placement is discouraged because it leaks into logs |
+
+So `directory@1` and `web-search@1` also need config-field references and the placement and scheme
+machinery before their providers can run isolated without raw reads (plan 2.3g).
+
 ## Isolated extension points and what they see
 
 Every point is kernel-brokered. `requires` is for lifecycle ordering only and conveys
@@ -515,6 +636,8 @@ The provider can see the destination app, registration metadata and bounded noti
 a conversation title only when `push.previews` permits it. Message and tool text stay in the kernel.
 Device tokens and provider credentials go to the reviewed push endpoint through the broker. The kernel
 owns registration authorization, retry and deletion.
+The broker is the delivery template described under "Brokered credential placement and push
+delivery".
 
 | Method | Frame | Lane / role | Config and secrets | Deadline | Size cap |
 |---|---|---|---|---|---|
