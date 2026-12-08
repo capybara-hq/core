@@ -9,6 +9,7 @@ import {
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
+import { SchedulerRegistry } from "@nestjs/schedule";
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -27,6 +28,7 @@ import { asPlatform, currentScope, withOrgScope } from "../../src/infra/database
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import {
   DIRECTORY_MAX_PAGES,
+  DIRECTORY_SCAN_JOB,
   DIRECTORY_SYNC_LOCK_TTL_MS,
   DirectorySync,
   directorySyncDirtyKey,
@@ -127,6 +129,10 @@ beforeAll(async () => {
       ],
     },
   );
+  // The tests run the hourly scan themselves (DirectorySync.scan). The real cron would enqueue a
+  // scheduled sync for every test org at the top of the hour, and its worker run would hold the
+  // sync lock a test is about to take (a `locked` skip; CI run 48112356901).
+  k.app.get(SchedulerRegistry).getCronJob(DIRECTORY_SCAN_JOB).stop();
   raw = createDb(pgc.url, 5);
   db = kernelDb(raw);
   redis = new Redis(rd.url);
@@ -227,6 +233,10 @@ async function addManual(orgId: string, accountId: string, role = "member"): Pro
 }
 
 describe("通讯录同步", () => {
+  it("runs no real hourly scan beside the tests", () => {
+    expect(k.app.get(SchedulerRegistry).getCronJob(DIRECTORY_SCAN_JOB).isActive).toBe(false);
+  });
+
   it("加入在职成员（角色 member、source = directory:<插件>）；不重复加入；离职 / 不再出现的移除；手动成员不动；再入职重新加入", async () => {
     const { orgId, book } = await setupOrg();
     // 手动加入的成员：一个与通讯录无关，一个在通讯录里也有（之后在通讯录中离职）
