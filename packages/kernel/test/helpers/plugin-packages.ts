@@ -71,6 +71,7 @@ export async function writeStaticReviewFixture(entry: string, root: string): Pro
   const client = manifest.permissions?.client
     ? {
         entry: clientEntry,
+        realm: "inPage",
         apiVersion: 1,
         integrity: {
           [clientEntry]: `sha384-${createHash("sha384").update(clientBytes).digest("base64")}`,

@@ -3,6 +3,8 @@ import { join } from "node:path";
 import {
   appearanceIssues,
   CLIENT_API_VERSION,
+  type ClientRealm,
+  ORG_CLIENT_ACCENT_SELECTOR,
   PLUGIN_MANIFEST_FILE,
   type PluginClientSection,
   type PluginManifest,
@@ -35,6 +37,22 @@ export function clientApiVersionFindings(
       message: `the client section is built for apiVersion ${client.apiVersion}; the host supports ${CLIENT_API_VERSION}`,
     },
   ];
+}
+
+/** Executable isolated clients need the remote-rendering host. Warn before publication. */
+export function clientRealmFindings(file: string, realm: ClientRealm | undefined): Finding[] {
+  return realm === "isolated"
+    ? [
+        {
+          file,
+          line: 1,
+          rule: "client-realm",
+          severity: "warning",
+          message:
+            "isolated browser entries cannot load until the remote-rendering host is available",
+        },
+      ]
+    : [];
 }
 
 /** `appearance-invalid` for a suggested theme the plugin does not carry (after the theme scan). */
@@ -134,6 +152,7 @@ function selectorList(sel: string): string[] {
  * `[data-cap-state]`, the plugin's own classes (`cx-<plugin>-*`) and `:root`. Undefined when fine.
  */
 function selectorProblem(selector: string, plugin: string): string | undefined {
+  if (selector === ORG_CLIENT_ACCENT_SELECTOR) return undefined;
   const own = `cx-${plugin}-`;
   // Attribute values (`[data-cap-part~="button.primary"]`) are not classes.
   const bare = selector.replace(/\[[^\]]*\]/g, "[]");

@@ -9,6 +9,7 @@ import { blobKey } from "../../src/extensions/blobs.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { usableSkills } from "../../src/skills/usable.js";
 import { StorageService } from "../../src/storage/storage.service.js";
+import { setKillSwitch } from "../client/client-env.js";
 import { accountsFor } from "../helpers/identity.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { createOrg, PW, type Req, session, waitFor } from "../helpers/runs.js";
@@ -142,7 +143,123 @@ const liveItem = (name: string) =>
     .where("deleted_at", "is", null)
     .executeTakeFirst();
 
+async function standaloneStyles(css: string) {
+  const style = "./dist/client/styles/accent.css";
+  const wrapped = `@layer extensions {\n${css}\n}\n`;
+  const integrity = `sha384-${createHash("sha384").update(wrapped).digest("base64")}`;
+  return pluginTgz({
+    manifest: {
+      name: "workspace-accent",
+      client: { styles: [style], integrity: { [style]: integrity }, apiVersion: 1 },
+    },
+    files: { [style.slice(2)]: wrapped },
+  });
+}
+
 describe("org plugin upload without an extension", () => {
+  it("serves an org-owned stylesheet only in the owner's workspace without a server install", async () => {
+    const css = '[data-part="org-style-accent"] { background-color: #06a }';
+    const bytes = await standaloneStyles(css);
+    const staged = await prepared(env.boss, orgA, bytes);
+    const confirmed = await confirm(env.boss, orgA, staged, { shareable: true });
+    expect(confirmed.statusCode, confirmed.body).toBe(201);
+    await expectNoCodeUploadWrites("workspace-accent", bytes);
+    expect(
+      await env.db
+        .selectFrom("extension_installs")
+        .select("name")
+        .where("name", "=", "workspace-accent")
+        .executeTakeFirst(),
+    ).toBeUndefined();
+    expect(
+      await env.db
+        .selectFrom("extension_replica_status")
+        .select("plugin")
+        .where("plugin", "=", "workspace-accent")
+        .executeTakeFirst(),
+    ).toBeUndefined();
+
+    const { item: catalogItem } = confirmed.json() as { item: { id: string } };
+    await env.db
+      .insertInto("catalog_item_scope_orgs")
+      .values({ item_id: catalogItem.id, org_id: orgB })
+      .execute();
+
+    const local = await env.mem({ method: "GET", url: `/api/v1/orgs/${orgA}/ui/client` });
+    expect(local.statusCode, local.body).toBe(200);
+    const items = (
+      local.json() as { items: { plugin: string; entry: unknown; styles: { url: string }[] }[] }
+    ).items;
+    const item = items.find(({ plugin }) => plugin === "workspace-accent");
+    expect(item).toMatchObject({ entry: null, components: [] });
+    const url = item?.styles[0]?.url;
+    if (!url) throw new Error("Missing stylesheet URL");
+    const asset = await env.mem({ method: "GET", url });
+    expect(asset.statusCode, asset.body).toBe(200);
+    expect(asset.body).toContain(css);
+
+    for (const path of ["/api/v1/admin/ui/client", `/api/v1/orgs/${orgB}/ui/client`]) {
+      const other = await env.root({ method: "GET", url: path });
+      expect(other.statusCode, other.body).toBe(200);
+      expect(other.body).not.toContain("workspace-accent");
+    }
+  });
+
+  it("serves a platform CSS-only theme and honors the client kill switch", async () => {
+    const style = "./dist/client/styles/accent.css";
+    const wrapped = '@layer extensions { [data-cap-part~="shell"] { background-color: #081018 } }';
+    const integrity = `sha384-${createHash("sha384").update(wrapped).digest("base64")}`;
+    const bytes = await pluginTgz({
+      manifest: {
+        name: "platform-look",
+        client: { styles: [style], integrity: { [style]: integrity }, apiVersion: 1 },
+        suggestedAppearance: { theme: "look" },
+      },
+      files: {
+        [style.slice(2)]: wrapped,
+        "themes/look.json": JSON.stringify({
+          name: { en: "Platform Look", zh: "平台外观" },
+          schemes: {
+            dark: {
+              color: { bg: "#05070D", panel: "#0A0E18", accent: "#FCE300", "on-accent": "#141200" },
+            },
+          },
+        }),
+      },
+    });
+    const itemId = await importPlugin(env, bytes);
+    await setScope(env, itemId, "all");
+    const read = () => env.mem({ method: "GET", url: `/api/v1/orgs/${orgA}/ui/client` });
+    const available = await read();
+    expect(available.statusCode, available.body).toBe(200);
+    expect(available.body).toContain("platform-look");
+    expect(
+      await env.db
+        .selectFrom("extension_installs")
+        .select("name")
+        .where("name", "=", "platform-look")
+        .executeTakeFirst(),
+    ).toBeUndefined();
+    try {
+      await setKillSwitch(env.root, { disabled: ["platform-look"] });
+      const disabled = await read();
+      expect(disabled.statusCode, disabled.body).toBe(200);
+      expect(disabled.body).not.toContain("platform-look");
+    } finally {
+      await setKillSwitch(env.root, { disabled: [] });
+    }
+  });
+
+  it("refuses an org stylesheet that tries to hide step-up before issuing a review", async () => {
+    const bytes = await standaloneStyles('[role="dialog"] { display: none !important }');
+    const uploadResult = await upload(env.boss, orgA, bytes);
+    expect(errorOf(uploadResult)).toEqual([400, "client.invalid"]);
+    await expectNoCodeUploadWrites("workspace-accent", bytes);
+    const shell = await env.mem({ method: "GET", url: `/api/v1/orgs/${orgA}/ui/client` });
+    expect(shell.statusCode, shell.body).toBe(200);
+    expect(shell.body).not.toContain("workspace-accent");
+  });
+
   it("org admin uploads a declarative plugin", async () => {
     const p = await prepared(
       env.boss,
@@ -512,7 +629,7 @@ describe("org plugin upload without an extension", () => {
       manifest: { name: "with-client" },
       extension: {
         manifest: { permissions: { client: true } },
-        section: { client: { entry, apiVersion: 1, integrity: { [entry]: sri } } },
+        section: { client: { entry, realm: "inPage", apiVersion: 1, integrity: { [entry]: sri } } },
       },
       files: { [entry.slice(2)]: code },
     });

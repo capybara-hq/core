@@ -1,5 +1,12 @@
 import { isSafePackagePath } from "./plugin-package.js";
 
+/** The only design surface painted by stylesheets uploaded by an organization. */
+export const ORG_CLIENT_ACCENT_SELECTOR = '[data-part="org-style-accent"]';
+
+/** Browser execution realms an entry can declare. */
+export const CLIENT_REALMS = ["isolated", "inPage"] as const;
+export type ClientRealm = (typeof CLIENT_REALMS)[number];
+
 /**
  * The client section of a plugin's extension (client extensions spec §4.1): the browser bundle, CSS
  * files and assets under `./dist/client/`, each pinned by a sha384 integrity. Written by the packer.
@@ -7,6 +14,8 @@ import { isSafePackagePath } from "./plugin-package.js";
 export interface PluginClientSection {
   /** `./dist/client/client.mjs`; absent for CSS-only decoration. */
   entry?: string;
+  /** Browser realm. During the release train, an omitted value on an entry means `inPage`. */
+  realm?: ClientRealm;
   /** `./dist/client/styles/<name>.css`, in injection order. */
   styles?: string[];
   /** `./dist/client/assets/<path>`. */
@@ -60,7 +69,7 @@ export function validateClientSection(s: unknown): string[] {
   const o = s as Record<string, unknown>;
   const errs: string[] = [];
   for (const k of Object.keys(o)) {
-    if (!["entry", "styles", "assets", "integrity", "apiVersion"].includes(k)) {
+    if (!["entry", "realm", "styles", "assets", "integrity", "apiVersion"].includes(k)) {
       errs.push(`client.${k} is not a known field`);
     }
   }
@@ -68,6 +77,13 @@ export function validateClientSection(s: unknown): string[] {
   if (o.entry !== undefined) {
     if (o.entry !== CLIENT_ENTRY_PATH) errs.push(`client.entry must be ${CLIENT_ENTRY_PATH}`);
     else listed.push(o.entry);
+  }
+  // TODO(PR-B): require a realm on browser entries after the official client pins are republished.
+  if (o.realm !== undefined) {
+    if (o.entry === undefined) errs.push("client.realm requires a browser entry");
+    else if (o.realm !== "isolated" && o.realm !== "inPage") {
+      errs.push("client.realm must be isolated or inPage");
+    }
   }
   let styleCount = 0;
   if (o.styles !== undefined) {

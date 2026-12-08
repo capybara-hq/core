@@ -1,6 +1,7 @@
 import { CLIENT_API_VERSION, EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import { orgUsable } from "../catalog/org-intent.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { approvedClientBuild } from "../extensions/approved-permissions.js";
@@ -27,7 +28,7 @@ import type {
   ClientFileRef,
 } from "./client.schemas.js";
 import { CLIENT_DIR, clientContentType, clientRelPath } from "./client-files.js";
-import { componentsOf } from "./client-manifest.js";
+import { componentsOf, standaloneClientOf } from "./client-manifest.js";
 
 /** A client build the caller may fetch files of (the row the delivery route serves from). */
 export interface FetchableBuild {
@@ -59,7 +60,10 @@ interface RunningBuild {
 export const clientFileUrl = (plugin: string, build: string, key: string) =>
   `/api/v1/client/${plugin}/${build}/${clientRelPath(key)}`;
 
-const fileRef = (r: RunningBuild, key: string): ClientFileRef => ({
+const fileRef = (
+  r: Pick<RunningBuild, "plugin" | "build" | "integrity">,
+  key: string,
+): ClientFileRef => ({
   url: clientFileUrl(r.plugin, r.build, key),
   integrity: r.integrity[key] as string,
 });
@@ -241,9 +245,84 @@ export class ClientAccess {
       .orderBy("b.created_at", "desc");
   }
 
+  /** The exact applied catalog build of a standalone client. Styles need no extension heartbeat. */
+  private standalone(db: KernelSchemaDb) {
+    return db
+      .selectFrom("catalog_items as item")
+      .innerJoin("catalog_item_versions as version", (join) =>
+        join
+          .onRef("version.item_id", "=", "item.id")
+          .on(
+            "version.version",
+            "=",
+            sql<string>`coalesce(item.platform_synced_version, item.latest_version)`,
+          ),
+      )
+      .where("item.deleted_at", "is", null)
+      .where("item.disabled", "=", false)
+      .where("version.applied_at", "is not", null)
+      .where("version.extension_sha256", "is", null)
+      .where("version.content_digest", "is not", null)
+      .where("version.object_prefix", "is not", null)
+      .where(sql<boolean>`version.manifest ? 'client'`)
+      .select([
+        "item.name as plugin",
+        "version.content_digest as build",
+        "version.manifest",
+        "version.object_prefix",
+      ]);
+  }
+
+  private async fetchStandalone(
+    accountId: string,
+    plugin: string,
+    build: string,
+  ): Promise<FetchableBuild | null> {
+    const db = this.db.db;
+    const query = this.standalone(db)
+      .where("item.name", "=", plugin)
+      .where("version.content_digest", "=", build)
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom("memberships as m")
+            .select(sql`1`.as("one"))
+            .where("m.account_id", "=", accountId)
+            .where(({ or, eb, ref }) =>
+              or([
+                eb("item.owner_org_id", "is", null),
+                eb("item.owner_org_id", "=", ref("m.org_id")),
+              ]),
+            )
+            .where((eb) => orgUsable(db, eb.ref("m.org_id"), eb.ref("item.id"))),
+        ),
+      );
+    // org-filter: deployment-wide style delivery uses the authenticated account's memberships.
+    const lookup = asPlatform(
+      "Check standalone client assets across the account's organizations",
+      () => query.executeTakeFirst(),
+    );
+    const [row, kill] = await Promise.all([lookup, readClientExtensions(db, this.log)]);
+    const section = standaloneClientOf(row?.manifest);
+    if (
+      row?.object_prefix == null ||
+      section === undefined ||
+      section.apiVersion !== CLIENT_API_VERSION ||
+      stopped(kill, plugin)
+    )
+      return null;
+    return {
+      plugin,
+      build,
+      entry: null,
+      components: new Set(),
+      keys: new Set([...(section.styles ?? []), ...(section.assets ?? [])]),
+      objectPrefix: row.object_prefix + CLIENT_DIR,
+    };
+  }
+
   /**
-   * The build `build` of `plugin` when the account may fetch its files, else null; one query, not
-   * cached. It must be served (class header), not stopped by the kill switch, and the account a
+   * The build `build` of `plugin` when the account may fetch its files, else null. An extension
+   * build uses the serving query and a standalone build falls back to catalog access. An extension must be served (class header), not stopped by the kill switch, and the account a
    * member (any role) of a live org where the extension is enabled, or a super admin when the
    * build's manifest has a `platform.page` component (the admin console loads only those). A
    * build of a client API version the kernel does not support is never fetchable, as it is never
@@ -283,7 +362,7 @@ export class ClientAccess {
     const row = await asPlatform("Check bundle access across the account's organizations", () =>
       query.executeTakeFirst(),
     );
-    if (row === undefined) return null;
+    if (row === undefined) return this.fetchStandalone(accountId, plugin, build);
     const kill = parseClientExtensions(row.kill ?? undefined, this.log);
     if (stopped(kill, plugin) || !supported(row)) return null;
     const components = componentsOf(row.section);
@@ -352,10 +431,16 @@ export class ClientAccess {
     signInId: (plugin: string) => string,
   ): Promise<ClientExtensionsResponse> {
     const db = this.db.db;
-    const [kill, rows, killed] = await Promise.all([
+    const [kill, rows, killed, standalone] = await Promise.all([
       readClientExtensions(db, this.log),
       this.listed(db).where("i.name", "in", enabledExtensionsQuery(db, orgId)).execute(),
       this.killedBuilds((q) => q.where("i.name", "in", enabledExtensionsQuery(db, orgId))),
+      this.standalone(db)
+        .where(({ or, eb }) =>
+          or([eb("item.owner_org_id", "is", null), eb("item.owner_org_id", "=", orgId)]),
+        )
+        .where((eb) => orgUsable(db, orgId, eb.ref("item.id")))
+        .execute(),
     ]);
     if (!kill.enabled) {
       return { enabled: false, apiVersion: CLIENT_API_VERSION, items: [], killed };
@@ -374,7 +459,32 @@ export class ClientAccess {
           signInId: signInId(r.plugin),
         }),
       );
-    return { enabled: true, apiVersion: CLIENT_API_VERSION, items, killed };
+    const byPlugin = new Map(items.map((item) => [item.plugin, item]));
+    for (const row of standalone) {
+      const section = standaloneClientOf(row.manifest);
+      if (
+        row.build === null ||
+        section === undefined ||
+        section.apiVersion !== CLIENT_API_VERSION ||
+        stopped(kill, row.plugin)
+      )
+        continue;
+      const build = { plugin: row.plugin, build: row.build, integrity: section.integrity };
+      byPlugin.set(row.plugin, {
+        plugin: row.plugin,
+        build: row.build,
+        entry: null,
+        styles: (section.styles ?? []).map((key) => fileRef(build, key)),
+        components: [],
+        signInId: signInId(row.plugin),
+      });
+    }
+    return {
+      enabled: true,
+      apiVersion: CLIENT_API_VERSION,
+      items: [...byPlugin.values()].sort((a, b) => a.plugin.localeCompare(b.plugin)),
+      killed,
+    };
   }
 
   /**

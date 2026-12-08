@@ -359,11 +359,11 @@ describe("packPlugin: other behavior", () => {
       await expect(packPlugin(dir, out)).rejects.toThrow(/connectors\/bad\.json/);
     });
 
-    it("a plugin with no extension, skill, connector template, agent template or theme fails", async () => {
+    it("a plugin with no extension or declarative content fails", async () => {
       await rm(join(dir, "skills"), { recursive: true });
       await writeManifest(base);
       await expect(packPlugin(dir, out)).rejects.toThrow(
-        /a plugin must contain an extension, a skill, a connector template, an agent template or a theme/,
+        /a plugin must contain an extension, a skill, a connector template, an agent template, a theme or a stylesheet/,
       );
     });
 

@@ -86,6 +86,16 @@ describe("ClientExtensionsHead", () => {
     expect(sheet).toContain('integrity="sha384-style"');
   });
 
+  it("includes standalone styles only in the workspace document", () => {
+    const set = {
+      ...SET,
+      items: SET.items.map((item) => ({ ...item, entry: null, components: [] })),
+    };
+    expect(render({ set, host: null })).toContain(`${BASE}/styles/hud.css`);
+    expect(render({ set, scope: "admin" })).not.toContain(`${BASE}/styles/hud.css`);
+    expect(render({ set, safe: true })).not.toContain(`${BASE}/styles/hud.css`);
+  });
+
   it("the import map cannot close its script", () => {
     const evil: ClientExtensionsResponse = {
       ...SET,

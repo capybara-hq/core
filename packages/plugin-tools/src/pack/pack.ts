@@ -20,12 +20,14 @@ import { gzip } from "node:zlib";
 import {
   AGENT_TEMPLATE_LIMITS,
   appearanceIssues,
+  type ClientRealm,
   checkEntryImports,
   defineExtension,
   type ExtensionManifest,
   HOST_PROVIDED_PACKAGES,
   PLUGIN_MANIFEST_FILE,
   PLUGIN_MANIFEST_LIMITS,
+  type PluginClientSection,
   type PluginExtensionSection,
   type PluginManifest,
   parseAgentTemplate,
@@ -52,7 +54,13 @@ import { init as lexerInit, parse as lexerParse } from "es-module-lexer";
 import { type BuildOptions, build, type Plugin } from "esbuild";
 import { pack as tarPack } from "tar-stream";
 import { themePathsOf } from "../check/themes.js";
-import { buildClient, hasClientSources, PackRuleError } from "./client.js";
+import {
+  buildClient,
+  clientEntrySource,
+  hasClientSources,
+  MISSING_CLIENT_REALM,
+  PackRuleError,
+} from "./client.js";
 import { extensionConfigSchemas, formatConfigSchemaProblem } from "./config-schemas.js";
 
 /** The extension entry the packer writes (relative to the package root). */
@@ -353,7 +361,12 @@ function manifestError(where: string, errors: string[]): Error {
  * Reads and validates the source `.capybara-plugin/plugin.json` (without `extension`, which the
  * packer writes).
  */
-export async function readSourceManifest(dir: string, label: string): Promise<PluginManifest> {
+type SourcePluginManifest = PluginManifest & { clientRealm?: ClientRealm };
+
+export async function readSourceManifest(
+  dir: string,
+  label: string,
+): Promise<SourcePluginManifest> {
   const file = join(dir, PLUGIN_MANIFEST_FILE);
   if (!existsSync(file)) {
     throw new Error(`${label}: missing ${PLUGIN_MANIFEST_FILE} (the plugin manifest)`);
@@ -372,12 +385,30 @@ export async function readSourceManifest(dir: string, label: string): Promise<Pl
   }
   // suggestedAppearance names the plugin's own components and themes, which only the packed
   // manifest knows: it is validated with the final parse ({@link manifestError})
-  const { suggestedAppearance, ...rest } = isObj(data) ? data : { suggestedAppearance: undefined };
+  const { suggestedAppearance, client, ...rest } = isObj(data) ? data : {};
+  let clientRealm: ClientRealm | undefined;
+  if (client !== undefined) {
+    if (
+      !isObj(client) ||
+      Object.keys(client).length !== 1 ||
+      (client.realm !== "inPage" && client.realm !== "isolated")
+    ) {
+      throw new PackRuleError(
+        "client-realm",
+        `${label}: source client must declare only realm: isolated or inPage`,
+      );
+    }
+    clientRealm = client.realm;
+  }
   const m = parsePluginManifest(isObj(data) ? rest : data);
   if ("errors" in m) throw manifestError(`${label}: ${PLUGIN_MANIFEST_FILE}`, m.errors);
-  return suggestedAppearance === undefined
-    ? m
-    : { ...m, suggestedAppearance: suggestedAppearance as SuggestedAppearance };
+  return {
+    ...m,
+    ...(suggestedAppearance !== undefined && {
+      suggestedAppearance: suggestedAppearance as SuggestedAppearance,
+    }),
+    ...(clientRealm !== undefined && { clientRealm }),
+  };
 }
 
 /**
@@ -680,6 +711,7 @@ async function bundleExtension(
   dir: string,
   label: string,
   pkgVersion: unknown,
+  realm: ClientRealm | undefined,
 ): Promise<{ files: Map<string, Buffer>; extension: PluginExtensionSection }> {
   const stage = await realpath(await mkdtemp(join(tmpdir(), STAGING_PREFIX)));
   try {
@@ -722,7 +754,7 @@ async function bundleExtension(
     if (config.schemas.deployment !== undefined) {
       extension.configSchemas = config.schemas;
     }
-    const client = await buildClient(dir, stage);
+    const client = await buildClient(dir, stage, realm);
     if (client === null && m.permissions?.client === true) {
       throw new PackRuleError(
         "client-undeclared",
@@ -753,7 +785,8 @@ async function bundleExtension(
  *    `extension`);
  * 2. when `src/index.ts` exists, bundles the extension ({@link bundleExtension}) and sets
  *    `extension = { entry: "./dist/index.mjs", manifest, migrations?: "./migrations", ui?: "./ui" }`;
- *    a declarative plugin (no `src/index.ts`) runs no esbuild and creates no staging dir;
+ *    a declarative plugin (no `src/index.ts`) runs no esbuild. Its optional CSS and assets
+ *    become the top-level `client` section; a browser entry needs an extension and a realm.
  * 3. ships `skills/**`, `connectors/*.json`, `agents/*.md`, `themes/*.json` with their assets and the listed paths ({@link contentFiles}), README,
  *    LICENSE, NOTICE and the plain files of package.json `files` ({@link extraFiles});
  * 4. writes a package.json with only name / version / type / license / {@link METADATA_FIELDS}
@@ -770,40 +803,72 @@ export async function packPlugin(pluginDir: string, outDir: string): Promise<Pac
     unknown
   >;
   const label = typeof srcPkg.name === "string" ? srcPkg.name : dir;
-  const source = await readSourceManifest(dir, label);
+  const { clientRealm, ...source } = await readSourceManifest(dir, label);
   const content = await contentFiles(dir, label, source);
   const hasExtension = existsSync(join(dir, "src/index.ts"));
+  const hasBrowserEntry = clientEntrySource(dir) !== undefined;
+  if (!hasExtension && hasBrowserEntry) {
+    throw new PackRuleError(
+      "client-undeclared",
+      `${label}: a browser entry needs src/index.ts and permissions.client`,
+    );
+  }
+  if (!hasBrowserEntry && clientRealm !== undefined) {
+    throw new PackRuleError(
+      "client-realm",
+      `${label}: declare client.realm exactly when the plugin has a browser entry`,
+    );
+  }
+  let client: PluginClientSection | null = null;
+  let clientFiles = new Map<string, Buffer>();
+  if (!hasExtension && (await hasClientSources(dir))) {
+    const stage = await realpath(await mkdtemp(join(tmpdir(), STAGING_PREFIX)));
+    try {
+      client = await buildClient(dir, stage);
+      clientFiles = await readClientFiles(stage);
+    } finally {
+      await rm(stage, { recursive: true, force: true });
+    }
+  }
   if (
     !hasExtension &&
+    client === null &&
     content.skills === 0 &&
     content.templates === 0 &&
     content.agents === 0 &&
     content.themes === 0
   ) {
     throw new Error(
-      `${label}: a plugin must contain an extension, a skill, a connector template, an agent template or a theme (src/index.ts, skills/<name>/SKILL.md, connectors/<id>.json, agents/<name>.md or themes/<id>.json)`,
+      `${label}: a plugin must contain an extension, a skill, a connector template, an agent template, a theme or a stylesheet`,
     );
   }
-  if (!hasExtension && (await hasClientSources(dir))) {
-    throw new PackRuleError(
-      "client-undeclared",
-      `${label}: client code needs the plugin's extension (src/index.ts) with permissions.client: true`,
-    );
-  }
-  const ext = hasExtension ? await bundleExtension(dir, label, srcPkg.version) : undefined;
+  const ext = hasExtension
+    ? await bundleExtension(dir, label, srcPkg.version, clientRealm)
+    : undefined;
   if (ext === undefined && source.setupGuides?.some((g) => g.place === "channel-connection")) {
     throw new Error(
       `${label}: a channel-connection setup guide needs the plugin's extension to provide channel@1 (src/index.ts)`,
     );
   }
   const warnings = checkSetupGuides(label, source, content.files, ext?.extension.manifest);
+  if (hasBrowserEntry && clientRealm === undefined) warnings.push(MISSING_CLIENT_REALM);
 
-  const files = new Map<string, Buffer>([...(ext?.files ?? []), ...content.files]);
+  const files = new Map<string, Buffer>([...(ext?.files ?? []), ...clientFiles, ...content.files]);
   const extra = await extraFiles(dir, srcPkg.files);
-  for (const [path, data] of extra.files) files.set(path, data);
+  for (const [path, data] of extra.files) {
+    if (path.startsWith("dist/client/")) {
+      throw new PackRuleError(
+        "client-undeclared",
+        `${label}: pack client files from src/client.ts[x] or client/, not package.json files`,
+      );
+    }
+    files.set(path, data);
+  }
 
   const manifest: PluginManifest =
-    ext === undefined ? source : { ...source, extension: ext.extension };
+    ext === undefined
+      ? { ...source, ...(client !== null && { client }) }
+      : { ...source, extension: ext.extension };
   const parsed = parsePluginManifest(manifest);
   if ("errors" in parsed) {
     throw manifestError(`${label}: packed ${PLUGIN_MANIFEST_FILE}`, parsed.errors);

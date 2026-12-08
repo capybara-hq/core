@@ -5,6 +5,8 @@ import {
   CLIENT_ENTRY_PATH,
   CLIENT_LIMITS,
   clientCssProblem,
+  ISOLATED_CLIENT_REALM_AVAILABLE,
+  ORG_CLIENT_ACCENT_SELECTOR,
   type PluginClientSection,
   validateClientSection,
 } from "@capybara-hq/plugin-sdk";
@@ -93,6 +95,27 @@ const utf8 = (data: Uint8Array): string | undefined => {
 };
 
 /**
+ * The design shell gives an org stylesheet one empty, non-interactive accent at fixed size.
+ * Admit only that literal selector and passive background declarations. In particular, the
+ * stylesheet cannot target a dialog, create text or move the accent over a control.
+ */
+function orgAccentStylesheet(css: string): boolean {
+  const rule = /^@layer extensions \{([^{}]*)\{([^{}]*)\}\s*\}\s*$/.exec(css);
+  const declarations = rule?.[2];
+  if (rule?.[1]?.trim() !== ORG_CLIENT_ACCENT_SELECTOR || declarations === undefined) return false;
+  return declarations.split(";").every((declaration) => {
+    const value = declaration.trim();
+    return (
+      value === "" ||
+      /^background-color\s*:\s*(?:transparent|#(?:[a-f0-9]{3,4}|[a-f0-9]{6}|[a-f0-9]{8}))$/i.test(
+        value,
+      ) ||
+      /^background-image\s*:\s*(?:none|url\(\.\.\/assets\/[a-z0-9._/-]+\))$/i.test(value)
+    );
+  });
+}
+
+/**
  * Checks the client files of a package against its section and returns them. `files` holds the
  * package's files keyed by their path relative to the package root (`dist/client/client.mjs`);
  * files outside `dist/client/` are ignored. Refuses the whole package with:
@@ -107,10 +130,16 @@ const utf8 = (data: Uint8Array): string | undefined => {
 export function checkClientFiles(
   section: PluginClientSection,
   files: ReadonlyMap<string, Uint8Array>,
+  { orgOwned = false }: { orgOwned?: boolean } = {},
 ): CheckedClient {
   const sectionIssues = validateClientSection(section);
   if (sectionIssues.length > 0) {
     throw invalid("plugin.json", sectionIssues[0] as string);
+  }
+  // TODO(PR-B): remove the in-page default after the client packages and pins ship explicit realms.
+  const realm = section.entry === undefined ? undefined : (section.realm ?? "inPage");
+  if (realm === "isolated" && !ISOLATED_CLIENT_REALM_AVAILABLE) {
+    throw invalid("plugin.json", "the isolated browser realm needs the remote-rendering host");
   }
   if (section.apiVersion > CLIENT_API_VERSION) {
     throw new ApiError(
@@ -168,6 +197,12 @@ export function checkClientFiles(
       if (css === undefined) throw invalid(key, "the stylesheet is not valid UTF-8 text");
       const problem = clientCssProblem(css, assetPaths);
       if (problem !== undefined) throw invalid(key, problem);
+      if (orgOwned && !orgAccentStylesheet(css)) {
+        throw invalid(
+          key,
+          'an organization stylesheet may only set the background color or an asset image on [data-part="org-style-accent"]',
+        );
+      }
     }
     out.push({ key, data, size, integrity });
   }

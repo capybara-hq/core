@@ -27,6 +27,7 @@
 }
 
 .cb-sidebar-top {
+  position: relative;
   display: flex;
   flex: none;
   align-items: center;
@@ -34,6 +35,15 @@
   gap: var(--cb-space-2);
   height: var(--cb-row-default);
   padding-left: var(--cb-pad-dense-x);
+}
+/* Organization styles may paint this fixed accent without styling the surrounding controls. */
+.cb-sidebar-top > [data-part="org-style-accent"] {
+  position: absolute;
+  inset-inline: var(--cb-pad-dense-x);
+  inset-block-end: 0;
+  block-size: 2px;
+  pointer-events: none;
+  background-size: cover;
 }
 /* Search and the inbox: icon buttons at the brand row's right end (web order §2.1). */
 .cb-sidebar-top-tools {

@@ -44,6 +44,7 @@ describe("checkClientFiles", () => {
   const js = enc("export default {}");
   const section = (over: Partial<PluginClientSection> = {}): PluginClientSection => ({
     entry: "./dist/client/client.mjs",
+    realm: "inPage",
     styles: ["./dist/client/styles/a.css"],
     integrity: {
       "./dist/client/client.mjs": sha384(js),
@@ -78,6 +79,41 @@ describe("checkClientFiles", () => {
       ["./dist/client/styles/a.css", css.byteLength],
     ]);
     expect(r.total).toBe(js.byteLength + css.byteLength);
+  });
+
+  it("continues checking the files of published browser entries without an explicit realm", () => {
+    const { realm: _realm, ...published } = section();
+    expect(checkClientFiles(published, files()).files.map(({ key }) => key)).toContain(
+      published.entry,
+    );
+  });
+
+  it("rejects isolated browser entries until the browser host is available", () => {
+    expect(refusal(section({ realm: "isolated" }), files())[0]).toBe("client.invalid");
+  });
+
+  it("allows org decoration but refuses selectors and declarations that can change security UI", () => {
+    const key = "./dist/client/styles/a.css";
+    const check = (text: string) => {
+      const data = enc(WRAPPED(text));
+      return checkClientFiles(
+        { styles: [key], integrity: { [key]: sha384(data) }, apiVersion: 1 },
+        new Map([[key.slice(2), data]]),
+        { orgOwned: true },
+      );
+    };
+    expect(check('[data-part="org-style-accent"] { background-color: #0af }').files).toHaveLength(
+      1,
+    );
+    for (const unsafe of [
+      '[role="dialog"] { display: none }',
+      '[data-part="org-style-accent"], [role="alertdialog"] { background-color: #000 }',
+      '[data-part="org-style-accent"]::after { content: "Confirm" }',
+      '[data-part="org-style-accent"] { position: fixed; inset: 0 }',
+      '@media all { [role="dialog"] { visibility: hidden } }',
+    ]) {
+      expect(() => check(unsafe)).toThrow(/organization stylesheet/);
+    }
   });
 
   it("refuses an unlisted, a missing or a tampered file", () => {

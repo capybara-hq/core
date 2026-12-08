@@ -595,7 +595,13 @@ export const CLIENT_LIMITS: {
 };
 
 // @public
+export const CLIENT_REALMS: readonly ["isolated", "inPage"];
+
+// @public
 export function clientCssProblem(css: string, assets: ReadonlySet<string>): string | undefined;
+
+// @public
+export type ClientRealm = (typeof CLIENT_REALMS)[number];
 
 // @public
 export function clipMediaName(name: string, max?: number): string;
@@ -3729,6 +3735,9 @@ export interface OpenExternalCapabilityV1 {
 }
 
 // @public
+export const ORG_CLIENT_ACCENT_SELECTOR = "[data-part=\"org-style-accent\"]";
+
+// @public
 export interface OrgDeletedPayload {
     orgId: string;
 }
@@ -4381,6 +4390,7 @@ export interface PluginClientSection {
     assets?: string[];
     entry?: string;
     integrity: Record<string, string>;
+    realm?: ClientRealm;
     styles?: string[];
 }
 
@@ -4423,6 +4433,7 @@ export interface PluginExtensionSection {
 export interface PluginManifest {
     $schema?: string;
     agents?: PluginAgentRef[];
+    client?: PluginClientSection;
     connectorTemplates?: PluginConnectorTemplateRef[];
     dependencies?: PluginDependency[];
     description: PluginDescription;

@@ -2,7 +2,7 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLIENT_API_VERSION, CLIENT_LIMITS } from "@capybara-hq/plugin-sdk";
+import { CLIENT_API_VERSION, CLIENT_LIMITS, PLUGIN_MANIFEST_FILE } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import { clientApiVersionFindings, clientFindings } from "../src/check/client.js";
 import { checkPluginPack as checkPack } from "../src/check/plugin-pack.js";
@@ -33,6 +33,25 @@ describe("client findings of check", () => {
     expect(rules(f)).toEqual([rule]);
     expect(f[0]?.severity).toBeUndefined();
     expect(f[0]?.file).toMatch(new RegExp(`${name}[/\\\\]package\\.json$`));
+  });
+
+  it("warns when an executable client has no explicit realm", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "check-client-realm-"));
+    try {
+      await cp(fixture("plugin-client-clean"), dir, { recursive: true });
+      const path = join(dir, PLUGIN_MANIFEST_FILE);
+      const { client: _client, ...manifest } = JSON.parse(await readFile(path, "utf8"));
+      await writeFile(path, JSON.stringify(manifest));
+      expect(await checkPluginPack([dir])).toEqual([
+        expect.objectContaining({
+          rule: "client-realm",
+          severity: "warning",
+          message: expect.stringContaining("browser full-access approval"),
+        }),
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("an entry over the limit yields exactly client-size", async () => {

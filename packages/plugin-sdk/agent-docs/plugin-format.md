@@ -41,6 +41,7 @@ file is strict: an unknown key is an error. Fields (agent templates are listed u
 | `themes` | array of object | no |
 | `setupGuides` | array of object | no |
 | `suggestedAppearance` | object | no |
+| `client` | object | no |
 | `extension` | object | no |
 <!-- /generated -->
 

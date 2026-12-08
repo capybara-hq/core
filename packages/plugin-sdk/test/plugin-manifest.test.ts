@@ -271,7 +271,7 @@ describe("parsePluginManifest", () => {
     [
       "nothing in it",
       skillsOnly({ skills: [], connectorTemplates: [] }),
-      /a plugin must contain an extension, a skill, a connector template, an agent template or a theme/,
+      /a plugin must contain an extension, a skill, a connector template, an agent template, a theme or a stylesheet/,
     ],
     [
       "extension name ≠ plugin name",
@@ -349,7 +349,7 @@ describe("parsePluginManifest", () => {
     expect(errorsOf(themesOnly)).toEqual([]);
     expect(
       errorsOf(skillsOnly({ skills: [], connectorTemplates: [], themes: [] })).join("\n"),
-    ).toMatch(/or a theme/);
+    ).toMatch(/a theme or a stylesheet/);
     expect(PLUGIN_MANIFEST_LIMITS.themes).toBe(10);
     expect(errorsOf(skillsOnly({ themes: refs(10) }))).toEqual([]);
     expect(errorsOf(skillsOnly({ themes: refs(11) }))[0]).toMatch(/^themes: /);
@@ -867,7 +867,12 @@ describe("extension route access at import", () => {
 describe("client section and suggestedAppearance", () => {
   const sri = `sha384-${"A".repeat(64)}`;
   const ENTRY = "./dist/client/client.mjs";
-  const clientSection = { entry: ENTRY, integrity: { [ENTRY]: sri }, apiVersion: 1 };
+  const clientSection = {
+    entry: ENTRY,
+    realm: "inPage",
+    integrity: { [ENTRY]: sri },
+    apiVersion: 1,
+  };
   const comp = (slot: string, id = "brand") => ({
     id,
     title: { zh: "品牌", en: "Brand" },
@@ -887,6 +892,22 @@ describe("client section and suggestedAppearance", () => {
     if (section !== null) (base.extension as Record<string, unknown>).client = section;
     return base;
   };
+
+  it("accepts a standalone stylesheet with no extension and rejects a standalone entry", () => {
+    const style = "./dist/client/styles/accent.css";
+    const css = { styles: [style], integrity: { [style]: sri }, apiVersion: 1 };
+    const { extension: _, ...base } = withClient();
+    expect(parsePluginManifest({ ...base, client: css })).toMatchObject({ client: css });
+    expect(errorsOf({ ...base, client: clientSection })).toEqual(
+      expect.arrayContaining([expect.stringMatching(/standalone/i)]),
+    );
+  });
+
+  it("accepts an omitted realm during the release train and validates declared realms", () => {
+    expect(errorsOf(withClient({}, {}, { ...clientSection, realm: undefined }))).toEqual([]);
+    expect(errorsOf(withClient({}, {}, { ...clientSection, realm: "isolated" }))).toEqual([]);
+    expect(errorsOf(withClient({}, {}, { ...clientSection, realm: "unknown" }))).not.toEqual([]);
+  });
 
   it("client needs permissions.client and the reverse", () => {
     expect(errorsOf(withClient())).toEqual([]);

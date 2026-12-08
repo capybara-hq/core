@@ -7,6 +7,7 @@ import {
   CLIENT_API_VERSION,
   CLIENT_ASSET_TYPES,
   CLIENT_LIMITS,
+  type ClientRealm,
   clientCssProblem,
   type PluginClientSection,
   wrapClientCss,
@@ -35,6 +36,10 @@ export class PackRuleError extends Error {
     this.name = "PackRuleError";
   }
 }
+
+/** TODO(PR-B): remove this warning when the SDK requires an explicit realm. */
+export const MISSING_CLIENT_REALM =
+  'a browser entry has no client.realm; it uses inPage and still needs browser full-access approval. Declare client.realm: "inPage" explicitly';
 
 /** Client sources of a plugin dir: `src/client.tsx` or `src/client.ts`, `client/styles/*.css`, `client/assets/**`. */
 export function clientEntrySource(dir: string): string | undefined {
@@ -172,7 +177,11 @@ const forbidden = (message: string) => new PackRuleError("client-import-forbidde
  * - `client/assets/**` → `assets/**` (allowed types, plain paths);
  * - the sizes against `CLIENT_LIMITS` (`client-size`) and a sha384 of every written file.
  */
-export async function buildClient(dir: string, stage: string): Promise<PluginClientSection | null> {
+export async function buildClient(
+  dir: string,
+  stage: string,
+  realm?: ClientRealm,
+): Promise<PluginClientSection | null> {
   const entrySrc = clientEntrySource(dir);
   const styleNames = await clientStyleNames(dir);
   const assetRels = await filesUnder(join(dir, "client/assets"));
@@ -316,6 +325,7 @@ export async function buildClient(dir: string, stage: string): Promise<PluginCli
   for (const [path, data] of written) integrity[path] = sha384(data);
   return {
     ...(entry !== undefined && { entry }),
+    ...(realm !== undefined && { realm }),
     ...(styles.length > 0 && { styles }),
     ...(assets.length > 0 && { assets }),
     integrity,

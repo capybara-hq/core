@@ -16,7 +16,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { type ExpressionBuilder, sql } from "kysely";
 import semver from "semver";
-import { checkClientFiles } from "../client/client-files.js";
+import { type CheckedClientFile, checkClientFiles } from "../client/client-files.js";
 import { ConfiguredExtensionDbIdentity, type ExtensionDbIdentity } from "../db/extension-db.js";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
@@ -907,28 +907,31 @@ export class PluginImport {
             readExtensionPackage(bytes, { maxBytes, hostSdkVersion: SDK_VERSION }),
           )
         : undefined;
-    const content = this.checkContent(pkg, format);
+    // Client code (client extensions spec §9.1): the section re-checked and every file against it
+    // (keys, listed = present, sizes, sha384 recomputed, the CSS layer wrap); delivered from object
+    // storage, so refused without one. The store checks the bytes it writes again. A bootstrap
+    // plugin never carries it: a bootstrap run may have no object store (it may be a bootstrap
+    // plugin itself), and a required entry failing on that would stop the start.
+    const client = m.client ?? ext?.section.client;
+    let standaloneFiles: CheckedClientFile[] = [];
+    if (client !== undefined) {
+      if (source.kind === "bootstrap") {
+        throw new ApiError(
+          "client.invalid",
+          `Bootstrap plugin ${m.name} ships client files, which a bootstrap plugin may not carry: its files are kept in object storage, which a bootstrap run may not have (the object store may be a bootstrap plugin itself); take ${m.name} out of bootstrap.json and import it into the catalog instead`,
+        );
+      }
+      const checked = checkClientFiles(client, pkg.files, { orgOwned: owner !== undefined });
+      if (m.client !== undefined) standaloneFiles = checked.files;
+      this.files.assertAvailable();
+    }
+    const content = this.checkContent(pkg, format, standaloneFiles);
     // suggestedAppearance.theme against the themes the scan found (the manifest may not list them)
     const appearance = appearanceIssues(
       m,
       pkg.themes.map((t) => t.id),
     );
     if (appearance.length > 0) throw invalid(appearance);
-    // Client code (client extensions spec §9.1): the section re-checked and every file against it
-    // (keys, listed = present, sizes, sha384 recomputed, the CSS layer wrap); delivered from object
-    // storage, so refused without one. The store checks the bytes it writes again. A bootstrap
-    // plugin never carries it: a bootstrap run may have no object store (it may be a bootstrap
-    // plugin itself), and a required entry failing on that would stop the start.
-    if (ext?.section.client !== undefined) {
-      if (source.kind === "bootstrap") {
-        throw new ApiError(
-          "client.invalid",
-          `Bootstrap plugin ${m.name} ships client code (extension.client), which a bootstrap plugin may not carry: its files are kept in object storage, which a bootstrap run may not have (the object store may be a bootstrap plugin itself); take ${m.name} out of bootstrap.json and import it into the catalog instead`,
-        );
-      }
-      checkClientFiles(ext.section.client, pkg.files);
-      this.files.assertAvailable();
-    }
     // A name live for another owner (an org's for the super admin; the platform's or another
     // org's for an org) -> 409 plugin.name_taken naming it (P3-14); the same owner adds a version
     await assertNameFree(this.db, m.name, owner?.orgId ?? null);
@@ -2153,7 +2156,8 @@ export class PluginImport {
    */
   private checkContent(
     pkg: PluginContents,
-    format: PluginSourceFormat = "capybara",
+    format: PluginSourceFormat,
+    standaloneFiles: readonly CheckedClientFile[],
   ): {
     files: SkillPackageFile[];
     /** The paths of `files` kept in PG (`catalog_files`): icons and setup guide files. */
@@ -2316,6 +2320,20 @@ export class PluginImport {
         logo: logo !== undefined && Object.keys(logo).length > 0,
       };
     });
+    for (const { key, data } of standaloneFiles) {
+      const path = key.slice(2);
+      const clientFile = fileOf(path, data);
+      const existing = stored.get(path);
+      if (existing !== undefined && existing.sha256 !== clientFile.sha256) {
+        throw new ApiError(
+          "client.integrity_mismatch",
+          "A client asset is also a theme asset whose bytes changed during sanitization",
+          [{ file: key }],
+        );
+      }
+      stored.set(path, clientFile);
+      objectPaths.add(path);
+    }
     if (problems.length > 0) throw invalid(problems);
     return {
       files: [...stored.values()],

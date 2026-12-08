@@ -13,6 +13,7 @@ const css = (n: string) => `./dist/client/styles/${n}.css`;
 
 const section = (over: Partial<PluginClientSection> = {}): PluginClientSection => ({
   entry: ENTRY,
+  realm: "inPage",
   integrity: { [ENTRY]: sri() },
   apiVersion: 1,
   ...over,

@@ -335,6 +335,7 @@ export default defineExtension({
         section: {
           client: {
             entry: clientPath,
+            realm: "inPage",
             apiVersion: 1,
             integrity: {
               [clientPath]: `sha384-${createHash("sha384").update(clientCode).digest("base64")}`,

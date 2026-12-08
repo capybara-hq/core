@@ -469,7 +469,7 @@ describe("checkBootstrap --network (npm entries and the marketplace commit)", ()
     );
     expect(rules(f)).toEqual(["bootstrap-client-code"]);
     expect(f[0]?.message).toBe(
-      `client-code: ${CLIENT_PKG}@1.2.3 carries client code (extension.client); a bootstrap plugin may not (its client files are kept in object storage, which a bootstrap run may not have, and the kernel refuses it): take it out of bootstrap.json`,
+      `client-code: ${CLIENT_PKG}@1.2.3 carries client files; a bootstrap plugin may not (its client files are kept in object storage, which a bootstrap run may not have, and the kernel refuses it): take it out of bootstrap.json`,
     );
   });
 

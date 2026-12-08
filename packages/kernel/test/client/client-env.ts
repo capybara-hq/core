@@ -96,6 +96,7 @@ export async function clientPlugin(o: {
       section: {
         client: {
           entry: "./dist/client/client.mjs",
+          realm: "inPage",
           ...(styles.length > 0 && { styles }),
           ...(assets.length > 0 && { assets }),
           integrity,

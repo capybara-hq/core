@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "client": { "realm": "inPage" },
   "name": "fake-client",
   "version": "0.1.0",
   "publisher": "Capybara",
