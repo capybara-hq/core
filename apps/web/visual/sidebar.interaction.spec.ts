@@ -210,6 +210,61 @@ test("a long agent name truncates in its group toggle, full name in title", asyn
   expect(fits.title.length).toBeGreaterThanOrEqual(20);
 });
 
+test.describe("short windows: the nav scrolls, the account stays pinned (#1705)", () => {
+  const full = (page: Page) => page.locator('[data-part="sidebar"][data-mode="full"]');
+
+  test("admin console at 1280x700: the account row shows, the last nav item scrolls into reach", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 700 });
+    await openInteractive(page, "/dev/ui/pages/platform-plugins");
+    const sidebar = full(page);
+    const nav = sidebar.locator("nav.cb-sidebar-nav");
+    const account = sidebar.locator('[data-part="account"]');
+    // The account row stays inside the sidebar and the window.
+    await expect(account).toBeInViewport({ ratio: 1 });
+    const box = await sidebar.boundingBox();
+    const foot = await account.boundingBox();
+    expect((foot?.y ?? 0) + (foot?.height ?? 0)).toBeLessThanOrEqual(
+      (box?.y ?? 0) + (box?.height ?? 0),
+    );
+    // The nav is taller than its box and scrolls on its own.
+    const m = await nav.evaluate((e) => ({
+      scroll: e.scrollHeight,
+      client: e.clientHeight,
+      overflow: getComputedStyle(e).overflowY,
+    }));
+    expect(m.overflow).toBe("auto");
+    expect(m.scroll).toBeGreaterThan(m.client);
+    const last = nav.locator(".cb-sidebar-item").last();
+    await nav.evaluate((e) => {
+      e.scrollTop = e.scrollHeight;
+    });
+    await expect(last).toBeInViewport({ ratio: 1 });
+    const navBox = await nav.boundingBox();
+    const lastBox = await last.boundingBox();
+    expect((lastBox?.y ?? 0) + (lastBox?.height ?? 0)).toBeLessThanOrEqual(
+      (navBox?.y ?? 0) + (navBox?.height ?? 0),
+    );
+    // Scrolling the nav leaves the account row where it was.
+    expect((await account.boundingBox())?.y).toBe(foot?.y);
+  });
+
+  test("workspace at 1280x700: the nav keeps its height, the conversations take the rest", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 700 });
+    await openInteractive(page, "/dev/ui/templates/list");
+    const sidebar = full(page);
+    const nav = sidebar.locator("nav.cb-sidebar-nav");
+    const fits = await nav.evaluate((e) => e.scrollHeight <= e.clientHeight);
+    expect(fits).toBe(true);
+    const convs = await sidebar.getByRole("region", { name: "会话" }).boundingBox();
+    expect(convs?.height ?? 0).toBeGreaterThan(100);
+    await expect(sidebar.locator('[data-part="account"]')).toBeInViewport({ ratio: 1 });
+  });
+});
+
 test.describe("viewport widths (full shell)", () => {
   for (const width of [1440, 1279, 840, 599, 390]) {
     test(`no horizontal page scroll at ${width}`, async ({ page }) => {

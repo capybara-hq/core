@@ -108,3 +108,25 @@ describe("the sidebar on the ground (layered shell spec §4)", () => {
     expect(sidebar).not.toContain(".cb-sidebar-org-meta");
   });
 });
+
+describe("the nav on a short window (#1705)", () => {
+  it("shrinks and scrolls on its own between the pinned top block and the account row", () => {
+    const nav = decls(".cb-sidebar-nav");
+    // keeps its height while it fits; the conversations (flex 1 from 0) give up their room first
+    expect(nav).toContain("flex: 0 1 auto;");
+    expect(nav).toContain("min-height: 0;");
+    expect(nav).toContain("overflow-y: auto;");
+    // the scroll box runs out over the sidebar's padding and pads back: no layout change
+    expect(nav).toContain("margin: calc(-1 * var(--cb-space-2));");
+    expect(nav).toContain("padding: var(--cb-space-2);");
+    expect(decls(".cb-sidebar-foot")).toContain("flex: none;");
+    expect(decls(".cb-sidebar-top")).toContain("flex: none;");
+  });
+
+  it("the rail's nav spans the rail's width, so a rail badge stays inside the scroll box", () => {
+    const rail = decls('.cb-sidebar[data-mode="rail"] .cb-sidebar-nav');
+    expect(rail).toContain("align-self: stretch;");
+    expect(rail).toContain("margin-inline: calc(-1 * var(--cb-space-1));");
+    expect(rail).toContain("padding-inline: var(--cb-space-1);");
+  });
+});
