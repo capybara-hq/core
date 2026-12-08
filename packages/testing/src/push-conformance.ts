@@ -205,11 +205,11 @@ export function describePushProviderConformance(t: PushConformanceTarget): void 
       });
     });
 
-    it("apps() returns the same array twice and does not touch the vendor", async () => {
+    it("apps() returns stable coverage and does not touch the vendor", async () => {
       const h = await t.make();
       try {
-        const first = h.provider.apps();
-        expect(h.provider.apps()).toBe(first);
+        const first = await h.provider.apps();
+        expect(await h.provider.apps()).toEqual(first);
         expect(Array.isArray(first)).toBe(true);
         expect(h.requests()).toEqual([]);
       } finally {

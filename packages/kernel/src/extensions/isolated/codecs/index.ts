@@ -6,11 +6,19 @@ import {
   type ExtensionPointRef,
   parseExtensionPoint,
 } from "@capybara-hq/plugin-sdk";
+import type { ZodType } from "zod";
 import type { ServingRole } from "../lanes.js";
 import { IsolatedRpcError, isMethod } from "../rpc-frame.js";
 
 // Node clamps larger setTimeout delays to 1 ms.
 const MAX_TIMER_MS = 2_147_483_647;
+export const CODEC_RPC_CEILING_MS = 60_000;
+
+export function codecValue<T>(schema: ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value);
+  if (!result.success) throw new IsolatedRpcError("invalid");
+  return result.data;
+}
 
 function validTimeout(ms: number): boolean {
   return Number.isSafeInteger(ms) && ms > 0 && ms <= MAX_TIMER_MS;
@@ -62,9 +70,12 @@ export interface CodecScope {
   readonly invocation: string;
   readonly lane: string;
   readonly role: ServingRole;
+  readonly mode: "org" | "deployment";
   readonly revision: string;
-  readonly orgId?: string;
+  readonly orgId?: string | undefined;
 }
+
+export type CodecAdmissionScope = Omit<CodecScope, "lane"> & { readonly lane?: string };
 
 interface InvocationOptions {
   /** Absolute deadline on the same monotonic clock as now. */
@@ -86,7 +97,8 @@ type Reference<Handle, Callback> = { expiresAt: number } & (
  * construction. For reference lookup and release, use the requester's trusted lane scope.
  */
 export class CodecInvocation<Handle, Callback> {
-  readonly scope: CodecScope;
+  readonly scope: CodecAdmissionScope;
+  private boundScope: CodecScope | undefined;
   readonly deadline: number;
   private readonly now: () => number;
   private readonly parent: AbortSignal | undefined;
@@ -96,7 +108,7 @@ export class CodecInvocation<Handle, Callback> {
   private readonly timer?: ReturnType<typeof setTimeout>;
 
   constructor(
-    scope: CodecScope,
+    scope: CodecAdmissionScope,
     { parentDeadline, maxTimeoutMs, maxReferences, signal, now }: InvocationOptions,
   ) {
     if (
@@ -108,6 +120,7 @@ export class CodecInvocation<Handle, Callback> {
       throw new IsolatedRpcError("invalid");
     }
     this.scope = Object.freeze({ ...scope });
+    if (scope.lane !== undefined) this.boundScope = Object.freeze({ ...scope, lane: scope.lane });
     this.now = now ?? (() => performance.now());
     const started = this.now();
     this.deadline = Math.min(parentDeadline, started + maxTimeoutMs);
@@ -130,6 +143,22 @@ export class CodecInvocation<Handle, Callback> {
 
   get referenceCount(): number {
     return this.references.size;
+  }
+
+  /** Bind the reserved lane after admission. A codec cannot migrate to another lane. */
+  bindLane(requester: CodecScope): void {
+    this.remainingMs();
+    if (this.boundScope !== undefined || !this.matchesInvocation(requester)) {
+      throw new IsolatedRpcError("refused");
+    }
+    this.boundScope = Object.freeze({ ...requester });
+  }
+
+  /** Trusted broker metadata is available only after the invocation has reserved its lane. */
+  laneScope(): CodecScope {
+    this.remainingMs();
+    if (!this.boundScope) throw new IsolatedRpcError("refused");
+    return this.boundScope;
   }
 
   /** Pass this budget to the transport at dispatch, after any admission wait. */
@@ -213,6 +242,7 @@ export class CodecInvocation<Handle, Callback> {
     const now = this.now();
     this.checkActive(now);
     this.signal.throwIfAborted();
+    if (this.boundScope === undefined) throw new IsolatedRpcError("refused");
     if (!Number.isFinite(entry.expiresAt) || entry.expiresAt <= now) {
       throw new IsolatedRpcError("invalid");
     }
@@ -232,18 +262,19 @@ export class CodecInvocation<Handle, Callback> {
     if (now >= this.deadline) this.end("deadline");
   }
 
-  private lookup(id: string, requester: CodecScope): Reference<Handle, Callback> | undefined {
-    const { invocation, lane, role, revision, orgId } = this.scope;
-    if (
-      requester.invocation !== invocation ||
-      requester.lane !== lane ||
-      requester.role !== role ||
-      requester.revision !== revision ||
-      requester.orgId !== orgId
-    ) {
-      return undefined;
-    }
+  private matchesInvocation(requester: CodecScope): boolean {
+    const { invocation, mode, role, revision, orgId } = this.scope;
+    return (
+      requester.invocation === invocation &&
+      requester.mode === mode &&
+      requester.role === role &&
+      requester.revision === revision &&
+      requester.orgId === orgId
+    );
+  }
 
+  private lookup(id: string, requester: CodecScope): Reference<Handle, Callback> | undefined {
+    if (requester.lane !== this.boundScope?.lane || !this.matchesInvocation(requester)) return;
     const now = this.now();
     this.checkActive(now);
     if (this.signal.aborted) return;

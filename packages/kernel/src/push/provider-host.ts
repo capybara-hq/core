@@ -7,6 +7,9 @@ import {
 import { ExtensionRegistry, ExtensionRegistryModule } from "../extensions/registry.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { untilAborted } from "../until-aborted.js";
+
+const PUSH_APPS_TIMEOUT_MS = 2_000;
 
 /** One app id and the push providers whose credentials cover it. */
 export interface PushCoverage {
@@ -16,8 +19,8 @@ export interface PushCoverage {
 
 /**
  * Reads the `push-provider@1` extensions the registry holds. Nothing is cached (the public meta
- * calls {@link coverage} on every request): `apps()` is synchronous and derived from deployment
- * config, so a disabled or reconfigured provider is reflected at once.
+ * calls {@link coverage} on every request). Each provider reads its current app coverage within
+ * the apps deadline.
  */
 @Injectable()
 export class PushProviderHost {
@@ -42,22 +45,24 @@ export class PushProviderHost {
   }
 
   /** Whether `plugin`'s credentials cover `appId`; a throwing `apps()` counts as not covered. */
-  covers(plugin: string, appId: string): boolean {
-    const provider = this.provider(plugin);
+  async covers(plugin: string, appId: string, provider = this.provider(plugin)): Promise<boolean> {
     if (provider === null) return false;
-    return this.appsOf(plugin, provider, "warn").includes(appId);
+    return (await this.appsOf(plugin, provider, "warn")).includes(appId);
   }
 
   /** Every covered app id with its providers, sorted by app id, then provider name. */
   async coverage(): Promise<PushCoverage[]> {
     const byApp = new Map<string, Set<string>>();
-    for (const entry of await this.availableEntries()) {
-      for (const appId of this.appsOf(entry.plugin, entry.impl as PushProvider, "debug")) {
-        const set = byApp.get(appId) ?? new Set<string>();
-        set.add(entry.plugin);
-        byApp.set(appId, set);
-      }
-    }
+    await Promise.all(
+      (await this.availableEntries()).map(async (entry) => {
+        const apps = await this.appsOf(entry.plugin, entry.impl as PushProvider, "debug");
+        for (const appId of apps) {
+          const set = byApp.get(appId) ?? new Set<string>();
+          set.add(entry.plugin);
+          byApp.set(appId, set);
+        }
+      }),
+    );
     const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
     return [...byApp.keys()].sort(cmp).map((appId) => ({
       appId,
@@ -83,13 +88,16 @@ export class PushProviderHost {
    * `apps()` of one provider; a throw is logged with the plugin name only (never config). The
    * public meta lists coverage on every request, so that path logs at debug, not warn.
    */
-  private appsOf(
+  private async appsOf(
     plugin: string,
     provider: PushProvider,
     level: "warn" | "debug",
-  ): readonly string[] {
+  ): Promise<readonly string[]> {
     try {
-      return provider.apps();
+      return await untilAborted(
+        Promise.resolve().then(() => provider.apps()),
+        AbortSignal.timeout(PUSH_APPS_TIMEOUT_MS),
+      );
     } catch {
       this.log[level]("push provider apps() failed", { plugin });
       return [];

@@ -4,8 +4,11 @@ import type { ExtensionPointEntry, ExtensionRegistry } from "../../src/extension
 import type { KernelLogger } from "../../src/log.js";
 import { PushProviderHost } from "../../src/push/provider-host.js";
 
-const entry = (plugin: string, apps: () => string[], capability = PUSH_PROVIDER_EXTENSION_POINT) =>
-  ({ plugin, capability, impl: { apps } }) as unknown as ExtensionPointEntry;
+const entry = (
+  plugin: string,
+  apps: () => string[] | Promise<string[]>,
+  capability = PUSH_PROVIDER_EXTENSION_POINT,
+) => ({ plugin, capability, impl: { apps } }) as unknown as ExtensionPointEntry;
 
 function setup(initial: ExtensionPointEntry[]) {
   const state = { entries: initial };
@@ -29,7 +32,7 @@ describe("PushProviderHost", () => {
   it("lists coverage sorted by app id, then provider name", async () => {
     const { host } = setup([
       entry("push-b", () => ["com.z", "com.a"]),
-      entry("push-a", () => ["com.z"]),
+      entry("push-a", async () => ["com.z"]),
     ]);
     expect(await host.coverage()).toEqual([
       { appId: "com.a", providers: ["push-b"] },
@@ -53,9 +56,9 @@ describe("PushProviderHost", () => {
 
   it("answers covers() and provider() negatives and any()", async () => {
     const { host, list } = setup([entry("push-a", () => ["com.a"])]);
-    expect(host.covers("push-a", "com.a")).toBe(true);
-    expect(host.covers("push-a", "com.other")).toBe(false);
-    expect(host.covers("nope", "com.a")).toBe(false);
+    expect(await host.covers("push-a", "com.a")).toBe(true);
+    expect(await host.covers("push-a", "com.other")).toBe(false);
+    expect(await host.covers("nope", "com.a")).toBe(false);
     expect(host.provider("push-a")).not.toBeNull();
     expect(host.provider("nope")).toBeNull();
     expect(await host.any()).toBe(true);
@@ -74,7 +77,7 @@ describe("PushProviderHost", () => {
       throw new Error("secret-config-value");
     };
     const { host, log } = setup([entry("push-a", boom)]);
-    expect(host.covers("push-a", "com.a")).toBe(false);
+    expect(await host.covers("push-a", "com.a")).toBe(false);
     expect(log.warn).toHaveBeenCalledTimes(1);
     expect(log.warn).toHaveBeenCalledWith(expect.any(String), { plugin: "push-a" });
     expect(JSON.stringify(log.warn.mock.calls)).not.toContain("secret-config-value");

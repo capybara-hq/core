@@ -1,3 +1,5 @@
+import type { CodecHandleId } from "./codec.js";
+
 /** Push provider extension point ref (`push-provider@1`): delivers push notifications to mobile apps. */
 export const PUSH_PROVIDER_EXTENSION_POINT = "push-provider@1";
 
@@ -68,13 +70,40 @@ export type PushResult =
 
 /** No retries inside; a thrown PushError applies to every registration of the call, any other throw is transient. */
 export interface PushProvider {
-  /** App ids (bundle / application ids) the configured credentials cover; synchronous, from config. */
-  apps(): readonly string[];
+  /** App ids (bundle / application ids) the configured credentials cover. */
+  apps(): readonly string[] | Promise<readonly string[]>;
   send(args: {
     registrations: readonly PushTarget[];
     message: PushMessage;
     signal: AbortSignal;
   }): Promise<PushResult[]>;
+}
+
+/** A single approved registration available through the kernel's push broker. */
+export interface PushRegistrationReference {
+  id: string;
+  platform: PushPlatform;
+  appId: string;
+  handle: CodecHandleId;
+}
+
+/** The Control payload delivered to a brokered push provider. */
+export interface PushCodecRequest {
+  registration: PushRegistrationReference;
+  message: PushMessage;
+  config: PushAppsRequest;
+}
+
+/** Reviewed public deployment fields and credential-presence flags, keyed by config path. */
+export interface PushAppsRequest {
+  publicConfig: Readonly<Record<string, unknown>>;
+  credentialPresent: Readonly<Record<string, boolean>>;
+}
+
+/** Push provider contract for a brokered revision. Credentials stay with the broker. */
+export interface BrokeredPushProvider {
+  apps(args: PushAppsRequest): readonly string[] | Promise<readonly string[]>;
+  send(args: PushCodecRequest & { signal: AbortSignal }): Promise<PushResult[]>;
 }
 
 const KINDS: readonly string[] = ["auth", "rate_limited", "transient"];

@@ -1,16 +1,19 @@
+import { randomUUID } from "node:crypto";
 import { basename, dirname } from "node:path";
 import {
   type AvailableHook,
+  type ContextProvider,
   type ExtensionManifest,
+  type ExtensionPointRef,
   HOOKS_AVAILABLE,
   type HookHandler,
   type PluginExtensionSection,
+  type PushProvider,
   type SetupCheckArgs,
   type SetupCheckResult,
   type ToolCallContext,
   type ToolHandler,
   type ToolWatcher,
-  type TriggerSource,
   type UiActionArgs,
   type UiActionResult,
   type UiQueryArgs,
@@ -43,6 +46,31 @@ import {
 import type { IsolatedInvocationGrant } from "./authorization.js";
 import { type BrokerOptions, createIsolatedBroker } from "./broker.js";
 import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
+import { contextCodec, contextReply, contextRequest } from "./codecs/context.js";
+import {
+  type CounterReportAdapter,
+  counterAck,
+  counterCodec,
+  counterRequest,
+} from "./codecs/counter.js";
+import { CODEC_RPC_CEILING_MS, CodecInvocation, CodecRegistry } from "./codecs/index.js";
+import {
+  type PushCodecBroker,
+  pushApps,
+  pushAppsRequest,
+  pushProviderCodec,
+  pushReply,
+  pushRequest,
+} from "./codecs/push-provider.js";
+import {
+  type TriggerSourceWithDeadline,
+  triggerDeclarations,
+  triggerLink,
+  triggerLinkRequest,
+  triggerSourceCodec,
+  triggerVisibilityBatches,
+  triggerVisible,
+} from "./codecs/trigger-source.js";
 import { IsolatedDbCredential, refusalWarnings } from "./gate-credential.js";
 import {
   type Invocation,
@@ -56,6 +84,11 @@ import type { IsolationObserver } from "./metrics.js";
 import type { GateRefusal } from "./postgres-gate.js";
 import { IsolatedRpcError } from "./rpc.js";
 import { type ExtensionSandboxOptions, SANDBOX_POSTGRES_DIR } from "./sandbox.js";
+
+const codecRegistry = new CodecRegistry();
+for (const codec of [contextCodec, counterCodec, pushProviderCodec, triggerSourceCodec]) {
+  codecRegistry.register(codec);
+}
 
 const key = z.string().min(1).max(256);
 const setupPlace = z.enum(["extension-deployment", "extension-org", "channel-connection"]);
@@ -109,6 +142,14 @@ const endpoints = z.discriminatedUnion("kind", [
     visibleId: z.literal("trigger-source.visible"),
     subjectLinkId: z.literal("trigger-source.subjectLink").optional(),
   }),
+  z.strictObject({ kind: z.literal("context"), id: z.literal("context.provide") }),
+  z.strictObject({ kind: z.literal("counter"), id: z.literal("counter.report") }),
+  z.strictObject({
+    kind: z.literal("push-provider"),
+    id: z.literal("push-provider"),
+    appsId: z.literal("push-provider.apps"),
+    sendId: z.literal("push-provider.send"),
+  }),
   z.strictObject({ kind: z.literal("bus"), id: key, topic: key }),
 ]);
 
@@ -127,6 +168,9 @@ const KINDS = new Set([
   "queue",
   "hook.observe",
   "trigger-source",
+  "context",
+  "counter",
+  "push-provider",
   "bus",
 ]);
 
@@ -188,7 +232,9 @@ export function registeredCallbacks(
         ? [endpoint.watchId]
         : endpoint.kind === "trigger-source"
           ? [endpoint.visibleId, endpoint.subjectLinkId]
-          : [];
+          : endpoint.kind === "push-provider"
+            ? [endpoint.appsId, endpoint.sendId]
+            : [];
     for (const id of [endpoint.id, ...additional]) {
       if (id === undefined) continue;
       if (ids.has(id)) throw refuse(label, "duplicate callback id");
@@ -256,6 +302,8 @@ interface RevisionOptions {
   rls: RlsMode;
   roles: readonly ServingRole[];
   broker: Omit<BrokerOptions, "ctx" | "redactLog">;
+  /** Supplied by the push egress broker once scoped reference injection is available. */
+  pushBroker?: PushCodecBroker;
   authorize: (orgId?: string) => Promise<IsolatedInvocationGrant | undefined>;
   effective: (orgId: string) => Promise<{ ok: boolean; config?: unknown }>;
 }
@@ -388,6 +436,12 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
           options.roles,
           options.quota,
           options.observer,
+          {
+            manifest,
+            revision: options.revision,
+            pushBroker: options.pushBroker,
+            deploymentSchema: config?.deployment,
+          },
         );
       }
     },
@@ -403,6 +457,14 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
 
 type Effective = RevisionOptions["effective"];
 type Authorize = RevisionOptions["authorize"];
+type CodecCall = {
+  point: ExtensionPointRef;
+  method: string;
+  deadline?: number | undefined;
+  roles: readonly ServingRole[];
+  deployment?: boolean;
+};
+
 type Meta = {
   orgId?: string | null | undefined;
   config?: unknown;
@@ -423,6 +485,15 @@ async function bind(
   roles: readonly ServingRole[],
   quota: IsolatedExtensionQuota,
   observer: IsolationObserver | undefined,
+  {
+    manifest,
+    revision,
+    pushBroker,
+    deploymentSchema,
+  }: Pick<RevisionOptions, "manifest" | "revision"> & {
+    pushBroker: PushCodecBroker | undefined;
+    deploymentSchema: z.core.$ZodType | undefined;
+  },
 ) {
   const requested =
     descriptor.kind === "queue"
@@ -432,84 +503,123 @@ async function bind(
         : undefined;
   const send = async <T>(
     id: string,
-    args: readonly unknown[],
+    args: readonly unknown[] | ((codec: CodecInvocation<unknown, unknown>) => readonly unknown[]),
     meta: Meta = {},
     {
       setupCheck = false,
       toolCall,
       orgIngress = false,
-    }: { setupCheck?: boolean; toolCall?: ToolCallContext; orgIngress?: boolean } = {},
+      codecCall,
+    }: {
+      setupCheck?: boolean;
+      toolCall?: ToolCallContext;
+      orgIngress?: boolean;
+      codecCall?: CodecCall;
+    } = {},
   ): Promise<T> => {
     const ambient = currentScope();
-    const orgId = meta.orgId ?? (ambient?.kind === "org" ? ambient.orgId : undefined);
-    if (ambient?.kind === "org" && orgId !== ambient.orgId) {
+    const orgId = codecCall?.deployment
+      ? undefined
+      : (meta.orgId ?? (ambient?.kind === "org" ? ambient.orgId : undefined));
+    if (!codecCall?.deployment && ambient?.kind === "org" && orgId !== ambient.orgId) {
       throw new IsolatedRpcError("refused");
     }
+    const allowedRoles = codecCall ? roles.filter((role) => codecCall.roles.includes(role)) : roles;
     const context = logContext();
     const role =
       requested ??
-      (context?.queue
+      (context?.queue && (!codecCall || allowedRoles.includes("worker"))
         ? "worker"
-        : context?.reqId && roles.includes("api")
+        : context?.reqId && allowedRoles.includes("api")
           ? "api"
-          : roles.includes("worker")
+          : allowedRoles.includes("worker")
             ? "worker"
-            : roles[0]);
-    if (!role || !roles.includes(role) || meta.signal?.aborted) {
+            : allowedRoles[0]);
+    if (!role || !allowedRoles.includes(role) || meta.signal?.aborted) {
       throw new IsolatedRpcError("refused");
     }
     const receivedAt = performance.now();
-    // Reserve against the same callback quota before decrypted config or grant queries can queue.
-    let releaseAdmission: () => void;
-    try {
-      releaseAdmission = quota.admitPreflight(orgId, role, setupCheck);
-    } catch (error) {
-      if (error instanceof IsolatedRejection) {
-        observer?.rejected(
-          setupCheck
-            ? { laneClass: "control", mode: "setupCheck", role: "none", orgId }
-            : {
-                laneClass: "standard",
-                mode: orgId === undefined ? "deployment" : "org",
-                role,
-                orgId,
-              },
-          error.reason,
-        );
-      }
-      throw error;
+    const mode = orgId === undefined ? "deployment" : "org";
+    const method = codecCall && codecRegistry.get(codecCall.point)?.methods[codecCall.method];
+    if (codecCall && (!method || (!codecCall.deployment && orgId === undefined))) {
+      throw new IsolatedRpcError("refused");
     }
-    let config: unknown;
-    let grant: IsolatedInvocationGrant | undefined;
-    try {
-      config = meta.config;
-      if (orgId !== undefined && !setupCheck && !Object.hasOwn(meta, "config")) {
-        // A dispatcher with a resolved snapshot supplies it, even when it is undefined.
-        if (!orgIngress) throw new IsolatedRpcError("refused");
-        const resolved = await withOrgScope(orgId, () => effective(orgId));
-        if (!resolved.ok || meta.signal?.aborted) throw new IsolatedRpcError("refused");
-        config = resolved.config;
+    const codec = method
+      ? new CodecInvocation<unknown, unknown>(
+          { invocation: randomUUID(), mode, orgId, role, revision },
+          {
+            maxTimeoutMs: method.maxTimeoutMs,
+            parentDeadline: Math.min(
+              codecCall?.deadline ?? Infinity,
+              receivedAt + CODEC_RPC_CEILING_MS,
+            ),
+            maxReferences: 1,
+            ...(meta.signal && { signal: meta.signal }),
+          },
+        )
+      : undefined;
+    const invoke = async (): Promise<T> => {
+      // Reserve against the same callback quota before decrypted config or grant queries can queue.
+      let releaseAdmission: () => void;
+      try {
+        releaseAdmission = quota.admitPreflight(orgId, role, setupCheck);
+      } catch (error) {
+        if (error instanceof IsolatedRejection) {
+          observer?.rejected(
+            setupCheck
+              ? { laneClass: "control", mode: "setupCheck", role: "none", orgId }
+              : { laneClass: "standard", mode, role, orgId },
+            error.reason,
+          );
+        }
+        throw error;
       }
-      grant = await authorize(orgId);
-    } finally {
-      releaseAdmission();
-    }
-    if (!grant) throw new IsolatedRpcError("refused");
+      let config = meta.config;
+      let grant: IsolatedInvocationGrant | undefined;
+      try {
+        if (orgId !== undefined && !setupCheck && !Object.hasOwn(meta, "config")) {
+          // A dispatcher with a resolved snapshot supplies it, even when it is undefined.
+          if (!orgIngress) throw new IsolatedRpcError("refused");
+          const resolved = await withOrgScope(orgId, () => effective(orgId));
+          codec?.remainingMs();
+          if (!resolved.ok || meta.signal?.aborted) throw new IsolatedRpcError("refused");
+          config = resolved.config;
+        }
+        grant = await authorize(orgId);
+      } finally {
+        releaseAdmission();
+      }
+      if (!grant) throw new IsolatedRpcError("refused");
+      try {
+        codec?.remainingMs();
+        const signal = meta.signal ? AbortSignal.any([grant.signal, meta.signal]) : grant.signal;
+        const scope: Invocation = {
+          orgId,
+          role,
+          mode: setupCheck ? "setupCheck" : mode,
+          config,
+          signal,
+          toolCall,
+          receivedAt,
+          grantChecked: grant.checked === true,
+          ...(codec && { codec, deadline: codec.deadline }),
+        };
+        if (typeof args === "function") {
+          if (!codec) throw new IsolatedRpcError("refused");
+          return (await lanes.invoke(id, () => args(codec), scope)) as T;
+        }
+        return (await lanes.invoke(id, args, scope)) as T;
+      } finally {
+        grant.release();
+      }
+    };
+    if (!codec) return invoke();
     try {
-      const signal = meta.signal ? AbortSignal.any([grant.signal, meta.signal]) : grant.signal;
-      const scope: Invocation = {
-        orgId,
-        role,
-        mode: setupCheck ? "setupCheck" : orgId === undefined ? "deployment" : "org",
-        config,
-        signal,
-        toolCall,
-        receivedAt,
-        grantChecked: grant.checked === true,
-      };
-      return (await lanes.invoke(id, args, scope)) as T;
+      const value = await codec.run(invoke);
+      codec.complete();
+      return value;
     } finally {
-      grant.release();
+      codec.close();
     }
   };
   const id = descriptor.id;
@@ -579,28 +689,138 @@ async function bind(
       break;
     }
     case "trigger-source": {
+      const events = triggerDeclarations(
+        descriptor.events,
+        manifest.permissions?.triggers?.emit ?? [],
+      );
       const subjectLinkId = descriptor.subjectLinkId;
-      const point: TriggerSource = {
-        events: () => structuredClone(descriptor.events),
-        visible: async (meta) => {
-          const response = z
-            .array(z.string())
-            .max(meta.accountIds.length)
-            .safeParse(await send(descriptor.visibleId, [serializable(meta)], meta));
-          if (
-            !response.success ||
-            response.data.some((account) => !meta.accountIds.includes(account))
-          ) {
-            throw new IsolatedRpcError("refused");
+      const point: TriggerSourceWithDeadline = {
+        events: () => structuredClone(events),
+        visible: async (meta, deadline = performance.now() + CODEC_RPC_CEILING_MS) => {
+          const visible: string[] = [];
+          for (const payload of triggerVisibilityBatches(meta)) {
+            const answer = await send(descriptor.visibleId, [payload], meta, {
+              codecCall: {
+                point: triggerSourceCodec.point,
+                method: "visible",
+                deadline,
+                roles: ["api", "worker"],
+              },
+            });
+            visible.push(...triggerVisible(payload.accountIds, answer));
           }
-          return response.data;
+          return visible;
         },
         ...(subjectLinkId && {
-          subjectLink: (meta) =>
-            send<string | null>(subjectLinkId, [serializable(meta)], meta, { orgIngress: true }),
+          subjectLink: async (meta) =>
+            triggerLink(
+              manifest.name,
+              await send(
+                subjectLinkId,
+                [triggerLinkRequest(meta)],
+                { orgId: meta.orgId, config: undefined },
+                {
+                  codecCall: {
+                    point: triggerSourceCodec.point,
+                    method: "subjectLink",
+                    roles: ["api", "worker"],
+                  },
+                },
+              ),
+            ),
         }),
       };
-      ctx.provide("trigger-source@1", point);
+      ctx.provide(triggerSourceCodec.point, point);
+      break;
+    }
+    case "context": {
+      const point: ContextProvider = {
+        provide: async (meta) =>
+          contextReply(
+            await send(id, [contextRequest(meta)], meta, {
+              codecCall: {
+                point: contextCodec.point,
+                method: "provide",
+                roles: ["worker"],
+              },
+            }),
+          ),
+      };
+      ctx.provide(contextCodec.point, point);
+      break;
+    }
+    case "counter": {
+      const point: CounterReportAdapter = {
+        report: async (event, signal, { config }, deadline) => {
+          if (!manifest.permissions?.hooks?.includes("usage.report"))
+            throw new IsolatedRpcError("refused");
+          counterAck(
+            await send(
+              id,
+              [counterRequest(event)],
+              { orgId: event.orgId, signal, config },
+              {
+                codecCall: {
+                  point: counterCodec.point,
+                  method: "report",
+                  deadline,
+                  roles: ["worker"],
+                },
+              },
+            ),
+          );
+        },
+      };
+      ctx.provide(counterCodec.point, point);
+      break;
+    }
+    case "push-provider": {
+      const point: PushProvider = {
+        apps: async () =>
+          pushApps(
+            await send(
+              descriptor.appsId,
+              [pushAppsRequest(deploymentSchema, ctx.config)],
+              { config: {} },
+              {
+                codecCall: {
+                  point: pushProviderCodec.point,
+                  method: "apps",
+                  deployment: true,
+                  roles: ["api", "worker"],
+                },
+              },
+            ),
+          ),
+        send: async ({ registrations, message, signal }) => {
+          const target = registrations[0];
+          if (!target || registrations.length !== 1 || !pushBroker)
+            throw new IsolatedRpcError("refused");
+          const reply = await send(
+            descriptor.sendId,
+            (codec) => [
+              pushRequest(
+                codec,
+                pushBroker,
+                target,
+                message,
+                pushAppsRequest(deploymentSchema, ctx.config),
+              ),
+            ],
+            { config: {}, signal },
+            {
+              codecCall: {
+                point: pushProviderCodec.point,
+                method: "send",
+                deployment: true,
+                roles: ["worker"],
+              },
+            },
+          );
+          return pushReply(target, reply);
+        },
+      };
+      ctx.provide(pushProviderCodec.point, point);
       break;
     }
   }

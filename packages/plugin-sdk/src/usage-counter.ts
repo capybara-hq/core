@@ -1,3 +1,5 @@
+import type { HookCall, UsageReportPayload } from "./hooks.js";
+
 /** The extension point for read-only, extension-supplied usage counts. */
 export const USAGE_COUNTER_EXTENSION_POINT = "counter@1";
 
@@ -47,4 +49,10 @@ export interface UsageCounterObservation {
  */
 export interface UsageCounterProvider {
   readUsageCounters(request: UsageCounterRequest): Promise<readonly UsageCounterObservation[]>;
+}
+
+/** Receives an approved usage.report subscription through durable, at-least-once delivery. */
+export interface UsageCounterReporter {
+  /** Use payload.eventId as the idempotency key. */
+  report(payload: UsageReportPayload, signal: AbortSignal, call: HookCall): Promise<void>;
 }

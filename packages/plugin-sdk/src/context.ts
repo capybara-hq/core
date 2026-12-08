@@ -27,6 +27,9 @@ export interface ContextRequest {
   signal: AbortSignal;
 }
 
+/** Context data carried over the isolated Control frame. The host binds config and cancellation. */
+export type ContextCodecRequest = Omit<ContextRequest, "config" | "signal">;
+
 /** The text a provider adds to the model's context, or null for nothing. */
 export type ContextResult = { text: string } | null;
 

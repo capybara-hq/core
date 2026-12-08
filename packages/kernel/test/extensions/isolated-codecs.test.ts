@@ -1,7 +1,17 @@
 import { randomBytes } from "node:crypto";
 import { getEventListeners } from "node:events";
 import type { ExtensionPointRef } from "@capybara-hq/plugin-sdk";
+import { secret } from "@capybara-hq/plugin-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { HookRegistry, type HookSource } from "../../src/extensions/hooks.js";
+import { InflightTracker } from "../../src/extensions/inflight.js";
+import { contextCodec, contextReply } from "../../src/extensions/isolated/codecs/context.js";
+import {
+  counterAck,
+  counterCodec,
+  counterRequest,
+} from "../../src/extensions/isolated/codecs/counter.js";
 import {
   CODEC_CONTROL_BYTES,
   CODEC_CREDIT_BYTES,
@@ -10,10 +20,24 @@ import {
   validateCodecFrame,
 } from "../../src/extensions/isolated/codecs/framing.js";
 import {
+  type CodecAdmissionScope,
   CodecInvocation,
   CodecRegistry,
   type CodecScope,
 } from "../../src/extensions/isolated/codecs/index.js";
+import {
+  pushApps,
+  pushAppsRequest,
+  pushProviderCodec,
+  pushReply,
+  pushRequest,
+} from "../../src/extensions/isolated/codecs/push-provider.js";
+import {
+  triggerLink,
+  triggerSourceCodec,
+  triggerVisibilityBatches,
+  triggerVisible,
+} from "../../src/extensions/isolated/codecs/trigger-source.js";
 import {
   decodeFrame,
   HEADER_BYTES,
@@ -32,13 +56,14 @@ const scope: CodecScope = {
   invocation: "call",
   lane: "lane",
   role: "api",
+  mode: "org",
   revision: "revision",
   orgId: "org",
 };
 
 function invocation(
   options: Partial<ConstructorParameters<typeof CodecInvocation<string, string>>[1]> = {},
-  owner: CodecScope = scope,
+  owner: CodecAdmissionScope = scope,
 ) {
   return new CodecInvocation<string, string>(owner, {
     parentDeadline: performance.now() + 100,
@@ -160,6 +185,7 @@ describe("isolated codec invocation", () => {
     for (const otherScope of [
       { ...scope, invocation: "other" },
       { ...scope, lane: "other" },
+      { ...scope, mode: "deployment" as const },
       { ...scope, role: "worker" as const },
       { ...scope, revision: "other" },
       { ...scope, orgId: "other" },
@@ -173,6 +199,22 @@ describe("isolated codec invocation", () => {
     expect(owned.resolveCallback(callback, { ...scope })).toBe("handler");
     expect(owned.releaseHandle(handle, scope)).toBe(true);
     expect(owned.releaseCallback(callback, scope)).toBe(true);
+    owned.complete();
+  });
+
+  it("starts the budget before lane selection and binds the actual lane only once", async () => {
+    const { lane, ...beforeAdmission } = scope;
+    const owned = invocation({}, beforeAdmission);
+    expect(() => owned.issueHandle("resource")).toThrow(IsolatedRpcError);
+    await vi.advanceTimersByTimeAsync(25);
+    expect(owned.remainingMs()).toBe(75);
+    expect(() => owned.bindLane({ ...scope, mode: "deployment" })).toThrow(IsolatedRpcError);
+    owned.bindLane({ ...beforeAdmission, lane });
+    const handle = owned.issueHandle("resource");
+    const callback = owned.issueCallback("handler");
+    expect(() => owned.bindLane({ ...scope, lane: "elsewhere" })).toThrow(IsolatedRpcError);
+    expect(owned.resolveHandle(handle, scope)).toBe("resource");
+    expect(owned.resolveCallback(callback, scope)).toBe("handler");
     owned.complete();
   });
 
@@ -277,4 +319,160 @@ describe("isolated codec invocation", () => {
       invocations.every(({ parent }) => getEventListeners(parent.signal, "abort").length === 0),
     ).toBe(true);
   });
+});
+
+describe("single-response provider codecs", () => {
+  it("bounds push metadata and refuses to prepare a send without a trusted broker", () => {
+    const owned = invocation({ now: () => 0, parentDeadline: 100 });
+    const registration = { id: "r1", platform: "ios" as const, appId: "a", token: "secret" };
+    const message = {
+      title: "App",
+      body: "Done",
+      path: "/inbox",
+      threadId: "t1",
+      collapseId: "event-1",
+      origin: "https://example.com",
+    };
+    expect(pushProviderCodec.methods.apps.maxTimeoutMs).toBe(2_000);
+    expect(pushProviderCodec.methods.send.maxTimeoutMs).toBe(15_000);
+    expect(pushApps(["a".repeat(255)])).toHaveLength(1);
+    const config = z.object({
+      app: z.string(),
+      token: secret(z.string()),
+      missing: secret(z.string().optional()),
+    });
+    const publicConfig = pushAppsRequest(config, { app: "one", token: "secret", extra: "ignored" });
+    expect(publicConfig).toEqual({
+      publicConfig: { app: "one" },
+      credentialPresent: { token: true, missing: false },
+    });
+    expect(() => pushApps(["a".repeat(256)])).toThrow(IsolatedRpcError);
+    expect(() => pushRequest(owned, undefined, registration, message, publicConfig)).toThrow(
+      IsolatedRpcError,
+    );
+    const broker = { bind: vi.fn((target: { token: string }) => target.token) };
+    const request = pushRequest(owned, broker, registration, message, publicConfig);
+    expect(JSON.stringify(request)).not.toContain(registration.token);
+    expect(owned.resolveHandle(request.registration.handle, scope)).toBe(registration.token);
+    expect(
+      owned.resolveHandle(request.registration.handle, { ...scope, mode: "deployment" }),
+    ).toBeUndefined();
+    expect(() =>
+      pushReply(registration, [{ registrationId: "other", status: "delivered" }]),
+    ).toThrow(IsolatedRpcError);
+    expect(() =>
+      pushRequest(
+        owned,
+        broker,
+        { ...registration, token: "a".repeat(4097) },
+        message,
+        publicConfig,
+      ),
+    ).toThrow(IsolatedRpcError);
+    expect(broker.bind).toHaveBeenCalledExactlyOnceWith(registration, scope);
+    owned.complete();
+  });
+
+  it("keeps trigger results within the authenticated subset and plugin path", () => {
+    expect(triggerSourceCodec.methods.subjectLink.maxTimeoutMs).toBe(2_000);
+    expect(triggerSourceCodec.methods.visible.maxTimeoutMs).toBe(60_000);
+    const accountIds = Array.from({ length: 260 }, (_, i) => `account-${i}`);
+    expect(
+      [
+        ...triggerVisibilityBatches({
+          orgId: "org",
+          accountIds,
+          subject: { kind: "item", id: "one", title: "Item" },
+        }),
+      ].map((batch) => batch.accountIds.length),
+    ).toEqual([256, 4]);
+    expect(triggerVisible(["one", "two"], ["two"])).toEqual(["two"]);
+    expect(() => triggerVisible(["one"], ["outside"])).toThrow(IsolatedRpcError);
+    expect(() => triggerVisible(["one"], ["one", "one"])).toThrow(IsolatedRpcError);
+    expect(triggerLink("collab", "/p/collab/item/2")).toBe("/p/collab/item/2");
+    expect(() => triggerLink("collab", "/p/collab/%2e%2e/other")).toThrow(IsolatedRpcError);
+    expect(() => triggerLink("collab", "/p/collab/".padEnd(2049, "a"))).toThrow(IsolatedRpcError);
+  });
+
+  it("bounds context by UTF-8 bytes at the codec's run-start deadline", () => {
+    expect(contextCodec.methods.provide.maxTimeoutMs).toBe(2_000);
+    const text = "é".repeat(16_384);
+    expect(contextReply({ text })).toEqual({ text });
+    expect(() => contextReply({ text: `${text}a` })).toThrow(IsolatedRpcError);
+  });
+
+  it("projects only one durable usage event and preserves its id on each attempt", () => {
+    expect(counterCodec.methods.report.maxTimeoutMs).toBe(60_000);
+    const event = {
+      eventId: "conversation/7",
+      purpose: "step",
+      orgId: "o1",
+      provider: "fake",
+      model: "model",
+      usage: { inputTokens: 2, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      occurredAt: "2026-12-08T01:00:00.000Z",
+      prompt: "private",
+    };
+    expect(counterRequest(event)).toEqual(counterRequest(event));
+    expect(counterRequest(event)).toMatchObject({ eventId: "conversation/7", usage: event.usage });
+    expect(counterRequest(event)).not.toHaveProperty("prompt");
+    expect(() => counterRequest([event, event])).toThrow(IsolatedRpcError);
+    expect(() => counterAck("ignored output")).toThrow(IsolatedRpcError);
+  });
+});
+
+it("delivers one report per revision and preserves the hook-only adapter", async () => {
+  const payload = {
+    eventId: "conversation/7",
+    purpose: "step" as const,
+    orgId: "o1",
+    provider: "fake",
+    model: "model",
+    usage: { inputTokens: 2, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    occurredAt: "2026-12-08T01:00:00.000Z",
+  };
+  const hook = vi.fn();
+  const oldHook = vi.fn();
+  const report = vi.fn().mockRejectedValueOnce(new Error("retry"));
+  const make = (handler: typeof hook): HookSource => ({
+    name: "counter",
+    inflight: new InflightTracker("counter"),
+    hooks: [{ mount: "usage.report", mode: "observe", handler }],
+  });
+  const old = make(oldHook);
+  const next = {
+    ...make(hook),
+    provided: new Map([["counter@1" as const, { report }]]),
+    permissions: { permissions: { hooks: ["usage.report"] } },
+  };
+  let active: HookSource[] = [old];
+  const registry = new HookRegistry({
+    instances: () => active,
+    current: () => active.at(-1),
+    enabledPlugins: async () => new Set(["counter"]),
+    effectiveConfig: async () => ({ ok: true, source: "copy", config: { marker: "effective" } }),
+    locks: { lease: async () => true },
+    config: () => ({ hooks: { timeoutMs: 250 } }),
+    log: { info() {}, warn() {}, error() {} },
+  });
+  const signal = new AbortController().signal;
+  const deliver = async () => {
+    for (const { handler } of registry.handlers("usage.report")) await handler(payload, signal);
+  };
+  await deliver();
+  expect(oldHook).toHaveBeenCalledTimes(1);
+  active = [next];
+  await expect(deliver()).rejects.toThrow("retry");
+  await deliver();
+  expect(hook).not.toHaveBeenCalled();
+  expect(report.mock.calls.map(([event]) => event.eventId)).toEqual([
+    payload.eventId,
+    payload.eventId,
+  ]);
+  expect(report.mock.calls[1]?.[2]).toEqual({ config: { marker: "effective" } });
+  active = [old, next];
+  await deliver();
+  expect(oldHook).toHaveBeenCalledTimes(2);
+  expect(report).toHaveBeenCalledTimes(3);
+  expect(hook).not.toHaveBeenCalled();
 });

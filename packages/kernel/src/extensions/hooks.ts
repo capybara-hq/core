@@ -1,5 +1,6 @@
 import {
   type AvailableHook,
+  type ExtensionPointRef,
   HOOKS_AVAILABLE,
   type HookHandler,
   type HookOptions,
@@ -8,11 +9,14 @@ import {
   type Logger,
   POLICY_HOOKS,
   type PolicyHook,
+  USAGE_COUNTER_EXTENSION_POINT,
+  type UsageReportPayload,
 } from "@capybara-hq/plugin-sdk";
 import type { KernelConfig } from "../config/schema.js";
 import type { LockService } from "../infra/lock/lock.service.js";
 import { type EffectiveConfig, NEEDS_CONFIG_REASON } from "./effective-config.js";
 import { ExtensionUnloadedError, type InflightTracker, registrationKeys } from "./inflight.js";
+import type { CounterReportAdapter } from "./isolated/codecs/counter.js";
 
 /** Default of `hooks.timeoutMs` (used when a host is built without kernel config, e.g. in tests). */
 export const DEFAULT_HOOK_TIMEOUT_MS = 5000;
@@ -86,6 +90,8 @@ export interface HookSource {
   readonly name: string;
   readonly hooks: readonly RegisteredHook[];
   readonly inflight: InflightTracker;
+  readonly provided?: ReadonlyMap<ExtensionPointRef, unknown>;
+  readonly permissions?: { permissions: { hooks: readonly string[] } };
   /** The instance's platform deployment config (what lifecycle hooks are called with). */
   readonly config?: unknown;
 }
@@ -300,19 +306,61 @@ export class HookRegistry {
    * when that config is not valid (layering spec A §6).
    */
   handlers<K extends OrgQueuedHook>(mount: K): { plugin: string; handler: HookHandler<K> }[] {
-    return this.entries(mount).map(({ src, hook }) => ({
-      plugin: src.name,
-      handler: (payload, signal) =>
-        src.inflight.run(
-          signal,
-          async (s) => {
-            const effective = await this.d.effectiveConfig(payload.orgId, src.name);
-            if (!effective.ok) throw new HookNeedsConfigError(src.name);
-            await hook.handler(payload, s, { config: effective.config });
+    return this.d
+      .instances()
+      .flatMap((src) => {
+        const adapt = (
+          handler: (
+            payload: HookPayloads[K],
+            signal: AbortSignal,
+            config: unknown,
+            deadline: number,
+          ) => unknown,
+          keys: string[],
+        ) => ({
+          plugin: src.name,
+          handler: (payload: HookPayloads[K], signal: AbortSignal) => {
+            const deadline = performance.now() + this.d.config().hooks.timeoutMs;
+            return src.inflight.run(
+              signal,
+              async (s) => {
+                const effective = await this.d.effectiveConfig(payload.orgId, src.name);
+                if (!effective.ok) throw new HookNeedsConfigError(src.name);
+                await handler(payload, s, effective.config, deadline);
+              },
+              keys,
+            );
           },
-          registrationKeys.hook(hook.mount, hook.mode),
-        ),
-    }));
+        });
+        const reporter =
+          mount === "usage.report" && src.permissions?.permissions.hooks.includes(mount)
+            ? (src.provided?.get(USAGE_COUNTER_EXTENSION_POINT) as CounterReportAdapter | undefined)
+            : undefined;
+        // Select the report entry and hooks from the same instance, which represents one revision.
+        if (typeof reporter?.report === "function") {
+          return [
+            adapt(
+              (payload, signal, config, deadline) => {
+                signal.throwIfAborted();
+                return reporter.report(payload as UsageReportPayload, signal, { config }, deadline);
+              },
+              [
+                ...registrationKeys.provider(USAGE_COUNTER_EXTENSION_POINT),
+                ...registrationKeys.hook(mount, "observe"),
+              ],
+            ),
+          ];
+        }
+        return src.hooks
+          .filter((hook) => hook.mount === mount)
+          .map((hook) =>
+            adapt(
+              (payload, signal, config) => hook.handler(payload, signal, { config }),
+              registrationKeys.hook(hook.mount, hook.mode),
+            ),
+          );
+      })
+      .sort((a, b) => (a.plugin < b.plugin ? -1 : a.plugin > b.plugin ? 1 : 0));
   }
 
   /**

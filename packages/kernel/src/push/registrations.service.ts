@@ -59,7 +59,7 @@ export class PushRegistrationsService {
   ): Promise<{ id: string }> {
     if (
       !(await this.providers.allows(body.provider)) ||
-      !this.providers.covers(body.provider, body.appId)
+      !(await this.providers.covers(body.provider, body.appId))
     ) {
       throw new ApiError(
         "push.provider_unavailable",

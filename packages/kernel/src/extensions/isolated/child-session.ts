@@ -494,7 +494,9 @@ export function createChildSession(
     const frame = childInvokeSchema.safeParse(value);
     if (!frame.success) throw new IsolatedRpcError("invalid");
     const call = frame.data;
-    if (!configs.has(call.configVersion)) throw new IsolatedRpcError("refused");
+    if (call.configVersion !== undefined && !configs.has(call.configVersion)) {
+      throw new IsolatedRpcError("refused");
+    }
     if ((mode === "setupCheck") !== call.callback.startsWith("setup.check:"))
       throw new Error("This callback is unavailable in the isolated lane");
     const run = ledger.handler(call.callback);
@@ -502,7 +504,8 @@ export function createChildSession(
     signal.throwIfAborted();
     const state = {
       id: call.invocation,
-      config: structuredClone(configs.get(call.configVersion)),
+      config:
+        call.configVersion === undefined ? {} : structuredClone(configs.get(call.configVersion)),
       active: true,
       signal,
     };

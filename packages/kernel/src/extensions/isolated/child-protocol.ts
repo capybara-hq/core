@@ -65,12 +65,23 @@ export const childConfigPrepareSchema = childConfigRetireSchema.extend({
 
 export type ChildConfigPrepare = z.infer<typeof childConfigPrepareSchema>;
 
-export const childInvokeSchema = z.strictObject({
-  callback: boundedId,
-  invocation: boundedId,
-  args: z.array(z.unknown()).max(8),
-  configVersion,
-});
+/** Public-only methods carry their reviewed fields in args and never receive a config snapshot. */
+export function invocationUsesConfig(callback: string): boolean {
+  return (
+    callback !== "trigger-source.subjectLink" &&
+    callback !== "push-provider.apps" &&
+    callback !== "push-provider.send"
+  );
+}
+
+export const childInvokeSchema = z
+  .strictObject({
+    callback: boundedId,
+    invocation: boundedId,
+    args: z.array(z.unknown()).max(8),
+    configVersion: configVersion.optional(),
+  })
+  .refine((call) => invocationUsesConfig(call.callback) === (call.configVersion !== undefined));
 
 export type ChildInvoke = z.infer<typeof childInvokeSchema>;
 
@@ -86,6 +97,14 @@ export type ChildCallback =
       events: TriggerEventDeclaration[];
       visibleId: "trigger-source.visible";
       subjectLinkId?: "trigger-source.subjectLink";
+    }
+  | { kind: "context"; id: "context.provide" }
+  | { kind: "counter"; id: "counter.report" }
+  | {
+      kind: "push-provider";
+      id: "push-provider";
+      appsId: "push-provider.apps";
+      sendId: "push-provider.send";
     }
   | { kind: "bus"; id: string; topic: string };
 
