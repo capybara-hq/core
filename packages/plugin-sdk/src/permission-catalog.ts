@@ -196,9 +196,10 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * provider contracts' forcing keys and the isolated points joined the catalog; 3: private
  * endpoint aliases; 4: silent tool invocation; 5: scoped named secrets;
  * 6: reviewed config credential placement; 7: identity fields and personal credentials;
- * 8: reviewed push delivery).
+ * 8: reviewed push delivery; 9: reviewed identity exchange policies). Both targeted version 8
+ * during development.
  */
-export const PERMISSION_CATALOG_VERSION = 8;
+export const PERMISSION_CATALOG_VERSION = 9;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =

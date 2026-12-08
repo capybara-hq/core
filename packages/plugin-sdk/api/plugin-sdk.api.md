@@ -2243,6 +2243,7 @@ export interface ExtensionModelTarget {
 
 // @public
 export interface ExtensionNet {
+    exchangeIdentity?(exchange: IdentityExchangeReference): Promise<IdentityExchangeResult>;
     fetch(url: string, init?: RequestInit, opts?: {
         orgId?: string;
         secretRef?: SecretReference;
@@ -2339,6 +2340,7 @@ export interface ExtensionPermissions {
     };
     hooks?: HookMountPoint[];
     http?: HttpPermission[];
+    identityPolicy?: IdentityPolicy;
     inbox?: boolean;
     kv?: boolean;
     lock?: boolean;
@@ -2781,7 +2783,37 @@ export interface HttpPermission {
 }
 
 // @public
+export const IDENTITY_EXCHANGE_KEY_PREFIX = "permissions.net.credential-exchange:body-field:identity-source:";
+
+// @public
 export const IDENTITY_SOURCE_EXTENSION_POINT = "identity-source@1";
+
+// @public
+export type IdentityEvidence = string & {
+    readonly [identityEvidenceBrand]: true;
+};
+
+// @public
+export function identityExchangeKey(policy: IdentityPolicy): string;
+
+// @public
+export type IdentityExchangeReference = string & {
+    readonly [identityExchangeBrand]: true;
+};
+
+// @public
+export interface IdentityExchangeResult {
+    evidence: IdentityEvidence;
+    identity: ExternalIdentity;
+}
+
+// Warning: (ae-forgotten-export) The symbol "identityPolicy" needs to be exported by the entry point index.d.ts
+//
+// @public
+export type IdentityPolicy = z.infer<typeof identityPolicy>;
+
+// @public
+export const identityPolicySchema: z.ZodType<IdentityPolicy>;
 
 // @public
 export interface IdentitySource {
@@ -2790,9 +2822,10 @@ export interface IdentitySource {
         redirectUri: string;
         state: string;
         nonce: string;
-        codeChallenge?: string;
-        codeChallengeMethod?: "S256";
-    }): string;
+        codeChallenge?: string | undefined;
+        codeChallengeMethod?: "S256" | undefined;
+        signal?: AbortSignal;
+    }): string | Promise<string>;
     callback(args: {
         config: unknown;
         redirectUri: string;
@@ -2800,7 +2833,10 @@ export interface IdentitySource {
         nonce: string;
         signal: AbortSignal;
         codeVerifier?: string;
-    }): Promise<ExternalIdentity>;
+        exchange?: IdentityExchangeReference;
+    }): Promise<ExternalIdentity | {
+        evidence: IdentityEvidence;
+    }>;
     label: {
         zh: string;
         en: string;
@@ -2818,14 +2854,14 @@ export interface IdentitySourceTenant {
     help?: {
         zh: string;
         en: string;
-    };
+    } | undefined;
     label: {
         zh: string;
         en: string;
     };
-    neverTrusted?: string[];
-    pattern?: string;
-    placeholder?: string;
+    neverTrusted?: string[] | undefined;
+    pattern?: string | undefined;
+    placeholder?: string | undefined;
 }
 
 // @public
@@ -4375,10 +4411,10 @@ export const PERMISSION_CATALOG: {
 };
 
 // @public
-export const PERMISSION_CATALOG_VERSION = 8;
+export const PERMISSION_CATALOG_VERSION = 9;
 
 // @public
-export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "net", "kv", "lock", "bus", "queue", "outbox", "secrets", "secretReferences", "credentialPlacements", "pushDelivery", "secretsRawRead", "http", "tools", "silentTools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people", "personalCredentials"];
+export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "net", "kv", "lock", "bus", "queue", "outbox", "secrets", "secretReferences", "credentialPlacements", "pushDelivery", "identityPolicy", "secretsRawRead", "http", "tools", "silentTools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people", "personalCredentials"];
 
 // @public
 export const PERMISSION_FAMILIES: PermissionFamily[];
