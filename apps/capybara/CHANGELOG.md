@@ -1,5 +1,14 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.189
+
+### Patch Changes
+
+- 8bf9c23: A `ctx.net` request made after a revocation unloaded the extension instance now gets the
+  revocation's `NetDeniedError` (or "ctx is closed") instead of a bare AbortError.
+- Updated dependencies [8bf9c23]
+  - @capybara-hq/kernel@0.1.0-rc.161
+
 ## 0.1.0-rc.188
 
 ### Patch Changes
