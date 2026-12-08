@@ -81,13 +81,14 @@ const NAV: readonly {
     section: "primary",
     drawer: "section",
   },
-  // Customize covers workspace resources and their capability pages. Guests land on Connectors.
+  // Customize covers workspace resources and their capability pages. It opens the first entry of
+  // its menu the role sees: Marketplace for admins, Plugins for members, Connectors for guests.
   // It is a first-level row of the compact drawer.
   {
     id: "personalize",
     key: "personalize",
-    href: "/skills",
-    hrefFor: { guest: "/connectors" },
+    href: "/plugins",
+    hrefFor: { guest: "/connectors", admin: "/marketplace" },
     routes: ORG_CUSTOMIZE_HREFS,
     audience: "all",
     icon: "sliders",

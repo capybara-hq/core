@@ -135,14 +135,19 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
       primary: [
         ["智能体", "agent", "/agents"],
         ["自动化", "clock", "/automations"],
-        ["个性化", "sliders", "/skills"],
+        ["个性化", "sliders", "/plugins"],
       ],
       more: [
         ["文件", "file", "/files"],
         ["设备", "cpu", "/devices"],
       ],
     });
-    expect(read("admin").primary).toEqual(read("member").primary);
+    // Customize opens the first entry of its menu the role sees: Marketplace for admins
+    expect(read("admin").primary).toEqual([
+      ["智能体", "agent", "/agents"],
+      ["自动化", "clock", "/automations"],
+      ["个性化", "sliders", "/marketplace"],
+    ]);
     expect(read("admin").more).toEqual([
       ["文件", "file", "/files"],
       ["设备", "cpu", "/devices"],
@@ -355,7 +360,7 @@ describe("the compact drawer's navigation (useDrawerNav, mobile touch plan Task 
     expect(d.menuBadge).toEqual({ count: 3 });
     // Customize is a first-level row; the more level: More's plugin pages, then Files and Devices
     expect(d.primaryExtensions?.map((m) => [m.id, m.label, m.href])).toEqual([
-      ["personalize", "个性化", "/skills"],
+      ["personalize", "个性化", "/plugins"],
     ]);
     expect(d.more.map((m) => m.href)).toEqual(["/p/acme/board", "/files", "/devices"]);
     expect(d.moreLabel).toBe("文件、设备…");
@@ -621,10 +626,10 @@ describe("AppFrame contexts", () => {
   });
 
   it.each([
-    ["/marketplace", "admin", "/skills"],
-    ["/plugins/extensions/web-search", "member", "/skills"],
-    ["/capabilities/web-tools?tab=fetch", "admin", "/skills"],
-    ["/capabilities/file-previews", "member", "/skills"],
+    ["/marketplace", "admin", "/marketplace"],
+    ["/plugins/extensions/web-search", "member", "/plugins"],
+    ["/capabilities/web-tools?tab=fetch", "admin", "/marketplace"],
+    ["/capabilities/file-previews", "member", "/plugins"],
     ["/connectors", "guest", "/connectors"],
   ] as const)("Customize is the one current workspace item at %s for %s", (path, role, landing) => {
     stubPointer(false);
