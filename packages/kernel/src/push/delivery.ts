@@ -3,13 +3,12 @@ import {
   PUSH_LIMITS,
   PushError,
   type PushMessage,
-  type PushProvider,
   type PushResult,
-  type PushTarget,
   validatePushMessage,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
+import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
 import { STALE_RECONCILE_PERIODS } from "../extensions/lifecycle-topics.js";
 import { ReplicaStatusStore } from "../extensions/sources.js";
 import { addPushAuthNotice } from "../inbox/platform-notices.js";
@@ -21,6 +20,11 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { HintPublisher } from "../invalidation/audiences.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
+import {
+  ISOLATED_PUSH_SEND,
+  type KernelPushProvider,
+  type PushRegistrationIdentity,
+} from "./isolated-delivery.js";
 import type { PushDeliverData } from "./jobs.js";
 import { PushProviderHost } from "./provider-host.js";
 import { PushTokenStore } from "./token-store.js";
@@ -150,13 +154,14 @@ export class PushDelivery {
       });
       return "dropped";
     }
-    const target: PushTarget = {
+    const target: PushRegistrationIdentity = {
       id: row.id,
       platform: row.platform,
       appId: row.app_id,
-      token: this.tokens.open(row),
     };
-    const result = await this.send(plugin, provider, target, data.message);
+    const result = await this.send(plugin, provider, target, data.message, () =>
+      this.tokens.open(row),
+    );
     switch (result.status) {
       case "delivered":
         return "delivered";
@@ -186,9 +191,10 @@ export class PushDelivery {
    */
   private async send(
     plugin: string,
-    provider: PushProvider,
-    target: PushTarget,
+    provider: KernelPushProvider,
+    target: PushRegistrationIdentity,
     message: PushMessage,
+    openToken: () => string,
   ): Promise<PushResult> {
     const limit = this.timeoutMs();
     const ac = new AbortController();
@@ -197,7 +203,18 @@ export class PushDelivery {
     try {
       results = await Promise.race([
         Promise.resolve().then(() =>
-          provider.send({ registrations: [target], message, signal: ac.signal }),
+          provider[ISOLATED_PUSH_SEND]
+            ? provider[ISOLATED_PUSH_SEND]({
+                registration: target,
+                openToken,
+                message,
+                signal: ac.signal,
+              })
+            : provider.send({
+                registrations: [{ ...target, token: openToken() }],
+                message,
+                signal: ac.signal,
+              }),
         ),
         new Promise<never>((_, reject) => {
           timer = setTimeout(
@@ -210,6 +227,8 @@ export class PushDelivery {
       ]);
     } catch (err) {
       if (err instanceof PushRetryableError) throw err;
+      if (err instanceof IsolatedRpcError && err.code === "proxy_unsupported")
+        throw new PushRetryableError(`push provider ${plugin}: egress.proxy_unsupported`);
       if (ac.signal.aborted) throw ac.signal.reason;
       if (err instanceof PushError) {
         if (err.kind === "auth") {

@@ -14,6 +14,7 @@ const messages = {
   deadline: "Isolated RPC deadline exceeded",
   cancelled: "Isolated RPC call cancelled",
   refused: "Isolated RPC call refused",
+  proxy_unsupported: "The egress proxy does not support CONNECT to this origin",
   failed: "Isolated RPC handler failed",
   initialization_failed: "Isolated extension initialization failed",
   setup_failed: "Isolated extension setup failed",

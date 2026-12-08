@@ -27,6 +27,7 @@ import {
   type StaticExtensionManifest,
   validateConnectorTemplate,
 } from "./plugin-package.js";
+import { pushDeliveryEndpointsSchema } from "./push-delivery.js";
 import {
   isCanonicalSecretOrigin,
   SCOPED_SECRET_DECLARATIONS_MAX,
@@ -294,6 +295,7 @@ const staticExtensionManifest = z.strictObject({
   optional: z.array(inlineString),
   permissions: z.looseObject({
     silentTools: z.array(silentTool).optional(),
+    pushDelivery: pushDeliveryEndpointsSchema.optional(),
     credentialPlacements: credentialPlacementsSchema.optional(),
     secretReferences: z
       .array(

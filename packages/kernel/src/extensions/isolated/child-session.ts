@@ -123,8 +123,9 @@ export function createChildSession(
 ) {
   const scope = new AsyncLocalStorage<Invocation>();
   const lifecycle = new AbortController();
-  const ledger = new ChildRegistrationLedger((handle, size) =>
-    readPreview(size, () => broker("preview", "read", [handle])),
+  const ledger = new ChildRegistrationLedger(
+    (handle, size) => readPreview(size, () => broker("preview", "read", [handle])),
+    (handle, template) => broker("push", "deliver", [handle, template]),
   );
   const transactions = new WeakMap<object, Kysely<unknown>>();
   const databaseCheckouts = new Map<Invocation, number>();

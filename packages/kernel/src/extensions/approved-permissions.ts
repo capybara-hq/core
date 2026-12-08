@@ -5,6 +5,7 @@ import {
   DEVICE_HOST_KEY_PREFIX,
   deviceServiceId,
   PRIVATE_ENDPOINT_KEY_PREFIX,
+  PUSH_DELIVERY_KEY_PREFIXES,
   RAW_EGRESS_PERMISSION_KEY,
   SECRET_RAW_READ_KEY_PREFIX,
   SECRET_REFERENCE_KEY_PREFIX,
@@ -639,7 +640,7 @@ export async function everApprovedDataCapability(db: KernelSchemaDb): Promise<bo
           or k.key like ${`${PRIVATE_ENDPOINT_KEY_PREFIX}%`}
           or k.key like ${`${SECRET_RAW_READ_KEY_PREFIX}%`}
           or k.key like ${`${SECRET_REFERENCE_KEY_PREFIX}%`}
-          or k.key like any(${sql.val(CREDENTIAL_PLACEMENT_KEY_PREFIXES.map((prefix) => `${prefix}%`))}::text[])
+          or k.key like any(${sql.val([...CREDENTIAL_PLACEMENT_KEY_PREFIXES, ...PUSH_DELIVERY_KEY_PREFIXES].map((prefix) => `${prefix}%`))}::text[])
       ))`,
     )
     .limit(1)

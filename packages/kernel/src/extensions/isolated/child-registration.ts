@@ -5,6 +5,9 @@ import {
   type ExtensionContext,
   type FilePreviewArgs,
   type FilePreviewProvider,
+  type PushDeliveryResponse,
+  type PushDeliveryTemplate,
+  type PushProvider,
   type SetupCheckArgs,
   TRIGGER_SOURCE_EXTENSION_POINT,
   type TriggerSource,
@@ -41,6 +44,10 @@ export class ChildRegistrationLedger {
 
   constructor(
     private readonly readPreview?: (handle: string, size: number) => Promise<Uint8Array>,
+    private readonly deliverPush?: (
+      handle: string,
+      template: PushDeliveryTemplate,
+    ) => Promise<PushDeliveryResponse>,
   ) {}
 
   get declarations(): ChildCallback[] {
@@ -267,8 +274,14 @@ export class ChildRegistrationLedger {
           return;
         }
         if (point === "push-provider@1") {
-          const provider = impl as BrokeredPushProvider;
-          if (typeof provider?.apps !== "function" || typeof provider?.send !== "function") {
+          const provider = (impl as PushProvider)?.brokered ?? (impl as BrokeredPushProvider);
+          const deliver = this.deliverPush;
+          if (
+            !deliver ||
+            typeof provider?.apps !== "function" ||
+            typeof provider?.template !== "function" ||
+            typeof provider?.classify !== "function"
+          ) {
             throw new Error("Invalid brokered push provider");
           }
           this.add(
@@ -285,7 +298,19 @@ export class ChildRegistrationLedger {
               ],
               [
                 "push-provider.send",
-                ([value], signal) => provider.send({ ...pushChildRequest(value), signal }),
+                async ([value], signal) => {
+                  const request = pushChildRequest(value);
+                  const template = await provider.template({ ...request, signal });
+                  const response = await deliver(request.registration.handle, template);
+                  signal.throwIfAborted();
+                  return [
+                    await provider.classify({
+                      registration: request.registration,
+                      response,
+                      signal,
+                    }),
+                  ];
+                },
               ],
             ],
           );

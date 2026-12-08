@@ -10,26 +10,19 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { type core, z } from "zod";
 import { configFields, getPath } from "../../../config/fields.js";
+import type { PushDeliveryBinding } from "../push-broker.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
-import { type CodecInvocation, type CodecScope, codecValue, type ExtensionCodec } from "./index.js";
+import { type CodecInvocation, codecValue, type ExtensionCodec } from "./index.js";
 
 export const pushProviderCodec = {
   point: "push-provider@1",
   methods: { apps: { maxTimeoutMs: 2_000 }, send: { maxTimeoutMs: PUSH_LIMITS.sendTimeoutMs } },
 } as const satisfies ExtensionCodec;
 
-/** Trusted extension-host boundary. The isolated provider receives only the broker's reference. */
-export interface PushCodecBroker {
-  bind(target: PushTarget, scope: CodecScope): unknown;
-}
-
 const publicRegistration = z.object({
   id: z.string().min(1),
   platform: z.enum(["ios", "android"]),
   appId: z.string().min(1).max(PUSH_LIMITS.appIdChars),
-});
-const rawRegistration = publicRegistration.extend({
-  token: z.string().min(1).max(PUSH_LIMITS.tokenChars),
 });
 const messageSchema = z
   .object({
@@ -85,21 +78,17 @@ export const pushChildAppsRequest = (value: unknown): PushAppsRequest =>
 export const pushApps = (value: unknown): string[] =>
   codecValue(z.array(z.string().min(1).max(PUSH_LIMITS.appIdChars)), value);
 
-export function pushRequest(
+export function pushDeliveryRequest(
   invocation: CodecInvocation<unknown, unknown>,
-  broker: PushCodecBroker | undefined,
-  registration: PushTarget,
+  binding: PushDeliveryBinding,
+  registration: Omit<PushTarget, "token">,
   message: PushMessage,
   config: PushAppsRequest,
 ): PushCodecRequest {
-  if (broker === undefined) throw new IsolatedRpcError("refused");
-  const target = codecValue(rawRegistration, registration);
+  const target = codecValue(publicRegistration, registration);
   const cleanMessage = codecValue(messageSchema, message) as PushMessage;
-  const { id, platform, appId } = target;
-  const reference = broker.bind(target, invocation.laneScope());
-  if (reference === undefined) throw new IsolatedRpcError("refused");
   return {
-    registration: { id, platform, appId, handle: invocation.issueHandle(reference) },
+    registration: { ...target, handle: invocation.issueHandle(binding) },
     message: cleanMessage,
     config,
   };
@@ -108,7 +97,7 @@ export function pushRequest(
 export const pushChildRequest = (value: unknown): PushCodecRequest =>
   codecValue(brokerRequest, value) as PushCodecRequest;
 
-export function pushReply(registration: PushTarget, value: unknown): PushResult[] {
+export function pushReply(registration: Pick<PushTarget, "id">, value: unknown): PushResult[] {
   const results = codecValue(z.array(outcome).length(1), value);
   if (checkPushResults([registration], results) !== null) throw new IsolatedRpcError("refused");
   return results.map((result) =>

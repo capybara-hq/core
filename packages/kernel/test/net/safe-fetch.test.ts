@@ -329,3 +329,38 @@ describe("describeFetchError", () => {
     expect(describeFetchError("x")).toBe("x");
   });
 });
+
+it("reuses a checked connection and drops it when DNS fails revalidation", async () => {
+  const { PinnedClientPool } = await import("../../src/net/pinned-client-pool.js");
+  const pool = new PinnedClientPool();
+  const url = `http://pool.invalid:${port}/p`;
+  const policy = { ...LOOPBACK, trustedOrigins: [new URL(url).origin] };
+  const clients: ReturnType<typeof pinnedAgent>[] = [];
+  let addresses = ["127.0.0.1"];
+  const lookup: LookupFn = async () => addresses.map((address) => ({ address, family: 4 }));
+  const fetch = () =>
+    pool.fetch(
+      url,
+      init(),
+      policy,
+      {
+        lookup,
+        dispatcherFor(ips) {
+          const agent = pinnedAgent(ips);
+          clients.push(agent);
+          return agent;
+        },
+      },
+      (response) => response.text(),
+    );
+  try {
+    expect(await fetch()).toBe("ok");
+    expect(await fetch()).toBe("ok");
+    expect(clients).toHaveLength(1);
+    addresses = ["169.254.169.254"];
+    await expect(fetch()).rejects.toBeInstanceOf(NetDeniedError);
+    expect(clients[0]?.destroyed).toBe(true);
+  } finally {
+    pool.close();
+  }
+});
