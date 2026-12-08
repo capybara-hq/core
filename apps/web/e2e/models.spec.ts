@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { RECORD_ROW_MENU } from "./support/chat";
 import { hydrated } from "./support/nav";
 import { selectOption } from "./support/select";
@@ -52,18 +52,22 @@ const chatTable = (page: import("@playwright/test").Page) =>
 const evalRow = (page: import("@playwright/test").Page) =>
   page.getByRole("region", { name: "评测评委", exact: true });
 
+const platformProviders = (page: Page) =>
+  page.getByRole("list", { name: zh.platformCapability.providers });
+
+const modelDetailsLink = (page: Page) =>
+  platformProviders(page)
+    .getByRole("listitem")
+    .filter({ has: page.getByRole("link", { name: MODEL_FAKE, exact: true }) })
+    .getByRole("link", { name: zh.platformCapability.modelDetails, exact: true });
+
 test("admin model pricing and eval defaults carry into organization settings", async ({ page }) => {
   await signIn(page);
 
   // Edit fake-1 from the model service detail after following its list link.
   await page.goto("/admin/capabilities/models");
   await hydrated(page);
-  await page
-    .getByRole("list", { name: zh.platformCapability.providers })
-    .getByRole("listitem")
-    .filter({ has: page.getByRole("link", { name: MODEL_FAKE, exact: true }) })
-    .getByRole("link", { name: zh.platformCapability.modelDetails, exact: true })
-    .click();
+  await modelDetailsLink(page).click();
   await expect(page).toHaveURL(new RegExp(`${ADMIN_MODELS}$`));
   await expect(page.locator('[data-template="DetailPage"]')).toBeVisible();
   const row = chatTable(page).getByRole("row").filter({ hasText: "fake-1" });
@@ -140,11 +144,8 @@ test("the compact model list opens the provider detail and missing providers sho
   await page.goto("/admin/capabilities/models");
   await hydrated(page);
 
-  const list = page.getByRole("list", { name: zh.platformCapability.providers });
-  const provider = list.getByRole("link", {
-    name: zh.platformCapability.modelDetails,
-    exact: true,
-  });
+  const list = platformProviders(page);
+  const provider = modelDetailsLink(page);
   await expect(provider).toBeVisible();
   await provider.click();
   await expect(page).toHaveURL(new RegExp(`${ADMIN_MODELS}$`));
