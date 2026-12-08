@@ -229,12 +229,6 @@ export class ExtensionInstance {
     return !this.signal.aborted && this.permissionLease?.confirmedForCutover() === true;
   }
 
-  async confirmForCutover(): Promise<boolean> {
-    if (!this.permissionLease || this.signal.aborted) return false;
-    await this.permissionLease.revalidate();
-    return this.confirmedForCutover();
-  }
-
   /** Refreshes the exact revision's lease before deciding one call. */
   async confirmSilentTool(name: string): Promise<boolean> {
     const lease = this.permissionLease;
