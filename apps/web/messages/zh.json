@@ -481,7 +481,12 @@
       "already_answered": "该问题已被回答、已跳过或已过期。"
     },
     "credential": {
-      "missing": "使用该连接器需要凭据。"
+      "missing": "使用该连接器需要凭据。",
+      "reconnect_required": "请在连接管理中重新连接该连接器，确认当前的访问目标。"
+    },
+    "oauth": {
+      "audience_mismatch": "该凭据绑定了其他访问目标。请检查连接设置。",
+      "reconnect_required": "请在连接管理中重新连接该连接器，确认当前的访问目标。"
     },
     "extension": {
       "not_found": "扩展未安装。",

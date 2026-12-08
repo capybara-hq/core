@@ -481,7 +481,12 @@
       "already_answered": "This question was already answered, skipped or has expired."
     },
     "credential": {
-      "missing": "A credential is required for this connector."
+      "missing": "A credential is required for this connector.",
+      "reconnect_required": "Reconnect this connector in Connections to approve its current destination."
+    },
+    "oauth": {
+      "audience_mismatch": "This credential is bound to a different destination. Check the connection settings.",
+      "reconnect_required": "Reconnect this connector in Connections to approve its current destination."
     },
     "extension": {
       "not_found": "The extension is not installed.",
