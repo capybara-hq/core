@@ -133,7 +133,7 @@ describe("findNestedBoxes (the guard itself, red first)", () => {
     expect(nested()).toEqual(["Card inside Card: 内正文"]);
   });
 
-  it("finds a Card per purpose inside a form card (the /admin/models 用途 pattern)", () => {
+  it("finds a Card per purpose inside a form card (the /admin/capabilities/models 用途 pattern)", () => {
     zh(
       <FormSection id="purposes" title="用途">
         <Card title="eval">一</Card>

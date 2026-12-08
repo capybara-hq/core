@@ -194,9 +194,9 @@ async changeRole(@CurrentPrincipal() p: Principal, @CurrentOrg() org: OrgContext
 |---|---|---|
 | `trajectories.read` | member | trajectory viewer; the service then decides "org admin or the agent's owner", eval conversations go only to org admins, and everything else is 404 |
 | `evals.manage` | admin | eval sets, cases, runs, annotations |
-| `org.models.manage` | admin | this org's model purpose mapping (`/model-purposes`) |
+| `org.models.manage` | admin | this org's model purpose mapping (`/model-purposes` in the API, `/capabilities/models` on the web) |
 | `catalog.read` | member | the org's view of the catalog; the `POST catalog/:itemId/install` route and the upgrade routes (`POST plugin-installs/:installId/upgrade/preview`, `POST plugin-installs/:installId/upgrade`) need only this one, and the service re-checks inside the org row lock the actions of every plugin the install or upgrade touches (extension -> `org.extensions.manage`, connector templates -> `connectors.manage`, skills -> `skills.manage`, dependencies included) |
-| `org.extensions.read` | member | the member projection of the org's extensions (the extensions the org's plugins offer, without config, secrets or permissions); the web's management of them is the org admin's Plugins surface (`/plugins`) |
+| `org.extensions.read` | member | the member projection of the org's extensions (the extensions the org's plugins offer, without config, secrets or permissions); the web exposes the scoped inventory at `/plugins/extensions` and manages configuration on each extension's detail page |
 | `catalog.request` | member | a member requests a catalog item |
 | `catalog.decide` | admin | an org admin decides a member's request |
 

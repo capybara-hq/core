@@ -215,7 +215,7 @@ export function HeadSearch({ search }: { search: NonNullable<PageHeaderProps["se
  */
 export const PageLevelContext = createContext<"first" | "deeper" | undefined>(undefined);
 
-/** The number of path segments of a route (`/admin/plugins/market` is 3; a query does not count). */
+/** The number of path segments of a route (`/admin/marketplace/sources` is 3; a query does not count). */
 const routeDepth = (href: string) =>
   (href.split(/[?#]/)[0] ?? "").split("/").filter((s) => s !== "").length;
 

@@ -983,7 +983,7 @@ describe("SetupPage (the guided setup layout)", () => {
   };
   const account = { name: "Grant", menu: [{ label: "退出登录", onSelect: vi.fn() }] };
   const steps: design.SetupStep[] = [
-    { id: "model", label: "配置模型", state: "done", href: "/admin/models" },
+    { id: "model", label: "配置模型", state: "done", href: "/admin/capabilities/models" },
     { id: "agent", label: "创建 agent", state: "todo", href: "/agents/new" },
     {
       id: "channels",

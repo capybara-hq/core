@@ -520,8 +520,8 @@ export type ModelListErrorKind =
 /**
  * A model provider that is on in the org but gives an agent no model to pick (readiness
  * `no_models`): its list failed (`errorKind`), it lists no enabled chat model, or it is paused.
- * `orgCanFix`: an org admin can fix it on `/settings/models` (the org's own key, or switching a
- * chat model on), else only a super admin can on `/admin/models`.
+ * `orgCanFix`: an org admin can fix it on `/capabilities/models` (the org's own key, or switching a
+ * chat model on), else only a super admin can on `/admin/capabilities/models`.
  */
 export type UnusableProvider = {
   provider: string;
@@ -549,7 +549,7 @@ export type OptionalStepId = (typeof OPTIONAL_STEP_IDS)[number];
  * agent can pick (the agent form's list), and the number of agents the caller can see.
  * `no_models`: providers are on but give no model (`unusableProviders`, each with why);
  * `org_fixable`: providers the platform offers this org (`orgFixableProviders`) wait for an org
- * admin to switch one on or fill its org config on `/settings/models` (the setup checklist's model
+ * admin to switch one on or fill its org config on `/capabilities/models` (the setup checklist's model
  * step leads there, `modelConfigHref`); `none`: only the super admin can help.
  */
 export interface OrgReadiness {

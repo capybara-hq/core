@@ -15,7 +15,7 @@ import { AgentsService } from "./agents.service.js";
 import { OnboardingChecklist, type OnboardingStatus } from "./onboarding-checklist.js";
 
 /**
- * A model provider an org admin can make usable on `/settings/models`, and what it waits for:
+ * A model provider an org admin can make usable on `/capabilities/models`, and what it waits for:
  * `not_enabled`, the org has not switched it on (it may also need the org's config then);
  * `needs_config`, it is on but waits for the org's own copy of an overridable deployment field
  * the platform left empty.
@@ -37,9 +37,9 @@ export interface OrgFixableProvider {
  * `ModelError` kind, `timeout` when the kernel's list time limit passed, else `unknown`);
  * `no_chat_models`, it lists but no chat model is on in the org; `platform_paused`, the platform
  * administrator turned it off. `orgCanFix`: an org admin can fix
- * it on `/settings/models` (`list_failed`: the org can hold its own copy of the provider's config,
+ * it on `/capabilities/models` (`list_failed`: the org can hold its own copy of the provider's config,
  * a key among it; `no_chat_models`: a chat model the platform left on is off in the org); else
- * only the super admin can (`/admin/models`).
+ * only the super admin can (`/admin/capabilities/models`).
  */
 export type UnusableProvider = {
   provider: string;
@@ -95,7 +95,7 @@ export function fixOf(v: OrgExtensionView): OrgFixableProvider["reason"] | null 
 /**
  * Whether the org can run (web-order spec §3.8), the one place it is computed (the readiness
  * route and the `agents.readiness` operation): the web app decides between the shell and the setup
- * layout with it, and the setup checklist sends the org's admins to `/settings/models` while the
+ * layout with it, and the setup checklist sends the org's admins to `/capabilities/models` while the
  * model step is `org_fixable` (or `no_models` that the org can fix). First the cheap gate, this
  * replica's provider registry (`hasProvider`: extension state, switches and config, no vendor
  * call; a replica that has not reconciled a just-enabled provider answers otherwise for a

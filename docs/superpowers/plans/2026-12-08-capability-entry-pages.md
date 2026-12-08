@@ -17,8 +17,8 @@ workspace 个性化 entry. Both use design-system section navigation for the cap
 `@capybara-hq/design`, Vitest, and Playwright Chromium.
 
 **Spec:** [Capability entry pages, extensions list and navigation groups](../specs/2026-12-08-capability-entry-pages-design.md).
-Approved 2026-12-08, tracking issue #1652. Review the 15-point inventory and dated decisions before
-starting. The seeded `/dev/ui/pages/proto-cap-*` views are the layout reference until Wave F.
+Completed. Approved 2026-12-08, tracking issue #1652. The product catalog and responsive visual tests
+provide the layout reference.
 
 ## Already done and risk notes
 
@@ -100,17 +100,17 @@ operated items includes capability-disabled but otherwise eligible providers. Th
 named provider's preference and returns the resulting projection. Domain records keep their
 existing APIs for child items.
 
-- [ ] Red-first tests for scope escape, simultaneous writes on different points, rollback and
+- [x] Red-first tests for scope escape, simultaneous writes on different points, rollback and
   replica invalidation. Turn a parent off, confirm zero projected items, then turn it back on and
   check saved child preference and provider defaults.
-- [ ] Persist only the new provider deny state with separate platform and org scopes. Use a
+- [x] Persist only the new provider deny state with separate platform and org scopes. Use a
   primary key of `(point, extension)` at platform scope and `(org_id, point, extension)` at org
   scope. Validate that the point supports this control and belongs to the extension. Start with
   default allow for missing records, within existing admission and org eligibility.
-- [ ] Use the existing extension eligibility and config APIs to make the management and
+- [x] Use the existing extension eligibility and config APIs to make the management and
   effective projections distinct. Use fresh durable policy at dispatch boundaries, with existing
   account invalidation for views. Keep ops, mutation authorization and audit coverage in parity.
-- [ ] Verify the integration and container tests and run
+- [x] Verify the integration and container tests and run
   `pnpm check:platform-ops`, `pnpm check:org-filter`, and `pnpm check:web-api-parity` as applicable.
 
 ## Wave B — Selection and execution consumers
@@ -124,9 +124,9 @@ registration edits. Read the model, tool, replay and extension UI skills for the
 `tools/builtins/web/{search,fetch}.ts` under `packages/kernel/src`. Allocate a migration for the
 platform-default record keyed by web point. Extend the existing point-default and web-tool tests.
 
-- [ ] Red-first cover both point keys, all three fallback branches, ambiguity with multiple
+- [x] Red-first cover both point keys, all three fallback branches, ambiguity with multiple
   providers, and a stopped provider that reappears with its original saved preference.
-- [ ] Persist a platform default for search and fetch separately. Reuse the org-default records
+- [x] Persist a platform default for search and fetch separately. Reuse the org-default records
   and existing lookup. Let `resolve`, admin preview, org choices and `available` consume one
   candidate selection. Keep an unavailable saved ID only for authorized diagnostics. Exercise
   both tool entry points and assert the chosen extension.
@@ -137,10 +137,10 @@ platform-default record keyed by web point. Extend the existing point-default an
 `models/enablement.controller.ts`, `runtime/providers.ts` and model paths in
 `admin/admin.controller.ts`. Preview branch owns `files/previewers{,.controller,.schemas}.ts`.
 
-- [ ] Model tests assert a platform provider deny excludes every callable model and purpose
+- [x] Model tests assert a platform provider deny excludes every callable model and purpose
   selection while retaining child denylists. Restore a provider and assert a previously disabled
   model is still refused, including direct model invocation.
-- [ ] Preview tests order two IDs from one provider, pause that provider, and assert listing
+- [x] Preview tests order two IDs from one provider, pause that provider, and assert listing
   and dispatch agree for the approved file surfaces. Restore it and assert the same order and
   per-ID state. Keep the member read endpoint and the org-admin mutation endpoint.
 
@@ -151,12 +151,12 @@ platform-default record keyed by web point. Extend the existing point-default an
 owns `automations/automations.service.ts` and
 `automations/events/{acceptance,dispatcher}.ts`.
 
-- [ ] Context tests prove org and platform denies compose, and another point on the same
+- [x] Context tests prove org and platform denies compose, and another point on the same
   extension still contributes. Run the zero-drift replay fixtures before and after changes.
-- [ ] Local agent tests hide a paused provider from personal target choices and reject new
+- [x] Local agent tests hide a paused provider from personal target choices and reject new
   starts. Preserve owner-authorized management and completion for an already-bound
   conversation. Review resume and mirror behavior explicitly before enabling the switch.
-- [ ] Trigger tests reject an unavailable source at authoring/acceptance and skip dispatch
+- [x] Trigger tests reject an unavailable source at authoring/acceptance and skip dispatch
   for an existing subscription. Reuse `automations.eventSourcesOff` for the org switch and
   preserve subscription intent for re-enable.
 
@@ -170,10 +170,10 @@ skill and run integration coverage across the actual entry point.
 **Files:** Device branch owns `devices/device-provider-selection.ts` and `devices/devices.service.ts`.
 Directory branch owns `orgs/directory-sync{,-state,.controller}.ts`.
 
-- [ ] Deny provider discovery and new provisioning, including the configured default. A stale
+- [x] Deny provider discovery and new provisioning, including the configured default. A stale
   default must not silently retarget devices. Existing bound devices can still open, reconcile
   and delete through the same provider under existing authorities.
-- [ ] Scheduled and manual directory sync consult the provider pause before any membership
+- [x] Scheduled and manual directory sync consult the provider pause before any membership
   work. Prove already-enqueued work skips without overwriting the last sync or altering people.
   A super admin can read the aggregate and cannot run an org's sync from that aggregate.
 
@@ -184,10 +184,10 @@ Directory branch owns `orgs/directory-sync{,-state,.controller}.ts`.
 field. Channel branch owns `channels/{connections.service,inbound,supervisor,webhook}.ts` and its
 outbound dispatch path.
 
-- [ ] Cover a multi-point Slack extension with login hidden but channel enabled. An extension
+- [x] Cover a multi-point Slack extension with login hidden but channel enabled. An extension
   off leaves its saved login choice and relative order intact. Retain the built-in login and
   existing provisioning safeguards.
-- [ ] Cover provider pause before connection creation, at ingress, and at effect execution for
+- [x] Cover provider pause before connection creation, at ingress, and at effect execution for
   queued outbound messages. Existing records, dedupe and ack behavior remain valid. Keep
   gateway ownership and retry/ack conventions.
 
@@ -197,9 +197,9 @@ outbound dispatch path.
 Storage branch uses `storage/storage.service.ts` and a super-admin read projection of the
 effective store's redacted health. Centralize any wiring edits in the integrator.
 
-- [ ] Test paused provider advertising and registration, and pause between enqueue and delivery.
+- [x] Test paused provider advertising and registration, and pause between enqueue and delivery.
   The job skips while paused and the sealed registration survives. No payload or key is exposed.
-- [ ] Read active-store status or `storage.unavailable`, with a configuration link. Preserve
+- [x] Read active-store status or `storage.unavailable`, with a configuration link. Preserve
   single-provider admission and storage identity. Store replacement belongs to a separate
   cutover design.
 
@@ -211,12 +211,12 @@ and tests. Land existing platform totals and source diagnostics first. If publis
 interface, this wave also owns new SDK counter types, registration/broker validation and API
 report, with its own review.
 
-- [ ] Show current aggregated run and model totals from `GET /admin/overview/usage` with
+- [x] Show current aggregated run and model totals from `GET /admin/overview/usage` with
   requested-zone windows. Test an empty window, a daylight-saving boundary and unavailable data.
-- [ ] Review the counter contract for bounded org-scoped samples, stable source identity, unit,
+- [x] Review the counter contract for bounded org-scoped samples, stable source identity, unit,
   period and freshness. Read reporting through a fresh bounded aggregation, separate from billing
   totals. Test duplicate observations, missing sources and tenant isolation before exposing counts.
-- [ ] Regenerate SDK API and add the SDK changeset if the public counter contract changes.
+- [x] Regenerate SDK API and add the SDK changeset if the public counter contract changes.
 
 ## Wave W — Platform and org web surfaces
 
@@ -230,10 +230,10 @@ Wave N activates the platform navigation and cross-route handoffs.
 `apps/web/src/lib/plugin-surface.ts`, `apps/web/messages/{en,zh}.json`, and a shared capability
 route/label map. Use separate `query/capability-admin.ts` and `query/capability-org.ts` in P and O.
 
-- [ ] Agree route IDs and projection names with A. Register role-gated prefetch with the same
+- [x] Agree route IDs and projection names with A. Register role-gated prefetch with the same
   guards as the corresponding rendered views. Keep language keys centralized and web HTTP
   types aligned with the controller schemas.
-- [ ] Test direct URLs and neighboring prefixes, including extension detail versus package ID,
+- [x] Test direct URLs and neighboring prefixes, including extension detail versus package ID,
   active nav at both scopes, query/hash preservation and denied member prefetch.
 
 ### Task P1: Platform inventory, marketplace and capability hub
@@ -244,15 +244,15 @@ as applicable, `admin/plugins/extensions` index and `admin/plugins/{market,sourc
 `apps/web/src/components/LoginMethodSheet.tsx`. Device provider management is under
 `/admin/capabilities/devices`.
 
-- [ ] Reuse the extension and catalog projections for the Extension ListPage. Test failure
+- [x] Reuse the extension and catalog projections for the Extension ListPage. Test failure
   and needs-config precedence, one row per extension, multiple package links, diagnostic
   redaction and search by package or capability. If paging is required, sort server-side,
   filter by URL and use the DataTable compact form.
-- [ ] Make Market standalone with its Sources sub-view and canonical redirects. Move each
+- [x] Make Market standalone with its Sources sub-view and canonical redirects. Move each
   capability into the SettingsPage/SectionNav shell. Preserve model prices and per-model
   controls, login ordering and edit sheet, and directory per-org pagination. Use admin settings
   pages for Push and Storage, plus Usage from U. Verify pending and unavailable states in each.
-- [ ] Prove that a capability mutation refreshes its sibling projections after invalidation,
+- [x] Prove that a capability mutation refreshes its sibling projections after invalidation,
   and that direct links to a stopped extension still open its remediation page.
 
 ### Task O1: 个性化, scoped inventory, and directory sync
@@ -262,13 +262,13 @@ as applicable, `admin/plugins/extensions` index and `admin/plugins/{market,sourc
 `settings/{models,appearance,automations,members}/**`, and
 `apps/web/src/components/FilePreviewersSection.tsx`, plus the shared org Customize navigation.
 
-- [ ] Separate imported-package enrollment from external discovery requests. Preserve the
+- [x] Separate imported-package enrollment from external discovery requests. Preserve the
   member's scoped read-only package/extension views and the org admin's existing actions.
-- [ ] Reuse org model, trigger, web default and previewer APIs. Move preview ordering and
+- [x] Reuse org model, trigger, web default and previewer APIs. Move preview ordering and
   trigger availability from their legacy anchors and add the context preference. Keep org
   channels and their personal connection behavior. Put directory sync under 组织 › 成员 and
   exercise a permitted manual sync from there.
-- [ ] Test member access on reload, admin versus member projections, guests' existing route
+- [x] Test member access on reload, admin versus member projections, guests' existing route
   rules, and direct old model URLs preserving valid query and provider parameters. Test that
   link and fragment handoffs reach the replacement control.
 
@@ -278,13 +278,13 @@ After W and U. Own `apps/web/src/components/admin-nav.ts` and the platform sideb
 redirect wiring.
 Open the rollout PR only when every published nav entry opens its supported view.
 
-- [ ] Assert platform 功能 is a flat group of direct siblings and 能力 owns its point menu.
+- [x] Assert platform 功能 is a flat group of direct siblings and 能力 owns its point menu.
   Assert settings include 主题、推送、存储、用量、部署设置.
-- [ ] Assert one 个性化 and one 智能体 in the org sidebar, org capability heading 个性化, and
+- [x] Assert one 个性化 and one 智能体 in the org sidebar, org capability heading 个性化, and
   resource rows before the role-filtered capability rows in its secondary nav. Test active URL
   across search/fetch, marketplace, extension details and models. Preserve guest and touch rules.
-- [ ] Add state and capability filters and a linked-package column to the org extension inventory.
-- [ ] Verify compact back targets, medium stacking and expanded two-pane widths using the
+- [x] Add state and capability filters and a linked-package column to the org extension inventory.
+- [x] Verify compact back targets, medium stacking and expanded two-pane widths using the
   design templates. Run the product visual jobs and check the affected baseline diff.
 
 ## Wave F — Cleanup and handoff
@@ -292,10 +292,10 @@ Open the rollout PR only when every published nav entry opens its supported view
 After the canonical routes and moved baselines land. Update the topic skills and earlier specs
 that document old destinations, within the repository docs budgets.
 
-- [ ] Delete `apps/web/src/dev/catalog/capability-prototype.tsx` and
+- [x] Delete `apps/web/src/dev/catalog/capability-prototype.tsx` and
   `capability-prototype-data.ts`. Remove the prototype registration from the catalog's
   `index.tsx` and `routes.tsx`, and remove any prototype-only reference in acceptance tooling.
-- [ ] Confirm no production href or product visual test uses `proto-cap-` before removal.
+- [x] Confirm no production href or product visual test uses `proto-cap-` before removal.
   Verify the final changed tests and PR checks. Product screenshots remain with their own specs.
 
 ## Visual baselines that move

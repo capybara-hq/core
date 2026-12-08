@@ -784,7 +784,7 @@ export class ProviderRegistry {
 
   /**
    * Every installed provider with its status (in plugin load order), for `orgId` (the providers it enabled, their enabled
-   * models only), or the platform view when undefined (`/admin/models`: every model, `disabled`
+   * models only), or the platform view when undefined (`/admin/capabilities/models`: every model, `disabled`
    * from the platform's list only).
    * See {@link statuses} for the statuses.
    */

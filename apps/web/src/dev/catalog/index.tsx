@@ -5,8 +5,6 @@ import { lazy, Suspense } from "react";
 import { AdminPageCatalog } from "./admin-pages";
 import { AutomationsPageCatalog } from "./automations-page";
 import { BrandFixtureCatalog } from "./brand-blocks";
-import { CapabilityPrototypeCatalog } from "./capability-prototype";
-import type { CapabilityPrototypeView } from "./capability-prototype-data";
 import { CollabPrototypeCatalog, type CollabPrototypeView } from "./collab-prototype";
 import { ComponentsCatalog } from "./components";
 import { MemberPageCatalog } from "./member-pages";
@@ -63,13 +61,6 @@ function CatalogContent({ route }: { route: string }) {
     return <AutomationsPageCatalog variant="month" />;
   if (route === "pages/automations-calendar-admin")
     return <AutomationsPageCatalog variant="admin" />;
-  if (route.startsWith("pages/proto-cap-") && isPageRoute(route))
-    return (
-      <CapabilityPrototypeCatalog
-        key={route}
-        view={route.slice("pages/proto-cap-".length) as CapabilityPrototypeView}
-      />
-    );
   if (route.startsWith("pages/collab-") && isPageRoute(route))
     return (
       <CollabPrototypeCatalog view={route.slice("pages/collab-".length) as CollabPrototypeView} />
