@@ -844,14 +844,20 @@ describe("连接器 HTTP", () => {
 
     const auditRows = await db
       .selectFrom("audit_events")
-      .select(["action", "detail"])
+      .select(["action", "target", "detail"])
+      .where("org_id", "=", orgId)
       .where("action", "like", "connector.credential%")
       .execute();
     expect(auditRows.map((r) => r.action).sort()).toEqual([
       "connector.credential.cleared",
+      "connector.credential.delegated",
       "connector.credential.set",
       "connector.credential.set",
     ]);
+    expect(auditRows.find((row) => row.action === "connector.credential.delegated")).toMatchObject({
+      target: app.id,
+      detail: { operation: "setup", revision: expect.any(String) },
+    });
     expect(JSON.stringify(auditRows)).not.toMatch(/token-/);
   });
 

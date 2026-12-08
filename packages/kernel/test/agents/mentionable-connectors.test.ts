@@ -26,6 +26,7 @@ import { truncateTables } from "../helpers/db.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
+import { seedLinkedOAuthTokens, snapshotOAuthClient } from "../helpers/personal-credentials.js";
 import {
   createOrgWithProviders,
   enableConnectorExtensions,
@@ -127,14 +128,15 @@ async function connector(
   return withOrgScope(inOrg, async () => {
     const id = await service().createDeferredIn(inOrg, null, input(over));
     if (accountId !== undefined) {
-      await k.app
-        .get(Credentials)
-        .setOAuthTokens(
-          inOrg,
-          id,
-          { kind: "user", accountId },
-          { access_token: TOKEN, expires_at: Date.now() + 3_600_000, token_type: "Bearer" },
-        );
+      await seedLinkedOAuthTokens(
+        k.app.get(KernelDb).db,
+        k.app.get(Credentials),
+        inOrg,
+        id,
+        accountId,
+        { access_token: TOKEN, expires_at: null, token_type: "Bearer" },
+        snapshotOAuthClient,
+      );
     }
     const ready =
       accountId !== undefined || over.credential !== undefined || !("credential" in over);

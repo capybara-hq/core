@@ -12,6 +12,7 @@ import { usableSkills } from "../../src/skills/usable.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { Credentials } from "../../src/tools/credentials.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
+import { seedLinkedOAuthTokens } from "../helpers/personal-credentials.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { createOrg, waitFor } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
@@ -302,14 +303,14 @@ describe("组织从目录安装：三档策略", () => {
     ).toHaveLength(0);
     // Seed the member's tokens, then refresh their first tool snapshot.
     await withOrgScope(env.orgId, () =>
-      env.k.app
-        .get(Credentials)
-        .setOAuthTokens(
-          env.orgId,
-          connectorId,
-          { kind: "user", accountId: env.bossId },
-          { access_token: MCP_TOKEN, token_type: "bearer", expires_at: null },
-        ),
+      seedLinkedOAuthTokens(
+        env.db,
+        env.k.app.get(Credentials),
+        env.orgId,
+        connectorId,
+        env.bossId,
+        { access_token: MCP_TOKEN, token_type: "Bearer", expires_at: null },
+      ),
     );
     const refreshed = await env.boss({
       method: "POST",
