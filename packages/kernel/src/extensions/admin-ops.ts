@@ -825,7 +825,7 @@ export class ExtensionAdminOps {
       ...ownerDetail(owner),
       ...auditDetail,
     });
-    afterCommit(() => this.notify(name));
+    afterCommit(() => this.notify(name, true));
   }
 
   private async setState(
@@ -966,7 +966,7 @@ export class ExtensionAdminOps {
       row.sha256,
       { ...ownerDetail(owner), ...auditDetail },
     );
-    afterCommit(() => this.notify(name));
+    afterCommit(() => this.notify(name, state === "disabled"));
     // The enable is the deploy: it owes its plugin's scope sync, which installs it where its scope
     // wants it on (a replica that has not loaded it yet retries)
     if (state === "enabled") await oweDeployedExtensionSync(this.outbox, db, name);
@@ -1230,9 +1230,13 @@ export class ExtensionAdminOps {
   }
 
   /** 提交后通知各副本；发布失败只告警（周期 reconcile 兜底），本副本自己先 reconcile。 */
-  private async notify(name: string): Promise<void> {
+  private async notify(name: string, withdrawn = false): Promise<void> {
+    if (withdrawn) this.lifecycle.withdrawDisabledCutover(name);
     try {
-      await this.bus.publish(PLUGINS_CHANGED_TOPIC, { plugin: name });
+      await this.bus.publish(PLUGINS_CHANGED_TOPIC, {
+        plugin: name,
+        ...(withdrawn && { withdrawn }),
+      });
     } catch (err) {
       this.log.warn(
         "cannot publish plugins.changed; replicas converge on the next periodic reconcile",

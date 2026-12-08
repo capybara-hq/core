@@ -34,7 +34,10 @@ export class ServingDemand {
   private readonly current: Demand = { unary: 0, stream: 0 };
   private lastDemandAt: number;
 
-  constructor(private at: number) {
+  constructor(
+    private at: number,
+    private readonly startedAt = at,
+  ) {
     this.lastDemandAt = at;
   }
 
@@ -48,6 +51,11 @@ export class ServingDemand {
     return (
       this.current.unary + this.current.stream === 0 && now - this.lastDemandAt >= DEMAND_WINDOW_MS
     );
+  }
+
+  hasFullWindow(now: number): boolean {
+    const closedBefore = Math.floor(now / MINUTE_MS) * MINUTE_MS;
+    return closedBefore - this.startedAt >= DEMAND_WINDOW_MS;
   }
 
   percentile(now: number): Demand {
@@ -122,7 +130,7 @@ interface RevisionDemand {
 export class LaneDemandStore {
   private readonly pending = new Map<string, RevisionDemand>();
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private writing = false;
+  private writing: Promise<void> | undefined;
   private stopped = false;
   private nextFlush = 0;
   private readonly inOwnContext = AsyncLocalStorage.snapshot();
@@ -153,11 +161,12 @@ export class LaneDemandStore {
     }
   }
 
-  stop(): void {
+  stop(): Promise<void> | undefined {
     this.stopped = true;
     clearTimeout(this.timer);
     this.timer = undefined;
     this.pending.clear();
+    return this.writing;
   }
 
   private schedule(): void {
@@ -168,14 +177,15 @@ export class LaneDemandStore {
       () =>
         this.inOwnContext(() => {
           this.timer = undefined;
-          this.writing = true;
           this.nextFlush = performance.now() + MINUTE_MS;
           const batch = [...this.pending.values()];
           this.pending.clear();
-          void this.write(batch)
-            .catch(() => this.log.warn("Could not flush advisory isolated lane demand"))
+          this.writing = this.write(batch)
+            .catch(() => {
+              if (!this.stopped) this.log.warn("Could not flush advisory isolated lane demand");
+            })
             .finally(() => {
-              this.writing = false;
+              this.writing = undefined;
               this.schedule();
             });
         }),

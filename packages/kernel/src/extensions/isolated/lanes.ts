@@ -718,7 +718,8 @@ export class IsolatedLanes {
       .map(({ mode, orgId, count }) => {
         const group = this.getGroup(mode, orgId);
         group.stagingWarm = Math.min(count, this.limits.maxLanesPerGroup);
-        if (reason === "prewarm") group.minWarm = Math.max(group.minWarm, group.stagingWarm);
+        if (reason === "prewarm")
+          group.startupWarm = Math.max(group.startupWarm, group.stagingWarm);
         this.warming.set(group, { reason, signal: stopped });
         return group;
       });
@@ -1160,6 +1161,7 @@ export class IsolatedLanes {
       group.waiting.length === 0 &&
       group.crashedAt === undefined &&
       group.minWarm === 0 &&
+      group.startupWarm === 0 &&
       !this.warming.has(group) &&
       (!group.demand || group.demand.idleForWindow(performance.now()))
     )
@@ -1400,6 +1402,8 @@ export class IsolatedLanes {
           if (!group.demand) continue;
           const demand = group.demand.percentile(now);
           group.minWarm = this.warmFloor(demand);
+          // Retain the startup estimate until a complete local demand window replaces it.
+          if (group.demand.hasFullWindow(now)) group.startupWarm = 0;
           if (demand.unary || demand.stream)
             samples.push({ mode: group.mode, orgId: group.orgId, demand });
           this.forgetEmptyGroup(group);
@@ -1485,6 +1489,7 @@ export class IsolatedLanes {
           this.warming.delete(group);
           group.stagingWarm = 0;
           group.minWarm = 0;
+          group.startupWarm = 0;
           group.demand = undefined;
           this.forgetEmptyGroup(group);
         } else if (!this.options.quota.admission.size && !group.waiting.length) {
@@ -1926,6 +1931,7 @@ export class IsolatedLanes {
       if (orgId !== undefined && group.orgId !== orgId) continue;
       group.crashedAt = undefined;
       group.minWarm = 0;
+      group.startupWarm = 0;
       group.stagingWarm = 0;
       group.demand = undefined;
       this.warming.delete(group);

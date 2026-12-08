@@ -43,6 +43,7 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
   demand: ServingDemand | undefined;
   minWarm = 0;
   stagingWarm = 0;
+  startupWarm = 0;
 
   constructor(
     readonly key: string,
@@ -87,7 +88,10 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
   }
 
   warmFloor(limits: IsolatedCapacity): number {
-    return Math.min(limits.maxLanesPerGroup, Math.max(this.minWarm, this.stagingWarm));
+    return Math.min(
+      limits.maxLanesPerGroup,
+      Math.max(this.minWarm, this.stagingWarm, this.startupWarm),
+    );
   }
 
   reapAt(limits: IsolatedCapacity, laneClass: ServingLaneClass, now: number): number {

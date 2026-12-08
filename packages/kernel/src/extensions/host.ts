@@ -279,6 +279,21 @@ type HostAdmission = AdmissionGrant & {
   lease?: AdmissionLeaseState | undefined;
 };
 
+interface IsolatedCutover {
+  previous: ExtensionInstance;
+  stop: AbortController;
+  targets: WarmLaneTarget[];
+  cancelled: boolean;
+  candidate?: ExtensionInstance;
+}
+
+interface PreparedReload {
+  spec: InstanceSpec;
+  original: InstanceSpec;
+  instance: ExtensionInstance;
+  cutover: IsolatedCutover | undefined;
+}
+
 /** The load parameters of one extension ({@link ExtensionHost.reload} runs setup again with the same ones). */
 interface InstanceSpec {
   isolated?: IsolatedSource | undefined;
@@ -975,13 +990,8 @@ export class ExtensionHost {
     ExtensionInstance,
     (orgId?: string) => Promise<boolean>
   >();
-  private readonly isolatedCutovers = new Map<
-    string,
-    {
-      previous: ExtensionInstance;
-      stop: AbortController;
-    }
-  >();
+  private readonly isolatedCutovers = new Map<string, IsolatedCutover>();
+  private readonly withdrawnCutovers = new Map<string, ExtensionInstance>();
   private demandReplicaCount = 1;
   private nextReplicaCountRead = 0;
   private replicaCountReading: Promise<void> | undefined;
@@ -2346,7 +2356,7 @@ export class ExtensionHost {
     const changed: ExtensionPointRef[] = [];
 
     // Unload withdrawn instances and clear stale serving status.
-    for (const inst of this.registry.all()) {
+    for (const inst of [...this.registry.all(), ...this.withdrawnCutovers.values()]) {
       if (inst.source !== "install" || wanted.has(inst.name)) continue;
       const gone = await this.doUnload(inst.name, drainMs, null);
       if (gone) changed.push(...gone.manifest.provides);
@@ -3288,10 +3298,12 @@ export class ExtensionHost {
     }
     // 升级：替换加载参数（之后的依赖方连锁与 reload 用新版本），先登记新实例、再撤销旧实例
     this.specs.set(name, spec);
+    this.withdrawnCutovers.delete(name);
     if (a.source !== "install") this.declaredActivations.set(name, a);
     this.unloadedForDependency.delete(name);
     const old = this.registry.activate(inst);
     if (old) this.isolatedAuthority.get(old)?.abort();
+    else void this.prewarmAtStartup(inst);
     this.loggedFailures.delete(name);
     await this.writeStatus({
       ...base,
@@ -3379,7 +3391,17 @@ export class ExtensionHost {
     const cutover = this.isolatedCutovers.get(plugin);
     if (!cutover) return;
     cutover.stop.abort();
+    if (cutover.candidate) this.isolatedLanes.get(cutover.candidate)?.revokeOrg();
     this.withdrawCutoverInstance(cutover.previous);
+  }
+
+  /** Withdraw before queuing the existing lifecycle bookkeeping and dependency cascade. */
+  withdrawDisabledCutover(plugin: string): void {
+    const pending = this.isolatedCutovers.get(plugin);
+    if (!pending) return;
+    this.cancelWarmCutover(plugin);
+    this.stopUnsafeCutover(plugin);
+    this.withdrawnCutovers.set(plugin, pending.previous);
   }
 
   private fenceUnconfirmedCutovers(): void {
@@ -3392,93 +3414,123 @@ export class ExtensionHost {
     timeoutMs?: number,
     admission?: AdmissionLeaseState,
   ): Promise<ExtensionInstance> {
+    const previous = this.registry.current(spec.manifest.name);
+    // The install pointer has already moved. The old SHA has no warm-up grace.
+    if (
+      previous?.isolated &&
+      ((previous.source === "install" && previous.sha256 !== spec.sha256) ||
+        !previous.confirmedForCutover())
+    )
+      this.withdrawCutoverInstance(previous);
+    return this.setup(spec, timeoutMs, admission);
+  }
+
+  private async beginWarmCutover(spec: InstanceSpec): Promise<IsolatedCutover | undefined> {
     const name = spec.manifest.name;
     const previous = this.registry.current(name);
-    if (!previous || !spec.isolated) {
-      const inst = await this.setup(spec, timeoutMs, admission);
-      if (!previous) await this.prewarmAtStartup(inst);
-      return inst;
-    }
-
-    // Install selection has already moved in PostgreSQL. Never keep the old SHA serving while
-    // warming the replacement. An already unauthorized generation also gets no warm-up grace.
-    if (
-      (previous.source === "install" && previous.sha256 !== spec.sha256) ||
-      !previous.confirmedForCutover()
-    ) {
-      this.withdrawCutoverInstance(previous);
-      return this.setup(spec, timeoutMs, admission);
-    }
-
+    if (!spec.isolated || !previous?.isolated || !previous.confirmedForCutover()) return;
     const old = this.isolatedLanes.get(previous);
     const checkOld = this.isolatedWarmChecks.get(previous);
-    if (!old || !checkOld) return this.setup(spec, timeoutMs, admission);
+    const targets = old?.warmTargets();
+    if (!checkOld || !targets?.length) return;
+    const cutover: IsolatedCutover = {
+      previous,
+      targets,
+      stop: new AbortController(),
+      cancelled: false,
+    };
+    this.isolatedCutovers.set(name, cutover);
+    const signal = AbortSignal.any([
+      this.abort.signal,
+      cutover.stop.signal,
+      AbortSignal.timeout(STARTUP_LANE_WARMUP_MS),
+    ]);
+    if (!(await untilAborted(checkOld(), signal).catch(() => false)) && !cutover.cancelled)
+      this.stopUnsafeCutover(name);
+    return cutover;
+  }
 
-    const stop = new AbortController();
-    this.isolatedCutovers.set(name, { previous, stop });
+  /** Wait for serving capacity after setup releases the lifecycle queue. */
+  private async prewarmCutover(reload: PreparedReload, cutover: IsolatedCutover): Promise<boolean> {
+    const next = reload.instance;
+    const lanes = this.isolatedLanes.get(next);
+    if (!lanes || cutover.stop.signal.aborted) return false;
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(), CUTOVER_LANE_WARMUP_MS);
+    timer.unref();
+    const signal = AbortSignal.any([
+      this.abort.signal,
+      cutover.previous.signal,
+      next.signal,
+      cutover.stop.signal,
+      timeout.signal,
+    ]);
     try {
-      const confirmation = AbortSignal.any([
-        this.abort.signal,
-        stop.signal,
-        AbortSignal.timeout(STARTUP_LANE_WARMUP_MS),
-      ]);
-      if (!(await untilAborted(checkOld(), confirmation).catch(() => false))) {
-        this.stopUnsafeCutover(name);
-      }
-      const next = await this.setup(spec, timeoutMs, admission);
-      try {
-        await this.prewarmCutover(previous, next, old.warmTargets(), stop.signal);
+      const eligible = await this.eligibleWarmTargets(next, cutover.targets, signal);
+      await lanes.prewarm(eligible, signal, "cutover");
+      if (!cutover.previous.confirmedForCutover() && !cutover.cancelled)
+        this.stopUnsafeCutover(next.name);
+      return timeout.signal.aborted && !cutover.stop.signal.aborted;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private cancelWarmCutover(plugin: string): void {
+    const pending = this.isolatedCutovers.get(plugin);
+    if (!pending) return;
+    pending.cancelled = true;
+    pending.stop.abort();
+    if (pending.candidate) this.isolatedLanes.get(pending.candidate)?.revokeOrg();
+  }
+
+  private async finishWarmReload(
+    reload: PreparedReload,
+    cutover: IsolatedCutover,
+    drainMs: number,
+  ): Promise<ExtensionInstance> {
+    const next = reload.instance;
+    try {
+      const cold = await this.prewarmCutover(reload, cutover);
+      return await this.serial(async () => {
+        if (cutover.cancelled) throw new Error("The staged extension reload was cancelled");
         const checkNext = this.isolatedWarmChecks.get(next);
-        const publish = AbortSignal.any([
+        const signal = AbortSignal.any([
           this.abort.signal,
           next.signal,
           AbortSignal.timeout(STARTUP_LANE_WARMUP_MS),
         ]);
-        if (checkNext && !(await untilAborted(checkNext(), publish).catch(() => false))) {
+        if (checkNext && !(await untilAborted(checkNext(), signal).catch(() => false)))
           throw new Error("The isolated replacement grant could not be confirmed");
+        const current = this.registry.current(next.name);
+        if (
+          cutover.cancelled ||
+          this.specs.get(next.name) !== reload.original ||
+          (current && current !== cutover.previous)
+        )
+          throw new Error("The staged extension reload was superseded");
+        this.assertReloadDependencies(reload.spec);
+        if (cold && current === cutover.previous) {
+          new IsolationObserver(
+            next.name,
+            next.revisionKey,
+            this.orgLabels.label,
+          ).cutoverColdFallback();
+          this.log.warn("Isolated cutover reached its prewarm deadline", {
+            plugin: next.name,
+            waitMs: CUTOVER_LANE_WARMUP_MS,
+          });
         }
-        return next;
-      } catch (err) {
-        await this.disposeQuietly(next, 0);
-        throw err;
-      }
-    } finally {
-      this.isolatedCutovers.delete(name);
-    }
-  }
-
-  private async prewarmCutover(
-    previous: ExtensionInstance,
-    next: ExtensionInstance,
-    targets: readonly WarmLaneTarget[],
-    stopped: AbortSignal,
-  ): Promise<void> {
-    const lanes = this.isolatedLanes.get(next);
-    if (!lanes || targets.length === 0 || stopped.aborted) return;
-    const timeout = AbortSignal.timeout(CUTOVER_LANE_WARMUP_MS);
-    const signal = AbortSignal.any([
-      this.abort.signal,
-      previous.signal,
-      next.signal,
-      stopped,
-      timeout,
-    ]);
-    const eligible = await this.eligibleWarmTargets(next, targets, signal);
-    await lanes.prewarm(eligible, signal, "cutover");
-    if (!previous.confirmedForCutover()) this.stopUnsafeCutover(previous.name);
-    if (stopped.aborted) {
-      lanes.revokeOrg();
-    } else if (timeout.aborted && !this.closed) {
-      this.withdrawCutoverInstance(previous);
-      new IsolationObserver(
-        next.name,
-        next.revisionKey,
-        this.orgLabels.label,
-      ).cutoverColdFallback();
-      this.log.warn("Isolated cutover reached its prewarm deadline", {
-        plugin: next.name,
-        waitMs: CUTOVER_LANE_WARMUP_MS,
+        this.isolatedCutovers.delete(next.name);
+        const inst = await this.publishReload(reload, drainMs);
+        await this.cascade(inst.manifest.provides, drainMs);
+        return inst;
       });
+    } catch (err) {
+      if (this.registry.current(next.name) !== next) await this.disposeQuietly(next, 0);
+      throw err;
+    } finally {
+      if (this.isolatedCutovers.get(next.name) === cutover) this.isolatedCutovers.delete(next.name);
     }
   }
 
@@ -3546,10 +3598,8 @@ export class ExtensionHost {
 
   revokeIsolatedInvocations(scope: IsolatedRevocation): void {
     this.isolatedGrants.revoke(scope);
-    if (scope.orgId === undefined) {
-      for (const plugin of this.isolatedCutovers.keys())
-        if (scope.plugin === undefined || scope.plugin === plugin) this.stopUnsafeCutover(plugin);
-    }
+    for (const plugin of this.isolatedCutovers.keys())
+      if (scope.plugin === undefined || scope.plugin === plugin) this.stopUnsafeCutover(plugin);
     for (const instance of this.registry.all()) {
       if (scope.plugin !== undefined && scope.plugin !== instance.name) continue;
       this.isolatedLanes.get(instance)?.revokeOrg(scope.orgId);
@@ -4305,12 +4355,12 @@ export class ExtensionHost {
    * - 改了非 hot 字段 → `reload`：用新配置重新加载实例（先新后旧，排空在途调用），依赖方连锁；
    *   重新加载失败旧实例保留（`reload_failed`，记 error）。
    */
-  applyDeploymentConfig(
+  async applyDeploymentConfig(
     plugin: string,
   ): Promise<
     "not_loaded" | "invalid" | "unloaded" | "unchanged" | "hot" | "reload" | "reload_failed"
   > {
-    return this.serial(async () => {
+    const result = await this.serial(async () => {
       const inst = this.registry.current(plugin);
       const spec = this.specs.get(plugin);
       if (!inst || !spec) {
@@ -4369,35 +4419,45 @@ export class ExtensionHost {
           .map((f) => f.path),
       );
       const configHash = deploymentConfigHash(schema, next);
-      // 之后的重新加载（依赖方连锁等）都用新配置；重新加载失败时恢复原来的（旧实例的配置）
-      this.specs.set(plugin, { ...spec, config: next, configHash });
+      const replacement = { ...spec, config: next, configHash };
       if (changed.every((p) => hot.has(p))) {
+        this.cancelWarmCutover(plugin);
+        this.specs.set(plugin, replacement);
         inst.updateConfig(next, configHash);
         this.log.info("plugin deployment config updated in place (hot fields)", {
           plugin,
           changed,
         });
-        return "hot";
+        return "hot" as const;
       }
       const drainMs = this.drainMs();
-      let fresh: ExtensionInstance;
-      try {
-        fresh = await this.doReload(plugin, drainMs);
-      } catch (err) {
-        // 旧实例保留，加载参数也回到旧实例的（否则依赖方连锁 / reload 会用失败的配置重建）；
-        // 配置仍与 PG 不同，下次消息或周期 reconcile 再试
-        if (this.specs.get(plugin)?.config === next) this.specs.set(plugin, spec);
+      const success = () => {
+        this.log.info("plugin reloaded after a deployment config change", { plugin, changed });
+        return "reload" as const;
+      };
+      const failure = (err: unknown) => {
         if (this.closed) throw err;
-        this.log.error(
-          "plugin reload after a deployment config change failed; it keeps its previous instance",
-          { plugin, changed, err },
-        );
-        return "reload_failed";
+        this.log.error("plugin reload after a deployment config change failed", {
+          plugin,
+          changed,
+          err,
+        });
+        return "reload_failed" as const;
+      };
+      try {
+        const reload = await this.prepareReload(plugin, replacement, true);
+        if (reload.cutover) {
+          const cutover = reload.cutover;
+          return () => this.finishWarmReload(reload, cutover, drainMs).then(success, failure);
+        }
+        const fresh = await this.publishReload(reload, drainMs);
+        await this.cascade(fresh.manifest.provides, drainMs);
+        return success();
+      } catch (err) {
+        return failure(err);
       }
-      await this.cascade(fresh.manifest.provides, drainMs);
-      this.log.info("plugin reloaded after a deployment config change", { plugin, changed });
-      return "reload";
     });
+    return typeof result === "function" ? result() : result;
   }
 
   /** PG holds no deployment config for the plugin (it was cleared); a read error counts as no. */
@@ -4727,6 +4787,7 @@ export class ExtensionHost {
    * 返回卸下的插件名（含连锁卸下的）；插件不在注册表时返回空数组。宿主关闭后拒绝。
    */
   unload(plugin: string, opts: { drainMs?: number } = {}): Promise<string[]> {
+    this.withdrawDisabledCutover(plugin);
     return this.serial(async () => {
       const drainMs = opts.drainMs ?? this.drainMs();
       const inst = await this.doUnload(plugin, drainMs, null);
@@ -4742,13 +4803,18 @@ export class ExtensionHost {
    * 同一入口的重新加载不新增模块代码；升级到新入口（T14）的模块代码留在内存直到进程重启，不同入口数超过阈值时告警。
    * 宿主关闭后拒绝。
    */
-  reload(plugin: string, opts: { drainMs?: number } = {}): Promise<ExtensionInstance> {
-    return this.serial(async () => {
-      const drainMs = opts.drainMs ?? this.drainMs();
-      const inst = await this.doReload(plugin, drainMs);
-      await this.cascade(inst.manifest.provides, drainMs);
-      return inst;
+  async reload(plugin: string, opts: { drainMs?: number } = {}): Promise<ExtensionInstance> {
+    const drainMs = opts.drainMs ?? this.drainMs();
+    const result = await this.serial(async () => {
+      const reload = await this.prepareReload(plugin, undefined, true);
+      if (reload.cutover) return { kind: "staged" as const, reload, cutover: reload.cutover };
+      const instance = await this.publishReload(reload, drainMs);
+      await this.cascade(instance.manifest.provides, drainMs);
+      return { kind: "live" as const, instance };
     });
+    if (result.kind === "staged")
+      return this.finishWarmReload(result.reload, result.cutover, drainMs);
+    return result.instance;
   }
 
   /** 摘下并撤销一个实例（不做连锁）；不在注册表时返回 undefined。 */
@@ -4758,7 +4824,10 @@ export class ExtensionHost {
     reason: "dependency" | null,
   ): Promise<ExtensionInstance | undefined> {
     if (this.closed) throw new Error("plugin host is closed");
-    const inst = this.registry.deactivate(plugin);
+    this.cancelWarmCutover(plugin);
+    const withdrawn = this.withdrawnCutovers.get(plugin);
+    this.withdrawnCutovers.delete(plugin);
+    const inst = this.registry.deactivate(plugin) ?? withdrawn;
     if (!inst) return undefined;
     this.isolatedAuthority.get(inst)?.abort();
     if (reason === "dependency") this.unloadedForDependency.add(plugin);
@@ -4907,13 +4976,38 @@ export class ExtensionHost {
 
   /** 新建实例并原子替换、撤销旧实例（不做连锁）。 */
   private async doReload(plugin: string, drainMs: number): Promise<ExtensionInstance> {
+    return this.publishReload(await this.prepareReload(plugin), drainMs);
+  }
+
+  private async prepareReload(
+    plugin: string,
+    replacement?: InstanceSpec,
+    prewarm = false,
+  ): Promise<PreparedReload> {
     if (this.closed) throw new Error("plugin host is closed");
-    const spec = this.specs.get(plugin);
-    if (!spec) throw new Error(`plugin ${plugin} has never been loaded in this process`);
+    const original = this.specs.get(plugin);
+    if (!original) throw new Error(`plugin ${plugin} has never been loaded in this process`);
+    const spec = replacement ?? original;
+    this.cancelWarmCutover(plugin);
     const admission =
       spec.source === "install"
         ? await this.assertCurrentInstall(spec)
         : await this.assertDeclaredAdmitted(spec);
+    this.assertReloadDependencies(spec);
+    const cutover = prewarm ? await this.beginWarmCutover(spec) : undefined;
+    try {
+      const instance = await this.setupReplacement(spec, this.reloadSetupTimeoutMs(), admission);
+      if (cutover) cutover.candidate = instance;
+      return { instance, spec, original, cutover };
+    } catch (err) {
+      if (cutover && this.isolatedCutovers.get(plugin) === cutover)
+        this.isolatedCutovers.delete(plugin);
+      throw err;
+    }
+  }
+
+  private assertReloadDependencies(spec: InstanceSpec): void {
+    const plugin = spec.manifest.name;
     const available = new Set(
       this.registry
         .all()
@@ -4926,14 +5020,21 @@ export class ExtensionHost {
         `plugin ${plugin}: required extension point ${missing.join(", ")} has no provider`,
       );
     }
-    const inst = await this.setupReplacement(spec, this.reloadSetupTimeoutMs(), admission);
+  }
+
+  private async publishReload(reload: PreparedReload, drainMs: number): Promise<ExtensionInstance> {
+    const { instance: inst, spec } = reload;
+    const plugin = inst.name;
     if (this.closed) {
       await this.disposeQuietly(inst, 0);
       throw new Error("plugin host is closed");
     }
+    this.specs.set(plugin, spec);
+    this.withdrawnCutovers.delete(plugin);
     this.unloadedForDependency.delete(plugin);
     const old = this.registry.activate(inst);
     if (old) this.isolatedAuthority.get(old)?.abort();
+    else void this.prewarmAtStartup(inst);
     await this.writeStatus({
       plugin,
       version: inst.version,
@@ -5058,7 +5159,7 @@ export class ExtensionHost {
     this.closed = true;
     this.silentToolWarnings.clear();
     this.grantEpoch.stop();
-    this.laneDemand?.stop();
+    const demandStopped = this.laneDemand?.stop();
     this.unobserveEpochLag();
     await this.epochReader
       .close()
@@ -5067,8 +5168,12 @@ export class ExtensionHost {
     this.revokeIsolatedInvocations({});
     await this.migrating?.catch(() => {});
     const lifecycleWaitMs = opts.lifecycleWaitMs ?? CLOSE_LIFECYCLE_WAIT_MS;
+    const staged = [...this.isolatedCutovers.values()].flatMap(({ candidate }) =>
+      candidate ? [this.disposeQuietly(candidate, 0)] : [],
+    );
+    this.withdrawnCutovers.clear();
     await waitWithin(
-      this.lifecycle.catch(() => {}),
+      Promise.allSettled([this.lifecycle, demandStopped, ...staged]),
       lifecycleWaitMs,
     );
     // 升级时被替换、后台排空中的旧实例：同样最多等 lifecycleWaitMs，之后强制撤销（中止在途调用、不再排空），

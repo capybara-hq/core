@@ -205,7 +205,7 @@ it("prewarms an org group without dispatching work and stops sampling on revocat
   const forget = vi.fn();
   const authorize = vi.fn(async () => true);
   const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
-    demand: { configuredFloor: () => 1, report, forget, authorize },
+    demand: { configuredFloor: () => 0, report, forget, authorize },
   });
   await lanes.register();
   const warm = lanes.prewarm(

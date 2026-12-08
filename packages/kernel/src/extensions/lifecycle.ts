@@ -101,6 +101,8 @@ export class ExtensionLifecycle {
       this.host.invalidateKnownNames();
       this.usageSubscribers.invalidate();
       const plugin = pluginOf(p);
+      if (plugin !== "?" && (p as { withdrawn?: unknown }).withdrawn === true)
+        this.withdrawDisabledCutover(plugin);
       this.host.revokeIsolatedInvocations(plugin === "?" ? {} : { plugin });
       this.trigger(`changed:${plugin}`);
     });
@@ -208,9 +210,13 @@ export class ExtensionLifecycle {
     return this.queued;
   }
 
+  withdrawDisabledCutover(plugin: string): void {
+    this.host.withdrawDisabledCutover(plugin);
+  }
+
   /**
    * Runs setup again with the same package (a non-hot config change, a dependent following its
-   * provider), in the host's serial queue like reconcile.
+   * provider). The host serializes setup and publication.
    */
   async reload(name: string): Promise<void> {
     await this.host.reload(name);
