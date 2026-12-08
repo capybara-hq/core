@@ -110,7 +110,7 @@ let netConfig: NetConfig;
 const config = { get: () => ({ net: netConfig }) } as unknown as KernelConfigService;
 const warnings: { msg: string; fields: Record<string, unknown> | undefined }[] = [];
 
-function makeNet(signal: AbortSignal = new AbortController().signal) {
+function makeNet(signal: AbortSignal = new AbortController().signal, reuseConnections = false) {
   return createExtensionNet({
     config,
     allowances,
@@ -119,6 +119,7 @@ function makeNet(signal: AbortSignal = new AbortController().signal) {
     privateEndpointDeclared: () => false,
     privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
     signal,
+    reuseConnections,
     seams: {
       lookup,
       dispatcherFor: (ips) => {
@@ -502,6 +503,48 @@ describe("credentialed extension requests", () => {
     expect(credentialResponseSignals.get(response)?.aborted).toBe(false);
     grant.abort();
     expect(credentialResponseSignals.get(response)?.aborted).toBe(true);
+  });
+
+  it("reuses a credential's connection across references and separates a rotated value", async () => {
+    const sockets = new Set<number | undefined>();
+    handler = (req, res) => {
+      sockets.add(req.socket.remotePort);
+      res.end("ok");
+    };
+    const lifetime = new AbortController();
+    const grant = new AbortController();
+    const first = new AbortController();
+    const net = makeNet(lifetime.signal, true);
+    const read = async (secret: string, reference: AbortSignal) => {
+      const auth = credential();
+      const response = await net.fetch(auth.origin, {}, { orgId: orgA }, undefined, {
+        ...auth,
+        authorityKey: "api-token",
+        resolve: async () => ({
+          value: secret,
+          signal: AbortSignal.any([reference, grant.signal]),
+          authoritySignal: grant.signal,
+        }),
+      });
+      return response.text();
+    };
+    try {
+      expect(await read(value, first.signal)).toBe("ok");
+      first.abort();
+      expect(await read(value, lifetime.signal)).toBe("ok");
+      expect(pinned).toHaveLength(1);
+      expect(sockets.size).toBe(1);
+      expect(await read("rotated-fixture-value", lifetime.signal)).toBe("ok");
+      expect(pinned).toHaveLength(2);
+      expect(sockets.size).toBe(2);
+      grant.abort();
+      await expect(read(value, lifetime.signal)).rejects.toThrow(
+        "The credentialed request failed.",
+      );
+      expect(seen).toHaveLength(3);
+    } finally {
+      lifetime.abort();
+    }
   });
 
   it("refuses a caller-supplied Host header before resolving the credential", async () => {

@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { fetch as undiciFetch } from "undici";
+import { Agent, buildConnector, fetch as undiciFetch } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createExtensionNet, fenceExtensionNet } from "../../src/ctx/net.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
@@ -645,5 +645,43 @@ it("releases an aborted request independently of a shared grant and destroys a d
   } finally {
     finish.release();
     f.pool.close();
+  }
+});
+
+it("retires an overlapping DNS set while an earlier connection is still pending", async () => {
+  const f = poolFixture();
+  const connecting = latch();
+  const connectOld = latch();
+  let answers = [{ address: "93.184.216.35", family: 4 }, ...f.addresses];
+  const oldClient = new Agent({
+    connect(options, callback) {
+      connecting.release();
+      void connectOld.ready.then(() =>
+        buildConnector({})({ ...options, hostname: "127.0.0.1" }, callback),
+      );
+    },
+  });
+  const fetch = (dispatcherFor: (ips: string[]) => Agent) =>
+    f.pool.fetchResponse(f.url, init(), f.policy, {
+      lookup: async () => answers,
+      dispatcherFor,
+    });
+
+  const earlier = fetch(() => oldClient);
+  void earlier.catch(() => {});
+  try {
+    await connecting.ready;
+    answers = f.addresses;
+    expect(await (await fetch(f.dispatcherFor)).text()).toBe("ok");
+    expect(f.clients).toHaveLength(1);
+    expect(oldClient.closed).toBe(true);
+    expect(oldClient.destroyed).toBe(false);
+    connectOld.release();
+    expect(await (await earlier).text()).toBe("ok");
+    expect(seen).toHaveLength(2);
+  } finally {
+    connectOld.release();
+    f.pool.close();
+    await earlier.catch(() => {});
   }
 });
