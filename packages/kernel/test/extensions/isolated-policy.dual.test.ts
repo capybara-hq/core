@@ -13,6 +13,7 @@ import { createDb } from "../../src/db/pool.js";
 import { ExtensionBlobs } from "../../src/extensions/blobs.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { childInvokeSchema } from "../../src/extensions/isolated/child-protocol.js";
 import { IsolatedExtensionQuota, IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
 import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
@@ -198,7 +199,9 @@ it("both replicas enforce an approved policy through startup, reclassification a
               callbacks: [],
             };
           }
-          const { invocation } = payload as { invocation: string };
+          if (method === "config.prepare" || method === "config.retire") return null;
+          if (method !== "invoke") throw new Error("Unexpected child RPC method");
+          const { invocation } = childInvokeSchema.parse(payload);
           handles.push(invocation);
           if (handles.length === 2) release();
           await paired;

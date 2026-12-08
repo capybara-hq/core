@@ -16,6 +16,11 @@ export const ISOLATED_STREAM_CHUNK = 64 * 1024;
 export const ISOLATED_MODEL_RESULT_BYTES = 16 * 1024 * 1024;
 export const ISOLATED_MAX_CALLBACKS = 256;
 
+/** Config preparation leaves room for the version, retired entries and RPC envelope. */
+export const ISOLATED_CONFIG_BYTES = 240 * 1024;
+export const ISOLATED_CONFIG_VERSIONS = 32;
+
+const configVersion = z.string().min(1).max(64);
 const boundedId = z.string().min(1).max(256);
 
 /**
@@ -46,11 +51,25 @@ export const childInitSchema = z.strictObject({
 
 export type ChildInit = z.infer<typeof childInitSchema>;
 
+export const childConfigRetireSchema = z.strictObject({
+  orgId: boundedId.optional(),
+  retire: z.array(configVersion).max(ISOLATED_CONFIG_VERSIONS),
+});
+
+export type ChildConfigRetire = z.infer<typeof childConfigRetireSchema>;
+
+export const childConfigPrepareSchema = childConfigRetireSchema.extend({
+  version: configVersion,
+  config: z.unknown(),
+});
+
+export type ChildConfigPrepare = z.infer<typeof childConfigPrepareSchema>;
+
 export const childInvokeSchema = z.strictObject({
   callback: boundedId,
   invocation: boundedId,
   args: z.array(z.unknown()).max(8),
-  config: z.unknown().optional(),
+  configVersion,
 });
 
 export type ChildInvoke = z.infer<typeof childInvokeSchema>;

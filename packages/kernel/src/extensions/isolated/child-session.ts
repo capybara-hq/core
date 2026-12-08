@@ -29,8 +29,12 @@ import {
   type ChildBrokerCall,
   type ChildInit,
   type ChildRegistration,
+  childConfigPrepareSchema,
+  childConfigRetireSchema,
   childInitSchema,
   childInvokeSchema,
+  ISOLATED_CONFIG_BYTES,
+  ISOLATED_CONFIG_VERSIONS,
   ISOLATED_GATE_TOKEN,
   ISOLATED_GATE_TOKEN_MAX,
   ISOLATED_MODEL_RESULT_BYTES,
@@ -96,6 +100,9 @@ export function createChildSession(
   const lifecycle = new AbortController();
   const ledger = new ChildRegistrationLedger();
   const transactions = new WeakMap<object, Kysely<unknown>>();
+  // This session never changes its org or mode after initialization.
+  const configs = new Map<string, unknown>();
+  let preparingConfig = false;
   let initialized = false;
   let ready = false;
   let mode: ChildInit["mode"];
@@ -393,6 +400,8 @@ export function createChildSession(
     const init = childInitSchema.parse(value);
     mode = init.mode;
     orgId = init.orgId;
+    if ((mode === "registration" || mode === "deployment") && orgId !== undefined)
+      throw new IsolatedRpcError("invalid");
     if (mode !== "org" && init.db)
       throw new Error("A database endpoint requires an organization lane");
     if (mode === "org" && (!orgId || !init.db))
@@ -430,24 +439,70 @@ export function createChildSession(
     };
   }
 
+  async function prepareConfig(value: unknown, remoteSignal: AbortSignal): Promise<null> {
+    if (!ready || mode === "registration" || preparingConfig) throw new IsolatedRpcError("refused");
+    const frame = childConfigPrepareSchema.safeParse(value);
+    if (!frame.success) throw new IsolatedRpcError("invalid");
+    const { orgId: targetOrg, version, config, retire } = frame.data;
+    if (targetOrg !== orgId || configs.has(version)) throw new IsolatedRpcError("refused");
+    const retired = new Set(retire);
+    const kept = [...configs.keys()].filter((key) => !retired.has(key));
+    if (kept.length >= ISOLATED_CONFIG_VERSIONS) throw new IsolatedRpcError("overloaded");
+
+    const signal = AbortSignal.any([lifecycle.signal, remoteSignal]);
+    signal.throwIfAborted();
+    preparingConfig = true;
+    try {
+      let json: string | undefined;
+      try {
+        json = JSON.stringify(config);
+      } catch {
+        throw new IsolatedRpcError("invalid");
+      }
+      if (json === undefined || Buffer.byteLength(json) > ISOLATED_CONFIG_BYTES)
+        throw new IsolatedRpcError("invalid");
+      const schema = manifest?.config?.deployment;
+      let prepared: unknown;
+      try {
+        prepared = structuredClone(schema === undefined ? config : await schema.parseAsync(config));
+      } catch {
+        // Schema failures can contain inputs in issues or thrown exceptions.
+        throw new IsolatedRpcError("refused");
+      }
+      signal.throwIfAborted();
+      for (const key of retired) configs.delete(key);
+      configs.set(version, prepared);
+      return null;
+    } finally {
+      preparingConfig = false;
+    }
+  }
+
+  function retireConfig(value: unknown, signal: AbortSignal): null {
+    if (!ready || mode === "registration" || preparingConfig) throw new IsolatedRpcError("refused");
+    const frame = childConfigRetireSchema.safeParse(value);
+    if (!frame.success) throw new IsolatedRpcError("invalid");
+    if (frame.data.orgId !== orgId) throw new IsolatedRpcError("refused");
+    AbortSignal.any([lifecycle.signal, signal]).throwIfAborted();
+    for (const version of frame.data.retire) configs.delete(version);
+    return null;
+  }
+
   async function invoke(value: unknown, remoteSignal: AbortSignal): Promise<unknown> {
     if (!ready || mode === "registration")
       throw new Error("The isolated callback lane is unavailable");
-    const call = childInvokeSchema.parse(value);
+    const frame = childInvokeSchema.safeParse(value);
+    if (!frame.success) throw new IsolatedRpcError("invalid");
+    const call = frame.data;
+    if (!configs.has(call.configVersion)) throw new IsolatedRpcError("refused");
     if ((mode === "setupCheck") !== call.callback.startsWith("setup.check:"))
       throw new Error("This callback is unavailable in the isolated lane");
     const run = ledger.handler(call.callback);
     const signal = AbortSignal.any([lifecycle.signal, remoteSignal]);
     signal.throwIfAborted();
-    const schema = manifest?.config?.deployment;
-    const raw = call.config === undefined ? {} : call.config;
-    const parsed = await schema?.safeParseAsync(raw);
-    if (parsed?.success === false)
-      throw new Error("The isolated extension configuration is invalid");
-    signal.throwIfAborted();
     const state = {
       id: call.invocation,
-      config: parsed?.success ? parsed.data : raw,
+      config: structuredClone(configs.get(call.configVersion)),
       active: true,
       signal,
     };
@@ -462,6 +517,7 @@ export function createChildSession(
   async function close(): Promise<void> {
     if (lifecycle.signal.aborted) return;
     lifecycle.abort();
+    configs.clear();
     try {
       if (ready && context) await manifest?.dispose?.(context);
     } finally {
@@ -473,6 +529,10 @@ export function createChildSession(
     switch (method) {
       case "initialize":
         return initialize(payload, signal);
+      case "config.prepare":
+        return prepareConfig(payload, signal);
+      case "config.retire":
+        return retireConfig(payload, signal);
       case "invoke":
         return invoke(payload, signal);
       case "dispose":

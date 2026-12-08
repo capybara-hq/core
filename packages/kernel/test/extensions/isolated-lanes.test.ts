@@ -4,6 +4,13 @@ import { metrics } from "@opentelemetry/api";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
+import { isolatedConfigFingerprint } from "../../src/extensions/effective-config.js";
+import {
+  type ChildConfigPrepare,
+  type ChildInvoke,
+  childConfigPrepareSchema,
+  childInvokeSchema,
+} from "../../src/extensions/isolated/child-protocol.js";
 import { LaneGroup, laneClassOf, laneSlots } from "../../src/extensions/isolated/lane-groups.js";
 import {
   type BrokerCall,
@@ -61,6 +68,7 @@ const gateCredential: GateCredentialSource = {
 };
 const supervisors: IsolatedLanes[] = [];
 let handleInvocation: RpcHandler;
+let handleConfig: RpcHandler;
 let beforeInitialize:
   | ((orgId: string | undefined, stderr: PassThrough) => Promise<void> | undefined)
   | undefined;
@@ -124,6 +132,7 @@ beforeEach(() => {
   gateSignals.length = 0;
   gateOptions.length = 0;
   beforeInitialize = undefined;
+  handleConfig = () => null;
   handleInvocation = (_method, payload) => (payload as Request).args.at(0);
   vi.mocked(startExtensionSandbox).mockImplementation(async () => {
     const input = new PassThrough();
@@ -151,6 +160,8 @@ beforeEach(() => {
           await beforeInitialize?.(init.orgId, stderr);
           return { nonce: init.nonce, manifest, callbacks: [] };
         }
+        if (method === "config.prepare" || method === "config.retire")
+          return handleConfig(method, payload, signal);
         return handleInvocation(method, payload, signal);
       },
     });
@@ -927,6 +938,59 @@ it("shares a bounded preflight budget across organizations and releases reservat
   await expect(lanes.invoke("run", ["available"], org("e"))).resolves.toBe("available");
 });
 
+it("bounds config preparation and invocation by the remaining call budget", async () => {
+  vi.useFakeTimers({ toFake: ["performance"] });
+  const rpc = vi.spyOn(IsolatedRpcPeer.prototype, "call");
+  const lanes = supervisor();
+  await lanes.register();
+  beforeInitialize = (orgId) => {
+    if (orgId !== undefined) vi.advanceTimersByTime(50_000);
+    return undefined;
+  };
+  handleConfig = () => {
+    vi.advanceTimersByTime(3_000);
+    return null;
+  };
+  await expect(lanes.invoke("run", ["ok"], org("budget"))).resolves.toBe("ok");
+  const timeout = (method: string) =>
+    rpc.mock.calls.find(([name]) => name === method)?.[2]?.timeoutMs;
+  expect(timeout("config.prepare")).toBe(10_000);
+  expect(timeout("invoke")).toBe(7_000);
+});
+
+it("does not dispatch an invoke when the caller cancels during config preparation", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  const entered = gate();
+  const release = gate();
+  handleConfig = async () => {
+    entered.resolve();
+    await release.promise;
+    return null;
+  };
+  const invoke = vi.fn(handleInvocation);
+  handleInvocation = invoke;
+  const controller = new AbortController();
+  const scope = org("cancel");
+  const call = lanes.invoke("run", ["aborted"], { ...scope, signal: controller.signal });
+  const captured = call.catch((error: unknown) => error);
+  await Promise.race([
+    entered.promise,
+    captured.then(() => {
+      throw new Error("Config was not prepared");
+    }),
+  ]);
+  try {
+    controller.abort(new IsolatedRpcError("cancelled"));
+    expect(await captured).toMatchObject({ code: "cancelled" });
+    expect(invoke).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+  }
+  await expect(lanes.invoke("run", ["next"], scope)).resolves.toBe("next");
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
 describe("capacity limits and metrics (task 1.2c)", () => {
   class InMemoryReader extends MetricReader {
     protected async onShutdown(): Promise<void> {}
@@ -972,6 +1036,52 @@ describe("capacity limits and metrics (task 1.2c)", () => {
     );
     return { usage, observer };
   }
+
+  it("sends only a config version on warm invokes and keeps config out of telemetry", async () => {
+    const { usage, observer } = observed("metrics-config");
+    const lanes = supervisor(undefined, "revision-config", vi.fn(), undefined, observer);
+    const prepared: ChildConfigPrepare[] = [];
+    const invocations: ChildInvoke[] = [];
+    handleConfig = (_method, payload) => {
+      prepared.push(childConfigPrepareSchema.parse(payload));
+      return null;
+    };
+    handleInvocation = (_method, payload) => {
+      const request = childInvokeSchema.parse(payload);
+      invocations.push(request);
+      return request.args[0];
+    };
+    await lanes.register();
+    const orgId = "big";
+    const token = "fixture-private-config-value";
+    const config = { token };
+    const scope = { ...org(orgId), config, receivedAt: performance.now() };
+    await expect(lanes.invoke("run", ["first"], scope)).resolves.toBe("first");
+    await expect(lanes.invoke("run", ["warm"], scope)).resolves.toBe("warm");
+    await expect(
+      lanes.invoke("run", ["updated"], { ...scope, config: { token: "updated" } }),
+    ).resolves.toBe("updated");
+    expect(prepared).toHaveLength(2);
+    const [first, next] = prepared;
+    expect(first).toMatchObject({ orgId, config, retire: [] });
+    expect(next).toMatchObject({ orgId, config: { token: "updated" }, retire: [first?.version] });
+    const versions = invocations.map((invocation) => invocation.configVersion);
+    expect(versions).toEqual([first?.version, first?.version, next?.version]);
+    expect(versions[2]).not.toBe(versions[0]);
+
+    const reported = await reader.collect();
+    expect(
+      await total("capybara.isolation.call_overhead_seconds", { plugin: "metrics-config" }),
+    ).toBe(3);
+    const telemetry = JSON.stringify([reported.resourceMetrics, usage.take()]);
+    for (const privateValue of [
+      token,
+      ...versions,
+      isolatedConfigFingerprint(orgId, JSON.stringify(config)),
+    ]) {
+      expect(telemetry).not.toContain(privateValue);
+    }
+  });
 
   it("reports queue time, lane starts, cold waits, call overhead, lane states and usage", async () => {
     vi.useFakeTimers({ toFake: ["performance"] });

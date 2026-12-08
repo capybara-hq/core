@@ -43,10 +43,21 @@ async function launch(handle, entry = "index.mjs") {
   );
   assert.equal(ready.nonce, nonce);
   assert.equal(ready.callbacks.length, 5);
+  const configVersion = randomUUID();
+  await peer.call(
+    "config.prepare",
+    { version: configVersion, config: {}, retire: [] },
+    { timeoutMs: 8_000 },
+  );
   return (tool, input) =>
     peer.call(
       "invoke",
-      { callback: `tool:${tool}`, invocation: `probe-${++sequence}`, args: [input, {}] },
+      {
+        callback: `tool:${tool}`,
+        invocation: `probe-${++sequence}`,
+        args: [input, {}],
+        configVersion,
+      },
       { timeoutMs: 8_000 },
     );
 }

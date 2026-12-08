@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type PluginExtensionSection,
   type SetupCheckDefinition,
@@ -9,6 +12,9 @@ import {
 import { beforeEach, expect, it, vi } from "vitest";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import type { ExtensionDbCredentials } from "../../src/db/extension-db-pool.js";
+import { isolatedConfigFingerprint } from "../../src/extensions/effective-config.js";
+import { createChildSession } from "../../src/extensions/isolated/child-session.js";
+import { IsolatedLaneConfig } from "../../src/extensions/isolated/lane-config.js";
 import type {
   BrokerCall,
   Invocation,
@@ -17,6 +23,7 @@ import type {
 } from "../../src/extensions/isolated/lanes.js";
 import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { withJobContext, withLogContext } from "../../src/log-context.js";
@@ -97,6 +104,7 @@ const call: Parameters<ToolHandler>[1] = {
   conversationId: "conversation",
   rootConversationId: "conversation",
   callId: "call",
+  config: { token: "config-sek" },
   signal: new AbortController().signal,
 };
 
@@ -278,12 +286,13 @@ it.each([{ token: "resolved-by-kernel" }, undefined])(
   },
 );
 
-it("resolves org config when the caller has not supplied one", async () => {
+it("refuses a synchronous org callback that has no resolved config", async () => {
   const adapter = await fixture();
   await adapter.setup();
-  await expect(adapter.tool()).resolves.toEqual({ content: [] });
-  expect(adapter.effective).toHaveBeenCalledExactlyOnceWith("org-a");
-  expect(transport.invoke.mock.lastCall?.[2].config).toEqual({ token: "config-sek" });
+  const { config: _, ...missing } = call;
+  await expect(adapter.tool(missing)).rejects.toMatchObject({ code: "refused" });
+  expect(adapter.effective).not.toHaveBeenCalled();
+  expect(transport.invoke).not.toHaveBeenCalled();
 });
 
 it("fences an adapter captured before its revision was replaced", async () => {
@@ -329,6 +338,7 @@ it("sends trigger source visibility and subject links to the caller's org lane",
     source?.visible({ orgId: "org-b", accountIds: ["account-a"], subject, config: {} }),
   ).resolves.toEqual(["account-a"]);
   await source?.subjectLink?.({ orgId: "org-b", subject });
+  expect(adapter.effective).toHaveBeenCalledExactlyOnceWith("org-b");
   for (const id of ["trigger-source.visible", "trigger-source.subjectLink"]) {
     expect(transport.invoke).toHaveBeenCalledWith(
       id,
@@ -343,10 +353,11 @@ it("binds worker callbacks to the worker role even on an API-only replica", asyn
   const both = await fixture();
   await both.setup();
   await both.queue();
+  expect(both.effective).toHaveBeenCalledExactlyOnceWith("org-a");
   expect(transport.invoke).toHaveBeenCalledWith(
     "queue:job",
     [{ job: "id" }],
-    expect.objectContaining({ role: "worker", orgId: "org-a" }),
+    expect.objectContaining({ role: "worker", orgId: "org-a", config: { token: "config-sek" } }),
   );
   const api = await fixture(["api"]);
   await api.setup();
@@ -372,7 +383,7 @@ it("keeps API and worker invocations of the same callback on distinct roles", as
   expect(transport.invoke).toHaveBeenLastCalledWith(
     "tool:check",
     expect.any(Array),
-    expect.objectContaining({ role: "worker", orgId: "org-a" }),
+    expect.objectContaining({ role: "worker", orgId: "org-a", config: { token: "config-sek" } }),
   );
 });
 
@@ -385,8 +396,15 @@ it("binds setup checks to the API role on a replica serving both roles", async (
   await both.setupCheck();
   expect(transport.invoke).toHaveBeenLastCalledWith(
     "setup:check",
-    expect.any(Array),
-    expect.objectContaining({ role: "api", mode: "setupCheck" }),
+    [
+      {
+        orgId: null,
+        locale: "en",
+        mode: null,
+        target: { kind: "extension-deployment", plugin: "isolated" },
+      },
+    ],
+    expect.objectContaining({ role: "api", mode: "setupCheck", config: {} }),
   );
   const workerOnly = await fixture(["worker"]);
   await workerOnly.setup();
@@ -441,4 +459,76 @@ it("redacts isolated config and dedicated login credentials before logging", asy
   expect(JSON.parse(adapter.logs[0] ?? "{}")).toMatchObject({
     extensionMessage: "Status: [REDACTED] [REDACTED]",
   });
+});
+
+it("keeps the kernel's redaction snapshot independent of config mutations by the child", async () => {
+  const adapter = await fixture();
+  await adapter.setup();
+  const root = await mkdtemp(join(tmpdir(), "cap-isolated-config-log-"));
+  const requests: Promise<unknown>[] = [];
+  let invocation: Invocation | undefined;
+  const child = createChildSession(
+    root,
+    async (method, frame, { signal }) => {
+      if (frame instanceof RpcByteChunk || invocation === undefined)
+        throw new Error("Unexpected broker frame");
+      const task = transport.broker?.(method, frame.args, invocation, signal);
+      if (task !== undefined) requests.push(task);
+      return task;
+    },
+    { postgresDir: "/gate" },
+  );
+  try {
+    await writeFile(
+      join(root, "index.mjs"),
+      `
+      export default {
+        name: "isolated", version: "1.0.0", sdk: "*", provides: [],
+        permissions: { tools: ["check"] },
+        setup(ctx) {
+          ctx.tools.register({name: "check", description: "Check", inputSchema: {}}, (_input, call) => {
+            const original = call.config.token;
+            call.config.token = "changed by the child";
+            ctx.log.info("Status: " + original);
+            return { content: [] };
+          });
+        },
+      };
+    `,
+    );
+    await child.handle(
+      "initialize",
+      { entry: "index.mjs", nonce: "nonce", mode: "deployment" },
+      call.signal,
+    );
+    const peer = {
+      call: (method: string, payload: unknown) =>
+        child.handle(method, structuredClone(payload), call.signal),
+      close: () => void child.close(),
+    };
+    const lane = new IsolatedLaneConfig(peer, undefined);
+    let version = "";
+    transport.invoke.mockImplementationOnce(async (callback, args, scope) => {
+      invocation = scope;
+      await lane.withVersion(scope.config, call.signal, async (configVersion) => {
+        version = configVersion;
+        await peer.call("invoke", { callback, invocation: "call", args, configVersion });
+      });
+      return { content: [] };
+    });
+    const config = { token: "original-private-token" };
+    await adapter.tool({ ...call, config });
+    await Promise.all(requests);
+    expect(config.token).toBe("original-private-token");
+    expect(JSON.parse(adapter.logs[0] ?? "{}")).toMatchObject({
+      extensionMessage: "Status: [REDACTED]",
+    });
+    const telemetry = adapter.logs.join("\n");
+    expect(telemetry).not.toContain(config.token);
+    expect(telemetry).not.toContain(version);
+    expect(telemetry).not.toContain(isolatedConfigFingerprint(undefined, JSON.stringify(config)));
+  } finally {
+    await child.close();
+    await rm(root, { force: true, recursive: true });
+  }
 });

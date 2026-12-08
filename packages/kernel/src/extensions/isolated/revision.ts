@@ -434,8 +434,11 @@ async function bind(
     id: string,
     args: readonly unknown[],
     meta: Meta = {},
-    setupCheck = false,
-    toolCall?: ToolCallContext,
+    {
+      setupCheck = false,
+      toolCall,
+      orgIngress = false,
+    }: { setupCheck?: boolean; toolCall?: ToolCallContext; orgIngress?: boolean } = {},
   ): Promise<T> => {
     const ambient = currentScope();
     const orgId = meta.orgId ?? (ambient?.kind === "org" ? ambient.orgId : undefined);
@@ -480,8 +483,9 @@ async function bind(
     let grant: IsolatedInvocationGrant | undefined;
     try {
       config = meta.config;
-      // Trusted dispatchers can supply the effective config, including an explicit undefined.
       if (orgId !== undefined && !setupCheck && !Object.hasOwn(meta, "config")) {
+        // A dispatcher with a resolved snapshot supplies it, even when it is undefined.
+        if (!orgIngress) throw new IsolatedRpcError("refused");
         const resolved = await withOrgScope(orgId, () => effective(orgId));
         if (!resolved.ok || meta.signal?.aborted) throw new IsolatedRpcError("refused");
         config = resolved.config;
@@ -512,7 +516,7 @@ async function bind(
   switch (descriptor.kind) {
     case "tool": {
       const handler: ToolHandler = (input, meta) =>
-        send(id, [input, serializable(meta)], meta, false, meta);
+        send(id, [input, serializable(meta)], meta, { toolCall: meta });
       const watchId = descriptor.watchId;
       const watch: ToolWatcher | undefined = watchId
         ? (meta) => send(watchId, [serializable(meta)], meta)
@@ -536,13 +540,21 @@ async function bind(
     case "setup.check":
       ctx.setup.check(descriptor.target, {
         place: descriptor.place,
-        run: (meta: SetupCheckArgs) => send<SetupCheckResult>(id, [serializable(meta)], meta, true),
+        run: (meta: SetupCheckArgs) => {
+          const args = serializable(meta);
+          if (meta.target.kind === "extension-deployment") {
+            // The deployment target and the call use the same config snapshot.
+            const { config: _, ...target } = meta.target;
+            args.target = target;
+          }
+          return send<SetupCheckResult>(id, [args], meta, { setupCheck: true });
+        },
       });
       break;
     case "queue":
       ctx.queue.define(
         descriptor.name,
-        (data) => send<void>(id, [data]),
+        (data) => send<void>(id, [data], {}, { orgIngress: true }),
         descriptor.concurrency === undefined ? undefined : { concurrency: descriptor.concurrency },
       );
       break;
@@ -550,7 +562,12 @@ async function bind(
       await ctx.bus.subscribe(descriptor.topic, async (data) => {
         const message = z.object({ orgId: key, payload: z.unknown() }).safeParse(data);
         if (message.success)
-          await send<void>(id, [message.data.payload], { orgId: message.data.orgId });
+          await send<void>(
+            id,
+            [message.data.payload],
+            { orgId: message.data.orgId },
+            { orgIngress: true },
+          );
       });
       break;
     case "hook.observe": {
@@ -579,7 +596,8 @@ async function bind(
           return response.data;
         },
         ...(subjectLinkId && {
-          subjectLink: (meta) => send<string | null>(subjectLinkId, [serializable(meta)], meta),
+          subjectLink: (meta) =>
+            send<string | null>(subjectLinkId, [serializable(meta)], meta, { orgIngress: true }),
         }),
       };
       ctx.provide("trigger-source@1", point);

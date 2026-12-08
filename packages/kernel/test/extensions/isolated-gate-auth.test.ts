@@ -222,8 +222,18 @@ it("logs in upstream as the provisioned login for a child session that holds no 
   };
   try {
     await session.handle("initialize", init, signal);
+    const configVersion = "fixture-config";
+    await session.handle(
+      "config.prepare",
+      { orgId: init.orgId, version: configVersion, config: {}, retire: [] },
+      signal,
+    );
     const invoke = (invocation: string) =>
-      session.handle("invoke", { callback: "tool:backend", invocation, args: [{}, {}] }, signal);
+      session.handle(
+        "invoke",
+        { callback: "tool:backend", invocation, args: [{}, {}], configVersion },
+        signal,
+      );
     expect(await invoke("call-1")).toEqual(expect.any(Number));
     expect(sent.map(({ method }) => method)).toEqual(["gate.token"]);
     expect(sent[0]?.payload).toEqual({ invocation: "call-1", args: [] });
@@ -276,13 +286,15 @@ it("runs a transaction through the ctx.db handle that setup kept", async () => {
     { postgresDir: childDir },
   );
   try {
+    const orgId = randomUUID();
+    const configVersion = "fixture-config";
     await session.handle(
       "initialize",
       {
         entry: "index.mjs",
         nonce: "kept-nonce",
         mode: "org",
-        orgId: randomUUID(),
+        orgId,
         db: {
           login: credential.login,
           url: `postgresql://${credential.login}@localhost:5432/${database}?host=${encodeURIComponent(childDir)}`,
@@ -291,10 +303,15 @@ it("runs a transaction through the ctx.db handle that setup kept", async () => {
       },
       signal,
     );
+    await session.handle(
+      "config.prepare",
+      { orgId, version: configVersion, config: {}, retire: [] },
+      signal,
+    );
     expect(
       await session.handle(
         "invoke",
-        { callback: "tool:transact", invocation: "kept-call", args: [{}, {}] },
+        { callback: "tool:transact", invocation: "kept-call", args: [{}, {}], configVersion },
         signal,
       ),
     ).toBe(true);

@@ -1,14 +1,22 @@
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ToolHandler, ToolSpec, TriggerSource } from "@capybara-hq/plugin-sdk";
+import {
+  configJsonSchema,
+  defineExtension,
+  staticManifestOf,
+  type ToolHandler,
+  type ToolSpec,
+  type TriggerSource,
+} from "@capybara-hq/plugin-sdk";
 import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { getQueueToken } from "@nestjs/bullmq";
 import type { Queue } from "bullmq";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
+import { z } from "zod";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
 import { TRIGGER_DISPATCH_JOB, triggerDispatchJobId } from "../../src/automations/job-ids.js";
 import { ClientBuilds } from "../../src/client/client-builds.service.js";
@@ -18,10 +26,15 @@ import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdmin } from "../../src/extensions/admin-view.js";
 import { approvedInstallForDiagnostic } from "../../src/extensions/approved-permissions.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
+import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { isolatedDeploymentSchema } from "../../src/extensions/isolated/admission.js";
+import { createChildSession } from "../../src/extensions/isolated/child-session.js";
+import { IsolatedLaneConfig } from "../../src/extensions/isolated/lane-config.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { IsolationStatusReader } from "../../src/extensions/isolated/status.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
+import { OrgOverrides } from "../../src/extensions/org-overrides.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { ISOLATION_UNAVAILABLE, ReplicaStatusStore } from "../../src/extensions/sources.js";
@@ -107,8 +120,11 @@ async function startIsolatedReplicas(o: {
     const resolved = await resolve.call(this, plugin);
     return plugin === name ? { ...resolved, dedicated: true } : resolved;
   });
-  vi.mocked(isolatedRevision).mockImplementation(async ({ manifest, authorize }) => ({
+  vi.mocked(isolatedRevision).mockImplementation(async ({ manifest, authorize, section }) => ({
     ...manifest,
+    ...(section.configSchemas?.deployment && {
+      config: { deployment: isolatedDeploymentSchema(section.configSchemas.deployment) },
+    }),
     setup(ctx) {
       if (o.source) ctx.provide("trigger-source@1", o.source);
       if (o.tool)
@@ -213,6 +229,146 @@ async function startIsolatedReplicas(o: {
     );
   return { apps, hosts, served, errors, name, orgId, db, install, grant, statusRows, close };
 }
+
+it("refreshes a warm isolated config on both replicas without changing the other org's version", async () => {
+  const name = "config-version-fixture";
+  const version = "1.0.0";
+  const deployment = z.object({
+    region: z
+      .string()
+      .default("platform")
+      .meta({
+        purpose: { en: "Labels the fixture configuration.", zh: "标记测试配置。" },
+      }),
+  });
+  const bytes = await pluginTgz({
+    manifest: { name, version },
+    extension: {
+      entry: "throw new Error('Unexpected host import')",
+      manifest: {
+        ...staticManifestOf(
+          defineExtension({
+            name,
+            version,
+            sdk: "^0.1.0-rc.0",
+            provides: [],
+            config: { deployment },
+            setup() {},
+          }),
+        ),
+      },
+      section: { configSchemas: { deployment: configJsonSchema(deployment) } },
+    },
+  });
+  const f = await startIsolatedReplicas({ readiness: [true, true], name, bytes });
+  const childRoot = await mkdtemp(join(tmpdir(), "capybara-config-version-child-"));
+  const children: ReturnType<typeof createChildSession>[] = [];
+  const signal = new AbortController().signal;
+  try {
+    const otherOrg = randomUUID();
+    const accountId = randomUUID();
+    await f.db
+      .insertInto("orgs")
+      .values({ id: otherOrg, name: "Other org", slug: "other" })
+      .execute();
+    await f.db
+      .insertInto("accounts")
+      .values({ id: accountId, display_name: "Config editor" })
+      .execute();
+    await withOrgScope(f.orgId, () =>
+      f.db
+        .insertInto("memberships")
+        .values({ org_id: f.orgId, account_id: accountId, role: "admin" })
+        .execute(),
+    );
+    await writeFile(
+      join(childRoot, "index.mjs"),
+      `
+      export default {
+        name: ${JSON.stringify(name)}, version: "1.0.0", sdk: "^0.1.0-rc.0", provides: [],
+        permissions: { tools: ["read"] },
+        setup(ctx) {
+          ctx.tools.register({ name: "read", description: "Read region", inputSchema: {} },
+            (_input, call) => call.config.region);
+        },
+      };
+    `,
+    );
+    async function warm(app: Awaited<ReturnType<typeof startKernelApp>>, orgId: string) {
+      const child = createChildSession(
+        childRoot,
+        async () => {
+          throw new Error("Unexpected broker call");
+        },
+        { postgresDir: "/gate" },
+      );
+      children.push(child);
+      await child.handle(
+        "initialize",
+        {
+          entry: "index.mjs",
+          nonce: randomUUID(),
+          mode: "org",
+          orgId,
+          db: {
+            login: "extension_fixture",
+            url: "postgresql://extension_fixture@localhost/db?host=%2Fgate",
+          },
+        },
+        signal,
+      );
+      const call = vi.fn((method: string, payload: unknown) =>
+        child.handle(method, structuredClone(payload), signal),
+      );
+      const lane = new IsolatedLaneConfig({ call, close: () => void child.close() }, orgId);
+      const read = async () => {
+        const config = await withOrgScope(orgId, () => app.get(EffectiveConfigs).get(orgId, name));
+        if (!config.ok) throw new Error("Invalid fixture config");
+        return lane.withVersion(config.config, signal, (configVersion) =>
+          call("invoke", {
+            configVersion,
+            callback: "tool:read",
+            invocation: randomUUID(),
+            args: [{}, {}],
+          }),
+        );
+      };
+      await expect(read()).resolves.toBe("platform");
+      await expect(read()).resolves.toBe("platform");
+      return {
+        read,
+        preparations: () =>
+          call.mock.calls.filter(([method]) => method === "config.prepare").length,
+      };
+    }
+    const affected = await Promise.all(f.apps.map((app) => warm(app, f.orgId)));
+    const unaffected = await Promise.all(f.apps.map((app) => warm(app, otherOrg)));
+    const admin = f.apps[0];
+    if (!admin) throw new Error("Missing config writer replica");
+    const overrides = admin.get(OrgOverrides);
+    await withOrgScope(f.orgId, () =>
+      overrides.save(f.orgId, name, { region: "custom" }, [], { accountId }),
+    );
+    for (const lane of affected) {
+      await expect(lane.read()).resolves.toBe("custom");
+      await expect(lane.read()).resolves.toBe("custom");
+      expect(lane.preparations()).toBe(2);
+    }
+    for (const lane of unaffected) {
+      await expect(lane.read()).resolves.toBe("platform");
+      expect(lane.preparations()).toBe(1);
+    }
+    await withOrgScope(f.orgId, () => overrides.reset(f.orgId, name, { accountId }));
+    for (const lane of affected) {
+      await expect(lane.read()).resolves.toBe("platform");
+      expect(lane.preparations()).toBe(3);
+    }
+  } finally {
+    await Promise.allSettled(children.map((child) => child.close()));
+    await f.close();
+    await rm(childRoot, { recursive: true, force: true });
+  }
+});
 
 it("uses the same reviewed silent invocation policy for isolated registrations", async () => {
   const name = "isolated-silent";

@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import type { z } from "zod";
 import { configFields } from "../config/fields.js";
@@ -20,6 +20,18 @@ import { type FieldLevel, fieldLevels, missingOverridable } from "./org-levels.j
 import { ExtensionRegistry } from "./registry.js";
 
 type Obj = Record<string, unknown>;
+
+// A fingerprint is only a lookup on this replica. A secret value must not yield a public digest.
+const isolatedConfigKey = randomBytes(32);
+
+export function isolatedConfigFingerprint(orgId: string | undefined, wireConfig: string): string {
+  return createHmac("sha256", isolatedConfigKey)
+    .update("capybara/isolated-config/v1\0")
+    .update(JSON.stringify(orgId ?? null))
+    .update("\0")
+    .update(wireConfig)
+    .digest("hex");
+}
 
 /**
  * Why an org-bound call is not made (spec A §6): the extension's effective config for the org is
