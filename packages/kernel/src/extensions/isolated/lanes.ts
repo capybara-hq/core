@@ -706,11 +706,10 @@ export class IsolatedLanes {
     scope: Invocation,
   ): Promise<unknown> {
     if (this.lifetime.aborted || this.expected === undefined) throw new IsolatedRpcError("closed");
-    const deadlineAt = Math.min(
-      scope.deadline ?? scope.codec?.deadline ?? Infinity,
-      performance.now() + ISOLATED_CALL_TIMEOUT_MS,
-    );
-    if (scope.deadline !== undefined) remainingCallMs(deadlineAt);
+    const now = performance.now();
+    const requestedDeadline = scope.deadline ?? scope.codec?.deadline;
+    const deadlineAt = Math.min(requestedDeadline ?? Infinity, now + ISOLATED_CALL_TIMEOUT_MS);
+    if (requestedDeadline !== undefined) remainingCallMs(deadlineAt);
     if (scope.signal?.aborted) throw new IsolatedRpcError("cancelled");
     const observer = this.options.observer;
     const labels: CallLabels =
@@ -719,11 +718,10 @@ export class IsolatedLanes {
         : this.servingLabels(scope.mode, scope.role ?? "none", scope.orgId);
     const work = scope.work ?? "unary";
     let release: (() => void) | undefined;
-    const queueUntil = performance.now() + this.limits.maxQueueWaitMs;
-    const callerUntil = scope.deadline ?? scope.codec?.deadline ?? Infinity;
+    const queueUntil = now + this.limits.maxQueueWaitMs;
     const deadline: QueueDeadline = {
-      at: Math.min(queueUntil, callerUntil),
-      caller: callerUntil <= queueUntil,
+      at: Math.min(queueUntil, deadlineAt),
+      caller: deadlineAt <= queueUntil,
     };
 
     let serving: ServingLane | undefined;
@@ -813,7 +811,7 @@ export class IsolatedLanes {
         },
       );
     } catch (error) {
-      if (scope.deadline !== undefined) {
+      if (requestedDeadline !== undefined) {
         try {
           remainingCallMs(deadlineAt);
         } catch (deadlineError) {

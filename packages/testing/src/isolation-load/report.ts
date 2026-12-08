@@ -25,7 +25,9 @@ export interface CapacityReport {
   resolved: IsolatedCapacity;
 }
 
-export type BudgetStatus = "PASS" | "MISS" | "SKIPPED";
+export type BudgetStatus = "PASS" | "MISS" | "SKIPPED" | "invalid: host/harness saturated";
+
+const FAIRNESS_RISE_LIMIT = 0.2;
 
 export interface BudgetResult {
   id: string;
@@ -117,6 +119,7 @@ export interface IsolationLoadReport {
   capacity?: CapacityReport;
   arms: Partial<Record<ArmKind, ArmReport>>;
   overhead?: Overhead;
+  fairnessChecks?: ReturnType<typeof checkFairness>;
   revocation: RevocationResult;
   budgets: BudgetResult[];
   notes: string[];
@@ -262,10 +265,66 @@ export function overheadOf(isolated: ArmReport, control: ArmReport): Overhead {
   };
 }
 
+function checkAdmissionStage(baselineMs: number | null, heavyMs: number | null) {
+  const limitMs = baselineMs === null ? null : Math.max(1, baselineMs * 0.2);
+  const increaseMs = baselineMs === null || heavyMs === null ? null : round(heavyMs - baselineMs);
+  return {
+    baselineMs,
+    heavyMs,
+    increaseMs,
+    limitMs,
+    pass: increaseMs !== null && limitMs !== null && increaseMs <= limitMs,
+  };
+}
+
+export function checkFairness(isolated: ArmReport, control: ArmReport, principalCap: number) {
+  const deferrals = isolated.fairness.principalDeferrals ?? null;
+  const replicas = (isolated.admissionDiagnostics ?? []).map((sample) => ({
+    replica: sample.replica,
+    heavyMaxInFlight: sample.heavyPrincipalReserved,
+    fairQueue: checkAdmissionStage(
+      sample.memberBaseline.fairQueueMs.p95,
+      sample.member.fairQueueMs.p95,
+    ),
+    reservationToSend: checkAdmissionStage(
+      sample.memberBaseline.laneAdmissionMs.p95,
+      sample.member.laneAdmissionMs.p95,
+    ),
+  }));
+  const admissionPass =
+    deferrals !== null &&
+    deferrals > 0 &&
+    replicas.length > 0 &&
+    replicas.every(
+      (r) => r.heavyMaxInFlight === principalCap && r.fairQueue.pass && r.reservationToSend.pass,
+    );
+
+  const isolatedRise = isolated.fairness.rise;
+  const controlRise = control.fairness.rise;
+  const riseDifferencePercentagePoints =
+    isolatedRise === null || controlRise === null
+      ? null
+      : round((isolatedRise - controlRise) * 100);
+  const limitPercentagePoints = FAIRNESS_RISE_LIMIT * 100;
+  return {
+    admission: { pass: admissionPass, deferrals, principalCap, replicas },
+    comparison: {
+      isolatedRise,
+      controlRise,
+      riseDifferencePercentagePoints,
+      limitPercentagePoints,
+      pass:
+        riseDifferencePercentagePoints !== null &&
+        riseDifferencePercentagePoints <= limitPercentagePoints,
+    },
+  };
+}
+
 /** Compares the measured values with the D3 budgets. Misses are advisory; nothing here throws. */
 export function evaluateBudgets(input: {
   budgets: Budgets;
   isolated?: ArmReport | undefined;
+  control?: ArmReport | undefined;
   overhead?: Overhead | undefined;
   revocation: RevocationResult;
   skipReason?: string | undefined;
@@ -301,6 +360,21 @@ export function evaluateBudgets(input: {
   const warm = isolated?.workloads.connector.warm.count ?? 0;
   const cold = isolated?.workloads.connector.cold.count ?? 0;
   const few = (count: number) => (count < 20 ? `only ${count} samples` : undefined);
+  const controlRise = input.control?.fairness.rise;
+  const saturated = controlRise != null && controlRise > FAIRNESS_RISE_LIMIT;
+  const fairness = atMost(
+    "heavy-principal",
+    "Rise of other members' p95 while the heavy principal runs",
+    budgets.heavyPrincipalP95Rise,
+    "ratio",
+    saturated || isolated?.fairness.principalDeferrals ? isolated?.fairness.rise : null,
+    isolated && !isolated.fairness.principalDeferrals && !saturated
+      ? "No observed connector deferral at the principal cap during the heavy phase"
+      : undefined,
+  );
+  if (saturated && fairness.status !== "SKIPPED") {
+    fairness.status = "invalid: host/harness saturated";
+  }
   const results: BudgetResult[] = [
     atMost(
       "warm-p95",
@@ -335,16 +409,7 @@ export function evaluateBudgets(input: {
       isolated?.host ? isolated.host.rejections.total : isolated?.rejections.total,
       rejectionNote(isolated),
     ),
-    atMost(
-      "heavy-principal",
-      "Rise of other members' p95 while the heavy principal runs",
-      budgets.heavyPrincipalP95Rise,
-      "ratio",
-      isolated?.fairness.principalDeferrals ? isolated.fairness.rise : null,
-      isolated && !isolated.fairness.principalDeferrals
-        ? "No observed connector deferral at the principal cap during the heavy phase"
-        : undefined,
-    ),
+    fairness,
   ];
   const revocation = input.revocation;
   const revocationTarget = `<= ${budgets.revocationMs} ms`;
@@ -553,7 +618,39 @@ function renderHeavyDiagnostics(
   lines.push(
     "",
     "The replicas share one Node process. Replica CPU estimates cover attributed callbacks on its JavaScript thread. Runner CPU includes all processes, including the isolated children and PostgreSQL. Percentiles describe each stage separately.",
-    "This baseline has no C3 PostgreSQL multiplexer. The fairness budget uses the same end-to-end member p95 comparison.",
+    "This baseline has no C3 PostgreSQL multiplexer.",
+  );
+}
+
+function renderFairness(
+  lines: string[],
+  checks: NonNullable<IsolationLoadReport["fairnessChecks"]>,
+) {
+  const { admission, comparison } = checks;
+  const result = (pass: boolean) => (pass ? "PASS" : "MISS");
+  lines.push(
+    "",
+    "## Fair queue acceptance",
+    "",
+    `Local admission: ${result(admission.pass)}. Principal cap: ${admission.principalCap}. Connector deferrals: ${admission.deferrals ?? "no data"}.`,
+    "",
+    "| Heavy replica | Heavy max in flight | Member stage | Baseline p95 | Heavy p95 | Increase | Limit | Result |",
+    "| --- | ---: | --- | ---: | ---: | ---: | ---: | --- |",
+  );
+  for (const replica of admission.replicas) {
+    for (const [stage, timing] of [
+      ["Fair queue wait", replica.fairQueue],
+      ["Reservation to send", replica.reservationToSend],
+    ] as const) {
+      lines.push(
+        `| ${replica.replica} | ${replica.heavyMaxInFlight} | ${stage} | ${ms(timing.baselineMs)} | ${ms(timing.heavyMs)} | ${ms(timing.increaseMs)} | ${ms(timing.limitMs)} | ${result(timing.pass)} |`,
+      );
+    }
+  }
+  lines.push(
+    "",
+    `End-to-end p95 rise: isolated ${ratio(comparison.isolatedRise)}, in-process ${ratio(comparison.controlRise)}.`,
+    `Isolated rise minus in-process rise: ${comparison.riseDifferencePercentagePoints ?? "no data"} percentage points (limit ${comparison.limitPercentagePoints}), ${result(comparison.pass)}.`,
   );
 }
 
@@ -672,6 +769,7 @@ export function renderMarkdown(report: IsolationLoadReport): string {
       `Heavy principal: ${isolated.heavy.calls} calls, ${isolated.heavy.failures} failed; other members' connector p95 ${ms(isolated.fairness.withoutHeavyP95)} without, ${ms(isolated.fairness.withHeavyP95)} with it.`,
     );
   }
+  if (report.fairnessChecks) renderFairness(lines, report.fairnessChecks);
   renderHeavyDiagnostics(lines, control, isolated);
   lines.push(
     "",

@@ -1861,6 +1861,46 @@ it("dispatches a queued codec with only its remaining budget and drops an expire
   expect(sent[0]?.[2]?.timeoutMs).toBe(60);
 });
 
+it("preserves provider and search flags through fair queue admission", async () => {
+  const quota = new IsolatedExtensionQuota(() => ({
+    ...STANDARD_CAPACITY,
+    callsPerLane: 1,
+    maxLanesPerGroup: 1,
+    maxQueuedPerPrincipal: 1,
+  }));
+  const broker = vi.fn<BrokerCall>(async () => "broker result");
+  const lanes = supervisor(quota, "revision-a", undefined, broker);
+  await lanes.register();
+  const entered = gate();
+  const release = gate();
+  handleInvocation = async (_method, payload) => {
+    const { args, invocation } = payload as Request;
+    if (args[0] === "held") {
+      entered.resolve();
+      await release.promise;
+      return "held";
+    }
+    const child = created.find((lane) => lane.org === "a");
+    if (!child) throw new Error("Expected an org lane");
+    return child.peer.call("broker.log.warn", { invocation, args: ["private"] });
+  };
+
+  const first = lanes.invoke("run", ["held"], org("a"));
+  await entered.promise;
+  const queued = lanes.invoke("run", [], { ...org("a"), providerProbe: true, privateSearch: true });
+  try {
+    await expect(lanes.invoke("run", [], org("a"))).rejects.toMatchObject({ code: "overloaded" });
+    expect(broker).not.toHaveBeenCalled();
+    release.resolve();
+    await expect(queued).resolves.toBe("broker result");
+    expect(broker.mock.calls).toHaveLength(1);
+    expect(broker.mock.calls[0]?.[2]).toMatchObject({ providerProbe: true, privateSearch: true });
+  } finally {
+    release.resolve();
+    await Promise.allSettled([first, queued]);
+  }
+});
+
 it("uses the live lane scope for codec references and refuses a child-supplied scope", async () => {
   const lanes = supervisor(
     undefined,

@@ -29,6 +29,7 @@ import { ciProfile, fullProfile, profileNamed } from "../src/isolation-load/prof
 import {
   armReport,
   brokenReason,
+  checkFairness,
   evaluateBudgets,
   type IsolationLoadReport,
   overheadOf,
@@ -437,6 +438,94 @@ describe("report", () => {
     const skipped = evaluateBudgets({ budgets: D3_BUDGETS, revocation, skipReason: "no Linux" });
     expect(skipped.every((b) => b.status === "SKIPPED" && b.note === "no Linux")).toBe(true);
     expect(new Set(skipped.map((b) => b.id)).size).toBe(skipped.length);
+  });
+
+  it("checks both member admission stages and the isolation rise against the control", () => {
+    const control = arm("control", 0);
+    const isolated = arm("isolated", 1);
+    control.fairness.rise = 0.61;
+    isolated.fairness.rise = 0.81;
+    isolated.fairness.principalDeferrals = 10;
+    const measured = summarize([1]);
+    const stages = {
+      preflightMs: measured,
+      fairQueueMs: measured,
+      laneAdmissionMs: summarize([10]),
+      requestTransportMs: measured,
+      childMs: measured,
+      responseTransportMs: measured,
+    };
+    const replica = {
+      replica: 0,
+      memberBaseline: stages,
+      member: {
+        ...stages,
+        fairQueueMs: summarize([2]),
+        laneAdmissionMs: summarize([12]),
+        childMs: summarize([100]),
+      },
+      memberDispatch: { baseline: measured, heavy: measured },
+      admission: { baseline: measured, heavy: measured },
+      pgByLane: [],
+      heavyPrincipalReserved: 8,
+      selectedLaneReserved: 8,
+      laneSlots: 16,
+      readySlots: { min: 16, max: 16 },
+      configuredSlots: 16,
+    };
+    isolated.admissionDiagnostics = [replica];
+
+    expect(checkFairness(isolated, control, 8)).toMatchObject({
+      admission: {
+        pass: true,
+        deferrals: 10,
+        principalCap: 8,
+        replicas: [
+          {
+            heavyMaxInFlight: 8,
+            fairQueue: { increaseMs: 1, limitMs: 1, pass: true },
+            reservationToSend: { increaseMs: 2, limitMs: 2, pass: true },
+          },
+        ],
+      },
+      comparison: { riseDifferencePercentagePoints: 20, pass: true },
+    });
+    expect(checkFairness(isolated, control, 9).admission.pass).toBe(false);
+    isolated.fairness.principalDeferrals = 0;
+    expect(checkFairness(isolated, control, 8).admission.pass).toBe(false);
+    isolated.fairness.principalDeferrals = 10;
+    replica.member.laneAdmissionMs = summarize([12.01]);
+    isolated.fairness.rise = 0.811;
+    expect(checkFairness(isolated, control, 8)).toMatchObject({
+      admission: { pass: false, replicas: [{ reservationToSend: { pass: false } }] },
+      comparison: { riseDifferencePercentagePoints: 20.1, pass: false },
+    });
+    replica.member.laneAdmissionMs = summarize([]);
+    expect(
+      checkFairness(isolated, control, 8).admission.replicas[0]?.reservationToSend,
+    ).toMatchObject({ increaseMs: null, pass: false });
+  });
+
+  it("marks the absolute fairness budget invalid when the control rise exceeds 20%", () => {
+    const control = arm("control", 0);
+    const isolated = arm("isolated", 1);
+    isolated.fairness.rise = 0.5;
+    isolated.fairness.principalDeferrals = 10;
+    const budget = () =>
+      evaluateBudgets({
+        budgets: D3_BUDGETS,
+        control,
+        isolated,
+        overhead: overheadOf(isolated, control),
+        revocation: { status: "skipped", reason: "test" },
+      }).find(({ id }) => id === "heavy-principal");
+
+    control.fairness.rise = 0.2;
+    expect(budget()).toMatchObject({ status: "MISS", value: 0.5 });
+    control.fairness.rise = 0.201;
+    expect(budget()).toMatchObject({ status: "invalid: host/harness saturated", value: 0.5 });
+    isolated.fairness.principalDeferrals = 0;
+    expect(budget()).toMatchObject({ status: "invalid: host/harness saturated", value: 0.5 });
   });
 
   it("renders the budget table and says why a run was skipped", () => {

@@ -14,6 +14,7 @@ import {
   type ArmReport,
   armReport,
   brokenReason,
+  checkFairness,
   evaluateBudgets,
   type IsolationLoadReport,
   overheadOf,
@@ -239,6 +240,11 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     }
     const overhead =
       arms.isolated && arms.control ? overheadOf(arms.isolated, arms.control) : undefined;
+    const resolved = resolveCapacity(capacity);
+    const fairnessChecks =
+      arms.isolated && arms.control
+        ? checkFairness(arms.isolated, arms.control, resolved.maxUnaryPerPrincipal)
+        : undefined;
     const report: IsolationLoadReport = {
       harness: "isolation-load",
       version: 1,
@@ -262,13 +268,15 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         cold: profile.load.cold,
         seed,
       },
-      capacity: { config: capacity, resolved: resolveCapacity(capacity) },
+      capacity: { config: capacity, resolved },
       arms,
+      ...(fairnessChecks && { fairnessChecks }),
       ...(overhead && { overhead }),
       revocation,
       budgets: evaluateBudgets({
         budgets: profile.budgets,
         isolated: arms.isolated,
+        control: arms.control,
         overhead,
         revocation,
         skipReason: isolationReason,

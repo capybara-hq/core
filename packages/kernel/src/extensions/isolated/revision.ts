@@ -87,7 +87,6 @@ import {
 } from "./codecs/trigger-source.js";
 import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
-import type { OrgAdmissionPolicy } from "./fair-queue.js";
 import { IsolatedDbCredential, refusalWarnings } from "./gate-credential.js";
 import {
   type Invocation,
@@ -375,7 +374,6 @@ interface RevisionOptions {
   effective: (
     orgId: string,
   ) => Promise<{ ok: boolean; config?: unknown; source?: "platform" | "copy" }>;
-  readOrgAdmissionPolicy?: ((orgId: string) => Promise<OrgAdmissionPolicy | undefined>) | undefined;
 }
 
 async function verifyDatabase(options: RevisionOptions, socket: string): Promise<void> {
@@ -532,7 +530,6 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             revision: options.revision,
             pushBroker: options.pushBroker,
             deploymentSchema: config?.deployment,
-            readOrgAdmissionPolicy: options.readOrgAdmissionPolicy,
           },
         );
       }
@@ -585,8 +582,7 @@ async function bind(
     revision,
     pushBroker,
     deploymentSchema,
-    readOrgAdmissionPolicy,
-  }: Pick<RevisionOptions, "manifest" | "revision" | "readOrgAdmissionPolicy"> & {
+  }: Pick<RevisionOptions, "manifest" | "revision"> & {
     pushBroker: PushCodecBroker | undefined;
     deploymentSchema: z.core.$ZodType | undefined;
   },
@@ -647,6 +643,7 @@ async function bind(
     if (codecCall && (!method || (!codecCall.deployment && orgId === undefined))) {
       throw new IsolatedRpcError("refused");
     }
+    const facts = dispatchCall && callScopeOf(dispatchCall)?.facts;
     const codec = method
       ? new CodecInvocation<unknown, unknown>(
           { invocation: randomUUID(), mode, orgId, role, revision },
@@ -654,6 +651,7 @@ async function bind(
             maxTimeoutMs: method.maxTimeoutMs,
             parentDeadline: Math.min(
               codecCall?.deadline ?? Infinity,
+              facts?.deadlineAt ?? Infinity,
               receivedAt + CODEC_RPC_CEILING_MS,
             ),
             maxReferences: codecCall?.credentialOperation ? 16 : 1,
@@ -679,7 +677,6 @@ async function bind(
       }
       let config = meta.config;
       let credentialConfig: CredentialConfig | undefined;
-      let orgAdmissionPolicy: OrgAdmissionPolicy | undefined;
       let grant: IsolatedInvocationGrant | undefined;
       try {
         if (codecCall?.credentialOperation && orgId !== undefined) {
@@ -707,13 +704,6 @@ async function bind(
           config = resolved.config;
         }
         grant = await authorize(orgId);
-        // Charge the admission policy lookup to the same preflight reservation.
-        if (grant && orgId !== undefined && !setupCheck) {
-          orgAdmissionPolicy = await readOrgAdmissionPolicy?.(orgId);
-        }
-      } catch (error) {
-        grant?.release();
-        throw error;
       } finally {
         releaseAdmission();
       }
@@ -723,7 +713,6 @@ async function bind(
         const signal = meta.signal ? AbortSignal.any([grant.signal, meta.signal]) : grant.signal;
         // Scheduling identity comes only from trusted tool dispatch metadata. Callback
         // arguments and child frames cannot choose the account or root conversation bucket.
-        const facts = dispatchCall && callScopeOf(dispatchCall)?.facts;
         const scope: Invocation = {
           admission: dispatchCall && {
             accountId: facts?.unattended ? dispatchCall.ownerAccountId : dispatchCall.accountId,
@@ -731,7 +720,6 @@ async function bind(
           },
           deadline: codec?.deadline ?? facts?.deadlineAt,
           diagnosticCallId: dispatchCall?.callId,
-          orgAdmissionPolicy,
           orgId,
           role,
           mode: setupCheck ? "setupCheck" : mode,
