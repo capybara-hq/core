@@ -19,7 +19,7 @@ import {
  */
 
 const network = { zh: "调用接口", en: "Calls the API" };
-const secrets = { zh: "读取密钥", en: "Reads secrets" };
+const secrets = { zh: "写入密钥", en: "Writes secrets" };
 const sha = (seed: string) => createHash("sha512").update(seed).digest("hex");
 const identity: PublisherIdentity = {
   issuer: "https://token.actions.githubusercontent.com",
@@ -401,9 +401,13 @@ describe("revisionPlacement: where each realm runs on a host (#1512)", () => {
     });
   });
   it("a forcing key keeps the server in-process on an isolating host; client code needs the browser", () => {
-    expect(revisionPlacement({ section }, setOf({ secrets: true }), "available").server).toBe(
-      "full-access",
-    );
+    const route = buildPermissionSet({
+      provides: [],
+      config: { deployment: [] },
+      tables: [],
+      permissions: { http: [{ method: "GET", path: "/probe", access: "member" }] },
+    });
+    expect(revisionPlacement({ section }, route, "available").server).toBe("full-access");
     expect(revisionPlacement({ section: withClient }, setOf(), "available").browser).toBe(
       "full-access",
     );

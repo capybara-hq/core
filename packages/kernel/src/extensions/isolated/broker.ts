@@ -1,5 +1,12 @@
-import { createHash, randomUUID } from "node:crypto";
-import type { ExtensionContext, Lease, TriggerEvent } from "@capybara-hq/plugin-sdk";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import {
+  type ExtensionContext,
+  isCanonicalSecretOrigin,
+  type Lease,
+  SCOPED_SECRET_NAME_RE,
+  type SecretReferenceUse,
+  type TriggerEvent,
+} from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import type { KernelExtensionContext } from "../../ctx/create-ctx.js";
 import {
@@ -8,6 +15,7 @@ import {
   type ExtensionEffects,
 } from "../../ctx/durable-effects.service.js";
 import type { ExtensionEffectKeys } from "../../ctx/durable-keys.js";
+import type { KernelNetCredential } from "../../ctx/net.js";
 import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
 import { ISOLATED_MODEL_RESULT_BYTES } from "./child-protocol.js";
 import type { BrokerCall, Invocation } from "./lanes.js";
@@ -34,6 +42,10 @@ const LOG_INPUT_MAX = 8_192;
 const LOG_MESSAGE_MAX = 1_024;
 const LOG_WINDOW_MS = 1_000;
 const LOG_ORGS_PER_WINDOW = 64;
+const SECRET_REFS_PER_INVOCATION = 16;
+const SECRET_REFERENCE_TTL_MS = 30_000;
+const SECRET_SENSITIVE_VALUES_PER_INVOCATION = 32;
+const SECRET_VALUE_MAX = 4096;
 
 const LOG_METHODS = {
   "log.info": "info",
@@ -51,6 +63,7 @@ const ACKNOWLEDGED_WRITES = new Set([
   "outbox.add",
   "outbox.stage",
   "queue.add",
+  "secrets.set",
   "storage.delete",
   "storage.deletePrefix",
   "storage.finishPut",
@@ -157,6 +170,24 @@ function call<Action extends (...args: never[]) => unknown>(
   return method(...(args as Parameters<Action>)) as ReturnType<Action>;
 }
 
+const referenceId = z.string().regex(/^[a-zA-Z0-9_-]{32}$/);
+const scopedSecretName = z.string().regex(SCOPED_SECRET_NAME_RE);
+const secretUse = z.strictObject({
+  origin: z.string().refine(isCanonicalSecretOrigin),
+  use: z.literal("bearer"),
+});
+const netOptions = z.strictObject({
+  orgId: z.string().optional(),
+  secretRef: referenceId.optional(),
+});
+type IssuedSecret = SecretReferenceUse & {
+  revision: string;
+  namespace: string;
+  org: string;
+  name: string;
+  expiresAt: number;
+};
+
 const requestInit = z.strictObject({
   method: z.string().max(12),
   headers: z.array(z.tuple([z.string(), z.string()])).max(64),
@@ -187,6 +218,10 @@ function incrementIsolatedKv(ctx: KernelExtensionContext, [key, opts]: unknown[]
 
 export interface BrokerOptions {
   ctx: KernelExtensionContext;
+  /** Exact package revision of this host broker. No reference operation without it. */
+  revision?: string;
+  /** A monotonic clock for testing expiry without sleeping. */
+  secretClock?: () => number;
   plugin: string;
   effects: () => ExtensionEffects;
   keys: () => ExtensionEffectKeys;
@@ -200,6 +235,44 @@ export interface BrokerOptions {
 /** The only route from an isolated process to kernel services. Authority comes from the live call. */
 export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
   const { ctx } = options;
+  const now = options.secretClock ?? (() => performance.now());
+  const references = new WeakMap<Invocation, Map<string, IssuedSecret>>();
+  const sensitive = new WeakMap<Invocation, Set<string> | true>();
+  const custody = () => {
+    if (
+      options.revision === undefined ||
+      ctx.scopedSecrets === undefined ||
+      ctx.scopedSecrets.namespace !== options.plugin
+    )
+      return refuse();
+    return { store: ctx.scopedSecrets, revision: options.revision };
+  };
+  const protect = (scope: Invocation, value: string) => {
+    if (value === "") return;
+    const known = sensitive.get(scope);
+    if (known === true) return;
+    if (
+      value.length > SECRET_VALUE_MAX ||
+      (known && known.size >= SECRET_SENSITIVE_VALUES_PER_INVOCATION)
+    ) {
+      sensitive.set(scope, true);
+    } else if (known !== undefined) {
+      known.add(value);
+    } else {
+      sensitive.set(scope, new Set([value]));
+      scope.cleanup?.add(() => {
+        sensitive.delete(scope);
+        return undefined;
+      });
+    }
+  };
+  const redact = (scope: Invocation, message: string) => {
+    const known = sensitive.get(scope);
+    if (known === true || (known && [...known].some((value) => message.includes(value)))) {
+      return "[REDACTED]";
+    }
+    return message;
+  };
   const loggedAt = new Map<string | undefined, number>();
   let modelRequests = 0;
   const { observer } = options;
@@ -278,14 +351,107 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     }
   };
   const isCurrent = (signal: AbortSignal) => !signal.aborted && options.current();
+  const issueSecret = async (
+    args: unknown[],
+    org: string,
+    scope: Invocation,
+    signal: AbortSignal,
+  ) => {
+    if (args.length !== 2) return refuse();
+    const name = scopedSecretName.parse(args[0]);
+    const use = secretUse.parse(args[1]);
+    const { store, revision } = custody();
+    const authorized = await store.checkReference(org, name, use).catch(() => refuse());
+    if (!isCurrent(signal) || scope.signal?.aborted || authorized.aborted) return refuse();
+    let issued = references.get(scope);
+    if (issued === undefined) {
+      issued = new Map();
+      references.set(scope, issued);
+      scope.cleanup?.add(() => {
+        references.delete(scope);
+        return undefined;
+      });
+    }
+    const time = now();
+    for (const [id, record] of issued) {
+      if (record.expiresAt <= time) issued.delete(id);
+    }
+    if (issued.size >= SECRET_REFS_PER_INVOCATION) return refuse();
+    const id = randomBytes(24).toString("base64url");
+    issued.set(id, {
+      ...use,
+      revision,
+      namespace: store.namespace,
+      org,
+      name,
+      expiresAt: time + SECRET_REFERENCE_TTL_MS,
+    });
+    protect(scope, id);
+    return id;
+  };
+
+  const claimSecret = (
+    id: string,
+    origin: string,
+    org: string | undefined,
+    scope: Invocation,
+    signal: AbortSignal,
+  ): KernelNetCredential => {
+    const issued = references.get(scope);
+    const ref = issued?.get(id);
+    if (!ref || org === undefined) return refuse();
+    // Claim synchronously. Parallel RPCs cannot both get as far as a custody read.
+    issued?.delete(id);
+    const { store, revision } = custody();
+    const ensureCurrent = () => {
+      if (
+        ref.revision !== revision ||
+        ref.namespace !== store.namespace ||
+        ref.org !== org ||
+        scope.orgId !== org ||
+        ref.origin !== origin ||
+        ref.expiresAt <= now() ||
+        !isCurrent(signal) ||
+        scope.signal?.aborted
+      )
+        return refuse();
+    };
+    ensureCurrent();
+    return {
+      origin,
+      async resolve() {
+        ensureCurrent();
+        const value = await store.readReference(org, ref.name, ref).catch(() => refuse());
+        if (value === null) return refuse();
+        const authorized = await store.checkReference(org, ref.name, ref).catch(() => refuse());
+        ensureCurrent();
+        if (authorized.aborted) return refuse();
+        protect(scope, value);
+        return {
+          value,
+          signal: AbortSignal.any([
+            authorized,
+            signal,
+            ...(scope.signal === undefined ? [] : [scope.signal]),
+            AbortSignal.timeout(Math.max(0, Math.floor(ref.expiresAt - now()))),
+          ]),
+        };
+      },
+    };
+  };
+
   const fetch = async (
     urlValue: unknown,
     initValue: unknown,
     org: string | undefined,
     signal: AbortSignal,
+    scope: Invocation,
+    secretRef?: string,
   ) => {
     const url = new URL(string(urlValue));
     const init = requestInit.parse(initValue);
+    const credential =
+      secretRef === undefined ? undefined : claimSecret(secretRef, url.origin, org, scope, signal);
     const authorize = async () => {
       if (!(await options.network(url, org)) || !isCurrent(signal)) return refuse();
     };
@@ -304,6 +470,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       org === undefined ? {} : { orgId: org },
       // A platform setup probe must satisfy broker policy unless the host uses a live alias.
       org === undefined ? authorize : undefined,
+      credential,
     );
   };
   const dispatch: Record<string, Dispatch> = {
@@ -421,9 +588,30 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         scope,
       );
     },
-    "net.fetch": ([url, init, requested], org, _scope, signal) => {
-      if (requested !== undefined && requested !== null) own(org, record(requested).orgId ?? org);
-      return fetch(url, init, org, signal);
+    "secrets.reference": issueSecret,
+    "secrets.get": async (args, org, scope, signal) => {
+      if (args.length !== 2) return refuse();
+      own(org, args[0]);
+      const name = scopedSecretName.parse(args[1]);
+      const { store } = custody();
+      const value = await store.readRaw(org, name).catch(() => refuse());
+      if (scope.signal?.aborted || !isCurrent(signal)) return refuse();
+      if (value !== null) protect(scope, value);
+      return value;
+    },
+    "secrets.set": async (args, org, scope) => {
+      if (args.length !== 3) return refuse();
+      own(org, args[0]);
+      const name = scopedSecretName.parse(args[1]);
+      const value = z.string().max(SECRET_VALUE_MAX).parse(args[2]);
+      protect(scope, value);
+      const { store } = custody();
+      return store.write(org, name, value).catch(() => refuse());
+    },
+    "net.fetch": ([url, init, requested], org, scope, signal) => {
+      const opts = netOptions.parse(requested ?? {});
+      own(org, opts.orgId ?? org);
+      return fetch(url, init, org, signal, scope, opts.secretRef);
     },
     "storage.get": async ([supplied, key, opts], org, scope, signal) => {
       own(org, supplied);
@@ -542,7 +730,8 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         if (loggedAt.size >= LOG_ORGS_PER_WINDOW) return;
         loggedAt.set(org, now);
         const level = LOG_METHODS[name as keyof typeof LOG_METHODS];
-        const redacted = options.redactLog?.(message, scope.config) ?? message;
+        const scopedText = redact(scope, message);
+        const redacted = options.redactLog?.(scopedText, scope.config) ?? scopedText;
         // The logger redacts organization secrets in structured values. Keep child text under a
         // fixed field and discard arbitrary fields that could spoof kernel metadata.
         ctx.log[level]("Isolated extension log event", {
@@ -554,7 +743,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       }
       if (scope.mode === "setupCheck") {
         if (name !== "net.probe" || args.length !== 1) return refuse();
-        const result = await fetch(args[0], { method: "HEAD", headers: [] }, org, signal);
+        const result = await fetch(args[0], { method: "HEAD", headers: [] }, org, signal, scope);
         await result.body?.cancel();
         return { status: result.status };
       }

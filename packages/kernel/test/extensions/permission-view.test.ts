@@ -513,3 +513,46 @@ describe("foreign_schema：别的 schema、search_path、建 schema / 扩展、O
     ]);
   });
 });
+
+it("reviews scoped secret requests with the exact destination and the raw-read purpose", () => {
+  const referencePurpose = { en: "Authenticate vendor requests.", zh: "验证供应商请求的身份。" };
+  const rawPurpose = { en: "Read the credential.", zh: "读取凭据。" };
+  const key = "permissions.secrets.reference:api-key:bearer:https://vendor.example";
+  const groups = permissionGroups(
+    {
+      ...base,
+      permissions: {
+        ...base.permissions,
+        secretReferences: [
+          {
+            name: "api-key",
+            origin: "https://vendor.example",
+            use: "bearer",
+            purpose: referencePurpose,
+          },
+        ],
+        secretsRawRead: [{ name: "api-key", scope: "org", purpose: rawPurpose }],
+      },
+    },
+    new Set([key]),
+  );
+  expect(groups.find((group) => group.category === "secrets")).toMatchObject({
+    sensitive: true,
+    entries: expect.arrayContaining([
+      {
+        value: "reference:api-key:bearer:https://vendor.example",
+        purpose: referencePurpose,
+        sensitive: true,
+        reason: "secrets",
+        granted: true,
+      },
+      {
+        value: "raw-read:api-key",
+        purpose: rawPurpose,
+        sensitive: true,
+        reason: "secrets",
+        granted: false,
+      },
+    ]),
+  });
+});

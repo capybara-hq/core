@@ -274,7 +274,6 @@ export function assertIsolatedSection(
   const inPage = grant.browserFullAccess === true;
   if (
     (!inPage && (client !== undefined || permissions?.client)) ||
-    permissions?.secrets ||
     !extensionPointRefs(manifest.provides).every(isolatedPoint) ||
     !extensionPointRefs(manifest.requires ?? []).every(isolatedPoint) ||
     !extensionPointRefs(manifest.optional ?? []).every(isolatedPoint) ||

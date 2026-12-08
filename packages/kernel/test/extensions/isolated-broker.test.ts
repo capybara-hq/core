@@ -1,7 +1,12 @@
-import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
+import {
+  type ExtensionContext,
+  SECRET_RAW_READ_KEY_PREFIX,
+  secretReferenceKey,
+} from "@capybara-hq/plugin-sdk";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import type { ExtensionEffects } from "../../src/ctx/durable-effects.service.js";
+import { createScopedSecrets } from "../../src/ctx/secrets.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
@@ -329,4 +334,174 @@ it("refuses malformed log entries without recording child data", async () => {
     broker("broker.log.debug", ["debug is unavailable"], org, current.signal),
   ).rejects.toMatchObject({ code: "refused" });
   expect(logs).toEqual([]);
+});
+
+function secretFixture() {
+  const purpose = { origin: "https://vendor.example", use: "bearer" } as const;
+  const value = "sensitive-fixture-value";
+  const get = vi.fn(async () => value);
+  const authorize = vi.fn(async () => new AbortController().signal);
+  const referenceKey = secretReferenceKey("api-key", purpose);
+  const keys = new Set([referenceKey]);
+  let time = 0;
+  const createBroker = (revision: string, namespace = "isolated-fixture") =>
+    createIsolatedBroker({
+      ctx: {
+        ...ctx,
+        net: {
+          async fetch(_url, _init, _opts, _authorizeWithoutAlias, credential) {
+            await credential?.resolve();
+            return new Response(null, { status: 204 });
+          },
+        },
+        scopedSecrets: createScopedSecrets({
+          namespace,
+          store: { get, set: vi.fn(async () => {}) },
+          keys,
+          authorize,
+          refuse: () => {
+            throw new Error("Not authorized");
+          },
+        }),
+      },
+      revision,
+      secretClock: () => time,
+      plugin: "isolated-fixture",
+      current: allow,
+      network: async () => true,
+      effects: () => {
+        throw new Error("Unexpected effect");
+      },
+      keys: () => {
+        throw new Error("Unexpected effect keys");
+      },
+    });
+  const call = createBroker("fixture-sha256");
+  const issue = (scope = org, name = "api-key") =>
+    call("broker.secrets.reference", [name, purpose], scope, current.signal);
+  const redeem = (secretRef: unknown, scope = org, url: string = purpose.origin, dispatch = call) =>
+    dispatch(
+      "broker.net.fetch",
+      [url, { method: "GET", headers: [] }, { secretRef }],
+      scope,
+      current.signal,
+    );
+  return {
+    call,
+    createBroker,
+    issue,
+    redeem,
+    get,
+    keys,
+    authorize,
+    value,
+    expire: () => (time += 30_000),
+  };
+}
+
+it("mints opaque references without enumerating or decrypting any stored secret", async () => {
+  const { call, issue, get, keys, value } = secretFixture();
+  const refused = { code: "refused" };
+  await expect(issue()).resolves.toMatch(/^[A-Za-z0-9_-]{32}$/);
+  await expect(issue(org, "unknown")).rejects.toMatchObject(refused);
+  await expect(issue({ ...org, mode: "setupCheck" })).rejects.toMatchObject(refused);
+  await expect(call("broker.secrets.list", [], org, current.signal)).rejects.toMatchObject(refused);
+  await expect(
+    call("broker.secrets.get", ["org-a", "api-key"], org, current.signal),
+  ).rejects.toMatchObject(refused);
+  keys.add(`${SECRET_RAW_READ_KEY_PREFIX}api-key`);
+  await expect(
+    call("broker.secrets.get", ["org-b", "api-key"], org, current.signal),
+  ).rejects.toMatchObject(refused);
+  expect(get).not.toHaveBeenCalled();
+  await expect(call("broker.secrets.get", ["org-a", "api-key"], org, current.signal)).resolves.toBe(
+    value,
+  );
+  expect(get).toHaveBeenCalledExactlyOnceWith("org-a", "api-key");
+  await call("broker.log.warn", [`Unexpected ${value}`], org, current.signal);
+  expect(logs.join("")).toContain("[REDACTED]");
+  expect(logs.join("")).not.toContain(value);
+});
+
+it("refuses references outside their invocation, organization, revision, origin, and deadline", async () => {
+  const { createBroker, issue, redeem, get, expire } = secretFixture();
+  const refused = { code: "refused" };
+  const id = await issue();
+  await expect(redeem(id, { ...org })).rejects.toMatchObject(refused);
+  await expect(redeem(id, { ...org, orgId: "org-b" })).rejects.toMatchObject(refused);
+  await expect(redeem(id, org, undefined, createBroker("other-sha256"))).rejects.toMatchObject(
+    refused,
+  );
+  await expect(redeem(id, org, "https://vendor.example:8443")).rejects.toMatchObject(refused);
+  await expect(redeem(id)).rejects.toMatchObject(refused);
+  const expiring = await issue();
+  expire();
+  await expect(redeem(expiring)).rejects.toMatchObject(refused);
+  expect(get).not.toHaveBeenCalled();
+});
+
+it("consumes a reference before a concurrent request can read the same credential", async () => {
+  const { issue, redeem, get, value } = secretFixture();
+  let started: () => void = () => {};
+  const opened = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let release: (value: string) => void = () => {};
+  const secret = new Promise<string>((resolve) => {
+    release = resolve;
+  });
+  get.mockImplementationOnce(() => {
+    started();
+    return secret;
+  });
+  const id = await issue();
+  const first = redeem(id);
+  await opened;
+  try {
+    await expect(redeem(id)).rejects.toMatchObject({ code: "refused" });
+  } finally {
+    release(value);
+  }
+  await expect(first).resolves.toMatchObject({ status: 204 });
+  expect(get).toHaveBeenCalledTimes(1);
+});
+
+it("refuses a reference when its grant is revoked during decryption", async () => {
+  const { issue, redeem, authorize, get, value } = secretFixture();
+  const id = await issue();
+  get.mockImplementationOnce(async () => {
+    authorize.mockResolvedValue(AbortSignal.abort());
+    return value;
+  });
+  await expect(redeem(id)).rejects.toMatchObject({ code: "refused" });
+});
+
+it("keeps opaque reference IDs out of diagnostics", async () => {
+  const { call, issue } = secretFixture();
+  const id = await issue();
+  await call("broker.log.warn", [`Unexpected ${id}`], org, current.signal);
+  expect(logs.join("")).toContain("[REDACTED]");
+  expect(logs.join("")).not.toContain(id);
+});
+
+it("requires organization-scoped write authority without revealing the stored value", async () => {
+  const { call, keys, get } = secretFixture();
+  const getArgs = ["org-a", "api-key"];
+  const setArgs = [...getArgs, "write-only-value"];
+  const refused = { code: "refused" };
+  await expect(call("broker.secrets.set", setArgs, org, current.signal)).rejects.toMatchObject(
+    refused,
+  );
+  keys.add("permissions.secrets");
+  await expect(
+    call("broker.secrets.set", ["org-b", ...setArgs.slice(1)], org, current.signal),
+  ).rejects.toMatchObject(refused);
+  await expect(call("broker.secrets.set", setArgs, org, current.signal)).resolves.toBeUndefined();
+  await expect(call("broker.secrets.get", getArgs, org, current.signal)).rejects.toMatchObject(
+    refused,
+  );
+  expect(get).not.toHaveBeenCalled();
+  await call("broker.log.error", [`Unexpected ${setArgs[2]}`], org, current.signal);
+  expect(logs.join("")).toContain("[REDACTED]");
+  expect(logs.join("")).not.toContain(setArgs[2]);
 });

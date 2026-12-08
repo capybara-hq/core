@@ -21,6 +21,7 @@ import type {
   ModelKind,
 } from "./model.js";
 import type { ExtensionNet } from "./net.js";
+import type { SecretReference, SecretReferenceUse } from "./secret-reference.js";
 import type { SetupCheckDefinition } from "./setup-check.js";
 import type { ObjectHead, PresignedUpload, PresignGetOptions } from "./storage.js";
 import type { ToolCallContext, ToolHandler, ToolSpec, ToolWatcher } from "./tool.js";
@@ -493,7 +494,11 @@ export interface ExtensionContext {
     add<T>(name: string, data: T, opts?: { delayMs?: number; jobId?: string }): Promise<void>;
   };
   secrets: {
+    /** Issues an opaque reference in the current isolated org invocation. */
+    reference(name: string, use: SecretReferenceUse): Promise<SecretReference>;
+    /** Requires a named `permissions.secretsRawRead` grant in the active organization. */
     get(orgId: string, key: string): Promise<string | null>;
+    /** Requires `permissions.secrets`. */
     set(orgId: string, key: string, value: string): Promise<void>;
   };
   /** Object storage (needs `permissions.storage`, see {@link ExtensionStorage}). */

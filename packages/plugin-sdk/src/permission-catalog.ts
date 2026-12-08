@@ -1,5 +1,6 @@
 import { EXTENSION_POINTS } from "./extension-point.js";
 import type { ExtensionPermissions, PermissionPurpose } from "./permissions.js";
+import type { SecretReferenceUse } from "./secret-reference.js";
 
 /** An artifact's normalized declarations and kernel-discovered migration metadata. */
 export interface PermissionKeyInput {
@@ -30,6 +31,16 @@ export const RAW_EGRESS_PERMISSION_KEY = "permissions.fullaccess.rawegress";
  * (`PERMISSION_KEY_RE`).
  */
 export const PRIVATE_ENDPOINT_KEY_PREFIX = "permissions.net.privateendpoints:";
+
+/** Catalog prefix for an approved secret reference destination. */
+export const SECRET_REFERENCE_KEY_PREFIX = "permissions.secrets.reference:";
+
+/** Catalog prefix for a named plaintext read in the current org. */
+export const SECRET_RAW_READ_KEY_PREFIX = "permissions.secrets.rawread:";
+
+/** Includes the full canonical origin so a destination change requires review. */
+export const secretReferenceKey = (name: string, { origin, use }: SecretReferenceUse): string =>
+  `${SECRET_REFERENCE_KEY_PREFIX}${name}:${use}:${origin}`;
 
 /**
  * Key prefix of a policy hook mount (manifest `permissions.policyHooks`): needs approval like any hook.
@@ -124,6 +135,8 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
   }
   for (const t of s.tables ?? []) keys.push(`table:${t}`);
   if (p.secrets) keys.push("permissions.secrets");
+  for (const item of p.secretReferences ?? []) keys.push(secretReferenceKey(item.name, item));
+  for (const item of p.secretsRawRead ?? []) keys.push(`${SECRET_RAW_READ_KEY_PREFIX}${item.name}`);
   if (p.storage) keys.push("permissions.storage");
   for (const name of ["kv", "lock", "bus", "queue", "outbox"] as const) {
     if (p[name]) keys.push(`permissions.${name}`);
@@ -169,7 +182,7 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * provider contracts' forcing keys and the isolated points joined the catalog; 3: private
  * endpoint aliases; 4: silent tool invocation).
  */
-export const PERMISSION_CATALOG_VERSION = 4;
+export const PERMISSION_CATALOG_VERSION = 5;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -240,7 +253,17 @@ export const PERMISSION_CATALOG = {
   "permissions.secrets": {
     pattern: /^permissions\.secrets$/,
     risk: "sensitive",
-    reason: "Reads or stores secrets in its approved namespace.",
+    reason: "Stores secrets in its approved namespace.",
+  },
+  "permissions.secrets.reference": {
+    pattern: /^permissions\.secrets\.reference:([^:]+):bearer:(https:\/\/.+)$/,
+    risk: "sensitive",
+    reason: "Uses a named organization secret at one reviewed HTTPS origin.",
+  },
+  "permissions.secrets.rawread": {
+    pattern: /^permissions\.secrets\.rawread:([^:]+)$/,
+    risk: "sensitive",
+    reason: "Reads a named organization secret in plaintext.",
   },
   "permissions.storage": {
     pattern: /^permissions\.storage$/,
@@ -464,7 +487,9 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "config.deployment": "isolated",
     "config.deployment.secret": "isolated",
     table: "isolated",
-    "permissions.secrets": "server",
+    "permissions.secrets": "isolated",
+    "permissions.secrets.reference": "isolated",
+    "permissions.secrets.rawread": "isolated",
     "permissions.storage": "isolated",
     "permissions.kv": "isolated",
     "permissions.lock": "isolated",
@@ -540,6 +565,12 @@ export function lintPermissionPurposes(
   if (raw) purposes.set(RAW_EGRESS_PERMISSION_KEY, raw.purpose);
   for (const e of input.permissions?.net?.privateEndpoints ?? []) {
     purposes.set(`${PRIVATE_ENDPOINT_KEY_PREFIX}${e.alias}`, e.purpose);
+  }
+  for (const item of input.permissions?.secretReferences ?? []) {
+    purposes.set(secretReferenceKey(item.name, item), item.purpose);
+  }
+  for (const item of input.permissions?.secretsRawRead ?? []) {
+    purposes.set(`${SECRET_RAW_READ_KEY_PREFIX}${item.name}`, item.purpose);
   }
   const errors = [...purposes.keys()]
     .filter((key) => !keys.has(key) || key.startsWith(WARNINGS_KEY_PREFIX))

@@ -6,7 +6,10 @@ import {
   PRIVATE_ENDPOINT_KEY_PREFIX,
   permissionCatalogMatches,
   RAW_EGRESS_PERMISSION_KEY,
+  SECRET_RAW_READ_KEY_PREFIX,
+  SECRET_REFERENCE_KEY_PREFIX,
   SILENT_TOOL_KEY_PREFIX,
+  secretReferenceKey,
   type UiDropReason,
 } from "@capybara-hq/plugin-sdk";
 import type { PluginScope } from "../catalog/scope.js";
@@ -282,6 +285,10 @@ const itemOf = (category: Category, value: string): PermissionItem => {
 function keyItem(key: string): { category: Category; item: string } | null {
   const after = (prefix: string) => (key.startsWith(prefix) ? key.slice(prefix.length) : null);
   if (key === "permissions.secrets") return { category: "secrets", item: "secret store" };
+  const rawRead = after(SECRET_RAW_READ_KEY_PREFIX);
+  if (rawRead !== null) return { category: "secrets", item: `raw-read:${rawRead}` };
+  const reference = after(SECRET_REFERENCE_KEY_PREFIX);
+  if (reference !== null) return { category: "secrets", item: `reference:${reference}` };
   if (key === CLIENT_KEY) return { category: "client", item: CLIENT_ITEM };
   if (key === INBOX_KEY) return { category: "inbox", item: INBOX_ITEM };
   if (key === RAW_EGRESS_PERMISSION_KEY) return { category: "fullAccess", item: RAW_EGRESS_ITEM };
@@ -354,7 +361,25 @@ export function permissionGroups(
     .filter((f) => f.secret)
     .map((f) => `deployment:${f.path || "<root>"}`);
   const configFields = set.config.deployment.map((f) => `deployment:${f.path || "<root>"}`);
-  const secretItems = [...(p.secrets ? ["secret store"] : []), ...secretFields];
+  const scopedSecretItems = new Map<string, { key: string; purpose: PermissionPurpose }>();
+  for (const item of p.secretReferences ?? []) {
+    const key = secretReferenceKey(item.name, item);
+    scopedSecretItems.set(`reference:${key.slice(SECRET_REFERENCE_KEY_PREFIX.length)}`, {
+      key,
+      purpose: item.purpose,
+    });
+  }
+  for (const item of p.secretsRawRead ?? []) {
+    scopedSecretItems.set(`raw-read:${item.name}`, {
+      key: `${SECRET_RAW_READ_KEY_PREFIX}${item.name}`,
+      purpose: item.purpose,
+    });
+  }
+  const secretItems = [
+    ...(p.secrets ? ["secret store"] : []),
+    ...secretFields,
+    ...scopedSecretItems.keys(),
+  ];
   const groups: Omit<PermissionGroup, "sensitive" | "entries">[] = [
     {
       category: "provides",
@@ -433,6 +458,14 @@ export function permissionGroups(
             ...item,
             ...(purpose && { purpose }),
             ...(servingGrantKeys && { granted: servingGrantKeys.has(key) }),
+          };
+        }
+        const scopedSecret = g.category === "secrets" && scopedSecretItems.get(i);
+        if (scopedSecret) {
+          return {
+            ...item,
+            purpose: scopedSecret.purpose,
+            ...(servingGrantKeys && { granted: servingGrantKeys.has(scopedSecret.key) }),
           };
         }
         const aliasPurpose = g.category === "privateEndpoints" ? aliasPurposes.get(i) : undefined;

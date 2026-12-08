@@ -1,10 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { secretReferenceKey } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres } from "@capybara-hq/testing";
 import { type Kysely, sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   createKeyring,
+  createScopedSecrets,
   createSecrets,
   extensionDbLoginAad,
   initialPasswordAad,
@@ -17,6 +19,7 @@ import { extensionLoginName } from "../../src/db/extension-login-name.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { replicaReportId } from "../../src/extensions/sources.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { databaseHandles } from "../helpers/database.js";
 
@@ -719,4 +722,32 @@ describe("createSecrets namespace", () => {
     expect(() => createSecrets(db, createKeyring(k1, []), "a.b")).toThrow(TypeError);
     expect(() => createSecrets(db, createKeyring(k1, []), "UPPER")).toThrow(TypeError);
   });
+});
+
+it("limits a reference to the verified organization's encrypted value in its own namespace", async () => {
+  const ring = createKeyring(k1, []);
+  const store = createSecrets(db, ring, "scoped-a");
+  const other = createSecrets(db, ring, "scoped-b");
+  await store.set("org1", "token", "org-one-token");
+  await store.set("org2", "token", "org-two-token");
+  await other.set("org1", "token", "other-namespace-token");
+  const use = { origin: "https://vendor.example", use: "bearer" } as const;
+  const scoped = createScopedSecrets({
+    namespace: "scoped-a",
+    store,
+    keys: new Set([secretReferenceKey("token", use)]),
+    authorize: async () => new AbortController().signal,
+    refuse: () => {
+      throw new Error("Permission denied");
+    },
+  });
+  await expect(
+    withOrgScope("org1", () => scoped.readReference("org1", "token", use)),
+  ).resolves.toBe("org-one-token");
+  await expect(
+    withOrgScope("org1", () => scoped.readReference("org2", "token", use)),
+  ).rejects.toThrow("Permission denied");
+  await expect(withOrgScope("org1", () => scoped.readRaw("org1", "token"))).rejects.toThrow(
+    "Permission denied",
+  );
 });

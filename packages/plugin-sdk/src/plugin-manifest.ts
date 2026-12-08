@@ -22,6 +22,11 @@ import {
   type StaticExtensionManifest,
   validateConnectorTemplate,
 } from "./plugin-package.js";
+import {
+  isCanonicalSecretOrigin,
+  SCOPED_SECRET_DECLARATIONS_MAX,
+  SCOPED_SECRET_NAME_RE,
+} from "./secret-reference.js";
 import { hasUpperBound } from "./semver-range.js";
 import { type PluginSetupGuide, SETUP_GUIDE_LIMITS, SETUP_GUIDE_PLACES } from "./setup-guide.js";
 import { type PluginThemeRef, THEME_LIMITS, themeIdOf } from "./theme.js";
@@ -282,6 +287,29 @@ const staticExtensionManifest = z.strictObject({
   optional: z.array(inlineString),
   permissions: z.looseObject({
     silentTools: z.array(silentTool).optional(),
+    secretReferences: z
+      .array(
+        z.strictObject({
+          name: z.string().regex(SCOPED_SECRET_NAME_RE),
+          origin: z.string().max(256).refine(isCanonicalSecretOrigin),
+          use: z.literal("bearer"),
+          purpose: permissionPurpose,
+        }),
+      )
+      .min(1)
+      .max(SCOPED_SECRET_DECLARATIONS_MAX)
+      .optional(),
+    secretsRawRead: z
+      .array(
+        z.strictObject({
+          name: z.string().regex(SCOPED_SECRET_NAME_RE),
+          scope: z.literal("org"),
+          purpose: permissionPurpose,
+        }),
+      )
+      .min(1)
+      .max(SCOPED_SECRET_DECLARATIONS_MAX)
+      .optional(),
     fullAccess: z
       .strictObject({ rawEgress: z.strictObject({ purpose: permissionPurpose }).optional() })
       .optional(),

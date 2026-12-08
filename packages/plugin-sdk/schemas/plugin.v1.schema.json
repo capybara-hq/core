@@ -631,6 +631,103 @@
                     ]
                   }
                 },
+                "secretReferences": {
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$"
+                      },
+                      "origin": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "use": {
+                        "type": "string",
+                        "const": "bearer"
+                      },
+                      "purpose": {
+                        "type": "object",
+                        "properties": {
+                          "zh": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1024,
+                            "pattern": "\\S"
+                          },
+                          "en": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1024,
+                            "pattern": "\\S"
+                          }
+                        },
+                        "required": [
+                          "zh",
+                          "en"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "origin",
+                      "use",
+                      "purpose"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "secretsRawRead": {
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$"
+                      },
+                      "scope": {
+                        "type": "string",
+                        "const": "org"
+                      },
+                      "purpose": {
+                        "type": "object",
+                        "properties": {
+                          "zh": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1024,
+                            "pattern": "\\S"
+                          },
+                          "en": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1024,
+                            "pattern": "\\S"
+                          }
+                        },
+                        "required": [
+                          "zh",
+                          "en"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "scope",
+                      "purpose"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
                 "fullAccess": {
                   "type": "object",
                   "properties": {

@@ -139,7 +139,7 @@ import { createKv } from "./kv.js";
 import { createLock } from "./lock.js";
 import { createExtensionNet, type ExtensionNetServices, type KernelExtensionNet } from "./net.js";
 import { createQueue } from "./queue.js";
-import { createSecrets, type Keyring } from "./secrets.js";
+import { createScopedSecrets, createSecrets, type Keyring, type ScopedSecrets } from "./secrets.js";
 
 export { pluginSchemaName };
 
@@ -608,6 +608,7 @@ export type UiResolution = ReturnType<typeof resolveUiSlots>;
 /** 内核视角的插件 ctx：插件契约之外还带宿主要用的登记信息与关闭方法。 */
 export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
   net: KernelExtensionNet;
+  scopedSecrets?: ScopedSecrets;
   /** 本实例的登记账（C17）：每次登记记一笔，撤销时逐项撤销。 */
   ledger: RegistrationLedger;
   hasEffectQueue(name: string): boolean;
@@ -677,7 +678,7 @@ type GatedKey =
  * otherwise a fixed value is wrapped.
  * - Granted automatically: `kv`, `lock`, `bus`, `queue`, `log`, `db`, `config`, `provide`, `net`
  *   (through `deps.net`, see `ctx/net.ts`);
- * - `secrets` only with `permissions.secrets`, `storage` only with `permissions.storage`, `models`
+ * - `secrets` with a declared write, reference or raw-read capability, `storage` with `permissions.storage`, `models`
  *   only with `permissions.models` (`embed` only its `embedding` purposes, `generateImage` only its
  *   `image_generation` ones, through `deps.models`); `dialIn` only with `permissions.dialIn`, each
  *   call only for a device whose provider is this extension and that it serves in the device's org
@@ -1079,13 +1080,29 @@ export function createExtensionContext(
           },
         })
       : api;
-  // 只暴露插件契约中的 get / set（KernelSecrets 的 delete 仅供内核使用）
-  const secretsApi = perms.secrets
-    ? leased(
-        (({ get, set }) => ({ get, set }))(createSecrets(deps.db, deps.keyring, name)),
-        "permissions.secrets",
-      )
-    : undefined;
+  const hasScopedSecrets =
+    (perms.secretReferences?.length ?? 0) > 0 || (perms.secretsRawRead?.length ?? 0) > 0;
+  const store =
+    perms.secrets || hasScopedSecrets ? createSecrets(deps.db, deps.keyring, name) : undefined;
+  const scopedSecrets =
+    store !== undefined
+      ? createScopedSecrets({
+          namespace: name,
+          store,
+          keys: new Set(permissionKeys({ permissions: perms })),
+          async authorize(key) {
+            if (!lease) refuse(key);
+            await revoked(key);
+            return leaseSignal(key);
+          },
+          refuse: deny,
+        })
+      : undefined;
+  const secretsApi: ExtensionContext["secrets"] | undefined = scopedSecrets && {
+    get: scopedSecrets.readRaw,
+    set: scopedSecrets.write,
+    reference: async () => deny("secrets.reference requires an isolated org invocation"),
+  };
   // ctx.storage：经已加载的 object-store@1 提供方（按调用时取；依赖排序保证提供方先于本插件 setup），
   // 键加前缀 plugins/<name>/<orgId>/。没有提供方时各方法 reject storage.unavailable
   // （宿主不会加载这样的插件，见 approvals.ts；单独构造 ctx 的测试会走到这里）
@@ -1854,6 +1871,7 @@ export function createExtensionContext(
   });
 
   const ctx: Omit<KernelExtensionContext, GatedKey> = {
+    ...(identity.inProcess === false && scopedSecrets !== undefined && { scopedSecrets }),
     kv: leased(createKv(deps.redis, name), "permissions.kv"),
     lock: {
       // record the lease taken: the instance's disposal releases it if still held; the

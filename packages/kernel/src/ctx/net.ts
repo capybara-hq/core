@@ -63,12 +63,43 @@ function noOrgPrivateHint(url: string, plugin: string): string {
   return `${NO_ORG_PRIVATE_HINT}. ${aliasConfigHint(alias, origin, plugin)}`;
 }
 
-/** The host can require its broker policy if a request cannot use an alias. */
+/** Resolved only on the host, after the broker has claimed an invocation's reference. */
+export interface KernelNetCredential {
+  origin: string;
+  resolve(): Promise<{ value: string; signal: AbortSignal }>;
+}
+
+/** The host can require its broker policy and supply a credential without exposing it to the SDK. */
 export type KernelExtensionNet = {
   fetch(
-    ...args: [...Parameters<ExtensionNet["fetch"]>, authorizeWithoutAlias?: () => Promise<void>]
+    ...args: [
+      ...Parameters<ExtensionNet["fetch"]>,
+      authorizeWithoutAlias?: () => Promise<void>,
+      credential?: KernelNetCredential,
+    ]
   ): Promise<Response>;
 };
+
+const AUTH_HEADERS = new Set([
+  "authorization",
+  "proxy-authorization",
+  "www-authenticate",
+  "proxy-authenticate",
+  "cookie",
+  "cookie2",
+  "set-cookie",
+  "set-cookie2",
+]);
+
+function sanitizeCredentialedResponse(response: Response, value: string): Response {
+  const headers = new Headers();
+  for (const [name, header] of response.headers) {
+    if (!AUTH_HEADERS.has(name) && !name.includes(value.toLowerCase()) && !header.includes(value)) {
+      headers.append(name, header);
+    }
+  }
+  return new Response(response.body, { status: response.status, headers });
+}
 
 export type PrivateEndpointRefusal = "unavailable" | "ungranted" | "unconfirmed" | "revoked";
 
@@ -120,7 +151,10 @@ export function createExtensionNet(
   },
 ): KernelExtensionNet {
   return {
-    async fetch(url, init, opts, authorizeWithoutAlias) {
+    async fetch(url, init, opts, authorizeWithoutAlias, credential) {
+      if (opts?.secretRef !== undefined && credential === undefined) {
+        throw new Error("The request secret reference is unavailable");
+      }
       const orgId = opts?.orgId;
       const cfg = deps.config.get();
       const net = cfg.net;
@@ -190,6 +224,49 @@ export function createExtensionNet(
             },
         ...(privateEndpoint !== undefined && { privateEndpoint }),
       };
+      if (credential !== undefined) {
+        const target = new URL(url);
+        const headers = new Headers(init?.headers);
+        if (
+          orgId === undefined ||
+          target.protocol !== "https:" ||
+          target.origin !== credential.origin ||
+          target.username !== "" ||
+          target.password !== "" ||
+          ["host", "forwarded", "x-forwarded-host", ...AUTH_HEADERS].some((name) =>
+            headers.has(name),
+          )
+        ) {
+          throw new Error("The request secret reference is unavailable");
+        }
+        try {
+          signal.throwIfAborted();
+          const resolved = await credential.resolve();
+          signal = AbortSignal.any([signal, resolved.signal]);
+          signal.throwIfAborted();
+          const value = resolved.value;
+          if (value.length > 4096 || !/^[A-Za-z0-9._~+/-]+=*$/.test(value)) {
+            throw new Error("The request credential is invalid");
+          }
+          headers.set("authorization", `Bearer ${value}`);
+          const response = await safeFetch(url, { ...init, headers, signal }, policy, {
+            ...deps.seams,
+            redirects: "refuse",
+          });
+          return sanitizeCredentialedResponse(response, value);
+        } catch (e) {
+          if (e instanceof NetDeniedError) {
+            const host = normalizeHost(target.hostname);
+            throw refusal(
+              new NetDeniedError(e.code, host, "The credentialed request was refused.", e.status),
+              orgId,
+              match?.alias,
+            );
+          }
+          // Transport errors may contain outgoing header values or arbitrary upstream text.
+          throw new Error("The credentialed request failed.");
+        }
+      }
       try {
         return await safeFetch(url, { ...init, signal }, policy, {
           redirects: init?.redirect === "manual" ? "return" : "refuse",

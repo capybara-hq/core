@@ -620,6 +620,10 @@ describe("versioned permission catalog", () => {
     );
     const permissions = {
       secrets: true,
+      secretReferences: [
+        { name: "token", origin: "https://vendor.example", use: "bearer", purpose },
+      ],
+      secretsRawRead: [{ name: "token", scope: "org", purpose }],
       storage: true,
       kv: true,
       lock: true,

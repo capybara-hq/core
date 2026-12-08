@@ -6,6 +6,9 @@ import {
   type ExtensionPermissions,
   type HttpAccess,
   type PermissionPurpose,
+  type SecretRawReadDeclaration,
+  type SecretReferenceDeclaration,
+  secretReferenceKey,
   staticManifestOf,
   staticPermissionDeclarations,
 } from "@capybara-hq/plugin-sdk";
@@ -52,6 +55,8 @@ export interface PermissionSet {
   purposes?: Record<string, PermissionPurpose>;
   permissions: {
     secrets: boolean;
+    secretReferences?: SecretReferenceDeclaration[];
+    secretsRawRead?: SecretRawReadDeclaration[];
     storage: boolean;
     kv?: true;
     lock?: true;
@@ -264,6 +269,14 @@ export function buildPermissionSet(input: {
     ...(input.purposes?.size && { purposes: Object.fromEntries(input.purposes) }),
     permissions: {
       secrets: p.secrets === true,
+      ...(p.secretReferences?.length && {
+        secretReferences: [...p.secretReferences].sort((a, b) =>
+          cmp(secretReferenceKey(a.name, a), secretReferenceKey(b.name, b)),
+        ),
+      }),
+      ...(p.secretsRawRead?.length && {
+        secretsRawRead: [...p.secretsRawRead].sort((a, b) => cmp(a.name, b.name)),
+      }),
       storage: p.storage === true,
       ...(p.kv && { kv: true as const }),
       ...(p.lock && { lock: true as const }),

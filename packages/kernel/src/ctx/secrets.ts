@@ -1,8 +1,14 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
-import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
+import {
+  type ExtensionContext,
+  SECRET_RAW_READ_KEY_PREFIX,
+  type SecretReferenceUse,
+  secretReferenceKey,
+} from "@capybara-hq/plugin-sdk";
 import { type Kysely, sql } from "kysely";
 import { extensionLoginName } from "../db/extension-login-name.js";
 import type { KernelDb } from "../infra/database/kernel-db.js";
+import { currentScope } from "../infra/database/org-scope.js";
 import type { TransactionHost } from "../infra/database/transaction-host.js";
 import { assertNamespace } from "./namespace.js";
 
@@ -133,7 +139,7 @@ async function loadDek(db: AnyDb, keyring: Keyring, orgId: string, create: boole
 }
 
 /** 内核视角的 secrets：在 `ctx.secrets` 之上多一个 `delete`（插件契约不暴露）。 */
-export type KernelSecrets = ExtensionContext["secrets"] & {
+export type KernelSecrets = Pick<ExtensionContext["secrets"], "get" | "set"> & {
   /** 删除一个值；不存在时无操作。 */
   delete(orgId: string, key: string): Promise<void>;
 };
@@ -188,6 +194,49 @@ export function createSecrets(db: AnyDb, keyring: Keyring, namespace: string): K
     },
   };
 }
+
+/** Only the host holds this adapter. The encrypted store itself has no enumeration API. */
+export function createScopedSecrets(options: {
+  namespace: string;
+  store: Pick<KernelSecrets, "get" | "set">;
+  keys: ReadonlySet<string>;
+  authorize(key: string): Promise<AbortSignal>;
+  refuse(key: string): never;
+}) {
+  const check = async (orgId: string, key: string) => {
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== orgId || !options.keys.has(key)) {
+      return options.refuse(key);
+    }
+    const signal = await options.authorize(key);
+    signal.throwIfAborted();
+    return signal;
+  };
+  return {
+    namespace: options.namespace,
+    checkReference(orgId: string, name: string, use: SecretReferenceUse) {
+      return check(orgId, secretReferenceKey(name, use));
+    },
+    async readReference(orgId: string, name: string, use: SecretReferenceUse) {
+      await check(orgId, secretReferenceKey(name, use));
+      return options.store.get(orgId, name);
+    },
+    async write(orgId: string, name: string, value: string) {
+      await check(orgId, "permissions.secrets");
+      return options.store.set(orgId, name, value);
+    },
+    async readRaw(orgId: string, name: string) {
+      const key = `${SECRET_RAW_READ_KEY_PREFIX}${name}`;
+      const signal = await check(orgId, key);
+      const value = await options.store.get(orgId, name);
+      signal.throwIfAborted();
+      await check(orgId, key);
+      return value;
+    },
+  };
+}
+
+export type ScopedSecrets = ReturnType<typeof createScopedSecrets>;
 
 /** What {@link rewrapToCurrentMasterKey} rewrapped. */
 export interface RewrapResult {

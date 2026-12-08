@@ -72,6 +72,7 @@ export {
   sandboxRuntimeDirectoryOf,
 } from "./sandbox-write-denies.js";
 export * from "./secret.js";
+export * from "./secret-reference.js";
 export * from "./setup-check.js";
 export * from "./setup-guide.js";
 export {
