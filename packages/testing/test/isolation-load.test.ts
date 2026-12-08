@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { resolveCapacity } from "@capybara-hq/kernel";
 import { describe, expect, it } from "vitest";
 import {
@@ -6,7 +9,7 @@ import {
 } from "../src/isolation-load/admission-diagnostics.js";
 import type { Arm } from "../src/isolation-load/arm.js";
 import { parseCli } from "../src/isolation-load/cli.js";
-import { replicaCpuDiagnostics } from "../src/isolation-load/cpu-diagnostics.js";
+import { monitorRunnerCpu } from "../src/isolation-load/cpu-diagnostics.js";
 import { classify, type DriverResult, type Sample } from "../src/isolation-load/driver.js";
 import { probeIsolationProfile } from "../src/isolation-load/environment.js";
 import {
@@ -24,6 +27,7 @@ import {
   zipfSampler,
 } from "../src/isolation-load/load-model.js";
 import type { MonitorResult } from "../src/isolation-load/monitor.js";
+import { LoadProcessGroup } from "../src/isolation-load/process-group.js";
 import { D3_BUDGETS, defineProfile, parseDuration } from "../src/isolation-load/profile.js";
 import { ciProfile, fullProfile, profileNamed } from "../src/isolation-load/profiles/index.js";
 import {
@@ -38,6 +42,36 @@ import {
 import { checkSiblingRevocation } from "../src/isolation-load/revocation.js";
 import { assertRunnable, runIsolationLoad } from "../src/isolation-load/run.js";
 import { added, percentile, summarize } from "../src/isolation-load/stats.js";
+
+describe("isolation load child processes", () => {
+  it("reports an upstream process and propagates its unexpected exit", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "load-processes-"));
+    const group = new LoadProcessGroup();
+    try {
+      const upstream = await group.start("upstream", dir, { role: "upstream" });
+      expect(upstream.pid).not.toBe(process.pid);
+      const urls = upstream.ready;
+      expect(urls.mcp).toMatch(/^http:/);
+      await upstream.request("phase", { phase: "steady-a" });
+      const measured = await upstream.request("phase", { phase: null });
+      expect(measured).toMatchObject({ pid: upstream.pid, phase: "steady-a" });
+      expect(measured?.eventLoopDelayMs).toHaveProperty("p99");
+      const sibling = await group.start("sibling-upstream", dir, { role: "upstream" });
+      process.kill(upstream.pid, "SIGKILL");
+      await group.failed;
+      expect(group.signal.reason).toEqual(
+        expect.objectContaining({
+          message: expect.stringContaining(`upstream (PID ${upstream.pid})`),
+        }),
+      );
+      await group.close();
+      expect(() => process.kill(sibling.pid, 0)).toThrow();
+    } finally {
+      await group.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("load model (isolation capacity spec §1)", () => {
   it.each([
@@ -291,34 +325,12 @@ function arm(kind: "control" | "isolated", extra: number, failures = 0) {
 }
 
 describe("admission diagnostics", () => {
-  it("attributes async callback CPU to its replica during the measurement window", async () => {
-    let threadUsec = 0;
-    const cpu = replicaCpuDiagnostics(2, () => ({ user: threadUsec, system: 0 }));
-    const finish = cpu.start();
-    try {
-      await Promise.all(
-        [0, 1].map((replica) =>
-          cpu.run(
-            replica,
-            () =>
-              new Promise<void>((resolve) => {
-                setImmediate(() => {
-                  threadUsec += 1_000;
-                  resolve();
-                });
-              }),
-          ),
-        ),
-      );
-      const result = finish();
-      const oneMillisecondOfCpu = 1 / result.durationMs;
-      expect(result.replicaThreadCores).toHaveLength(2);
-      expect(result.replicaThreadCores[0]).toBeCloseTo(oneMillisecondOfCpu, 10);
-      expect(result.replicaThreadCores[1]).toBeCloseTo(oneMillisecondOfCpu, 10);
-      expect(result.runner.logicalCpus).toBeGreaterThan(0);
-    } finally {
-      cpu.close();
-    }
+  it("samples runner load at both ends of the heavy phase", () => {
+    const finish = monitorRunnerCpu();
+    const result = finish();
+    expect(result.logicalCpus).toBeGreaterThan(0);
+    expect(result.loadSamples).toBe(2);
+    expect(finish()).toBe(result);
   });
 
   it("separates the five timed stages while keeping the attribution on the loaded replica", () => {
@@ -443,8 +455,8 @@ describe("report", () => {
   it("checks both member admission stages and the isolation rise against the control", () => {
     const control = arm("control", 0);
     const isolated = arm("isolated", 1);
-    control.fairness.rise = 0.61;
-    isolated.fairness.rise = 0.81;
+    control.fairness.rise = 0.1;
+    isolated.fairness.rise = 0.3;
     isolated.fairness.principalDeferrals = 10;
     const measured = summarize([1]);
     const stages = {
@@ -495,7 +507,7 @@ describe("report", () => {
     expect(checkFairness(isolated, control, 8).admission.pass).toBe(false);
     isolated.fairness.principalDeferrals = 10;
     replica.member.laneAdmissionMs = summarize([12.01]);
-    isolated.fairness.rise = 0.811;
+    isolated.fairness.rise = 0.301;
     expect(checkFairness(isolated, control, 8)).toMatchObject({
       admission: { pass: false, replicas: [{ reservationToSend: { pass: false } }] },
       comparison: { riseDifferencePercentagePoints: 20.1, pass: false },
@@ -506,10 +518,10 @@ describe("report", () => {
     ).toMatchObject({ increaseMs: null, pass: false });
   });
 
-  it("marks the absolute fairness budget invalid when the control rise exceeds 20%", () => {
+  it("invalidates the relative fairness result when the control rise exceeds 20%", () => {
     const control = arm("control", 0);
     const isolated = arm("isolated", 1);
-    isolated.fairness.rise = 0.5;
+    isolated.fairness.rise = 0.25;
     isolated.fairness.principalDeferrals = 10;
     const budget = () =>
       evaluateBudgets({
@@ -521,11 +533,15 @@ describe("report", () => {
       }).find(({ id }) => id === "heavy-principal");
 
     control.fairness.rise = 0.2;
-    expect(budget()).toMatchObject({ status: "MISS", value: 0.5 });
+    expect(budget()).toMatchObject({ status: "PASS", value: 5 });
     control.fairness.rise = 0.201;
-    expect(budget()).toMatchObject({ status: "invalid: host/harness saturated", value: 0.5 });
+    expect(budget()).toMatchObject({ status: "invalid: host/harness saturated", value: 4.9 });
+    expect(checkFairness(isolated, control, 8).comparison).toMatchObject({
+      saturated: true,
+      pass: false,
+    });
     isolated.fairness.principalDeferrals = 0;
-    expect(budget()).toMatchObject({ status: "invalid: host/harness saturated", value: 0.5 });
+    expect(budget()).toMatchObject({ status: "invalid: host/harness saturated", value: 4.9 });
   });
 
   it("renders the budget table and says why a run was skipped", () => {

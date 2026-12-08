@@ -66,7 +66,7 @@ export async function checkSiblingRevocation(opts: {
   const { arm } = opts;
   const readEpoch = opts.readEpoch ?? readGrantEpoch;
   if (arm.replicas.length < 2) return { status: "skipped", reason: "needs two replicas" };
-  arm.dropHints(1);
+  await arm.dropHints(1);
   try {
     await opts.probe(1);
   } catch (error) {

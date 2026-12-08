@@ -6,11 +6,9 @@ import { fileURLToPath } from "node:url";
 import { GenericContainer, type StartedTestContainer, TestContainers, Wait } from "testcontainers";
 import { startPostgresContainer, startRedisContainer, type TestContainer } from "../containers.js";
 import { TSX_LOADER } from "../dual-replica.js";
-import { type FakeChannelServer, startFakeChannelServer } from "../fake-channel.js";
-import { type FakeMcpServer, startFakeMcpServer } from "../fake-mcp-server.js";
-import { type FakeModelServer, startFakeModelServer } from "../fake-model-server.js";
 import { packFixture } from "../fixtures.js";
 import type { IsolationProfile } from "./environment.js";
+import { LoadProcessGroup, type LoadWorker } from "./process-group.js";
 
 /** The fixture plugins of the three workloads (`fixtures/extensions/isolation-load-*`). */
 export const WORKLOADS = {
@@ -38,9 +36,11 @@ export interface IsolationStack {
 export interface Infra {
   pgAdminUrl: string;
   redisUrl: string;
-  model: FakeModelServer;
-  channel: FakeChannelServer;
-  mcp: FakeMcpServer;
+  model: { url: string };
+  channel: { url: string };
+  mcp: { url: string };
+  processes: LoadProcessGroup;
+  upstream: LoadWorker<{ role: "upstream" }>;
   isolation?: IsolationStack;
   stop(): Promise<void>;
 }
@@ -126,8 +126,10 @@ export async function startInfra(opts: {
   workDir: string;
   isolation?: IsolationProfile | undefined;
 }): Promise<Infra> {
+  const processes = new LoadProcessGroup();
   const stops: (() => Promise<unknown>)[] = [];
   const stop = async () => {
+    await processes.close();
     for (const fn of stops.reverse()) await fn().catch(() => {});
   };
   try {
@@ -137,67 +139,35 @@ export async function startInfra(opts: {
       socketDir = await mkdtemp("/tmp/cil-pg-");
       await chmod(socketDir, 0o777);
     }
-    const [pg, redis] = await Promise.all([
-      startPostgresContainer({ tuned: true, ...(socketDir !== undefined && { socketDir }) }),
-      startRedisContainer(),
-    ]);
-    stops.push(
-      () => pg.stop(),
-      () => redis.stop(),
-    );
-    const model = await startFakeModelServer((req) => {
-      const body = req.body as { deltas?: unknown; intervalMs?: unknown } | undefined;
-      if (req.path !== "/stream" || typeof body?.deltas !== "number") {
-        return { status: 404, json: { error: "unknown route" } };
-      }
-      return {
-        status: 200,
-        sse: Array.from({ length: body.deltas }, (_, index) => ({
-          data: JSON.stringify({ index, delta: "token" }),
-        })),
-        intervalMs: typeof body.intervalMs === "number" ? body.intervalMs : 0,
-      };
-    });
-    stops.push(() => model.stop());
-    const channel = await startFakeChannelServer();
-    stops.push(() => channel.stop());
-    const mcp = await startFakeMcpServer({
-      tools: [
-        {
-          name: "lookup",
-          description: "Look a key up.",
-          inputSchema: { type: "object", properties: { key: { type: "string" } } },
-          handler: async (info) => {
-            const key = String(info.args.key);
-            // Keep heavy requests in flight long enough to overlap after staggered preflights.
-            if (key.startsWith("heavy-")) await new Promise((resolve) => setTimeout(resolve, 25));
-            return { content: [{ type: "text", text: `value-of-${key}` }] };
-          },
+    const [pg, redis] = await Promise.allSettled([
+      startPostgresContainer({ tuned: true, ...(socketDir !== undefined && { socketDir }) }).then(
+        (box) => {
+          stops.push(() => box.stop());
+          return box;
         },
-      ],
-    });
-    stops.push(() => mcp.stop());
-    // The fake servers keep every request for assertions; a load run does not need them.
-    const trim = setInterval(() => {
-      model.requests.length = 0;
-      mcp.calls.length = 0;
-      mcp.requests.length = 0;
-      channel.sent.length = 0;
-      channel.updated.length = 0;
-    }, 5_000);
-    trim.unref();
-    stops.push(async () => clearInterval(trim));
+      ),
+      startRedisContainer().then((box) => {
+        stops.push(() => box.stop());
+        return box;
+      }),
+    ]);
+    if (pg.status === "rejected") throw pg.reason;
+    if (redis.status === "rejected") throw redis.reason;
+    const upstream = await processes.start("upstream", opts.workDir, { role: "upstream" });
+    const { model, channel, mcp } = upstream.ready;
 
     let isolation: IsolationStack | undefined;
     if (opts.isolation && socketDir) {
       isolation = await startIsolation(opts.isolation, socketDir, opts.workDir, stops);
     }
     return {
-      pgAdminUrl: pg.url,
-      redisUrl: redis.url,
-      model,
-      channel,
-      mcp,
+      pgAdminUrl: pg.value.url,
+      redisUrl: redis.value.url,
+      model: { url: model },
+      channel: { url: channel },
+      mcp: { url: mcp },
+      upstream,
+      processes,
       ...(isolation && { isolation }),
       stop,
     };

@@ -42,11 +42,8 @@ export function startMonitor(opts: {
   /** Reads the isolated host's metrics (absent: none are sampled). */
   hostMetrics?: { collect(): Promise<MetricPoint[]> } | undefined;
   intervalMs?: number;
-}): { stop(): Promise<MonitorResult> } {
+}): { stop(kernel: MonitorResult["kernel"]): Promise<MonitorResult> } {
   const interval = opts.intervalMs ?? 1_000;
-  const cpuStart = process.cpuUsage();
-  const wallStart = now();
-  const rss: number[] = [];
   const backends: number[] = [];
   const peakByLogin: Record<string, number> = {};
   const counts: number[] = [];
@@ -56,12 +53,16 @@ export function startMonitor(opts: {
   const laneCpu: LaneCpuSample[] = [];
   const sampleLaneCpu = opts.engineSocket ? createLaneCpuSampler(opts.engineSocket) : undefined;
   const previousCpu = new Map<string, { at: number; usage: number }>();
-  const client = new pg.Client({ connectionString: opts.adminUrl });
+  const client = new pg.Client({
+    connectionString: opts.adminUrl,
+    connectionTimeoutMillis: 5_000,
+    query_timeout: 5_000,
+  });
   const connected = client.connect().then(
     () => true,
     () => false,
   );
-  let busy = false;
+  let sampling: Promise<void> | undefined;
 
   const sampleEngine = async (socket: string) => {
     const list = await engineGet(socket, `/containers/json?filters=${SANDBOX_FILTER}`);
@@ -99,10 +100,7 @@ export function startMonitor(opts: {
   };
 
   const tick = async () => {
-    if (busy) return;
-    busy = true;
     try {
-      rss.push(process.memoryUsage().rss);
       await sampleHost();
       if (await connected) {
         const rows = await client.query<{ login: string; n: number }>(
@@ -119,30 +117,27 @@ export function startMonitor(opts: {
       if (opts.engineSocket) await sampleEngine(opts.engineSocket);
     } catch {
       // One failed sample leaves a gap; the next tick samples again.
-    } finally {
-      busy = false;
     }
   };
-  const timer = setInterval(() => void tick(), interval);
-  void tick();
+  const sample = () => {
+    sampling ??= tick().finally(() => {
+      sampling = undefined;
+    });
+  };
+  const timer = setInterval(sample, interval);
+  sample();
 
   const mean = (values: number[]) =>
     values.length === 0 ? 0 : values.reduce((sum, value) => sum + value, 0) / values.length;
   const peak = (values: number[]) => values.reduce((max, value) => Math.max(max, value), 0);
 
   return {
-    async stop() {
+    async stop(kernel) {
       clearInterval(timer);
-      await sampleHost().catch(() => {});
-      const cpuUsed = process.cpuUsage(cpuStart);
-      const elapsed = Math.max(1, now() - wallStart);
+      await sampling;
       await client.end().catch(() => {});
       return {
-        kernel: {
-          cpuCores: (cpuUsed.user + cpuUsed.system) / 1000 / elapsed,
-          rssPeakBytes: peak(rss),
-          rssMeanBytes: mean(rss),
-        },
+        kernel,
         postgres: { peakBackends: peak(backends), meanBackends: mean(backends), peakByLogin },
         ...(opts.engineSocket && {
           sandboxes: {

@@ -36,6 +36,22 @@ usage error. Budget misses are advisory (ruled 2026-12-04). The self-test is
 `CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1` (set in CI) a missing isolation profile fails it with the
 probe's reason instead of skipping.
 
+The driver runs in the parent. Every arm starts each kernel replica in its own Node process.
+One more Node process serves the fake model, channel and MCP endpoints for both arms. Each process
+records phase CPU and event-loop delay in its own clocks. `report.json` and `report.md` include the
+driver, upstream and replica PIDs and the warmup, baseline and heavy phase measurements.
+Kernel resource totals cover the replicas.
+
+The sample's member latency starts after receipt in the replica and ends when its handler settles,
+using the replica's monotonic clock. Dispatch and first delta use the same-host wall-clock stamp
+at replica acceptance and the fixture's own stamps. The driver records separate send and receive
+timestamps and a round trip for IPC diagnostics and traffic classification. The IPC round trip
+is outside the fairness budgets. Replica-local durations remain valid for later multi-host use.
+
+A child exit, IPC failure or timeout fails the harness. Shutdown operates on owned child handles,
+and every child can clean itself up if its IPC parent is gone. Logs are keyed by process role,
+arm and replica.
+
 ## Requirements
 
 Docker for the PostgreSQL, Valkey and HAProxy containers, and for the isolated arm the isolation
@@ -63,7 +79,7 @@ of it, as production does. It runs from a core checkout only.
   `ctx.db` and one MCP `tools/call` through `ctx.net`). Model providers and channels cannot run
   isolated on this base, because their contracts have no codec yet. The tools carry their traffic
   until the codec tasks land.
-- **Arms:** `replicas` kernel applications in the harness process per arm, one org with the
+- **Arms:** `replicas` kernel applications in separate processes per arm, one org with the
   fixtures switched on through the org admin route, and the fake servers' loopback origins seeded
   as org network allowances. The control arm loads the fixture sources in process. The isolated
   arm declares the packed archives in `extensions`, without fixture trust and with
@@ -89,29 +105,29 @@ summary). Added overhead is the isolated percentile minus the in-process percent
 | --- | --- |
 | Added warm p50/p95/p99 | Successful warm member connector calls, by arm (`overhead.warm`). Model and channel too, under `overhead.byWorkload` |
 | Added cold-grant p50/p95/p99 | The cold probe bursts (`overhead.cold`) |
-| Dispatch | Issue to the fixture handler's first line, in both arms. The sandbox shares the host's wall clock, so this covers grant check, admission wait, lane start and transport; the report subtracts the arms |
+| Dispatch | Replica acceptance to the fixture handler's first line, in both arms. The sandbox shares the host's wall clock, so this covers grant check, admission wait, lane start and transport; the report subtracts the arms |
 | Queue time | `capybara.isolation.queue_seconds`: admission wait for a serving lane, plus `call_overhead_seconds` (kernel-side time before the frame reaches the lane, warm and cold) |
 | Saturation | `capybara.isolation.lanes` (by state) and `lane_utilization` per plugin, sampled every second |
 | Cold-wait ratio | `capybara.isolation.cold_wait` over calls admitted to a serving lane |
 | Lane starts | `capybara.isolation.lane_starts` by reason and `lane_start_seconds` (admission to `initialize` returning), with lane exits (`lane_exits`) and failed starts (`lane_start_failures`) by reason, from the arm's start (warm-up included, where lanes start) to the end of the steady window |
 | Rejections | `capybara.isolation.rejections` by reason (`queue_full`, `deadline`, `call_limit`, `preflight_limit`, `crash_backoff`; a lane's refused broker callbacks: `callback_budget`, `callback_limit`); the failed calls by error code as the harness saw them are listed too |
-| Resources | Harness process CPU and RSS (both replicas, driver and fake servers), PostgreSQL backends of the arm's database by login, and sandbox count, memory and CPU from the Engine |
+| Resources | Kernel replica CPU and RSS, per-process CPU and event-loop delay (driver, fake upstream and each replica), PostgreSQL backends of the arm's database by login, and sandbox count, memory and CPU from the Engine |
 | Revocation | See below |
 
 Queue time, saturation, lane starts, cold-wait and rejections come from the isolated host's own §7
-metrics. The arms' replicas run in the harness process, so the harness installs an in-memory
-OpenTelemetry reader as the global meter provider before any kernel starts and samples it every
-second (`host-metrics.ts`): counters and histograms are the difference across the steady window,
+metrics. Each replica process installs an in-memory OpenTelemetry reader as its global meter
+provider before kernel startup. The driver collects each reader's metrics every second (`host-metrics.ts`): counters and histograms are the difference across the steady window,
 gauges the samples inside it, summed over the arm's replicas; histogram percentiles are bucket
 upper bounds. Added overhead stays a harness measurement, because it compares the two arms. The
 report says so under "How this was measured".
 
 Budgets (D3): warm p95 ≤ 5 ms and p99 ≤ 10 ms, cold p95 ≤ 20 ms and p99 ≤ 40 ms, zero rejections,
-the heavy principal raising other members' p95 by at most 20%, revocation on the sibling replica
-within 5 s. The absolute fairness budget is marked `invalid: host/harness saturated` when the in-process
-control rise exceeds 20%. The report still includes both arms' end-to-end p95 and rise. Also reported: cold-wait ≤ 0.1%, lane start p95 ≤ 1.5 s
-and p99 ≤ 3 s, model time to first delta ≤ 10 ms added and throughput loss ≤ 5%. All other
-budgets get PASS, MISS or SKIPPED with a note.
+and revocation on the sibling replica within 5 s. The shared-runner fairness budget compares
+the isolated and control rises in member p95 with a limit of 20 percentage points.
+It is marked `invalid: host/harness saturated` when control rises by more than 20%. Each arm's
+rise is shown overall and per replica, alongside the count of heavy calls on each replica.
+Also reported are the cold-wait ratio (≤ 0.1%), lane start p95 (≤ 1.5 s) and p99 (≤ 3 s),
+added model time to first delta (≤ 10 ms) and throughput loss (≤ 5%).
 
 ### Sibling-replica revocation
 
@@ -141,8 +157,10 @@ Profiles are data (`profile.ts` validates them with zod), in `profiles/`:
   workflow (4.1f) come with those tasks.
 
 The fairness report includes baseline and loaded member admission and dispatch timings on the
-replica carrying the heavy connector calls. It also records child-reported PostgreSQL acquisition
-time by lane as untrusted telemetry and separates the host's direct and queued admission histograms. Linux runners with a readable
+replica carrying the heavy connector calls. The replica timestamps preflight, queue entry,
+reservation, sandbox request send and handler completion. The fixture timestamps its own handler
+start and finish, using the same host's clock as the replica. The report also records
+child-reported PostgreSQL acquisition time by lane as untrusted telemetry and separates the host's direct and queued admission histograms. Linux runners with a readable
 cgroup v2 collect each sandbox lane's CPU use and throttled periods. These diagnostics leave the
 end-to-end member p95 calculation and the offered workload unchanged.
 
