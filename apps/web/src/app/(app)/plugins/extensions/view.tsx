@@ -4,6 +4,7 @@ import {
   CellTitle,
   type Column,
   DataTable,
+  initialOf,
   ListPage,
   Text,
   versionLabel,
@@ -62,7 +63,12 @@ function Extensions({ orgId, manage }: { orgId: string; manage: boolean }) {
       header: t("title"),
       compact: "title",
       cell: ({ ext, label }) => (
-        <CellTitle title={label} image={ext.icon ?? null} description={versionLabel(ext.version)} />
+        <CellTitle
+          title={label}
+          initial={initialOf(label)}
+          image={ext.icon ?? null}
+          description={versionLabel(ext.version)}
+        />
       ),
     },
     {

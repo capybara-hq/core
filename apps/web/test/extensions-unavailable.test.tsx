@@ -106,10 +106,10 @@ describe("plugin icons (maintainer decision 2026-11-08)", () => {
       "GET /api/v1/auth/sources": () => json(200, { sources: [] }),
     });
 
-  it("a deployment extension's row draws the plugin's icon; a row without one its initial", async () => {
-    resetNavigation("/plugins");
+  it("the scoped inventory shows each extension’s icon or initial", async () => {
+    resetNavigation("/plugins/extensions");
     routes();
-    await renderRouteWithCache("/plugins", lastStubRoutes(), {
+    await renderRouteWithCache("/plugins/extensions", lastStubRoutes(), {
       locale: "en",
       me: as("admin", false),
     });

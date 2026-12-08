@@ -162,19 +162,15 @@ describe("reorder", () => {
   });
 });
 
-beforeEach(() => resetNavigation("/settings/appearance"));
+const FILE_PREVIEWS = "/capabilities/file-previews";
+
+beforeEach(() => resetNavigation(FILE_PREVIEWS));
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
 
-// Workspace nav decision 2026-12-05: file previewers live on Org settings › Appearance, not on /plugins
-const appearanceRoutes = (items: OrgFilePreviewer[]) => ({
-  [`GET ${BASE}/themes`]: () =>
-    json(200, { themes: [], resolved: null, org: { id: null, personal: "allowed" } }),
-  [`GET ${BASE}/components`]: () => json(200, { components: [] }),
-  "GET /api/v1/platform/theme": () => json(200, { theme: null }),
-  [`GET ${BASE}/ui/arrangement`]: () => json(200, { slots: [] }),
+const previewRoutes = (items: OrgFilePreviewer[]) => ({
   [`GET ${BASE}/file-previewers`]: () => json(200, { items }),
 });
 const member = {
@@ -183,17 +179,17 @@ const member = {
   memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "member" as const }],
 };
 
-describe("org file previewers section on 组织设置 › 外观", () => {
+describe("org file previewers", () => {
   it.each(["zh", "en"] as const)("moves and disables previewers with PUT (%s)", async (locale) => {
     const m = (locale === "zh" ? zh : en).filePreviewers;
     const calls = stubApi({
-      ...appearanceRoutes([P("a", 0), P("b", 1)]),
+      ...previewRoutes([P("a", 0), P("b", 1)]),
       [`PUT ${BASE}/file-previewers`]: (c) => {
         const items = (bodyOf(c) as { items: { id: string; disabled: boolean }[] }).items;
         return json(200, { items: items.map((i, n) => P(i.id, n, i.disabled)) });
       },
     });
-    await renderRouteWithCache("/settings/appearance", lastStubRoutes(), { locale });
+    await renderRouteWithCache(FILE_PREVIEWS, lastStubRoutes(), { locale });
     const section = await screen.findByRole("region", { name: m.title });
     const user = userEvent.setup();
     await user.click(
@@ -224,8 +220,8 @@ describe("org file previewers section on 组织设置 › 外观", () => {
   });
 
   it("a member reads the order and each state, without a switch or a move", async () => {
-    stubApi(appearanceRoutes([P("a", 0), P("b", 1, true)]));
-    await renderRouteWithCache("/settings/appearance", lastStubRoutes(), {
+    stubApi(previewRoutes([P("a", 0), P("b", 1, true)]));
+    await renderRouteWithCache(FILE_PREVIEWS, lastStubRoutes(), {
       locale: "en",
       me: member,
     });
@@ -243,11 +239,35 @@ describe("org file previewers section on 组织设置 › 外观", () => {
     expect(within(section).queryByRole("button")).toBeNull();
   });
 
-  it("is hidden when no enabled extension provides a previewer", async () => {
-    stubApi(appearanceRoutes([]));
-    await renderRouteWithCache("/settings/appearance", lastStubRoutes(), { locale: "en" });
-    await screen.findByRole("heading", { name: en.appearance.title, level: 1 });
-    expect(screen.queryByRole("region", { name: en.filePreviewers.title })).toBeNull();
+  it("explains when no enabled extension provides a previewer", async () => {
+    stubApi(previewRoutes([]));
+    await renderRouteWithCache(FILE_PREVIEWS, lastStubRoutes(), { locale: "en" });
+    expect(await screen.findByText(en.filePreviewers.none)).toBeTruthy();
+    expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("the previous Appearance anchor links to the canonical file preview controls", async () => {
+    const path = "/settings/appearance#file-previewers";
+    resetNavigation(path);
+    const routes = {
+      [`GET ${BASE}/themes`]: () =>
+        json(200, { themes: [], resolved: null, org: { id: null, personal: "allowed" } }),
+      [`GET ${BASE}/components`]: () => json(200, { components: [] }),
+      "GET /api/v1/platform/theme": () => json(200, { theme: null }),
+      [`GET ${BASE}/ui/arrangement`]: () => json(200, { slots: [] }),
+    };
+    const browser = stubApi(routes);
+    const { calls } = await renderRouteWithCache(path, routes, { me: member });
+    const anchor = document.getElementById("file-previewers");
+    expect(anchor).not.toBeNull();
+    expect(
+      within(anchor as HTMLElement)
+        .getByRole("link", { name: en.filePreviewers.open })
+        .getAttribute("href"),
+    ).toBe(FILE_PREVIEWS);
+    expect([...calls, ...browser].some((call) => call.url.endsWith("/file-previewers"))).toBe(
+      false,
+    );
   });
 
   it("/plugins no longer carries it", async () => {
