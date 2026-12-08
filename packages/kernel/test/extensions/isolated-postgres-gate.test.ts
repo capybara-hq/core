@@ -618,13 +618,20 @@ it("never recovers without a credential source (single mode)", async () => {
   ).toThrow();
 });
 
-it("bounds live connections to the child lane", async () => {
+it("bounds the child lane to two upstream sessions and two waiting sockets", async () => {
   const sessions = await Promise.all([child(gate.issueToken()), child(gate.issueToken())]);
   expect(sessions.map(({ outcome }) => outcome)).toEqual(["ready", "ready"]);
-  const third = createConnection(gate.socket);
-  third.on("error", () => {});
-  await once(third, "close");
-  expect(activeUpstream.size).toBe(2);
+  const waiting = [createConnection(gate.socket), createConnection(gate.socket)];
+  try {
+    await Promise.all(waiting.map((socket) => once(socket, "connect")));
+    const excess = createConnection(gate.socket);
+    excess.on("error", () => {});
+    await new Promise<void>((resolve) => excess.once("close", () => resolve()));
+    expect(activeUpstream.size).toBe(2);
+    expect(waiting.every((socket) => !socket.destroyed)).toBe(true);
+  } finally {
+    for (const socket of waiting) socket.destroy();
+  }
 });
 
 it("warns once per reason per window and reports the suppressed count with the next line", () => {

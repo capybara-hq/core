@@ -11,6 +11,7 @@ import { chmod, lstat, realpath, rm } from "node:fs/promises";
 import { createConnection, createServer, type Socket } from "node:net";
 import { basename, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
+import { ISOLATED_PG_POOL_LIFETIME_SECONDS } from "./postgres-lifetime.js";
 
 const pbkdf2 = promisify(pbkdf2Callback);
 
@@ -19,7 +20,9 @@ const MAX_CONNECTIONS = 2;
 /** From accepting the child's connection to relaying: its startup, its token and the upstream login. */
 const AUTH_MS = 5_000;
 const IDLE_MS = 15_000;
-const MAX_AGE_MS = 60_000;
+// The pool stops reusing an aged client. The gate still closes a peer that never drains.
+const MAX_DRAIN_MS = 60_000;
+const MAX_AGE_MS = AUTH_MS + ISOLATED_PG_POOL_LIFETIME_SECONDS * 1_000 + MAX_DRAIN_MS;
 const CANCEL_MS = 1_000;
 const POSTGRES_VERSION = 196608;
 /** Gate tokens: unused ones expire, and a lane holds only a few at a time. */
@@ -703,21 +706,58 @@ function forwardSession(
 export async function startPostgresGate(options: PostgresGateOptions): Promise<PostgresGate> {
   let socket: string | undefined;
   const sessions = new Set<CloseSession>();
+  const waiting = new Map<Socket, () => void>();
   const tokens = new GateTokens();
-  const server = createServer((client) => {
-    if (options.signal?.aborted || sessions.size >= MAX_CONNECTIONS) {
+  let stopping: Promise<void> | undefined;
+  const startSession = (client: Socket): void => {
+    const finish = forwardSession(client, options, tokens, () => {
+      sessions.delete(finish);
+      options.onSlots?.(sessions.size);
+      if (stopping || options.signal?.aborted) return;
+      for (const [socket, remove] of waiting) {
+        remove();
+        if (socket.destroyed) continue;
+        startSession(socket);
+        break;
+      }
+    });
+    sessions.add(finish);
+    options.onSlots?.(sessions.size);
+    client.resume();
+  };
+  const server = createServer({ pauseOnConnect: true }, (client) => {
+    if (stopping || options.signal?.aborted) {
       client.destroy();
       return;
     }
-    const close = forwardSession(client, options, tokens, () => {
-      sessions.delete(close);
-      options.onSlots?.(sessions.size);
-    });
-    sessions.add(close);
-    options.onSlots?.(sessions.size);
+    if (sessions.size < MAX_CONNECTIONS) {
+      startSession(client);
+      return;
+    }
+    if (waiting.size >= MAX_CONNECTIONS) {
+      client.destroy();
+      return;
+    }
+    // A pooled client can reconnect after its predecessor closed locally but before the gate
+    // has finished cancelling that backend. Park a bounded number of sockets without opening
+    // any upstream connection until a slot is released.
+    const drop = () => {
+      remove();
+      client.destroy();
+    };
+    const timer = setTimeout(drop, AUTH_MS);
+    timer.unref();
+    const remove = () => {
+      clearTimeout(timer);
+      waiting.delete(client);
+      client.off("close", drop);
+      client.off("error", drop);
+    };
+    waiting.set(client, remove);
+    client.once("close", drop);
+    client.once("error", drop);
   });
-  server.maxConnections = MAX_CONNECTIONS;
-  let stopping: Promise<void> | undefined;
+  server.maxConnections = 2 * MAX_CONNECTIONS;
   const abort = () => {
     void close().catch(() => undefined);
   };
@@ -725,6 +765,10 @@ export async function startPostgresGate(options: PostgresGateOptions): Promise<P
     stopping ??= (async () => {
       options.signal?.removeEventListener("abort", abort);
       tokens.clear();
+      for (const [socket, remove] of waiting) {
+        remove();
+        socket.destroy();
+      }
       const stopServer = new Promise<void>((resolve) => {
         if (server.listening) server.close(() => resolve());
         else resolve();

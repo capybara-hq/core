@@ -11,7 +11,7 @@ import {
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import pg from "pg";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import {
   createKeyring,
   generateExtensionDbPassword,
@@ -319,6 +319,173 @@ it("runs a transaction through the ctx.db handle that setup kept", async () => {
     await session.close();
   }
   await slotsAtMost(0);
+});
+
+it("drains aged pool clients after their transactions and opens a fresh client for a waiting invocation", async () => {
+  const pkg = join(root, "package-drain");
+  await mkdir(pkg);
+  await writeFile(
+    join(pkg, "index.mjs"),
+    `export default {
+      name: ${JSON.stringify(NAME)}, version: "1.0.0", sdk: "*", provides: [],
+      permissions: { tools: ["hold"] },
+      setup(ctx) {
+        ctx.tools.register({ name: "hold", description: "Hold a database connection", inputSchema: {} }, async (input) => {
+          return ctx.db.transaction().execute(async (tx) => {
+            const backend = await tx
+              .selectNoFrom((eb) => [eb.fn("pg_backend_pid").as("pid")])
+              .executeTakeFirstOrThrow();
+            if (input.lock !== undefined) {
+              await tx.selectNoFrom((eb) => [eb.fn("pg_advisory_xact_lock", [eb.val(input.lock)]).as("lock")])
+                .executeTakeFirstOrThrow();
+            }
+            return backend.pid;
+          });
+        });
+      },
+    };`,
+  );
+  const tokenInvocations: string[] = [];
+  const session = createChildSession(
+    pkg,
+    async (method, payload) => {
+      if (method !== "gate.token") throw new Error(`Unexpected broker call ${method}`);
+      if (!("invocation" in payload)) throw new Error("Expected a scoped gate token");
+      tokenInvocations.push(payload.invocation);
+      return gate.issueToken();
+    },
+    { postgresDir: childDir },
+  );
+  const orgId = randomUUID();
+  const configVersion = "fixture-config";
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    await session.handle(
+      "initialize",
+      {
+        entry: "index.mjs",
+        nonce: "lane-drain",
+        mode: "org",
+        orgId,
+        db: {
+          login: credential.login,
+          url: `postgresql://${credential.login}@localhost:5432/${database}?host=${encodeURIComponent(childDir)}`,
+        },
+        rls: "enforce",
+      },
+      signal,
+    );
+    await session.handle(
+      "config.prepare",
+      { orgId, version: configVersion, config: {}, retire: [] },
+      signal,
+    );
+    const invoke = (invocation: string, lock?: number) =>
+      session
+        .handle(
+          "invoke",
+          { callback: "tool:hold", invocation, args: [{ lock }, {}], configVersion },
+          signal,
+        )
+        .then(
+          (value) => value,
+          (error: unknown) => error,
+        );
+    let first: Promise<unknown> | undefined;
+    let second: Promise<unknown> | undefined;
+    let waiting: Promise<unknown> | undefined;
+    await admin.transaction().execute(async (tx) => {
+      await sql`select pg_advisory_xact_lock(1924), pg_advisory_xact_lock(1925)`.execute(tx);
+      first = invoke("first", 1924);
+      second = invoke("second", 1925);
+      let lockedBackends = 0;
+      for (let attempt = 0; attempt < 200 && lockedBackends !== 2; attempt++) {
+        const activity = await sql`
+          select pid from pg_stat_activity
+          where usename = ${credential.login} and wait_event_type = 'Lock'
+        `.execute(admin);
+        lockedBackends = activity.rows.length;
+      }
+      expect(lockedBackends).toBe(2);
+
+      // The gate used to close live queries at this point.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(slots).toBe(2);
+      waiting = invoke("waiting");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(tokenInvocations).toHaveLength(2);
+    });
+    const [firstPid, secondPid, waitingPid] = await Promise.all([first, second, waiting]);
+    expect(firstPid).toEqual(expect.any(Number));
+    expect(secondPid).toEqual(expect.any(Number));
+    expect(waitingPid).toEqual(expect.any(Number));
+    expect(waitingPid).not.toBe(firstPid);
+    expect(waitingPid).not.toBe(secondPid);
+    expect(tokenInvocations).toEqual([
+      expect.stringMatching(/first|second/),
+      expect.stringMatching(/first|second/),
+      "waiting",
+    ]);
+  } finally {
+    vi.useRealTimers();
+    await session.close();
+    await slotsAtMost(0);
+  }
+});
+
+it("closes waiting connections when the lane is revoked without admitting them upstream", async () => {
+  const lifetime = new AbortController();
+  const occupied: number[] = [];
+  const localGate = await startPostgresGate({
+    directory: root,
+    upstreamSocket: join(root, ".s.PGSQL.5432"),
+    login: credential.login,
+    database,
+    credential,
+    signal: lifetime.signal,
+    onSlots: (held) => occupied.push(held),
+  });
+  const sockets: Socket[] = [];
+  try {
+    for (let index = 0; index < 3; index++) {
+      const socket = createConnection(localGate.socket);
+      sockets.push(socket);
+      await new Promise<void>((resolve, reject) => {
+        socket.once("connect", resolve);
+        socket.once("error", reject);
+      });
+    }
+    expect(occupied).toEqual([1, 2]);
+    const closed = sockets.map(
+      (socket) => new Promise<void>((resolve) => socket.once("close", () => resolve())),
+    );
+    lifetime.abort();
+    await Promise.all(closed);
+    await localGate.close();
+    expect(occupied).toEqual([1, 2, 1, 0]);
+    expect(() => localGate.issueToken()).toThrow("closed");
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await localGate.close();
+  }
+});
+
+it("enforces a hard session age even when a client does not drain", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const client = childClient();
+  try {
+    await client.connect();
+    const ended = new Promise<void>((resolve) => client.once("end", resolve));
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect((await client.query("select 1 as alive")).rows).toEqual([{ alive: 1 }]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await ended;
+    await slotsAtMost(0);
+  } finally {
+    vi.useRealTimers();
+    await endAndRelease(client, 0);
+  }
 });
 
 it("keeps the lane working across a rotation: new logins use it, an open one finishes", async () => {
