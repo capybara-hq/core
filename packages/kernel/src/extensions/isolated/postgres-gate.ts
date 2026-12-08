@@ -24,7 +24,6 @@ const CANCEL_MS = 1_000;
 const POSTGRES_VERSION = 196608;
 /** Gate tokens: unused ones expire, and a lane holds only a few at a time. */
 const TOKEN_TTL_MS = 10_000;
-const MAX_TOKENS = MAX_CONNECTIONS * 2;
 const TOKEN_BYTES = 32;
 const MAX_PASSWORD_MESSAGE = 4 + 128;
 /** A backend message during the upstream login (ParameterStatus, notices, errors). */
@@ -147,6 +146,7 @@ export interface PostgresGateOptions {
   login: string;
   database: string;
   credential: GateCredentialSource;
+  experimentalConnections?: number;
   /** A refused upstream login, for the host's warning log (the reason only, never the secret). */
   onRefusal?: (reason: GateRefusal) => void;
   /**
@@ -504,9 +504,11 @@ async function cancelBackend(upstreamSocket: string, key: Buffer): Promise<void>
 class GateTokens {
   private readonly issued = new Map<Buffer, number>();
 
+  constructor(private readonly maxTokens: number) {}
+
   issue(): string {
     this.prune();
-    if (this.issued.size >= MAX_TOKENS) throw new GateTokenLimitError();
+    if (this.issued.size >= this.maxTokens) throw new GateTokenLimitError();
     const token = randomBytes(TOKEN_BYTES).toString("base64url");
     this.issued.set(createHash("sha256").update(token).digest(), performance.now() + TOKEN_TTL_MS);
     return token;
@@ -703,9 +705,10 @@ function forwardSession(
 export async function startPostgresGate(options: PostgresGateOptions): Promise<PostgresGate> {
   let socket: string | undefined;
   const sessions = new Set<CloseSession>();
-  const tokens = new GateTokens();
+  const maxConnections = options.experimentalConnections ?? MAX_CONNECTIONS;
+  const tokens = new GateTokens(maxConnections * 2);
   const server = createServer((client) => {
-    if (options.signal?.aborted || sessions.size >= MAX_CONNECTIONS) {
+    if (options.signal?.aborted || sessions.size >= maxConnections) {
       client.destroy();
       return;
     }
@@ -716,7 +719,7 @@ export async function startPostgresGate(options: PostgresGateOptions): Promise<P
     sessions.add(close);
     options.onSlots?.(sessions.size);
   });
-  server.maxConnections = MAX_CONNECTIONS;
+  server.maxConnections = maxConnections;
   let stopping: Promise<void> | undefined;
   const abort = () => {
     void close().catch(() => undefined);

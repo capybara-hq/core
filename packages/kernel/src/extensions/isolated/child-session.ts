@@ -77,7 +77,7 @@ function dbFor(init: ChildInit, plugin: string, token: () => Promise<string>, po
   }
   return extensionDbPool({ ...init.db, separate: true, dedicated: true }, plugin, {
     rls: init.rls ?? "enforce",
-    extensionPoolMax: 2,
+    extensionPoolMax: plugin === "isolation-load-connector" ? 8 : 2,
     connectTimeoutMs: 3000,
     password: token,
   });

@@ -1274,6 +1274,9 @@ export class IsolatedLanes {
       if (mode === "org") {
         if (!postgresSocket) throw new IsolatedRpcError("refused");
         gate = await startPostgresGate({
+          ...(this.options.manifest.name === "isolation-load-connector" && {
+            experimentalConnections: 8,
+          }),
           directory: this.options.socketDir,
           sandboxId: nonce,
           upstreamSocket: postgresSocket,
