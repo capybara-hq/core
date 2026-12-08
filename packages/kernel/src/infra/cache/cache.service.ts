@@ -1,5 +1,6 @@
 // Ported from octok-platform libs/common/src/cache/cacheable.decorator.ts (owner-approved, 2026-10-28).
 // Adapted: an injectable service over the shared Redis connection that fails open.
+import { randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import type { KernelLogger } from "../../log.js";
@@ -28,6 +29,23 @@ export class CacheService {
       return (await this.redis.get(cacheKey)) ?? undefined;
     } catch (err) {
       this.log.warn("cache read failed, calling through", { cacheKey, err });
+      return undefined;
+    }
+  }
+
+  /** Reads a generation or initializes it when missing. Undefined means the caller bypasses cache. */
+  async getOrInitGeneration(key: string, ttlSeconds: number): Promise<string | undefined> {
+    const cacheKey = prefixed(key);
+    try {
+      const current = await this.redis.get(cacheKey);
+      if (current !== null) return current;
+      const candidate = randomUUID();
+      // A competing reader or a writer may have established a generation after our GET.
+      const created = await this.redis.set(cacheKey, candidate, "EX", ttlSeconds, "NX");
+      if (created === "OK") return candidate;
+      return (await this.redis.get(cacheKey)) ?? undefined;
+    } catch (err) {
+      this.log.warn("cache generation unavailable, calling through", { cacheKey, err });
       return undefined;
     }
   }

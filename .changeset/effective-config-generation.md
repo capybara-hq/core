@@ -2,4 +2,5 @@
 "@capybara-hq/kernel": patch
 ---
 
-Read extension org configuration from PostgreSQL when its Redis cache generation is unavailable.
+Initialize missing Redis cache generations for extension org configuration and capacity overrides.
+Read PostgreSQL directly when Redis cannot supply a generation.

@@ -242,8 +242,10 @@ export class EffectiveConfigs {
   async copyOf(orgId: string, plugin: string): Promise<StoredCopy | undefined> {
     // inside a transaction: no Redis, read what the transaction sees
     if (currentStore()) return (await this.readCopy(orgId, plugin)) ?? undefined;
-    const gen = await this.cacheService.get(generationKey(orgId, plugin));
-    // A missing or unreadable token cannot identify the current cache entry.
+    const gen = await this.cacheService.getOrInitGeneration(
+      generationKey(orgId, plugin),
+      GENERATION_TTL,
+    );
     if (gen === undefined) return (await this.readCopy(orgId, plugin)) ?? undefined;
     const cached = await this.cachedCopy(orgId, plugin, gen);
     if (!cached.copy) return undefined;

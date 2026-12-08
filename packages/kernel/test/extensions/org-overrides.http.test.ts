@@ -301,8 +301,38 @@ describe("mergeCopy (the copy half of the effective config)", () => {
 });
 
 describe("org copies of overridable config", () => {
+  it("caches a following org on its first read before any invalidation", async () => {
+    const plugin = "generation-first-read";
+    const redis = k?.app.get<Redis>(REDIS);
+    if (!redis) throw new Error("Kernel Redis was not started");
+    const generation = `cache:effective-config-gen:${orgA}:${plugin}`;
+    const copy = () => withOrgScope(orgA, () => effective().copyOf(orgA, plugin));
+    expect(await redis.get(generation)).toBeNull();
+    expect(await copy()).toBeUndefined();
+
+    // Changing PostgreSQL without invalidating lets the next read distinguish a hit from a query.
+    await db
+      .insertInto("extension_org_overrides")
+      .values({ org_id: orgA, plugin, config: '{"baseUrl":"https://fresh.example"}' })
+      .execute();
+    try {
+      expect(await copy()).toBeUndefined();
+      const token = await redis.get(generation);
+      expect(token).toMatch(/^[0-9a-f-]{36}$/);
+      expect(await redis.ttl(generation)).toBeGreaterThan(0);
+    } finally {
+      const token = await redis.get(generation);
+      if (token) await redis.del(generation, `cache:effective-config:${orgA}:${plugin}:${token}`);
+      await db
+        .deleteFrom("extension_org_overrides")
+        .where("plugin", "=", plugin)
+        .where("org_id", "=", orgA)
+        .execute();
+    }
+  });
+
   it.each(["GET error", "missing key"])(
-    "reads the stored copy without using the cache on a generation %s",
+    "ignores generation-zero cache entries on a generation %s",
     async (fault) => {
       const plugin = fault === "GET error" ? "generation-error" : "generation-missing";
       const generation = `cache:effective-config-gen:${orgA}:${plugin}`;
@@ -331,12 +361,19 @@ describe("org copies of overridable config", () => {
       });
       try {
         expect(await copy()).toEqual({ config, secrets: {} });
-        expect(reads.mock.calls.filter(([key]) => String(key).startsWith(copyPrefix))).toEqual([]);
-        expect(await redis.keys(`${copyPrefix}*`)).toEqual([staleKey]);
+        expect(reads).not.toHaveBeenCalledWith(staleKey);
+        const token = await get(generation);
+        if (fault === "GET error") {
+          expect(token).toBe("current");
+          expect(await redis.keys(`${copyPrefix}*`)).toEqual([staleKey]);
+        } else {
+          expect(token).toMatch(/^[0-9a-f-]{36}$/);
+          expect(await redis.keys(`${copyPrefix}*`)).toContain(`${copyPrefix}${token}`);
+        }
         expect(await get(staleKey)).toBe('{"copy":false}');
       } finally {
         reads.mockRestore();
-        await redis.del(generation, staleKey);
+        await redis.del(generation, ...(await redis.keys(`${copyPrefix}*`)));
         await db
           .deleteFrom("extension_org_overrides")
           .where("plugin", "=", plugin)
