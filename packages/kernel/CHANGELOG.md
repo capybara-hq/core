@@ -1,5 +1,17 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.157
+
+### Patch Changes
+
+- 6f07b33: Allow the bootstrap publisher check to retry partial npm attestation responses and report the observed predicate types and counts when publisher proof is incomplete.
+- c2cc006: Clarify that the storage overview reports local provider registration and batch the platform policy read for push provider discovery.
+- 8e86edf: Pause channel provisioning and dispatch independently of other extension capabilities, and preserve sign-in choices while their identity source is unavailable.
+  
+  Include the platform capability policy and push and storage controls in the kernel release.
+- 1ac6b99: Honor platform capability pauses for new device provisioning and directory sync while retaining existing device bindings, directory members, and sync status.
+- 777bab6: Expose reviewed tool defaults in platform plugin permissions, organization plugin permissions, and organization security settings.
+
 ## 0.1.0-rc.156
 
 ### Minor Changes

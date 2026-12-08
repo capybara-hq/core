@@ -1,5 +1,32 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.185
+
+### Patch Changes
+
+- c346b85: Add platform marketplace, extension inventory, capability settings, push, and storage pages.
+- 4a4041a: Avoid redundant availability reads in trigger dispatch and unnecessary conversation locks for paused context providers. Explain who can help when a capability is unavailable.
+- 400109d: Define the shared routes, role gates, and provider query contracts for capability management pages.
+- c2cc006: Clarify that the storage overview reports local provider registration and batch the platform policy read for push provider discovery.
+- eff5d9e: Apply provider availability at context injection, new local conversation binding, and trigger source selection and dispatch.
+- 16acec5: Enforce platform provider availability for model calls, model selection, and file previews.
+- 731f6af: Store independent platform and organization capability provider policies and notify live views after committed changes.
+- 8e86edf: Pause channel provisioning and dispatch independently of other extension capabilities, and preserve sign-in choices while their identity source is unavailable.
+  
+  Include the platform capability policy and push and storage controls in the kernel release.
+- 1ac6b99: Honor platform capability pauses for new device provisioning and directory sync while retaining existing device bindings, directory members, and sync status.
+- 7889a1b: Apply the platform push-provider pause to advertising, new registrations, and delivery, and expose the active object store's availability to super admins.
+- d21ee90: Add a platform Usage page with the seven-day run and model report, its reporting window, and when the source data was aggregated.
+- 956408d: Ship the official plugin revisions with reviewed silent tool permissions and refresh the
+  bootstrap approvals. Update the Ark pin to the revision that declares its control-plane alias.
+- faa5246: Enforce platform web provider availability and resolve web tools through organization and platform defaults.
+- Updated dependencies [6f07b33]
+- Updated dependencies [c2cc006]
+- Updated dependencies [8e86edf]
+- Updated dependencies [1ac6b99]
+- Updated dependencies [777bab6]
+  - @capybara-hq/kernel@0.1.0-rc.157
+
 ## 0.1.0-rc.184
 
 ### Patch Changes
