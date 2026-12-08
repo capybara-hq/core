@@ -5203,13 +5203,21 @@ export class ToolPipeline {
     let injection: Promise<AuthInjection> | undefined;
     /** 本次调用实际注入过的凭据（含 401 后重新读取的），结果打码用。 */
     const injected: AuthInjection[] = [];
+    // The kernel's credential layer saw the connector disabled during this call. Recorded here,
+    // where the kernel reads credentials, so the outcome does not depend on the error a connector
+    // lets through (it may wrap it, or an isolated connector's RPC may drop its class).
+    let disabled: ConnectorDisabled | undefined;
+    const noteDisabled = (e: unknown): never => {
+      if (e instanceof ConnectorDisabled) disabled ??= e;
+      throw e;
+    };
     const getAuth = () => {
       injection ??= credentials
         .injection(orgId, connectorId, auth, ctx.accountId, personalUse)
         .then((inj) => {
           injected.push(inj);
           return inj;
-        });
+        }, noteDisabled);
       return injection;
     };
     // 远端在调用途中向用户要输入（MCP elicitation，见 elicitation.ts）：需要问用户时中止本次调用、按 input_required
@@ -5271,7 +5279,7 @@ export class ToolPipeline {
     } catch (e) {
       if (e instanceof CredentialMissing) return missing(e);
       // an administrator disabled the connector after the status check: not a run failure
-      if (e instanceof ConnectorDisabled) return { kind: "error", message: e.message };
+      if (disabled) return { kind: "error", message: disabled.message };
       // the authorization server is briefly unavailable for the token (OAuth): an actionable
       // message for the model instead of failing the whole turn
       if (e instanceof ToolError) return { kind: "error", message: e.message };
@@ -5292,14 +5300,9 @@ export class ToolPipeline {
             onUnauthorized: async () => {
               const stale = injected.at(-1);
               injection = undefined;
-              await credentials.onUnauthorized(
-                orgId,
-                connectorId,
-                auth,
-                ctx.accountId,
-                stale,
-                personalUse,
-              );
+              await credentials
+                .onUnauthorized(orgId, connectorId, auth, ctx.accountId, stale, personalUse)
+                .catch(noteDisabled);
             },
             signal,
             orgId,
@@ -5344,7 +5347,7 @@ export class ToolPipeline {
       if (ask) return ask;
       if (e instanceof CredentialMissing) return missing(e);
       // disabled during a refresh after a 401: the service did not fail, the breaker stays as is
-      if (e instanceof ConnectorDisabled) return clean({ kind: "error", message: e.message });
+      if (disabled) return clean({ kind: "error", message: disabled.message });
       // 熔断只计远端不可用（连接 / 传输错误、HTTP 5xx：连接器抛 kind = unavailable 的 ToolError 或原始错误）。
       // 其余 ToolError（JSON-RPC 业务错误、鉴权失败、重定向等）说明服务可达，与 isError 结果一样算成功。
       if (e instanceof ToolError && e.kind !== "unavailable")

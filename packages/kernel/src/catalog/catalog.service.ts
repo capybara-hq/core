@@ -349,6 +349,11 @@ export class CatalogService implements OnModuleDestroy {
   /**
    * Archive downloads and publisher proofs (no credential, or the deployment's npm token); each
    * Git read gets its own operation owner for its marketplace or import credential.
+   * Sharing one pool is safe: nothing authenticates a connection. A credential rides only in its
+   * own request's header, added by the call site's same-origin rule (packages/npm.ts), and the
+   * pool keys clients by origin. So requests without a credential and requests with the npm
+   * token may share it, and it stays in use after the token rotates (the next request carries
+   * the new one; no client retains the old).
    */
   private readonly transport = new FetchOwners();
 

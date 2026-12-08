@@ -1604,6 +1604,36 @@ describe("ToolPipeline.runStep", () => {
     expect(await redis.exists(`capk:breaker:${seed.orgId}:${connectorId}`)).toBe(0);
   });
 
+  it.each([
+    [
+      "as the service being unavailable",
+      (e: unknown) => new ToolError(`upstream refused: ${String(e)}`, { kind: "unavailable" }),
+    ],
+    // an isolated connector: the error crossed RPC as a plain Error, its class lost
+    ["across the isolation RPC boundary", (e: unknown) => new Error((e as Error).message)],
+  ])(
+    "a disabled connector stays a tool error when the connector reports the refresh failure %s",
+    async (_how, wrap) => {
+      credentialHook = async (at) => {
+        if (at === "refresh") throw new ConnectorDisabled();
+      };
+      connCall = async () => {
+        try {
+          await lastOpen?.onUnauthorized?.();
+        } catch (e) {
+          throw wrap(e);
+        }
+        throw new Error("unreachable");
+      };
+      const evs = await runCalls([{ id: "c1", name: "mcp__docs__read", input: {} }]);
+      expect(resultsOf(evs)[0]).toMatchObject({
+        isError: true,
+        content: "The connector is disabled; ask an administrator to enable it",
+      });
+      expect(await redis.exists(`capk:breaker:${seed.orgId}:${connectorId}`)).toBe(0);
+    },
+  );
+
   it("个人凭据缺失：写 connection_required 与可执行的错误结果；不计入熔断", async () => {
     const priv = await seedConnector(raw, seed.orgId, seed.accountId, {
       slug: "priv",
