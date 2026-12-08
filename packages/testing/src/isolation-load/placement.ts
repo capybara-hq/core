@@ -15,14 +15,16 @@ const warmConnector = (sample: Sample) =>
 
 /**
  * The first time a call started its handler on each lane: a lane serves calls only once it is
- * ready, so this bounds its readiness from above on the harness clock.
+ * ready, so this bounds its readiness from above on the harness clock. `dispatchMs` counts from
+ * the replica's acceptance (`replicaAcceptedAt`), so a sample without that time is skipped.
  */
 export function laneReadyTimes(samples: readonly Sample[]): Map<string, number> {
   const ready = new Map<string, number>();
   for (const sample of samples) {
     const laneId = sample.timing?.laneId;
-    if (!laneId || sample.dispatchMs === undefined) continue;
-    const started = sample.issuedAt + sample.dispatchMs;
+    if (!laneId || sample.dispatchMs === undefined || sample.replicaAcceptedAt === undefined)
+      continue;
+    const started = sample.replicaAcceptedAt + sample.dispatchMs;
     if (started < (ready.get(laneId) ?? Infinity)) ready.set(laneId, started);
   }
   return ready;
@@ -131,7 +133,14 @@ export function checkPlacement(samples: readonly Sample[], laneCpu: readonly Lan
     loaded[0]?.handlerRise != null && unloaded[0]?.handlerRise != null
       ? loaded[0].handlerRise - unloaded[0].handlerRise
       : null;
-  const judged = [...loaded.map((row) => row.pass), ...lanes.map((lane) => lane.pass)];
+  // Both criteria must be judged: a missing in-lane time or member lane CPU is "no data", never
+  // a silent pass, and so is a run where no member lane served the loaded replica.
+  const memberLanes = lanes.filter((lane) => lane.memberCalls > 0);
+  const loadedReplicas = new Set(loaded.map((row) => row.replica));
+  const judged = [...loaded.map((row) => row.pass), ...memberLanes.map((lane) => lane.pass)];
+  const covered =
+    loaded.length > 0 &&
+    memberLanes.some((lane) => lane.replicas.some((replica) => loadedReplicas.has(replica)));
   return {
     limits: {
       inLaneRise: IN_LANE_RISE,
@@ -142,6 +151,6 @@ export function checkPlacement(samples: readonly Sample[], laneCpu: readonly Lan
     inLane,
     lanes,
     replicaDifference,
-    pass: judged.includes(false) ? false : loaded.some((row) => row.pass === null) ? null : true,
+    pass: judged.includes(false) ? false : !covered || judged.includes(null) ? null : true,
   };
 }

@@ -185,6 +185,8 @@ describe("isolation load lane placement acceptance", () => {
     kind: "warm",
     ok: true,
     issuedAt,
+    // The replica accepts the call 0.5 ms after the driver issued it.
+    replicaAcceptedAt: issuedAt + 0.5,
     endedAt: issuedAt + handlerMs,
     latencyMs: handlerMs,
     handlerMs,
@@ -228,12 +230,17 @@ describe("isolation load lane placement acceptance", () => {
       call("steady-a", "member", 0, "home", 1_000, 10, 9.9),
       call("steady-a", "member", 1, "other", 1_000, 10, 9.9),
       call("steady-b", "heavy", 0, "home", 4_500, 20, 19.9),
-      call("steady-b", "member", 0, "fresh", 5_998, 30, 29.9),
+      call("steady-b", "member", 0, "fresh", 5_997.5, 30, 29.9),
       call("steady-b", "member", 1, "other", 6_000, 12, 11.9),
     ];
     const ready = laneReadyTimes(samples);
     expect(ready.get("fresh")).toBe(6_000);
-    const lanes = summarizeLaneCpu([...fresh, ...home], window, heavyStartedAt, ready);
+    const other = cpu("other", [
+      [1_000, 0, 0, 0],
+      [4_000, 10_000, 30, 0],
+      [10_000, 40_000, 90, 0],
+    ]);
+    const lanes = summarizeLaneCpu([...fresh, ...home, ...other], window, heavyStartedAt, ready);
     const freshLane = lanes.find((lane) => lane.laneId === "fresh");
     expect(freshLane?.heavy?.throttledFraction).toBeCloseTo(8 / 50);
     expect(freshLane?.heavyAfterReady?.throttledFraction).toBe(0);
@@ -243,7 +250,7 @@ describe("isolation load lane placement acceptance", () => {
     expect(placement.lanes.map(({ laneId, pass }) => [laneId, pass])).toEqual([
       ["home", null],
       ["fresh", true],
-      ["other", null],
+      ["other", true],
     ]);
     expect(placement.lanes[1]?.wholePhase?.throttledFraction).toBeCloseTo(8 / 50);
     // The member's in-lane time is 0.1 ms in both phases; its handler tripled on replica 0.
@@ -280,5 +287,36 @@ describe("isolation load lane placement acceptance", () => {
       pass: false,
     });
     expect(placement.pass).toBe(false);
+  });
+
+  it("ignores a sample without the replica's acceptance time when finding lane readiness", () => {
+    const early = call("steady-b", "member", 0, "lane", 1_000, 5, 4.9);
+    delete early.replicaAcceptedAt;
+    expect(laneReadyTimes([early, call("steady-b", "member", 0, "lane", 2_000, 5, 4.9)])).toEqual(
+      new Map([["lane", 2_002.5]]),
+    );
+  });
+
+  it("reports no data instead of a pass when a member lane has no CPU samples", () => {
+    const samples = [
+      call("steady-a", "member", 0, "member-lane", 1_000, 10, 9.9),
+      call("steady-b", "heavy", 0, "heavy-lane", 4_500, 20, 19.9),
+      call("steady-b", "member", 0, "member-lane", 5_000, 10, 9.9),
+    ];
+    // In-lane time passes, but no lane CPU was sampled at all.
+    const placement = checkPlacement(samples, []);
+    expect(placement.inLane[0]?.pass).toBe(true);
+    expect(placement.lanes.find((lane) => lane.laneId === "member-lane")?.pass).toBeNull();
+    expect(placement.pass).toBeNull();
+    // Heavy calls without any member lane on the loaded replica are no data as well.
+    const unjudged = checkPlacement(
+      [
+        call("steady-a", "member", 0, "member-lane", 1_000, 10, 9.9),
+        call("steady-b", "heavy", 0, "heavy-lane", 4_500, 20, 19.9),
+        call("steady-b", "member", 1, "other", 5_000, 10, 9.9),
+      ],
+      [],
+    );
+    expect(unjudged.pass).toBeNull();
   });
 });
