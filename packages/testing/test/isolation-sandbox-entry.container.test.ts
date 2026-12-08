@@ -242,7 +242,7 @@ describe.skipIf(isolationSkip !== null)(
       const stderr = await lane.stderr;
       expect(stderr).not.toContain(STDERR_SECRET);
       expect(stderr).not.toContain(ERROR_SECRET);
-      expect(stderr).not.toMatch(/^(?!capybara-cpu-v1 ).+/m);
+      expect(stderr).toMatch(/^(?:capybara-cpu-v1(?: \d{1,16}){6}\n)*$/);
     });
 
     it("reports cgroup CPU counters while discarding worker stderr", async () => {
@@ -267,7 +267,7 @@ describe.skipIf(isolationSkip !== null)(
       );
       await lane.sandbox.close();
       const stderr = await lane.stderr;
-      expect(stderr).not.toMatch(/^(?!capybara-cpu-v1 ).+/m);
+      expect(stderr).toMatch(/^(?:capybara-cpu-v1(?: \d{1,16}){6}\n)*$/);
     });
   },
 );
