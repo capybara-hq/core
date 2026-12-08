@@ -343,6 +343,8 @@ and destination, and adds the reviewed Bearer, named-header or body-field placem
 checks where the secret and URL came from before placing the credential. A platform secret can
 use a reviewed fixed origin or a platform-only URL. An org-overridable URL needs an org-owned
 secret. Directory credential exchanges run in the host against a separate reviewed endpoint.
+The reference lifetime also bounds the final response read. A long-running provider needs a
+contract with an explicit larger request budget before it can use this mechanism.
 
 Use `ctx.secrets.get(orgId, name)` only when the protocol needs plaintext. It requires a separate
 named raw-read permission in the verified org. Neither capability can list stored names. Secret

@@ -580,6 +580,9 @@ it("shows both exchange destinations and treats the exact operation key as sensi
     },
   };
   const key = credentialPlacementKey(placement);
+  expect(key).toMatch(
+    /^permissions\.net\.credential-exchange:body-field:directory:tenant:bearer:[0-9a-f]{64}$/,
+  );
   expect(isSensitivePermissionKey(key)).toBe(true);
   expect(
     permissionGroups(

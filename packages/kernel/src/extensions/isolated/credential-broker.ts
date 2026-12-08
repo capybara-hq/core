@@ -55,6 +55,12 @@ interface CacheEntry {
   signal: AbortSignal;
 }
 
+interface PendingExchange {
+  stop: AbortController;
+  result: Promise<string>;
+  waiters: number;
+}
+
 class ConfigReference {
   constructor(
     readonly declaration: CredentialPlacementDeclaration,
@@ -119,6 +125,7 @@ export class ConfigCredentialBroker {
   private readonly fields: ReadonlyMap<string, boolean>;
   private readonly levels: ReturnType<typeof fieldLevels>;
   private readonly cache = new Map<string, CacheEntry>();
+  private readonly pending = new Map<string, PendingExchange>();
   private readonly now: () => number;
 
   constructor(private readonly options: BrokerOptions) {
@@ -346,6 +353,67 @@ export class ConfigCredentialBroker {
     )
       return { token: cached.token, sources };
     this.remove(key);
+    const flight = JSON.stringify([key, fingerprint, ref.generation]);
+    const token = await this.joinExchange(flight, signal, lease, (shared) =>
+      this.fetchToken(ref, exchange, url, payload, shared, lease, key, fingerprint),
+    );
+    return { token, sources };
+  }
+
+  private async joinExchange(
+    key: string,
+    caller: AbortSignal,
+    lease: AbortSignal,
+    fetchToken: (signal: AbortSignal) => Promise<string>,
+  ): Promise<string> {
+    caller.throwIfAborted();
+    let pending = this.pending.get(key);
+    if (!pending || pending.stop.signal.aborted) {
+      if (this.pending.size >= MAX_CACHE_ENTRIES) throw new IsolatedRpcError("overloaded");
+      const stop = new AbortController();
+      const shared = AbortSignal.any([stop.signal, lease, this.options.retired]);
+      const created: PendingExchange = {
+        stop,
+        waiters: 0,
+        result: Promise.resolve()
+          .then(() => fetchToken(shared))
+          .finally(() => {
+            if (this.pending.get(key) === created) this.pending.delete(key);
+          }),
+      };
+      this.pending.set(key, created);
+      pending = created;
+    }
+    pending.waiters++;
+    let abort = () => {};
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(caller.reason);
+      caller.addEventListener("abort", abort, { once: true });
+    });
+    try {
+      const result = await Promise.race([pending.result, cancelled]);
+      caller.throwIfAborted();
+      return result;
+    } finally {
+      caller.removeEventListener("abort", abort);
+      if (--pending.waiters === 0 && this.pending.get(key) === pending) {
+        this.pending.delete(key);
+        pending.stop.abort(new IsolatedRpcError("cancelled"));
+      }
+    }
+  }
+
+  private async fetchToken(
+    ref: ConfigReference,
+    exchange: Exchange,
+    url: URL,
+    payload: Record<string, string>,
+    signal: AbortSignal,
+    lease: AbortSignal,
+    key: string,
+    fingerprint: string,
+  ): Promise<string> {
+    signal.throwIfAborted();
     const response = await this.options.fetch(
       url.href,
       {
@@ -388,6 +456,6 @@ export class ConfigCredentialBroker {
         dispose: () => lease.removeEventListener("abort", evict),
       });
     }
-    return { token, sources };
+    return token;
   }
 }

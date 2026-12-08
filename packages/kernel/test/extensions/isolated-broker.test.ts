@@ -729,3 +729,104 @@ it("refuses already buffered response bytes when the credential grant ends", asy
     await Promise.all([...(invocation.cleanup ?? [])].map((dispose) => dispose()));
   }
 });
+
+it("shares a cold directory exchange while each caller keeps its own cancellation", async () => {
+  const lease = new AbortController();
+  const abandoned = new AbortController();
+  const upstream = Promise.withResolvers<Response>();
+  const reads = vi.fn(() => "application-secret");
+  const config = {
+    appId: "application",
+    get appSecret() {
+      return reads();
+    },
+  };
+  const policy: CredentialPlacementDeclaration = {
+    id: "tenant",
+    scheme: "credential-exchange",
+    operation: "directory.listMembers",
+    destination,
+    pathPrefix: "/members",
+    method: "GET",
+    placement: { kind: "bearer" },
+    purpose: { en: "Read members", zh: "Read members" },
+    exchange: {
+      destination,
+      path: "/exchange",
+      fields: [
+        { name: "app_id", configField: "appId" },
+        { name: "app_secret", configField: "appSecret" },
+      ],
+      tokenPath: ["token"],
+      expiresInPath: ["expires"],
+    },
+  };
+  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => upstream.promise);
+  const credentials = new ConfigCredentialBroker({
+    revision: "rev",
+    schema: z.object({ appId: z.string(), appSecret: secret(z.string()) }),
+    declarations: [policy],
+    authorize: async () => ({ signal: lease.signal, generation: 1 }),
+    network: async () => true,
+    fetch,
+    retired: lease.signal,
+  });
+  const calls: CodecInvocation<unknown, unknown>[] = [];
+  async function invoke(invocation: string, signal: AbortSignal) {
+    const scope: CodecScope = {
+      invocation,
+      lane: "lane",
+      role: "worker",
+      mode: "org",
+      orgId: "org",
+      revision: "rev",
+    };
+    const call = new CodecInvocation<unknown, unknown>(scope, {
+      parentDeadline: performance.now() + 10_000,
+      maxTimeoutMs: 10_000,
+      maxReferences: 1,
+      signal,
+    });
+    calls.push(call);
+    const handle = await credentials.issue(
+      "tenant",
+      {
+        operation: policy.operation,
+        config,
+        source: "copy",
+      },
+      call,
+      "org",
+      signal,
+    );
+    const credential = credentials.claim(
+      handle,
+      new URL("/members", destination.origin),
+      "GET",
+      call,
+      scope,
+      signal,
+      () => {},
+      () => {},
+    );
+    if (!credential) throw new Error("Expected credential");
+    return credential.resolve();
+  }
+  try {
+    const first = invoke("first", abandoned.signal);
+    const failure = expect(first).rejects.toBeDefined();
+    const second = invoke("second", lease.signal);
+    await vi.waitFor(() => expect(reads.mock.calls.length).toBeGreaterThanOrEqual(4));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    abandoned.abort();
+    await failure;
+    expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+    upstream.resolve(Response.json({ token: "derived-token", expires: 3_600 }));
+    await expect(second).resolves.toMatchObject({ value: "derived-token" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    lease.abort();
+    for (const call of calls) call.close();
+    upstream.resolve(Response.json({ token: "cleanup", expires: 30 }));
+  }
+});

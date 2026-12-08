@@ -182,7 +182,8 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
 /**
  * Version of the canonical families, their review risks and their realm fit (2: realm fit, the
  * provider contracts' forcing keys and the isolated points joined the catalog; 3: private
- * endpoint aliases; 4: silent tool invocation).
+ * endpoint aliases; 4: silent tool invocation; 5: scoped named secrets;
+ * 6: reviewed config credential placement).
  */
 export const PERMISSION_CATALOG_VERSION = 6;
 

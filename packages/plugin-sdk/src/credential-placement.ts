@@ -139,6 +139,10 @@ export function credentialPlacementKey({
   ...policy
 }: CredentialPlacementDeclaration): string {
   const digest = createHash("sha256").update(sortedJson(policy)).digest("hex");
-  const kind = policy.scheme === "credential-exchange" ? "body-field" : policy.placement.kind;
-  return `permissions.net.${policy.scheme}:${kind}:${policy.id}:${digest}`;
+  if (policy.scheme === "credential-exchange") {
+    // Like identity-source, the first slot names the exchange placement. The directory declaration
+    // ID identifies the reviewed endpoint and `bearer` names the final API request's placement.
+    return `permissions.net.credential-exchange:body-field:directory:${policy.id}:bearer:${digest}`;
+  }
+  return `permissions.net.${policy.scheme}:${policy.placement.kind}:${policy.id}:${digest}`;
 }
