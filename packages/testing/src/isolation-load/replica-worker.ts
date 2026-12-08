@@ -32,8 +32,15 @@ const CALL_SHAPE = { agentId: "isolation-load-agent", conversationId: "isolation
 
 export async function startReplica(config: Extract<WorkerStart, { role: "replica" }>) {
   const metrics = installHostMetrics();
+  const { official, ...marketplaces } = config.config.marketplaces;
   const app = await startKernelApp(
-    config.config,
+    {
+      ...config.config,
+      marketplaces: {
+        ...marketplaces,
+        official: { enabled: false, url: official.url, mirrors: official.mirrors },
+      },
+    },
     {
       env: {},
       logger: createLogger("warn"),
