@@ -80,10 +80,12 @@
 }
 /* The link stays unpositioned (also while its navigation is pending), so its ::after covers the
    card and the pending mark runs along the card's bottom edge. */
+/* The name keeps at least a third of the head: badges and a long state shrink before it, so
+   「平台」 and 「已启用 · 平台统一」 beside it never cut it to 「skil…」 (#1725). */
 .cb-object-card .cb-object-card-link {
   position: static;
   flex: 1;
-  min-width: 0;
+  min-width: 35%;
   color: var(--cb-ink);
   font-weight: 600;
   text-decoration: none;

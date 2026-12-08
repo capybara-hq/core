@@ -9,6 +9,7 @@ import {
   ListPage,
   Stack,
   Text,
+  TextLink,
   versionLabel,
 } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
@@ -17,8 +18,10 @@ import { usePluginsHead } from "../../../../../components/PluginsHead";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import {
   hasUnsupportedHost,
+  hostWithoutSupervisor,
   inventoryPluginHref,
   type PermissionInventoryEntry,
+  pendingCandidate,
 } from "../../../../../lib/admin-permission-inventory";
 import { adminExtensionHref } from "../../../../../lib/plugin-surface";
 import { permissionInventoryQuery } from "../../../../../lib/query/admin";
@@ -44,15 +47,18 @@ function InventoryRead() {
     path: [...scope, word("plugins", "/admin/plugins"), { label: t("title") }],
   };
   const read = usePageQuery(permissionInventoryQuery());
+  // A host without an isolation supervisor is said once above the table, not under every replica
+  const hostWide = read.kind === "ready" && hostWithoutSupervisor(read.data.entries);
   const columns: Column<PermissionInventoryEntry>[] = [
     {
       key: "plugin",
       header: t("plugin"),
+      wrap: true,
       cell: (row) => (
         <Stack gap={4}>
-          <LinkButton href={inventoryPluginHref(row)} density="dense">
-            {row.plugin}
-          </LinkButton>
+          <Text>
+            <TextLink href={inventoryPluginHref(row)}>{row.plugin}</TextLink>
+          </Text>
           <Text tone="muted">
             {versionLabel(row.revision.version)}
             {row.required ? ` · ${t("required")}` : ""}
@@ -63,22 +69,27 @@ function InventoryRead() {
     {
       key: "status",
       header: t("statusTitle"),
-      cell: (row) => (
-        <Stack gap={4}>
-          <Text tone={row.status === "granted" ? "ok" : "warn"}>{t(`status.${row.status}`)}</Text>
-          {hasUnsupportedHost(row) && <Text tone="fail">{t("unsupportedHost")}</Text>}
-          {row.candidate && (
-            <Text tone="muted">
-              {t("candidate", { version: versionLabel(row.candidate.version) })}
-            </Text>
-          )}
-        </Stack>
-      ),
+      wrap: true,
+      cell: (row) => {
+        const candidate = pendingCandidate(row);
+        return (
+          <Stack gap={4}>
+            <Text tone={row.status === "granted" ? "ok" : "warn"}>{t(`status.${row.status}`)}</Text>
+            {hasUnsupportedHost(row) && <Text tone="fail">{t("unsupportedHost")}</Text>}
+            {candidate && (
+              <Text tone="muted">
+                {t("candidate", { version: versionLabel(candidate.version) })}
+              </Text>
+            )}
+          </Stack>
+        );
+      },
     },
     {
       key: "decision",
       header: t("admissionTitle"),
-      cell: (row) => <AdmissionDetail row={row} t={t} />,
+      wrap: true,
+      cell: (row) => <AdmissionDetail row={row} t={t} hostWide={hostWide} />,
     },
   ];
   if (read.kind === "loading") {
@@ -91,10 +102,19 @@ function InventoryRead() {
     <ListPage
       header={header}
       listLabel={t("title")}
-      {...(read.data.missingRequired.length > 0 && {
+      {...((read.data.missingRequired.length > 0 || hostWide) && {
         callout: {
           tone: "warn",
-          children: t("requiredBlocked", { plugins: read.data.missingRequired.join(", ") }),
+          children: (
+            <Stack gap={4}>
+              {read.data.missingRequired.length > 0 && (
+                <Text>
+                  {t("requiredBlocked", { plugins: read.data.missingRequired.join(", ") })}
+                </Text>
+              )}
+              {hostWide && <Text>{t("hostNoSupervisor")}</Text>}
+            </Stack>
+          ),
         },
       })}
       {...(read.data.entries.length === 0 && { empty: { text: t("empty") } })}
@@ -110,7 +130,16 @@ function InventoryRead() {
   );
 }
 
-function AdmissionDetail({ row, t }: { row: PermissionInventoryEntry; t: T }) {
+function AdmissionDetail({
+  row,
+  t,
+  hostWide,
+}: {
+  row: PermissionInventoryEntry;
+  t: T;
+  /** The table's callout already says no replica has an isolation supervisor. */
+  hostWide: boolean;
+}) {
   const withdrawn = row.grant?.withdrawn ?? [];
   return (
     <Stack gap={4}>
@@ -131,7 +160,7 @@ function AdmissionDetail({ row, t }: { row: PermissionInventoryEntry; t: T }) {
               <CodeBlock text={keys.join("\n")} />
             </Stack>
           ))}
-          {execution.host !== "available" && (
+          {execution.host !== "available" && !(hostWide && execution.host === "not_configured") && (
             <Text tone="warn">
               {t(execution.host === "not_configured" ? "replicaNoSupervisor" : "replicaFailing", {
                 replica: execution.replicaId,

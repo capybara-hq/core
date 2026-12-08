@@ -87,6 +87,20 @@ function Extensions({ orgId, manage }: { orgId: string; manage: boolean }) {
     return capability.startsWith("point:") ? capability.slice("point:".length) : te(capability);
   };
   const labelsOf = (row: OrgExtensionRow) => row.ext.provides.map(labelOf);
+  /**
+   * What the capabilities cell shows (#1725): the extension points it provides; for one that
+   * provides none, its agent tools and UI from the permissions (only org admins read them), else a
+   * dash, never a blank cell.
+   */
+  const shownOf = (row: OrgExtensionRow) => {
+    const provided = labelsOf(row);
+    if (provided.length > 0) return provided.join(" · ");
+    const categories = new Set(row.ext.permissions.map((group) => group.category));
+    const contributed = (["tools", "ui"] as const)
+      .filter((c) => categories.has(c))
+      .map((c) => te(c));
+    return contributed.length > 0 ? contributed.join(" · ") : "—";
+  };
   const catalogItems = new Map(
     (catalog.kind === "ready" ? catalog.data.items : []).map((item) => [item.id, item]),
   );
@@ -145,7 +159,7 @@ function Extensions({ orgId, manage }: { orgId: string; manage: boolean }) {
       key: "capabilities",
       header: t("capabilities"),
       compact: "subtitle",
-      cell: (row) => labelsOf(row).join(" · "),
+      cell: shownOf,
     },
     {
       key: "packages",

@@ -888,11 +888,13 @@ a.cb-item-list-title:hover {
   min-width: 0;
 }
 
-/* Sections inside a page's own wrapper (not the form frame's direct children) keep space.6 apart. */
+/* Sections inside a page's own wrapper (not the form frame's direct children) keep space.6 apart;
+   a Stack already spaces its children by its gap, so the margin would double it (#1725). */
 .cb-form-section + .cb-form-section {
   margin-top: var(--cb-space-6);
 }
-.cb-body-frame[data-gap="loose"] > .cb-form-section + .cb-form-section {
+.cb-body-frame[data-gap="loose"] > .cb-form-section + .cb-form-section,
+.cb-stack > .cb-form-section + .cb-form-section {
   margin-top: 0;
 }
 

@@ -8,10 +8,10 @@ import {
   DataTable,
   Dialog,
   Field,
-  FormPage,
   FormSection,
   LinkButton,
   Select,
+  SettingsPage,
   Stack,
   Text,
   Textarea,
@@ -23,6 +23,7 @@ import { useState } from "react";
 import { PROFILE_KEY } from "../../../../components/conversation/PermissionPicker";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { NoAccess } from "../../../../components/NoAccess";
+import { useOrgSettingsNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { ApiClientError } from "../../../../lib/api";
 import {
@@ -66,6 +67,7 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
   const scope = usePagePath("org");
   const word = usePathWord("org");
   const path = [...scope, word("settings", "/settings/organization"), { label: t("title") }];
+  const nav = useOrgSettingsNav();
   const profiles = useTranslations("chat.permission.profile");
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -90,10 +92,17 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
   if (read.state === "error") return <ErrorFrame reset={read.retry} />;
   if (read.state !== "ready" || read.answer === undefined)
     return (
-      <FormPage
-        loading
+      <SettingsPage
         header={{ path, title: t("title") }}
-        actionRow={{ primary: { label: t("save"), onSelect() {} } }}
+        nav={nav}
+        activeNav="security"
+        loading={{
+          sections: [
+            { title: t("tools"), description: t("toolHelp"), items: [{ lines: 1 }, { lines: 1 }] },
+            { title: t("profiles"), description: t("profileHelp"), fields: 1 },
+            { title: t("reach"), description: t("reachHelp"), fields: 1 },
+          ],
+        }}
       />
     );
 
@@ -243,8 +252,10 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
   );
 
   return (
-    <FormPage
+    <SettingsPage
       header={{ path, title: t("title") }}
+      nav={nav}
+      activeNav="security"
       actionRow={{
         unsaved: edits,
         cancel: { label: t("discard"), onSelect: discard, disabled: busy },
@@ -366,6 +377,6 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
           </Stack>
         </Dialog>
       )}
-    </FormPage>
+    </SettingsPage>
   );
 }

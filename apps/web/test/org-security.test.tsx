@@ -59,6 +59,10 @@ describe("organization security controls", () => {
     });
     show("en");
     expect(await screen.findByRole("heading", { name: "Organization security" })).toBeTruthy();
+    // a settings page among its siblings: the settings menu stays, with Security current (#1725)
+    expect(document.querySelector('.cb-settings-nav [aria-current="page"]')?.textContent).toBe(
+      "Security",
+    );
     expect(screen.getByText("retired")).toBeTruthy();
     expect(screen.getByText("Unavailable")).toBeTruthy();
     expect(screen.queryByText("Approve for me")).toBeNull();

@@ -1488,7 +1488,9 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/capabilities/file-previews",
     queries: ({ orgId, me }) =>
-      canReadOrgSurface(me, orgId, "member") ? [q(orgFilePreviewersQuery(orgId))] : [],
+      canReadOrgSurface(me, orgId, "member")
+        ? [q(orgFilePreviewersQuery(orgId)), q(orgExtensionsQuery(orgId))]
+        : [],
   },
   {
     pattern: "/capabilities/context",

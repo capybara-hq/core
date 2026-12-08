@@ -172,6 +172,9 @@ afterEach(() => {
 
 const previewRoutes = (items: OrgFilePreviewer[]) => ({
   [`GET ${BASE}/file-previewers`]: () => json(200, { items }),
+  // the rows name each previewer's extension by its display name (#1725)
+  [`GET ${BASE}/extensions`]: () =>
+    json(200, { extensions: [{ plugin: "docs", displayName: { zh: "文档", en: "Docs" } }] }),
 });
 const member = {
   ...ME,
@@ -235,6 +238,7 @@ describe("org file previewers", () => {
     ).toEqual(["En-a", "En-b"]);
     expect(within(section).getByText(m.on)).toBeTruthy();
     expect(within(section).getByText(m.off)).toBeTruthy();
+    expect(within(section).getAllByText(m.source.replace("{plugin}", "Docs"))).toHaveLength(2);
     expect(within(section).queryByRole("switch")).toBeNull();
     expect(within(section).queryByRole("button")).toBeNull();
   });

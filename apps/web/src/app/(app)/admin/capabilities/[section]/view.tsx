@@ -8,6 +8,7 @@ import {
   type PageHeaderProps,
   SettingsPage,
   Skeleton,
+  Stack,
   Text,
   useToast,
 } from "@capybara-hq/design";
@@ -255,8 +256,9 @@ function WebProviders({ point, orgId }: { point: PlatformWebPoint; orgId: string
         orgId={orgId}
         disabled={save.isPending}
         details={(provider, name) =>
+          // the state and its action share one line, the button at its own width (#1725)
           saved === provider.extension && candidates.has(provider.extension) ? (
-            <>
+            <Stack direction="row" gap={8} align="center">
               <Text variant="small" tone="muted">
                 {t("web.default")}
               </Text>
@@ -268,9 +270,9 @@ function WebProviders({ point, orgId }: { point: PlatformWebPoint; orgId: string
               >
                 {t("web.clearDefault")}
               </Button>
-            </>
+            </Stack>
           ) : provider.effective && candidates.has(provider.extension) ? (
-            <>
+            <Stack direction="row" gap={8} align="center">
               {effective === provider.extension && (
                 <Text variant="small" tone="muted">
                   {t("web.effective")}
@@ -285,7 +287,7 @@ function WebProviders({ point, orgId }: { point: PlatformWebPoint; orgId: string
               >
                 {t("web.setDefault")}
               </Button>
-            </>
+            </Stack>
           ) : null
         }
       />

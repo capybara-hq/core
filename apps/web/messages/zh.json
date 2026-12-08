@@ -6631,6 +6631,7 @@
         "admitted": "允许提供服务",
         "admissionBlocked": "暂未准入",
         "replica": "{replica} · {version} · {placement}",
+        "hostNoSupervisor": "这台主机没有配置隔离守护进程：所有副本都在内核进程内运行扩展。",
         "replicaNoSupervisor": "副本 {replica} 未配置隔离守护进程",
         "hostReasonRetired": "此前允许无隔离运行的权限已收回，请重新审核此版本。",
         "uncovered": "{realm}端待批准的权限",
@@ -8069,6 +8070,7 @@
       "description": "你看到的主题。这一选择对你所在的所有组织有效；在没有启用它的组织里，使用该组织的默认主题。",
       "label": "我的主题",
       "default": "默认",
+      "defaultNamed": "默认（{name}）",
       "locked": "由组织统一设置：本组织的管理员为所有成员选定了主题。",
       "unavailable": "你选的主题在本组织不可用，现在使用组织的默认主题。"
     },
