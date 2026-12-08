@@ -526,6 +526,21 @@ describe.skipIf(isolationSkip !== null)(
             vi.spyOn(replica.host, "fenceRevocation").mockResolvedValue();
             vi.spyOn(replica.host, "revokeIsolatedInvocations").mockImplementation(() => {});
           }
+          let enteredSetup = () => {};
+          const setupEntered = new Promise<void>((resolve) => { enteredSetup = resolve; });
+          let openSetup = () => {};
+          const setupAllowed = new Promise<void>((resolve) => { openSetup = resolve; });
+          const internals = replica.host as unknown as {
+            setup: ExtensionHost["setup"];
+            isolatedLanes: ExtensionHost["isolatedLanes"];
+          };
+          const setup = internals.setup.bind(replica.host);
+          vi.spyOn(internals, "setup").mockImplementationOnce(async (...args) => {
+            enteredSetup();
+            await setupAllowed;
+            return setup(...args);
+          });
+          let wokeOtherTimer = false;
           const replacement = replica.host.reload(plugin);
           const settled = replacement.catch(() => undefined);
 
@@ -539,6 +554,9 @@ describe.skipIf(isolationSkip !== null)(
             return;
           }
 
+          await setupEntered;
+          // Keep the real cutover timer unregistered while an unrelated wakeup claims the capture.
+          const wrongTimer = setTimeout(() => { wokeOtherTimer = true; }, 120_000);
           await waitFor(async () => expire !== undefined, 10_000, "staged serving prewarm");
           expect(replica.registry.current(plugin)).toBe(previous);
 
@@ -547,6 +565,12 @@ describe.skipIf(isolationSkip !== null)(
             const before = await total(fallbacks);
             expect(expire).toBeTypeOf("function");
             expire?.();
+            clearTimeout(wrongTimer);
+            expect(wokeOtherTimer).toBe(true);
+            console.info("Reproduction fired an unrelated timer before the real cutover deadline");
+            // Simulate capacity becoming free after the wrong timer fired.
+            internals.isolatedLanes.get(previous)?.revokeOrg();
+            openSetup();
             const next = await replacement;
             expect(replica.registry.current(plugin)).toBe(next);
             expect(next).not.toBe(previous);
