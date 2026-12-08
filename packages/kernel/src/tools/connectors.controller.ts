@@ -281,8 +281,7 @@ export class ConnectorsController {
     @CurrentOrg() org: OrgContext,
     @ZBody(ConnectorPreviewBody) body: z.infer<typeof PreviewBody>,
   ): Promise<ConnectorPreview> {
-    requireUser(principal);
-    return this.connectors.preview(org.orgId, body);
+    return this.connectors.preview(org.orgId, body, requireUser(principal).account.id);
   }
 
   @Get(":connectorId")

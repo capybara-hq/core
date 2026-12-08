@@ -1653,7 +1653,13 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
    */
   ev(
     "connection_required",
-    z.object({ step: count, callId: z.string(), appId: z.string(), appName: z.string() }),
+    z.object({
+      step: count,
+      callId: z.string(),
+      appId: z.string(),
+      appName: z.string(),
+      reconnect: z.literal(true).optional(),
+    }),
   ),
   /**
    * 工具调用需要人审批（策略为 `ask`）：审批记录已建，run 暂停等待处理。界面据此显示审批卡片

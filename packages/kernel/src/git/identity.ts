@@ -200,13 +200,24 @@ export class GitIdentities {
         auth,
         accountId,
         username,
+        host,
       );
       let res = await get(authorization);
       if (res.status === 401) {
         await res.body?.cancel().catch(() => {});
-        await this.credentials.gitUnauthorized(orgId, connectorId, auth, accountId, authorization);
+        await this.credentials.gitUnauthorized(orgId, connectorId, auth, accountId, authorization, {
+          host,
+          username,
+        });
         res = await get(
-          await this.credentials.gitAuthorization(orgId, connectorId, auth, accountId, username),
+          await this.credentials.gitAuthorization(
+            orgId,
+            connectorId,
+            auth,
+            accountId,
+            username,
+            host,
+          ),
         );
       }
       if (res.status !== 200) {

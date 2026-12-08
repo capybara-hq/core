@@ -514,6 +514,14 @@ export default defineExtension({
   name: "fake-connector",
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
+  permissions: {
+    personalCredentials: {
+      purpose: {
+        en: "Exercise delegated connector calls for the linked member.",
+        zh: "验证已连接成员的委托调用。",
+      },
+    },
+  },
   provides: [
     {
       value: CONNECTOR_EXTENSION_POINT,

@@ -30,7 +30,9 @@ import {
   DEVICE_SITE_ACCESS_KEY,
   DIAL_IN_KEY_PREFIX,
   INBOX_KEY,
+  PEOPLE_FIELD_KEY_PREFIX,
   PEOPLE_KEY,
+  PERSONAL_CREDENTIALS_KEY,
   type PermissionSet,
   permissionKeys,
   TRIGGERS_KEY_PREFIX,
@@ -114,6 +116,8 @@ export interface PermissionGroup {
     | "agents"
     | "conversations"
     | "people"
+    | "peopleFields"
+    | "personalCredentials"
     | "fullAccess";
   /**
    * Sensitive category: secrets, public routes, tools, hooks, client components, client code,
@@ -159,6 +163,8 @@ export type SensitiveReason =
   | "device_host_service"
   | "raw_egress"
   | "private_endpoint"
+  | "people_field"
+  | "personal_credential"
   | "migration_warnings";
 
 /** 权限清单里的一项（分组里的一项，或 `added` 里的一个权限键）。 */
@@ -218,7 +224,8 @@ const INBOX_ITEM = "personal inbox items";
 /** The items of the read-only org fact groups. */
 const AGENTS_ITEM = "agents a member may use";
 const CONVERSATIONS_ITEM = "conversations of its own subjects";
-const PEOPLE_ITEM = "members' names and avatars";
+const PEOPLE_ITEM = "opaque member IDs";
+const PERSONAL_CREDENTIALS_ITEM = "use the acting account's personal credential";
 
 /** 总是敏感的类别。 */
 const ALWAYS_SENSITIVE: ReadonlySet<Category> = new Set<Category>([
@@ -232,6 +239,8 @@ const ALWAYS_SENSITIVE: ReadonlySet<Category> = new Set<Category>([
   "client",
   "deviceAccess",
   "privateEndpoints",
+  "peopleFields",
+  "personalCredentials",
   "fullAccess",
 ]);
 
@@ -246,6 +255,8 @@ const CATEGORY_REASON: Partial<Record<Category, SensitiveReason>> = {
   client: "client_code",
   deviceAccess: "device_access",
   privateEndpoints: "private_endpoint",
+  peopleFields: "people_field",
+  personalCredentials: "personal_credential",
   fullAccess: "raw_egress",
 };
 
@@ -305,6 +316,8 @@ function keyItem(key: string): { category: Category; item: string } | null {
   if (key === AGENTS_KEY) return { category: "agents", item: AGENTS_ITEM };
   if (key === CONVERSATIONS_KEY) return { category: "conversations", item: CONVERSATIONS_ITEM };
   if (key === PEOPLE_KEY) return { category: "people", item: PEOPLE_ITEM };
+  if (key === PERSONAL_CREDENTIALS_KEY)
+    return { category: "personalCredentials", item: PERSONAL_CREDENTIALS_ITEM };
   if (/^config\.(deployment|org)\.secret:/.test(key))
     return { category: "secrets", item: key.slice(key.indexOf(":") + 1) };
   const table: [string, Category, string][] = [
@@ -323,6 +336,7 @@ function keyItem(key: string): { category: Category; item: string } | null {
     [DEVICE_HOST_KEY_PREFIX, "deviceAccess", HOST_ITEM_PREFIX],
     [TRIGGERS_KEY_PREFIX, "triggers", ""],
     [PRIVATE_ENDPOINT_KEY_PREFIX, "privateEndpoints", ""],
+    [PEOPLE_FIELD_KEY_PREFIX, "peopleFields", ""],
   ];
   for (const [prefix, category, itemPrefix] of table) {
     const rest = after(prefix);
@@ -462,6 +476,11 @@ export function permissionGroups(
       items: p.conversations?.subjects === true ? [CONVERSATIONS_ITEM] : [],
     },
     { category: "people", items: p.people?.read === true ? [PEOPLE_ITEM] : [] },
+    { category: "peopleFields", items: p.people?.fields ?? [] },
+    {
+      category: "personalCredentials",
+      items: p.personalCredentials ? [PERSONAL_CREDENTIALS_ITEM] : [],
+    },
     // traffic outside ctx.net (sensitive: full access for the server realm)
     { category: "fullAccess", items: p.fullAccess?.rawEgress ? [RAW_EGRESS_ITEM] : [] },
   ];
@@ -472,8 +491,15 @@ export function permissionGroups(
     .map((g) => {
       const entries = g.items.map((i) => {
         const item = itemOf(g.category, i);
-        if (g.category === "silentTools") {
-          const key = `${SILENT_TOOL_KEY_PREFIX}${i}`;
+        const key =
+          g.category === "silentTools"
+            ? `${SILENT_TOOL_KEY_PREFIX}${i}`
+            : g.category === "peopleFields"
+              ? `${PEOPLE_FIELD_KEY_PREFIX}${i}`
+              : g.category === "personalCredentials"
+                ? PERSONAL_CREDENTIALS_KEY
+                : undefined;
+        if (key) {
           const purpose = set.purposes?.[key];
           return {
             ...item,

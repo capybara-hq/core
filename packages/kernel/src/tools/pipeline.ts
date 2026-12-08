@@ -788,6 +788,7 @@ export type ExecOutcome =
       connectorName: string;
       connectorSlug: string;
       message: string;
+      reconnect?: true;
     };
 
 type ToolCall = { id: string; name: string; input: unknown };
@@ -2591,6 +2592,7 @@ export class ToolPipeline {
                 // 事件 payload 字段名改名后不变（C27：日志确定性）
                 appId: outcome.connectorId,
                 appName: outcome.connectorName,
+                ...(outcome.reconnect && { reconnect: true as const }),
               },
             },
           ]
@@ -5189,14 +5191,21 @@ export class ToolPipeline {
     }
 
     const auth = app.auth as ConnectorAuth;
+    const personalUse = {
+      operation: source.resources === true ? "resource" : "tool",
+      connector,
+      endpoint: app.endpoint,
+    } as const;
     let injection: Promise<AuthInjection> | undefined;
     /** 本次调用实际注入过的凭据（含 401 后重新读取的），结果打码用。 */
     const injected: AuthInjection[] = [];
     const getAuth = () => {
-      injection ??= credentials.injection(orgId, connectorId, auth, ctx.accountId).then((inj) => {
-        injected.push(inj);
-        return inj;
-      });
+      injection ??= credentials
+        .injection(orgId, connectorId, auth, ctx.accountId, personalUse)
+        .then((inj) => {
+          injected.push(inj);
+          return inj;
+        });
       return injection;
     };
     // 远端在调用途中向用户要输入（MCP elicitation，见 elicitation.ts）：需要问用户时中止本次调用、按 input_required
@@ -5245,7 +5254,11 @@ export class ToolPipeline {
             connectorId,
             connectorName: app.name,
             connectorSlug: app.slug,
-            message: personalMissingText(app.name),
+            ...(e.code === "oauth.reconnect_required" && { reconnect: true as const }),
+            message:
+              e.code === "oauth.reconnect_required"
+                ? `The user needs to reconnect ${app.name}. A connect card was shown; ask the user to reconnect, then retry.`
+                : personalMissingText(app.name),
           }
         : { kind: "error", message: ORG_MISSING_TEXT };
     // Read the credential once first: a missing one (or a needs_config connector) is settled before
@@ -5274,7 +5287,14 @@ export class ToolPipeline {
             onUnauthorized: async () => {
               const stale = injected.at(-1);
               injection = undefined;
-              await credentials.onUnauthorized(orgId, connectorId, auth, ctx.accountId, stale);
+              await credentials.onUnauthorized(
+                orgId,
+                connectorId,
+                auth,
+                ctx.accountId,
+                stale,
+                personalUse,
+              );
             },
             signal,
             orgId,

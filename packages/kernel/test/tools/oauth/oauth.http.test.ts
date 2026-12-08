@@ -14,6 +14,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { ConversationEvent } from "../../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
+import { ExtensionRegistry } from "../../../src/extensions/registry.js";
 import {
   currentScope,
   type OrgScope,
@@ -21,6 +22,7 @@ import {
 } from "../../../src/infra/database/org-scope.js";
 import { createLogger } from "../../../src/log.js";
 import { Credentials } from "../../../src/tools/credentials.js";
+import { ToolRegistry } from "../../../src/tools/registry.js";
 import { truncateTables } from "../../helpers/db.js";
 import { onlyBuiltins } from "../../helpers/disabled-tools.js";
 import { accountsFor } from "../../helpers/identity.js";
@@ -569,6 +571,83 @@ describe("连接（授权码 + PKCE）", () => {
 });
 
 describe("刷新", () => {
+  it("refuses the wrong destination or acting account before retrieving a personal token", async () => {
+    const { mcp } = await servers();
+    const app = await installDcr(mcp);
+    await connectFully(app.id);
+    const credentials = k.app.get(Credentials);
+    const provider = k.app.get(ToolRegistry).findConnector("fake");
+    const instance = k.app.get(ExtensionRegistry).current("fake-connector");
+    if (!provider || !instance) throw new Error("Expected the serving test connector");
+    const auth = {
+      type: "oauth_code",
+      ownership: "personal",
+      discovery: "mcp",
+      client: "dcr",
+    } as const;
+    const tokenRead = vi.spyOn(credentials, "oauthTokens");
+    const grant = vi.spyOn(instance, "confirmPersonalCredentials");
+    try {
+      await withOrgScope(orgId, async () => {
+        await expect(
+          credentials.injection(orgId, app.id, auth, ownerId, {
+            operation: "tool",
+            connector: provider,
+            endpoint: { url: "https://other.example/mcp" },
+          }),
+        ).rejects.toMatchObject({ code: "oauth.audience_mismatch" });
+        await expect(
+          credentials.injection(orgId, app.id, auth, "not-a-member", {
+            operation: "tool",
+            connector: provider,
+            endpoint: { url: mcp.url },
+          }),
+        ).rejects.toMatchObject({ code: "forbidden" });
+        grant.mockResolvedValue(false);
+        await expect(
+          credentials.injection(orgId, app.id, auth, ownerId, {
+            operation: "tool",
+            connector: provider,
+            endpoint: { url: mcp.url },
+          }),
+        ).rejects.toMatchObject({ code: "forbidden" });
+      });
+      expect(tokenRead).not.toHaveBeenCalled();
+    } finally {
+      tokenRead.mockRestore();
+      grant.mockRestore();
+    }
+  });
+
+  it("prompts the owner to reconnect an OAuth link without an audience, then uses the new link", async () => {
+    const { mcp } = await servers();
+    const app = await installDcr(mcp);
+    await connectFully(app.id);
+    const owner = { kind: "user" as const, accountId: ownerId };
+    const credentials = k.app.get(Credentials);
+    await withOrgScope(orgId, async () => {
+      const tokens = await credentials.oauthTokens(orgId, app.id, owner);
+      if (!tokens) throw new Error("Expected a linked OAuth credential");
+      const { access_token, refresh_token, expires_at, token_type } = tokens;
+      await credentials.setOAuthTokens(orgId, app.id, owner, {
+        access_token,
+        ...(refresh_token !== undefined && { refresh_token }),
+        expires_at,
+        token_type,
+      });
+    });
+    const convId = await createConv(req, orgId, await agentFor(app.id));
+    expect(await runTool(convId, 1, "mcp__docs__whoami")).toMatchObject({
+      isError: true,
+      content: expect.stringContaining("reconnect"),
+    });
+    expect(
+      ofType(await eventsOf(db, convId), "connection_required").map((e) => e.payload),
+    ).toMatchObject([{ appId: app.id, appName: "Docs", reconnect: true }]);
+    await connectFully(app.id);
+    expect(await runTool(convId, 2, "mcp__docs__whoami")).toMatchObject({ isError: false });
+  });
+
   it("access token 将在 60 秒内过期 → 调用前刷新（refresh 轮换）", async () => {
     const { as, mcp } = await servers({ accessTokenTtl: 30 });
     const app = await installDcr(mcp);
@@ -627,6 +706,17 @@ describe("刷新", () => {
     await call({ method: "GET", url: `/api/v1/orgs/${orgId}/conversations/${convId}/events` });
     const evs = await eventsOf(db, convId);
     const audits = await db.selectFrom("audit_events").selectAll().execute();
+    expect(audits).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          action: "connector.credential.delegated",
+          target: app.id,
+          org_id: orgId,
+          actor_account_id: ownerId,
+          detail: expect.objectContaining({ operation: "tool" }),
+        }),
+      ]),
+    );
     const secrets = as.issuedSecrets();
     expect(secrets.length).toBeGreaterThan(3);
     const haystacks: [string, string][] = [

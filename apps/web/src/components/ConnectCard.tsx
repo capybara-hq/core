@@ -59,12 +59,14 @@ export function ConnectCard({ orgId, item }: { orgId: string; item: ConnectItem 
       {item.closed ? (
         // The run ended: only the explanation stays, no Connect.
         <Text variant="small" tone="muted">
-          {t("ended", { connector: item.connectorName })}
+          {t(item.reconnect ? "reconnectEnded" : "ended", { connector: item.connectorName })}
         </Text>
       ) : (
         <ConnectBlock
           service={item.connectorName}
-          reason={t("description", { connector: item.connectorName })}
+          reason={t(item.reconnect ? "reconnectDescription" : "description", {
+            connector: item.connectorName,
+          })}
           busy={busy === item.connectorId}
           onConnect={() => void connect(item.connectorId)}
         />

@@ -3,6 +3,7 @@ import type { Logger } from "@capybara-hq/plugin-sdk";
 import { ToolError } from "@capybara-hq/plugin-sdk";
 import type { Redis } from "ioredis";
 import type { LockService } from "../../infra/lock/lock.service.js";
+import { oauthAudience } from "./delegated-use.js";
 import { type OAuthHttpOptions, OAuthSetupError, oauthFetch } from "./discovery.js";
 
 export type TokenAuthMethod = "client_secret_basic" | "client_secret_post" | "none";
@@ -34,9 +35,22 @@ export interface OAuthTokenRecord {
   expires_at: number | null;
   token_type: string;
   scope?: string;
+  /** Kernel binding to the destination and client at the time the account linked. */
+  audience?: string;
 }
 
 export type OAuthOwner = { kind: "org" } | { kind: "user"; accountId: string };
+export type ExpectedOAuthAudience = { endpoint: unknown; binding: string };
+
+function checkAudience(
+  record: OAuthTokenRecord | null,
+  owner: OAuthOwner,
+  audience: ExpectedOAuthAudience | undefined,
+): void {
+  if (record && audience && record.audience !== audience.binding) {
+    throw new OAuthReconnectRequired(owner, true);
+  }
+}
 
 /**
  * The token endpoint refused with an RFC 6749-shaped error code (`invalid_grant`, ...): a 400 / 401
@@ -95,7 +109,10 @@ export class OAuthUnavailable extends ToolError {
 
 /** 刷新失败且已把凭据删除：需要（重新）连接。Credentials 把它换成 CredentialMissing。 */
 export class OAuthReconnectRequired extends Error {
-  constructor(readonly owner: OAuthOwner) {
+  constructor(
+    readonly owner: OAuthOwner,
+    readonly audienceChanged = false,
+  ) {
     super("The OAuth credential is invalid and must be connected again");
     this.name = "OAuthReconnectRequired";
   }
@@ -278,8 +295,10 @@ export class OAuthTokens {
     connectorId: string,
     auth: TokenAuth,
     owner: OAuthOwner,
+    audience?: ExpectedOAuthAudience,
   ): Promise<string> {
     const rec = await this.store.readTokens(orgId, connectorId, owner);
+    checkAudience(rec, owner, audience);
     if (rec) {
       const fresh = rec.expires_at === null || rec.expires_at - Date.now() > REFRESH_MARGIN_MS;
       // 没有 refresh token 的授权码凭据无法提前刷新：照用，过期由服务端 401 → forceRefresh 处理
@@ -289,7 +308,7 @@ export class OAuthTokens {
     } else if (auth.type === "oauth_code") {
       throw new OAuthReconnectRequired(owner);
     }
-    return this.renew(orgId, connectorId, auth, owner, rec?.access_token ?? null);
+    return this.renew(orgId, connectorId, auth, owner, rec?.access_token ?? null, audience);
   }
 
   /** 收到 401 后调用：`stale` 为收到 401 的那个 access token。 */
@@ -299,11 +318,12 @@ export class OAuthTokens {
     auth: TokenAuth,
     owner: OAuthOwner,
     stale: string | undefined,
+    audience?: ExpectedOAuthAudience,
   ): Promise<void> {
     const current = stale ?? (await this.store.readTokens(orgId, connectorId, owner))?.access_token;
     if (current === undefined && auth.type === "oauth_code")
       throw new OAuthReconnectRequired(owner);
-    await this.renew(orgId, connectorId, auth, owner, current ?? null);
+    await this.renew(orgId, connectorId, auth, owner, current ?? null, audience);
   }
 
   private lockKey(orgId: string, connectorId: string, owner: OAuthOwner): string {
@@ -320,6 +340,7 @@ export class OAuthTokens {
     auth: TokenAuth,
     owner: OAuthOwner,
     stale: string | null,
+    audience: ExpectedOAuthAudience | undefined,
   ): Promise<string> {
     const key = this.lockKey(orgId, connectorId, owner);
     const ttlMs = this.http().timeoutMs + 5_000;
@@ -331,10 +352,11 @@ export class OAuthTokens {
       if (await this.locks.lease(key, id, ttlMs)) {
         try {
           const rec = await this.store.readTokens(orgId, connectorId, owner);
+          checkAudience(rec, owner, audience);
           const done = replaced(rec);
           if (done !== undefined) return done;
           if (rec === null && auth.type === "oauth_code") throw new OAuthReconnectRequired(owner);
-          return await this.obtain(orgId, connectorId, auth, owner, rec, key, id, ttlMs);
+          return await this.obtain(orgId, connectorId, auth, owner, rec, key, id, ttlMs, audience);
         } finally {
           await this.locks.releaseIf(key, id).catch((err: unknown) => {
             this.log.warn("oauth refresh lock release failed", { connectorId, err });
@@ -345,6 +367,7 @@ export class OAuthTokens {
       while ((await this.redis.exists(key)) === 1 && Date.now() < deadline)
         await sleep(LOCK_POLL_MS);
       const rec = await this.store.readTokens(orgId, connectorId, owner);
+      checkAudience(rec, owner, audience);
       const done = replaced(rec);
       if (done !== undefined) return done;
       if (rec === null && auth.type === "oauth_code") throw new OAuthReconnectRequired(owner);
@@ -365,11 +388,16 @@ export class OAuthTokens {
     lockKey: string,
     lockId: string,
     lockTtlMs: number,
+    audience: ExpectedOAuthAudience | undefined,
   ): Promise<string> {
     const client = await this.store.readClient(orgId, connectorId);
     if (!client) throw new OAuthReconnectRequired({ kind: "org" });
+    if (audience && oauthAudience(audience.endpoint, client) !== audience.binding) {
+      throw new OAuthReconnectRequired(owner, true);
+    }
     const invalidate = async (reason: string): Promise<string> => {
       const current = await this.store.readTokens(orgId, connectorId, owner);
+      checkAudience(current, owner, audience);
       const unchanged =
         current !== null &&
         rec !== null &&
@@ -401,6 +429,7 @@ export class OAuthTokens {
         );
         // 授权服务器不轮换时沿用旧 refresh token
         if (next.refresh_token === undefined) next = { ...next, refresh_token: rec.refresh_token };
+        if (rec.audience !== undefined) next.audience = rec.audience;
       } else {
         const scopes = auth.scopes ?? client.scopes;
         next = await tokenRequest(

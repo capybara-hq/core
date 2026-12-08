@@ -562,6 +562,8 @@ export const ERROR_CODES = {
   "question.already_answered": 409,
   "tool_output.not_found": 404,
   "credential.missing": 409,
+  "oauth.audience_mismatch": 403,
+  "oauth.reconnect_required": 409,
   "identity.taken": 409,
   "identity.not_found": 404,
   "identity.last_login_method": 409,

@@ -632,7 +632,7 @@ export interface ExtensionContext {
    * see {@link ConversationsCtx}).
    */
   conversations: ConversationsCtx;
-  /** Names and avatars of an org's members (requires `permissions.people`, see {@link PeopleCtx}). */
+  /** Opaque IDs of org members and separately reviewed identity fields. */
   people: PeopleCtx;
   provide(extensionPoint: ExtensionPointRef, impl: unknown): void;
   /**

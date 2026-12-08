@@ -15,6 +15,7 @@ import { createKeyring } from "../../src/ctx/secrets.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import {
@@ -22,6 +23,14 @@ import {
   CredentialMissing,
   type Credentials,
 } from "../../src/tools/credentials.js";
+import { oauthAudience } from "../../src/tools/oauth/delegated-use.js";
+import type { OAuthClientRecord } from "../../src/tools/oauth/tokens.js";
+import {
+  seedCredentialActors,
+  seedCredentialConnector,
+  testGitAudience,
+  testGitDestination,
+} from "../helpers/personal-credentials.js";
 import { credentialsFor } from "../helpers/tools.js";
 
 /**
@@ -71,6 +80,9 @@ beforeAll(async () => {
     dir: fileURLToPath(new URL("../../src/migrations", import.meta.url)),
   });
   pool = createDb(pgc.url, 5);
+  await seedCredentialActors(kernelDb(pool), ORG, [ALICE, BOB]);
+  await seedCredentialConnector(kernelDb(pool), ORG, "c_bearer", BEARER);
+  await seedCredentialConnector(kernelDb(pool), ORG, "c_basic", BASIC);
   redis = new Redis(rdc.url);
   log = createLogger("debug", { write: (l) => lines.push(l) });
   creds = credentialsFor(kernelDb(pool), ring, log, {
@@ -130,12 +142,14 @@ async function issueTokens(as: FakeOAuthServer) {
 
 async function seedOAuth(as: FakeOAuthServer, connectorId: string, expiresAt: number) {
   const t = await issueTokens(as);
-  await creds.setOAuthClient(ORG, connectorId, {
+  await seedCredentialConnector(kernelDb(pool), ORG, connectorId, OAUTH);
+  const client: OAuthClientRecord = {
     clientId: pub.clientId,
     authMethod: "none",
     authorizationEndpoint: `${as.issuer}/authorize`,
     tokenEndpoint: `${as.issuer}/token`,
-  });
+  };
+  await creds.setOAuthClient(ORG, connectorId, client);
   await creds.setOAuthTokens(
     ORG,
     connectorId,
@@ -145,10 +159,25 @@ async function seedOAuth(as: FakeOAuthServer, connectorId: string, expiresAt: nu
       refresh_token: t.refresh_token,
       expires_at: expiresAt,
       token_type: "Bearer",
+      audience: oauthAudience(testGitAudience, client),
     },
   );
   return t;
 }
+
+const gitAuthorization = (id: string, auth: ConnectorAuth, accountId: string) =>
+  withOrgScope(ORG, () =>
+    creds.gitAuthorization(
+      ORG,
+      id,
+      auth,
+      accountId,
+      testGitDestination.username,
+      testGitDestination.host,
+    ),
+  );
+const gitUnauthorized = (id: string, auth: ConnectorAuth, stale: string) =>
+  withOrgScope(ORG, () => creds.gitUnauthorized(ORG, id, auth, ALICE, stale, testGitDestination));
 
 const refreshes = (as: FakeOAuthServer) =>
   as.tokenRequests.filter((r) => r.grantType === "refresh_token");
@@ -164,12 +193,12 @@ describe("gitAuthorization", () => {
         token: "ghp_alice_secret_token_1",
       },
     );
-    const header = await creds.gitAuthorization(ORG, "c_bearer", BEARER, ALICE, "x-access-token");
+    const header = await gitAuthorization("c_bearer", BEARER, ALICE);
     expect(header).toBe(basic("x-access-token", "ghp_alice_secret_token_1"));
     // another account's credential is never used: Bob has none on this connector
-    await expect(
-      creds.gitAuthorization(ORG, "c_bearer", BEARER, BOB, "x-access-token"),
-    ).rejects.toBeInstanceOf(CredentialMissing);
+    await expect(gitAuthorization("c_bearer", BEARER, BOB)).rejects.toBeInstanceOf(
+      CredentialMissing,
+    );
   });
 
   it("uses the org credential for an org connector, whoever the actor is", async () => {
@@ -200,7 +229,7 @@ describe("gitAuthorization", () => {
         password: "glpat-alice-secret-99",
       },
     );
-    expect(await creds.gitAuthorization(ORG, "c_basic", BASIC, ALICE, "x-access-token")).toBe(
+    expect(await gitAuthorization("c_basic", BASIC, ALICE)).toBe(
       basic("alice-gl", "glpat-alice-secret-99"),
     );
   });
@@ -224,7 +253,7 @@ describe("gitAuthorization", () => {
     const as = await startFakeOAuthServer({ clients: [pub] });
     stops.push(() => as.stop());
     const t = await seedOAuth(as, "c_oauth_exp", Date.now() + 10_000);
-    const header = await creds.gitAuthorization(ORG, "c_oauth_exp", OAUTH, ALICE, "x-access-token");
+    const header = await gitAuthorization("c_oauth_exp", OAUTH, ALICE);
     expect(refreshes(as)).toHaveLength(1);
     const token = passwordOf(header);
     expect(token).not.toBe(t.access_token);
@@ -239,39 +268,37 @@ describe("gitAuthorization", () => {
     expect(logged).not.toContain(token);
     expect(logged).not.toContain(header.slice("Basic ".length));
     // Bob never gets Alice's token
-    await expect(
-      creds.gitAuthorization(ORG, "c_oauth_exp", OAUTH, BOB, "x-access-token"),
-    ).rejects.toBeInstanceOf(CredentialMissing);
+    await expect(gitAuthorization("c_oauth_exp", OAUTH, BOB)).rejects.toBeInstanceOf(
+      CredentialMissing,
+    );
   });
 
   it("gitUnauthorized force-refreshes once; a stale value after that refreshes nothing", async () => {
     const as = await startFakeOAuthServer({ clients: [pub] });
     stops.push(() => as.stop());
     await seedOAuth(as, "c_oauth_401", Date.now() + 3_600_000);
-    const stale = await creds.gitAuthorization(ORG, "c_oauth_401", OAUTH, ALICE, "x-access-token");
+    const stale = await gitAuthorization("c_oauth_401", OAUTH, ALICE);
     expect(refreshes(as)).toHaveLength(0);
     as.revokeAccessTokens();
-    await creds.gitUnauthorized(ORG, "c_oauth_401", OAUTH, ALICE, stale);
+    await gitUnauthorized("c_oauth_401", OAUTH, stale);
     expect(refreshes(as)).toHaveLength(1);
-    const fresh = await creds.gitAuthorization(ORG, "c_oauth_401", OAUTH, ALICE, "x-access-token");
+    const fresh = await gitAuthorization("c_oauth_401", OAUTH, ALICE);
     expect(fresh).not.toBe(stale);
     expect(as.verify(passwordOf(fresh))).toBe(true);
     // a late 401 of the old value: the stored token already changed, no second refresh
-    await creds.gitUnauthorized(ORG, "c_oauth_401", OAUTH, ALICE, stale);
+    await gitUnauthorized("c_oauth_401", OAUTH, stale);
     expect(refreshes(as)).toHaveLength(1);
     // static credentials: nothing to do
-    await creds.gitUnauthorized(ORG, "c_bearer", BEARER, ALICE, stale);
+    await gitUnauthorized("c_bearer", BEARER, stale);
   });
 
   it("a refused refresh drops the credential and throws CredentialMissing", async () => {
     const as = await startFakeOAuthServer({ clients: [pub] });
     stops.push(() => as.stop());
     await seedOAuth(as, "c_oauth_gone", Date.now() + 3_600_000);
-    const stale = await creds.gitAuthorization(ORG, "c_oauth_gone", OAUTH, ALICE, "x-access-token");
+    const stale = await gitAuthorization("c_oauth_gone", OAUTH, ALICE);
     as.revokeRefreshTokens();
-    const err = await creds
-      .gitUnauthorized(ORG, "c_oauth_gone", OAUTH, ALICE, stale)
-      .catch((e) => e);
+    const err = await gitUnauthorized("c_oauth_gone", OAUTH, stale).catch((e) => e);
     expect(err).toBeInstanceOf(CredentialMissing);
     expect(await creds.status(ORG, "c_oauth_gone", OAUTH, ALICE)).toBe("missing");
   });
@@ -284,9 +311,7 @@ describe("gitAuthorization", () => {
       .deleteFrom("capybara.secrets")
       .where("key", "=", "credentials:app:c_oauth_noclient:client")
       .execute();
-    const err = await creds
-      .gitAuthorization(ORG, "c_oauth_noclient", OAUTH, ALICE, "x-access-token")
-      .catch((e) => e);
+    const err = await gitAuthorization("c_oauth_noclient", OAUTH, ALICE).catch((e) => e);
     expect(err).toBeInstanceOf(CredentialMissing);
     expect((err as CredentialMissing).ownership).toBe("org");
     // the member's token is kept, only refused: no refresh, nothing sent to the token endpoint

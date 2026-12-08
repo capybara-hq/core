@@ -201,6 +201,7 @@ export class ConnectorContent {
     accountId: string,
     timeoutMs: number,
     work: (s: ConnectorSession) => Promise<T>,
+    operation: "resource" | "prompt" = "resource",
   ): Promise<T> {
     const connector = await this.registry.findEnabledConnector(orgId, app.connector);
     if (!connector) {
@@ -217,10 +218,11 @@ export class ConnectorContent {
       );
     }
     const auth = app.auth as ConnectorAuth;
+    const use = { operation, connector, endpoint: app.endpoint };
     const injected: AuthInjection[] = [];
     let cached: Promise<AuthInjection> | undefined;
     const getAuth = () => {
-      cached ??= this.credentials.injection(orgId, app.id, auth, accountId).then((inj) => {
+      cached ??= this.credentials.injection(orgId, app.id, auth, accountId, use).then((inj) => {
         injected.push(inj);
         return inj;
       });
@@ -236,7 +238,7 @@ export class ConnectorContent {
         onUnauthorized: async () => {
           const stale = injected.at(-1);
           cached = undefined;
-          await this.credentials.onUnauthorized(orgId, app.id, auth, accountId, stale);
+          await this.credentials.onUnauthorized(orgId, app.id, auth, accountId, stale, use);
         },
         signal: AbortSignal.timeout(timeoutMs),
         orgId,
@@ -262,6 +264,7 @@ export class ConnectorContent {
     orgId: string,
     accountId: string,
     work: (s: ConnectorSession, app: ConnectorRow) => Promise<T[] | undefined>,
+    operation: "resource" | "prompt" = "resource",
   ): Promise<{ items: T[]; unavailable: ConnectorUnavailable[] }> {
     const apps = await this.activeConnectors(orgId);
     const timeoutMs = Math.min(this.config.get().tools.timeoutMs, LIST_TIMEOUT_MS);
@@ -270,7 +273,14 @@ export class ConnectorContent {
         try {
           return {
             app,
-            items: await this.withSession(orgId, app, accountId, timeoutMs, (s) => work(s, app)),
+            items: await this.withSession(
+              orgId,
+              app,
+              accountId,
+              timeoutMs,
+              (s) => work(s, app),
+              operation,
+            ),
           };
         } catch (e) {
           const reason: ConnectorUnavailable["reason"] =
@@ -293,20 +303,25 @@ export class ConnectorContent {
     orgId: string,
     accountId: string,
   ): Promise<{ prompts: ConnectorPromptView[]; unavailable: ConnectorUnavailable[] }> {
-    const { items, unavailable } = await this.acrossConnectors(orgId, accountId, async (s, app) => {
-      if (!s.listPrompts) return undefined;
-      return (await s.listPrompts()).map(
-        (p): ConnectorPromptView => ({
-          connectorId: app.id,
-          connectorSlug: app.slug,
-          connectorName: app.name,
-          name: p.name,
-          ...(p.title !== undefined && { title: p.title }),
-          ...(p.description !== undefined && { description: p.description }),
-          arguments: p.arguments,
-        }),
-      );
-    });
+    const { items, unavailable } = await this.acrossConnectors(
+      orgId,
+      accountId,
+      async (s, app) => {
+        if (!s.listPrompts) return undefined;
+        return (await s.listPrompts()).map(
+          (p): ConnectorPromptView => ({
+            connectorId: app.id,
+            connectorSlug: app.slug,
+            connectorName: app.name,
+            name: p.name,
+            ...(p.title !== undefined && { title: p.title }),
+            ...(p.description !== undefined && { description: p.description }),
+            arguments: p.arguments,
+          }),
+        );
+      },
+      "prompt",
+    );
     return { prompts: items, unavailable };
   }
 
@@ -328,6 +343,7 @@ export class ConnectorContent {
       accountId,
       this.config.get().tools.timeoutMs,
       async (s) => (s.getPrompt ? s.getPrompt(name, args) : undefined),
+      "prompt",
     );
     if (!rendered)
       throw new ApiError("connector.not_found", "This connector does not provide prompts");

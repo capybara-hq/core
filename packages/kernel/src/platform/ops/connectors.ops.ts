@@ -487,7 +487,8 @@ export class ConnectorsOperations implements OnModuleInit {
             next: "The error's details name the fields; correct the params (or have the person enter the credential again) and call again.",
           },
         ],
-        run: async (input, ctx) => previewOf(await this.connectors.preview(ctx.orgId, input)),
+        run: async (input, ctx) =>
+          previewOf(await this.connectors.preview(ctx.orgId, input, ctx.actorAccountId)),
       }),
       defineOperation<z.infer<typeof CreateInput>>({
         id: "connectors.create",

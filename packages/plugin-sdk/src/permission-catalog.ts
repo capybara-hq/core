@@ -102,11 +102,13 @@ export const INBOX_KEY = "permissions.inbox";
 /**
  * Permission keys of the read-only org facts: blocking, not sensitive (`ctx.agents` lists the
  * agents a member may use, `ctx.conversations` the metadata of the extension's own subjects'
- * conversations, `ctx.people` the members' names and avatars: no content, no email).
+ * conversations, `ctx.people` the members' opaque account IDs).
  */
 export const AGENTS_KEY = "permissions.agents";
 export const CONVERSATIONS_KEY = "permissions.conversations";
 export const PEOPLE_KEY = "permissions.people";
+export const PEOPLE_FIELD_KEY_PREFIX = "permissions.people.fields:";
+export const PERSONAL_CREDENTIALS_KEY = "permissions.credentials.personal";
 
 /** Key prefix of a reviewed client component (`ui.component:<id>`). */
 export const UI_COMPONENT_KEY_PREFIX = "ui.component:";
@@ -172,6 +174,8 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
   if (p.agents?.read === true) keys.push(AGENTS_KEY);
   if (p.conversations?.subjects === true) keys.push(CONVERSATIONS_KEY);
   if (p.people?.read === true) keys.push(PEOPLE_KEY);
+  for (const field of p.people?.fields ?? []) keys.push(`${PEOPLE_FIELD_KEY_PREFIX}${field}`);
+  if (p.personalCredentials === true) keys.push(PERSONAL_CREDENTIALS_KEY);
   if (s.warningsDigest) keys.push(`${WARNINGS_KEY_PREFIX}${s.warningsDigest}`);
   if (p.fullAccess?.rawEgress) keys.push(RAW_EGRESS_PERMISSION_KEY);
   for (const e of p.net?.privateEndpoints ?? [])
@@ -183,9 +187,9 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * Version of the canonical families, their review risks and their realm fit (2: realm fit, the
  * provider contracts' forcing keys and the isolated points joined the catalog; 3: private
  * endpoint aliases; 4: silent tool invocation; 5: scoped named secrets;
- * 6: reviewed config credential placement).
+ * 6: reviewed config credential placement; 7: identity fields and personal credentials).
  */
-export const PERMISSION_CATALOG_VERSION = 6;
+export const PERMISSION_CATALOG_VERSION = 7;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -437,7 +441,18 @@ export const PERMISSION_CATALOG = {
   "permissions.people": {
     pattern: /^permissions\.people$/,
     risk: "standard",
-    reason: "Reads the names and avatars of org members.",
+    reason: "Reads opaque account IDs of org members.",
+  },
+  "permissions.people.fields": {
+    pattern: /^permissions\.people\.fields:(name|avatar|active)$/,
+    risk: "sensitive",
+    reason: "Reads the reviewed identity field of org members.",
+  },
+  "permissions.credentials.personal": {
+    pattern: /^permissions\.credentials\.personal$/,
+    risk: "sensitive",
+    reason:
+      "Acts on the reviewed connector endpoint using the acting account's personal credential.",
   },
   "migration.warnings": {
     pattern: /^migration\.warnings:(.+)$/,
@@ -537,6 +552,8 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "permissions.agents": "isolated",
     "permissions.conversations": "isolated",
     "permissions.people": "isolated",
+    "permissions.people.fields": "isolated",
+    "permissions.credentials.personal": "isolated",
     "migration.warnings": "kernel",
     "execution.full-access": "kernel",
     "host.no-isolation": "kernel",

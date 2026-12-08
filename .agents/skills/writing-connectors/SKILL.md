@@ -104,10 +104,11 @@ The wizard's first step reads `GET /api/v1/orgs/:orgId/connectors/kinds` (`conne
 
 When the remote reports that the tool list changed (MCP `notifications/tools/list_changed`), call `args.onToolsChanged?.()`: do not wait, an error only logs a warn, it does not affect the current call, and it may be called multiple times. The kernel uses it to enqueue one drift check for that connector (maintenance queue, deduplicated by jobId `drift-<connectorId>-<minute bucket>`). The connector must not re-fetch the list itself.
 
-**Known limitation (drift checks and personal credentials)**:
-
-- The background drift check of a personal-credential connector (static personal credential or `oauth_code`) has no initiator; the kernel tries in turn the credentials of up to 3 current members who wrote credentials most recently (Ruling A19), so the credential used may differ from check to check, rotating among the most recently active members.
-- Therefore a service that returns a different tool set per user (the tool list depends on who is logged in) makes tools flip between "gone" and "pending review": this time A's credential does not see a tool -> recorded as gone and disabled; next time B's credential sees it again -> it enters pending review as newly added. For such services, use an org credential instead, or make the server return the same tool list to all members.
+Unattended drift checks skip personal-credential connectors because they have no acting account.
+Explicit refresh and first connection can list tools with the acting account's credential.
+Providers declare `permissions.personalCredentials` with a reviewed purpose for personal use.
+The kernel verifies the serving revision, actor and destination before handing off a credential.
+Old OAuth links without the audience binding need reconnecting.
 
 ## `onElicit`: the remote asks the user for input mid-call
 

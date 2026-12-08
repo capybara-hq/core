@@ -15,6 +15,7 @@ import { OrgLock } from "../../orgs/org-lock.js";
 import { ConnectorsService } from "../connectors.service.js";
 import { type ConnectorAuth, Credentials, type OAuthAuth } from "../credentials.js";
 import { appendAuthorizationParams } from "./authorization-params.js";
+import { credentialDestination, oauthAudience } from "./delegated-use.js";
 import { oauthHttpOptions } from "./discovery.js";
 import {
   callbackUrl,
@@ -55,6 +56,7 @@ interface StateRecord {
   returnTo: string;
   /** 浏览器绑定值的 SHA-256。 */
   binding: string;
+  audience: string;
   /** 授权服务器标识（MCP 发现所得），回调带 RFC 9207 `iss` 时核对。 */
   issuer?: string;
 }
@@ -102,7 +104,7 @@ export class OAuthFlow {
   private async app(orgId: string, connectorId: string) {
     return this.db
       .selectFrom("connectors")
-      .select(["id", "auth", "status"])
+      .select(["id", "auth", "status", "endpoint", "git_hosts"])
       .where("id", "=", connectorId)
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
@@ -179,6 +181,7 @@ export class OAuthFlow {
       returnTo:
         handoff !== undefined ? handoffDonePath(handoff) : (returnTo ?? DEFAULT_RETURN_PATH),
       binding: sha256(binding),
+      audience: oauthAudience(credentialDestination(app), client),
       ...(client.issuer !== undefined && { issuer: client.issuer }),
     };
     await this.redis.set(stateKey(state), JSON.stringify(rec), "EX", OAUTH_STATE_TTL_SECONDS);
@@ -252,7 +255,12 @@ export class OAuthFlow {
     const { orgId, connectorId, accountId, returnTo: back } = rec;
     const app = await this.app(orgId, connectorId);
     const client = app ? await this.credentials.oauthClient(orgId, connectorId) : null;
-    if (!app || !client || (app.auth as unknown as ConnectorAuth).type !== "oauth_code") {
+    if (
+      app?.status !== "active" ||
+      !client ||
+      (app.auth as unknown as ConnectorAuth).type !== "oauth_code" ||
+      rec.audience !== oauthAudience(credentialDestination(app), client)
+    ) {
       return this.fail("connector_unavailable", back);
     }
     let tokens: Awaited<ReturnType<typeof tokenRequest>>;
@@ -276,7 +284,7 @@ export class OAuthFlow {
 
     let first: boolean;
     try {
-      first = await this.storeTokens(orgId, connectorId, accountId, tokens);
+      first = await this.storeTokens(orgId, connectorId, accountId, rec.audience, tokens);
     } catch (e) {
       if (e instanceof ApiError) return this.fail("connector_unavailable", back);
       throw e;
@@ -313,20 +321,41 @@ export class OAuthFlow {
     orgId: string,
     connectorId: string,
     accountId: string,
+    audience: string,
     tokens: Awaited<ReturnType<typeof tokenRequest>>,
   ): Promise<boolean> {
     const t = this.db.db;
     await this.orgLock.lockAndAuthorize(orgId, accountId, "connectors.use");
     const still = await t
       .selectFrom("connectors")
-      .select("id")
+      .select(["endpoint", "git_hosts", "auth"])
       .where("id", "=", connectorId)
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
+      .where("status", "=", "active")
       .forUpdate()
       .executeTakeFirst();
-    if (!still) throw new ApiError("connector.not_found", "Connector not found");
-    await this.credentials.setOAuthTokens(orgId, connectorId, { kind: "user", accountId }, tokens);
+    const client = still && (await this.credentials.oauthClient(orgId, connectorId));
+    if (
+      !still ||
+      !client ||
+      (still.auth as ConnectorAuth).type !== "oauth_code" ||
+      audience !== oauthAudience(credentialDestination(still), client)
+    ) {
+      throw new ApiError(
+        "connector.not_found",
+        "The connector changed while linking the credential",
+      );
+    }
+    await this.credentials.setOAuthTokens(
+      orgId,
+      connectorId,
+      { kind: "user", accountId },
+      {
+        ...tokens,
+        audience,
+      },
+    );
     await audit(t, {
       actorAccountId: accountId,
       orgId,

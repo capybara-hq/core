@@ -657,7 +657,8 @@ describe("versioned permission catalog", () => {
       inbox: true,
       agents: { read: true },
       conversations: { subjects: true },
-      people: { read: true },
+      people: { read: true, fields: ["name", "avatar", "active"] },
+      personalCredentials: true,
       fullAccess: { rawEgress: { purpose } },
       credentialPlacements: [
         {

@@ -7,6 +7,7 @@ import {
   ExtensionManifestError,
   type ExtensionPointRef,
   type ObjectStore,
+  PERSONAL_CREDENTIALS_KEY,
   type ResolvedUiContribution,
   SILENT_TOOL_KEY_PREFIX,
   type StaticExtensionManifest,
@@ -228,6 +229,17 @@ export class ExtensionInstance {
     if (!lease || !this.declaresSilentTool(name)) return false;
     const key = `${SILENT_TOOL_KEY_PREFIX}${name}`;
     return (await lease.check(key)) && lease.confirmedAllows(key);
+  }
+
+  /** Personal credentials may only be handed to this exact serving revision. */
+  async confirmPersonalCredentials(): Promise<boolean> {
+    const lease = this.permissionLease;
+    return (
+      this.manifest.permissions?.personalCredentials === true &&
+      lease !== undefined &&
+      (await lease.check(PERSONAL_CREDENTIALS_KEY)) &&
+      lease.confirmedAllows(PERSONAL_CREDENTIALS_KEY)
+    );
   }
 
   /** Hooks registered through `ctx.hooks.on` (empty after revocation). */

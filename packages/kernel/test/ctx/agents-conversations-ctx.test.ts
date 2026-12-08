@@ -5,6 +5,7 @@ import {
   defineExtension,
   type ExtensionManifest,
   ExtensionPermissionError,
+  permissionKeys,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
@@ -16,7 +17,9 @@ import { createKeyring } from "../../src/ctx/secrets.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { type LeaseState, RevisionLeases } from "../../src/extensions/revocation-leases.js";
 import type { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { PluginReadsService } from "../../src/plugin-reads/plugin-reads.service.js";
@@ -47,7 +50,15 @@ const manifest = (over: Partial<ExtensionManifest> = {}) =>
     permissions: {
       agents: { read: true },
       conversations: { subjects: true },
-      people: { read: true },
+      people: {
+        read: true,
+        fields: [
+          {
+            covers: ["name", "avatar", "active"],
+            purpose: { en: "Verify member display", zh: "验证成员展示" },
+          },
+        ],
+      },
     },
     ...over,
   });
@@ -214,7 +225,23 @@ afterAll(async () => {
   await Promise.all([pg?.stop(), rd?.stop()]);
 });
 
-const ctxFor = (m = manifest()) => createExtensionContext(deps, m, {});
+const ctxFor = (m = manifest()) => {
+  const state: LeaseState = {
+    status: "approved",
+    generation: 1,
+    refused: new Set(),
+    serving: new Set(permissionKeys(m)),
+    realmsRevoked: [],
+  };
+  const leases = new RevisionLeases({
+    epochs: { start: () => {}, fresh: () => "1", ensureFresh: async () => "1" },
+    read: async (keys) => new Map(keys.map((key) => [key, state])),
+    onUnload: () => {},
+    onRestored: () => {},
+    now: () => 0,
+  });
+  return createExtensionContext({ ...deps, leases }, m, {}, undefined, { sha256: "a".repeat(64) });
+};
 
 describe("ctx.agents.usableBy", () => {
   it("lists the account's own and the org's agents, never another member's private one", async () => {
@@ -412,6 +439,66 @@ describe("ctx.conversations.bySubject", () => {
 });
 
 describe("ctx.people", () => {
+  it("omits declared fields that the serving revision no longer holds", async () => {
+    const state: LeaseState = {
+      status: "partially_revoked",
+      generation: 1,
+      refused: new Set(["permissions.people.fields:avatar"]),
+      serving: new Set(["permissions.people", "permissions.people.fields:name"]),
+      realmsRevoked: [],
+    };
+    const leases = new RevisionLeases({
+      epochs: { start: () => {}, fresh: () => "1", ensureFresh: async () => "1" },
+      read: async (keys) => new Map(keys.map((key) => [key, state])),
+      onUnload: () => {},
+      onRestored: () => {},
+      now: () => 0,
+    });
+    const ctx = createExtensionContext({ ...deps, leases }, manifest(), {}, undefined, {
+      sha256: "a".repeat(64),
+    });
+    expect(await ctx.people.get({ orgId, accountIds: [ids.alice] })).toEqual([
+      { id: ids.alice, name: "Alice Lee" },
+    ]);
+    await ctx.close();
+  });
+
+  it("projects individual fields and cannot change the invocation org", async () => {
+    const ctx = ctxFor(
+      manifest({
+        permissions: {
+          people: {
+            read: true,
+            fields: [{ value: "name", purpose: { en: "Show member names", zh: "展示成员姓名" } }],
+          },
+        },
+      }),
+    );
+    expect(await ctx.people.get({ orgId, accountIds: [ids.alice] })).toEqual([
+      { id: ids.alice, name: "Alice Lee" },
+    ]);
+    await expect(ctx.people.search({ orgId, query: "Alice" })).rejects.toBeInstanceOf(
+      ExtensionPermissionError,
+    );
+    await withOrgScope(otherOrgId, async () => {
+      await expect(ctx.people.get({ orgId, accountIds: [ids.alice] })).rejects.toMatchObject({
+        code: "org_disabled",
+      });
+    });
+    await ctx.close();
+  });
+
+  it("returns opaque IDs with the base grant and refuses name search", async () => {
+    const ctx = ctxFor(manifest({ permissions: { people: { read: true } } }));
+    expect(await ctx.people.get({ orgId, accountIds: [ids.alice, ids.eve] })).toEqual([
+      { id: ids.alice },
+    ]);
+    await expect(ctx.people.search({ orgId, query: "Alice" })).rejects.toBeInstanceOf(
+      ExtensionPermissionError,
+    );
+    await ctx.close();
+  });
+
   it("get drops accounts outside the org and returns no email", async () => {
     const ctx = ctxFor();
     const rows = await ctx.people.get({

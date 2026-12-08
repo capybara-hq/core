@@ -1841,10 +1841,16 @@ describe("a template connector's editable endpoint after install", () => {
     expect(r.statusCode, r.body).toBe(200);
     // the member's token is never sent to the new url: they connect again (the connect card)
     expect((await memberView()).credential).toEqual({ ownership: "personal", status: "missing" });
+    const provider = env.k.app.get(ToolRegistry).findConnector("fake");
+    if (!provider) throw new Error("Expected the serving connector");
     const injected = await withOrgScope(env.orgId, () =>
       env.k.app
         .get(Credentials)
-        .injection(env.orgId, pat, { type: "bearer", ownership: "personal" }, env.memId),
+        .injection(env.orgId, pat, { type: "bearer", ownership: "personal" }, env.memId, {
+          operation: "tool",
+          connector: provider,
+          endpoint: { url: `${env.mcp.url}?moved=1` },
+        }),
     ).then(
       () => "sent",
       (e: unknown) => (e as Error).name,

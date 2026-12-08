@@ -116,6 +116,12 @@ export default defineExtension(
     sdk: "^0.1.0-rc.0",
     provides: [CONNECTOR_EXTENSION_POINT],
     permissions: {
+      personalCredentials: {
+        purpose: {
+          en: "Exercise connector calls using the acting account's test credential.",
+          zh: "验证使用当前账号测试凭据的连接器调用。",
+        },
+      },
       silentTools: [
         {
           covers: ["echo", "ask", "wipe"],

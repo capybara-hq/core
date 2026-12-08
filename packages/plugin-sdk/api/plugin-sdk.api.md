@@ -2285,6 +2285,7 @@ export interface ExtensionPermissionDeclarations extends Omit<ExtensionPermissio
     }>;
     people?: WithPurpose<{
         read: true;
+        fields?: PermissionDeclaration<PeopleField>[];
     }>;
     triggers?: {
         emit: PermissionDeclaration<string>[];
@@ -2355,7 +2356,9 @@ export interface ExtensionPermissions {
     outbox?: boolean;
     people?: {
         read: true;
+        fields?: PeopleField[];
     };
+    personalCredentials?: boolean;
     policyHooks?: PolicyHook[];
     queue?: boolean;
     secretReferences?: SecretReferenceDeclaration[];
@@ -4041,6 +4044,12 @@ export function parseToolKey(key: string): ParsedToolKey | null;
 export function parseViewerContext(body: Uint8Array | string): DeviceServiceViewerContext | null;
 
 // @public
+export const PEOPLE_FIELD_KEY_PREFIX = "permissions.people.fields:";
+
+// @public
+export const PEOPLE_FIELDS: readonly ["name", "avatar", "active"];
+
+// @public
 export const PEOPLE_GET_MAX = 200;
 
 // @public
@@ -4059,8 +4068,13 @@ export interface PeopleCtx {
         orgId: string;
         query: string;
         limit?: number;
-    }): Promise<Pick<PersonView, "id" | "name" | "avatar">[]>;
+    }): Promise<(Pick<PersonView, "id" | "avatar"> & {
+        name: string;
+    })[]>;
 }
+
+// @public
+export type PeopleField = (typeof PEOPLE_FIELDS)[number];
 
 // @public
 export const PERMISSION_CATALOG: {
@@ -4292,7 +4306,17 @@ export const PERMISSION_CATALOG: {
     readonly "permissions.people": {
         readonly pattern: RegExp;
         readonly risk: "standard";
-        readonly reason: "Reads the names and avatars of org members.";
+        readonly reason: "Reads opaque account IDs of org members.";
+    };
+    readonly "permissions.people.fields": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Reads the reviewed identity field of org members.";
+    };
+    readonly "permissions.credentials.personal": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Acts on the reviewed connector endpoint using the acting account's personal credential.";
     };
     readonly "migration.warnings": {
         readonly pattern: RegExp;
@@ -4327,10 +4351,10 @@ export const PERMISSION_CATALOG: {
 };
 
 // @public
-export const PERMISSION_CATALOG_VERSION = 6;
+export const PERMISSION_CATALOG_VERSION = 7;
 
 // @public
-export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "net", "kv", "lock", "bus", "queue", "outbox", "secrets", "secretReferences", "credentialPlacements", "secretsRawRead", "http", "tools", "silentTools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people"];
+export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "net", "kv", "lock", "bus", "queue", "outbox", "secrets", "secretReferences", "credentialPlacements", "secretsRawRead", "http", "tools", "silentTools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people", "personalCredentials"];
 
 // @public
 export const PERMISSION_FAMILIES: PermissionFamily[];
@@ -4343,9 +4367,9 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
 
 // @public
 export function permissionCatalogMatches(key: string): {
-    family: "config.deployment" | "config.deployment.secret" | "execution.config.unsupported" | "execution.full-access" | "execution.provider.unsupported" | "host.no-isolation" | "migration.warnings" | "optional" | "optional.custodian" | "permissions.agents" | "permissions.bus" | "permissions.client" | "permissions.conversations" | "permissions.deviceaccess" | "permissions.deviceaccess.host" | "permissions.deviceaccess.loopbackports" | "permissions.deviceaccess.siteaccess" | "permissions.dialin" | "permissions.fullaccess.rawegress" | "permissions.hooks.observe" | "permissions.hooks.policy" | "permissions.hooks.sensitive" | "permissions.http" | "permissions.inbox" | "permissions.kv" | "permissions.lock" | "permissions.models" | "permissions.net.bearer" | "permissions.net.credential-exchange" | "permissions.net.privateendpoints" | "permissions.network" | "permissions.outbox" | "permissions.people" | "permissions.queue" | "permissions.secrets" | "permissions.secrets.rawread" | "permissions.secrets.reference" | "permissions.storage" | "permissions.tools" | "permissions.tools.silent" | "permissions.triggers" | "provides" | "provides.standard" | "requires" | "requires.custodian" | "setup.check" | "table" | "ui.action" | "ui.component" | "ui.embed" | "ui.query" | "ui.view";
+    family: "config.deployment" | "config.deployment.secret" | "execution.config.unsupported" | "execution.full-access" | "execution.provider.unsupported" | "host.no-isolation" | "migration.warnings" | "optional" | "optional.custodian" | "permissions.agents" | "permissions.bus" | "permissions.client" | "permissions.conversations" | "permissions.credentials.personal" | "permissions.deviceaccess" | "permissions.deviceaccess.host" | "permissions.deviceaccess.loopbackports" | "permissions.deviceaccess.siteaccess" | "permissions.dialin" | "permissions.fullaccess.rawegress" | "permissions.hooks.observe" | "permissions.hooks.policy" | "permissions.hooks.sensitive" | "permissions.http" | "permissions.inbox" | "permissions.kv" | "permissions.lock" | "permissions.models" | "permissions.net.bearer" | "permissions.net.credential-exchange" | "permissions.net.privateendpoints" | "permissions.network" | "permissions.outbox" | "permissions.people" | "permissions.people.fields" | "permissions.queue" | "permissions.secrets" | "permissions.secrets.rawread" | "permissions.secrets.reference" | "permissions.storage" | "permissions.tools" | "permissions.tools.silent" | "permissions.triggers" | "provides" | "provides.standard" | "requires" | "requires.custodian" | "setup.check" | "table" | "ui.action" | "ui.component" | "ui.embed" | "ui.query" | "ui.view";
     risk: "custodian" | "fullAccess" | "informational" | "sensitive" | "standard";
-    reason: "Accepts connections from devices that use this protocol." | "Calls the model mapped to this declared purpose." | "Can deny the protected action at this mount." | "Can request a grant for a device loopback port." | "Can request approved actions on websites from the person's device." | "Contains migration statements that require review." | "Coordinates work using locks in the extension namespace." | "Creates a table in the extension database schema." | "Depends on a provider that handles a protected resource." | "Emits durable events of this type." | "Handles this named action for its extension UI." | "Handles this named query for its extension UI." | "Implements a kernel capability and sees the resource it serves." | "Implements this kernel capability." | "Lets the model run this tool without asking the person first; org and agent policies can still require approval." | "Makes network requests outside the kernel egress broker." | "Observes bounded metadata at this mount." | "Observes model or tool data at this mount." | "Orders startup after this extension point when present." | "Places a reviewed configuration credential on an approved outbound request." | "Posts to the inbox of members of enabled orgs." | "Publishes and receives events in the extension namespace." | "Reaches the private origin an operator configured under this alias." | "Reads a named organization secret in plaintext." | "Reads and writes keys in the extension namespace." | "Reads metadata for conversations about its own subjects." | "Reads or writes objects in its scoped storage prefix." | "Reads the names and avatars of org members." | "Reads which agents a member can use." | "Receives requests and data for this route and audience." | "Receives this field from effective configuration." | "Renders this named component in the app." | "Renders this named view through the kernel." | "Requires this extension point at startup." | "Runs this named tool with its input and scoped call context." | "Runs this read-only setup check." | "Runs this service outside the device sandbox." | "Runs with the privileges of the approved execution realm." | "Runs without a host isolation supervisor." | "Schedules work in the extension namespace." | "Sends requests and data to this destination." | "Serves an embedded page for this view." | "Stages durable effects in the extension namespace." | "Stores secrets in its approved namespace." | "Supplies client code for the app." | "The deployment config schema is outside the isolated tier's declarative subset." | "This provider contract does not yet have an isolated execution form." | "Uses a named organization secret at one reviewed HTTPS origin." | "Uses this confidential configuration field." | "Uses this service on a person's device.";
+    reason: "Accepts connections from devices that use this protocol." | "Acts on the reviewed connector endpoint using the acting account's personal credential." | "Calls the model mapped to this declared purpose." | "Can deny the protected action at this mount." | "Can request a grant for a device loopback port." | "Can request approved actions on websites from the person's device." | "Contains migration statements that require review." | "Coordinates work using locks in the extension namespace." | "Creates a table in the extension database schema." | "Depends on a provider that handles a protected resource." | "Emits durable events of this type." | "Handles this named action for its extension UI." | "Handles this named query for its extension UI." | "Implements a kernel capability and sees the resource it serves." | "Implements this kernel capability." | "Lets the model run this tool without asking the person first; org and agent policies can still require approval." | "Makes network requests outside the kernel egress broker." | "Observes bounded metadata at this mount." | "Observes model or tool data at this mount." | "Orders startup after this extension point when present." | "Places a reviewed configuration credential on an approved outbound request." | "Posts to the inbox of members of enabled orgs." | "Publishes and receives events in the extension namespace." | "Reaches the private origin an operator configured under this alias." | "Reads a named organization secret in plaintext." | "Reads and writes keys in the extension namespace." | "Reads metadata for conversations about its own subjects." | "Reads opaque account IDs of org members." | "Reads or writes objects in its scoped storage prefix." | "Reads the reviewed identity field of org members." | "Reads which agents a member can use." | "Receives requests and data for this route and audience." | "Receives this field from effective configuration." | "Renders this named component in the app." | "Renders this named view through the kernel." | "Requires this extension point at startup." | "Runs this named tool with its input and scoped call context." | "Runs this read-only setup check." | "Runs this service outside the device sandbox." | "Runs with the privileges of the approved execution realm." | "Runs without a host isolation supervisor." | "Schedules work in the extension namespace." | "Sends requests and data to this destination." | "Serves an embedded page for this view." | "Stages durable effects in the extension namespace." | "Stores secrets in its approved namespace." | "Supplies client code for the app." | "The deployment config schema is outside the isolated tier's declarative subset." | "This provider contract does not yet have an isolated execution form." | "Uses a named organization secret at one reviewed HTTPS origin." | "Uses this confidential configuration field." | "Uses this service on a person's device.";
     declaration: string;
 }[];
 
@@ -4413,6 +4437,9 @@ export type PermissionRealmFit = "isolated" | "server" | "browser" | "device" | 
 export type PermissionRisk = "informational" | "standard" | "sensitive" | "custodian" | "fullAccess";
 
 // @public
+export const PERSONAL_CREDENTIALS_KEY = "permissions.credentials.personal";
+
+// @public
 export interface PersonalDeviceView {
     deviceId: string;
     hostServices: boolean | null;
@@ -4423,10 +4450,10 @@ export interface PersonalDeviceView {
 
 // @public
 export interface PersonView {
-    active: boolean;
-    avatar: AvatarValue;
+    active?: boolean;
+    avatar?: AvatarValue;
     id: string;
-    name: string;
+    name?: string;
 }
 
 // @public

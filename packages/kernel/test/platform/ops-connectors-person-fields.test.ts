@@ -8,6 +8,7 @@ import { PLATFORM_EXCLUSIONS } from "../../src/platform/exclusions.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { Credentials } from "../../src/tools/credentials.js";
+import { ToolRegistry } from "../../src/tools/registry.js";
 import {
   importPlugin,
   MCP_TOKEN,
@@ -320,9 +321,18 @@ describe("connectors.create", () => {
 });
 
 const injectionOf = async (connectorId: string, auth: unknown) =>
-  withOrgScope(env.orgId, () =>
-    env.k.app.get(Credentials).injection(env.orgId, connectorId, auth as never, env.rootId),
-  );
+  withOrgScope(env.orgId, async () => {
+    const provider = env.k.app.get(ToolRegistry).findConnector("fake");
+    if (!provider) throw new Error("Expected the serving connector");
+    const { rows } = await sql<{ endpoint: unknown }>`
+      SELECT endpoint FROM capybara.connectors WHERE org_id = ${env.orgId} AND id = ${connectorId}
+    `.execute(env.db);
+    return env.k.app.get(Credentials).injection(env.orgId, connectorId, auth as never, env.rootId, {
+      operation: "tool",
+      connector: provider,
+      endpoint: rows[0]?.endpoint,
+    });
+  });
 
 describe("credentials", () => {
   const NEW_ORG_TOKEN = "tok-org-rotated-Pq83Zx51";

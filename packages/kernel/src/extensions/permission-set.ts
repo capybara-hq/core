@@ -6,6 +6,7 @@ import {
   type ExtensionManifest,
   type ExtensionPermissions,
   type HttpAccess,
+  type PeopleField,
   type PermissionPurpose,
   type SecretRawReadDeclaration,
   type SecretReferenceDeclaration,
@@ -28,7 +29,9 @@ export {
   DEVICE_SITE_ACCESS_KEY,
   DIAL_IN_KEY_PREFIX,
   INBOX_KEY,
+  PEOPLE_FIELD_KEY_PREFIX,
   PEOPLE_KEY,
+  PERSONAL_CREDENTIALS_KEY,
   POLICY_HOOK_KEY_PREFIX,
   RAW_EGRESS_PERMISSION_KEY,
   TRIGGERS_KEY_PREFIX,
@@ -138,7 +141,8 @@ export interface PermissionSet {
      */
     agents?: { read: true };
     conversations?: { subjects: true };
-    people?: { read: true };
+    people?: { read: true; fields?: PeopleField[] };
+    personalCredentials?: true;
     /**
      * Raw network egress outside `ctx.net` (`permissions.fullAccess.rawEgress`: node:http2,
      * WebSocket long connections, a Docker Engine over node:http until brokered access arrives,
@@ -161,7 +165,8 @@ export interface PermissionSet {
 }
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const sortedUnique = (xs: readonly string[] | undefined) => [...new Set(xs ?? [])].sort(cmp);
+const sortedUnique = <T extends string>(xs: readonly T[] | undefined) =>
+  [...new Set(xs ?? [])].sort(cmp);
 
 const IDENT = '(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)';
 const CREATE_TABLE_RE = new RegExp(
@@ -335,7 +340,13 @@ export function buildPermissionSet(input: {
       ...(p.inbox === true ? { inbox: true as const } : {}),
       ...(p.agents?.read === true ? { agents: { read: true as const } } : {}),
       ...(p.conversations?.subjects === true ? { conversations: { subjects: true as const } } : {}),
-      ...(p.people?.read === true ? { people: { read: true as const } } : {}),
+      ...(p.people?.read === true && {
+        people: {
+          read: true as const,
+          ...(p.people.fields?.length && { fields: sortedUnique(p.people.fields) }),
+        },
+      }),
+      ...(p.personalCredentials === true && { personalCredentials: true as const }),
       // only when declared: raw egress (its purpose kept for the review); one blocking key
       ...(p.fullAccess?.rawEgress
         ? { fullAccess: { rawEgress: { purpose: p.fullAccess.rawEgress.purpose } } }
