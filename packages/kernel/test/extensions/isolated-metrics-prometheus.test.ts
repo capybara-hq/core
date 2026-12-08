@@ -26,6 +26,7 @@ it("scrapes every isolation metric under its §7 name", async () => {
   const call = { laneClass: "standard", mode: "org", role: "api", orgId: "org-a" } as const;
   observer.queued(call, 0.001, "fast");
   observer.pgAcquire(call, [0.004, 0.035]);
+  observer.capacityOverrideReadFailed("timeout");
   observer.overhead(call, 0.002, false);
   observer.laneStarted(call, "demand", 0.5);
   observer.laneExited(call, "idle_reap");
@@ -52,6 +53,7 @@ it("scrapes every isolation metric under its §7 name", async () => {
     );
     expect([...names].filter((name) => name?.startsWith("capybara_isolation_")).sort()).toEqual([
       "capybara_isolation_call_overhead_seconds",
+      "capybara_isolation_capacity_override_read_failures_total",
       "capybara_isolation_cold_wait_total",
       "capybara_isolation_credential_response_rewrites_total",
       "capybara_isolation_grant_epoch_lag_seconds",
@@ -71,6 +73,11 @@ it("scrapes every isolation metric under its §7 name", async () => {
     expect(text).toMatch(
       /capybara_isolation_search_logs_suppressed_total\{[^}]*plugin="fixture"[^}]*\} 2/,
     );
+    const fallback = text
+      .split("\n")
+      .find((line) => line.startsWith("capybara_isolation_capacity_override_read_failures_total{"));
+    expect(fallback).toMatch(/plugin="fixture".*reason="timeout".*} 1$/);
+    expect(fallback).not.toContain("org=");
     expect(text).toContain('capybara_isolation_queue_seconds_bucket{plugin="fixture"');
     expect(text).toContain('admission_path="fast"');
     expect(text).toMatch(/capybara_isolation_pg_acquire_seconds_count\{[^}]*\} 2/);

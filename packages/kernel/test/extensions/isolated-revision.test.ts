@@ -379,6 +379,27 @@ it("uses the admission defaults when reading an org override fails", async () =>
   expect(transport.invoke.mock.lastCall?.[2].orgAdmissionPolicy).toBeUndefined();
 });
 
+it("uses the admission defaults after a slow capacity read reaches its time limit", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const read = vi.fn(() => new Promise<OrgAdmissionPolicy>(() => {}));
+  const adapter = await fixture(undefined, undefined, undefined, read);
+  await adapter.setup();
+
+  const dispatch = adapter.tool();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledExactlyOnceWith("org-a");
+    await vi.advanceTimersByTimeAsync(199);
+    expect(transport.invoke).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transport.invoke).toHaveBeenCalledTimes(1);
+    await dispatch;
+    expect(transport.invoke.mock.lastCall?.[2].orgAdmissionPolicy).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("refuses a synchronous org callback that has no resolved config", async () => {
   const adapter = await fixture();
   await adapter.setup();

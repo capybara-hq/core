@@ -94,6 +94,7 @@ interface Instruments {
   queue: Histogram;
   pgAcquire: Histogram;
   principalDeferrals: Counter;
+  capacityOverrideReadFailures: Counter;
   overhead: Histogram;
   laneStarts: Counter;
   startSeconds: Histogram;
@@ -127,6 +128,13 @@ function create(meter: Meter): Instruments {
       description:
         "Isolated calls that waited because their principal reached its reservation limit",
     }),
+    capacityOverrideReadFailures: meter.createCounter(
+      "capybara.isolation.capacity_override_read_failures",
+      {
+        unit: "{read}",
+        description: "Org admission override reads that fell back to preset capacity",
+      },
+    ),
     overhead: meter.createHistogram("capybara.isolation.call_overhead_seconds", {
       ...seconds,
       description:
@@ -392,6 +400,14 @@ export class IsolationObserver {
 
   private labels(call: CallLabels): Attributes {
     return attributes(this.plugin, this.revisionLabel, call, this.org);
+  }
+
+  capacityOverrideReadFailed(reason: "error" | "timeout"): void {
+    instruments().capacityOverrideReadFailures.add(1, {
+      plugin: this.plugin,
+      revision: this.revisionLabel,
+      reason,
+    });
   }
 
   queued(call: CallLabels, seconds: number, path: AdmissionPath): void {
