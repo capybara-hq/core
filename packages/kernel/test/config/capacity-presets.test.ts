@@ -39,6 +39,7 @@ describe("extensionHost.capacity presets", () => {
       maxQueuedPerOrg: 256,
       maxQueuedPerPrincipal: 32,
       maxUnaryPerPrincipal: 8,
+      maxUnaryPerPrincipalLanePercent: 50,
       maxStreamsPerPrincipal: 16,
       maxQueueWaitMs: 10_000,
       preflightsPerOrg: 8,
@@ -68,6 +69,9 @@ describe("extensionHost.capacity presets", () => {
         field === "callsPerLane" ? 12 : CAPACITY_FIELDS[field].presets.large,
       );
     }
+    expect(
+      resolveCapacity(parse({ capacity: { maxUnaryPerPrincipalLanePercent: 30 } })),
+    ).toMatchObject({ maxUnaryPerPrincipalLanePercent: 30 });
     const dev = resolveCapacity(parse({ capacity: { preset: "dev" } }));
     expect(dev).toMatchObject({ preset: "dev", servingLanes: 2, idleReapMs: 30_000 });
   });

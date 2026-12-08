@@ -5,13 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { CONTAINER_ID } from "../../kernel/src/extensions/isolated/engine-policy.js";
 import { createRpcBudget, IsolatedRpcPeer } from "../../kernel/src/extensions/isolated/rpc.js";
 import {
   type ExtensionSandbox,
   startExtensionSandbox,
 } from "../../kernel/src/extensions/isolated/sandbox.js";
+import { readSandboxCheck } from "../../kernel/src/extensions/isolated/sandbox-diagnostic.js";
 import {
   dockerUnavailable,
   engineGet,
@@ -184,6 +185,8 @@ describe.skipIf(isolationSkip !== null)(
       });
       sandboxes.push(sandbox);
       const chunks: Buffer[] = [];
+      const pressure = vi.fn();
+      readSandboxCheck(sandbox.stderr, pressure);
       sandbox.stderr.on("data", (chunk: Buffer) => chunks.push(chunk));
       const ended = new Promise<string>((resolve) =>
         sandbox.stderr.once("end", () => resolve(Buffer.concat(chunks).toString("utf8"))),
@@ -197,7 +200,7 @@ describe.skipIf(isolationSkip !== null)(
         { entry: "index.mjs", mode: "deployment", nonce: randomUUID() },
         { timeoutMs: 15_000 },
       );
-      return { sandbox, sandboxId, peer, ready, stderr: ended };
+      return { sandbox, sandboxId, peer, ready, stderr: ended, pressure };
     }
 
     it.runIf(exerciseSystemdReload)("keeps swap disabled across a systemd reload", async () => {
@@ -239,10 +242,10 @@ describe.skipIf(isolationSkip !== null)(
       const stderr = await lane.stderr;
       expect(stderr).not.toContain(STDERR_SECRET);
       expect(stderr).not.toContain(ERROR_SECRET);
-      expect(stderr).toBe("");
+      expect(stderr).not.toMatch(/^(?!capybara-cpu-v1 ).+/m);
     });
 
-    it("discards worker stderr before and after a successful initialization", async () => {
+    it("reports cgroup CPU counters while discarding worker stderr", async () => {
       const lane = await start(NOISY);
       await lane.ready;
       const configVersion = "fixture-config";
@@ -254,9 +257,17 @@ describe.skipIf(isolationSkip !== null)(
           { timeoutMs: 15_000 },
         ),
       ).resolves.toBe("done");
+      await vi.waitFor(
+        () =>
+          expect(lane.pressure).toHaveBeenCalledWith(
+            { cpu: expect.any(Number), throttled: expect.any(Number) },
+            expect.any(Number),
+          ),
+        { timeout: 5_000 },
+      );
       await lane.sandbox.close();
       const stderr = await lane.stderr;
-      expect(stderr).toBe("");
+      expect(stderr).not.toMatch(/^(?!capybara-cpu-v1 ).+/m);
     });
   },
 );

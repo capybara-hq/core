@@ -37,6 +37,7 @@ export type AdmissionPath = "fast" | "queued";
 /** `crash`: the start that replaces a serving lane whose sandbox exited unexpectedly. */
 export type LaneStartReason =
   | "demand"
+  | "pressure"
   | "prewarm"
   | "cutover"
   | "crash"
