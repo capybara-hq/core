@@ -558,10 +558,9 @@ it("serving ctx.net reuses sockets only within the same instance, org and author
   };
   const instances = [a, b].map(({ signal }) =>
     createExtensionNet({
-      config: { get: () => ({ net: { allowInsecureLoopback: true, noProxy: [] } }) } as Pick<
-        KernelConfigService,
-        "get"
-      >,
+      config: {
+        get: () => ({ net: { allowInsecureLoopback: true, noProxy: [] } }),
+      } as unknown as Pick<KernelConfigService, "get">,
       allowances: { policyFor: async () => LOOPBACK },
       log: { warn: () => {} },
       plugin: "pool-test",
