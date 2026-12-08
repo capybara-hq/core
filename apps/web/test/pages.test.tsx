@@ -358,7 +358,7 @@ describe("AppFrame（(app) 布局的 App Shell）", () => {
       // no home item; Customize after Automations (workspace nav spec §1, 2026-12-05)
       [zh.nav.agents, "/agents"],
       [zh.nav.automations, "/automations"],
-      [zh.nav.personalize, "/skills"],
+      [zh.nav.personalize, "/marketplace"],
     ]);
     // the org settings are the gear after the org switcher
     expect(document.querySelector('[data-part="org-settings"]')?.getAttribute("href")).toBe(

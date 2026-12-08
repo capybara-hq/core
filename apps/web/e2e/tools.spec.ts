@@ -60,9 +60,9 @@ test("MCP 连接器 → agent 引用 → destructive 工具触发审批 → 批�
   await signIn(page);
 
   // 1. Install the unauthenticated MCP connector and check that the destructive tool is enabled.
-  // Customize opens /skills; its section nav's Connectors link opens /connectors
+  // Customize opens /marketplace (an org admin); its section nav's Connectors link opens /connectors
   await (await mainNavLink(page, zh.nav.personalize)).click();
-  await expect(page).toHaveURL(/\/skills$/);
+  await expect(page).toHaveURL(/\/marketplace$/);
   await page.getByRole("link", { name: zh.nav.connectors, exact: true }).click();
   await expect(page).toHaveURL(/\/connectors$/);
   await page.getByRole("link", { name: zh.connectors.new }).click();

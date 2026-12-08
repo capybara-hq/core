@@ -170,7 +170,7 @@ describe("the drawer from the menu button", () => {
       expect(within(panel).queryByRole("link", { name: label })).toBeNull();
     // Customize is a first-level row (workspace nav spec §5)
     expect(within(panel).getByRole("link", { name: "个性化" }).getAttribute("href")).toBe(
-      "/skills",
+      "/marketplace",
     );
     await userEvent.click(within(panel).getByRole("button", { name: "更多" }));
     const level = document.querySelector('[data-part="drawer-level"]') as HTMLElement;
