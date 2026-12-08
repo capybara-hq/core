@@ -2,7 +2,7 @@ import type { CapacityConfig, IsolatedCapacity } from "@capybara-hq/kernel";
 import { summarizeAdmission } from "./admission-diagnostics.js";
 import type { ArmKind } from "./arm.js";
 import type { RunnerCpu } from "./cpu-diagnostics.js";
-import type { DriverResult, Sample } from "./driver.js";
+import type { DriverResult, Phase, Sample } from "./driver.js";
 import {
   type BucketSummary,
   type HostMetricsReport,
@@ -35,7 +35,7 @@ export interface BudgetResult {
   /** The budget as written in the spec, e.g. "<= 5 ms". */
   target: string;
   value: number | null;
-  unit: "ms" | "ratio" | "count" | "pp";
+  unit: "ms" | "ratio" | "count";
   status: BudgetStatus;
   note?: string;
 }
@@ -73,7 +73,11 @@ export interface ArmReport {
   heavy: { calls: number; failures: number; latency: Summary };
   /** Other members' warm connector p95 without and with the heavy principals running. */
   fairness: MemberRise & { principalDeferrals?: number | null };
-  fairnessByReplica?: (MemberRise & { replica: number; heavyCalls: number })[];
+  fairnessByReplica?: (MemberRise & {
+    replica: number;
+    heavyCalls: number;
+    ipcAndQueueP95Ms: Record<Phase, number | null>;
+  })[];
   processes?: ProcessReport[];
   /**
    * The isolated host's own §7 metrics over the steady window (queue time, saturation, lane
@@ -170,9 +174,10 @@ export function armReport(
   }
   const streams = members.filter((s) => s.workload === "model" && s.kind === "warm" && s.ok);
   const heavy = measured.filter((s) => s.principal === "heavy");
-  const fairMembers = members.filter(
-    (s) => s.workload === "connector" && s.kind === "warm" && s.ok,
+  const warmConnectors = samples.filter(
+    (s) => s.principal === "member" && s.workload === "connector" && s.kind === "warm" && s.ok,
   );
+  const fairMembers = warmConnectors.filter(steady);
   const memberRise = (members: Sample[]): MemberRise => {
     const p95 = (phase: Sample["phase"]) =>
       summarize(members.filter((s) => s.phase === phase).map((s) => s.latencyMs)).p95;
@@ -229,11 +234,29 @@ export function armReport(
       ),
     },
     fairness: { ...memberRise(fairMembers), principalDeferrals: deferrals },
-    fairnessByReplica: Array.from({ length: replicas }, (_, replica) => ({
-      replica,
-      heavyCalls: heavy.filter((sample) => sample.replica === replica).length,
-      ...memberRise(fairMembers.filter((sample) => sample.replica === replica)),
-    })),
+    fairnessByReplica: Array.from({ length: replicas }, (_, replica) => {
+      const calls = warmConnectors.filter((sample) => sample.replica === replica);
+      const ipcP95 = (phase: Phase) =>
+        summarize(
+          latencies(
+            calls.filter((sample) => sample.phase === phase),
+            (sample) =>
+              sample.driverRoundTripMs === undefined
+                ? undefined
+                : sample.driverRoundTripMs - sample.latencyMs,
+          ),
+        ).p95;
+      return {
+        replica,
+        heavyCalls: heavy.filter((sample) => sample.replica === replica).length,
+        ...memberRise(calls),
+        ipcAndQueueP95Ms: {
+          warmup: ipcP95("warmup"),
+          "steady-a": ipcP95("steady-a"),
+          "steady-b": ipcP95("steady-b"),
+        },
+      };
+    }),
     ...(host && { host }),
     ...(driven.runnerCpu && { runnerCpu: driven.runnerCpu }),
     ...(kind === "isolated" && { admissionDiagnostics: summarizeAdmission(measured, driven) }),
@@ -324,7 +347,6 @@ function compareFairness(
     riseDifferencePercentagePoints,
     limitPercentagePoints,
     pass:
-      !saturated &&
       riseDifferencePercentagePoints !== null &&
       riseDifferencePercentagePoints <= limitPercentagePoints,
   };
@@ -349,7 +371,7 @@ export function evaluateBudgets(input: {
     value: number | null | undefined,
     note?: string,
   ): BudgetResult => {
-    const suffix = unit === "ms" || unit === "pp" ? ` ${unit}` : "";
+    const suffix = unit === "ms" ? ` ${unit}` : "";
     const target = unit === "ratio" ? `<= ${limit * 100}%` : `<= ${limit}${suffix}`;
     if (!isolated || !overhead) {
       return { id, label, target, value: null, unit, status: "SKIPPED", note: skipped };
@@ -371,19 +393,14 @@ export function evaluateBudgets(input: {
   const cold = isolated?.workloads.connector.cold.count ?? 0;
   const few = (count: number) => (count < 20 ? `only ${count} samples` : undefined);
   const controlRise = input.control?.fairness.rise;
-  const comparison = compareFairness(
-    isolated?.fairness.rise,
-    controlRise,
-    budgets.heavyPrincipalP95Rise,
-  );
   const fairness = atMost(
     "heavy-principal",
-    "Isolated minus control member p95 rise",
-    comparison.limitPercentagePoints,
-    "pp",
-    comparison.riseDifferencePercentagePoints,
+    "Isolated member connector p95 rise",
+    budgets.heavyPrincipalP95Rise,
+    "ratio",
+    isolated?.fairness.rise,
   );
-  if (fairness.status !== "SKIPPED" && comparison.saturated) {
+  if (fairness.status !== "SKIPPED" && controlRise != null && controlRise > FAIRNESS_RISE_LIMIT) {
     fairness.status = "invalid: host/harness saturated";
     fairness.note = `Control rose ${ratio(controlRise ?? null)}`;
   }
@@ -549,7 +566,6 @@ function budgetValue(result: BudgetResult): string {
   if (result.value === null) return "n/a";
   if (result.unit === "ms") return ms(result.value);
   if (result.unit === "ratio") return ratio(result.value);
-  if (result.unit === "pp") return `${result.value} pp`;
   return String(result.value);
 }
 
@@ -629,7 +645,7 @@ function renderHeavyDiagnostics(
   }
   lines.push(
     "",
-    "The replicas share one Node process. Replica CPU estimates cover attributed callbacks on its JavaScript thread. Runner CPU includes all processes, including the isolated children and PostgreSQL. Percentiles describe each stage separately.",
+    "Runner CPU includes all processes, including the isolated children and PostgreSQL. Percentiles describe each stage separately.",
     "This baseline has no C3 PostgreSQL multiplexer.",
   );
 }
@@ -662,7 +678,7 @@ function renderFairness(
   lines.push(
     "",
     `End-to-end p95 rise: isolated ${ratio(comparison.isolatedRise)}, in-process ${ratio(comparison.controlRise)}.`,
-    `Isolated rise minus in-process rise: ${comparison.riseDifferencePercentagePoints ?? "no data"} percentage points (limit ${comparison.limitPercentagePoints}), ${comparison.saturated ? "invalid: host/harness saturated" : result(comparison.pass)}.`,
+    `Isolated rise minus in-process rise: ${comparison.riseDifferencePercentagePoints ?? "no data"} percentage points (limit ${comparison.limitPercentagePoints}), ${result(comparison.pass)}.`,
   );
 }
 
@@ -820,16 +836,17 @@ export function renderMarkdown(report: IsolationLoadReport): string {
       "",
       "## Process measurements",
       "",
-      "| Arm | Process | PID | Phase | CPU cores | Main thread CPU cores | Loop delay p50 | Loop delay p99 | Max loop delay |",
-      "| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |",
+      "| Arm | Process | PID | Phase | CPU cores | Main thread CPU cores | Loop delay p50 | Loop delay p99 | Max loop delay | Inbound queue + IPC p95 |",
+      "| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     );
     for (const arm of [control, isolated]) {
       for (const process of arm?.processes ?? []) {
         const label = process.replica === undefined ? process.role : `replica ${process.replica}`;
+        const member = arm?.fairnessByReplica?.find((row) => row.replica === process.replica);
         for (const phase of process.phases) {
           const delay = phase.eventLoopDelayMs;
           lines.push(
-            `| ${arm?.kind} | ${label} | ${phase.pid} | ${phase.phase} | ${phase.cpuCores.toFixed(2)} | ${phase.mainThreadCpuCores.toFixed(2)} | ${ms(delay.p50)} | ${ms(delay.p99)} | ${ms(delay.max)} |`,
+            `| ${arm?.kind} | ${label} | ${phase.pid} | ${phase.phase} | ${phase.cpuCores.toFixed(2)} | ${phase.mainThreadCpuCores.toFixed(2)} | ${ms(delay.p50)} | ${ms(delay.p99)} | ${ms(delay.max)} | ${ms(member?.ipcAndQueueP95Ms?.[phase.phase])} |`,
           );
         }
       }

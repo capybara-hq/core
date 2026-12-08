@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveCapacity } from "@capybara-hq/kernel";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   invocationTiming,
   summarizeAdmission,
@@ -67,6 +67,32 @@ describe("isolation load child processes", () => {
       await group.close();
       expect(() => process.kill(sibling.pid, 0)).toThrow();
     } finally {
+      await group.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it("fails the group and closes all workers when a reply times out", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "load-processes-timeout-"));
+    const group = new LoadProcessGroup();
+    try {
+      const upstream = await group.start("upstream", dir, { role: "upstream" });
+      const sibling = await group.start("sibling", dir, { role: "upstream" });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const reply = upstream.request("phase", { phase: "steady-a" });
+      const rejection = expect(reply).rejects.toThrow(
+        `upstream (PID ${upstream.pid}) phase timed out`,
+      );
+      // Expire the deadline before returning to the IPC event loop.
+      vi.runOnlyPendingTimers();
+      vi.useRealTimers();
+      await rejection;
+      expect(group.signal.aborted).toBe(true);
+      await group.close();
+      for (const worker of [upstream, sibling]) {
+        expect(() => process.kill(worker.pid, 0)).toThrow();
+      }
+    } finally {
+      vi.useRealTimers();
       await group.close();
       await rm(dir, { recursive: true, force: true });
     }
@@ -388,6 +414,39 @@ describe("report", () => {
     expect(control.model.deltasPerSecond.p50).toBeCloseTo(20);
   });
 
+  it("pairs IPC and replica latency before taking the p95 by phase and replica", () => {
+    const samples = [
+      sample({ phase: "warmup", driverRoundTripMs: 11 }),
+      sample({ latencyMs: 10, driverRoundTripMs: 12 }),
+      sample({ latencyMs: 5, driverRoundTripMs: 10 }),
+      sample({ phase: "steady-b", driverRoundTripMs: 17 }),
+      sample({ replica: 1, phase: "steady-b", driverRoundTripMs: 14 }),
+      sample({ principal: "heavy", phase: "steady-b", driverRoundTripMs: 110 }),
+      sample({ kind: "fenced", driverRoundTripMs: 100 }),
+    ];
+    const report = armReport(
+      "control",
+      2,
+      {
+        samples,
+        window: { start: 0, end: 10_000 },
+        fences: [],
+        offered: {
+          modelStreams: 0,
+          toolInvocationsPerSecond: 0,
+          inboundEventsPerSecond: 0,
+          heavyConcurrency: 0,
+        },
+      },
+      samples,
+      MONITOR,
+    );
+    expect(report.fairnessByReplica).toMatchObject([
+      { ipcAndQueueP95Ms: { warmup: 1, "steady-a": 5, "steady-b": 7 } },
+      { ipcAndQueueP95Ms: { warmup: null, "steady-a": null, "steady-b": 4 } },
+    ]);
+  });
+
   it("keeps background calls during a grant fence out of the warm figures", () => {
     const samples = [
       sample({ issuedAt: 5 }),
@@ -518,7 +577,7 @@ describe("report", () => {
     ).toMatchObject({ increaseMs: null, pass: false });
   });
 
-  it("invalidates the relative fairness result when the control rise exceeds 20%", () => {
+  it("invalidates only the absolute budget when the control rise exceeds 20%", () => {
     const control = arm("control", 0);
     const isolated = arm("isolated", 1);
     isolated.fairness.rise = 0.25;
@@ -533,15 +592,21 @@ describe("report", () => {
       }).find(({ id }) => id === "heavy-principal");
 
     control.fairness.rise = 0.2;
-    expect(budget()).toMatchObject({ status: "PASS", value: 5 });
+    expect(budget()).toMatchObject({ status: "MISS", value: 0.25, unit: "ratio" });
     control.fairness.rise = 0.201;
-    expect(budget()).toMatchObject({ status: "invalid: host/harness saturated", value: 4.9 });
+    expect(budget()).toMatchObject({ status: "invalid: host/harness saturated", value: 0.25 });
+    expect(checkFairness(isolated, control, 8).comparison).toMatchObject({
+      saturated: true,
+      pass: true,
+    });
+    isolated.fairness.rise = 0.41;
     expect(checkFairness(isolated, control, 8).comparison).toMatchObject({
       saturated: true,
       pass: false,
     });
+    isolated.fairness.rise = 0.25;
     isolated.fairness.principalDeferrals = 0;
-    expect(budget()).toMatchObject({ status: "invalid: host/harness saturated", value: 4.9 });
+    expect(budget()).toMatchObject({ status: "invalid: host/harness saturated", value: 0.25 });
   });
 
   it("renders the budget table and says why a run was skipped", () => {

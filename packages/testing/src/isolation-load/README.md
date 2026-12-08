@@ -45,12 +45,16 @@ Kernel resource totals cover the replicas.
 The sample's member latency starts after receipt in the replica and ends when its handler settles,
 using the replica's monotonic clock. Dispatch and first delta use the same-host wall-clock stamp
 at replica acceptance and the fixture's own stamps. The driver records separate send and receive
-timestamps and a round trip for IPC diagnostics and traffic classification. The IPC round trip
-is outside the fairness budgets. Replica-local durations remain valid for later multi-host use.
+timestamps and a round trip for traffic classification. The process table reports the p95 of
+round trip minus replica latency for successful warm member connector calls, per replica and
+phase. The difference includes inbound scheduling and both directions of IPC. The fairness
+budgets use replica-local latency.
 
 A child exit, IPC failure or timeout fails the harness. Shutdown operates on owned child handles,
-and every child can clean itself up if its IPC parent is gone. Logs are keyed by process role,
-arm and replica.
+and every child can clean itself up if its IPC parent is gone. The Engine guard also closes the
+lane's Docker attach when its replica disappears. The sandbox supervisor terminates its worker
+on stdin EOF, and Docker removes the container. Startup, request and shutdown limits are 120 s,
+65 s and 15 s respectively. Logs are keyed by process role, arm and replica.
 
 ## Requirements
 
@@ -122,10 +126,11 @@ upper bounds. Added overhead stays a harness measurement, because it compares th
 report says so under "How this was measured".
 
 Budgets (D3): warm p95 ≤ 5 ms and p99 ≤ 10 ms, cold p95 ≤ 20 ms and p99 ≤ 40 ms, zero rejections,
-and revocation on the sibling replica within 5 s. The shared-runner fairness budget compares
-the isolated and control rises in member p95 with a limit of 20 percentage points.
-It is marked `invalid: host/harness saturated` when control rises by more than 20%. Each arm's
-rise is shown overall and per replica, alongside the count of heavy calls on each replica.
+and revocation on the sibling replica within 5 s. The absolute budget for the isolated arm's
+member p95 rise is 20%. It is marked `invalid: host/harness saturated` when control rises by
+more than 20%. The isolated-minus-control rise check always reports PASS or MISS against
+its 20 percentage point limit. Each arm's rise is shown overall and per replica, alongside
+the count of heavy calls on each replica.
 Also reported are the cold-wait ratio (≤ 0.1%), lane start p95 (≤ 1.5 s) and p99 (≤ 3 s),
 added model time to first delta (≤ 10 ms) and throughput loss (≤ 5%).
 
