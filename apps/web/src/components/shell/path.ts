@@ -3,7 +3,11 @@
 import { useTranslations } from "next-intl";
 import { useContext } from "react";
 import { usePathname } from "../../i18n/navigation";
-import { ORG_CAPABILITY_SECTIONS, ORG_CUSTOMIZE_RESOURCES } from "../../lib/capability-routes";
+import {
+  ORG_CAPABILITY_SECTIONS,
+  ORG_CUSTOMIZE_RESOURCES,
+  PLATFORM_CAPABILITY_SECTIONS,
+} from "../../lib/capability-routes";
 import { HOME_PATH } from "../../lib/routes";
 import { ACCOUNT_HOME, useAccountNav } from "../settings-nav";
 import { SessionContext } from "./session";
@@ -183,8 +187,6 @@ export const APP_PAGES: readonly string[] = [
   "/admin/inbox",
   "/admin/marketplace",
   "/admin/marketplace/sources",
-  "/admin/models",
-  "/admin/models/[plugin]",
   "/admin/orgs",
   "/admin/p/[plugin]/[id]",
   "/admin/plugins",
@@ -193,10 +195,8 @@ export const APP_PAGES: readonly string[] = [
   "/admin/plugins/extensions/[name]",
   "/admin/plugins/extensions/[name]/permissions",
   "/admin/plugins/import",
-  "/admin/plugins/market",
   "/admin/plugins/pending",
   "/admin/plugins/inventory",
-  "/admin/plugins/sources",
   "/admin/push",
   "/admin/settings",
   "/admin/skills",
@@ -248,8 +248,6 @@ export const APP_PAGES: readonly string[] = [
   "/settings/appearance",
   "/settings/audit",
   "/settings/members",
-  "/settings/models",
-  "/settings/models/[plugin]",
   "/settings/navigation",
   "/settings/organization",
   "/settings/sandbox",
@@ -295,7 +293,10 @@ export function isAppPage(parts: readonly string[]): boolean {
     node = node.named.get(part) ?? node.param;
     if (node === undefined) return false;
   }
-  return node.page;
+  // A named model-detail folder shares its index with the dynamic capability section.
+  return (
+    node.page || PLATFORM_CAPABILITY_SECTIONS.some(({ href }) => href === `/${parts.join("/")}`)
+  );
 }
 
 /**
@@ -335,6 +336,21 @@ const ORG_CAPABILITY_PATH_WORDS = new Map<string, OrgCapabilityPathWord>([
   ),
 ]);
 
+type PlatformCapabilityPathWord =
+  | (typeof PLATFORM_CAPABILITY_SECTIONS)[number]["id"]
+  | "hub"
+  | "marketplace"
+  | "push"
+  | "storage";
+
+const PLATFORM_CAPABILITY_PATH_WORDS = new Map<string, PlatformCapabilityPathWord>([
+  ["/admin/capabilities", "hub"],
+  ["/admin/marketplace", "marketplace"],
+  ["/admin/push", "push"],
+  ["/admin/storage", "storage"],
+  ...PLATFORM_CAPABILITY_SECTIONS.map(({ href, id }) => [href, id] as const),
+]);
+
 /**
  * The page path of the current route (spec §2.4), for pages that have no head of their own (the
  * error and not-found pages). Personal settings use the labels from their navigation. Every
@@ -354,10 +370,10 @@ export function useRoutePath(): PathSegment[] {
       const page = accountPages.find((item) => item.href === `/account/${segment.label}`);
       return page === undefined ? segment : { ...segment, label: page.label };
     }
-    if (scope === "org") {
-      const word = ORG_CAPABILITY_PATH_WORDS.get(`/${parts.slice(0, i + 1).join("/")}`);
-      if (word !== undefined) return { ...segment, label: capability(word) };
-    }
+    const pathWords = scope === "org" ? ORG_CAPABILITY_PATH_WORDS : PLATFORM_CAPABILITY_PATH_WORDS;
+    const depth = scope === "org" ? i + 1 : i + 2;
+    const word = pathWords.get(`/${parts.slice(0, depth).join("/")}`);
+    if (word !== undefined) return { ...segment, label: capability(word) };
     return isPathWord(scope, segment.label) ? { ...segment, label: t(segment.label) } : segment;
   });
   return usePagePath(scope, ...named);

@@ -42,7 +42,7 @@ import { useSectionDraft } from "./useSectionDraft";
 type Params = Record<string, ParamValue>;
 /** Where an org admin switches a model service's models in the org. */
 const orgModelServiceHref = (provider: string) =>
-  `/settings/models/${encodeURIComponent(provider)}`;
+  `/capabilities/models/${encodeURIComponent(provider)}`;
 type ParamField = "modelParams" | "fallbackParams";
 /** Per params field: key → error text. */
 type FieldErrors = Record<ParamField, Record<string, string>>;

@@ -100,7 +100,7 @@ export function OrgModelProviders({
   providers,
   catalog,
   morePlugins,
-  capability = false,
+  setup,
 }: {
   orgId: string;
   superAdmin: boolean;
@@ -108,7 +108,7 @@ export function OrgModelProviders({
   catalog: OrgModelProvider[];
   /** The org is offered model plugins it has not installed: one line links to the Plugins page. */
   morePlugins: boolean;
-  capability?: boolean;
+  setup: boolean;
 }) {
   const t = useTranslations("models.org.providers");
   const te = useTranslations("extensions");
@@ -144,7 +144,7 @@ export function OrgModelProviders({
       meta: `${plugin} · ${versionLabel(r.ext.version)}`,
       ...(r.ext.enabled && !r.unavailable
         ? {
-            href: `${capability ? "/capabilities/models" : "/settings/models"}/${encodeURIComponent(plugin)}`,
+            href: `/capabilities/models/${encodeURIComponent(plugin)}`,
           }
         : {}),
       status,
@@ -165,7 +165,7 @@ export function OrgModelProviders({
               {te("openAdmin")}
             </LinkButton>
           )}
-          {!capability && <OrgModelServiceSwitch row={r} actions={actions} />}
+          {setup && <OrgModelServiceSwitch row={r} actions={actions} />}
         </>
       ),
     };

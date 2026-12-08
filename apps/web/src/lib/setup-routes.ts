@@ -26,6 +26,7 @@ export function setupRouteOf(pathname: string): "outside" | "home" | "step" | "r
     // renaming the org, its appearance, tokens and the audit log are fine before the first agent
     // (#1226)
     under(pathname, "/settings") ||
+    under(pathname, "/capabilities/models") ||
     under(pathname, "/connectors") ||
     under(pathname, "/skills") ||
     under(pathname, "/devices") ||

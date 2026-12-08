@@ -377,7 +377,12 @@ const ADMIN_ICONS: Record<AdminPageId, IconName> = {
   connectors: "connector",
   themes: "image",
   agents: "agent",
-  models: "cpu",
+  marketplace: "store",
+  extensions: "extension",
+  capabilities: "cpu",
+  push: "inbox",
+  storage: "folder",
+  usage: "gauge",
   settings: "sliders",
 };
 
@@ -386,9 +391,9 @@ export type AdminNavItem = SidebarNavItem & { match?: string };
 
 /**
  * The admin context's navigation in its groups (web order §2.2; org usability spec "Platform
- * nav"): Operations, Access, Capabilities and Settings. `counts` puts a count on an item: Inbox
+ * nav"): Operations, Access, Functions and Settings. `counts` puts a count on an item: Inbox
  * shows what waits on the platform, Plugins what waits in its Pending tab (spec §9); the extensions'
- * platform pages (`platform.page`) follow Capabilities' core entries, labelled as
+ * platform pages (`platform.page`) follow the Functions group's core entries, labelled as
  * `adminExtensionItems` names them (with the plugin when two share a title).
  */
 export function useAdminGroups(
@@ -411,7 +416,7 @@ export function useAdminGroups(
           ...(count !== undefined && count > 0 ? { count } : {}),
         };
       }),
-      ...(g.id === "capabilities"
+      ...(g.id === "functions"
         ? pages.map((p) => ({
             id: `ext:${p.id}`,
             label: p.label,

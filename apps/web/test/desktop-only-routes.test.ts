@@ -61,6 +61,7 @@ describe("desktopOnly routes", () => {
     "/connectors",
     "/devices",
     "/plugins",
+    "/marketplace",
     "/channels",
     "/channels/c1",
     "/channels/new",

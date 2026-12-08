@@ -51,7 +51,7 @@ type T = ReturnType<typeof useTranslations<"admin.overview.attention">>;
 const MORE_HREF: Record<Exclude<AttentionSource, "outbox" | "queue">, string> = {
   extensions: "/admin/plugins",
   updates: "/admin/plugins",
-  providers: "/admin/models",
+  providers: "/admin/capabilities/models",
 };
 
 /** The reason words of an extension (spec §6.1): `config` is missing config while pending, else invalid. */
@@ -210,7 +210,7 @@ function AttentionGroups({
       },
       title: displayNameOf({ name: p.plugin, displayName: p.displayName }, locale),
       status: { label: t(`problems.${p.problem}`) },
-      href: "/admin/models",
+      href: "/admin/capabilities/models",
     })),
     ...more("providers"),
   ];

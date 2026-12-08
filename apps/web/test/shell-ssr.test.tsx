@@ -245,7 +245,13 @@ describe("the setup sidebar's steps per role (web-SSR spec §4)", () => {
   it("a super admin who is also an org admin", () => {
     renderFrame(shellOf(ME, { readiness: NOT_READY }));
     expect(rows()).toEqual([
-      { id: "model", state: "todo", href: "/admin/models", optional: false, text: s.model },
+      {
+        id: "model",
+        state: "todo",
+        href: "/admin/capabilities/models",
+        optional: false,
+        text: s.model,
+      },
       {
         id: "agent",
         state: "waiting",
@@ -290,7 +296,7 @@ describe("the setup sidebar's steps per role (web-SSR spec §4)", () => {
     expect(rows()[0]).toEqual({
       id: "model",
       state: "todo",
-      href: "/settings/models",
+      href: "/capabilities/models",
       optional: false,
       text: s.model,
     });

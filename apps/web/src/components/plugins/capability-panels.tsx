@@ -323,7 +323,7 @@ function PlatformLoginPanel(parts: CapabilityParts) {
       <CapabilityGuides guides={parts.guides} extension={parts.extension.name} />
       <UsedIn
         text={t("orderHint")}
-        links={[{ label: t("orderLink"), href: "/admin/settings#login-methods" }]}
+        links={[{ label: t("orderLink"), href: "/admin/capabilities/login-methods" }]}
       />
     </CapabilityFrame>
   );

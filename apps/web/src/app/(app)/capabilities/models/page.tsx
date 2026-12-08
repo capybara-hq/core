@@ -7,5 +7,5 @@ export default async function Page({
   searchParams?: Promise<{ tab?: string | string[] }>;
 }) {
   const tab = (await searchParams)?.tab;
-  return <OrgModelsView capability tab={parseModelsTab(typeof tab === "string" ? tab : null)} />;
+  return <OrgModelsView tab={parseModelsTab(typeof tab === "string" ? tab : null)} />;
 }

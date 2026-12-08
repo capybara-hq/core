@@ -77,6 +77,7 @@ describe("capability routes", () => {
   it("prefetches member-visible plugin data and withholds the org model admin queries", () => {
     const me = {
       ...ME,
+      account: { ...ME.account, isSuperAdmin: false },
       memberships: ME.memberships.map((membership) => ({ ...membership, role: "member" })),
     };
     const queries = (path: string) => {
@@ -94,7 +95,27 @@ describe("capability routes", () => {
         })
         .map(({ queryKey }) => queryKey);
     };
-    expect(queries("/settings/models/example?tab=price")).toEqual([]);
+    for (const path of [
+      "/capabilities/models/example?tab=price",
+      "/capabilities/web-tools?tab=fetch",
+      "/capabilities/context",
+      "/capabilities/trigger-sources",
+      "/marketplace?tab=discover",
+      "/settings/members?tab=directory",
+      "/admin/capabilities",
+      "/admin/capabilities/models/example",
+      "/admin/capabilities/login-methods",
+      "/admin/push",
+      "/admin/storage",
+      "/admin/marketplace",
+      "/admin/plugins/extensions",
+    ]) {
+      expect(queries(path), path).toEqual([]);
+    }
+    expect(queries("/plugins/extensions")).toEqual([
+      ["org", me.currentOrgId, "orgExtensions"],
+      ["org", me.currentOrgId, "catalog"],
+    ]);
     expect(queries("/plugins")).toEqual([
       ["org", me.currentOrgId, "catalog"],
       ["org", me.currentOrgId, "orgExtensions"],

@@ -24,20 +24,6 @@ const fill = (s: string, vars: Record<string, string>) =>
 
 function routes(extra: Record<string, () => Response> = {}) {
   return stubApi({
-    "GET /api/v1/admin/platform/icons": () => json(200, { icons: [] }),
-    "GET /api/v1/platform/theme": () => json(200, null),
-    "GET /api/v1/admin/settings": () =>
-      json(200, {
-        orgCreation: "anyone",
-        runConcurrencyOverrides: {},
-        priceCurrency: "USD",
-        sandboxLimitOverrides: {},
-        customConnectors: "allow",
-        customSkills: "allow",
-        clientExtensions: { enabled: true, disabled: [] },
-      }),
-    "GET /api/v1/admin/components?kind=theme": () => json(200, { components: [] }),
-    "GET /api/v1/admin/ui/arrangement": () => json(200, { slots: [] }),
     "GET /api/v1/admin/extensions": () =>
       json(200, { extensions: [slackAdminExtension()], drainSeconds: 30 }),
     "GET /api/v1/admin/login-sources": () => json(200, { items: [SLACK_LOGIN_SOURCE] }),
@@ -48,10 +34,12 @@ function routes(extra: Record<string, () => Response> = {}) {
   });
 }
 
-/** 部署设置 with Slack's 登录 Sheet opened from 登录方式. (english-comments-ok: zh UI label) */
+/** Opens Slack's login sheet from the capability page. */
 async function openSheet() {
-  resetNavigation("/admin/settings");
-  await renderRouteWithCache("/admin/settings", lastStubRoutes(), { locale: "en" });
+  resetNavigation("/admin/capabilities/login-methods");
+  await renderRouteWithCache("/admin/capabilities/login-methods", lastStubRoutes(), {
+    locale: "en",
+  });
   const section = (await screen.findByRole("heading", { name: M.title })).closest(
     "section",
   ) as HTMLElement;
@@ -63,8 +51,8 @@ async function openSheet() {
   return { sheet, user };
 }
 
-describe("the 登录 Sheet on 部署设置 › 登录方式 (spec §4, decision 3)", () => {
-  it("clicking a login method opens its 登录 Sheet: the switch, then the login fields", async () => {
+describe("the login method sheet on the capability page", () => {
+  it("clicking a login method opens its login sheet: the switch, then the login fields", async () => {
     routes();
     const { sheet } = await openSheet();
     expect(within(sheet).getByRole("region", { name: S.loginRegion })).toBeTruthy();

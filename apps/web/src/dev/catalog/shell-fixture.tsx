@@ -16,6 +16,8 @@ import {
   SETUP_STEPS_FIXTURE,
 } from "@capybara-hq/design/fixtures";
 
+import { activeAdminOf, useAdminGroups } from "../../components/shell/nav";
+
 // The sidebar of the catalog: shared by the reference blocks and FixtureShell.
 
 const noop = () => {};
@@ -57,6 +59,22 @@ export type SidebarFixture = {
   /** Draw the archived list in place of the conversations. */
   archived?: boolean;
 };
+
+/** Product previews use the same admin groups and active route as the app shell. */
+export function useAdminCatalogSidebar(path: string) {
+  const groups = useAdminGroups();
+  const active = activeAdminOf(
+    path,
+    groups.flatMap((group) => group.items),
+  );
+  const { onOpenCommands: _, ...sidebar } = sidebarProps(
+    { active, context: "admin", level: "superAdmin" },
+    (id) => (id === "new" ? "/" : "#"),
+  );
+  return sidebar.context.kind === "admin"
+    ? { ...sidebar, context: { ...sidebar.context, groups } }
+    : sidebar;
+}
 
 /**
  * Sidebar props from the shared fixtures. `href(id)` gives the link of a nav item, extension page

@@ -145,11 +145,11 @@ test("creating an org lands on its setup frame with the setup steps; its shell n
   await expect(sidebar.locator('[data-part="org-switcher"]')).toHaveAttribute("title", name);
   await expect(workSidebar(page)).toHaveCount(0);
   // the setup sidebar's steps: the e2e stack loads model-fake, but a provider is on only in the
-  // orgs that switched it on, so the new org's owner turns one on on /settings/models first and
+  // orgs that switched it on, so the new org's owner turns one on on /capabilities/models first and
   // the agent waits for the model; an owner also sees the optional steps
   const modelStep = sidebar.locator('[data-part="step-item"][data-rove="model"]');
   await expect(modelStep).toHaveAttribute("data-state", "todo");
-  await expect(modelStep).toHaveAttribute("href", "/settings/models");
+  await expect(modelStep).toHaveAttribute("href", "/capabilities/models");
   await expect(sidebar.locator('[data-part="step-item"][data-rove="agent"]')).toHaveAttribute(
     "data-state",
     "waiting",

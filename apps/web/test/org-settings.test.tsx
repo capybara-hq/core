@@ -179,14 +179,8 @@ describe("组织设置（SettingsPage）", () => {
     const admin = await renderRouteWithCache("/settings/organization", lastStubRoutes());
     await screen.findByRole("radio", { name: new RegExp(`^${en.orgSettings.toolSearch.on}`) });
     const text = groups(admin.container).join(" ");
-    const order = [
-      nav.groupOrg,
-      nav.general,
-      nav.members,
-      nav.models,
-      nav.groupCapabilities,
-      nav.sandbox,
-    ];
+    const order = [nav.groupOrg, nav.general, nav.members, nav.groupCapabilities, nav.sandbox];
+    expect(screen.queryByRole("link", { name: nav.models })).toBeNull();
     let at = -1;
     for (const w of order) {
       const i = text.indexOf(w, at + 1);

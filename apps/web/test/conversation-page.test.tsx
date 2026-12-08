@@ -2078,7 +2078,7 @@ describe("run rows (spec §6.16.23)", () => {
     ).toBe("/trajectories/c1");
     expect(
       within(region).getByRole("link", { name: en.chat.run.configureModels }).getAttribute("href"),
-    ).toBe("/settings/models");
+    ).toBe("/capabilities/models");
     // no duplicate: the failure is the row, never a divider too
     expect(document.querySelector("[data-entry='divider']")).toBeNull();
   });
@@ -2092,20 +2092,20 @@ describe("run rows (spec §6.16.23)", () => {
     ],
     ["a member who does not own it: no links", as("member"), false, false],
     ["a guest: no links", as("guest", { id: "a1" }), false, false],
-    // failed credentials: the org's admins fix the org's copy on /settings/models
-    ["an org admin: the trajectory and the fix entry", as("admin"), true, "/settings/models"],
+    // failed credentials: the org's admins fix the org's copy on /capabilities/models
+    ["an org admin: the trajectory and the fix entry", as("admin"), true, "/capabilities/models"],
     [
       "a super admin who is a plain member: the fix entry only",
       as("member", { superAdmin: true }),
       false,
-      "/admin/models",
+      "/admin/capabilities/models",
     ],
   ])("%s", async (_name, me, trajectory, fix) => {
     api({ [`GET ${BASE}/events`]: () => json(200, { events: authFailure }) });
     await expectRunLinks(me, trajectory, fix);
   });
 
-  it("a model not on in the org: the fix entry leads its admins to /settings/models", async () => {
+  it("a model not on in the org: the fix entry leads its admins to /capabilities/models", async () => {
     api({
       [`GET ${BASE}/events`]: () =>
         json(200, {
@@ -2118,7 +2118,7 @@ describe("run rows (spec §6.16.23)", () => {
           ],
         }),
     });
-    await expectRunLinks(as("admin"), true, "/settings/models");
+    await expectRunLinks(as("admin"), true, "/capabilities/models");
   });
 
   async function expectRunLinks(

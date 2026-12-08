@@ -33,7 +33,7 @@ const ADMIN_ONLY = [
   "/settings/members?tab=directory",
 ];
 const MEMBER_READS = [
-  ["/plugins/extensions", "orgExtensions"],
+  ["/plugins/extensions", "orgExtensions", "catalog"],
   ["/capabilities/file-previews", "orgFilePreviewers"],
 ] as const;
 
@@ -77,8 +77,10 @@ describe("org capability prefetch", () => {
 
   it.each(MEMBER_READS)(
     "reads the scoped projection for members and withholds it from guests at %s",
-    (path, key) => {
-      expect(queries(path, "member").map((query) => query.queryKey)).toEqual([["org", "o1", key]]);
+    (path, ...keys) => {
+      expect(queries(path, "member").map((query) => query.queryKey)).toEqual(
+        keys.map((key) => ["org", "o1", key]),
+      );
       expect(queries(path, "guest")).toEqual([]);
     },
   );
@@ -89,6 +91,12 @@ describe("org capability touch routes", () => {
     const match = matchRoute(path);
     if (match === null) throw new Error(`No route for ${path}`);
     expect(desktopOnlyFor(match.entry, viewer("admin"))).toBe(true);
+  });
+
+  it("lets an org admin read the marketplace on touch", () => {
+    const match = matchRoute("/marketplace");
+    if (match === null) throw new Error("Missing marketplace route");
+    expect(desktopOnlyFor(match.entry, viewer("admin"))).toBe(false);
   });
 
   it("lets a member read file previews and use channels on touch", () => {
@@ -182,7 +190,8 @@ describe("org capability document loads", () => {
   });
 
   it("shows only the scoped extension list and no management controls for a member", async () => {
-    const path = "/plugins/extensions";
+    const path = "/plugins/extensions?state=on&capability=web-fetch%401";
+    window.history.replaceState(null, "", path);
     resetNavigation(path);
     const available = {
       plugin: "web",
@@ -192,12 +201,19 @@ describe("org capability document loads", () => {
       needsConfig: false,
       displayName: { en: "Web Reader", zh: "Web Reader" },
       provides: ["web-fetch@1"],
+      sourceItemIds: ["reader-package", "not-in-org-catalog"],
     };
     const routes = {
+      [`GET ${ORG}/catalog`]: () =>
+        json(200, {
+          items: [{ id: "reader-package", name: "reader", displayName: { en: "Reader package" } }],
+        }),
       [`GET ${ORG}/extensions`]: () =>
         json(200, {
           extensions: [
             available,
+            { ...available, plugin: "off-reader", displayName: null, enabled: false },
+            { ...available, plugin: "search-only", displayName: null, provides: ["web-search@1"] },
             {
               ...available,
               plugin: "unoffered",
@@ -212,9 +228,16 @@ describe("org capability document loads", () => {
     const { calls } = await renderRouteWithCache(path, routes, { me: viewer("member") });
     expect(await screen.findByText("Web Reader")).toBeTruthy();
     expect(screen.queryByText("unoffered")).toBeNull();
+    expect(screen.queryByText("off-reader")).toBeNull();
+    expect(screen.queryByText("search-only")).toBeNull();
+    expect(screen.getByRole("link", { name: "Reader package" }).getAttribute("href")).toBe(
+      "/plugins/reader-package",
+    );
+    expect(document.querySelector('a[href="/plugins/not-in-org-catalog"]')).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
     expect([...calls, ...browser].filter(adminRead).map(({ url }) => url)).toEqual([
       `${ORG}/extensions`,
+      `${ORG}/catalog`,
     ]);
   });
 

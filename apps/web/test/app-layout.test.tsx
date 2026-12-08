@@ -91,7 +91,7 @@ function shellRoutes(readiness: typeof READY, extra: Parameters<typeof serverRou
     [`GET ${O}/members/directory`]: () => json(200, { members: [] }),
     [`GET ${O}/components`]: () => json(200, { components: [] }),
     [`GET ${O}/files/limits`]: () => json(200, { available: false }),
-    // and the setup step /settings/models (the purposes)
+    // and the setup step /capabilities/models (the purposes)
     [`GET ${O}/model-purposes`]: () => json(200, { purposes: [] }),
     // and the org settings (#1226: /settings/organization, /settings/audit; /settings/automations
     // reads before its redirect)
@@ -138,7 +138,7 @@ describe("the (app) layout's setup redirect", () => {
     // `/` is the setup home; the old `/chat` is redirected to it by next.config before the layout
     for (const path of [
       "/",
-      "/settings/models",
+      "/capabilities/models",
       "/agents/new",
       "/settings/sandbox",
       // the org settings render in the setup frame too (#1226)

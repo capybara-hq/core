@@ -230,9 +230,9 @@ describe("the agent pages render on the server (web-SSR spec §6)", () => {
       screen.getByText(en.agents.form.noUsableModels.replace("{problem}", problem)),
     ).toBeTruthy();
     expect(screen.queryByText(en.agents.form.noModels)).toBeNull();
-    // ME is a super admin: the platform's key is fixed on /admin/models
+    // ME is a super admin: the platform's key is fixed on /admin/capabilities/models
     expect(screen.getByRole("link", { name: en.agents.form.fixModels }).getAttribute("href")).toBe(
-      "/admin/models",
+      "/admin/capabilities/models",
     );
     expect(browser).toEqual([]);
     cleanup();

@@ -57,7 +57,7 @@ export function useModelProblem(r: OrgReadiness | null | undefined): string | nu
 export function useNoModelsHint(
   orgId: string,
   active: boolean,
-): { error: string; href: "/settings/models" | "/admin/models" | null } | null {
+): { error: string; href: "/capabilities/models" | "/admin/capabilities/models" | null } | null {
   const t = useTranslations("agents.form");
   const readiness = useQuery({ ...readinessQuery(orgId), enabled: active }).data;
   const me = useQuery({ ...meQuery(), enabled: active }).data;

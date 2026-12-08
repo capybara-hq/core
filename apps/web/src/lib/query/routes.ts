@@ -400,12 +400,14 @@ async function prefetchPlatformExtensionTab(
  * Every `page.tsx` under `app/(app)` and `app/(auth)`, one entry each (a test walks the app dir).
  * Patterns are string literals: the query checks read them statically.
  */
-function platformModelCapabilityQueries() {
+function platformModelCapabilityQueries(search: URLSearchParams) {
   return [
     q(adminModelsQuery()),
     q(adminPurposesQuery()),
     q(adminExtensionsQuery()),
-    q(platformCapabilityQuery("model-provider")),
+    ...(search.get("tab") === "purposes"
+      ? []
+      : [q(platformCapabilityQuery("model-provider")), q(marketplaceEntriesQuery("", ""))]),
   ];
 }
 
@@ -560,7 +562,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/admin/capabilities",
-    queries: ({ me }) => (superAdmin(me) ? platformModelCapabilityQueries() : []),
+    queries: ({ me, search }) => (superAdmin(me) ? platformModelCapabilityQueries(search) : []),
   },
   {
     pattern: "/admin/capabilities/models/[plugin]",
@@ -574,7 +576,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     queries: ({ me, params, search }) => {
       const section = platformCapabilitySection(params.section);
       if (!superAdmin(me) || section === undefined) return [];
-      if (section === "models") return platformModelCapabilityQueries();
+      if (section === "models") return platformModelCapabilityQueries(search);
       if (section === "loginMethods") return [q(loginSourcesQuery())];
       if (section === "webTools")
         return [
@@ -657,28 +659,6 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     pattern: "/admin/storage",
     queries: ({ me }) =>
       superAdmin(me) ? [q(platformStorageQuery()), q(adminExtensionsQuery())] : [],
-  },
-  {
-    pattern: "/admin/models",
-    // The providers and their models, the purposes, and Model services: the deployment's extensions and
-    // the marketplaces' entries (the model services not installed yet)
-    queries: ({ me }) =>
-      superAdmin(me)
-        ? [
-            q(adminModelsQuery()),
-            q(adminPurposesQuery()),
-            q(adminExtensionsQuery()),
-            q(marketplaceEntriesQuery("", "")),
-          ]
-        : [],
-  },
-  {
-    pattern: "/admin/models/[plugin]",
-    // The installed service, its models and prices, and labels for purposes affected by a switch.
-    queries: ({ me }) =>
-      superAdmin(me)
-        ? [q(adminModelsQuery()), q(adminExtensionsQuery()), q(adminPurposesQuery())]
-        : [],
   },
   {
     pattern: "/admin/orgs",
@@ -917,20 +897,6 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     },
   },
   {
-    pattern: "/admin/plugins/market",
-    // The initial entry filter, marketplaces and the legacy plugins head's counts.
-    queries: ({ me, search }) => {
-      if (!superAdmin(me)) return [];
-      const { sourceId, q: searchText } = platformMarketplaceFilters(search);
-      return [
-        q(marketplaceEntriesQuery(sourceId, searchText)),
-        q(marketplacesQuery()),
-        q(catalogItemsQuery()),
-        ...pluginsHead(),
-      ];
-    },
-  },
-  {
     pattern: "/admin/plugins/pending",
     // The plugins waiting for a confirmation and the requests (the page and the head's counts),
     // the items, revision inventory and installed extensions for review links.
@@ -952,15 +918,10 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
         : [],
   },
   {
-    pattern: "/admin/plugins/sources",
-    queries: ({ me }) => (superAdmin(me) ? [q(marketplacesQuery())] : []),
-  },
-  {
     pattern: "/admin/settings",
     // The settings, the themes (the appearance section's eligible ones, with their names and
     // swatches), the uploaded platform icons and the platform default theme (the app icon section
-    // previews its app icons), the platform arrangement, the extensions (the plugin UI code
-    // section lists those with client code) and the login methods.
+    // previews its app icons), the platform arrangement, and the extensions with client code.
     queries: ({ me }) =>
       superAdmin(me)
         ? [
@@ -970,7 +931,6 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
             q(platformThemeQuery()),
             q(adminUiArrangementQuery()),
             q(adminExtensionsQuery()),
-            q(loginSourcesQuery()),
           ]
         : [],
   },
@@ -1561,7 +1521,9 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/plugins/extensions",
     queries: ({ orgId, me }) =>
-      canReadOrgSurface(me, orgId, "member") ? [q(orgExtensionsQuery(orgId))] : [],
+      canReadOrgSurface(me, orgId, "member")
+        ? [q(orgExtensionsQuery(orgId)), q(orgCatalogQuery(orgId))]
+        : [],
   },
   {
     pattern: "/plugins/[itemId]",
@@ -1694,25 +1656,6 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
         ),
       );
     },
-  },
-  {
-    pattern: "/settings/models",
-    queries: ({ orgId, me }) =>
-      !canReadOrgSurface(me, orgId, "admin")
-        ? []
-        : [
-            q(orgPurposesQuery(orgId)),
-            q(allModelsQuery(orgId)),
-            q(modelsCatalogQuery(orgId)),
-            q(orgExtensionsQuery(orgId)),
-          ],
-  },
-  {
-    pattern: "/settings/models/[plugin]",
-    queries: ({ orgId, me }) =>
-      !canReadOrgSurface(me, orgId, "admin")
-        ? []
-        : [q(modelsCatalogQuery(orgId)), q(orgExtensionsQuery(orgId)), q(orgPurposesQuery(orgId))],
   },
   {
     pattern: "/settings/organization",

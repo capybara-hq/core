@@ -24,7 +24,6 @@ export const ORG_SETTINGS_HREFS = [
   "/settings/appearance",
   "/settings/navigation",
   "/settings/members",
-  "/settings/models",
   "/settings/tokens",
   "/settings/shares",
   "/settings/audit",
@@ -46,7 +45,7 @@ export const ACCOUNT_HREFS = [
 
 /**
  * The organization settings' second-level navigation (`/settings/*`): Organization [General,
- * Appearance, Navigation, Members, Models, Service tokens, Shares, Audit log] and Capabilities
+ * Appearance, Navigation, Members, Service tokens, Shares, Audit log] and Capabilities
  * [Sandbox, Security, Automations] (plugins and extensions are the workspace's Plugins and Extensions
  * pages). Members see General, Appearance, Members and Sandbox (read-only); the rest is for
  * admins; guests never open these pages. This only hides items, the kernel decides. Groups without items are dropped.
@@ -76,7 +75,6 @@ export function useOrgSettingsNav(): NavGroup[] {
           ? [{ id: "navigation", label: t("navigation"), href: "/settings/navigation" }]
           : []),
         ...(member ? [{ id: "members", label: t("members"), href: "/settings/members" }] : []),
-        ...(admin ? [{ id: "models", label: t("models"), href: "/settings/models" }] : []),
         // org.tokens.manage: admins
         ...(admin ? [{ id: "tokens", label: t("tokens"), href: "/settings/tokens" }] : []),
         // every shared link of the org: admins (members see their own under Personal)

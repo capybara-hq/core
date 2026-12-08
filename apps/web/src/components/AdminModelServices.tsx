@@ -11,7 +11,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useRouter } from "../i18n/navigation";
 import { type AdminExtension, enableExtension } from "../lib/admin-extensions";
 import { issueLines } from "../lib/api";
@@ -49,6 +49,7 @@ export function AdminModelServices({
   providers,
   drainSeconds,
   orgId,
+  providerSetup,
 }: {
   /** The deployment's extensions (`adminExtensionsQuery`). */
   extensions: AdminExtension[];
@@ -56,6 +57,10 @@ export function AdminModelServices({
   drainSeconds: number;
   /** The super admin's current org, whose cached lists a config save changes. */
   orgId: string | null;
+  providerSetup?: {
+    registered: ReadonlySet<string>;
+    render(configure: (name: string) => void): ReactNode;
+  };
 }) {
   const t = useTranslations("models.admin");
   const providerStatus = useModelServiceStatus();
@@ -125,56 +130,58 @@ export function AdminModelServices({
     }
   }
 
-  const deployed: ItemListRow[] = services.map((p) => {
-    const label = extensionLabel(p, lang);
-    const provider = providersByPlugin.get(p.name);
-    const status: ItemListRow["status"] =
-      p.status === "enabled" && provider !== undefined
-        ? providerStatus(provider)
-        : {
-            label: ts(p.status),
-            ...(p.status !== "enabled" && p.status !== "disabled" ? { tone: "accent" } : {}),
-          };
-    // disabled on the deployment and not held off by another provider of a single-provider point
-    const canEnable = p.desired?.state === "disabled" && p.enableBlocked === undefined;
-    return {
-      id: `ext:${p.name}`,
-      mark: { text: label, image: p.icon ?? provider?.icon ?? null },
-      title: label,
-      href: `/admin/models/${encodeURIComponent(p.name)}`,
-      meta: `${p.name} · ${versionLabel(p.version)}`,
-      status,
-      ...(p.configurable || canEnable
-        ? {
-            actions: (
-              <>
-                {canEnable && (
-                  <Button
-                    density="dense"
-                    variant="secondary"
-                    loading={busy === p.name}
-                    disabled={busy !== undefined}
-                    aria-label={t("setup.enableLabel", { plugin: label })}
-                    onClick={() => void enableService(p.name)}
-                  >
-                    {t("setup.enable")}
-                  </Button>
-                )}
-                {p.configurable && (
-                  <Button
-                    density="dense"
-                    aria-label={t("setup.configureLabel", { plugin: label })}
-                    onClick={() => setOpen(p.name)}
-                  >
-                    {t("setup.configure")}
-                  </Button>
-                )}
-              </>
-            ),
-          }
-        : {}),
-    };
-  });
+  const deployed: ItemListRow[] = services
+    .filter((service) => !providerSetup?.registered.has(service.name))
+    .map((p) => {
+      const label = extensionLabel(p, lang);
+      const provider = providersByPlugin.get(p.name);
+      const status: ItemListRow["status"] =
+        p.status === "enabled" && provider !== undefined
+          ? providerStatus(provider)
+          : {
+              label: ts(p.status),
+              ...(p.status !== "enabled" && p.status !== "disabled" ? { tone: "accent" } : {}),
+            };
+      // disabled on the deployment and not held off by another provider of a single-provider point
+      const canEnable = p.desired?.state === "disabled" && p.enableBlocked === undefined;
+      return {
+        id: `ext:${p.name}`,
+        mark: { text: label, image: p.icon ?? provider?.icon ?? null },
+        title: label,
+        href: `/admin/capabilities/models/${encodeURIComponent(p.name)}`,
+        meta: `${p.name} · ${versionLabel(p.version)}`,
+        status,
+        ...(p.configurable || canEnable
+          ? {
+              actions: (
+                <>
+                  {canEnable && (
+                    <Button
+                      density="dense"
+                      variant="secondary"
+                      loading={busy === p.name}
+                      disabled={busy !== undefined}
+                      aria-label={t("setup.enableLabel", { plugin: label })}
+                      onClick={() => void enableService(p.name)}
+                    >
+                      {t("setup.enable")}
+                    </Button>
+                  )}
+                  {p.configurable && (
+                    <Button
+                      density="dense"
+                      aria-label={t("setup.configureLabel", { plugin: label })}
+                      onClick={() => setOpen(p.name)}
+                    >
+                      {t("setup.configure")}
+                    </Button>
+                  )}
+                </>
+              ),
+            }
+          : {}),
+      };
+    });
   const installable: ItemListRow[] = candidates.map((e) => {
     const label = displayNameOf(e, lang);
     return {
@@ -200,28 +207,31 @@ export function AdminModelServices({
   const current = open === null ? undefined : services.find((p) => p.name === open);
   return (
     <Stack gap={16}>
+      {providerSetup?.render(setOpen)}
       {notice !== undefined && <FormError message={notice.message} extra={notice.extra} />}
-      <FormSection
-        id="services"
-        layout="stacked"
-        title={t("setup.title")}
-        description={t("setup.description")}
-        flush
-      >
-        <ItemList
-          label={t("setup.title")}
-          inset="flush"
-          rows={[...deployed, ...installable]}
-          empty={{
-            text: t("noProviders"),
-            action: (
-              <LinkButton href="/admin/plugins/market" variant="primary">
-                {t("toMarket")}
-              </LinkButton>
-            ),
-          }}
-        />
-      </FormSection>
+      {(providerSetup === undefined || deployed.length + installable.length > 0) && (
+        <FormSection
+          id="services"
+          layout="stacked"
+          title={t("setup.title")}
+          description={t("setup.description")}
+          flush
+        >
+          <ItemList
+            label={t("setup.title")}
+            inset="flush"
+            rows={[...deployed, ...installable]}
+            empty={{
+              text: t("noProviders"),
+              action: (
+                <LinkButton href="/admin/marketplace" variant="primary">
+                  {t("toMarket")}
+                </LinkButton>
+              ),
+            }}
+          />
+        </FormSection>
+      )}
       {current !== undefined && (
         <ModelServiceSheet
           key={current.name}

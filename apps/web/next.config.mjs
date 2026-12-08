@@ -100,6 +100,27 @@ const nextConfig = {
       destination: "/:locale/admin/plugins/extensions/:name",
       permanent: true,
     },
+    // Redirects forward the search parameters. Browsers inherit the original fragment.
+    ...[
+      ["/admin/plugins/market", "/admin/marketplace"],
+      ["/admin/plugins/sources", "/admin/marketplace/sources"],
+      ["/admin/models", "/admin/capabilities/models"],
+      ["/admin/models/:plugin", "/admin/capabilities/models/:plugin"],
+      ["/settings/models", "/capabilities/models"],
+      ["/settings/models/:plugin", "/capabilities/models/:plugin"],
+    ].flatMap(([source, destination]) =>
+      ["", "/:locale(zh|en)"].map((prefix) => ({
+        source: prefix + source,
+        destination: (prefix === "" ? "" : "/:locale") + destination,
+        permanent: false,
+      })),
+    ),
+    ...["", "/:locale(zh|en)"].map((prefix) => ({
+      source: prefix + "/admin/settings",
+      has: [{ type: "query", key: "tab", value: "login(?:-methods)?" }],
+      destination: (prefix === "" ? "" : "/:locale") + "/admin/capabilities/login-methods",
+      permanent: false,
+    })),
     // Personal settings moved from /settings/* to /account/* (old links, bookmarks, return URLs)
     ...["connections", "grants", "identities"].flatMap((page) => [
       { source: `/settings/${page}`, destination: `/account/${page}`, permanent: true },

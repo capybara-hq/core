@@ -119,9 +119,9 @@ describe("the platform extension page of a multi-capability extension (spec §1)
     expect(within(shared).getByLabelText("apiUrl")).toBeTruthy();
     const directory = screen.getByRole("region", { name: C.title.directory });
     expect(within(directory).getByLabelText("teamId")).toBeTruthy();
-    // the page's login section leads back to the order list on 部署设置 (english-comments-ok: zh UI label)
+    // The extension links to the login capability page for ordering.
     expect(within(login).getByRole("link", { name: C.login.orderLink }).getAttribute("href")).toBe(
-      "/admin/settings#login-methods",
+      "/admin/capabilities/login-methods",
     );
   });
 

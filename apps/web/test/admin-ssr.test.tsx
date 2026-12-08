@@ -411,6 +411,7 @@ const ROUTES: Routes = {
   "GET /api/v1/admin/components?kind=theme": () => json(200, { components: [] }),
   "GET /api/v1/orgs/o1/themes": () =>
     json(200, { themes: [], resolved: null, org: { id: null, personal: "allowed" } }),
+  "GET /api/v1/admin/capability-availability/model-provider": () => json(200, { providers: [] }),
   "GET /api/v1/admin/models": () => json(200, { providers: [], prices: [], currency: "EUR" }),
   "GET /api/v1/admin/model-purposes": () => json(200, { purposes: [] }),
 };
@@ -580,12 +581,12 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(browser).toEqual([]);
   });
 
-  it("/admin/settings and /admin/models: a first render from the hydrated cache makes no browser read", async () => {
+  it("/admin/settings and /admin/capabilities/models: a first render from the hydrated cache makes no browser read", async () => {
     const browser = expectNoFirstPaintFetch();
     await renderRouteWithCache("/admin/settings", ROUTES);
     expect(screen.getByDisplayValue("USD")).toBeTruthy();
     cleanup();
-    await renderRouteWithCache("/admin/models", ROUTES);
+    await renderRouteWithCache("/admin/capabilities/models", ROUTES);
     expect(screen.getByText(en.models.admin.noProviders)).toBeTruthy();
     await settle();
     expect(browser).toEqual([]);
@@ -607,7 +608,12 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       "FormPage",
       en.admin.settings.orgCreation.anyone,
     ],
-    ["/admin/models", "GET /api/v1/admin/models", "ListPage", en.models.admin.noProviders],
+    [
+      "/admin/capabilities/models",
+      "GET /api/v1/admin/models",
+      "SettingsPage",
+      en.models.admin.noProviders,
+    ],
   ])(
     "%s: an empty cache shows the template's loading state, then the data",
     async (path, held, name, text, description?: string) => {
@@ -639,19 +645,22 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     // three policies, running outside the sandbox, the project reach setting, the device network and
     // the appearance theme cards, then the plugin UI code switch row
     expect(document.querySelectorAll('[data-part="loading-radios"]')).toHaveLength(8);
-    // ... plus the login methods (rows), the prompt suggestion switch, the compaction section (a
-    // switch and four numbers, no card radios), the prompt cache switch and the sharing section (a
+    // The prompt suggestion switch, compaction section (a switch and four numbers),
+    // prompt cache switch and the sharing section (a
     // switch, a number and a list)
     expect(screen.getByRole("heading", { name: en.modelBudgets.title })).toBeTruthy();
     const retention = screen.getByRole("heading", { name: en.retention.title }).closest("section");
     expect(retention?.querySelectorAll('[data-part="loading-field"]')).toHaveLength(4);
+    expect(
+      screen.getByRole("heading", { name: en.admin.settings.loginMethodsMoved.title }),
+    ).toBeTruthy();
     expect(document.querySelectorAll(".cb-form-section")).toHaveLength(17);
     await release();
   });
 
   it.each([
-    ["/admin/models?tab=purposes", "GET /api/v1/admin/models", 10],
-    ["/admin/plugins/sources", "GET /api/v1/admin/marketplaces", 0],
+    ["/admin/capabilities/models?tab=purposes", "GET /api/v1/admin/models", 10],
+    ["/admin/marketplace/sources", "GET /api/v1/admin/marketplaces", 0],
   ])(
     "%s: the loading page announces once (its sections inside one busy region)",
     async (path, held, sections) => {
@@ -667,8 +676,8 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     },
   );
 
-  it("/admin/models: the loading service list announces once", async () => {
-    const { release } = await renderHeld("/admin/models", "GET /api/v1/admin/models");
+  it("/admin/capabilities/models: the loading service list announces once", async () => {
+    const { release } = await renderHeld("/admin/capabilities/models", "GET /api/v1/admin/models");
     await vi.waitFor(() => {
       if (document.querySelector("[aria-busy='true']") === null) throw new Error("not loading");
     });
@@ -679,9 +688,9 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     await release();
   });
 
-  it("/admin/models: the purposes load as the kernel's ten sections, in columns", async () => {
+  it("/admin/capabilities/models: the purposes load as the kernel's ten sections beside the capability menu", async () => {
     const { release } = await renderHeld(
-      "/admin/models?tab=purposes",
+      "/admin/capabilities/models?tab=purposes",
       "GET /api/v1/admin/model-purposes",
     );
     await vi.waitFor(() => {
@@ -689,7 +698,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     });
     const sections = document.querySelectorAll<HTMLElement>(".cb-form-section");
     expect(sections).toHaveLength(10);
-    expect(formSectionLayout(sections[0] as HTMLElement)).toBe("columns");
+    expect(formSectionLayout(sections[0] as HTMLElement)).toBe("stacked");
     await release();
   });
 
@@ -1198,18 +1207,18 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(client.getQueryState(["deployment", "adminOverview"])?.isInvalidated).toBe(true);
   });
 
-  it("/admin/plugins/sources: a first render from the hydrated cache makes no browser read", async () => {
+  it("/admin/marketplace/sources: a first render from the hydrated cache makes no browser read", async () => {
     const browser = expectNoFirstPaintFetch();
-    await renderRouteWithCache("/admin/plugins/sources", ROUTES);
+    await renderRouteWithCache("/admin/marketplace/sources", ROUTES);
     expect(screen.getByText("Capybara")).toBeTruthy();
     await settle();
     expect(browser).toEqual([]);
   });
 
-  it("/admin/plugins/market: the entries for the query's source and search come from the cache", async () => {
+  it("/admin/marketplace: the entries for the query's source and search come from the cache", async () => {
     const browser = expectNoFirstPaintFetch();
     const { calls } = await renderRouteWithCache(
-      "/admin/plugins/market?sourceId=official&q=%20crm%20",
+      "/admin/marketplace?sourceId=official&q=%20crm%20",
       ROUTES,
     );
     expect(calls.map((c) => c.url)).toContain(
@@ -1221,8 +1230,8 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(browser).toEqual([]);
   });
 
-  it("/admin/plugins/market: typing in the search reads in the browser, its own cache entry", async () => {
-    const { client } = await renderRouteWithCache("/admin/plugins/market", ROUTES);
+  it("/admin/marketplace: typing in the search reads in the browser, its own cache entry", async () => {
+    const { client } = await renderRouteWithCache("/admin/marketplace", ROUTES);
     const browser = stubApi({
       "GET /api/v1/admin/marketplaces/entries": () => json(200, { items: [] }),
     });
@@ -1238,9 +1247,9 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     ).toHaveLength(1);
   });
 
-  it("/admin/plugins/sources: an empty cache shows the template's loading state, then the data", async () => {
+  it("/admin/marketplace/sources: an empty cache shows the template's loading state, then the data", async () => {
     const { release } = await renderHeld(
-      "/admin/plugins/sources",
+      "/admin/marketplace/sources",
       "GET /api/v1/admin/marketplaces",
     );
     await expectLoading("ListPage", "CRM plugin");
@@ -1251,9 +1260,9 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     await vi.waitFor(() => expect(document.querySelector("[aria-busy='true']")).toBeNull());
   });
 
-  it("/admin/plugins/market: an empty cache shows the template's loading state, then the data", async () => {
+  it("/admin/marketplace: an empty cache shows the template's loading state, then the data", async () => {
     const { release } = await renderHeld(
-      "/admin/plugins/market",
+      "/admin/marketplace",
       "GET /api/v1/admin/marketplaces/entries",
     );
     await expectLoading("ListPage", "CRM plugin");
@@ -1262,13 +1271,13 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     await vi.waitFor(() => expect(document.querySelector("[aria-busy='true']")).toBeNull());
   });
 
-  it("/admin/plugins/sources: turning a marketplace off reads the list again and invalidates the entries", async () => {
+  it("/admin/marketplace/sources: turning a marketplace off reads the list again and invalidates the entries", async () => {
     const calls = stubApi({
       ...ROUTES,
       "PATCH /api/v1/admin/marketplaces/official": () =>
         json(200, { ...MARKETPLACE, enabled: false }),
     });
-    const { client } = await renderRouteWithCache("/admin/plugins/sources", ROUTES);
+    const { client } = await renderRouteWithCache("/admin/marketplace/sources", ROUTES);
     await client.prefetchQuery({
       queryKey: ["deployment", "marketplaceEntries", "", ""],
       queryFn: () => ({ items: [] }),
@@ -1305,14 +1314,14 @@ const CACHED: string[] = [
   "/admin/accounts",
   "/admin/orgs",
   "/admin/settings",
-  "/admin/models",
+  "/admin/capabilities/models",
   "/admin/plugins",
   "/admin/plugins/extensions/demo",
   `/admin/plugins/${ITEM_ID}`,
   "/admin/plugins/import",
   "/admin/plugins/pending",
-  "/admin/plugins/sources",
-  "/admin/plugins/market",
+  "/admin/marketplace/sources",
+  "/admin/marketplace",
   "/admin/inbox",
 ];
 

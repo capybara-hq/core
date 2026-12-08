@@ -40,8 +40,8 @@ import type { Me } from "../../../../../lib/session";
 import { useUrlTab } from "../../../../../lib/url-tab";
 import { useErrorMessage } from "../../../../../lib/use-error-message";
 import { type PlatformSection, useCapabilityFrame } from "../CapabilityFrame";
+import PlatformHubView from "../models/view";
 import { ProvidersSection } from "../ProviderControls";
-import PlatformHubView from "../view";
 
 export function PlatformProvidersView({ section }: { section: PlatformProviderSection }) {
   const gate = useAdmin();

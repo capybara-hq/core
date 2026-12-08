@@ -15,6 +15,7 @@ import {
   SwitchField,
   Text,
   Textarea,
+  TextLink,
   useToast,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -27,10 +28,6 @@ import {
   PROFILE_KEY,
 } from "../../../../components/conversation/PermissionPicker";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
-import {
-  LOGIN_METHODS_LOADING,
-  LoginMethodsSection,
-} from "../../../../components/LoginMethodsSection";
 import { NoAccess } from "../../../../components/NoAccess";
 import { BudgetFields } from "../../../../components/settings/BudgetFields";
 import { CompactionSection } from "../../../../components/settings/CompactionSection";
@@ -114,8 +111,7 @@ import NotFound from "../../not-found";
  * 组织能否自建连接器 / 技能（`deny` 时只能从平台目录安装）, and 外观: the platform default theme
  * (themes spec §7, §10), 内置主题 or a platform-owned theme whose scope is `all` and that is not
  * disabled; the kernel refuses one off in some org with the orgs (shown). The app icon: the
- * platform icon (mobile layout spec §10.2.1, `AppIconSection`), saved per action. Login methods: the
- * login methods in login page order (`LoginMethodsSection`), each move saved at once. Plugin UI
+ * platform icon (mobile layout spec §10.2.1, `AppIconSection`), saved per action. Plugin UI
  * code: the client code kill switch and the plugins whose client code alone is stopped (client
  * extensions
  * spec §10.2); a save that changes it marks every cached client set stale. The device sandbox:
@@ -166,7 +162,6 @@ function AdminSettingsRead() {
   const tpc = useTranslations("promptCache");
   const tps = useTranslations("promptSuggestions");
   const tsh = useTranslations("admin.settings.sharing");
-  const tlm = useTranslations("loginSources.methods");
   const header = { path: [...scope, pw("settings")], title: t("title") };
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
@@ -191,9 +186,8 @@ function AdminSettingsRead() {
         {section("org-creation", "orgCreation", RADIOS)}
         <FormSection
           id="login-methods"
-          title={tlm("title")}
-          description={tlm("description")}
-          loading={LOGIN_METHODS_LOADING}
+          title={t("loginMethodsMoved.title")}
+          loading={{ fields: [{}] }}
         />
         {section("currency", "currency", [{ help: true }])}
         <FormSection
@@ -587,7 +581,9 @@ function AdminSettings({
           }))}
         />
       </FormSection>
-      <LoginMethodsSection />
+      <FormSection id="login-methods" title={t("loginMethodsMoved.title")}>
+        <TextLink href="/admin/capabilities/login-methods">{t("loginMethodsMoved.link")}</TextLink>
+      </FormSection>
       <FormSection
         id="currency"
         title={t("currency.title")}

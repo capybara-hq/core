@@ -26,6 +26,7 @@ import AppearanceSettingsView from "../../app/(app)/settings/appearance/view";
 import SkillsView from "../../app/(app)/skills/view";
 import { useSelection } from "../../components/conversation/useSelection";
 import { pathLevel } from "../../components/shell/levels";
+import { activeNavOf, useNav } from "../../components/shell/nav";
 import { usePagePath } from "../../components/shell/path";
 import { type Session, SessionContext } from "../../components/shell/session";
 import { useEnableAsk } from "../../components/use-enable-ask";
@@ -666,27 +667,21 @@ export function MemberPageCatalog({ page }: { page: MemberPage }) {
   const [client] = useState(() =>
     ["plugin", "extension", "org-extensions"].includes(page) ? withLark(seeded()) : seeded(),
   );
+  const active = activeNavOf(ROUTE[page]);
+  const customize = active === "personalize";
+  const { primary, more, inbox, commands } = useNav(0, "member");
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
-    // the fixture sidebar's merged Skills · Connectors entry stands for the Customize sub-pages
-    {
-      active:
-        page === "skills" ||
-        page === "connectors" ||
-        page === "plugins" ||
-        page === "file-previews" ||
-        page === "org-extensions" ||
-        page === "plugin" ||
-        page === "extension"
-          ? "skills-connectors"
-          : page,
-      level: "guest",
-    },
+    { active: customize ? active : page, level: "guest" },
     () => "#",
   );
+  const catalogSidebar =
+    customize && sidebar.context.kind === "work"
+      ? { ...sidebar, context: { ...sidebar.context, primary, more, inbox, moreExtensions: [] } }
+      : sidebar;
   return (
     <QueryClientProvider client={client}>
       <SessionContext.Provider value={SESSION}>
-        <AppShell sidebar={sidebar} commands={COMMANDS}>
+        <AppShell sidebar={catalogSidebar} commands={customize ? commands : COMMANDS}>
           {/* the page's real route's navigation level, as the app frame sets it */}
           <PageLevelContext.Provider value={pathLevel(ROUTE[page])}>
             <Page page={page} />

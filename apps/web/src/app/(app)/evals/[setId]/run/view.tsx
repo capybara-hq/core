@@ -68,7 +68,7 @@ function decode(v: string): ModelRef | null {
 }
 
 /** The org settings models page's 用途默认 tab (linked while the judge purpose `eval` is unmapped). */
-const PURPOSES_HREF = "/settings/models?tab=purposes";
+const PURPOSES_HREF = "/capabilities/models?tab=purposes";
 
 /**
  * `/evals/[setId]/run`: run an eval (WizardPage, three steps).

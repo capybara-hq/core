@@ -38,8 +38,8 @@ import {
 export const LOGIN_SECTION_ANCHOR = "#capability-identity-source";
 
 /**
- * The 登录 Sheet (multi-capability extension pages spec §4, §7; decision 3): a login method of
- * 部署设置 › 登录方式 opened in place, beside the order list. It is the extension page's 登录
+ * The login method sheet opens from the order list on the login capability page. It draws the
+ * extension page's 登录
  * section drawn as a Sheet: the status line (and the other capabilities the extension provides,
  * on its page), the 登录 region (the switch, unlinked accounts, trusted tenants), the 登录配置
  * region (the identity-source fields, platform only, and the callback URL) with their save in

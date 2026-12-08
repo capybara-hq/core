@@ -24,7 +24,7 @@ const entryRow = (page: Page, text: string) =>
 
 /** Imports one marketplace entry: its row action "引入 v1.0.0", then the review opens staged. */
 async function importEntry(page: Page, pkg: string): Promise<void> {
-  await page.goto("/admin/plugins/market");
+  await page.goto("/admin/marketplace");
   const row = entryRow(page, pkg);
   await expect(row).toBeVisible();
   await row
@@ -56,13 +56,13 @@ test("catalog: refresh the official marketplace -> import a dependency plugin wi
   await signIn(page);
 
   // 1. Marketplaces: the official URL is read-only; refresh fetches the fake marketplace.json
-  await page.goto("/admin/plugins/sources");
+  await page.goto("/admin/marketplace/sources");
   await expect(page.locator('[data-template="ListPage"]')).toBeVisible();
   await page.getByRole("button", { name: D.admin.marketplaces.refresh }).first().click();
   await expect(page.getByText(/3 个条目/)).toBeVisible({ timeout: 30_000 });
 
   // 2. Entries: the git entry on github.com is listed but outside marketplaces.allowedHosts
-  await page.goto("/admin/plugins/market");
+  await page.goto("/admin/marketplace");
   const gitRow = entryRow(page, "crm-next");
   await expect(
     gitRow.getByText(fill(D.admin.entries.reason.host_not_allowed, { host: "github.com" })),
@@ -261,7 +261,7 @@ test("catalog: refresh the official marketplace -> import a dependency plugin wi
 
 /** Installs `notes <version>` from the git marketplace's entries and confirms the review. */
 async function importNotes(page: Page, version: string, { latest }: { latest: boolean }) {
-  await page.goto("/admin/plugins/market");
+  await page.goto("/admin/marketplace");
   await page.getByRole("radio", { name: "Team git" }).click();
   const label = fill(D.admin.entries.importVersion, { version: `v${version}` });
   // One row per plugin, its latest version (the entry shows the display name 笔记, not only its id)
@@ -297,7 +297,7 @@ test("git marketplace: add a repository in the admin console -> refresh -> insta
   await signIn(page);
 
   // 1. Add the git repository as a marketplace, then refresh it (two entries)
-  await page.goto("/admin/plugins/sources");
+  await page.goto("/admin/marketplace/sources");
   // The header action opens the dialog; its primary button adds and closes it
   await page.getByRole("button", { name: m.add }).click();
   const add = page.getByRole("dialog", { name: m.add });
@@ -336,7 +336,7 @@ test("git marketplace: add a repository in the admin console -> refresh -> insta
   // component's change, the update's impact under them, one confirm (maintainer decision
   // 2026-11-13; ruling F2: one version for the deployment, the org upgrade is gone; plugin
   // contents spec)
-  await page.goto("/admin/plugins/market");
+  await page.goto("/admin/marketplace");
   await page.getByRole("radio", { name: "Team git" }).click();
   await page
     .getByRole("listitem")

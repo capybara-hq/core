@@ -23,8 +23,7 @@ import { useErrorMessage } from "../lib/use-error-message";
 import { LoginMethodSheet } from "./LoginMethodSheet";
 
 /** The loading shape: rows of methods under a small label line. */
-export const LOGIN_METHODS_LOADING = { fields: [{ control: "item-group" as const, options: 2 }] };
-const LOADING = LOGIN_METHODS_LOADING;
+const LOADING = { fields: [{ control: "item-group" as const, options: 2 }] };
 
 /** `keys` with `key` moved to index `to`. */
 const movedTo = (keys: string[], key: string, to: number): string[] => {
@@ -34,7 +33,7 @@ const movedTo = (keys: string[], key: string, to: number): string[] => {
 };
 
 /**
- * Login methods on `/admin/settings` (login extensions spec §3, multi-capability extension pages
+ * Login methods on `/admin/capabilities/login-methods` (login extensions spec §3, multi-capability extension pages
  * spec §7): the platform's login methods. The ones the login page offers come first, in its
  * order, as an order-only `Repeater` (drag handle, move up / down, Alt+↑/↓), each with 已显示;
  * every move saves the whole order at once (apart from the page's ActionRow) and shows it while

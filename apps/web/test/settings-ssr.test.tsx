@@ -241,7 +241,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     ],
     // the purposes tab: the kernel's ten purposes, each its own section over its model select
     [
-      "/settings/models?tab=purposes",
+      "/capabilities/models?tab=purposes",
       `GET ${O}/model-purposes`,
       { radios: 0, kv: 0, items: 0, switches: 0, groups: 0, hints: 0 },
     ],
@@ -455,20 +455,20 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     await vi.waitFor(() => expect(document.querySelector("[aria-busy='true']")).toBeNull());
   });
 
-  it("/settings/models: a first render from the hydrated cache makes no browser read", async () => {
+  it("/capabilities/models: a first render from the hydrated cache makes no browser read", async () => {
     const browser = expectNoFirstPaintFetch();
-    await renderRouteWithCache("/settings/models", ROUTES);
+    await renderRouteWithCache("/capabilities/models", ROUTES);
     // the 模型 tab (the default) of an org with no providers
-    expect(screen.getByText(en.models.org.noProviders)).toBeTruthy();
+    expect(screen.getByText(en.orgCapability.models.none)).toBeTruthy();
     await settle();
     expect(browser).toEqual([]);
   });
 
   it.each([
-    ["/settings/models", `GET ${O}/model-purposes`, en.models.org.noProviders],
-    ["/settings/models", `GET ${O}/models`, en.models.org.noProviders],
-    ["/settings/models", `GET ${O}/models/catalog`, en.models.org.noProviders],
-    ["/settings/models?tab=purposes", `GET ${O}/models/catalog`, en.models.org.pageDescription],
+    ["/capabilities/models", `GET ${O}/model-purposes`, en.orgCapability.models.none],
+    ["/capabilities/models", `GET ${O}/models`, en.orgCapability.models.none],
+    ["/capabilities/models", `GET ${O}/models/catalog`, en.orgCapability.models.none],
+    ["/capabilities/models?tab=purposes", `GET ${O}/models/catalog`, en.models.org.pageDescription],
   ])(
     "%s: an empty cache shows the template's loading state, then the data (held: %s)",
     async (path, held, text) => {
@@ -483,9 +483,9 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     },
   );
 
-  it("/settings/models?tab=purposes: the purposes load as the kernel's ten sections", async () => {
+  it("/capabilities/models?tab=purposes: the purposes load as the kernel's ten sections", async () => {
     const { release } = await renderHeld(
-      "/settings/models?tab=purposes",
+      "/capabilities/models?tab=purposes",
       `GET ${O}/model-purposes`,
     );
     await vi.waitFor(() => {
@@ -581,7 +581,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
         json(200, { extension: { ...EXTENSION, enabled: false } }),
     });
     const { client } = await renderRouteWithCache("/plugins/extensions/todo", routes);
-    // the models and purposes are cached (as after a visit to /settings/models)
+    // the models and purposes are cached (as after a visit to /capabilities/models)
     client.setQueryData(["org", "o1", "models"], { providers: [] });
     client.setQueryData(["org", "o1", "orgPurposes"], { purposes: [] });
     const user = userEvent.setup();
@@ -612,7 +612,7 @@ const ROUTE_GATES: [string, "member" | "admin", boolean][] = [
   ["/settings/organization", "member", true],
   ["/settings/sandbox", "member", true],
   ["/settings/members", "member", true],
-  ["/settings/models", "admin", true],
+  ["/capabilities/models", "admin", true],
   // a setup step since the 2026-11-07 acceptance: connecting a channel needs its extension on;
   // the Plugins surface is the org admin's (org usability spec)
   // members read the plugins list (workspace nav spec §4.2)

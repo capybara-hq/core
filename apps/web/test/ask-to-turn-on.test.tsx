@@ -447,7 +447,7 @@ describe("the agent page's pickers (connectors in Tools, models in Model)", () =
     expect(within(vision).queryByRole("button")).toBeNull();
     expect(
       within(vision).getByRole("link", { name: "Northstar Vision" }).getAttribute("href"),
-    ).toBe("/settings/models/ns");
+    ).toBe("/capabilities/models/ns");
     await settle();
     expect(asks(calls)).toHaveLength(0);
   });

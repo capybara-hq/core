@@ -423,7 +423,7 @@ describe("新建渠道连接（FormPage）", () => {
       let empty = container.querySelector('[data-part="empty-state"]') as HTMLElement;
       expect(empty.textContent).toContain(f.noChannelPluginSuperAdmin);
       expect(within(empty).getByRole("link", { name: f.openMarket }).getAttribute("href")).toBe(
-        "/admin/plugins/market",
+        "/admin/marketplace",
       );
       expect(within(empty).queryByRole("link", { name: f.openExtensions })).toBeNull();
       cleanup();
