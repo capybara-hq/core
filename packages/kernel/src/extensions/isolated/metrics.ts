@@ -33,6 +33,7 @@ import type { ExtensionUsageCounters, UsageCounter } from "./usage.js";
 export type LaneClass = "standard" | "stream" | "control";
 export type LaneMode = "org" | "deployment" | "setupCheck" | "registration";
 export type LaneState = "starting" | "warm" | "busy" | "draining";
+export type AdmissionPath = "fast" | "queued";
 /** `crash`: the start that replaces a serving lane whose sandbox exited unexpectedly. */
 export type LaneStartReason = "demand" | "crash" | "registration" | "setup_check";
 /**
@@ -91,6 +92,7 @@ const SECONDS_BUCKETS = [
 
 interface Instruments {
   queue: Histogram;
+  pgAcquire: Histogram;
   principalDeferrals: Counter;
   overhead: Histogram;
   laneStarts: Counter;
@@ -112,6 +114,10 @@ function create(meter: Meter): Instruments {
     queue: meter.createHistogram("capybara.isolation.queue_seconds", {
       ...seconds,
       description: "Time an isolated call waited for a serving lane, by fairness level",
+    }),
+    pgAcquire: meter.createHistogram("capybara.isolation.pg_acquire_seconds", {
+      ...seconds,
+      description: "Sampled time to acquire a PostgreSQL connection from an isolated lane's pool",
     }),
     principalDeferrals: meter.createCounter("capybara.isolation.principal_deferrals", {
       unit: "{call}",
@@ -374,8 +380,18 @@ export class IsolationObserver {
     return attributes(this.plugin, this.revisionLabel, call, this.org);
   }
 
-  queued(call: CallLabels, seconds: number): void {
-    instruments().queue.record(seconds, { ...this.labels(call), fairness_level: "org" });
+  queued(call: CallLabels, seconds: number, path: AdmissionPath): void {
+    instruments().queue.record(seconds, {
+      ...this.labels(call),
+      fairness_level: "org",
+      admission_path: path,
+    });
+  }
+
+  pgAcquire(call: CallLabels, samples: readonly number[]): void {
+    const labels = this.labels(call);
+    const histogram = instruments().pgAcquire;
+    for (const seconds of samples) histogram.record(seconds, labels);
   }
 
   principalDeferred(call: CallLabels): void {

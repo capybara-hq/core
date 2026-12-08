@@ -1,4 +1,5 @@
 import { createConnection } from "node:net";
+import { createChildIngress } from "./child-ingress.js";
 import { ISOLATED_PACKAGE_ROOT } from "./child-protocol.js";
 import { createChildSession } from "./child-session.js";
 import { SANDBOX_RPC_SOCKET } from "./engine-policy.js";
@@ -9,11 +10,15 @@ async function run() {
     () => process.stdin.pause(),
   );
   const socket = createConnection(SANDBOX_RPC_SOCKET);
-  const session = createChildSession(ISOLATED_PACKAGE_ROOT, (method, payload, options) =>
-    peer.call(method, payload, options),
+  const ingress = createChildIngress();
+  const session = createChildSession(
+    ISOLATED_PACKAGE_ROOT,
+    (method, payload, options) => peer.call(method, payload, options),
+    { raiseReceiveBudget: ingress.raise },
   );
   const peer: IsolatedRpcPeer = new IsolatedRpcPeer(socket, socket, {
-    // The kernel peer enforces the selected lane class. The child accepts any configured class.
+    // The kernel peer enforces the shared ingress ledger. This peer protects one lane.
+    budget: ingress.budget,
     limits: { inFlight: MAX_ISOLATED_RPC_IN_FLIGHT },
     handle: session.handle,
     onClose: () => {

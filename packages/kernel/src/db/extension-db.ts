@@ -393,6 +393,7 @@ export function extensionDbPool(
     extensionPoolMax: number;
     /** Each new connection's password (the isolated child: a gate token); `identity.url` has none. */
     password?: (() => Promise<string>) | undefined;
+    acquired?: (seconds: number) => void;
   },
   onError: (error: Error) => void = (err) => console.error("[db] idle client error:", err),
   credentials?: ExtensionDbCredentials,
@@ -419,6 +420,7 @@ export function extensionDbPool(
       },
     },
     credentials,
+    config.acquired,
   );
   return createDbOnPool(pool, config.rls);
 }

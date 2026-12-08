@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
+import type { IsolatedPgAcquireDiagnostic } from "@capybara-hq/kernel";
+import { type InvocationTiming, invocationTiming } from "./admission-diagnostics.js";
 import type { Arm, ArmKind } from "./arm.js";
 import { now } from "./clock.js";
+import type { HeavyPhaseCpu } from "./cpu-diagnostics.js";
 import type { Infra, Workload } from "./infra.js";
 import {
   type OfferedLoad,
@@ -37,6 +40,7 @@ export interface Sample {
   reason?: string;
   /** Issue to the fixture handler's first line: grant check, admission wait, lane start, transport. */
   dispatchMs?: number;
+  timing?: InvocationTiming;
   /** Issue to the first streamed delta (model workload). */
   firstDeltaMs?: number;
   deltas?: number;
@@ -54,6 +58,8 @@ export interface DriverResult {
   /** Wall-clock bounds of the measured (steady) window. */
   window: { start: number; end: number };
   heavyStartedAt?: number;
+  heavyCpu?: HeavyPhaseCpu;
+  pgAcquires?: readonly IsolatedPgAcquireDiagnostic[];
   offered: OfferedLoad & { heavyConcurrency: number };
 }
 
@@ -154,6 +160,15 @@ export async function drive(opts: {
         settle({
           ok: true,
           dispatchMs: answer.startedAt - issuedAt,
+          ...(answer.serving && {
+            timing: invocationTiming(
+              answer.serving,
+              issuedAt,
+              answer.startedAt,
+              answer.finishedAt,
+              now(),
+            ),
+          }),
           ...(answer.firstDeltaAt !== undefined && {
             firstDeltaMs: answer.firstDeltaAt - issuedAt,
           }),
@@ -233,6 +248,7 @@ export async function drive(opts: {
   await pause(half);
   phase = "steady-b";
   const heavyStartedAt = now();
+  const finishHeavyCpu = arm.startHeavyCpu?.();
   heavyOn = true;
   for (let index = 0; index < opts.heavyPrincipals; index++) {
     for (let worker = 0; worker < profile.load.heavy.concurrency; worker++) {
@@ -242,6 +258,7 @@ export async function drive(opts: {
   }
   await pause(profile.durationMs - half);
   const end = now();
+  const heavyCpu = finishHeavyCpu?.();
   running = false;
   heavyOn = false;
   clearInterval(probeTimer);
@@ -253,6 +270,8 @@ export async function drive(opts: {
     fences,
     window: { start, end },
     heavyStartedAt,
+    ...(heavyCpu && { heavyCpu }),
+    ...(arm.pgAcquires && { pgAcquires: arm.pgAcquires }),
     offered: { ...offered, heavyConcurrency: profile.load.heavy.concurrency },
   };
 }

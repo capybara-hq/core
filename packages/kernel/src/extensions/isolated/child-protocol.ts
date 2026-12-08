@@ -9,6 +9,7 @@ import {
   type TriggerEventDeclaration,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
+import { childIngressSchema } from "./child-ingress.js";
 import type { RpcByteChunk } from "./rpc.js";
 
 export const ISOLATED_PACKAGE_ROOT = "/app/extension";
@@ -35,6 +36,7 @@ export const childInitSchema = z.strictObject({
   nonce: boundedId,
   mode: z.enum(["registration", "org", "deployment", "setupCheck"]),
   orgId: boundedId.optional(),
+  receiveBudget: childIngressSchema.optional(),
   db: z
     .strictObject({
       login: boundedId,

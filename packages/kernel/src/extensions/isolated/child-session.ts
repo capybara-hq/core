@@ -26,6 +26,11 @@ import { pinSigningKey } from "../../infra/database/extension-effect-key-lock.js
 import { appendEffect } from "../../infra/database/extension-handoff.js";
 import { withOrgScope } from "../../infra/database/org-scope.js";
 import {
+  CHILD_INGRESS_UPDATE,
+  type ChildIngressLimits,
+  childIngressSchema,
+} from "./child-ingress.js";
+import {
   type ChildBrokerCall,
   type ChildInit,
   type ChildRegistration,
@@ -42,6 +47,11 @@ import {
 } from "./child-protocol.js";
 import { ChildRegistrationLedger } from "./child-registration.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
+import {
+  PG_ACQUIRE_MAX_SECONDS,
+  PG_ACQUIRE_METRIC,
+  PG_ACQUIRE_SAMPLE_LIMIT,
+} from "./pg-acquire-metrics.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 
 type Invocation = {
@@ -71,7 +81,13 @@ const POSTGRES_DIR = "/run/extension-postgres";
  * The org lane's pool connects to its gate socket. Each connection's password is a fresh
  * single-use gate token from the host: the endpoint carries no database password.
  */
-function dbFor(init: ChildInit, plugin: string, token: () => Promise<string>, postgresDir: string) {
+function dbFor(
+  init: ChildInit,
+  plugin: string,
+  token: () => Promise<string>,
+  postgresDir: string,
+  acquired: (seconds: number) => void,
+) {
   if (init.mode !== "org") return undefined;
   if (!init.orgId || !init.db)
     throw new Error("An extension org lane requires its own database endpoint");
@@ -84,6 +100,7 @@ function dbFor(init: ChildInit, plugin: string, token: () => Promise<string>, po
     extensionPoolMax: 2,
     connectTimeoutMs: 3000,
     password: token,
+    acquired,
   });
 }
 
@@ -94,6 +111,7 @@ export function createChildSession(
   options: {
     // tests only: where the gate socket is (the sandbox mounts it at POSTGRES_DIR)
     postgresDir?: string;
+    raiseReceiveBudget?: (budget: ChildIngressLimits) => void;
   } = {},
 ) {
   const scope = new AsyncLocalStorage<Invocation>();
@@ -111,6 +129,33 @@ export function createChildSession(
   let context: ExtensionContext | undefined;
   let pool: ReturnType<typeof dbFor>;
   let database: ReturnType<typeof guardDb> | undefined;
+  let pgAcquireSamples: number[] = [];
+  let pgAcquires = 0;
+  let nextPgReport = 0;
+
+  function acquired(seconds: number): void {
+    // A per-lane reservoir keeps reports bounded at any query rate.
+    const count = ++pgAcquires;
+    const index = count <= PG_ACQUIRE_SAMPLE_LIMIT ? count - 1 : Math.floor(Math.random() * count);
+    if (index < PG_ACQUIRE_SAMPLE_LIMIT) {
+      pgAcquireSamples[index] = Math.min(PG_ACQUIRE_MAX_SECONDS, seconds);
+    }
+  }
+
+  function reportPgAcquires(state: Invocation): void {
+    const now = performance.now();
+    if (pgAcquireSamples.length === 0 || now < nextPgReport || state.signal.aborted) return;
+    const batch = pgAcquireSamples;
+    pgAcquireSamples = [];
+    pgAcquires = 0;
+    nextPgReport = now + 1_000;
+    // The telemetry frame precedes the terminal reply and needs no callback result.
+    void send(
+      PG_ACQUIRE_METRIC,
+      { invocation: state.id, args: batch },
+      { signal: state.signal },
+    ).catch(() => {});
+  }
 
   function invocation() {
     const state = scope.getStore();
@@ -398,6 +443,7 @@ export function createChildSession(
     const signal = AbortSignal.any([lifecycle.signal, remoteSignal]);
     signal.throwIfAborted();
     const init = childInitSchema.parse(value);
+    if (init.receiveBudget) options.raiseReceiveBudget?.(init.receiveBudget);
     mode = init.mode;
     orgId = init.orgId;
     if ((mode === "registration" || mode === "deployment") && orgId !== undefined)
@@ -414,7 +460,7 @@ export function createChildSession(
     if ((declared.permissions?.policyHooks?.length ?? 0) > 0)
       throw new Error("Policy hooks require a trusted extension");
     manifest = declared;
-    pool = dbFor(init, manifest.name, gateToken, options.postgresDir ?? POSTGRES_DIR);
+    pool = dbFor(init, manifest.name, gateToken, options.postgresDir ?? POSTGRES_DIR, acquired);
     database =
       pool &&
       guardDb(pool.withSchema(pluginSchemaName(manifest.name)), manifest.name, transactions);
@@ -513,6 +559,7 @@ export function createChildSession(
       const execute = () => scope.run(state, () => run(call.args, signal, state.config));
       return await (orgId ? withOrgScope(orgId, execute) : execute());
     } finally {
+      reportPgAcquires(state);
       state.active = false;
     }
   }
@@ -536,6 +583,10 @@ export function createChildSession(
         return prepareConfig(payload, signal);
       case "config.retire":
         return retireConfig(payload, signal);
+      case CHILD_INGRESS_UPDATE:
+        if (!ready) throw new IsolatedRpcError("refused");
+        options.raiseReceiveBudget?.(childIngressSchema.parse(payload));
+        return null;
       case "invoke":
         return invoke(payload, signal);
       case "dispose":

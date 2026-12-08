@@ -102,6 +102,7 @@ export interface BucketSummary {
 export interface HostMetricsReport {
   /** Admission wait (`capybara.isolation.queue_seconds`), all lane groups. */
   queue: BucketSummary;
+  queueByPath: { fast: BucketSummary; queued: BucketSummary };
   /** Kernel-side time before the frame reaches the lane (`call_overhead_seconds`). */
   overhead: { warm: BucketSummary; cold: BucketSummary };
   /**
@@ -305,6 +306,10 @@ export function hostMetricsReport(
   }
   return {
     queue,
+    queueByPath: {
+      fast: hist("capybara.isolation.queue_seconds", { admission_path: "fast" }),
+      queued: hist("capybara.isolation.queue_seconds", { admission_path: "queued" }),
+    },
     overhead: {
       warm: hist("capybara.isolation.call_overhead_seconds", { temperature: "warm" }),
       cold: hist("capybara.isolation.call_overhead_seconds", { temperature: "cold" }),

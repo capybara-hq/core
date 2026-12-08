@@ -15,8 +15,8 @@ import { isolatedConfigFingerprint } from "../../src/extensions/effective-config
 import type { IsolatedInvocationGrant } from "../../src/extensions/isolated/authorization.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
 import type { TriggerSourceWithDeadline } from "../../src/extensions/isolated/codecs/trigger-source.js";
-import { IsolatedLaneConfig } from "../../src/extensions/isolated/lane-config.js";
 import type { OrgAdmissionPolicy } from "../../src/extensions/isolated/fair-queue.js";
+import { IsolatedLaneConfig } from "../../src/extensions/isolated/lane-config.js";
 import type {
   BrokerCall,
   Invocation,
@@ -323,7 +323,7 @@ it.each([
     expect.objectContaining({
       orgId: "org-a",
       admission: { accountId: test.accountId, conversationId: "root-conversation" },
-      deadlineAt,
+      deadline: deadlineAt,
     }),
   );
 });
@@ -336,7 +336,7 @@ it("leaves non-tool callbacks in the org service bucket", async () => {
   expect(transport.invoke).toHaveBeenCalledExactlyOnceWith(
     "queue:job",
     [{ job: "id" }],
-    expect.objectContaining({ orgId: "org-a", admission: undefined, deadlineAt: undefined }),
+    expect.objectContaining({ orgId: "org-a", admission: undefined, deadline: undefined }),
   );
 });
 
