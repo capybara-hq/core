@@ -85,13 +85,16 @@ export function pinnedAgent(
   return new Agent({
     ...(tls.allowH2 && { allowH2: true, connections: tls.connections ?? 1 }),
     connect(opts, callback) {
-      const socket = connect(opts, (...args) => {
+      let socket: Socket | undefined;
+      let connected = false;
+      const stop = () => socket?.destroy(new Error("Egress client retired"));
+      socket = connect(opts, (...args) => {
+        connected = true;
         signal.removeEventListener("abort", stop);
         callback(...args);
       }) as unknown as Socket;
-      const stop = () => socket.destroy(new Error("Egress client retired"));
       if (signal.aborted) stop();
-      else signal.addEventListener("abort", stop, { once: true });
+      else if (!connected) signal.addEventListener("abort", stop, { once: true });
     },
   });
 }

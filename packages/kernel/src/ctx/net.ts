@@ -220,7 +220,9 @@ export function createExtensionNet(
     reuseConnections?: boolean;
   },
 ): KernelExtensionNet {
-  // Serving destinations can use HTTP/1.1, where concurrent bodies need independent sockets.
+  // Serving destinations include HTTP/1.1, where overlapping bodies need independent sockets.
+  // Eight sockets per origin let a small burst make progress while bounding idle H1 sockets and
+  // the number of H2 sessions Undici can open before ALPN completes.
   const pool = deps.reuseConnections ? new PinnedClientPool(undefined, 8) : undefined;
   const partitionKey = pool ? randomBytes(32) : undefined;
   if (pool) {
