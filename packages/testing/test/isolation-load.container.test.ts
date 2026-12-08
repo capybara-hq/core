@@ -9,6 +9,8 @@ import {
   AccountsService,
   asPlatform,
   closeKernelApp,
+  createDb,
+  createLogger,
   ExtensionAdminOps,
   ExtensionHost,
   ExtensionInstalls,
@@ -18,6 +20,7 @@ import {
   type IsolatedServingDiagnostic,
   KernelConfigSchema,
   kernelAppHttp,
+  kernelDb,
   startKernelApp,
   withOrgScope,
 } from "@capybara-hq/kernel";
@@ -426,7 +429,7 @@ describe.skipIf(isolationSkip !== null)(
       ["org", "interrupts cutover and closes serving lanes on org revocation"],
       ["disable", "does not block another reload or deployment disable while prewarming"],
       ["timeout", "publishes the confirmed replacement when warm capacity times out"],
-    ] as const)("%s cutover: %s", async (action) => {
+    ] as const)("%s cutover: %s", async (action, _label) => {
       if (!probe.ok) throw new Error(probe.reason);
       const dir = await outDir();
       const telemetry = installHostMetrics();
