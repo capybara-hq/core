@@ -1375,6 +1375,7 @@ export class IsolatedLanes {
       () => this.retire(slot),
       () => {
         group.slots.delete(slot);
+        group.forgetSlot(slot);
         this.forgetEmptyGroup(group);
         this.schedule();
       },

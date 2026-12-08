@@ -1700,6 +1700,64 @@ describe("lane groups and classes", () => {
     expect(group.pickSlot("unary", "heavy", true, limits, "standard", 0)).toBe(second);
   });
 
+  it("keeps a burst on its home lane when its in-flight calls all finish while more wait", () => {
+    const group = new LaneGroup("group", "org", "a");
+    const limits = { ...STANDARD_CAPACITY, callsPerLane: 8 };
+    const lane = (cpu: number) => ({
+      ready: true,
+      closing: false,
+      calls: { unary: 0, stream: 0 },
+      idleSince: 0,
+      unaryByPrincipal: new Map<string, number>(),
+      pressure: () => ({ cpu, throttled: 0 }),
+    });
+    const home = lane(0.6);
+    const cool = lane(0.1);
+    const cooler = lane(0);
+    group.slots.add(home);
+    group.slots.add(cool);
+    group.slots.add(cooler);
+    const reserve = (principal: string) => {
+      const slot = group.pickSlot("unary", principal, true, limits, "standard", 0);
+      if (!slot) throw new Error(`No lane for ${principal}`);
+      group.changeReservation(slot, "unary", principal, 1);
+      return slot;
+    };
+    // Six heavy calls queue at once (above the 4-slot share) and the first claims the
+    // emptiest lane; the rest of its share follows there.
+    for (let i = 0; i < 6; i++) group.changeWaiting("heavy", 1);
+    const first = reserve("heavy");
+    expect(first).toBe(cooler);
+    group.changeWaiting("heavy", -1);
+    for (let i = 0; i < 3; i++) {
+      expect(reserve("heavy")).toBe(cooler);
+      group.changeWaiting("heavy", -1);
+    }
+    // All four finish together, e.g. after a kernel pause, while two heavy calls still wait.
+    for (let i = 0; i < 4; i++) group.changeReservation(cooler, "unary", "heavy", -1);
+    // A member arriving now avoids the idle home lane even though it is the coolest.
+    group.changeWaiting("member", 1);
+    expect(reserve("member")).toBe(cool);
+    group.changeWaiting("member", -1);
+    // The concurrency rises again: the burst returns to its home, not to a cooler lane.
+    expect(reserve("heavy")).toBe(cooler);
+    group.changeWaiting("heavy", -1);
+    expect(reserve("heavy")).toBe(cooler);
+    group.changeWaiting("heavy", -1);
+    for (let i = 0; i < 2; i++) group.changeReservation(cooler, "unary", "heavy", -1);
+    group.changeReservation(cool, "unary", "member", -1);
+    // Fully drained, the burst has no home: the next heavy call goes by load again.
+    home.pressure = () => ({ cpu: 0, throttled: 0 });
+    cooler.pressure = () => ({ cpu: 0.6, throttled: 0 });
+    for (let i = 0; i < 6; i++) group.changeWaiting("heavy", 1);
+    expect(reserve("heavy")).toBe(home);
+    // A home lane that leaves the group releases the burst to pick a new one.
+    group.slots.delete(home);
+    group.forgetSlot(home);
+    expect(reserve("heavy")).toBe(cool);
+    expect(reserve("heavy")).toBe(cool);
+  });
+
   it.each([3, 4])(
     "contains forged high and low pressure with %i serving lanes",
     async (servingLanes) => {

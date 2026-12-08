@@ -30,6 +30,8 @@ const SCALE_DOWN_UTILIZATION = 0.3;
 
 const CPU_SCALE_UP = 0.65;
 const THROTTLED_SCALE_UP = 0.05;
+// Placement cost of another burst's home lane: as much as one full lane of load.
+const HOME_LANE_PENALTY = 1;
 
 export interface LanePressure {
   cpu: number;
@@ -57,6 +59,7 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
   private readonly waitingByPrincipal = new Map<string, number>();
   private readonly unaryByPrincipal = new Map<string, number>();
   private readonly dominantPrincipals = new Set<string>();
+  private readonly homes = new Map<string, Slot>();
   lowSince: number | undefined;
   crashedAt: number | undefined;
   demand: ServingDemand | undefined;
@@ -79,6 +82,7 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
 
   changeWaiting(principal: string, delta: 1 | -1): void {
     changeCount(this.waitingByPrincipal, principal, delta);
+    this.forgetDrained(principal);
   }
 
   changeReservation(slot: Slot, work: WorkKind, principal: string, delta: 1 | -1): void {
@@ -86,8 +90,22 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
     if (work === "unary") {
       changeCount(slot.unaryByPrincipal, principal, delta);
       changeCount(this.unaryByPrincipal, principal, delta);
-      if (!this.unaryByPrincipal.has(principal)) this.dominantPrincipals.delete(principal);
+      this.forgetDrained(principal);
     }
+  }
+
+  /** A lane leaving the group releases every burst that called it home. */
+  forgetSlot(slot: Slot): void {
+    for (const [principal, home] of this.homes) if (home === slot) this.homes.delete(principal);
+  }
+
+  // A burst keeps its affinity while it has reservations or queued calls in this group. All of
+  // its reservations can finish together, e.g. after a kernel event-loop pause, while its next
+  // calls still wait; treating that instant as drained would move the burst onto another lane.
+  private forgetDrained(principal: string): void {
+    if (this.unaryByPrincipal.has(principal) || this.waitingByPrincipal.has(principal)) return;
+    this.dominantPrincipals.delete(principal);
+    this.homes.delete(principal);
   }
 
   pickSlot(
@@ -108,29 +126,47 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
       this.waitingByPrincipal.size > Number(this.waitingByPrincipal.has(principal));
     const running = this.unaryByPrincipal.get(principal) ?? 0;
     const demand = running + Math.max(1, this.waitingByPrincipal.get(principal) ?? 0);
-    // Keep a dominant burst together through brief drops in concurrency. Retain the
-    // affinity only while that principal has unary reservations in this group.
-    if (work === "unary" && running > 0 && demand >= cap) this.dominantPrincipals.add(principal);
+    // A principal whose demand reaches its per-lane share is a burst. It gets one home lane and
+    // keeps it until its work in this group drains (forgetDrained), so it is neither spread over
+    // the group nor moved when its concurrency dips. Other callers avoid home lanes while they can.
+    if (work === "unary" && demand >= cap) this.dominantPrincipals.add(principal);
     const dominant = work === "unary" && this.dominantPrincipals.has(principal);
+    const eligible = (slot: Slot): boolean =>
+      slot.ready === ready &&
+      !slot.closing &&
+      slot.calls[work] < capacity[work] &&
+      !(contested && (slot.unaryByPrincipal.get(principal) ?? 0) >= cap);
+    let home = dominant ? this.homes.get(principal) : undefined;
+    if (home && (!this.slots.has(home) || home.closing)) {
+      this.homes.delete(principal);
+      home = undefined;
+    }
+    if (home && eligible(home)) return home;
+    const homes = new Set(this.homes.values());
     let preferred: Slot | undefined;
     let affinity = 0;
     let lowest = Infinity;
     for (const slot of this.slots) {
-      if (slot.ready !== ready || slot.closing || slot.calls[work] >= capacity[work]) continue;
+      if (!eligible(slot)) continue;
       const own = slot.unaryByPrincipal.get(principal) ?? 0;
-      if (contested && own >= cap) continue;
-      const matching = dominant && own > slot.calls.unary - own ? own : 0;
+      // A burst without a home adopts the lane where it already holds the majority.
+      const matching = dominant && !home && own > slot.calls.unary - own ? own : 0;
       const pressure = slot.pressure?.(now);
       const score =
         slot.calls.unary / capacity.unary +
         slot.calls.stream / capacity.stream +
         (pressure?.cpu ?? 0) +
-        2 * (pressure?.throttled ?? 0);
+        2 * (pressure?.throttled ?? 0) +
+        (homes.has(slot) && slot !== home ? HOME_LANE_PENALTY : 0);
       if (matching > affinity || (matching === affinity && score < lowest)) {
         preferred = slot;
         affinity = matching;
         lowest = score;
       }
+    }
+    // Only a ready lane becomes a home; a burst spilling past its home's share keeps that home.
+    if (dominant && preferred && ready && !home) {
+      this.homes.set(principal, preferred);
     }
     return preferred;
   }
