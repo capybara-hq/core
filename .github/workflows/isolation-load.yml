@@ -29,7 +29,7 @@ on:
         type: string
         default: '180'
       stall_base:
-        description: 'ab: the base commit (it must have --heavy-rate and --stall)'
+        description: 'ab: the full SHA of the base commit (it must have --heavy-rate and --stall)'
         type: string
         default: ''
       stall_order:
@@ -196,7 +196,7 @@ jobs:
               stall_run "$PWD" "$OUT/probed" --stall
               exit 0
             fi
-            [[ "$STALL_BASE" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::stall_base must be a commit SHA"; exit 1; }
+            [[ "$STALL_BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::stall_base must be a full commit SHA"; exit 1; }
             git worktree add --detach /tmp/stall-base "$STALL_BASE"
             (cd /tmp/stall-base && pnpm install --frozen-lockfile)
             sides=(base head)
