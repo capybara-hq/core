@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   IdentitySourceRefused,
+  identityExchangeKey,
   identityPolicySchema,
   isIdentitySourceRefused,
 } from "../src/index.js";
@@ -95,5 +96,71 @@ describe("identityPolicySchema claim names", () => {
     "x".repeat(81),
   ])("refuses %j", (claim) => {
     expect(withTenantClaim(claim)).toBe(false);
+  });
+});
+
+describe("identityPolicySchema emailVerifiedRequireAny", () => {
+  const policy = {
+    label: { en: "Example", zh: "示例" },
+    authorizeUrl: "https://identity.example/authorize",
+    tokenUrl: "https://identity.example/token",
+    body: "form",
+    clientIdField: "clientId",
+    clientSecretField: "clientSecret",
+    publicFields: [],
+    pkce: false,
+    purpose: { en: "Sign in with Example.", zh: "使用示例登录。" },
+    verification: {
+      kind: "oidc",
+      issuers: ["https://identity.example"],
+      jwksUrl: "https://identity.example/keys",
+      algorithms: ["RS256"],
+      requiredClaims: [],
+    },
+    mapping: {
+      subject: "sub",
+      tenant: { kind: "claim", field: "hd", fallback: "consumer" },
+      email: "email",
+      emailVerified: "email_verified",
+    },
+  } as const;
+  const google = [{ claimPresent: "hd" }, { emailDomain: ["gmail.com"] }];
+  const withRule = (rule: unknown, mapping: Record<string, unknown> = policy.mapping) =>
+    identityPolicySchema.safeParse({
+      ...policy,
+      mapping: { ...mapping, emailVerifiedRequireAny: rule },
+    });
+
+  it("accepts a Google-style rule and binds it to the exchange key", () => {
+    const parsed = withRule(google);
+    expect(parsed.success).toBe(true);
+    const withoutRule = identityExchangeKey(identityPolicySchema.parse(policy));
+    expect(identityExchangeKey(parsed.data!)).not.toBe(withoutRule);
+    expect(
+      identityExchangeKey(identityPolicySchema.parse(withRule([{ claimPresent: "hd" }]).data)),
+    ).not.toBe(identityExchangeKey(parsed.data!));
+  });
+
+  it.each([
+    ["an empty list", []],
+    ["an unknown condition", [{ claimEquals: "hd" }]],
+    ["two keys in one condition", [{ claimPresent: "hd", emailDomain: ["gmail.com"] }]],
+    ["an invalid claim name", [{ claimPresent: "has space" }]],
+    ["an empty domain list", [{ emailDomain: [] }]],
+    ["an upper-case domain", [{ emailDomain: ["Gmail.com"] }]],
+    ["a single-label domain", [{ emailDomain: ["localhost"] }]],
+    ["a domain with an at sign", [{ emailDomain: ["@gmail.com"] }]],
+    ["a wildcard domain", [{ emailDomain: ["*.gmail.com"] }]],
+    ["a non-list", { claimPresent: "hd" }],
+    ["too many conditions", Array.from({ length: 9 }, () => ({ claimPresent: "hd" }))],
+  ])("refuses %s", (_name, rule) => {
+    expect(withRule(rule).success).toBe(false);
+  });
+
+  it("refuses a rule without the email and email_verified claims it narrows", () => {
+    const { emailVerified: _verified, ...noVerified } = policy.mapping;
+    const { email: _email, ...noEmail } = policy.mapping;
+    expect(withRule(google, noVerified).success).toBe(false);
+    expect(withRule(google, noEmail).success).toBe(false);
   });
 });

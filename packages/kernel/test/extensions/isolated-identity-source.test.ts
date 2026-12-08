@@ -276,6 +276,54 @@ it("maps collision-resistant URI claim names from verified claims", async () => 
   });
 });
 
+it("narrows email_verified by the reviewed Google-style rule and keeps it without one", async () => {
+  const google = identityPolicySchema.parse({
+    ...policy,
+    mapping: {
+      ...policy.mapping,
+      tenant: { kind: "claim", field: "hd", fallback: "consumer" },
+      emailVerifiedRequireAny: [{ claimPresent: "hd" }, { emailDomain: ["gmail.com"] }],
+    },
+  });
+  const verified = async (claims: Record<string, unknown>, reviewed = google) => {
+    const { exchange } = await source(await sign(claims), reviewed);
+    const { identity } = await exchange.run(new AbortController().signal);
+    return identity;
+  };
+  // A hosted domain makes the verified email authoritative.
+  expect(await verified({})).toMatchObject({
+    email: "person@example.com",
+    emailVerified: true,
+    tenantId: "org-a",
+  });
+  // A consumer Gmail address is authoritative without a hosted domain, in any case.
+  expect(await verified({ hd: undefined, email: "Person@GMail.com" })).toMatchObject({
+    email: "Person@GMail.com",
+    emailVerified: true,
+    tenantId: "consumer",
+  });
+  // An external address on a consumer account signs in, but its email is not verified.
+  expect(await verified({ hd: undefined, email: "person@example.com" })).toMatchObject({
+    email: "person@example.com",
+    emailVerified: false,
+    tenantId: "consumer",
+  });
+  expect(await verified({ hd: undefined, email: "person@mail.gmail.com" })).toMatchObject({
+    emailVerified: false,
+  });
+  expect(await verified({ hd: undefined, email: "gmail.com@example.com" })).toMatchObject({
+    emailVerified: false,
+  });
+  // The rule only narrows: an unverified email stays unverified even with a hosted domain.
+  expect(await verified({ email_verified: false })).toMatchObject({ emailVerified: false });
+  expect(await verified({ email_verified: "true" })).toMatchObject({ emailVerified: false });
+  // Without a rule the provider's email_verified decides, as before.
+  const plain = { ...google, mapping: { ...google.mapping, emailVerifiedRequireAny: undefined } };
+  expect(await verified({ hd: undefined, email: "person@example.com" }, plain)).toMatchObject({
+    emailVerified: true,
+  });
+});
+
 it("caps the JWKS cache lifetime and respects origin cache directives and key rotation", async () => {
   const clock = vi.spyOn(performance, "now").mockReturnValue(1_000);
   const jwks = new IdentityJwks();

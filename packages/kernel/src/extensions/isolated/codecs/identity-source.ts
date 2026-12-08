@@ -277,13 +277,28 @@ function deriveIdentity(
   const email = read(mapping.email);
   const displayName = read(mapping.displayName);
   const avatarUrl = read(mapping.avatarUrl);
+  const hasEmail = typeof email === "string" && email.length <= 320;
+  // The reviewed rule only narrows the provider's verdict: every condition is checked on top of it.
+  const authoritative = (rule: NonNullable<typeof mapping.emailVerifiedRequireAny>) =>
+    rule.some((condition) => {
+      if ("claimPresent" in condition) {
+        const value = read(condition.claimPresent);
+        return typeof value === "string" && value.length > 0;
+      }
+      const at = typeof email === "string" ? email.lastIndexOf("@") : -1;
+      const domain = at > 0 ? (email as string).slice(at + 1).toLowerCase() : "";
+      return condition.emailDomain.includes(domain);
+    });
   return {
     source: `${plugin}:${tenantId}`,
     externalId,
     tenantId,
-    ...(typeof email === "string" && email.length <= 320 && { email }),
+    ...(hasEmail && { email }),
     emailVerified:
-      typeof email === "string" && email.length <= 320 && read(mapping.emailVerified) === true,
+      hasEmail &&
+      read(mapping.emailVerified) === true &&
+      (mapping.emailVerifiedRequireAny === undefined ||
+        authoritative(mapping.emailVerifiedRequireAny)),
     displayName: typeof displayName === "string" ? displayName.slice(0, 512) : externalId,
     ...(httpsAvatar(avatarUrl) && { avatarUrl }),
   };
