@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -295,6 +295,16 @@ exit 2
   // Avoid slow directory-service lookups on macOS for nonexistent system users and processes.
   writeExecutable(join(binDir, "id"), "#!/bin/sh\nexit 1\n");
   writeExecutable(join(binDir, "pgrep"), "#!/bin/sh\nexit 1\n");
+
+  // macOS assesses a newly written executable on its first exec (about 0.1-0.3 s per shim
+  // here). Pay that once in setup so the first case does not absorb it in its own time budget.
+  for (const shim of readdirSync(binDir)) {
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(join(binDir, shim), [], { stdio: "ignore" });
+      child.on("error", reject);
+      child.on("close", () => resolve());
+    });
+  }
 });
 
 afterAll(async () => {
