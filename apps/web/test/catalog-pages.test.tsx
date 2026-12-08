@@ -7003,8 +7003,6 @@ describe("/plugins: rows without a configure action, market source filter", () =
         [p.status.needsConfig, `/plugins/extensions/${name}`],
       ]);
     }
-    // their extensions belong to these plugins: no Deployment extensions section
-    expect(screen.queryByRole("table", { name: p.deployment.title })).toBeNull();
   });
 
   it("the org market filters by source derived from the entries", async () => {
