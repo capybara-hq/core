@@ -3,6 +3,7 @@
 import { useTranslations } from "next-intl";
 import { useContext } from "react";
 import { usePathname } from "../../i18n/navigation";
+import { ORG_CAPABILITY_SECTIONS, ORG_CUSTOMIZE_RESOURCES } from "../../lib/capability-routes";
 import { HOME_PATH } from "../../lib/routes";
 import { ACCOUNT_HOME, useAccountNav } from "../settings-nav";
 import { SessionContext } from "./session";
@@ -208,6 +209,13 @@ export const APP_PAGES: readonly string[] = [
   "/agents/[id]",
   "/agents/new",
   "/agents/templates/[id]",
+  "/capabilities",
+  "/capabilities/context",
+  "/capabilities/file-previews",
+  "/capabilities/models",
+  "/capabilities/models/[plugin]",
+  "/capabilities/trigger-sources",
+  "/capabilities/web-tools",
   "/channels",
   "/channels/[id]",
   "/channels/new",
@@ -226,11 +234,13 @@ export const APP_PAGES: readonly string[] = [
   "/evals/runs/[runId]",
   "/files",
   "/inbox",
+  "/marketplace",
   "/onboarding/[step]",
   "/p/[plugin]/[id]",
   "/plugins",
   "/plugins/[itemId]",
   "/plugins/[itemId]/enable",
+  "/plugins/extensions",
   "/plugins/extensions/[name]",
   "/automations",
   "/automations/[id]",
@@ -312,6 +322,19 @@ export function routeSegments(pathname: string): { scope: PathScope; rest: PathS
   return { scope, rest };
 }
 
+/** Labels for Customize routes come from the same entries as the capability navigation. */
+type OrgCapabilityPathWord =
+  | (typeof ORG_CUSTOMIZE_RESOURCES)[number]["id"]
+  | (typeof ORG_CAPABILITY_SECTIONS)[number]["id"]
+  | "customize";
+
+const ORG_CAPABILITY_PATH_WORDS = new Map<string, OrgCapabilityPathWord>([
+  ["/capabilities", "customize"] as const,
+  ...[...ORG_CUSTOMIZE_RESOURCES, ...ORG_CAPABILITY_SECTIONS].map(
+    ({ href, id }) => [href, id] as const,
+  ),
+]);
+
 /**
  * The page path of the current route (spec §2.4), for pages that have no head of their own (the
  * error and not-found pages). Personal settings use the labels from their navigation. Every
@@ -319,14 +342,21 @@ export function routeSegments(pathname: string): { scope: PathScope; rest: PathS
  * 8 characters.
  */
 export function useRoutePath(): PathSegment[] {
-  const { scope, rest } = routeSegments(usePathname());
+  const pathname = usePathname();
+  const { scope, rest } = routeSegments(pathname);
   const t = useTranslations(`path.${scope}`) as unknown as (key: string) => string;
+  const capability = useTranslations("capabilityEntry");
+  const parts = pathname.split("/").filter((part) => part !== "");
   const accountPages = useAccountNav().flatMap((group) => group.items);
   const named = rest.map((segment, i) => {
     if (scope === "home") {
       if (i > 0) return segment;
       const page = accountPages.find((item) => item.href === `/account/${segment.label}`);
       return page === undefined ? segment : { ...segment, label: page.label };
+    }
+    if (scope === "org") {
+      const word = ORG_CAPABILITY_PATH_WORDS.get(`/${parts.slice(0, i + 1).join("/")}`);
+      if (word !== undefined) return { ...segment, label: capability(word) };
     }
     return isPathWord(scope, segment.label) ? { ...segment, label: t(segment.label) } : segment;
   });
