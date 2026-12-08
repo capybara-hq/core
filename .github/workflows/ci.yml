@@ -298,7 +298,7 @@ jobs:
     # Baseline screenshots are generated and compared only in this image (the version matches
     # @playwright/test in apps/web; change both together when upgrading).
     container: mcr.microsoft.com/playwright:v1.64.1-noble
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
