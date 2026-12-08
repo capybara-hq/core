@@ -400,13 +400,14 @@ async function prefetchPlatformExtensionTab(
  * Every `page.tsx` under `app/(app)` and `app/(auth)`, one entry each (a test walks the app dir).
  * Patterns are string literals: the query checks read them statically.
  */
-function platformModelCapabilityQueries() {
+function platformModelCapabilityQueries(search: URLSearchParams) {
   return [
     q(adminModelsQuery()),
     q(adminPurposesQuery()),
     q(adminExtensionsQuery()),
-    q(platformCapabilityQuery("model-provider")),
-    q(marketplaceEntriesQuery("", "")),
+    ...(search.get("tab") === "purposes"
+      ? []
+      : [q(platformCapabilityQuery("model-provider")), q(marketplaceEntriesQuery("", ""))]),
   ];
 }
 
@@ -561,7 +562,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/admin/capabilities",
-    queries: ({ me }) => (superAdmin(me) ? platformModelCapabilityQueries() : []),
+    queries: ({ me, search }) => (superAdmin(me) ? platformModelCapabilityQueries(search) : []),
   },
   {
     pattern: "/admin/capabilities/models/[plugin]",
@@ -575,7 +576,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     queries: ({ me, params, search }) => {
       const section = platformCapabilitySection(params.section);
       if (!superAdmin(me) || section === undefined) return [];
-      if (section === "models") return platformModelCapabilityQueries();
+      if (section === "models") return platformModelCapabilityQueries(search);
       if (section === "loginMethods") return [q(loginSourcesQuery())];
       if (section === "webTools")
         return [

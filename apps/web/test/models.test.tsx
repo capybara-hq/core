@@ -136,6 +136,7 @@ const MODEL_SERVICES = [
 
 function adminRoutes(extra: Record<string, (c: Call) => Response> = {}) {
   return stubApi({
+    "GET /api/v1/admin/capability-availability/model-provider": () => json(200, { providers: [] }),
     "GET /api/v1/admin/models": () => json(200, ADMIN_MODELS),
     "GET /api/v1/admin/model-purposes": () => json(200, { purposes: [evalView(), pluginView()] }),
     "GET /api/v1/admin/extensions": () =>
@@ -210,8 +211,8 @@ afterEach(() => {
 });
 
 describe("导航", () => {
-  it("/capabilities/models belongs to Settings", () => {
-    expect(activeNavOf("/capabilities/models")).toBe("settings");
+  it("/capabilities/models belongs to Customize", () => {
+    expect(activeNavOf("/capabilities/models")).toBe("personalize");
     expect(activeNavOf("/admin/capabilities/models")).toBe("admin");
   });
 });
@@ -641,7 +642,7 @@ describe("Admin model services and provider details", () => {
 describe("one box is enough (acceptance item AB)", () => {
   const noNested = () => expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
 
-  it("/admin/capabilities/models: purpose sections are siblings and use columns from three", async () => {
+  it("/admin/capabilities/models: purpose sections stack beside the capability menu", async () => {
     const three = [
       evalView(),
       evalView({ purpose: "title", label: { zh: "会话标题", en: "Conversation titles" } }),
@@ -658,10 +659,10 @@ describe("one box is enough (acceptance item AB)", () => {
       "Conversation titles",
       "Summarize",
     ]);
-    // siblings with no page prop: the template counts them and puts each head in the side column
+    // The capability menu occupies the side column.
     expect(new Set(sections.map((s) => s.parentElement)).size).toBe(1);
-    expect(sections.some((s) => s.getAttribute("data-layout") === "stacked")).toBe(false);
-    expect(formSectionLayout(sections[0] as HTMLElement)).toBe("columns");
+
+    expect(formSectionLayout(sections[0] as HTMLElement)).toBe("stacked");
     // The page description and the purpose description appear in their respective headings.
     expect(screen.getByText(en.models.admin.pageDescription)).toBeTruthy();
     const head = sections[0]?.querySelector('[data-part="form-section-head"]') as HTMLElement;
@@ -677,7 +678,7 @@ describe("one box is enough (acceptance item AB)", () => {
     noNested();
   });
 
-  it("/admin/capabilities/models 用途默认: a chosen model's parameters fold, closed, with no box inside", async () => {
+  it("/admin/capabilities/models purpose defaults: a chosen model's parameters fold, closed, with no box inside", async () => {
     adminRoutes({
       "GET /api/v1/admin/model-purposes": () =>
         json(200, {
@@ -712,7 +713,7 @@ describe("one box is enough (acceptance item AB)", () => {
     noNested();
   });
 
-  it("/admin/capabilities/models 用途默认 while loading: the purposes' sections, already in columns", async () => {
+  it("/admin/capabilities/models purpose defaults while loading: the purposes stack beside the menu", async () => {
     stubApi({
       "GET /api/v1/admin/models": () => json(200, ADMIN_MODELS),
       "GET /api/v1/admin/model-purposes": () => new Promise<Response>(() => {}),
@@ -726,7 +727,7 @@ describe("one box is enough (acceptance item AB)", () => {
       return el as HTMLElement;
     });
     expect(document.querySelectorAll('[data-part="form-section"]')).toHaveLength(10);
-    expect(formSectionLayout(first)).toBe("columns");
+    expect(formSectionLayout(first)).toBe("stacked");
     noNested();
   });
 
@@ -894,7 +895,7 @@ describe("sub-agent model tiers on the purposes page", () => {
   });
 });
 
-describe("/capabilities/models（组织管理员）", () => {
+describe("/capabilities/models for organization admins", () => {
   const orgRoutes = (purposes: unknown[], extra: Record<string, (c: Call) => Response> = {}) =>
     stubApi({
       "GET /api/v1/orgs/o1/model-purposes": () => json(200, { purposes }),

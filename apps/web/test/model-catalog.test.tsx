@@ -472,6 +472,7 @@ const FAILED = {
 
 function adminMixed(extra: Record<string, (c: Call) => Response> = {}) {
   return stubApi({
+    "GET /api/v1/admin/capability-availability/model-provider": () => json(200, { providers: [] }),
     "GET /api/v1/admin/models": () =>
       json(200, {
         providers: [CATALOG_ALPHA, MIXED, FAILED],
@@ -519,7 +520,7 @@ describe("the models pages' tabs and provider selection", () => {
       expect(await screen.findByRole(role, { name })).toBeTruthy();
       expect(tabOf(en.models.tabs.models).getAttribute("aria-selected")).toBe("true");
       const description = admin ? en.models.admin.pageDescription : en.models.org.pageDescription;
-      const part = admin ? "page-header-description" : "settings-description";
+      const part = "settings-description";
       const pageDescription = () => container.querySelector(`[data-part="${part}"]`)?.textContent;
       expect(pageDescription()).toBe(description);
       const user = userEvent.setup();
@@ -627,11 +628,13 @@ describe("the models pages' tabs and provider selection", () => {
   });
 
   it.each(["/admin/capabilities/models", "/capabilities/models"] as const)(
-    "%s with no providers: the empty state names the next step (the marketplace, or a super admin's models page)",
+    "%s with no providers: the empty state names the next step (the marketplace or the organization extension list)",
     async (path) => {
       resetNavigation(path);
       if (path === "/admin/capabilities/models") {
         stubApi({
+          "GET /api/v1/admin/capability-availability/model-provider": () =>
+            json(200, { providers: [] }),
           "GET /api/v1/admin/models": () =>
             json(200, { providers: [], prices: [], currency: "EUR" }),
           "GET /api/v1/admin/model-purposes": () => json(200, { purposes: [] }),
@@ -649,15 +652,12 @@ describe("the models pages' tabs and provider selection", () => {
       await renderRouteWithCache(path, lastStubRoutes());
       const admin = path === "/admin/capabilities/models";
       expect(
-        await screen.findByText(admin ? en.models.admin.noProviders : en.models.org.noProviders),
+        await screen.findByText(admin ? en.models.admin.noProviders : en.orgCapability.models.none),
       ).toBeTruthy();
-      // the default viewer is a super admin who owns the org: on the org page the link to deploy one
       const link = screen.getByRole("link", {
-        name: admin ? en.models.admin.toMarket : en.models.org.toAdminModels,
+        name: admin ? en.models.admin.toMarket : en.orgCapability.models.extensions,
       });
-      expect(link.getAttribute("href")).toBe(
-        admin ? "/admin/marketplace" : "/admin/capabilities/models",
-      );
+      expect(link.getAttribute("href")).toBe(admin ? "/admin/marketplace" : "/plugins/extensions");
     },
   );
 });

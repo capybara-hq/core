@@ -6362,8 +6362,9 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     stubApi(listRoutes);
     await renderRouteWithCache("/admin/plugins", lastStubRoutes());
     const list = await screen.findByRole("table", { name: P.title });
+    const tabs = within(document.querySelector('[data-part="page-header-tabs"]') as HTMLElement);
     const tab = (name: string) =>
-      screen.getByRole("link", { name: new RegExp(`^${escapeRe(name)}`) });
+      tabs.getByRole("link", { name: new RegExp(`^${escapeRe(name)}`) });
     expect(tab(P.tabs.installed).getAttribute("href")).toBe("/admin/plugins");
     expect(tab(P.tabs.installed).getAttribute("aria-current")).toBeTruthy();
     expect(tab(P.tabs.installed).textContent).toMatch(/4/);

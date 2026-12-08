@@ -889,7 +889,7 @@ describe("/capabilities/models: model services", () => {
   );
 });
 
-describe("/admin/capabilities/models: 模型服务", () => {
+describe("/admin/capabilities/models: model services", () => {
   const SHA = "a".repeat(64);
   const deployed = (over: Record<string, unknown> = {}) => ({
     name: "anthropic",
