@@ -228,8 +228,8 @@ describe("双副本续跑", () => {
           payload: { decision: "approve" },
         }),
         job.promote(),
-        kb.app.get(Waits).expire("approval", id),
-        ka.app.get(Waits).resume(runId, id),
+        withOrgScope(orgId, () => kb.app.get(Waits).expire("approval", id)),
+        withOrgScope(orgId, () => ka.app.get(Waits).resume(runId, id)),
       ]);
       expect([200, 409]).toContain(decision.statusCode);
       await waitForTerminal(db, convId, 1);

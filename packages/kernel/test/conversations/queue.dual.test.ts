@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
 import { seedQueued } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -102,16 +103,17 @@ describe("queued messages on two replicas", () => {
     // resume through one replica while both replicas hammer ensureRun
     const resumed = ownerA({ method: "POST", url: `${base(conv)}/resume` });
     const kicks = Array.from({ length: 20 }, (_, i) =>
-      (i % 2 === 0 ? a : b).app
-        .get(RunQueue)
-        .ensureRun(conv)
-        .catch(() => null),
+      withOrgScope(orgId, () => (i % 2 === 0 ? a : b).app.get(RunQueue).ensureRun(conv)).catch(
+        () => null,
+      ),
     );
     await Promise.all([resumed, ...kicks]);
     // later kicks while runs finish on either replica
     const stop = Date.now() + 15_000;
     while ((await userTexts(conv)).length < 5 && Date.now() < stop) {
-      await Promise.all([a.app.get(RunQueue).ensureRun(conv), b.app.get(RunQueue).ensureRun(conv)]);
+      await withOrgScope(orgId, () =>
+        Promise.all([a.app.get(RunQueue).ensureRun(conv), b.app.get(RunQueue).ensureRun(conv)]),
+      );
       await sleep(20);
     }
     await waitForTerminal(dbA, conv, 5, 30_000);

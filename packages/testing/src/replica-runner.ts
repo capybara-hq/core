@@ -3,9 +3,15 @@ import {
   KERNEL_FIXTURE_TRUST,
   KernelConfigSchema,
   kernelAppPort,
+  setUnscopedQueryCheck,
   startKernelApp,
 } from "@capybara-hq/kernel";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
+import { unscopedQueryReporter } from "./unscoped-query-report.js";
+
+// The test file's unscoped-query guard covers this replica's kernel too (set before it starts).
+const reporter = unscopedQueryReporter();
+if (reporter) setUnscopedQueryCheck(reporter);
 
 /** 由 dual-replica 通过 IPC 发来的启动配置（含密钥，所以不走 argv / env）。 */
 interface RunnerConfig {

@@ -250,7 +250,10 @@ it("both replicas enforce an approved policy through startup, reclassification a
     const [, second] = hosts;
     if (!first || !second) throw new Error("Both replicas must be available");
     const remoteRevocation = vi.spyOn(second, "revokeIsolatedInvocations");
-    await first.get(KernelEvents).emit("extension.org-disabled", { orgId, plugin: name });
+    // As the org's extension switch emits it: inside the org's scope
+    await withOrgScope(orgId, () =>
+      first.get(KernelEvents).emit("extension.org-disabled", { orgId, plugin: name }),
+    );
     await vi.waitFor(() => {
       expect(remoteRevocation).toHaveBeenCalledWith({ orgId, plugin: name });
     });
