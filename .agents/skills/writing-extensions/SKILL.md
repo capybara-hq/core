@@ -330,7 +330,8 @@ The `sdk` range is validated by the kernel against `SDK_VERSION` (equal to the p
 In an isolated org invocation, call `ctx.secrets.reference(name, { origin, use: "bearer" })`
 and pass the result as `ctx.net.fetch(url, init, { secretRef })`. The origin must be the canonical,
 reviewed HTTPS origin, with its non-default port when present. Each reference works once in its
-issuing invocation and expires after 30 seconds. The host adds the Bearer header after checking
+issuing invocation and expires after 30 seconds. Its remaining lifetime also limits the entire
+credentialed request, including reading the response body. The host adds the Bearer header after checking
 the destination policy. The request rejects caller-supplied auth, cookie and authority headers. It refuses redirects
 even in manual mode. The host strips authentication, cookie and reflected credential headers.
 The vendor receives the credential and can disclose it in its own response content.
