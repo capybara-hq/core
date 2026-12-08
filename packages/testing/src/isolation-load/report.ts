@@ -1,5 +1,7 @@
 import type { CapacityConfig, IsolatedCapacity } from "@capybara-hq/kernel";
+import { summarizeAdmission } from "./admission-diagnostics.js";
 import type { ArmKind } from "./arm.js";
+import type { HeavyPhaseCpu } from "./cpu-diagnostics.js";
 import type { DriverResult, Sample } from "./driver.js";
 import {
   type BucketSummary,
@@ -8,6 +10,7 @@ import {
   principalDeferrals,
 } from "./host-metrics.js";
 import type { Workload } from "./infra.js";
+import { summarizeLaneCpu } from "./lane-cpu.js";
 import type { OfferedLoad } from "./load-model.js";
 import type { MonitorResult } from "./monitor.js";
 import type { Budgets } from "./profile.js";
@@ -72,7 +75,10 @@ export interface ArmReport {
    * starts, cold waits, rejections by reason); absent for the in-process arm.
    */
   host?: HostMetricsReport | undefined;
-  resources: Omit<MonitorResult, "host">;
+  resources: Omit<MonitorResult, "host" | "laneCpu">;
+  laneCpu?: ReturnType<typeof summarizeLaneCpu>;
+  heavyCpu?: HeavyPhaseCpu;
+  admissionDiagnostics?: ReturnType<typeof summarizeAdmission>;
 }
 
 /** Isolated minus in-process, percentile by percentile. */
@@ -178,7 +184,7 @@ export function armReport(
           "isolation-load-connector",
         )
       : null;
-  const { host: _snapshots, ...resources } = monitor;
+  const { host: _snapshots, laneCpu, ...resources } = monitor;
   return {
     kind,
     replicas,
@@ -223,6 +229,12 @@ export function armReport(
           : round(withHeavyP95 / withoutHeavyP95 - 1),
     },
     ...(host && { host }),
+    ...(driven.heavyCpu && { heavyCpu: driven.heavyCpu }),
+    ...(kind === "isolated" && { admissionDiagnostics: summarizeAdmission(measured, driven) }),
+    ...(laneCpu &&
+      driven.heavyStartedAt !== undefined && {
+        laneCpu: summarizeLaneCpu(laneCpu, driven.window, driven.heavyStartedAt),
+      }),
     resources,
   };
 }
@@ -464,6 +476,87 @@ function budgetValue(result: BudgetResult): string {
 }
 
 /** The Markdown summary: the budget table first, then the measurements behind it. */
+function renderHeavyDiagnostics(
+  lines: string[],
+  control: ArmReport | undefined,
+  isolated: ArmReport | undefined,
+): void {
+  if (!control && !isolated) return;
+  lines.push("", "## Heavy-phase diagnostics", "");
+  if (control) {
+    lines.push(
+      `In-process control member connector p95 was ${ms(control.fairness.withoutHeavyP95)} without heavy load and ${ms(control.fairness.withHeavyP95)} with it.`,
+    );
+  }
+  for (const arm of [control, isolated]) {
+    const cpu = arm?.heavyCpu;
+    if (!arm || !cpu) continue;
+    const { runner } = cpu;
+    const load = (sample: typeof runner.meanLoad) =>
+      [sample.oneMinute, sample.fiveMinutes, sample.fifteenMinutes]
+        .map((value) => value.toFixed(2))
+        .join(" / ");
+    const formatPercent = (value: number | null) => (value === null ? "-" : `${value.toFixed(1)}%`);
+    lines.push(
+      "",
+      `- ${arm.kind} runner CPU busy mean / peak ${formatPercent(runner.meanBusyPercent)} / ${formatPercent(runner.peakBusyPercent)} across ${runner.logicalCpus} logical CPUs. Heavy-phase mean load averages (1 / 5 / 15 minutes) ${load(runner.meanLoad)} and peaks ${load(runner.peakLoad)}.`,
+      `- ${arm.kind} shared Node process averaged ${cpu.sharedProcessCores.toFixed(3)} CPU cores. Attributed replica JS callback cores ${cpu.replicaThreadCores.map((value, replica) => `${replica}: ${value.toFixed(3)}`).join(", ")}.`,
+    );
+  }
+  for (const diagnostics of isolated?.admissionDiagnostics ?? []) {
+    const { replica, member, memberBaseline, memberDispatch, admission, pgByLane } = diagnostics;
+    const pair = (timing: Summary) => `${ms(timing.p50)} / ${ms(timing.p95)}`;
+    lines.push(
+      "",
+      `### Isolated replica ${replica}`,
+      "",
+      `Heavy principal reserved up to ${diagnostics.heavyPrincipalReserved} calls. Its selected lane held up to ${diagnostics.selectedLaneReserved} of ${diagnostics.laneSlots} unary slots. The serving revision had ${diagnostics.readySlots.min}–${diagnostics.readySlots.max} ready unary slots on this replica against its ${diagnostics.configuredSlots}-slot configured ceiling.`,
+      "",
+      "| Warm member connector call | Baseline p50 / p95 | Heavy phase p50 / p95 |",
+      "| --- | ---: | ---: |",
+      `| Dispatch total | ${pair(memberDispatch.baseline)} | ${pair(memberDispatch.heavy)} |`,
+      `| Admission total | ${pair(admission.baseline)} | ${pair(admission.heavy)} |`,
+      `| Host preflight | ${pair(memberBaseline.preflightMs)} | ${pair(member.preflightMs)} |`,
+      `| Fair admission wait | ${pair(memberBaseline.fairQueueMs)} | ${pair(member.fairQueueMs)} |`,
+      `| Slot reservation to send | ${pair(memberBaseline.laneAdmissionMs)} | ${pair(member.laneAdmissionMs)} |`,
+      `| Request transport to handler start | ${pair(memberBaseline.requestTransportMs)} | ${pair(member.requestTransportMs)} |`,
+      `| Child handler | ${pair(memberBaseline.childMs)} | ${pair(member.childMs)} |`,
+      `| Handler finish to harness response | ${pair(memberBaseline.responseTransportMs)} | ${pair(member.responseTransportMs)} |`,
+    );
+    if (pgByLane.length > 0) {
+      lines.push(
+        "",
+        "| Lane | PG acquire p95 without heavy (n) | PG acquire p95 with heavy (n) |",
+        "| --- | ---: | ---: |",
+      );
+      for (const lane of pgByLane) {
+        lines.push(
+          `| ${lane.laneId.slice(0, 8)} | ${ms(lane.baseline.p95)} (${lane.baseline.count}) | ${ms(lane.heavy.p95)} (${lane.heavy.count}) |`,
+        );
+      }
+    }
+  }
+  if (isolated?.laneCpu?.length) {
+    lines.push(
+      "",
+      "| Sandbox lane | Baseline throttled periods | Heavy phase throttled periods | Heavy phase CPU cores |",
+      "| --- | ---: | ---: | ---: |",
+    );
+    const throttled = (phase: NonNullable<ArmReport["laneCpu"]>[number]["baseline"]) =>
+      phase ? `${phase.throttledPeriods}/${phase.periods}` : "—";
+    for (const { laneId, baseline, heavy } of isolated.laneCpu) {
+      lines.push(
+        `| ${laneId.slice(0, 8)} | ${throttled(baseline)} | ${throttled(heavy)} | ${heavy?.meanCores.toFixed(3) ?? "—"} |`,
+      );
+    }
+  }
+  lines.push(
+    "",
+    "The replicas share one Node process. Replica CPU estimates cover attributed callbacks on its JavaScript thread. Runner CPU includes all processes, including the isolated children and PostgreSQL. Percentiles describe each stage separately.",
+    "This baseline has no C3 PostgreSQL multiplexer. The fairness budget uses the same end-to-end member p95 comparison.",
+  );
+}
+
 export function renderMarkdown(report: IsolationLoadReport): string {
   const lines: string[] = [];
   lines.push(`# Isolation load: \`${report.profile}\` profile`, "");
@@ -546,6 +639,8 @@ export function renderMarkdown(report: IsolationLoadReport): string {
         "| Histogram | Count | Mean | p50 | p95 | p99 |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
         `| Queue time (\`capybara.isolation.queue_seconds\`) | ${bucket(host.queue)} |`,
+        `| Queue time, fast path | ${bucket(host.queueByPath.fast)} |`,
+        `| Queue time, queued path | ${bucket(host.queueByPath.queued)} |`,
         `| Call overhead, warm (\`call_overhead_seconds\`) | ${bucket(host.overhead.warm)} |`,
         `| Call overhead, cold | ${bucket(host.overhead.cold)} |`,
         `| Lane start (\`lane_start_seconds\`) | ${bucket(host.laneStarts.seconds)} |`,
@@ -577,6 +672,7 @@ export function renderMarkdown(report: IsolationLoadReport): string {
       `Heavy principal: ${isolated.heavy.calls} calls, ${isolated.heavy.failures} failed; other members' connector p95 ${ms(isolated.fairness.withoutHeavyP95)} without, ${ms(isolated.fairness.withHeavyP95)} with it.`,
     );
   }
+  renderHeavyDiagnostics(lines, control, isolated);
   lines.push(
     "",
     "## Resources",

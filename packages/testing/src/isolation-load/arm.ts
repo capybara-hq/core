@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { EventEmitter } from "node:events";
 import { createWriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
@@ -10,6 +11,10 @@ import {
   createLogger,
   ExtensionHost,
   ExtensionRegistry,
+  ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
+  ISOLATED_SERVING_DIAGNOSTICS,
+  type IsolatedPgAcquireDiagnostic,
+  type IsolatedServingDiagnostic,
   KERNEL_FIXTURE_TRUST,
   KernelConfigSchema,
   kernelAppHttp,
@@ -32,6 +37,7 @@ import {
   waitFor,
 } from "../kernel-helpers.js";
 import { prepareRlsTestDb, registerTestExtensionNames } from "../rls-test-db.js";
+import { type HeavyPhaseCpu, replicaCpuDiagnostics } from "./cpu-diagnostics.js";
 import { FIXTURE_NAMES, type Infra, WORKLOADS, type Workload } from "./infra.js";
 
 export type ArmKind = "control" | "isolated";
@@ -47,6 +53,7 @@ export interface ArmReplica {
 export interface FixtureAnswer {
   startedAt: number;
   finishedAt: number;
+  serving?: Omit<IsolatedServingDiagnostic, "callId">;
   firstDeltaAt?: number;
   deltas?: number;
 }
@@ -57,6 +64,8 @@ export interface Arm {
   /** Name of the arm's database on the shared server (for backend sampling). */
   database: string;
   replicas: ArmReplica[];
+  startHeavyCpu?(): () => HeavyPhaseCpu;
+  pgAcquires?: readonly IsolatedPgAcquireDiagnostic[];
   /**
    * Invokes a workload's tool on one replica the way the tool pipeline does: the registered handler
    * under the org scope, with the call context and the caller's effective config.
@@ -138,6 +147,25 @@ export async function startArm(opts: {
     throw new Error("The isolated arm needs the isolation profile");
   }
   const cleanup: (() => Promise<unknown>)[] = [];
+  const cpu = replicaCpuDiagnostics(opts.replicas);
+  cleanup.push(async () => cpu.close());
+  const serving = new Map<string, IsolatedServingDiagnostic | undefined>();
+  const pgAcquires: IsolatedPgAcquireDiagnostic[] = [];
+  if (kind === "isolated") {
+    const pgDiagnostics = channel(ISOLATED_PG_ACQUIRE_DIAGNOSTICS);
+    const receivePg = (event: unknown) => {
+      pgAcquires.push(event as IsolatedPgAcquireDiagnostic);
+    };
+    pgDiagnostics.subscribe(receivePg);
+    cleanup.push(async () => pgDiagnostics.unsubscribe(receivePg));
+    const diagnostics = channel(ISOLATED_SERVING_DIAGNOSTICS);
+    const receive = (event: unknown) => {
+      const sample = event as IsolatedServingDiagnostic;
+      if (serving.has(sample.callId)) serving.set(sample.callId, sample);
+    };
+    diagnostics.subscribe(receive);
+    cleanup.push(async () => diagnostics.unsubscribe(receive));
+  }
   const close = async () => {
     for (const fn of cleanup.reverse()) await fn().catch(() => {});
   };
@@ -185,14 +213,16 @@ export async function startArm(opts: {
           },
         },
       );
-      const app = await startKernelApp(
-        config,
-        {
-          env: {},
-          logger,
-          ...(kind === "control" && { [KERNEL_FIXTURE_TRUST]: true }),
-        },
-        { signals: new EventEmitter() },
+      const app = await cpu.run(index, () =>
+        startKernelApp(
+          config,
+          {
+            env: {},
+            logger,
+            ...(kind === "control" && { [KERNEL_FIXTURE_TRUST]: true }),
+          },
+          { signals: new EventEmitter() },
+        ),
       );
       cleanup.push(() => closeKernelApp(app));
       replicas.push({
@@ -236,6 +266,8 @@ export async function startArm(opts: {
       orgId,
       database: new URL(fresh.url).pathname.slice(1),
       replicas,
+      startHeavyCpu: () => cpu.start(),
+      pgAcquires,
       async call(index, workload, input, accountId) {
         const replica = replicas[index];
         const run = replica && handler(replica, workload);
@@ -255,7 +287,20 @@ export async function startArm(opts: {
           config: undefined,
           role: "member",
         };
-        return parseAnswer(await withOrgScope(orgId, () => run(input, meta)));
+        if (kind === "isolated" && workload === "connector") serving.set(callId, undefined);
+        try {
+          const answer = parseAnswer(
+            await cpu.run(index, () => withOrgScope(orgId, () => run(input, meta))),
+          );
+          const diagnostic = serving.get(callId);
+          if (diagnostic) {
+            const { callId: _callId, ...timing } = diagnostic;
+            answer.serving = timing;
+          }
+          return answer;
+        } finally {
+          serving.delete(callId);
+        }
       },
       fenceGrant(index) {
         void replicas[index]?.host.refreshIsolatedOrgIntent(orgId).catch(() => {});

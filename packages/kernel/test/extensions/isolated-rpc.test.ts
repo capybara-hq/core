@@ -1,5 +1,11 @@
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
+import {
+  childIngressLimits,
+  createChildIngress,
+  laneIngressFactor,
+} from "../../src/extensions/isolated/child-ingress.js";
 import {
   createRpcBudget,
   IsolatedRpcPeer,
@@ -188,6 +194,47 @@ describe("isolated extension RPC", () => {
     expect(headerReads).toHaveBeenCalledTimes(4);
     expect(bodyParses).toHaveBeenCalledTimes(4);
   });
+
+  it.each(["standard", "stream"] as const)(
+    "sustains the %s lane class frame rate and pauses only when the local allowance is exhausted",
+    async (laneClass) => {
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      const input = new PassThrough();
+      const output = new PassThrough();
+      const ingress = createChildIngress();
+      const limits = childIngressLimits(STANDARD_CAPACITY, laneClass);
+      ingress.raise(limits);
+      const receiver = new IsolatedRpcPeer(input, output, { budget: ingress.budget });
+      peers.push(receiver);
+      const frameBytes = 256 * 1024;
+      input.write(
+        framing.encodeFrame(
+          { v: 1, t: "request", id: 1, method: "test.begin", payload: null, timeoutMs: 100 },
+          frameBytes,
+          frameBytes,
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      const frame = framing.encodeFrame({ v: 1, t: "cancel", id: 1 }, frameBytes, frameBytes);
+      const frames = (count: number) => Buffer.concat(Array<Buffer>(count).fill(frame));
+      const laneRate = STANDARD_CAPACITY.ingressFramesPerSecond * laneIngressFactor(laneClass);
+      const secondOfFrames = frames(laneRate);
+      for (let second = 0; second < 3; second++) {
+        input.write(secondOfFrames);
+        expect(input.isPaused()).toBe(false);
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+
+      input.write(frames(limits.framesPerSecond));
+      expect(input.isPaused()).toBe(false);
+      input.write(frame);
+      expect(input.isPaused()).toBe(true);
+      expect(receiver.closed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(input.isPaused()).toBe(false);
+    },
+  );
 
   it("rejects deeply nested payloads before dispatch", () => {
     const handle = vi.fn();

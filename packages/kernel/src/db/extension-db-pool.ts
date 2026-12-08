@@ -205,6 +205,7 @@ export class RotatingExtensionPool implements ExtensionDbPoolControl {
     private readonly opts: PgPoolOptions,
     private readonly credentials?: ExtensionDbCredentials,
     private readonly trackCheckout?: () => () => void,
+    private readonly acquired?: (seconds: number) => void,
   ) {
     this.current = this.open(connection);
   }
@@ -283,6 +284,7 @@ export class RotatingExtensionPool implements ExtensionDbPoolControl {
    */
   private async checkout(retried = false): Promise<pg.PoolClient> {
     const entry = this.current;
+    const startedAt = this.acquired === undefined ? undefined : performance.now();
     const connecting = entry.pool.connect();
     let wake = () => {};
     const retired = new Promise<undefined>((resolve) => {
@@ -315,6 +317,13 @@ export class RotatingExtensionPool implements ExtensionDbPoolControl {
       if (this.active.delete(client)) release(error);
     };
     this.active.add(client);
+    if (startedAt !== undefined) {
+      try {
+        this.acquired?.((performance.now() - startedAt) / 1_000);
+      } catch {
+        // Acquiring a client still succeeds if telemetry cannot record it.
+      }
+    }
     return client;
   }
 

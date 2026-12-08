@@ -5,6 +5,7 @@ import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
 import { isolatedConfigFingerprint } from "../../src/extensions/effective-config.js";
+import { CHILD_INGRESS_UPDATE } from "../../src/extensions/isolated/child-ingress.js";
 import {
   type ChildConfigPrepare,
   type ChildInvoke,
@@ -1052,7 +1053,7 @@ it("shares a bounded preflight budget across organizations and releases reservat
     );
     const callerDeadline = lanes.invoke("run", ["full"], {
       ...org("e"),
-      deadlineAt: performance.now() + 20,
+      deadline: performance.now() + 20,
     });
     const callerError = callerDeadline.catch((error: unknown) => error);
     const queueDeadline = expect(lanes.invoke("run", ["full"], org("e"))).rejects.toMatchObject({
@@ -1085,14 +1086,15 @@ it("bounds config preparation and invocation by the remaining call budget", asyn
   const lanes = supervisor();
   await lanes.register();
   beforeInitialize = (orgId) => {
-    if (orgId !== undefined) vi.advanceTimersByTime(50_000);
+    if (orgId !== undefined) vi.advanceTimersByTime(8_000);
     return undefined;
   };
   handleConfig = () => {
     vi.advanceTimersByTime(3_000);
     return null;
   };
-  await expect(lanes.invoke("run", ["ok"], org("budget"))).resolves.toBe("ok");
+  const scope = { ...org("budget"), deadline: performance.now() + 18_000 };
+  await expect(lanes.invoke("run", ["ok"], scope)).resolves.toBe("ok");
   const timeout = (method: string) =>
     rpc.mock.calls.find(([name]) => name === method)?.[2]?.timeoutMs;
   expect(timeout("config.prepare")).toBe(10_000);
@@ -1130,6 +1132,37 @@ it("does not dispatch an invoke when the caller cancels during config preparatio
   }
   await expect(lanes.invoke("run", ["next"], scope)).resolves.toBe("next");
   expect(invoke).toHaveBeenCalledTimes(1);
+});
+
+it("raises a live serving lane's receive budget before sending more calls", async () => {
+  let capacity = STANDARD_CAPACITY;
+  const quota = new IsolatedExtensionQuota(() => capacity);
+  const lanes = supervisor(quota);
+  await lanes.register();
+  const messages: [string, unknown][] = [];
+  handleInvocation = (method, payload) => {
+    messages.push([method, payload]);
+    return true;
+  };
+  await lanes.invoke("test", [], org("org-a"));
+  expect(created.find((lane) => lane.org === "org-a")?.init.receiveBudget).toMatchObject({
+    framesPerSecond: 10_000,
+  });
+
+  capacity = { ...capacity, ingressFramesPerSecond: 12_000 };
+  await Promise.all([
+    lanes.invoke("test", [], org("org-a")),
+    lanes.invoke("test", [], org("org-a")),
+  ]);
+
+  expect(created.filter((lane) => lane.org === "org-a")).toHaveLength(1);
+  expect(messages.map(([method]) => method)).toEqual([
+    "invoke",
+    CHILD_INGRESS_UPDATE,
+    "invoke",
+    "invoke",
+  ]);
+  expect(messages[1]?.[1]).toMatchObject({ framesPerSecond: 24_000 });
 });
 
 describe("capacity limits and metrics (task 1.2c)", () => {
@@ -1273,6 +1306,12 @@ describe("capacity limits and metrics (task 1.2c)", () => {
     expect(
       await total("capybara.isolation.queue_seconds", { ...plugin, fairness_level: "org" }),
     ).toBe(3);
+    expect(
+      await total("capybara.isolation.queue_seconds", { ...plugin, admission_path: "fast" }),
+    ).toBe(1);
+    expect(
+      await total("capybara.isolation.queue_seconds", { ...plugin, admission_path: "queued" }),
+    ).toBe(2);
     expect(
       await total("capybara.isolation.call_overhead_seconds", { ...plugin, temperature: "cold" }),
     ).toBe(1);

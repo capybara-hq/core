@@ -1,0 +1,116 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { now } from "./clock.js";
+import { engineGet } from "./environment.js";
+
+export interface LaneCpuSample {
+  laneId: string;
+  at: number;
+  quota: string;
+  usageUsec: number;
+  periods: number;
+  throttledPeriods: number;
+  throttledUsec: number;
+}
+
+const sandboxName = /^\/capybara-extension-([a-f0-9-]{36})$/;
+
+export function createLaneCpuSampler(socket: string) {
+  const groups = new Map<string, string>();
+  return async (container: {
+    Id: string;
+    Names?: string[];
+  }): Promise<LaneCpuSample | undefined> => {
+    if (process.platform !== "linux") return;
+    const laneId = container.Names?.flatMap((name) => sandboxName.exec(name)?.[1] ?? [])[0];
+    if (!laneId) return;
+    try {
+      let group = groups.get(container.Id);
+      if (!group) {
+        const inspect = await engineGet(socket, `/containers/${container.Id}/json`);
+        if (inspect.status !== 200) return;
+        const pid = (JSON.parse(inspect.body) as { State?: { Pid?: number } }).State?.Pid;
+        if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return;
+        const membership = await readFile(`/proc/${pid}/cgroup`, "utf8");
+        const path = membership
+          .split("\n")
+          .find((line) => line.startsWith("0::/"))
+          ?.slice(3);
+        if (!path) return;
+        group = join("/sys/fs/cgroup", path);
+        groups.set(container.Id, group);
+      }
+      const [stat, quota] = await Promise.all([
+        readFile(join(group, "cpu.stat"), "utf8"),
+        readFile(join(group, "cpu.max"), "utf8"),
+      ]);
+      const counters = new Map(
+        stat
+          .trim()
+          .split("\n")
+          .map((line) => {
+            const [name, raw] = line.trim().split(/\s+/);
+            return [name, Number(raw)] as const;
+          }),
+      );
+      const usageUsec = counters.get("usage_usec");
+      const periods = counters.get("nr_periods");
+      const throttledPeriods = counters.get("nr_throttled");
+      const throttledUsec = counters.get("throttled_usec");
+      if (
+        usageUsec === undefined ||
+        periods === undefined ||
+        throttledPeriods === undefined ||
+        throttledUsec === undefined ||
+        ![usageUsec, periods, throttledPeriods, throttledUsec].every(Number.isFinite)
+      )
+        return;
+      return {
+        laneId,
+        at: now(),
+        quota: quota.trim(),
+        usageUsec,
+        periods,
+        throttledPeriods,
+        throttledUsec,
+      };
+    } catch {
+      // A lane can exit between the Engine list and the read; cgroup v2 can also be unavailable.
+      return undefined;
+    }
+  };
+}
+
+export function summarizeLaneCpu(
+  samples: readonly LaneCpuSample[],
+  window: { start: number; end: number },
+  heavyStartedAt: number,
+) {
+  const byLane = new Map<string, LaneCpuSample[]>();
+  for (const sample of samples) {
+    const lane = byLane.get(sample.laneId);
+    if (lane) lane.push(sample);
+    else byLane.set(sample.laneId, [sample]);
+  }
+  function delta(samples: readonly LaneCpuSample[], start: number, end: number) {
+    const inside = samples.filter(({ at }) => at >= start && at < end);
+    const first = inside[0];
+    const last = inside.at(-1);
+    if (!first || !last || last.at <= first.at) return null;
+    const periods = last.periods - first.periods;
+    const throttledPeriods = last.throttledPeriods - first.throttledPeriods;
+    return {
+      quota: last.quota,
+      periods,
+      throttledPeriods,
+      throttledFraction: periods > 0 ? throttledPeriods / periods : null,
+      throttledUsec: last.throttledUsec - first.throttledUsec,
+      meanCores: (last.usageUsec - first.usageUsec) / ((last.at - first.at) * 1_000),
+    };
+  }
+  return [...byLane].map(([laneId, lane]) => ({
+    laneId,
+    baseline: delta(lane, window.start, heavyStartedAt),
+    heavy: delta(lane, heavyStartedAt, window.end),
+  }));
+}

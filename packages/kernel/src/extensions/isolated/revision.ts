@@ -729,7 +729,8 @@ async function bind(
             accountId: facts?.unattended ? dispatchCall.ownerAccountId : dispatchCall.accountId,
             conversationId: dispatchCall.rootConversationId,
           },
-          deadlineAt: facts?.deadlineAt,
+          deadline: codec?.deadline ?? facts?.deadlineAt,
+          diagnosticCallId: dispatchCall?.callId,
           orgAdmissionPolicy,
           orgId,
           role,
@@ -740,7 +741,7 @@ async function bind(
           toolCall,
           receivedAt,
           grantChecked: grant.checked === true,
-          ...(codec && { codec, deadline: codec.deadline }),
+          ...(codec && { codec }),
           ...(codecCall?.providerProbe && { providerProbe: true }),
           ...(codecCall?.privateSearch && { privateSearch: true }),
         };

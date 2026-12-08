@@ -26,6 +26,11 @@ import { pinSigningKey } from "../../infra/database/extension-effect-key-lock.js
 import { appendEffect } from "../../infra/database/extension-handoff.js";
 import { withOrgScope } from "../../infra/database/org-scope.js";
 import {
+  CHILD_INGRESS_UPDATE,
+  type ChildIngressLimits,
+  childIngressSchema,
+} from "./child-ingress.js";
+import {
   type ChildBrokerCall,
   type ChildInit,
   type ChildRegistration,
@@ -44,6 +49,11 @@ import { ChildRegistrationLedger } from "./child-registration.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
 import { readPreview } from "./codecs/file-preview.js";
 import { ISOLATED_PG_POOL_LIFETIME_SECONDS } from "./lane-limits.js";
+import {
+  PG_ACQUIRE_MAX_SECONDS,
+  PG_ACQUIRE_METRIC,
+  PG_ACQUIRE_SAMPLE_LIMIT,
+} from "./pg-acquire-metrics.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 
 type Invocation = {
@@ -80,6 +90,7 @@ function dbFor(
   postgresDir: string,
   token: () => Promise<string>,
   trackCheckout: () => () => void,
+  acquired: (seconds: number) => void,
 ) {
   if (init.mode !== "org") return undefined;
   if (!init.orgId || !init.db)
@@ -96,6 +107,7 @@ function dbFor(
     connectTimeoutMs: 3000,
     password: token,
     trackCheckout,
+    acquired,
   });
 }
 
@@ -106,6 +118,7 @@ export function createChildSession(
   options: {
     // tests only: where the gate socket is (the sandbox mounts it at POSTGRES_DIR)
     postgresDir?: string;
+    raiseReceiveBudget?: (budget: ChildIngressLimits) => void;
   } = {},
 ) {
   const scope = new AsyncLocalStorage<Invocation>();
@@ -126,6 +139,33 @@ export function createChildSession(
   let context: ExtensionContext | undefined;
   let pool: ReturnType<typeof dbFor>;
   let database: ReturnType<typeof guardDb> | undefined;
+  let pgAcquireSamples: number[] = [];
+  let pgAcquires = 0;
+  let nextPgReport = 0;
+
+  function acquired(seconds: number): void {
+    // A per-lane reservoir keeps reports bounded at any query rate.
+    const count = ++pgAcquires;
+    const index = count <= PG_ACQUIRE_SAMPLE_LIMIT ? count - 1 : Math.floor(Math.random() * count);
+    if (index < PG_ACQUIRE_SAMPLE_LIMIT) {
+      pgAcquireSamples[index] = Math.min(PG_ACQUIRE_MAX_SECONDS, seconds);
+    }
+  }
+
+  function reportPgAcquires(state: Invocation): void {
+    const now = performance.now();
+    if (pgAcquireSamples.length === 0 || now < nextPgReport || state.signal.aborted) return;
+    const batch = pgAcquireSamples;
+    pgAcquireSamples = [];
+    pgAcquires = 0;
+    nextPgReport = now + 1_000;
+    // The telemetry frame precedes the terminal reply and needs no callback result.
+    void send(
+      PG_ACQUIRE_METRIC,
+      { invocation: state.id, args: batch },
+      { signal: state.signal },
+    ).catch(() => {});
+  }
 
   function invocation() {
     const state = scope.getStore();
@@ -435,6 +475,7 @@ export function createChildSession(
     const signal = AbortSignal.any([lifecycle.signal, remoteSignal]);
     signal.throwIfAborted();
     const init = childInitSchema.parse(value);
+    if (init.receiveBudget) options.raiseReceiveBudget?.(init.receiveBudget);
     mode = init.mode;
     orgId = init.orgId;
     if ((mode === "registration" || mode === "deployment") && orgId !== undefined)
@@ -457,6 +498,7 @@ export function createChildSession(
       options.postgresDir ?? POSTGRES_DIR,
       gateToken,
       trackDatabaseCheckout,
+      acquired,
     );
     database =
       pool &&
@@ -558,6 +600,7 @@ export function createChildSession(
       const execute = () => scope.run(state, () => run(call.args, signal, state.config));
       return await (orgId ? withOrgScope(orgId, execute) : execute());
     } finally {
+      reportPgAcquires(state);
       state.active = false;
     }
   }
@@ -581,6 +624,10 @@ export function createChildSession(
         return prepareConfig(payload, signal);
       case "config.retire":
         return retireConfig(payload, signal);
+      case CHILD_INGRESS_UPDATE:
+        if (!ready) throw new IsolatedRpcError("refused");
+        options.raiseReceiveBudget?.(childIngressSchema.parse(payload));
+        return null;
       case "invoke":
         return invoke(payload, signal);
       case "dispose":

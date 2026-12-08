@@ -2,10 +2,22 @@ import { randomUUID } from "node:crypto";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-presets.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
+import {
+  CHILD_INGRESS_UPDATE,
+  childIngressLimits,
+  increasedChildIngress,
+  laneIngressFactor,
+} from "./child-ingress.js";
 import { ISOLATED_GATE_TOKEN, invocationUsesConfig } from "./child-protocol.js";
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
 import type { CredentialConfig } from "./credential-broker.js";
-import { ISOLATED_CALL_TIMEOUT_MS, IsolatedLaneConfig, remainingCallMs } from "./lane-config.js";
+import {
+  type IsolatedPgAcquireDiagnostic,
+  type IsolatedServingDiagnostic,
+  type IsolatedServingReservation,
+  isolationPgAcquireDiagnostics,
+  isolationServingDiagnostics,
+} from "./diagnostics.js";
 import {
   type AdmissionIdentity,
   FairQueue,
@@ -13,6 +25,7 @@ import {
   fairnessKey,
   type OrgAdmissionPolicy,
 } from "./fair-queue.js";
+import { ISOLATED_CALL_TIMEOUT_MS, IsolatedLaneConfig, remainingCallMs } from "./lane-config.js";
 import {
   LaneGroup,
   type LaneReservationState,
@@ -24,6 +37,7 @@ import {
   type WorkKind,
 } from "./lane-groups.js";
 import type {
+  AdmissionPath,
   CallLabels,
   IsolationObserver,
   LaneExitReason,
@@ -33,6 +47,11 @@ import type {
   LaneStartReason,
   RejectionReason,
 } from "./metrics.js";
+import {
+  PG_ACQUIRE_MAX_SECONDS,
+  PG_ACQUIRE_METRIC,
+  PG_ACQUIRE_SAMPLE_LIMIT,
+} from "./pg-acquire-metrics.js";
 import {
   type GateCredentialSource,
   type GateRefusal,
@@ -73,13 +92,12 @@ export interface Invocation {
   work?: WorkKind;
   /** Scheduling metadata supplied only by the kernel dispatcher. */
   admission?: AdmissionIdentity | undefined;
-  /** Absolute deadline on the kernel's performance clock. */
-  deadlineAt?: number | undefined;
+  diagnosticCallId?: string | undefined;
   orgAdmissionPolicy?: OrgAdmissionPolicy | undefined;
   config?: unknown;
   signal?: AbortSignal | undefined;
-  /** Absolute cutoff from the trusted codec adapter, on the performance.now() clock. */
-  deadline?: number;
+  /** Absolute cutoff from trusted kernel dispatch, on the performance.now() clock. */
+  deadline?: number | undefined;
   codec?: CodecInvocation<unknown, unknown>;
   /** Trusted method policy for the live call. */
   credentialConfig?: CredentialConfig;
@@ -186,7 +204,7 @@ class SharedIngress {
   constructor(private readonly limits: () => IsolatedCapacity) {}
 
   forClass(laneClass: ServingLaneClass, requests = false): RpcBudget {
-    const factor = (laneClass === "stream" ? 4 : 1) / (requests ? 2 : 1);
+    const factor = laneIngressFactor(laneClass) / (requests ? 2 : 1);
     const costs = (size: number) => {
       const limits = this.limits();
       return {
@@ -464,6 +482,7 @@ interface Lane {
   identity: LaneIdentity;
   rpc: IsolatedRpcPeer;
   configs: IsolatedLaneConfig;
+  prepareIngress(limits: IsolatedCapacity): Promise<void> | undefined;
   /** `reason`: why a planned close happens (for the lane exit metric); default `normal`. */
   close(reason?: LaneExitReason): Promise<void>;
   ready: unknown;
@@ -488,7 +507,12 @@ interface ServingLane extends LaneProcess, LaneReservationState {
   busySince?: number | undefined;
 }
 
-type ServingReservation = { slot: ServingLane; release(): void };
+type ServingReservation = {
+  slot: ServingLane;
+  diagnostic?: IsolatedServingReservation;
+  path: AdmissionPath;
+  release(): void;
+};
 type QueueDeadline = { at: number; caller: boolean };
 
 interface Admission {
@@ -556,7 +580,7 @@ function envelope(value: unknown) {
   return value as Record<string, unknown>;
 }
 
-async function waitForLane(opening: Promise<Lane>, signal: AbortSignal): Promise<Lane> {
+async function waitForLane<T>(opening: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) throw new IsolatedRpcError("cancelled");
   let abort = () => {};
   const interrupted = new Promise<never>((_resolve, reject) => {
@@ -696,7 +720,7 @@ export class IsolatedLanes {
     const work = scope.work ?? "unary";
     let release: (() => void) | undefined;
     const queueUntil = performance.now() + this.limits.maxQueueWaitMs;
-    const callerUntil = scope.deadlineAt ?? Infinity;
+    const callerUntil = scope.deadline ?? scope.codec?.deadline ?? Infinity;
     const deadline: QueueDeadline = {
       at: Math.min(queueUntil, callerUntil),
       caller: callerUntil <= queueUntil,
@@ -707,6 +731,7 @@ export class IsolatedLanes {
     const invocation = scope.codec?.scope.invocation ?? randomUUID();
     const controller = new AbortController();
     const cleanup = new Set<() => Promise<unknown> | undefined>();
+    let diagnostic: Omit<IsolatedServingDiagnostic, "sendingAt" | "laneId"> | undefined;
     try {
       const callSignal = AbortSignal.any([
         controller.signal,
@@ -735,7 +760,14 @@ export class IsolatedLanes {
         const reserved = await this.admit(mode, orgId, role, work, callSignal, deadline, scope);
         serving = reserved.slot;
         release = reserved.release;
-        observer?.queued(labels, (performance.now() - queuedAt) / 1000);
+        if (reserved.diagnostic && scope.diagnosticCallId) {
+          diagnostic = {
+            ...reserved.diagnostic,
+            callId: scope.diagnosticCallId,
+            queuedAt: performance.timeOrigin + queuedAt,
+          };
+        }
+        observer?.queued(labels, (performance.now() - queuedAt) / 1_000, reserved.path);
         if (serving.stop.signal.aborted) throw new IsolatedRpcError("refused");
         if (performance.now() >= deadline.at) throw this.expired(labels, deadline);
         if (serving.lane) {
@@ -746,6 +778,8 @@ export class IsolatedLanes {
           lane = await this.waitForServingLane(serving, labels, deadline, callSignal);
         }
       }
+      const ingressUpdate = lane.prepareIngress(this.limits);
+      if (ingressUpdate) await waitForLane(ingressUpdate, callSignal);
       remainingCallMs(deadlineAt);
       const bound: BoundInvocation = Object.freeze({
         ...scope,
@@ -755,6 +789,7 @@ export class IsolatedLanes {
       });
       scope.codec?.bindLane(codecScope(lane.identity, bound));
       lane.invocations.set(invocation, bound);
+      const laneId = lane.identity.lane;
       return await this.sendInvoke(
         lane,
         callback,
@@ -768,6 +803,13 @@ export class IsolatedLanes {
             observer?.overhead(labels, (performance.now() - scope.receivedAt) / 1000, cold);
           }
           observer?.invoked(scope.orgId);
+          if (diagnostic) {
+            isolationServingDiagnostics.publish({
+              ...diagnostic,
+              laneId,
+              sendingAt: performance.timeOrigin + performance.now(),
+            } satisfies IsolatedServingDiagnostic);
+          }
         },
       );
     } catch (error) {
@@ -1052,7 +1094,7 @@ export class IsolatedLanes {
       }
     }
     if (!slot) return false;
-    const reservation = this.claim(slot, admission.request);
+    const reservation = this.claim(slot, admission.request, "queued");
     this.remove(group, admission, true);
     admission.resolve(reservation);
     this.schedule();
@@ -1075,7 +1117,11 @@ export class IsolatedLanes {
     return slot.calls.unary + slot.calls.stream;
   }
 
-  private claim(slot: ServingLane, request: Omit<FairRequest, "admit">): ServingReservation {
+  private claim(
+    slot: ServingLane,
+    request: Omit<FairRequest, "admit">,
+    path: AdmissionPath = "fast",
+  ): ServingReservation {
     const { quota } = this.options;
     const releaseCall = quota.call(request.work, this.laneClass);
     const releaseFair = quota.admission.reserve(request);
@@ -1084,10 +1130,36 @@ export class IsolatedLanes {
     slot.lastUsed = ++this.sequence;
     return {
       slot,
+      path,
+      ...(isolationServingDiagnostics.hasSubscribers && {
+        diagnostic: this.servingDiagnostic(slot, request),
+      }),
       release: () => {
         releaseFair();
         releaseCall();
       },
+    };
+  }
+
+  private servingDiagnostic(
+    slot: ServingLane,
+    request: Omit<FairRequest, "admit">,
+  ): IsolatedServingReservation {
+    const limits = this.limits;
+    const laneCapacity = laneSlots(limits, this.laneClass)[request.work];
+    let ready = 0;
+    for (const group of this.groups.values()) {
+      for (const serving of group.slots) {
+        if (serving.ready && !serving.closing) ready++;
+      }
+    }
+    return {
+      reservedAt: performance.timeOrigin + performance.now(),
+      principalReserved: this.options.quota.admission.principalReserved(request),
+      laneReserved: slot.calls[request.work],
+      laneSlots: laneCapacity,
+      readySlots: ready * laneCapacity,
+      configuredSlots: limits.servingLanes * laneCapacity,
     };
   }
 
@@ -1460,6 +1532,32 @@ export class IsolatedLanes {
           }
           try {
             // Counted only once admitted, like the RPC layer's refusals.
+            if (method === PG_ACQUIRE_METRIC) {
+              const samples = frame.args;
+              if (
+                mode !== "org" ||
+                binary ||
+                samples.length === 0 ||
+                samples.length > PG_ACQUIRE_SAMPLE_LIMIT ||
+                !samples.every(
+                  (seconds): seconds is number =>
+                    typeof seconds === "number" &&
+                    Number.isFinite(seconds) &&
+                    seconds >= 0 &&
+                    seconds <= PG_ACQUIRE_MAX_SECONDS,
+                )
+              )
+                throw new IsolatedRpcError("refused");
+              this.options.observer?.pgAcquire({ ...labels, role: scope.role ?? "none" }, samples);
+              if (isolationPgAcquireDiagnostics.hasSubscribers) {
+                isolationPgAcquireDiagnostics.publish({
+                  laneId: nonce,
+                  at: performance.timeOrigin + performance.now(),
+                  samples,
+                } satisfies IsolatedPgAcquireDiagnostic);
+              }
+              return null;
+            }
             this.options.observer?.callback(scope.orgId, method);
             return await this.options.broker(
               method,
@@ -1499,6 +1597,9 @@ export class IsolatedLanes {
       end.addEventListener("abort", tearDown, { once: true });
       sandboxCheck = readSandboxCheck(sandbox.stderr);
       void sandbox.exited.then(unexpectedExit, unexpectedExit);
+      // Registration and setup use the standard receive envelope, like their kernel leases.
+      const ingressClass = kind === "serving" ? this.laneClass : "standard";
+      let receiveBudget = childIngressLimits(this.limits, ingressClass);
       const response = envelope(
         await rpc.call(
           "initialize",
@@ -1506,6 +1607,7 @@ export class IsolatedLanes {
             entry: this.options.entry,
             nonce,
             mode,
+            receiveBudget,
             ...(orgId && { orgId }),
             ...(mode === "org" && {
               db: { login: this.options.credential.login, url: this.options.credential.url },
@@ -1533,6 +1635,24 @@ export class IsolatedLanes {
         measure.reason,
         (performance.now() - startedAt) / 1000,
       );
+      let updating: Promise<void> | undefined;
+      const prepareIngress = (limits: IsolatedCapacity): Promise<void> | undefined => {
+        const requested = childIngressLimits(limits, ingressClass);
+        const next = increasedChildIngress(receiveBudget, requested);
+        if (!next) return;
+        // Keep one update in flight. A lane keeps headroom through later decreases in the
+        // kernel ledger, and the next increase only replaces the bucket when necessary.
+        if (updating) return updating.then(() => prepareIngress(limits));
+        updating = rpc
+          .call(CHILD_INGRESS_UPDATE, next, { signal: end })
+          .then(() => {
+            receiveBudget = next;
+          })
+          .finally(() => {
+            updating = undefined;
+          });
+        return updating;
+      };
       return {
         identity,
         rpc,
@@ -1540,6 +1660,7 @@ export class IsolatedLanes {
         close,
         ready,
         invocations,
+        prepareIngress,
       };
     } catch (error) {
       const failure = startFailure(error, admission);

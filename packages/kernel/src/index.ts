@@ -264,6 +264,12 @@ export {
   isolatedDeploymentSchema,
 } from "./extensions/isolated/admission.js";
 export {
+  ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
+  ISOLATED_SERVING_DIAGNOSTICS,
+  type IsolatedPgAcquireDiagnostic,
+  type IsolatedServingDiagnostic,
+} from "./extensions/isolated/diagnostics.js";
+export {
   ExtensionLifecycle,
   PLUGINS_RECONCILE_JOB,
   PLUGINS_RECONCILE_TOPIC,
