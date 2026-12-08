@@ -251,10 +251,8 @@ export function createExtensionNet(
           throw new Error("The request secret reference is unavailable");
         }
         try {
-          const apply = prepareCredentialPlacement(
-            credential.placement ?? { kind: "bearer" },
-            init,
-          );
+          const apply =
+            credential.placement && prepareCredentialPlacement(credential.placement, init);
           signal.throwIfAborted();
           const resolved = await credential.resolve();
           signal = AbortSignal.any([signal, resolved.signal]);
@@ -274,6 +272,8 @@ export function createExtensionNet(
                   signal,
                   () => credential.rewritten?.(),
                 );
+          credentialResponseSignals.set(sanitized, signal);
+          return sanitized;
         } catch (e) {
           if (e instanceof NetDeniedError) {
             const host = normalizeHost(target.hostname);

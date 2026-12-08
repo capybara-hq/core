@@ -820,7 +820,8 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       : withOrgScope(org, run));
     if (name === "net.fetch") {
       const response = result as Response;
-      if (!isCurrent(signal) || scope.signal?.aborted) {
+      const credentialLifetime = credentialResponseSignals.get(response);
+      if (!isCurrent(signal) || scope.signal?.aborted || credentialLifetime?.aborted) {
         // The request was sent under a live grant. Acknowledge it without handing over its body
         // or potentially sensitive response headers after revocation.
         void response.body?.cancel().catch(() => {});
@@ -831,7 +832,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         statusText: response.statusText,
         headers: [...response.headers],
         ...(response.body && {
-          stream: openReader(scope, response.body, "net", credentialResponseSignals.get(response)),
+          stream: openReader(scope, response.body, "net", credentialLifetime),
         }),
       };
     }
