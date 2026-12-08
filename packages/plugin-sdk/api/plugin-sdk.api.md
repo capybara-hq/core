@@ -601,6 +601,16 @@ export function clientCssProblem(css: string, assets: ReadonlySet<string>): stri
 export function clipMediaName(name: string, max?: number): string;
 
 // @public
+export type CodecCallbackId = string & {
+    readonly [callbackBrand]: true;
+};
+
+// @public
+export type CodecHandleId = string & {
+    readonly [handleBrand]: true;
+};
+
+// @public
 export type CompactForm = "kept" | "drawer" | "hidden";
 
 // @public

@@ -1,0 +1,52 @@
+import { encodeFrame, IsolatedRpcError, RpcByteChunk, type RpcFrame } from "../rpc-frame.js";
+
+export const CODEC_CONTROL_BYTES = 256 * 1024;
+export const CODEC_CREDIT_BYTES = 64 * 1024;
+
+function validateChunkBytes(bytes: number): void {
+  if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > CODEC_CREDIT_BYTES) {
+    throw new IsolatedRpcError("invalid");
+  }
+}
+
+function validatePayload(frame: RpcFrame): void {
+  if ("payload" in frame && frame.payload instanceof RpcByteChunk) {
+    validateChunkBytes(frame.payload.bytes.byteLength);
+  }
+}
+
+/** Enforce the codec envelope limits while encoding the RPC body once. */
+export function encodeCodecFrame(frame: RpcFrame, remainingBytes = CODEC_CONTROL_BYTES): Buffer {
+  validatePayload(frame);
+  return encodeFrame(frame, CODEC_CONTROL_BYTES, remainingBytes);
+}
+
+/** Consume the length from the RPC header alongside the already-decoded frame. */
+export function validateCodecFrame(frame: RpcFrame, bodyBytes: number): void {
+  if (!Number.isSafeInteger(bodyBytes) || bodyBytes < 1 || bodyBytes > CODEC_CONTROL_BYTES) {
+    throw new IsolatedRpcError("invalid");
+  }
+  validatePayload(frame);
+}
+
+/** Byte accounting for one direction of a codec stream. */
+export class CodecCreditWindow {
+  private available = 0;
+
+  constructor(private remaining: number) {
+    if (!Number.isSafeInteger(remaining) || remaining < 0) throw new IsolatedRpcError("invalid");
+  }
+
+  grant(bytes: number): void {
+    if (!Number.isSafeInteger(bytes) || bytes < 1) throw new IsolatedRpcError("invalid");
+    if (bytes > this.remaining - this.available) throw new IsolatedRpcError("overloaded");
+    this.available += bytes;
+  }
+
+  consume(bytes: number): void {
+    validateChunkBytes(bytes);
+    if (bytes > this.available) throw new IsolatedRpcError("overloaded");
+    this.available -= bytes;
+    this.remaining -= bytes;
+  }
+}
