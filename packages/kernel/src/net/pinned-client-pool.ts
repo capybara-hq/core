@@ -245,7 +245,7 @@ const abandonedBodies = new FinalizationRegistry<() => void>((cancel) => cancel(
 class BodyCheckout {
   private readonly deadline: NodeJS.Timeout;
   private finished = false;
-  failure?: { reason: unknown };
+  private failure?: { reason: unknown };
 
   constructor(
     readonly reader: ReadableStreamDefaultReader<Uint8Array>,
@@ -266,6 +266,10 @@ class BodyCheckout {
   private fail(reason: unknown) {
     this.failure = { reason };
     void this.cancel(reason).catch(() => {});
+  }
+
+  assertReadable() {
+    if (this.failure) throw this.failure.reason;
   }
 
   watch(body: ReadableStream<Uint8Array>) {
@@ -303,9 +307,9 @@ function trackBody(
     {
       async pull(controller) {
         try {
-          if (checkout.failure) throw checkout.failure.reason;
+          checkout.assertReadable();
           const { done, value } = await reader.read();
-          if (checkout.failure) throw checkout.failure.reason;
+          checkout.assertReadable();
           if (done) {
             controller.close();
             checkout.finish();
