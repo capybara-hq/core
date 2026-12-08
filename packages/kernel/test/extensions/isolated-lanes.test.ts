@@ -461,7 +461,11 @@ it("pauses unconfirmed removals while no lane supervisor is live and resumes wit
 
 it("bounds one org queue across roles and rotates admission across organizations", async () => {
   const lanes = supervisor(
-    new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, servingLanes: 4 })),
+    new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      servingLanes: 4,
+      maxQueuedPerLane: 4,
+    })),
   );
   await lanes.register();
   const ready = gate();
@@ -505,6 +509,95 @@ it("bounds one org queue across roles and rotates admission across organizations
   }
 });
 
+it("caps unidentified serving work and refuses scheduling identity supplied by the child", async () => {
+  const quota = new IsolatedExtensionQuota(() => ({
+    ...STANDARD_CAPACITY,
+    callsPerLane: 16,
+    maxQueuedPerLane: 32,
+  }));
+  const lanes = supervisor(quota);
+  await lanes.register();
+  const full = gate();
+  const release = gate();
+  let entered = 0;
+  let verified = 0;
+  const forged = { principal: "victim", conversation: "other", connection: "inbound" };
+  handleInvocation = async (_method, payload) => {
+    const { invocation, args } = payload as Request;
+    if (args[0] === "member") return args[0];
+    const lane = created.find((candidate) => candidate.org === "a");
+    if (!lane) throw new Error("Expected serving lane");
+    entered++;
+    await expect(
+      lane.peer.call("broker.scope", { invocation, args: [], ...forged }),
+    ).rejects.toMatchObject({ code: "refused" });
+    if (++verified === 8) full.resolve();
+    await release.promise;
+    return "service";
+  };
+  const active = Array.from({ length: 8 }, () => lanes.invoke("run", [forged], org("a")));
+  await full.promise;
+  try {
+    const pending = lanes.invoke("run", [forged], org("a"));
+    active.push(pending);
+    await expect(
+      lanes.invoke("run", ["member"], {
+        ...org("a"),
+        admission: { accountId: "real-member", conversationId: "real-thread" },
+      }),
+    ).resolves.toBe("member");
+    expect(entered).toBe(8);
+  } finally {
+    release.resolve();
+    await Promise.allSettled(active);
+  }
+});
+
+it.each(["revoke", "shutdown"] as const)(
+  "cleans up a principal's queued calls on %s across overlapping revisions",
+  async (action) => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const quota = new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      maxUnaryPerPrincipal: 1,
+    }));
+    const old = supervisor(quota, "old");
+    const current = supervisor(quota, "current");
+    await old.register();
+    await current.register();
+    const entered = gate();
+    const release = gate();
+    let executions = 0;
+    handleInvocation = async () => {
+      if (++executions === 1) {
+        entered.resolve();
+        await release.promise;
+      }
+      return "ran";
+    };
+    const scope = { ...org("a"), admission: { accountId: "same" } };
+    const first = old.invoke("run", [], scope);
+    await entered.promise;
+    const queued = current.invoke("run", [], scope);
+    const rejected = expect(queued).rejects.toMatchObject({
+      code: action === "revoke" ? "refused" : "closed",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(executions).toBe(1);
+    expect(quota.admission.size).toBe(1);
+    if (action === "revoke") current.revokeOrg("a");
+    else await current.close();
+    await rejected;
+    expect(quota.admission.size).toBe(0);
+    release.resolve();
+    await first;
+    await expect(old.invoke("run", [], scope)).resolves.toBe("ran");
+    await old.close();
+    await current.close();
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
 it("admits eight simultaneous calls to a warm lane without consuming its queue", async () => {
   const lanes = supervisor();
   await lanes.register();
@@ -521,13 +614,18 @@ it.each([
   const entered = gate();
   const release = gate();
   let active = 0;
-  const lanes = supervisor(undefined, undefined, undefined, async (_method, _args, scope) => {
-    if (scope.mode === "setupCheck") return "checked";
-    if (++active > 32) return "unexpected callback";
-    if (active === 32) entered.resolve();
-    await release.promise;
-    return scope.orgId;
-  });
+  const lanes = supervisor(
+    new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, servingLanes: 5 })),
+    undefined,
+    undefined,
+    async (_method, _args, scope) => {
+      if (scope.mode === "setupCheck") return "checked";
+      if (++active > 32) return "unexpected callback";
+      if (active === 32) entered.resolve();
+      await release.promise;
+      return scope.orgId;
+    },
+  );
   await lanes.register();
   const orgIds = ["a", "b", "c", "d"];
   for (const orgId of orgIds) await lanes.invoke("run", ["warm"], org(orgId));
@@ -547,7 +645,7 @@ it.each([
         lanes.invoke("setup.check:probe", ["setup"], { mode, orgId: "setup" }),
       ).resolves.toBe("checked");
     } else {
-      await expect(lanes.invoke("run", ["a"], org("a"))).rejects.toMatchObject({
+      await expect(lanes.invoke("run", ["e"], org("e"))).rejects.toMatchObject({
         code: "overloaded",
       });
     }
@@ -904,6 +1002,7 @@ it("revokes a gate while its serving lane is initializing", async () => {
 });
 
 it("shares a bounded preflight budget across organizations and releases reservations once", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const quota = new IsolatedExtensionQuota(() => ({
     ...STANDARD_CAPACITY,
     servingLanes: 4,
@@ -922,9 +1021,15 @@ it("shares a bounded preflight budget across organizations and releases reservat
     expect(() => quota.admitPreflight("e")).toThrow(
       expect.objectContaining({ code: "overloaded" }),
     );
-    await expect(lanes.invoke("run", ["full"], org("e"))).rejects.toMatchObject({
+    const rejected = expect(
+      lanes.invoke("run", ["full"], { ...org("e"), deadlineAt: performance.now() + 20 }),
+    ).rejects.toMatchObject({
       code: "overloaded",
+      reason: "deadline",
+      retryAfterMs: expect.any(Number),
     });
+    await vi.advanceTimersByTimeAsync(20);
+    await rejected;
 
     held[0]?.();
     held[0]?.();
@@ -1333,7 +1438,13 @@ describe("lane groups and classes", () => {
       await release.promise;
     };
     const calls = Promise.all(
-      Array.from({ length: 40 }, () => lanes.invoke("run", [], { ...org("a"), work: "stream" })),
+      Array.from({ length: 40 }, (_, index) =>
+        lanes.invoke("run", [], {
+          ...org("a"),
+          work: "stream",
+          admission: { accountId: `member-${index}` },
+        }),
+      ),
     );
     try {
       await Promise.race([entered.promise, calls]);

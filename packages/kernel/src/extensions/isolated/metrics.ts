@@ -91,6 +91,7 @@ const SECONDS_BUCKETS = [
 
 interface Instruments {
   queue: Histogram;
+  principalDeferrals: Counter;
   overhead: Histogram;
   laneStarts: Counter;
   startSeconds: Histogram;
@@ -113,6 +114,11 @@ function create(meter: Meter): Instruments {
     queue: meter.createHistogram("capybara.isolation.queue_seconds", {
       ...seconds,
       description: "Time an isolated call waited for a serving lane, by fairness level",
+    }),
+    principalDeferrals: meter.createCounter("capybara.isolation.principal_deferrals", {
+      unit: "{call}",
+      description:
+        "Isolated calls that waited because their principal reached its reservation limit",
     }),
     overhead: meter.createHistogram("capybara.isolation.call_overhead_seconds", {
       ...seconds,
@@ -383,6 +389,10 @@ export class IsolationObserver {
 
   queued(call: CallLabels, seconds: number): void {
     instruments().queue.record(seconds, { ...this.labels(call), fairness_level: "org" });
+  }
+
+  principalDeferred(call: CallLabels): void {
+    instruments().principalDeferrals.add(1, this.labels(call));
   }
 
   overhead(call: CallLabels, seconds: number, cold: boolean): void {

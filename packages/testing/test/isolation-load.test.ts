@@ -9,6 +9,7 @@ import {
   type HostSnapshot,
   hostMetricsReport,
   type MetricPoint,
+  principalDeferrals,
 } from "../src/isolation-load/host-metrics.js";
 import {
   orgLoad,
@@ -234,6 +235,7 @@ function snapshot(at: number, n: number, busy: number): HostSnapshot {
         value: n,
       },
       { name: "capybara.isolation.cold_wait", attributes: labels(), value: n },
+      { name: "capybara.isolation.principal_deferrals", attributes: labels(), value: n * 2 },
       {
         name: "capybara.isolation.rejections",
         attributes: labels({ reason: "preflight_limit" }),
@@ -508,6 +510,8 @@ describe("isolated host metrics (task 1.2c)", () => {
     const host = hostMetricsReport(snapshots, { start: 1_000, end: 10_000 });
     // Differences between the snapshots at 1 s and 9 s: n goes from 2 to 12.
     expect(host?.queue).toEqual({ count: 100, mean: 2, p50: 1, p95: 10, p99: 10 });
+    expect(principalDeferrals(snapshots, { start: 5_000, end: 10_000 }, plugin)).toBe(14);
+    expect(principalDeferrals(snapshots, { start: 10_000, end: 12_000 }, plugin)).toBeNull();
     expect(host?.overhead.warm.count).toBe(100);
     // Lane starts count from the arm's first snapshot (warm-up): n goes from 1 to 12.
     expect(host?.laneStarts).toMatchObject({ total: 11, byReason: { demand: 11 } });

@@ -86,14 +86,42 @@ export const CAPACITY_FIELDS = {
     hot: true,
     description:
       "Calls of one isolated extension that may wait for a lane per replica; beyond it a call is rejected as overloaded",
-    presets: { dev: 32, standard: 32, large: 128 },
+    presets: { dev: 64, standard: 1_024, large: 2_048 },
   },
   maxQueuedPerLane: {
     min: 1,
     max: 4_096,
     hot: true,
     description: "Calls that may wait for one revision, mode and org group per replica",
-    presets: { dev: 4, standard: 4, large: 8 },
+    presets: { dev: 256, standard: 256, large: 256 },
+  },
+  maxQueuedPerOrg: {
+    min: 1,
+    max: 4_096,
+    hot: true,
+    description: "Calls of one org that may wait per isolated extension and replica",
+    presets: { dev: 256, standard: 256, large: 256 },
+  },
+  maxQueuedPerPrincipal: {
+    min: 1,
+    max: 4_096,
+    hot: true,
+    description: "Calls of one principal that may wait per isolated extension and replica",
+    presets: { dev: 32, standard: 32, large: 32 },
+  },
+  maxUnaryPerPrincipal: {
+    min: 1,
+    max: 1_024,
+    hot: true,
+    description: "Unary calls reserved by one principal per isolated extension and replica",
+    presets: { dev: 8, standard: 8, large: 8 },
+  },
+  maxStreamsPerPrincipal: {
+    min: 1,
+    max: 4_096,
+    hot: true,
+    description: "Streams reserved by one principal per isolated extension and replica",
+    presets: { dev: 16, standard: 16, large: 16 },
   },
   maxQueueWaitMs: {
     min: 100,
@@ -101,7 +129,7 @@ export const CAPACITY_FIELDS = {
     hot: true,
     description:
       "Milliseconds a call waits for a serving lane before it is rejected as overloaded (also the lane initialize timeout)",
-    presets: { dev: 15_000, standard: 15_000, large: 15_000 },
+    presets: { dev: 10_000, standard: 10_000, large: 10_000 },
   },
   preflightsPerOrg: {
     min: 1,

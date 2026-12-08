@@ -7,6 +7,13 @@ import type { CodecInvocation, CodecScope } from "./codecs/index.js";
 import type { CredentialConfig } from "./credential-broker.js";
 import { ISOLATED_CALL_TIMEOUT_MS, IsolatedLaneConfig, remainingCallMs } from "./lane-config.js";
 import {
+  type AdmissionIdentity,
+  FairQueue,
+  type FairRequest,
+  fairnessKey,
+  type OrgAdmissionPolicy,
+} from "./fair-queue.js";
+import {
   LaneGroup,
   type LaneReservationState,
   laneClassOf,
@@ -64,6 +71,11 @@ export interface Invocation {
   role?: ServingRole;
   /** Kernel-selected reservation type. Invocations without an explicit type are unary. */
   work?: WorkKind;
+  /** Scheduling metadata supplied only by the kernel dispatcher. */
+  admission?: AdmissionIdentity | undefined;
+  /** Absolute deadline on the kernel's performance clock. */
+  deadlineAt?: number | undefined;
+  orgAdmissionPolicy?: OrgAdmissionPolicy | undefined;
   config?: unknown;
   signal?: AbortSignal | undefined;
   /** Absolute cutoff from the trusted codec adapter, on the performance.now() clock. */
@@ -218,10 +230,15 @@ class SharedIngress {
 export class IsolatedRejection extends IsolatedRpcError {
   declare readonly reason: RejectionReason;
 
-  constructor(reason: RejectionReason) {
+  declare readonly retryAfterMs: number;
+
+  constructor(reason: RejectionReason, retryAfterMs = 100) {
     super("overloaded");
     // Not enumerable: the error still compares equal to a plain `overloaded` error.
-    Object.defineProperty(this, "reason", { value: reason });
+    Object.defineProperties(this, {
+      reason: { value: reason },
+      retryAfterMs: { value: Math.max(1, Math.min(60_000, Math.ceil(retryAfterMs))) },
+    });
   }
 }
 
@@ -236,6 +253,7 @@ function startBudget(rate: number): StartBudget {
 }
 
 export class IsolatedExtensionQuota {
+  readonly admission = new FairQueue();
   private readonly processes = { serving: 0, registration: 0, setupCheck: 0 };
   private readonly calls = { unary: 0, stream: 0 };
   private servingCallbacks = 0;
@@ -345,9 +363,13 @@ export class IsolatedExtensionQuota {
     return due === undefined ? Infinity : Math.max(now + 1, due);
   }
 
-  call(work: WorkKind = "unary", laneClass: ServingLaneClass = "standard"): () => void {
+  hasCall(work: WorkKind, laneClass: ServingLaneClass): boolean {
     const limits = this.limits();
-    if (this.calls[work] >= limits.servingLanes * laneSlots(limits, laneClass)[work]) {
+    return this.calls[work] < limits.servingLanes * laneSlots(limits, laneClass)[work];
+  }
+
+  call(work: WorkKind = "unary", laneClass: ServingLaneClass = "standard"): () => void {
+    if (!this.hasCall(work, laneClass)) {
       throw new IsolatedRejection("call_limit");
     }
     this.calls[work]++;
@@ -356,6 +378,9 @@ export class IsolatedExtensionQuota {
       if (!held) return;
       held = false;
       this.calls[work]--;
+      if (this.admission.size > 0) {
+        for (const listener of this.available) listener();
+      }
     };
   }
 
@@ -389,8 +414,12 @@ export class IsolatedExtensionQuota {
     };
   }
 
+  backoffRemaining(revision: string): number {
+    return Math.max(0, (this.crashes.get(revision)?.until ?? 0) - performance.now());
+  }
+
   inBackoff(revision: string): boolean {
-    return (this.crashes.get(revision)?.until ?? 0) > performance.now();
+    return this.backoffRemaining(revision) > 0;
   }
 
   crashed(revision: string): number {
@@ -452,11 +481,18 @@ interface ServingLane extends LaneProcess, LaneReservationState {
   busySince?: number | undefined;
 }
 
+type ServingReservation = { slot: ServingLane; release(): void };
+
 interface Admission {
-  role: ServingRole;
+  request: FairRequest;
+  signal: AbortSignal;
+  deadline: number;
+  labels: CallLabels;
+  removeFair(): void;
+  principalDeferred: boolean;
   work: WorkKind;
   queuedAt: number;
-  resolve(lane: ServingLane): void;
+  resolve(reservation: ServingReservation): void;
   reject(error: IsolatedRpcError): void;
   cleanup(): void;
 }
@@ -531,11 +567,9 @@ export class IsolatedLanes {
   private readonly shutdown = new AbortController();
   private readonly lifetime: AbortSignal;
   private readonly groups = new Map<string, ServingGroup>();
-  private readonly waiting = new Set<ServingGroup>();
   private readonly waitingControl: ControlAdmission[] = [];
   private readonly controls = new Set<ControlProcess>();
   private readonly laneClass: ServingLaneClass;
-  private waitingCount = 0;
   private scheduled = false;
   private sequence = 0;
   private expected: string | undefined;
@@ -599,9 +633,13 @@ export class IsolatedLanes {
     return { laneClass: this.laneClass, mode, role, orgId };
   }
 
-  private reject(labels: CallLabels, reason: RejectionReason): IsolatedRejection {
+  private reject(
+    labels: CallLabels,
+    reason: RejectionReason,
+    retryAfterMs = Math.max(100, this.limits.scaleUpQueueMs),
+  ): IsolatedRejection {
     this.options.observer?.rejected(labels, reason);
-    return new IsolatedRejection(reason);
+    return new IsolatedRejection(reason, retryAfterMs);
   }
 
   /** Books the busy time of a lane whose calls just ended, or of every busy lane at a flush. */
@@ -649,13 +687,10 @@ export class IsolatedLanes {
         : this.servingLabels(scope.mode, scope.role ?? "none", scope.orgId);
     const work = scope.work ?? "unary";
     let release: (() => void) | undefined;
-    try {
-      release =
-        scope.mode === "setupCheck" ? undefined : this.options.quota.call(work, this.laneClass);
-    } catch (error) {
-      if (error instanceof IsolatedRejection) observer?.rejected(labels, error.reason);
-      throw error;
-    }
+    const deadline = Math.min(
+      performance.now() + this.limits.maxQueueWaitMs,
+      scope.deadlineAt ?? Infinity,
+    );
 
     let serving: ServingLane | undefined;
     let lane: Lane | undefined;
@@ -687,13 +722,19 @@ export class IsolatedLanes {
           throw new IsolatedRpcError("refused");
         }
         const queuedAt = performance.now();
-        serving = await this.admit(mode, orgId, role, work, callSignal);
+        const reserved = await this.admit(mode, orgId, role, work, callSignal, deadline, scope);
+        serving = reserved.slot;
+        release = reserved.release;
         observer?.queued(labels, (performance.now() - queuedAt) / 1000);
-        if (!serving.lane) {
+        if (serving.stop.signal.aborted) throw new IsolatedRpcError("refused");
+        if (performance.now() >= deadline) throw this.reject(labels, "deadline");
+        if (serving.lane) {
+          lane = serving.lane;
+        } else {
           observer?.coldWait(labels);
           cold = true;
+          lane = await this.waitForServingLane(serving, labels, deadline, callSignal);
         }
-        lane = await waitForLane(serving.opening, callSignal);
       }
       remainingCallMs(deadlineAt);
       const bound: BoundInvocation = Object.freeze({
@@ -789,46 +830,75 @@ export class IsolatedLanes {
       : dispatch();
   }
 
+  private async waitForServingLane(
+    slot: ServingLane,
+    labels: CallLabels,
+    deadline: number,
+    signal: AbortSignal,
+  ): Promise<Lane> {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw this.reject(labels, "deadline");
+    const expiry = new AbortController();
+    const timer = setTimeout(() => expiry.abort(), Math.ceil(remaining));
+    timer.unref();
+    try {
+      const lane = await waitForLane(slot.opening, AbortSignal.any([signal, expiry.signal]));
+      if (performance.now() >= deadline) throw this.reject(labels, "deadline");
+      return lane;
+    } catch (error) {
+      if (expiry.signal.aborted && !signal.aborted) throw this.reject(labels, "deadline");
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private admit(
     mode: ServingMode,
     orgId: string | undefined,
     role: ServingRole,
     work: WorkKind,
     signal: AbortSignal,
-  ): Promise<ServingLane> {
+    deadline: number,
+    scope: Invocation,
+  ): Promise<ServingReservation> {
     if (signal.aborted) return Promise.reject(new IsolatedRpcError("cancelled"));
+    const labels = this.servingLabels(mode, role, orgId);
+    if (deadline <= performance.now()) return Promise.reject(this.reject(labels, "deadline"));
     const key = JSON.stringify([this.options.revision, mode, orgId]);
     let group = this.groups.get(key);
-    if (group && this.waitingCount === 0) {
+    const fair = this.options.quota.admission;
+    const identity = {
+      ...fairnessKey(orgId, scope.admission),
+      work,
+      policy: scope.orgAdmissionPolicy,
+    };
+    if (group && fair.size === 0 && !this.blocked(identity)) {
       const warm = this.availableSlot(group, work, true);
       if (warm) {
-        this.claim(warm, work);
+        const reservation = this.claim(warm, identity);
         this.schedule();
-        return Promise.resolve(warm);
+        return Promise.resolve(reservation);
       }
     }
     const limits = this.limits;
-    const labels = this.servingLabels(mode, role, orgId);
-    if (
-      this.waitingCount >= limits.maxQueued ||
-      (group?.waiting.length ?? 0) >= limits.maxQueuedPerLane
-    ) {
+    if (fair.isFull(identity, limits) || (group?.waiting.length ?? 0) >= limits.maxQueuedPerLane) {
       return Promise.reject(this.reject(labels, "queue_full"));
     }
     if (!group) {
       group = new LaneGroup(key, mode, orgId);
       this.groups.set(key, group);
     }
-    return this.enqueue(group, role, work, signal, labels);
+    return this.enqueue(group, signal, labels, deadline, identity);
   }
 
   private enqueue(
     group: ServingGroup,
-    role: ServingRole,
-    work: WorkKind,
     signal: AbortSignal,
     labels: CallLabels,
-  ): Promise<ServingLane> {
+    deadline: number,
+    identity: Omit<FairRequest, "admit">,
+  ): Promise<ServingReservation> {
     return new Promise((resolve, reject) => {
       const remove = (error: IsolatedRpcError) => {
         this.remove(group, admission);
@@ -838,12 +908,21 @@ export class IsolatedLanes {
       const abort = () => remove(new IsolatedRpcError("cancelled"));
       const timer = setTimeout(
         () => remove(this.reject(labels, "deadline")),
-        this.limits.maxQueueWaitMs,
+        Math.max(1, Math.ceil(deadline - performance.now())),
       );
       timer.unref();
+      const request: FairRequest = {
+        ...identity,
+        admit: () => this.tryAdmission(group, admission),
+      };
       const admission: Admission = {
-        role,
-        work,
+        request,
+        signal,
+        deadline,
+        labels,
+        principalDeferred: false,
+        removeFair: this.options.quota.admission.add(request),
+        work: identity.work,
         queuedAt: performance.now(),
         resolve,
         reject,
@@ -853,21 +932,15 @@ export class IsolatedLanes {
         },
       };
       group.waiting.push(admission);
-      this.waiting.add(group);
-      this.waitingCount++;
       signal.addEventListener("abort", abort, { once: true });
       this.schedule();
     });
   }
 
-  private remove(group: ServingGroup, admission: Admission, rotate = false): void {
-    const index = group.waiting.indexOf(admission);
-    if (index < 0) return;
-    group.waiting.splice(index, 1);
-    this.waitingCount--;
+  private remove(group: ServingGroup, admission: Admission, admitted = false): void {
+    if (!group.remove(admission)) return;
+    if (!admitted) admission.removeFair();
     admission.cleanup();
-    if (rotate || group.waiting.length === 0) this.waiting.delete(group);
-    if (rotate && group.waiting.length > 0) this.waiting.add(group);
     this.forgetEmptyGroup(group);
   }
 
@@ -888,35 +961,52 @@ export class IsolatedLanes {
       this.scheduled = false;
       if (this.lifetime.aborted) return;
       this.admitControl();
-      while (this.admitNext()) {
-        // Each admission advances the round robin by one group.
+      while (this.options.quota.admission.admitNext()) {
+        // Every reservation consumes its organization's scheduling credit.
       }
       this.reconcile();
     });
   }
 
-  private admitNext(): boolean {
-    for (const group of this.waiting) {
-      // Unary and stream reservations are independent. Preserve FIFO within each kind.
-      const attempted = new Set<WorkKind>();
-      for (const admission of group.waiting) {
-        if (attempted.has(admission.work)) continue;
-        attempted.add(admission.work);
-        if (this.tryAdmission(group, admission)) return true;
-      }
-    }
-    return false;
+  private blocked(
+    request: Omit<FairRequest, "admit">,
+  ): "principal" | "org" | "capacity" | undefined {
+    const { quota } = this.options;
+    const limits = this.limits;
+    return (
+      quota.admission.blockedBy(
+        request,
+        limits,
+        limits.servingLanes * laneSlots(limits, this.laneClass)[request.work],
+      ) ?? (quota.hasCall(request.work, this.laneClass) ? undefined : "capacity")
+    );
   }
 
   private tryAdmission(group: ServingGroup, admission: Admission): boolean {
+    if (admission.signal.aborted || performance.now() >= admission.deadline) {
+      this.remove(group, admission);
+      admission.reject(
+        admission.signal.aborted
+          ? new IsolatedRpcError("cancelled")
+          : this.reject(admission.labels, "deadline"),
+      );
+      return false;
+    }
+    const blocked = this.blocked(admission.request);
+    if (blocked) {
+      if (blocked === "principal" && !admission.principalDeferred) {
+        admission.principalDeferred = true;
+        this.options.observer?.principalDeferred(admission.labels);
+      }
+      return false;
+    }
     let slot = this.availableSlot(group, admission.work, true);
     if (!slot) {
-      if (this.options.quota.inBackoff(this.options.revision)) {
-        this.remove(group, admission, true);
-        admission.reject(
-          this.reject(this.servingLabels(group.mode, admission.role, group.orgId), "crash_backoff"),
-        );
-        return true;
+      const backoff = this.options.quota.backoffRemaining(this.options.revision);
+      if (backoff > 0) {
+        this.remove(group, admission);
+        admission.reject(this.reject(admission.labels, "crash_backoff", backoff));
+        return false;
       }
       // A pending lane can already reserve its slots. Only start a new one once those
       // slots are committed, even if the pending lane has taken a while to initialize.
@@ -927,9 +1017,10 @@ export class IsolatedLanes {
       }
     }
     if (!slot) return false;
-    this.claim(slot, admission.work);
+    const reservation = this.claim(slot, admission.request);
     this.remove(group, admission, true);
-    admission.resolve(slot);
+    admission.resolve(reservation);
+    this.schedule();
     return true;
   }
 
@@ -949,10 +1040,20 @@ export class IsolatedLanes {
     return slot.calls.unary + slot.calls.stream;
   }
 
-  private claim(slot: ServingLane, work: WorkKind): void {
+  private claim(slot: ServingLane, request: Omit<FairRequest, "admit">): ServingReservation {
+    const { quota } = this.options;
+    const releaseCall = quota.call(request.work, this.laneClass);
+    const releaseFair = quota.admission.reserve(request);
     if (this.callsOn(slot) === 0) slot.busySince = performance.now();
-    slot.calls[work]++;
+    slot.calls[request.work]++;
     slot.lastUsed = ++this.sequence;
+    return {
+      slot,
+      release: () => {
+        releaseFair();
+        releaseCall();
+      },
+    };
   }
 
   private makeRoomFor(group: ServingGroup): void {
@@ -1474,7 +1575,7 @@ export class IsolatedLanes {
   }
 
   private rejectQueued(): void {
-    for (const group of this.waiting) {
+    for (const group of this.groups.values()) {
       for (const admission of [...group.waiting]) {
         this.remove(group, admission);
         admission.reject(new IsolatedRpcError("closed"));

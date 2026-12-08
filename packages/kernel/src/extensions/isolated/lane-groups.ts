@@ -46,6 +46,13 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
     readonly orgId: string | undefined,
   ) {}
 
+  remove(admission: Admission): boolean {
+    const index = this.waiting.indexOf(admission);
+    if (index === -1) return false;
+    this.waiting.splice(index, 1);
+    return true;
+  }
+
   private utilization(slots: readonly Slot[], capacity: Record<WorkKind, number>): number {
     if (slots.length === 0) return 0;
     let unary = 0;

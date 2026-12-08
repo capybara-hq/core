@@ -78,6 +78,7 @@
   "extensions/isolated-metrics.test.ts",
   "extensions/isolated-metrics-prometheus.test.ts",
   "extensions/isolated-lanes.test.ts",
+  "extensions/isolated-fair-queue.test.ts",
   "extensions/isolated-revision.test.ts",
   "extensions/isolated-rpc.test.ts",
   "extensions/isolated-sandbox.test.ts",
