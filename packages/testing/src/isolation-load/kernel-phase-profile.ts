@@ -19,7 +19,9 @@ export function kernelPhaseProfile(directory: string) {
   let connectCount = 0;
 
   const collectGc = (entries: PerformanceEntry[]) => {
-    for (const { startTime, duration, detail } of entries) {
+    for (const entry of entries) {
+      const { startTime, duration } = entry;
+      const { detail } = entry as PerformanceEntry & { detail: unknown };
       gcEntries.push({ startTime, duration, detail });
     }
   };
