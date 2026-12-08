@@ -532,6 +532,7 @@ type ServingReservation = {
 type QueueDeadline = { at: number; caller: boolean };
 
 interface Admission {
+  demand: ServingDemand | undefined;
   request: FairRequest;
   signal: AbortSignal;
   deadline: QueueDeadline;
@@ -667,23 +668,22 @@ export class IsolatedLanes {
   private getGroup(mode: ServingMode, orgId: string | undefined): ServingGroup {
     const key = JSON.stringify([this.options.revision, mode, orgId]);
     const existing = this.groups.get(key);
-    if (existing) {
-      if (this.options.demand && !existing.demand) {
-        existing.demand = new ServingDemand(performance.now());
-        existing.minWarm = this.configuredWarmFloor();
-      }
-      return existing;
-    }
+    if (existing) return existing;
     const group = new LaneGroup<ServingLane, Admission>(key, mode, orgId);
-    if (
-      this.options.demand &&
-      this.groups.size < this.limits.maxQueued + this.limits.servingLanes
-    ) {
-      group.demand = new ServingDemand(performance.now());
-      group.minWarm = this.configuredWarmFloor();
-    }
+    this.startDemandHistory(group);
     this.groups.set(key, group);
     return group;
+  }
+
+  private startDemandHistory(group: ServingGroup): void {
+    if (
+      group.demand ||
+      !this.options.demand ||
+      this.groups.size >= this.limits.maxQueued + this.limits.servingLanes
+    )
+      return;
+    group.demand = new ServingDemand(performance.now());
+    group.minWarm = this.configuredWarmFloor();
   }
 
   warmTargets(): WarmLaneTarget[] {
@@ -1111,7 +1111,9 @@ export class IsolatedLanes {
         ...identity,
         admit: () => this.tryAdmission(group, admission),
       };
+      this.startDemandHistory(group);
       const admission: Admission = {
+        demand: group.demand,
         request,
         signal,
         deadline,
@@ -1129,7 +1131,7 @@ export class IsolatedLanes {
         },
       };
       group.waiting.push(admission);
-      group.demand?.change(admission.work, 1, performance.now());
+      admission.demand?.change(admission.work, 1, performance.now());
       // A warm arrival can run the next fair turn immediately. Older eligible
       // work still has its place, and a same-turn reservation needs no timer.
       if (warm && !this.blocked(identity)) this.options.quota.admission.admitNext();
@@ -1146,7 +1148,7 @@ export class IsolatedLanes {
 
   private remove(group: ServingGroup, admission: Admission, admitted = false): void {
     if (!group.remove(admission)) return;
-    group.demand?.change(admission.work, -1, performance.now());
+    admission.demand?.change(admission.work, -1, performance.now());
     if (!admitted) admission.removeFair();
     admission.cleanup();
     this.forgetEmptyGroup(group);
@@ -1270,7 +1272,10 @@ export class IsolatedLanes {
     const releaseFair = quota.admission.reserve(request);
     if (this.callsOn(slot) === 0) slot.busySince = performance.now();
     slot.calls[request.work]++;
-    group.demand?.change(request.work, 1, performance.now());
+    this.startDemandHistory(group);
+    // A revoked group may begin a new sample history before its old calls finish.
+    const demand = group.demand;
+    demand?.change(request.work, 1, performance.now());
     slot.lastUsed = ++this.sequence;
     return {
       slot,
@@ -1279,7 +1284,7 @@ export class IsolatedLanes {
         diagnostic: this.servingDiagnostic(slot, request),
       }),
       release: () => {
-        group.demand?.change(request.work, -1, performance.now());
+        demand?.change(request.work, -1, performance.now());
         releaseFair();
         releaseCall();
       },
