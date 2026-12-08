@@ -35,6 +35,7 @@ import {
 import {
   createRpcBudget,
   IsolatedRpcError,
+  type IsolatedRpcErrorCode,
   IsolatedRpcPeer,
   type RpcBudget,
   RpcByteChunk,
@@ -105,6 +106,8 @@ export interface IsolatedLaneOptions {
    */
   onCrash?: ((retryAfterMs: number, cause: "exited" | "start_failed") => void) | undefined;
   cleanupFault: () => void;
+  /** Report a typed RPC error whose caller-facing result became a deadline error. */
+  onMaskedInvokeError?: (code: IsolatedRpcErrorCode) => void;
   /**
    * A lane failed to start outside capacity or cancellation. Diagnostics carry a fixed RPC
    * category or allowlisted PID 1 observations.
@@ -712,7 +715,20 @@ export class IsolatedLanes {
         },
       );
     } catch (error) {
-      if (scope.deadline !== undefined) remainingCallMs(deadlineAt);
+      if (scope.deadline !== undefined) {
+        try {
+          remainingCallMs(deadlineAt);
+        } catch (deadlineError) {
+          if (error instanceof IsolatedRpcError && error.code !== "deadline") {
+            try {
+              this.options.onMaskedInvokeError?.(error.code);
+            } catch {
+              // Diagnostics must preserve the caller's deadline result.
+            }
+          }
+          throw deadlineError;
+        }
+      }
       throw error;
     } finally {
       controller.abort();

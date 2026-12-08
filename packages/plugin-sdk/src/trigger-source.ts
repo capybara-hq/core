@@ -32,7 +32,10 @@ export interface TriggerSource {
   events(): TriggerEventDeclaration[];
   /** Of `accountIds`, the accounts that may see `subject`. */
   visible(args: TriggerVisibilityRequest): Promise<string[]>;
-  /** A link a person can open for the subject, or null. */
+  /**
+   * A link a person can open for the subject, or null. Return a root-relative path in this extension's
+   * own `/p/<plugin>` namespace, at most 2 KiB in UTF-8. External URLs are outside this contract.
+   */
   subjectLink?(args: { orgId: string; subject: TriggerSubject }): Promise<string | null>;
 }
 
