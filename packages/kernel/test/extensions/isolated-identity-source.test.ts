@@ -253,6 +253,29 @@ it("requires HTTPS issuers and omits an unsafe avatar from verified claims", asy
   expect(identity).not.toHaveProperty("avatarUrl");
 });
 
+it("maps collision-resistant URI claim names from verified claims", async () => {
+  const slack = {
+    ...policy,
+    verification: { ...policy.verification, requiredClaims: ["https://slack.com/team_id"] },
+    mapping: {
+      ...policy.mapping,
+      subject: "https://slack.com/user_id",
+      tenant: { kind: "claim" as const, field: "https://slack.com/team_id" },
+    },
+  };
+  expect(identityPolicySchema.safeParse(slack).success).toBe(true);
+  const { exchange } = await source(
+    await sign({ "https://slack.com/team_id": "T123", "https://slack.com/user_id": "U1" }),
+    slack,
+  );
+  const { identity } = await exchange.run(new AbortController().signal);
+  expect(identity).toMatchObject({ source: "fixture:T123", tenantId: "T123", externalId: "U1" });
+  const missing = await source(await sign({ "https://slack.com/user_id": "U1" }), slack);
+  await expect(missing.exchange.run(new AbortController().signal)).rejects.toMatchObject({
+    code: "refused",
+  });
+});
+
 it("caps the JWKS cache lifetime and respects origin cache directives and key rotation", async () => {
   const clock = vi.spyOn(performance, "now").mockReturnValue(1_000);
   const jwks = new IdentityJwks();
