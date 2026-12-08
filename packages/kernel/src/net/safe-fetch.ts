@@ -201,30 +201,42 @@ export async function safeFetch(
   policy: NetPolicy,
   opts: SafeFetchOptions = {},
 ): Promise<Response> {
-  const retry = opts.retry;
-  if (retry === undefined) return safeFetchOnce(url, init, policy, opts);
+  return retryTransient(() => safeFetchOnce(url, init, policy, opts), init.signal, opts.retry);
+}
+
+/**
+ * {@link SafeFetchOptions.retry} around one fully checked attempt: every attempt runs the URL,
+ * DNS, address, proxy and redirect checks again. A retryable response's body is cancelled (which
+ * releases a pooled checkout) before the backoff; `signal` cuts the backoff short.
+ */
+export async function retryTransient(
+  attempt: () => Promise<Response>,
+  signal: AbortSignal,
+  retry: SafeFetchOptions["retry"],
+): Promise<Response> {
+  if (retry === undefined) return attempt();
   const attempts = Math.max(1, retry.attempts ?? RETRY_ATTEMPTS);
   const base = retry.backoffMs ?? RETRY_BACKOFF_MS;
-  for (let attempt = 1; ; attempt++) {
+  for (let n = 1; ; n++) {
     let res: Response | undefined;
     let failure: unknown;
     try {
-      res = await safeFetchOnce(url, init, policy, opts);
+      res = await attempt();
     } catch (e) {
       failure = e;
     }
     const transient =
       res !== undefined
         ? RETRY_STATUSES.has(res.status)
-        : !init.signal.aborted &&
+        : !signal.aborted &&
           !(failure instanceof NetDeniedError) &&
           !(failure instanceof NetBodyTooLargeError);
-    if (!transient || attempt >= attempts) {
+    if (!transient || n >= attempts) {
       if (res !== undefined) return res;
       throw failure;
     }
     await res?.body?.cancel().catch(() => {});
-    await retryDelay(base * 2 ** (attempt - 1), init.signal);
+    await retryDelay(base * 2 ** (n - 1), signal);
   }
 }
 
