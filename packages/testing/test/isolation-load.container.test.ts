@@ -488,15 +488,44 @@ describe.skipIf(isolationSkip !== null)(
           action === "warm" ? 2 : 1,
           original?.bytes,
         );
-        const set = globalThis.setTimeout;
+        const internals = replica.host as unknown as {
+          prewarmCutover: ExtensionHost["prewarmCutover"];
+          isolatedCutovers: ExtensionHost["isolatedCutovers"];
+          isolatedLanes: ExtensionHost["isolatedLanes"];
+          quota: ExtensionHost["quota"];
+        };
         let expire: (() => void) | undefined;
-        // Keep sockets and the epoch poll on real time. Drive only the cutover deadline.
-        const timer = vi
-          .spyOn(globalThis, "setTimeout")
-          .mockImplementation((callback, ms, ...args) => {
-            if (ms === 120_000) expire = () => callback(...args);
-            return set(callback, ms, ...args);
-          });
+        const prewarmCutover = internals.prewarmCutover.bind(replica.host);
+        const staging = vi.spyOn(internals, "prewarmCutover").mockImplementationOnce((...args) => {
+          // The host installs its deadline synchronously before the first await. Capture it
+          // here so an idle lane's wakeup at the same delay cannot stand in for that deadline.
+          const set = globalThis.setTimeout;
+          const timer = vi
+            .spyOn(globalThis, "setTimeout")
+            .mockImplementationOnce((callback, ms, ...timerArgs) => {
+              if (ms === 120_000) expire = () => callback(...timerArgs);
+              return set(callback, ms, ...timerArgs);
+            });
+          try {
+            return prewarmCutover(...args);
+          } finally {
+            timer.mockRestore();
+          }
+        });
+        let releaseCharge: (() => void) | undefined;
+        const quota = internals.quota.get(plugin);
+        const charge = quota?.process.bind(quota);
+        const holdQuota =
+          action === "timeout" && quota && charge
+            ? vi.spyOn(quota, "process").mockImplementation((kind, laneClass) => {
+                const lease = charge(kind, laneClass);
+                if (!lease || kind !== "serving") return lease;
+                // Keep the original process charge until the test releases it, even if the
+                // Engine finishes retiring the idle lane while the replacement is staging.
+                releaseCharge = lease.release;
+                return { ...lease, release: () => {} };
+              })
+            : undefined;
         try {
           const previous = replica.registry.current(plugin);
           if (!previous?.isolated) throw new Error("Expected an isolated connector");
@@ -522,6 +551,8 @@ describe.skipIf(isolationSkip !== null)(
             );
           const cutovers = await total("capybara.isolation.lane_starts", "cutover");
           const coldWaits = await total("capybara.isolation.cold_wait");
+          const fallbacks = "capybara.isolation.cutover_cold_fallbacks";
+          const previousFallbacks = action === "timeout" ? await total(fallbacks) : 0;
           if (action === "epoch" || action === "partial") {
             vi.spyOn(replica.host, "fenceRevocation").mockResolvedValue();
             vi.spyOn(replica.host, "revokeIsolatedInvocations").mockImplementation(() => {});
@@ -539,18 +570,28 @@ describe.skipIf(isolationSkip !== null)(
             return;
           }
 
-          await waitFor(async () => expire !== undefined, 10_000, "staged serving prewarm");
+          await waitFor(
+            async () => {
+              if (!expire || action !== "timeout") return expire !== undefined;
+              const candidate = internals.isolatedCutovers.get(plugin)?.candidate;
+              const lanes = candidate && internals.isolatedLanes.get(candidate);
+              // biome-ignore lint/complexity/useLiteralKeys: verify that the candidate is waiting on serving capacity.
+              return (lanes?.["warming"].size ?? 0) > 0;
+            },
+            10_000,
+            "staged serving prewarm",
+          );
           expect(replica.registry.current(plugin)).toBe(previous);
 
           if (action === "timeout") {
-            const fallbacks = "capybara.isolation.cutover_cold_fallbacks";
-            const before = await total(fallbacks);
+            expect(releaseCharge).toBeTypeOf("function");
+            expect(quota?.atCapacity("serving")).toBe(true);
             expect(expire).toBeTypeOf("function");
             expire?.();
             const next = await replacement;
             expect(replica.registry.current(plugin)).toBe(next);
             expect(next).not.toBe(previous);
-            expect(await total(fallbacks)).toBe(before + 1);
+            expect(await total(fallbacks)).toBe(previousFallbacks + 1);
             expect(
               replica.warnings.some((line) =>
                 line.includes("Isolated cutover reached its prewarm deadline"),
@@ -618,8 +659,13 @@ describe.skipIf(isolationSkip !== null)(
             "old connector lanes to close",
           );
         } finally {
-          timer.mockRestore();
-          await replica.close();
+          staging.mockRestore();
+          holdQuota?.mockRestore();
+          try {
+            await replica.close();
+          } finally {
+            releaseCharge?.();
+          }
         }
       } finally {
         await infra.stop();
