@@ -282,6 +282,14 @@ describe("syncExtraFromConfig", () => {
     expect(await view("config:acme")).toMatchObject({ name: "acme" });
     expect((await refresh("config:acme")).statusCode).toBe(200);
     expect(await view("config:acme")).toMatchObject({ name: "Acme Corp" });
+    // Its entries name the same source
+    const entries = await admin({
+      method: "GET",
+      url: "/api/v1/admin/marketplaces/entries?sourceId=config:acme",
+    });
+    expect(entries.json().items).toEqual([
+      expect.objectContaining({ name: "git-skills", sourceName: "Acme Corp" }),
+    ]);
     // The row keeps its config name: the key of the manifest entry and of its token
     const row = await db
       .selectFrom("marketplaces")
