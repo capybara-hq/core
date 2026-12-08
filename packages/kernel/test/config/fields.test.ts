@@ -34,6 +34,7 @@ describe("configFields", () => {
       "extensionHost.capacity.maxQueuedPerOrg",
       "extensionHost.capacity.maxQueuedPerPrincipal",
       "extensionHost.capacity.maxUnaryPerPrincipal",
+      "extensionHost.capacity.maxUnaryPerPrincipalLanePercent",
       "extensionHost.capacity.maxStreamsPerPrincipal",
       "extensionHost.capacity.maxQueueWaitMs",
       "extensionHost.capacity.preflightsPerOrg",
