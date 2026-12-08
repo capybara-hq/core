@@ -23,7 +23,12 @@ export default defineConfig({
   // CI also writes e2e-report.json: the durations e2e/durations.json is refreshed from
   // (`node e2e/shard.mjs --update <reports>`; the e2e jobs upload it).
   reporter: process.env.CI
-    ? [["list"], ["html", { open: "never" }], ["json", { outputFile: "e2e-report.json" }]]
+    ? [
+        ["list"],
+        ["./e2e/progress-reporter.ts"],
+        ["html", { open: "never" }],
+        ["json", { outputFile: "e2e-report.json" }],
+      ]
     : "list",
   use: {
     ...(process.env.CAPYBARA_E2E_BASE_URL !== undefined && {
