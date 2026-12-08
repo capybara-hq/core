@@ -6,7 +6,7 @@ import {
   type PluginClientSection,
   validateClientSection,
 } from "./client-section.js";
-import { CONFIG_UI_LIMITS, type JsonSchema } from "./config-ui.js";
+import { CONFIG_UI_LIMITS, configSchemaProperty, type JsonSchema } from "./config-ui.js";
 import { credentialPlacementsSchema } from "./credential-placement.js";
 import {
   defineExtension,
@@ -27,7 +27,7 @@ import {
   type StaticExtensionManifest,
   validateConnectorTemplate,
 } from "./plugin-package.js";
-import { pushDeliveryEndpointsSchema } from "./push-delivery.js";
+import { pushCredentialFields, pushDeliveryEndpointsSchema } from "./push-delivery.js";
 import {
   isCanonicalSecretOrigin,
   SCOPED_SECRET_DECLARATIONS_MAX,
@@ -731,6 +731,28 @@ const schema = z
         );
       }
       seen.add(f.path);
+    }
+    const deployment = ext.configSchemas?.deployment;
+    const fieldSpecs = new Map(em.config.deployment.map(({ path, secret }) => [path, secret]));
+    for (const endpoint of em.permissions.pushDelivery ?? []) {
+      for (const field of pushCredentialFields(endpoint.credential)) {
+        const top = field.path.split(".")[0] ?? "";
+        const property = configSchemaProperty(deployment, field.path);
+        const platformOnly =
+          deployment?.["x-platform-only"] === true ||
+          configSchemaProperty(deployment, top)?.["x-platform-only"] === true;
+        if (
+          !platformOnly ||
+          !property ||
+          !fieldSpecs.has(field.path) ||
+          (field.secret && (fieldSpecs.get(field.path) !== true || property["x-secret"] !== true))
+        ) {
+          issue(
+            ["extension", "manifest", "permissions", "pushDelivery"],
+            "Push credentials must reference platform-only deployment fields, with secret fields marked secret",
+          );
+        }
+      }
     }
     // Name, version, sdk range, extension point refs, permissions, UI contributions: the same
     // rules as defineExtension (with a placeholder setup).

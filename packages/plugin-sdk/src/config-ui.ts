@@ -388,6 +388,20 @@ function properties(node: JsonSchema): Record<string, JsonSchema> {
   return isObj(p) ? (p as Record<string, JsonSchema>) : {};
 }
 
+/** Finds a declared property in the published config shape, through nullable wrappers. */
+export function configSchemaProperty(
+  schema: JsonSchema | undefined,
+  path: string,
+): JsonSchema | undefined {
+  let current = schema;
+  for (const segment of path.split(".")) {
+    if (!current) return;
+    const fields = properties(current);
+    current = Object.hasOwn(fields, segment) ? fields[segment] : undefined;
+  }
+  return current;
+}
+
 function itemsOf(node: JsonSchema): JsonSchema | null {
   const i = shapeOf(node).items;
   return isObj(i) ? i : null;

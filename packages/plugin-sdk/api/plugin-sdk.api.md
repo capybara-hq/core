@@ -651,6 +651,9 @@ export const CONFIG_UI_LIMITS: {
 export function configJsonSchema(schema: z.ZodTypeAny): JsonSchema;
 
 // @public
+export function configSchemaProperty(schema: JsonSchema | undefined, path: string): JsonSchema | undefined;
+
+// @public
 export interface ConfigUiHints {
     advanced?: boolean;
     capability?: string | string[];
@@ -4755,6 +4758,12 @@ export interface PushCodecRequest {
     message: PushMessage;
     registration: PushRegistrationReference;
 }
+
+// @public
+export function pushCredentialFields(credential: PushDeliveryEndpoint["credential"]): {
+    path: string;
+    secret: boolean;
+}[];
 
 // Warning: (ae-forgotten-export) The symbol "endpoint" needs to be exported by the entry point index.d.ts
 //

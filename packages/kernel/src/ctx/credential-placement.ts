@@ -158,7 +158,6 @@ export function sanitizePlacedCredential(
   values: readonly string[],
   signal: AbortSignal,
   rewritten: () => void,
-  bounded = false,
 ): Response {
   const patterns = credentialForms(values);
   const headers = new Headers();
@@ -194,7 +193,7 @@ export function sanitizePlacedCredential(
       }
       if (position > offset) ctrl.enqueue(pending.subarray(offset, position));
       if (match) {
-        if (!bounded || match.length >= replacement.length) ctrl.enqueue(replacement);
+        ctrl.enqueue(replacement);
         rewritten();
       }
       offset = position + (match?.length ?? 0);
@@ -237,9 +236,9 @@ export function redactEscapedJson(
     } catch {
       return literal;
     }
-    const cleaned = value.replace(escaped, (match) => {
+    const cleaned = value.replace(escaped, () => {
       rewritten();
-      return match.length >= redaction.length ? redaction : "";
+      return redaction;
     });
     return cleaned === value ? literal : JSON.stringify(cleaned);
   });

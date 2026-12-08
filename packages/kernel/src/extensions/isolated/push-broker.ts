@@ -3,6 +3,7 @@ import {
   PUSH_LIMITS,
   type PushDeliveryEndpoint,
   type PushDeliveryResponse,
+  pushCredentialFields,
   pushDeliveryKey,
   pushExchangeKey,
 } from "@capybara-hq/plugin-sdk";
@@ -23,6 +24,7 @@ type Flight = { task: Promise<Token>; abort: AbortController; waiters: number };
 
 export class PushDeliveryBinding {
   confirmResponse?: () => Promise<void>;
+  proxyUnsupported = false;
   constructor(readonly open: () => string) {}
 }
 
@@ -46,29 +48,14 @@ function refuse(): never {
   throw new IsolatedRpcError("refused");
 }
 
-function secretFields(credential: PushDeliveryEndpoint["credential"]): string[] {
-  switch (credential.scheme) {
-    case "bearer":
-      return [credential.field];
-    case "basic":
-      return [credential.passwordField];
-    case "apns-provider-token":
-      return [credential.privateKeyField];
-    case "google-service-account":
-      return [credential.accountField];
-  }
-}
-
-function valueFields(credential: PushDeliveryEndpoint["credential"]): string[] {
-  switch (credential.scheme) {
-    case "basic":
-      return [credential.userField];
-    case "apns-provider-token":
-      return [credential.teamIdField, credential.keyIdField];
-    default:
-      return [];
-  }
-}
+// APNs identifies a delivery, FCM uses Retry-After, and JPush also uses its quota reset.
+const PUSH_RESPONSE_HEADERS = new Set([
+  "content-type",
+  "retry-after",
+  "apns-id",
+  "apns-unique-id",
+  "x-rate-limit-reset",
+]);
 
 async function boundedResponse(
   response: Response,
@@ -76,8 +63,8 @@ async function boundedResponse(
   signal: AbortSignal,
   rewritten: () => void,
 ): Promise<PushDeliveryResponse> {
-  const sanitized = sanitizePlacedCredential(response, values, signal, rewritten, true);
-  const headers = [...sanitized.headers];
+  const sanitized = sanitizePlacedCredential(response, values, signal, rewritten);
+  const headers = [...sanitized.headers].filter(([name]) => PUSH_RESPONSE_HEADERS.has(name));
   if (Buffer.byteLength(JSON.stringify(headers)) > PUSH_HEADER_BYTES) {
     await sanitized.body?.cancel().catch(() => {});
     return refuse();
@@ -92,14 +79,20 @@ async function boundedResponse(
       const { done, value } = await reader.read();
       if (done) break;
       length += value.byteLength;
-      if (length > PUSH_BODY_BYTES) return refuse();
+      if (length > PUSH_BODY_BYTES)
+        return { status: sanitized.status, headers, body: "[REDACTED]" };
       chunks.push(value);
     }
     signal.throwIfAborted();
+    const body = redactEscapedJson(
+      Buffer.concat(chunks, length).toString("utf8"),
+      values,
+      rewritten,
+    );
     return {
       status: sanitized.status,
       headers,
-      body: redactEscapedJson(Buffer.concat(chunks, length).toString("utf8"), values, rewritten),
+      body: Buffer.byteLength(body) <= PUSH_BODY_BYTES ? body : "[REDACTED]",
     };
   } finally {
     await reader.cancel().catch(() => {});
@@ -126,8 +119,9 @@ export class PushBroker {
     this.endpoints = new Map(
       options.endpoints.map((endpoint) => {
         if (
-          !secretFields(endpoint.credential).every((field) => valid(field, true)) ||
-          !valueFields(endpoint.credential).every((field) => valid(field, false))
+          !pushCredentialFields(endpoint.credential).every(({ path, secret }) =>
+            valid(path, secret),
+          )
         )
           return refuse();
         return [endpoint.id, endpoint];
@@ -253,6 +247,7 @@ export class PushBroker {
     template: unknown,
     caller: AbortSignal,
   ): Promise<PushDeliveryResponse> {
+    let activeBinding: PushDeliveryBinding | undefined;
     try {
       if (
         requester.revision !== this.options.revision ||
@@ -266,6 +261,7 @@ export class PushBroker {
       const binding = codec.resolveHandle(handle, requester);
       if (!(binding instanceof PushDeliveryBinding) || !codec.releaseHandle(handle, requester))
         return refuse();
+      activeBinding = binding;
       const { endpoint } = prepared;
       const key = pushDeliveryKey(endpoint);
       const exchange = pushExchangeKey(endpoint);
@@ -349,8 +345,12 @@ export class PushBroker {
       };
       return response;
     } catch (error) {
-      if (error instanceof NetDeniedError && error.code === "egress.proxy_unsupported")
-        throw new IsolatedRpcError("proxy_unsupported");
+      if (
+        activeBinding &&
+        error instanceof NetDeniedError &&
+        error.code === "egress.proxy_unsupported"
+      )
+        activeBinding.proxyUnsupported = true;
       if (error instanceof IsolatedRpcError) throw error;
       // OpenSSL, parser, TLS and HTTP errors can contain credential or registration bytes.
       return refuse();

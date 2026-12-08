@@ -54,9 +54,23 @@ function signed(
   return `${input}.${signature.toString("base64url")}`;
 }
 
+function validProjectId(value: string): boolean {
+  const parts = value.split(":");
+  const id = parts.at(-1) ?? "";
+  if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(id)) return false;
+  if (parts.length === 1) return true;
+  const domain = parts[0] ?? "";
+  return (
+    parts.length === 2 &&
+    domain.length <= 253 &&
+    domain.includes(".") &&
+    domain.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+  );
+}
+
 const accountSchema = z.object({
   type: z.literal("service_account"),
-  project_id: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
+  project_id: z.string().max(284).refine(validProjectId),
   client_email: z.email().max(254),
   private_key: z.string().min(1).max(USER_VALUE_LIMIT),
   private_key_id: z.string().max(256).optional(),
@@ -130,6 +144,7 @@ export function pushCredential(
           account.client_email,
           account.private_key_id ?? "",
           account.project_id,
+          encodeURIComponent(account.project_id),
         ],
         async derive(signal) {
           signal.throwIfAborted();

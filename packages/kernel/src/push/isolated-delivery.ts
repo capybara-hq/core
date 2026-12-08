@@ -13,3 +13,11 @@ export interface KernelPushProvider extends PushProvider {
     signal: AbortSignal;
   }): Promise<PushResult[]>;
 }
+
+/** Host-only outcome. A child's RPC error cannot construct it. */
+export class PushProxyUnsupportedError extends Error {
+  constructor() {
+    super("egress.proxy_unsupported");
+    this.name = "PushProxyUnsupportedError";
+  }
+}

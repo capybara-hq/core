@@ -102,8 +102,8 @@ export function preparePushTemplate(
         .map((part) => {
           if (part === PUSH_TOKEN_PLACEHOLDER) return pathPart;
           if (part === PUSH_PROJECT_PLACEHOLDER) {
-            if (project === undefined || !/^[a-z][a-z0-9-]{0,62}$/.test(project)) return refuse();
-            return project;
+            if (project === undefined) return refuse();
+            return encodeURIComponent(project);
           }
           return part;
         })

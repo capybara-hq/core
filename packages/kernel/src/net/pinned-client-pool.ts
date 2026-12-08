@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Agent } from "undici";
+import { untilAborted } from "../until-aborted.js";
 import { proxyAgent } from "./proxy.js";
 import type { NetPolicy } from "./public-address.js";
 import { pinnedAgent, type SafeFetchOptions, safeFetch } from "./safe-fetch.js";
@@ -17,7 +18,8 @@ type Entry = {
 /** One per revision. Creation requires safeFetch's freshly checked route. */
 export class PinnedClientPool {
   private readonly entries = new Map<string, Entry>();
-  private epoch = 0;
+  private readonly draining = new Set<Entry>();
+  private epoch = new AbortController();
   private closed = false;
 
   constructor(private readonly idleMs = IDLE_MS) {}
@@ -28,9 +30,26 @@ export class PinnedClientPool {
     void entry.agent.destroy().catch(() => {});
   }
 
+  private retire(origin: string, entry: Entry) {
+    if (entry.users === 0) {
+      this.destroy(origin, entry);
+      return;
+    }
+    this.entries.delete(origin);
+    clearTimeout(entry.idle);
+    this.draining.add(entry);
+    void entry.agent
+      .close()
+      .catch(() => {})
+      .finally(() => this.draining.delete(entry));
+  }
+
   reset() {
-    this.epoch++;
+    this.epoch.abort(new Error("Egress client retired"));
+    this.epoch = new AbortController();
     for (const [origin, entry] of this.entries) this.destroy(origin, entry);
+    for (const entry of this.draining) void entry.agent.destroy().catch(() => {});
+    this.draining.clear();
   }
 
   close() {
@@ -47,16 +66,17 @@ export class PinnedClientPool {
     consume: (response: Response) => Promise<T>,
   ): Promise<T> {
     const origin = new URL(url).origin;
-    const epoch = this.epoch;
+    const epoch = this.epoch.signal;
+    const signal = AbortSignal.any([epoch, init.signal]);
     const before = this.entries.get(origin);
     let checkout: Entry | undefined;
     const assertCurrent = () => {
-      init.signal.throwIfAborted();
-      if (this.closed || epoch !== this.epoch) throw new Error("Egress client retired");
+      signal.throwIfAborted();
+      if (this.closed) throw new Error("Egress client retired");
     };
     assertCurrent();
     try {
-      const response = await safeFetch(url, init, policy, {
+      const response = await safeFetch(url, { ...init, signal }, policy, {
         ...options,
         acquireDispatcher: ({ ips, proxyUrl }) => {
           assertCurrent();
@@ -66,11 +86,11 @@ export class PinnedClientPool {
               : createHash("sha256").update(proxyUrl).digest("hex");
           let entry = this.entries.get(origin);
           if (entry && (entry.route !== route || entry.agent.destroyed)) {
-            this.destroy(origin, entry);
+            this.retire(origin, entry);
             entry = undefined;
           }
           if (!entry) {
-            if (this.entries.size >= MAX_CLIENTS) {
+            if (this.entries.size + this.draining.size >= MAX_CLIENTS) {
               const idle = [...this.entries].find(([, item]) => item.users === 0);
               if (!idle) throw new Error("Egress client capacity exhausted");
               this.destroy(...idle);
@@ -91,7 +111,7 @@ export class PinnedClientPool {
       });
       try {
         assertCurrent();
-        const result = await consume(response);
+        const result = await untilAborted(consume(response), signal);
         assertCurrent();
         return result;
       } finally {
@@ -102,12 +122,11 @@ export class PinnedClientPool {
       // check's replacement, and leave a shared client alive on an individual caller abort.
       if (
         checkout === undefined &&
-        epoch === this.epoch &&
-        !init.signal.aborted &&
+        !signal.aborted &&
         before &&
         this.entries.get(origin) === before
       ) {
-        this.destroy(origin, before);
+        this.retire(origin, before);
       }
       throw error;
     } finally {

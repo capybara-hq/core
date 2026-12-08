@@ -55,8 +55,9 @@ export interface ExtensionPermissions {
   secrets?: boolean;
   /** Named org secrets the broker may use at one reviewed destination. */
   secretReferences?: SecretReferenceDeclaration[];
-  /** Config-backed credentials available only to a reviewed isolated provider operation. */
+  /** Reviewed endpoints for brokered notification delivery. */
   pushDelivery?: PushDeliveryEndpoint[];
+  /** Config-backed credentials available only to a reviewed isolated provider operation. */
   credentialPlacements?: CredentialPlacementDeclaration[];
   /** Named secrets this revision may read in plaintext in a verified org. */
   secretsRawRead?: SecretRawReadDeclaration[];

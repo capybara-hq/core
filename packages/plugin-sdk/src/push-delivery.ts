@@ -105,6 +105,29 @@ export const pushDeliveryEndpointsSchema = z
 /** One reviewed destination and credential policy for isolated push delivery. */
 export type PushDeliveryEndpoint = z.infer<typeof endpoint>;
 
+/** Deployment fields that supply the endpoint credential. */
+export function pushCredentialFields(credential: PushDeliveryEndpoint["credential"]): {
+  path: string;
+  secret: boolean;
+}[] {
+  const secret = (path: string) => ({ path, secret: true });
+  const publicOrSecret = (path: string) => ({ path, secret: false });
+  switch (credential.scheme) {
+    case "bearer":
+      return [secret(credential.field)];
+    case "basic":
+      return [publicOrSecret(credential.userField), secret(credential.passwordField)];
+    case "apns-provider-token":
+      return [
+        publicOrSecret(credential.teamIdField),
+        publicOrSecret(credential.keyIdField),
+        secret(credential.privateKeyField),
+      ];
+    case "google-service-account":
+      return [secret(credential.accountField)];
+  }
+}
+
 /** Permission families enforced by the host push broker. */
 export const PUSH_DELIVERY_KEY_PREFIXES = [
   "permissions.net.bearer:push-delivery:",

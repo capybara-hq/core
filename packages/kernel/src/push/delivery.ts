@@ -8,7 +8,6 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
-import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
 import { STALE_RECONCILE_PERIODS } from "../extensions/lifecycle-topics.js";
 import { ReplicaStatusStore } from "../extensions/sources.js";
 import { addPushAuthNotice } from "../inbox/platform-notices.js";
@@ -23,6 +22,7 @@ import type { KernelLogger } from "../log.js";
 import {
   ISOLATED_PUSH_SEND,
   type KernelPushProvider,
+  PushProxyUnsupportedError,
   type PushRegistrationIdentity,
 } from "./isolated-delivery.js";
 import type { PushDeliverData } from "./jobs.js";
@@ -159,9 +159,18 @@ export class PushDelivery {
       platform: row.platform,
       appId: row.app_id,
     };
-    const result = await this.send(plugin, provider, target, data.message, () =>
-      this.tokens.open(row),
-    );
+    let result: PushResult;
+    try {
+      result = await this.send(plugin, provider, target, data.message, () => this.tokens.open(row));
+    } catch (error) {
+      if (!(error instanceof PushProxyUnsupportedError)) throw error;
+      this.log.warn("push delivery dropped: the egress proxy does not support CONNECT", {
+        ...fields,
+        plugin,
+        code: "egress.proxy_unsupported",
+      });
+      return "dropped";
+    }
     switch (result.status) {
       case "delivered":
         return "delivered";
@@ -227,8 +236,7 @@ export class PushDelivery {
       ]);
     } catch (err) {
       if (err instanceof PushRetryableError) throw err;
-      if (err instanceof IsolatedRpcError && err.code === "proxy_unsupported")
-        throw new PushRetryableError(`push provider ${plugin}: egress.proxy_unsupported`);
+      if (err instanceof PushProxyUnsupportedError) throw err;
       if (ac.signal.aborted) throw ac.signal.reason;
       if (err instanceof PushError) {
         if (err.kind === "auth") {

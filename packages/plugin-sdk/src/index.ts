@@ -63,6 +63,7 @@ export {
   PUSH_PROJECT_PLACEHOLDER,
   PUSH_TOKEN_PLACEHOLDER,
   type PushDeliveryEndpoint,
+  pushCredentialFields,
   pushDeliveryKey,
   pushExchangeKey,
   pushPointer,

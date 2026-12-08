@@ -8,6 +8,7 @@ import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
 import { PushBroker, PushDeliveryBinding } from "../../src/extensions/isolated/push-broker.js";
+import { NetDeniedError } from "../../src/net/public-address.js";
 
 const endpoint: PushDeliveryEndpoint = {
   id: "delivery",
@@ -54,7 +55,15 @@ function fixture() {
   const fetch = vi.fn(
     (_url: string, _init: RequestInit) =>
       new Response("device%2Ftoken secret-value", {
-        headers: { "set-cookie": "device/token", "x-result": "secret-value" },
+        headers: {
+          "set-cookie": "device/token",
+          "x-result": "secret-value",
+          "x-vendor-debug": "arbitrary",
+          "retry-after": "30",
+          "apns-id": "request-1",
+          "apns-unique-id": "request-2",
+          "x-rate-limit-reset": "40",
+        },
       }),
   );
   const binding = new PushDeliveryBinding(open);
@@ -120,7 +129,13 @@ it("uses the handle once, encodes the segment, and returns a sanitized response"
       f.broker.deliver(f.codec, f.requester, f.handle, template, f.codec.signal),
     ).resolves.toEqual({
       status: 200,
-      headers: [["content-type", "text/plain;charset=UTF-8"]],
+      headers: [
+        ["apns-id", "request-1"],
+        ["apns-unique-id", "request-2"],
+        ["content-type", "text/plain;charset=UTF-8"],
+        ["retry-after", "30"],
+        ["x-rate-limit-reset", "40"],
+      ],
       body: "[REDACTED] [REDACTED]",
     });
     expect(f.open).toHaveBeenCalledOnce();
@@ -193,7 +208,7 @@ it("sends Basic and replaces a JSON array slot without exposing a fragmented ech
     credential: { scheme: "basic", userField: "app", passwordField: "credential" },
   };
   const life = new AbortController();
-  const open = new PushDeliveryBinding(() => "abc-device");
+  const open = new PushDeliveryBinding(() => "abc");
   const invocation = deliveryInvocation(open);
   const broker = new PushBroker({
     revision: "revision",
@@ -212,16 +227,16 @@ it("sends Basic and replaces a JSON array slot without exposing a fragmented ech
         `Basic ${Buffer.from("fixture-app:fixture-password").toString("base64")}`,
       );
       expect(JSON.parse(String(init.body))).toEqual({
-        audience: { registration_id: ["abc-device"] },
+        audience: { registration_id: ["abc"] },
       });
       return consume(
         new Response(
           new ReadableStream({
             start(controller) {
               for (const chunk of [
-                '{"error":"abc-',
-                "device fixture-pass",
-                'word","escaped":"abc\\u002ddevice"}',
+                '{"error":"ab',
+                "c fixture-pass",
+                'word","escaped":"a\\u0062c"}',
               ]) {
                 controller.enqueue(Buffer.from(chunk));
               }
@@ -353,7 +368,7 @@ it("single-flights Google's exchange, pins the project and exchange URL, and dis
   let generation = 1;
   const exchangeUrl = "https://oauth.example.com/token";
   const scope = "https://provider.example.com/messaging";
-  const project = "fixture-project";
+  const project = "example.com:fixture-project";
   const json = JSON.stringify({
     type: "service_account",
     project_id: project,
@@ -402,7 +417,9 @@ it("single-flights Google's exchange, pins the project and exchange URL, and dis
           }),
         );
       }
-      expect(url).toBe(`https://push.example.com/v1/projects/${project}/messages:send`);
+      expect(url).toBe(
+        `https://push.example.com/v1/projects/${encodeURIComponent(project)}/messages:send`,
+      );
       expect(new Headers(init.headers).get("authorization")).toBe("Bearer fixture-google-token");
       deliveries.push(String(init.body));
       return consume(new Response("ok"));
@@ -473,6 +490,23 @@ it("enforces the header budget after the broker adds authorization", async () =>
     ).rejects.toMatchObject({ code: "refused" });
     expect(f.open).toHaveBeenCalledOnce();
     expect(f.fetch).not.toHaveBeenCalled();
+  } finally {
+    f.codec.close();
+    f.retired.abort();
+  }
+});
+
+it("records CONNECT incompatibility in host-only state and returns a generic RPC refusal", async () => {
+  const f = fixture();
+  f.fetch.mockImplementation(() => {
+    throw new NetDeniedError("egress.proxy_unsupported", "push.example.com", "Unsupported CONNECT");
+  });
+  try {
+    await expect(
+      f.broker.deliver(f.codec, f.requester, f.handle, template, f.codec.signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    expect(f.binding.proxyUnsupported).toBe(true);
+    expect(f.binding.confirmResponse).toBeUndefined();
   } finally {
     f.codec.close();
     f.retired.abort();

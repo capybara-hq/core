@@ -39,7 +39,11 @@ import type { RlsMode } from "../../infra/database/scoped-dialect.js";
 import { createRedactor } from "../../log.js";
 import { logContext } from "../../log-context.js";
 import { packagePath } from "../../packages/tgz.js";
-import { ISOLATED_PUSH_SEND, type KernelPushProvider } from "../../push/isolated-delivery.js";
+import {
+  ISOLATED_PUSH_SEND,
+  type KernelPushProvider,
+  PushProxyUnsupportedError,
+} from "../../push/isolated-delivery.js";
 import { toolCallDeadlines } from "../../tools/call-deadline.js";
 import { callScopeOf } from "../../tools/call-scope.js";
 import {
@@ -1134,7 +1138,10 @@ async function bind(
                 },
               },
             },
-          );
+          ).catch((error: unknown) => {
+            if (binding.proxyUnsupported) throw new PushProxyUnsupportedError();
+            throw error;
+          });
           return pushReply(registration, reply);
         },
       };
