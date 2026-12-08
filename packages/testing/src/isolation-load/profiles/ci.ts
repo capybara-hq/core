@@ -2,15 +2,15 @@ import { D3_BUDGETS, defineProfile } from "../profile.js";
 
 /**
  * The `ci` profile (isolation capacity spec §8): 2 replicas, one 1k-member org plus one heavy
- * principal, 5 minutes of steady load per arm. Today's isolated host limits are the baseline;
+ * principal, 10 minutes of steady load per arm. Today's isolated host limits are the baseline;
  * misses are advisory (ruled 2026-12-04).
  */
 export const ciProfile = defineProfile({
   name: "ci",
-  description: "2 replicas, a 1k-member org plus one heavy principal, 5 min steady per arm",
+  description: "2 replicas, a 1k-member org plus one heavy principal, 10 min steady per arm",
   replicas: [2],
   deployments: [{ name: "ci", orgs: [{ name: "org-1k", members: 1_000, heavyPrincipals: 1 }] }],
-  durationMs: 5 * 60_000,
+  durationMs: 10 * 60_000,
   warmupMs: 15_000,
   scenarios: { rollingUpgrade: false, revisionCutover: false },
   load: {
