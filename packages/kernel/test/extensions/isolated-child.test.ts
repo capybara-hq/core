@@ -668,3 +668,107 @@ it("refuses an oversized outgoing config without sending a frame or reflecting i
   expect(invoke).not.toHaveBeenCalled();
   expect(peer.call).not.toHaveBeenCalled();
 });
+
+it("registers paging, search, and preview render and reads file bytes only through the preview pull", async () => {
+  const { handle, broker } = await fixture(
+    `
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*",
+      provides: ["directory@1", "web-search@1", "file-preview@1"],
+      setup(ctx) {
+        ctx.provide("directory@1", {
+          configured: async (config, present) => config.enabled && present.token,
+          listMembers: async ({ cursor }) => ({ members: [], ...(cursor ? {} : { next: "next" }) }),
+        });
+        ctx.provide("web-search@1", {
+          search: async () => { throw new Error("query canary"); },
+        });
+        ctx.provide("file-preview@1", {
+          previewers: [{
+            id: "text", title: { en: "Text", zh: "Text" },
+            accepts: { extensions: ["txt"] }, maxBytes: 100,
+            render: async (args) => {
+              if (args.source !== "share" || "accountId" in args) throw new Error("invalid source");
+              const [a, b] = await Promise.all([args.read(), args.read()]);
+              if (a !== b || a[0] !== 42) throw new Error("invalid bytes");
+              return { blocks: [] };
+            },
+          }],
+        });
+      },
+    };
+  `,
+    async (_method, payload) => {
+      expect(payload).toEqual({ invocation: "preview-invocation", args: ["a".repeat(32)] });
+      return broker.mock.calls.length === 1
+        ? new RpcByteChunk({ done: false }, Uint8Array.of(42))
+        : { done: true };
+    },
+  );
+  await expect(handle("initialize", initialize, signal)).resolves.toMatchObject({
+    callbacks: [
+      { kind: "directory", configured: true },
+      { kind: "web-search", configured: false },
+      { kind: "file-preview", previewers: [{ renderId: "file-preview.render:text" }] },
+    ],
+  });
+  await expect(
+    handle(
+      "invoke",
+      {
+        callback: "directory.configured",
+        invocation: "directory-probe",
+        args: [{ config: { enabled: true }, credentialPresent: { token: true } }],
+      },
+      signal,
+    ),
+  ).resolves.toBe(true);
+  await expect(
+    handle(
+      "invoke",
+      {
+        callback: "directory.listMembers",
+        invocation: "directory-page",
+        args: [{ orgId: "org", config: {} }],
+      },
+      signal,
+    ),
+  ).resolves.toEqual({ members: [], next: "next" });
+  await expect(
+    handle(
+      "invoke",
+      {
+        callback: "web-search.search",
+        invocation: "web-search",
+        args: [{ query: "query canary", orgId: "org", maxResults: 1, config: {} }],
+      },
+      signal,
+    ),
+  ).resolves.toEqual({ error: "unavailable" });
+  await prepareFixtureConfig(handle);
+  await expect(
+    handle(
+      "invoke",
+      {
+        callback: "file-preview.render:text",
+        invocation: "preview-invocation",
+        configVersion: fixtureConfigVersion,
+        args: [
+          {
+            source: "share",
+            orgId: "org",
+            shareId: "share",
+            locale: "en",
+            handle: "a".repeat(32),
+            file: { id: "share", name: "note.txt", contentType: "text/plain", size: 1 },
+          },
+        ],
+      },
+      signal,
+    ),
+  ).resolves.toEqual({ blocks: [] });
+  expect(broker.mock.calls.map(([method]) => method)).toEqual([
+    "broker.preview.read",
+    "broker.preview.read",
+  ]);
+});

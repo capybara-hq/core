@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   DIRECTORY_EXTENSION_POINT,
   type Directory,
@@ -15,6 +15,9 @@ import { ApiError } from "../errors.js";
 import { CapabilityAvailability } from "../extensions/capability-availability.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { enabledExtensionsByOrg } from "../extensions/enabled.js";
+import { DIRECTORY_PAGE_TIMEOUT_MS } from "../extensions/isolated/codecs/directory.js";
+import type { ProviderConfigured } from "../extensions/isolated/codecs/provider-config.js";
+import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
 import { OrgExtensionConfigs } from "../extensions/org-config.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { audit } from "../identity/audit.js";
@@ -60,8 +63,7 @@ export const directorySyncDirtyKey = (orgId: string, plugin: string) =>
  */
 export const DIRECTORY_REMOVAL_GUARD_MIN = 5;
 export const DIRECTORY_REMOVAL_GUARD_RATIO = 0.2;
-/** 单页 `listMembers` 的时限。 */
-export const DIRECTORY_PAGE_TIMEOUT_MS = 60_000;
+export { DIRECTORY_PAGE_TIMEOUT_MS };
 /** 一轮同步最多翻的页数：防止插件反复返回游标让任务无限长（超出按中途失败处理）。 */
 export const DIRECTORY_MAX_PAGES = 10_000;
 
@@ -321,7 +323,13 @@ export class DirectorySync {
     if (directory.configured !== undefined) {
       let configured = false;
       try {
-        configured = directory.configured(effective.config) === true;
+        configured =
+          (await (directory.configured as ProviderConfigured).call(
+            directory,
+            effective.config,
+            undefined,
+            orgId,
+          )) === true;
       } catch {
         configured = false;
       }
@@ -576,6 +584,8 @@ export class DirectorySync {
     let pageTimeout: AbortSignal | undefined;
     try {
       let cursor: string | undefined;
+      // Store one fixed-size digest per page, bounded by DIRECTORY_MAX_PAGES.
+      const seenCursors = new Set<string>();
       for (let page = 0; ; page++) {
         if (page >= DIRECTORY_MAX_PAGES) {
           throw new ListingStopped(
@@ -598,8 +608,10 @@ export class DirectorySync {
         if (!Array.isArray(r?.members)) throw new Error("directory returned no members array");
         for (const m of r.members) {
           counts.total++;
-          // 离职的人在整轮完成后统一处理（只处理由本通讯录加入的）
-          if (m?.active !== true) continue;
+          if (typeof m?.active !== "boolean")
+            throw new Error("directory returned an invalid member");
+          // Process departures after a complete scan and only for this directory's memberships.
+          if (!m.active) continue;
           active++;
           try {
             const { accountId, added } = await this.addMember(orgId, plugin, source, m);
@@ -612,10 +624,13 @@ export class DirectorySync {
           }
         }
         const next = r.next;
-        if (typeof next !== "string" || next === "") break;
-        if (next === cursor) {
-          throw new ListingStopped("cursor_loop", "directory returned the same cursor twice");
+        if (next === undefined || next === "") break;
+        if (typeof next !== "string") throw new Error("directory returned an invalid cursor");
+        const digest = createHash("sha256").update(next, "utf16le").digest("base64");
+        if (seenCursors.has(digest)) {
+          throw new ListingStopped("cursor_loop", "directory returned a repeated cursor");
         }
+        seenCursors.add(digest);
         cursor = next;
       }
       listed = true;
@@ -628,7 +643,9 @@ export class DirectorySync {
           code:
             err instanceof ListingStopped
               ? err.code
-              : pageTimeout?.aborted === true && !signal.aborted
+              : (pageTimeout?.aborted === true ||
+                    (err instanceof IsolatedRpcError && err.code === "deadline")) &&
+                  !signal.aborted
                 ? "timeout"
                 : "list_failed",
           message: err instanceof Error ? err.message : String(err),

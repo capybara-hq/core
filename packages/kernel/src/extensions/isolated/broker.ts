@@ -18,6 +18,7 @@ import type { ExtensionEffectKeys } from "../../ctx/durable-keys.js";
 import type { KernelNetCredential } from "../../ctx/net.js";
 import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
 import { ISOLATED_MODEL_RESULT_BYTES } from "./child-protocol.js";
+import { pullPreview } from "./codecs/file-preview.js";
 import type { BrokerCall, Invocation } from "./lanes.js";
 import type { CallLabels, IsolationObserver, StreamKind } from "./metrics.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
@@ -710,13 +711,19 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
   dispatch["net.close"] = ([id], _org, scope) => readers.close(scope, id);
   dispatch["storage.close"] = ([id], _org, scope) => readers.close(scope, id);
 
-  return async (method, args, scope, signal) => {
+  return async (method, args, scope, signal, requester) => {
     if (signal.aborted || args.length > 4 || !method.startsWith("broker.")) return refuse();
     const org = scope.orgId;
     const name = method.slice("broker.".length);
     const run = async () => {
       if (!isCurrent(signal)) return refuse();
+      if (name === "preview.read") {
+        if (args.length !== 1 || scope.mode !== "org") return refuse();
+        return pullPreview(args[0], scope.codec, requester, signal);
+      }
+      if (scope.providerProbe && !Object.hasOwn(LOG_METHODS, name)) return refuse();
       if (Object.hasOwn(LOG_METHODS, name)) {
+        if (scope.privateSearch) return;
         const [message] = args;
         if (typeof message !== "string" || message.length > LOG_INPUT_MAX || args.length > 2)
           return refuse();

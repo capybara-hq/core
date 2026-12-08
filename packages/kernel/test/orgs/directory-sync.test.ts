@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import type { Directory } from "@capybara-hq/plugin-sdk";
 import {
   type FakeChannelServer,
   fakeDirectoryMember as person,
@@ -18,12 +19,14 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
+import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import { asPlatform, currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import {
+  DIRECTORY_MAX_PAGES,
   DIRECTORY_SYNC_LOCK_TTL_MS,
   DirectorySync,
   directorySyncDirtyKey,
@@ -358,6 +361,46 @@ describe("通讯录同步", () => {
     expect(await sync(orgId)).toMatchObject({ added: 0, removed: 2, partial: false });
     expect(await memberOf(orgId, "p-2")).toBeUndefined();
     expect(await memberOf(orgId, "p-3")).toBeUndefined();
+  });
+
+  it.each([
+    { scenario: "a timeout on page 9,999", stop: 9_999, code: "timeout" },
+    { scenario: "a cursor cycle", stop: 3, code: "cursor_loop" },
+    {
+      scenario: "exhaustion of the page budget",
+      stop: DIRECTORY_MAX_PAGES + 1,
+      code: "page_limit",
+    },
+    { scenario: "a malformed continuation", stop: 2, code: "list_failed" },
+  ])("preserves unseen members after $scenario", async ({ stop, code }) => {
+    const { orgId, book } = await setupOrg();
+    book.members = [person("unseen")];
+    expect(await sync(orgId)).toMatchObject({ added: 1, partial: false });
+    const impl = k.app
+      .get(ExtensionRegistry)
+      .list("directory")
+      .find((entry) => entry.plugin === "dir-mini")?.impl as Directory;
+    const original = impl.listMembers;
+    let pages = 0;
+    impl.listMembers = async ({ cursor }) => {
+      expect(cursor).toBe(pages === 0 ? undefined : String(pages));
+      pages++;
+      if (pages < stop) return { members: [], next: String(pages) };
+      if (code === "timeout") throw new IsolatedRpcError("deadline");
+      return { members: [], next: code === "cursor_loop" ? "1" : (42 as unknown as string) };
+    };
+    try {
+      expect(await sync(orgId)).toMatchObject({ removed: 0, partial: true });
+      expect(pages).toBe(Math.min(stop, DIRECTORY_MAX_PAGES));
+      expect(await memberOf(orgId, "unseen")).toBeDefined();
+      const synced = await audits(orgId, "org.directory.synced");
+      expect(synced.at(-1)?.detail).toMatchObject({ partial: true });
+      expect(
+        await withOrgScope(orgId, () => k.app.get(DirectorySyncStates).get(orgId, "dir-mini")),
+      ).toMatchObject({ lastOutcome: "failed", lastErrorCode: code });
+    } finally {
+      impl.listMembers = original;
+    }
   });
 
   it("成员资料不合规（解析外部身份失败）也算不完整：不移除任何人", async () => {
@@ -1818,7 +1861,7 @@ describe("directory sync state routes (multi-capability extension pages spec §3
 
   it("pages by cursor (org name, id) and refuses a malformed one", async () => {
     const states = k.app.get(DirectorySyncStates);
-    const all = await states.listForPlugin("dir-mini");
+    const all = await states.listForPlugin("dir-mini", { limit: 100 });
     const walked: string[] = [];
     let cursor: string | undefined;
     for (;;) {

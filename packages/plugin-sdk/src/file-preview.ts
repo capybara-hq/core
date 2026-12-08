@@ -1,8 +1,14 @@
 import type { Locale } from "./cards.js";
+import type { CodecHandleId } from "./codec.js";
 import type { UiView } from "./ui.js";
 
 /** File previewer extension point ref (UI refresh spec §5.8). */
 export const FILE_PREVIEW_EXTENSION_POINT = "file-preview@1";
+
+/** Reference to the selected file for one authorized isolated render. */
+export interface FilePreviewReadReference {
+  handle: CodecHandleId;
+}
 
 /** Largest file a previewer may declare (`FilePreviewer.maxBytes`): 20 MiB. */
 export const FILE_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;

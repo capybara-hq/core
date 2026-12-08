@@ -1,4 +1,10 @@
-import { encodeFrame, IsolatedRpcError, RpcByteChunk, type RpcFrame } from "../rpc-frame.js";
+import {
+  encodeFrame,
+  IsolatedRpcError,
+  RpcByteChunk,
+  type RpcFrame,
+  VERSION,
+} from "../rpc-frame.js";
 
 export const CODEC_CONTROL_BYTES = 256 * 1024;
 export const CODEC_CREDIT_BYTES = 64 * 1024;
@@ -19,6 +25,12 @@ function validatePayload(frame: RpcFrame): void {
 export function encodeCodecFrame(frame: RpcFrame, remainingBytes = CODEC_CONTROL_BYTES): Buffer {
   validatePayload(frame);
   return encodeFrame(frame, CODEC_CONTROL_BYTES, remainingBytes);
+}
+
+/** Check a producer's reply before handing it to the transport's shared serving lane. */
+export function checkControlReply<T>(payload: T): T {
+  encodeCodecFrame({ v: VERSION, id: Number.MAX_SAFE_INTEGER, t: "reply", payload });
+  return payload;
 }
 
 /** Consume the length from the RPC header alongside the already-decoded frame. */

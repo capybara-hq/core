@@ -68,6 +68,9 @@ export interface Invocation {
   /** Absolute cutoff from the trusted codec adapter, on the performance.now() clock. */
   deadline?: number;
   codec?: CodecInvocation<unknown, unknown>;
+  /** Trusted method policy for the live call. */
+  providerProbe?: boolean;
+  privateSearch?: boolean;
   toolCall?: unknown;
   cleanup?: Set<() => Promise<unknown> | undefined>;
   /** `performance.now()` when the kernel took the call, for the call overhead metric. */
@@ -1287,7 +1290,8 @@ export class IsolatedLanes {
           }
           if (method === ISOLATED_GATE_TOKEN) {
             // Only an org lane has a gate; the token is good for one connection to it.
-            if (!gate || frame.args.length !== 0) throw new IsolatedRpcError("refused");
+            if (!gate || scope.providerProbe || frame.args.length !== 0)
+              throw new IsolatedRpcError("refused");
             try {
               return gate.issueToken();
             } catch (error) {
