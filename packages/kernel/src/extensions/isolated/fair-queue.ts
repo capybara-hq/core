@@ -190,11 +190,12 @@ export class FairQueue {
             if (tried.has(request.work)) continue;
             tried.add(request.work);
             if (!request.admit()) continue;
-            org.credit = (org.credit || request.policy?.weight || 1) - 1;
+            if (org.credit <= 0) org.credit = request.policy?.weight ?? 1;
+            org.credit--;
             this.remove(request);
             rotate(principal.conversations, conversationKey, conversation);
             rotate(org.principals, principalKey, principal);
-            if (org.credit === 0) rotate(this.waiting, key, org);
+            if (org.credit <= 0) rotate(this.waiting, key, org);
             return true;
           }
         }

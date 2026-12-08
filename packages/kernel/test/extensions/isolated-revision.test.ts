@@ -28,6 +28,7 @@ import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { withJobContext, withLogContext } from "../../src/log-context.js";
+import { attachCallScope } from "../../src/tools/call-scope.js";
 
 const transport = vi.hoisted(() => ({
   invoke: vi.fn(async (_id: string, _args: readonly unknown[], _scope: Invocation) => ({
@@ -288,6 +289,53 @@ it.each([{ token: "resolved-by-kernel" }, undefined])(
     expect(scope).toMatchObject({ config });
   },
 );
+
+it.each([
+  { unattended: false, accountId: "acting-account" },
+  { unattended: true, accountId: "automation-owner" },
+])("uses trusted dispatch facts to schedule a tool with unattended=$unattended", async (test) => {
+  const adapter = await fixture();
+  await adapter.setup();
+  const meta = {
+    ...call,
+    accountId: "acting-account",
+    ownerAccountId: "automation-owner",
+    conversationId: "sub-agent-conversation",
+    rootConversationId: "root-conversation",
+  };
+  const deadlineAt = performance.now() + 25;
+  attachCallScope(meta, {
+    runId: "sub-agent-run",
+    rootConversationId: "root-conversation",
+    step: 1,
+    agentVersion: 1,
+    unattended: test.unattended,
+    deadlineAt,
+  });
+
+  await adapter.tool(meta);
+  expect(transport.invoke).toHaveBeenCalledExactlyOnceWith(
+    "tool:check",
+    expect.any(Array),
+    expect.objectContaining({
+      orgId: "org-a",
+      admission: { accountId: test.accountId, conversationId: "root-conversation" },
+      deadlineAt,
+    }),
+  );
+});
+
+it("leaves non-tool callbacks in the org service bucket", async () => {
+  transport.register.mockResolvedValue([{ kind: "queue", id: "queue:job", name: "job" }]);
+  const adapter = await fixture();
+  await adapter.setup();
+  await adapter.queue();
+  expect(transport.invoke).toHaveBeenCalledExactlyOnceWith(
+    "queue:job",
+    [{ job: "id" }],
+    expect.objectContaining({ orgId: "org-a", admission: undefined, deadlineAt: undefined }),
+  );
+});
 
 it("refuses a synchronous org callback that has no resolved config", async () => {
   const adapter = await fixture();
