@@ -144,7 +144,7 @@ describe("AppFrame with nav@1", () => {
     expect(router.push).toHaveBeenCalledWith("/");
   });
 
-  it("onAccount opens the account sheet", () => {
+  it("onAccount opens the account sheet", async () => {
     const fake = fakeNav();
     install(shellWith({ "nav@1": fake.nav }));
     renderFrame(shellOf(ME, pending));
@@ -154,26 +154,44 @@ describe("AppFrame with nav@1", () => {
     expect(sheet).not.toBeNull();
     expect(within(sheet).getByText(ME.account.displayName)).toBeTruthy();
     expect(drawerEl()).toBeNull();
+
+    // Settle the sheet's history entry before the next test opens its own.
+    const popped = new Promise<void>((resolve) => {
+      window.addEventListener("popstate", () => resolve(), { once: true });
+    });
+    act(() => fake.account());
+    await popped;
   });
 
   it("a strip selection closes the open sheet first", async () => {
+    const pageState: unknown = window.history.state;
     const fake = fakeNav();
     install(shellWith({ "nav@1": fake.nav }));
     renderFrame(shellOf(ME, pending));
     act(() => fake.account());
-    // the touch window: the sheet holds a history entry
-    await waitFor(() =>
-      expect((window.history.state as Record<string, unknown> | null)?.cbOverlay).toBeDefined(),
-    );
+    expect(accountSheet()).not.toBeNull();
+    expect((window.history.state as Record<string, unknown> | null)?.cbOverlay).toBeDefined();
     const at: unknown[] = [];
     router.push.mockImplementation(() => {
       at.push((window.history.state as Record<string, unknown> | null)?.cbOverlay);
     });
-    act(() => fake.select("agents"));
-    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/agents"));
-    // the sheet's entry was popped before the move
-    expect(at).toEqual([undefined]);
-    await waitFor(() => expect(accountSheet()).toBeNull());
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    try {
+      act(() => fake.select("agents"));
+      expect(back).toHaveBeenCalledTimes(1);
+      expect(router.push).not.toHaveBeenCalled();
+
+      // Deliver the traversal explicitly so jsdom's timer queue cannot select the fallback path.
+      act(() => {
+        window.history.replaceState(pageState, "");
+        window.dispatchEvent(new PopStateEvent("popstate", { state: pageState }));
+      });
+      expect(router.push).toHaveBeenCalledExactlyOnceWith("/agents");
+      expect(at).toEqual([undefined]);
+      await waitFor(() => expect(accountSheet()).toBeNull());
+    } finally {
+      back.mockRestore();
+    }
   });
 
   it("search item opens the palette", async () => {
