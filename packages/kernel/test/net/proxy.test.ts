@@ -601,3 +601,39 @@ it("refuses redirects and bounds streamed responses on pooled CONNECT", async ()
     pool.close();
   }
 });
+
+it("closes a pending CONNECT immediately when the serving client's authority is revoked", async () => {
+  const pool = new PinnedClientPool();
+  const authority = new AbortController();
+  let onConnect: () => void = () => {};
+  let onClose: () => void = () => {};
+  const connecting = new Promise<void>((resolve) => {
+    onConnect = resolve;
+  });
+  const closed = new Promise<void>((resolve) => {
+    onClose = resolve;
+  });
+  const proxy = await rawProxy((socket) => {
+    socket.once("close", onClose);
+    onConnect();
+  });
+  const request = pool.fetchResponse(
+    `https://target.example:${targetPort}/push`,
+    init(),
+    policy({ proxy: { url: proxy.url, noProxy: [] } }),
+    { lookup: noLookup },
+    ["org"],
+    [authority.signal],
+  );
+  void request.catch(() => {});
+  try {
+    await connecting;
+    authority.abort();
+    await expect(request).rejects.toMatchObject({ name: "AbortError" });
+    await closed;
+    expect(targetSeen).toHaveLength(0);
+  } finally {
+    pool.close();
+    await proxy.close();
+  }
+});

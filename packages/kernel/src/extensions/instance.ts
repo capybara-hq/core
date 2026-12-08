@@ -22,6 +22,7 @@ import {
   type RegisteredTool,
   type Route,
 } from "../ctx/create-ctx.js";
+import { fenceExtensionNet } from "../ctx/net.js";
 import type { extensionDbPool } from "../db/extension-db.js";
 import type { ServiceEventHandler } from "../device-access/service-events.js";
 import { asPlatform } from "../infra/database/org-scope.js";
@@ -196,6 +197,10 @@ export class ExtensionInstance {
   }
 
   /** hot 字段改动：就地替换部署配置（插件下次读 `ctx.config` 拿到新值），不重新 setup（C10）。 */
+  fenceNetwork(org?: string): void {
+    fenceExtensionNet(this.ctx.net, org);
+  }
+
   updateConfig(config: unknown, configHash: string): void {
     const changed = this.hash !== configHash;
     this.live.value = config;

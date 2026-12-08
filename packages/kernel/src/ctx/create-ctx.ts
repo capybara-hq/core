@@ -1075,6 +1075,18 @@ export function createExtensionContext(
   /** The instance's signal, also aborted when `key` is revoked or the lease is fenced. */
   const leaseSignal = (key: string): AbortSignal =>
     lease ? AbortSignal.any([lifecycle.signal, lease.signal(key)]) : lifecycle.signal;
+  // The instance and lease fences are stable until authority changes.
+  const networkSignals = new WeakMap<AbortSignal, AbortSignal>();
+  const networkLeaseSignal = (key: string) => {
+    if (!lease) return lifecycle.signal;
+    const authority = lease.signal(key);
+    let signal = networkSignals.get(authority);
+    if (!signal) {
+      signal = AbortSignal.any([lifecycle.signal, authority]);
+      networkSignals.set(authority, signal);
+    }
+    return signal;
+  };
   /** Every async method of `api` checks its key first. */
   const leased = <T extends object>(api: T, key: string): T =>
     lease
@@ -1104,7 +1116,7 @@ export function createExtensionContext(
           async authorize(key) {
             if (!lease) refuse(key);
             await revoked(key);
-            return leaseSignal(key);
+            return networkLeaseSignal(key);
           },
           generation: () => lease?.current()?.generation,
           refuse: deny,
@@ -1909,12 +1921,13 @@ export function createExtensionContext(
           plugin: name,
           signal: lifecycle.signal,
           privateEndpointDeclared,
+          reuseConnections: true,
           privateEndpointDenied: (alias, reason) =>
             auditDenial(`${reason} ${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`),
           privateEndpointGranted: async (alias) => {
             if (!lease) return { allowed: false, reason: "unavailable" };
             const key = `${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`;
-            if (await lease.check(key)) return { allowed: true, signal: leaseSignal(key) };
+            if (await lease.check(key)) return { allowed: true, signal: lease.signal(key) };
             const refusal = lease.refusalOf(key);
             return { allowed: false, reason: refusal === "undeclared" ? "ungranted" : refusal };
           },

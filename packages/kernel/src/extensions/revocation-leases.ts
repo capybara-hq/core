@@ -471,7 +471,10 @@ export class PermissionLease {
   /** The last revalidation failed (no epoch or no grant read): what is known is not confirmed. */
   private readFailed = false;
   private pending: Promise<LeaseState | undefined> | undefined;
-  private readonly controllers = new Map<string, AbortController>();
+  private readonly controllers = new Map<
+    string,
+    { controller: AbortController; fence: AbortSignal; signal: AbortSignal }
+  >();
   /** Aborted when the whole lease is fenced: closes every handle that relied on it. */
   private fenced = new AbortController();
   private readonly listeners = new Set<LeaseRefusalListener>();
@@ -591,13 +594,14 @@ export class PermissionLease {
    * key restored by a new grant gets a fresh signal.
    */
   signal(key: string): AbortSignal {
-    let controller = this.controllers.get(key);
-    if (!controller) {
-      controller = new AbortController();
-      if (this.state && !leaseAllows(this.state, key, this.inProcess)) controller.abort();
-      this.controllers.set(key, controller);
-    }
-    return AbortSignal.any([controller.signal, this.fenced.signal]);
+    const current = this.controllers.get(key);
+    const fence = this.fenced.signal;
+    if (current?.fence === fence) return current.signal;
+    const controller = current?.controller ?? new AbortController();
+    if (this.state && !leaseAllows(this.state, key, this.inProcess)) controller.abort();
+    const signal = AbortSignal.any([controller.signal, fence]);
+    this.controllers.set(key, { controller, fence, signal });
+    return signal;
   }
 
   onRefused(listener: LeaseRefusalListener): () => void {
@@ -688,11 +692,11 @@ export class PermissionLease {
     for (const key of restored) this.controllers.delete(key);
     if (regainedServer) this.controllers.clear();
     if (lostServer || revokedWhole) {
-      for (const controller of this.controllers.values()) controller.abort();
+      for (const { controller } of this.controllers.values()) controller.abort();
       this.fenced.abort();
       this.fenced = new AbortController();
     } else {
-      for (const key of added) this.controllers.get(key)?.abort();
+      for (const key of added) this.controllers.get(key)?.controller.abort();
     }
     if (added.length > 0) {
       for (const listener of [...this.listeners]) {

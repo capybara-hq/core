@@ -2,6 +2,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { fetch as undiciFetch } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createExtensionNet, fenceExtensionNet } from "../../src/ctx/net.js";
+import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { PinnedClientPool } from "../../src/net/pinned-client-pool.js";
 import { type LookupFn, NetDeniedError, type NetPolicy } from "../../src/net/public-address.js";
 import {
@@ -542,3 +545,106 @@ it.each(["dns", "request", "response"])(
     }
   },
 );
+
+it("serving ctx.net reuses sockets only within the same instance, org and authority", async () => {
+  const url = `http://127.0.0.1:${port}/pool`;
+  const a = new AbortController();
+  const b = new AbortController();
+  const grant = new AbortController();
+  const sockets = new Set<number | undefined>();
+  handler = (req, res) => {
+    sockets.add(req.socket.remotePort);
+    res.end("ok");
+  };
+  const instances = [a, b].map(({ signal }) =>
+    createExtensionNet({
+      config: { get: () => ({ net: { allowInsecureLoopback: true, noProxy: [] } }) } as Pick<
+        KernelConfigService,
+        "get"
+      >,
+      allowances: { policyFor: async () => LOOPBACK },
+      log: { warn: () => {} },
+      plugin: "pool-test",
+      privateEndpointDeclared: () => false,
+      privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
+      signal,
+      reuseConnections: true,
+      // A single H1 socket makes sequential reuse observable without relying on the pool's
+      // scheduling across multiple idle clients.
+      seams: { dispatcherFor: (ips) => pinnedAgent(ips, { allowH2: true }) },
+    }),
+  );
+  const read = async (index: number, org: string, authority?: AbortSignal) => {
+    const instance = instances[index];
+    if (!instance) throw new Error("Missing test instance");
+    const response = await withOrgScope(org, () =>
+      instance.fetch(url, {}, undefined, undefined, undefined, authority),
+    );
+    return response.text();
+  };
+
+  try {
+    expect(await read(0, "a", grant.signal)).toBe("ok");
+    expect(await read(0, "a", grant.signal)).toBe("ok");
+    expect(sockets.size).toBe(1);
+    expect(await read(0, "b")).toBe("ok");
+    expect(await read(1, "a")).toBe("ok");
+    expect(sockets.size).toBe(3);
+    grant.abort();
+    await expect(read(0, "a", grant.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(await read(0, "a", new AbortController().signal)).toBe("ok");
+    expect(await read(0, "b")).toBe("ok");
+    expect(sockets.size).toBe(4);
+    const first = instances[0];
+    if (!first) throw new Error("Missing test instance");
+    fenceExtensionNet(first, "b");
+    expect(await read(0, "b")).toBe("ok");
+    expect(sockets.size).toBe(5);
+    expect(seen).toHaveLength(7);
+  } finally {
+    a.abort();
+    b.abort();
+  }
+});
+
+it("releases an aborted request independently of a shared grant and destroys a draining route on revocation", async () => {
+  const f = poolFixture();
+  const grant = new AbortController();
+  const request = new AbortController();
+  const first = latch();
+  const finish = latch();
+  handler = (_req, res) => {
+    if (seen.length === 1) {
+      res.write("partial");
+      first.release();
+      void finish.ready.then(() => res.end("end"));
+    } else res.end("next");
+  };
+  let addresses = f.addresses;
+  const fetch = (signal = init().signal) =>
+    f.pool.fetchResponse(
+      f.url,
+      { signal },
+      f.policy,
+      { lookup: async () => addresses, dispatcherFor: f.dispatcherFor },
+      ["org"],
+      [grant.signal],
+    );
+  try {
+    const old = await fetch();
+    await first.ready;
+    addresses = [{ address: "93.184.216.35", family: 4 }];
+    expect(await (await fetch()).text()).toBe("next");
+    expect(f.clients).toHaveLength(2);
+    expect(f.clients[0]?.destroyed).toBe(false);
+    await fetch(request.signal);
+    request.abort();
+    expect(f.clients[1]?.destroyed).toBe(false);
+    grant.abort();
+    expect(f.clients.every((agent) => agent.destroyed)).toBe(true);
+    await expect(old.text()).rejects.toMatchObject({ name: "AbortError" });
+  } finally {
+    finish.release();
+    f.pool.close();
+  }
+});

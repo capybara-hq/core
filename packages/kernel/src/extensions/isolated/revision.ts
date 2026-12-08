@@ -812,6 +812,7 @@ async function bind(
           config: codecCall?.credentialOperation ? {} : config,
           ...(credentialConfig && { credentialConfig }),
           signal,
+          authoritySignal: grant.authoritySignal,
           toolCall,
           receivedAt,
           grantChecked: grant.checked === true,

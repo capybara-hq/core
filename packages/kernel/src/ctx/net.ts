@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from "node:crypto";
 import type { CredentialPlacementDeclaration } from "@capybara-hq/plugin-sdk";
 import {
   type ExtensionNet,
@@ -6,6 +7,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import type { Agent } from "undici";
 import type { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { currentScope } from "../infra/database/org-scope.js";
 import { PinnedClientPool } from "../net/pinned-client-pool.js";
 import { aliasConfigHint, BROKERED_ENDPOINT_PINS } from "../net/private-endpoint-preflight.js";
 import {
@@ -20,7 +22,7 @@ import {
   type NetPolicy,
   normalizeHost,
 } from "../net/public-address.js";
-import { safeFetch } from "../net/safe-fetch.js";
+import { type SafeFetchOptions, safeFetch } from "../net/safe-fetch.js";
 import type { OrgNetworkAllowances } from "../orgs/network-allowances.service.js";
 import {
   bearerValue,
@@ -74,8 +76,14 @@ function noOrgPrivateHint(url: string, plugin: string): string {
 export interface KernelNetCredential {
   origin: string;
   placement?: CredentialPlacementDeclaration["placement"];
+  authorityKey?: string;
   rewritten?(): void;
-  resolve(): Promise<{ value: string; signal: AbortSignal; additional?: readonly string[] }>;
+  resolve(): Promise<{
+    value: string;
+    signal: AbortSignal;
+    authoritySignal?: AbortSignal;
+    additional?: readonly string[];
+  }>;
 }
 
 /** Couples broker reads of an already buffered response to the credential's live grant. */
@@ -88,9 +96,17 @@ export type KernelExtensionNet = {
       ...Parameters<ExtensionNet["fetch"]>,
       authorizeWithoutAlias?: () => Promise<void>,
       credential?: KernelNetCredential,
+      authoritySignal?: AbortSignal,
     ]
   ): Promise<Response>;
 };
+
+const networkFences = new WeakMap<KernelExtensionNet, (org?: string) => void>();
+
+/** Apply the host's existing org and plugin revocation hints to serving transport. */
+export function fenceExtensionNet(net: KernelExtensionNet, org?: string): void {
+  networkFences.get(net)?.(org);
+}
 
 const AUTH_HEADERS = new Set([
   "authorization",
@@ -200,144 +216,236 @@ export function createExtensionNet(
     privateEndpointDenied?(alias: string, reason: PrivateEndpointRefusal): void;
     /** `ctx.signal`: aborts every request of the instance. */
     signal: AbortSignal;
+    /** Serving instances own their dispatchers. CLI callers retain one dispatcher per request. */
+    reuseConnections?: boolean;
   },
 ): KernelExtensionNet {
-  return {
-    async fetch(url, init, opts, authorizeWithoutAlias, credential) {
-      if (opts?.secretRef !== undefined && credential === undefined) {
-        throw new Error("The request secret reference is unavailable");
+  // Serving destinations can use HTTP/1.1, where concurrent bodies need independent sockets.
+  const pool = deps.reuseConnections ? new PinnedClientPool(undefined, 8) : undefined;
+  const partitionKey = pool ? randomBytes(32) : undefined;
+  if (pool) {
+    if (deps.signal.aborted) pool.close();
+    else deps.signal.addEventListener("abort", () => pool.close(), { once: true });
+  }
+  const fingerprint = (values: readonly (string | null)[]) =>
+    partitionKey && createHmac("sha256", partitionKey).update(JSON.stringify(values)).digest("hex");
+
+  const pending = new Map<AbortController, readonly (string | undefined)[]>();
+  const api: KernelExtensionNet = {
+    async fetch(url, init, opts, authorizeWithoutAlias, credential, authoritySignal) {
+      const ambient = currentScope();
+      const orgs = [opts?.orgId, ambient?.kind === "org" ? ambient.orgId : undefined] as const;
+      if (!pool) {
+        return fetch(url, init, opts, authorizeWithoutAlias, credential, authoritySignal, orgs);
       }
-      const orgId = opts?.orgId;
-      const cfg = deps.config.get();
-      const net = cfg.net;
-      const exemptions = orgId
-        ? await deps.allowances.policyFor(orgId)
-        : { allowPrivateHosts: [], trustedOrigins: [] };
-      let match: PrivateEndpointMatch | undefined;
-      let privateEndpoint: NetPolicy["privateEndpoint"];
-      let signal = init?.signal ? AbortSignal.any([deps.signal, init.signal]) : deps.signal;
+      const guard = new AbortController();
+      pending.set(guard, orgs);
       try {
-        const matches =
-          orgId === undefined
-            ? matchPrivateEndpoints(
-                net.privateEndpoints ?? {},
-                deps.plugin,
-                url,
-                init?.method ?? "GET",
-                init?.headers,
-                deps.privateEndpointDeclared,
-              )
-            : [];
-        let denied: { match: PrivateEndpointMatch; reason: PrivateEndpointRefusal } | undefined;
-        for (const candidate of matches) {
-          const grant = await deps.privateEndpointGranted(candidate.alias);
-          if (!grant.allowed) {
-            denied ??= { match: candidate, reason: grant.reason };
-            continue;
-          }
-          match = candidate;
-          if (grant.signal) signal = AbortSignal.any([signal, grant.signal]);
-          privateEndpoint = aliasNetPolicy(match, cfg.extensionHost?.isolation?.engineUrl);
-          break;
-        }
-        if (match === undefined) {
-          if (denied !== undefined) {
-            match = denied.match;
-            deps.privateEndpointDenied?.(match.alias, denied.reason);
-            const host = normalizeHost(new URL(match.origin).hostname);
-            throw new NetDeniedError(
-              "net.private_address",
-              host,
-              `Access to ${host} through the private endpoint alias ${match.alias} is refused: ${PRIVATE_ENDPOINT_REFUSAL[denied.reason]}.`,
-            );
-          }
-          await authorizeWithoutAlias?.();
-        }
-      } catch (e) {
-        throw refusal(
-          e,
-          orgId,
-          match?.alias ??
-            (e instanceof UndeclaredPrivateEndpointError ? e.aliases.join(", ") : undefined),
+        return await fetch(
+          url,
+          init,
+          opts,
+          authorizeWithoutAlias,
+          credential,
+          authoritySignal,
+          orgs,
+          guard.signal,
         );
-      }
-      const policy: NetPolicy = {
-        allowInsecureLoopback: net.allowInsecureLoopback,
-        allowPrivateHosts: exemptions.allowPrivateHosts,
-        trustedOrigins: exemptions.trustedOrigins,
-        ...(net.httpsProxy !== undefined && {
-          proxy: { url: net.httpsProxy, noProxy: net.noProxy },
-        }),
-        extension: orgId
-          ? { privateHint: ORG_PRIVATE_HINT }
-          : {
-              privateHint: noOrgPrivateHint(url, deps.plugin),
-              insecureHint: noOrgPrivateHint(url, deps.plugin),
-            },
-        ...(privateEndpoint !== undefined && { privateEndpoint }),
-      };
-      if (credential !== undefined) {
-        const target = new URL(url);
-        const headers = new Headers(init?.headers);
-        if (
-          orgId === undefined ||
-          target.protocol !== "https:" ||
-          target.origin !== credential.origin ||
-          target.username !== "" ||
-          target.password !== "" ||
-          ["host", "forwarded", "x-forwarded-host", ...AUTH_HEADERS].some((name) =>
-            headers.has(name),
-          )
-        ) {
-          throw new Error("The request secret reference is unavailable");
-        }
-        try {
-          const apply =
-            credential.placement && prepareCredentialPlacement(credential.placement, init);
-          signal.throwIfAborted();
-          const resolved = await credential.resolve();
-          signal = AbortSignal.any([signal, resolved.signal]);
-          signal.throwIfAborted();
-          const request = apply ? apply(resolved.value) : { ...init, headers };
-          if (!apply) headers.set("authorization", `Bearer ${bearerValue(resolved.value)}`);
-          const response = await safeFetch(url, { ...request, signal }, policy, {
-            ...deps.seams,
-            redirects: "refuse",
-          });
-          const sanitized =
-            credential.placement === undefined
-              ? sanitizeCredentialedResponse(response, resolved.value)
-              : sanitizePlacedCredential(
-                  response,
-                  [resolved.value, ...(resolved.additional ?? [])],
-                  signal,
-                  () => credential.rewritten?.(),
-                );
-          credentialResponseSignals.set(sanitized, signal);
-          return sanitized;
-        } catch (e) {
-          if (e instanceof NetDeniedError) {
-            const host = normalizeHost(target.hostname);
-            throw refusal(
-              new NetDeniedError(e.code, host, "The credentialed request was refused.", e.status),
-              orgId,
-              match?.alias,
-            );
-          }
-          // Transport errors may contain outgoing header values or arbitrary upstream text.
-          throw new Error("The credentialed request failed.");
-        }
-      }
-      try {
-        return await safeFetch(url, { ...init, signal }, policy, {
-          redirects: init?.redirect === "manual" ? "return" : "refuse",
-          ...deps.seams,
-        });
-      } catch (e) {
-        throw refusal(e, orgId, match?.alias);
+      } finally {
+        pending.delete(guard);
       }
     },
   };
+  if (pool) {
+    networkFences.set(api, (org) => {
+      for (const [controller, orgs] of pending) {
+        if (org === undefined || orgs.includes(org)) controller.abort();
+      }
+      if (org === undefined) pool.reset();
+      else pool.revokeOrg(org);
+    });
+  }
+  return api;
+
+  async function fetch(
+    url: string,
+    init: RequestInit | undefined,
+    opts: Parameters<ExtensionNet["fetch"]>[2],
+    authorizeWithoutAlias: (() => Promise<void>) | undefined,
+    credential: KernelNetCredential | undefined,
+    authoritySignal: AbortSignal | undefined,
+    orgs: readonly [string | undefined, string | undefined],
+    preflight?: AbortSignal,
+  ): Promise<Response> {
+    if (opts?.secretRef !== undefined && credential === undefined) {
+      throw new Error("The request secret reference is unavailable");
+    }
+    const [orgId, tenant] = orgs;
+    const authorities = authoritySignal ? [authoritySignal] : [];
+    const cfg = deps.config.get();
+    const net = cfg.net;
+    const exemptions = orgId
+      ? await deps.allowances.policyFor(orgId)
+      : { allowPrivateHosts: [], trustedOrigins: [] };
+    let match: PrivateEndpointMatch | undefined;
+    let privateEndpoint: NetPolicy["privateEndpoint"];
+    let signal = AbortSignal.any([
+      deps.signal,
+      ...(init?.signal ? [init.signal] : []),
+      ...(preflight ? [preflight] : []),
+      ...authorities,
+    ]);
+    signal.throwIfAborted();
+    try {
+      const matches =
+        orgId === undefined
+          ? matchPrivateEndpoints(
+              net.privateEndpoints ?? {},
+              deps.plugin,
+              url,
+              init?.method ?? "GET",
+              init?.headers,
+              deps.privateEndpointDeclared,
+            )
+          : [];
+      let denied: { match: PrivateEndpointMatch; reason: PrivateEndpointRefusal } | undefined;
+      for (const candidate of matches) {
+        const grant = await deps.privateEndpointGranted(candidate.alias);
+        if (!grant.allowed) {
+          denied ??= { match: candidate, reason: grant.reason };
+          continue;
+        }
+        match = candidate;
+        if (grant.signal) {
+          authorities.push(grant.signal);
+          signal = AbortSignal.any([signal, grant.signal]);
+        }
+        privateEndpoint = aliasNetPolicy(match, cfg.extensionHost?.isolation?.engineUrl);
+        break;
+      }
+      if (match === undefined) {
+        if (denied !== undefined) {
+          match = denied.match;
+          deps.privateEndpointDenied?.(match.alias, denied.reason);
+          const host = normalizeHost(new URL(match.origin).hostname);
+          throw new NetDeniedError(
+            "net.private_address",
+            host,
+            `Access to ${host} through the private endpoint alias ${match.alias} is refused: ${PRIVATE_ENDPOINT_REFUSAL[denied.reason]}.`,
+          );
+        }
+        await authorizeWithoutAlias?.();
+      }
+    } catch (e) {
+      throw refusal(
+        e,
+        orgId,
+        match?.alias ??
+          (e instanceof UndeclaredPrivateEndpointError ? e.aliases.join(", ") : undefined),
+      );
+    }
+    const policy: NetPolicy = {
+      allowInsecureLoopback: net.allowInsecureLoopback,
+      allowPrivateHosts: exemptions.allowPrivateHosts,
+      trustedOrigins: exemptions.trustedOrigins,
+      ...(net.httpsProxy !== undefined && {
+        proxy: { url: net.httpsProxy, noProxy: net.noProxy },
+      }),
+      extension: orgId
+        ? { privateHint: ORG_PRIVATE_HINT }
+        : {
+            privateHint: noOrgPrivateHint(url, deps.plugin),
+            insecureHint: noOrgPrivateHint(url, deps.plugin),
+          },
+      ...(privateEndpoint !== undefined && { privateEndpoint }),
+    };
+    const dispatch = (
+      request: RequestInit,
+      redirects: SafeFetchOptions["redirects"],
+      fingerprint?: string,
+    ) => {
+      const options = { ...deps.seams, ...(redirects !== undefined && { redirects }) };
+      const requestWithSignal = { ...request, signal };
+      return pool
+        ? pool.fetchResponse(
+            url,
+            requestWithSignal,
+            policy,
+            options,
+            [orgId, tenant, match?.alias, fingerprint],
+            authorities,
+            orgs,
+          )
+        : safeFetch(url, requestWithSignal, policy, options);
+    };
+    if (credential !== undefined) {
+      const target = new URL(url);
+      const headers = new Headers(init?.headers);
+      if (
+        orgId === undefined ||
+        target.protocol !== "https:" ||
+        target.origin !== credential.origin ||
+        target.username !== "" ||
+        target.password !== "" ||
+        ["host", "forwarded", "x-forwarded-host", ...AUTH_HEADERS].some((name) => headers.has(name))
+      ) {
+        throw new Error("The request secret reference is unavailable");
+      }
+      try {
+        const apply =
+          credential.placement && prepareCredentialPlacement(credential.placement, init);
+        signal.throwIfAborted();
+        const resolved = await credential.resolve();
+        signal = AbortSignal.any([signal, resolved.signal]);
+        signal.throwIfAborted();
+        const request = apply ? apply(resolved.value) : { ...init, headers };
+        if (!apply) headers.set("authorization", `Bearer ${bearerValue(resolved.value)}`);
+        if (resolved.authoritySignal) authorities.push(resolved.authoritySignal);
+        const response = await dispatch(
+          request,
+          "refuse",
+          fingerprint([credential.authorityKey ?? null, resolved.value]),
+        );
+        const sanitized =
+          credential.placement === undefined
+            ? sanitizeCredentialedResponse(response, resolved.value)
+            : sanitizePlacedCredential(
+                response,
+                [resolved.value, ...(resolved.additional ?? [])],
+                signal,
+                () => credential.rewritten?.(),
+              );
+        credentialResponseSignals.set(sanitized, signal);
+        return sanitized;
+      } catch (e) {
+        if (e instanceof NetDeniedError) {
+          const host = normalizeHost(target.hostname);
+          throw refusal(
+            new NetDeniedError(e.code, host, "The credentialed request was refused.", e.status),
+            orgId,
+            match?.alias,
+          );
+        }
+        // Transport errors may contain outgoing header values or arbitrary upstream text.
+        throw new Error("The credentialed request failed.");
+      }
+    }
+    try {
+      let headerFingerprint: string | undefined;
+      if (pool && init?.headers !== undefined) {
+        const headers = new Headers(init.headers);
+        const auth = [...AUTH_HEADERS].map((name) => headers.get(name));
+        if (auth.some((value) => value !== null)) headerFingerprint = fingerprint(auth);
+      }
+      return await dispatch(
+        init ?? {},
+        init?.redirect === "manual" ? "return" : "refuse",
+        headerFingerprint,
+      );
+    } catch (e) {
+      throw refusal(e, orgId, match?.alias);
+    }
+  }
 
   /** A kernel refusal logged and turned into the SDK's error; anything else passes through. */
   function refusal(e: unknown, orgId: string | undefined, alias?: string): unknown {

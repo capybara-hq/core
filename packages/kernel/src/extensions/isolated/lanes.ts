@@ -96,6 +96,7 @@ export interface Invocation {
   orgAdmissionPolicy?: OrgAdmissionPolicy | undefined;
   config?: unknown;
   signal?: AbortSignal | undefined;
+  authoritySignal?: AbortSignal | undefined;
   /** Absolute cutoff from trusted kernel dispatch, on the performance.now() clock. */
   deadline?: number | undefined;
   codec?: CodecInvocation<unknown, unknown>;

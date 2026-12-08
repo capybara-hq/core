@@ -3336,6 +3336,7 @@ export class ExtensionHost {
     this.isolatedGrants.revoke(scope);
     for (const instance of this.registry.all()) {
       if (scope.plugin !== undefined && scope.plugin !== instance.name) continue;
+      instance.fenceNetwork(scope.orgId);
       this.isolatedLanes.get(instance)?.revokeOrg(scope.orgId);
     }
   }
