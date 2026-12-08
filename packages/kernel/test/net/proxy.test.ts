@@ -578,7 +578,7 @@ describe("pooled HTTP/2 egress", () => {
   });
 });
 
-it("refuses redirects and bounds streamed responses on pooled CONNECT", async () => {
+it("refuses redirects and bounds streamed responses on a warm CONNECT tunnel", async () => {
   const pool = new PinnedClientPool();
   const origin = `https://target.example:${targetPort}`;
   const request = (path: string) =>
@@ -588,15 +588,26 @@ it("refuses redirects and bounds streamed responses on pooled CONNECT", async ()
       policy(),
       {
         ...viaProxy,
+        proxyDispatcherFor: (url) => proxyAgent(url, { ca: cert, allowH2: true }),
         maxBytes: 64 * 1024,
         redirects: "refuse",
       },
       (response) => response.text(),
     );
   try {
+    expect(await request("/warm")).toBe("ok");
     await expect(request("/pooled-redirect")).rejects.toMatchObject({ code: "net.redirect" });
+    expect(httpLog.connects).toHaveLength(1);
+    expect(await request("/rewarm")).toBe("ok");
+    const warmTunnels = httpLog.connects.length;
     await expect(request("/pooled-oversize")).rejects.toBeInstanceOf(NetBodyTooLargeError);
-    expect(targetSeen.map(({ url }) => url)).toEqual(["/pooled-redirect", "/pooled-oversize"]);
+    expect(httpLog.connects).toHaveLength(warmTunnels);
+    expect(targetSeen.map(({ url }) => url)).toEqual([
+      "/warm",
+      "/pooled-redirect",
+      "/rewarm",
+      "/pooled-oversize",
+    ]);
   } finally {
     pool.close();
   }

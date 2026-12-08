@@ -110,7 +110,11 @@ let netConfig: NetConfig;
 const config = { get: () => ({ net: netConfig }) } as unknown as KernelConfigService;
 const warnings: { msg: string; fields: Record<string, unknown> | undefined }[] = [];
 
-function makeNet(signal: AbortSignal = new AbortController().signal, reuseConnections = false) {
+function makeNet(
+  signal: AbortSignal = new AbortController().signal,
+  reuseConnections = false,
+  resolve = lookup,
+) {
   return createExtensionNet({
     config,
     allowances,
@@ -121,7 +125,7 @@ function makeNet(signal: AbortSignal = new AbortController().signal, reuseConnec
     signal,
     reuseConnections,
     seams: {
-      lookup,
+      lookup: resolve,
       dispatcherFor: (ips) => {
         pinned.push(ips);
         return toLocalServers();
@@ -252,16 +256,95 @@ describe("ctx.net.fetch: the network rules", () => {
     expect(JSON.stringify(warnings)).not.toContain("secret");
   });
 
-  it("refuses a 3xx with net.redirect by default and returns it with redirect: manual", async () => {
-    handler = (_req, res) => res.writeHead(302, { location: "https://mcp.internal/" }).end();
-    const net = makeNet();
-    const e = await refused(net.fetch(`https://public.example:${tlsPort}/start`));
-    expect(e).toMatchObject({ code: "net.redirect", host: "public.example", status: 302 });
-    const res = await net.fetch(`https://public.example:${tlsPort}/start`, { redirect: "manual" });
-    expect(res.status).toBe(302);
-    expect(res.headers.get("location")).toBe("https://mcp.internal/");
-    // the target was never requested
-    expect(seen).toEqual([`public.example:${tlsPort}/start`, `public.example:${tlsPort}/start`]);
+  it("applies both redirect policies on a warm connection without following either response", async () => {
+    const lifetime = new AbortController();
+    const net = makeNet(lifetime.signal, true);
+    const origin = `https://public.example:${tlsPort}`;
+    try {
+      expect(await (await net.fetch(`${origin}/warm`)).text()).toBe("ok");
+      handler = (_req, res) => res.writeHead(302, { location: "https://mcp.internal/" }).end();
+      const e = await refused(net.fetch(`${origin}/start`));
+      expect(e).toMatchObject({ code: "net.redirect", host: "public.example", status: 302 });
+      const response = await net.fetch(`${origin}/start`, { redirect: "manual" });
+      expect(response.status).toBe(302);
+      expect(response.headers.get("location")).toBe("https://mcp.internal/");
+      await response.text();
+      expect(pinned).toHaveLength(1);
+      expect(seen).toEqual([
+        `public.example:${tlsPort}/warm`,
+        `public.example:${tlsPort}/start`,
+        `public.example:${tlsPort}/start`,
+      ]);
+    } finally {
+      lifetime.abort();
+    }
+  });
+
+  it.each([
+    { label: "private", addresses: ["10.1.2.3"] },
+    { label: "mixed public and private", addresses: ["93.184.216.34", "10.1.2.3"] },
+  ])("refuses a warm origin when DNS returns $label addresses", async ({ addresses }) => {
+    const lifetime = new AbortController();
+    let answer = ["93.184.216.34"];
+    const net = makeNet(lifetime.signal, true, async () =>
+      answer.map((address) => ({ address, family: 4 })),
+    );
+    const url = `https://public.example:${tlsPort}`;
+    try {
+      expect(await (await net.fetch(url)).text()).toBe("ok");
+      answer = addresses;
+      expect(
+        (await refused(net.fetch(`${url}/denied`, { method: "POST", body: "blocked" }))).code,
+      ).toBe("net.private_address");
+      expect(pinned).toEqual([["93.184.216.34"]]);
+      expect(seen).toEqual([`public.example:${tlsPort}/`]);
+    } finally {
+      lifetime.abort();
+    }
+  });
+
+  it("verifies the TLS hostname even when another origin is warm on the same address", async () => {
+    const lifetime = new AbortController();
+    const net = makeNet(lifetime.signal, true, lookup.bind(undefined, "public.example"));
+    try {
+      expect(await (await net.fetch(`https://public.example:${tlsPort}/warm`)).text()).toBe("ok");
+      await expect(net.fetch(`https://uncovered.example:${tlsPort}/denied`)).rejects.toMatchObject({
+        cause: { code: "ERR_TLS_CERT_ALTNAME_INVALID" },
+      });
+      expect(seen).toEqual([`public.example:${tlsPort}/warm`]);
+    } finally {
+      lifetime.abort();
+    }
+  });
+
+  it("reaps an idle connection only after the serving response finishes", async () => {
+    const lifetime = new AbortController();
+    const net = makeNet(lifetime.signal, true);
+    const url = `https://public.example:${tlsPort}`;
+    let finish = () => {};
+    handler = (_req, res) => {
+      res.write("first");
+      finish = () => res.end("second");
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const response = await net.fetch(url);
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error("Missing response body");
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("first");
+      await vi.advanceTimersByTimeAsync(30_000);
+      finish();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("second");
+      expect((await reader.read()).done).toBe(true);
+      await vi.advanceTimersByTimeAsync(30_000);
+      handler = ok;
+      expect(await (await net.fetch(url)).text()).toBe("ok");
+      expect(pinned).toHaveLength(2);
+    } finally {
+      finish();
+      lifetime.abort();
+      vi.useRealTimers();
+    }
   });
 
   it("streams a chunked response: the first chunk arrives before the server ends", async () => {
@@ -379,13 +462,23 @@ describe("ctx.net.fetch: org allowances", () => {
     expect(plain.message).toBe("The URL must use https (public.example).");
   });
 
-  it("removing an allowance refuses the next request", async () => {
+  it("removing an allowance refuses the next request to a warm private route", async () => {
     const entry = await allow(orgA, "api.corp.example");
-    const net = makeNet();
+    const lifetime = new AbortController();
+    const net = makeNet(lifetime.signal, true);
     const url = `https://api.corp.example:${tlsPort}/v1`;
-    expect((await net.fetch(url, {}, { orgId: orgA })).status).toBe(200);
-    expect(await allowances.remove(orgA, entry.id, { accountId: actorId })).toBe(true);
-    expect((await refused(net.fetch(url, {}, { orgId: orgA }))).code).toBe("net.private_address");
+    try {
+      expect(await (await net.fetch(url, {}, { orgId: orgA })).text()).toBe("ok");
+      expect(await allowances.remove(orgA, entry.id, { accountId: actorId })).toBe(true);
+      const result = await refused(
+        net.fetch(url, { method: "POST", body: "blocked" }, { orgId: orgA }),
+      );
+      expect(result.code).toBe("net.private_address");
+      expect(pinned).toHaveLength(1);
+      expect(seen).toEqual([`api.corp.example:${tlsPort}/v1`]);
+    } finally {
+      lifetime.abort();
+    }
   });
 
   it("an allowed hostname resolving to loopback or link-local is refused", async () => {
