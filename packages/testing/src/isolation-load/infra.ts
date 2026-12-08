@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { chmod, lstat, mkdir, mkdtemp } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -190,6 +190,7 @@ async function startIsolation(
     guard.kill("SIGTERM");
     await gone;
   });
+  await writeFile(join(workDir, "logs", "engine-guard.pid"), String(guard.pid));
   const port = GUARD_PORT;
   await TestContainers.exposeHostPorts(port);
   const proxy: StartedTestContainer = await new GenericContainer(HAPROXY_IMAGE)

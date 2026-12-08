@@ -147,7 +147,18 @@ jobs:
       - name: Run the isolation-load ci profile
         id: harness
         if: success() || failure()
-        run: pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT"
+        shell: bash
+        run: |
+          mkdir -p "$OUT/logs"
+          sudo -n python3 tools/ci/isolation-load-runner-sample.py "$ENGINE_SOCKET" "$OUT" "$$" \
+            > "$OUT/logs/runner-details.jsonl" &
+          sampler=$!
+          cleanup() {
+            touch "$OUT/runner-details.stop"
+            wait "$sampler"
+          }
+          trap cleanup EXIT
+          pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT"
 
       - name: Require both arms
         if: steps.harness.outcome != 'skipped' && (success() || failure())
