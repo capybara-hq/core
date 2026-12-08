@@ -1421,7 +1421,7 @@ describe("Sidebar first paint and remembered state", () => {
 
 describe("Sidebar setup context", () => {
   const steps: SetupStep[] = [
-    { id: "model", label: "配置模型", state: "done", href: "/admin/models" },
+    { id: "model", label: "配置模型", state: "done", href: "/admin/capabilities/models" },
     { id: "agent", label: "创建 agent", state: "todo", href: "/agents/new" },
     { id: "members", label: "邀请成员", state: "waiting", reason: "等待管理员配置模型" },
     { id: "channels", label: "连接渠道", state: "todo", href: "/channels/new", optional: true },
@@ -1478,7 +1478,7 @@ describe("Sidebar setup context", () => {
   it("done and to-do steps are links; a waiting step is not a link (aria-disabled)", () => {
     zh(<Sidebar {...setupProps()} mode="full" />);
     expect(item("配置模型").tagName).toBe("A");
-    expect(item("配置模型").getAttribute("href")).toBe("/admin/models");
+    expect(item("配置模型").getAttribute("href")).toBe("/admin/capabilities/models");
     expect(item("创建 agent").getAttribute("href")).toBe("/agents/new");
     const waiting = item("邀请成员");
     expect(waiting.tagName).not.toBe("A");

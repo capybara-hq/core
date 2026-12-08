@@ -128,8 +128,8 @@ function attentionRows(a: AdminAttention) {
         reason: p.problem,
         next:
           p.problem === "list_failed"
-            ? `Check the provider's deployment config and connection on its extension page in the admin console's Plugins (/admin/plugins/extensions/${encodeURIComponent(p.plugin)} opens it); the models page (/admin/models) shows the list.`
-            : "The provider lists no chat model that is switched on: switch one on in the admin console (/admin/models) or check the provider's config.",
+            ? `Check the provider's deployment config and connection on its extension page under Extensions (/admin/plugins/extensions/${encodeURIComponent(p.plugin)} opens it); Models (/admin/capabilities/models) shows the list.`
+            : "The provider lists no chat model that is switched on: switch one on in Models (/admin/capabilities/models) or check the provider's config.",
       })),
       ...a.outbox.map((o) => ({
         kind: "outbox" as const,

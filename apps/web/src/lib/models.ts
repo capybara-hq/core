@@ -220,8 +220,8 @@ export const MODEL_KINDS: readonly ModelKind[] = [
 export const kindOf = (m: { kind?: ModelKind }): ModelKind => m.kind ?? "chat";
 
 /**
- * The tabs of the models pages (`/admin/models`, `/settings/models`): 模型 (the providers and
- * their models, the bare page) and 用途默认 (`?tab=purposes`, the purpose mapping).
+ * The model pages (`/admin/capabilities/models` and `/capabilities/models`) show providers and
+ * models by default. The Purpose Defaults tab (`?tab=purposes`) shows the purpose mapping.
  */
 export type ModelsTab = "models" | "purposes";
 

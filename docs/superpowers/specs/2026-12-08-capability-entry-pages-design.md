@@ -1,6 +1,6 @@
 # Capability entry pages, extensions list and navigation groups
 
-Approved by the maintainer on 2026-12-08. Refs #1652. See the [implementation plan](../plans/2026-12-08-capability-entry-pages.md).
+Implemented. Approved by the maintainer on 2026-12-08. Refs #1652. See the [implementation plan](../plans/2026-12-08-capability-entry-pages.md).
 
 ## Three levels of control
 
@@ -58,7 +58,7 @@ and contribute no inferred counts. The report reads observations on demand and r
 
 ## Navigation and routes
 
-| Audience | Today | Approved navigation |
+| Audience | Before this change | Current navigation |
 | --- | --- | --- |
 | Super admin, platform console | 运营 › 概览、收件箱、审计日志. 账号与组织 › 账号、组织. 功能 › 插件、技能、智能体、连接器、模型 and extension pages. 设置 › 主题、部署设置. Market and sources are below 插件. | Keep 运营 and 账号与组织. 功能 › 市场、插件、扩展、智能体、技能、连接器、能力, then contributed platform pages. 设置 › 主题、推送、存储、用量、部署设置. |
 | Org admin or owner, workspace | 新会话、智能体、自动化、个性化 › 技能、连接器、渠道、插件 (market is a tab). 更多 › 文件、设备、评估与运行. Org gear opens settings including 成员 and 模型. | Keep one sidebar entry named 个性化. Its secondary menu is 市场、插件、扩展、技能、连接器, then the 能力 sub-pages. 智能体 stays in the workspace sidebar. The org gear leads to 组织 › 成员 › 通讯录同步. |
@@ -74,9 +74,9 @@ and contribute no inferred counts. The report reads observations on demand and r
 | 连接器 | Platform instances and templates | Org instances and templates | Existing allowed connections and personal credentials |
 | 能力 | 模型、渠道、网页工具、设备、登录方式、通讯录、文件预览、上下文、本机智能体、触发源 | 渠道、模型、网页工具、文件预览、上下文、触发源. Device defaults can remain under org settings. Directory sync stays with 成员. | 渠道 for permitted personal connections and read-only 文件预览. Models remain discoverable in tasks and pickers. No org availability write. |
 
-**Platform and workspace navigation.** The platform sidebar is a management console, so 市场、插件、扩展、智能体、技能、连接器、能力 are flat siblings in its 功能 group. Only 能力 opens a secondary menu of points. The workspace sidebar is for conversations. It keeps one 个性化 entry and the existing 智能体 entry. 个性化 is also the title of the org capability frame. Its secondary menu starts with the available marketplace and resource entries, then lists the role-filtered capability pages under 能力. Use the existing SettingsPage and SectionNav. Expanded puts the capability menu in a left column and the active point's content beside it. At 768 the shell becomes an icon rail and the template stacks the section menu above the content. The ten entries take more vertical space in medium, which is visible in the prototype. At 390 the section menu becomes a horizontally scrolling row with the active page revealed. Web tools keep Search and Fetch tabs inside the content. The admin sidebar highlights 能力 on every capability sub-route. The workspace keeps 个性化 active across all of its secondary routes. Existing management access on touch remains a product decision. The compact catalog previews show the template even on touch.
+**Platform and workspace navigation.** The platform sidebar is a management console, so 市场、插件、扩展、智能体、技能、连接器、能力 are flat siblings in its 功能 group. Only 能力 opens a secondary menu of points. The workspace sidebar is for conversations. It keeps one 个性化 entry and the existing 智能体 entry. 个性化 is also the title of the org capability frame. Its secondary menu starts with the available marketplace and resource entries, then lists the role-filtered capability pages under 能力. Use the existing SettingsPage and SectionNav. Expanded puts the capability menu in a left column and the active point's content beside it. At 768 the shell becomes an icon rail and the template stacks the section menu above the content. At 390 the section menu becomes a horizontally scrolling row with the active page revealed. Web tools keep Search and Fetch tabs inside the content. The admin sidebar highlights 能力 on every capability sub-route. The workspace keeps 个性化 active across all of its secondary routes. Existing management access on touch remains a product decision. The compact catalog previews show the template even on touch.
 
-| Current | Proposed destination |
+| Former route or entry | Current behavior |
 | --- | --- |
 | `/admin/plugins/market` | Redirect to `/admin/marketplace`; keep valid search/source query. |
 | `/admin/plugins/sources` | Redirect to `/admin/marketplace/sources`. Market source management belongs with the market; reuse existing `/admin/marketplaces` APIs. |
@@ -108,17 +108,12 @@ Start each capability view with one row per eligible providing extension, a link
 5. **Trigger sources.** Keep platform and org entries. Reuse the org source switch and add the platform gate at the existing event resolution boundaries. Automation authoring stays on 自动化.
 6. **Web defaults and diagnostics.** Resolve eligible org override, then eligible platform default, then a sole eligible provider. Explain an unavailable stored default without offering it as a choice. Surface stopped extensions and redacted reasons in 扩展.
 
-## Prototype
+## Implementation and visual coverage
 
-All routes below start with `/dev/ui/pages/proto-cap-`.
-
-- Platform navigation and capability hub: `nav`, `hub`. Extensions and Market: `extensions`, `extension`, `marketplace`, `market-sources`.
-- Capability sections: `models`, `channels`, `web-tools`, `web-fetch`, `devices`, `login`, `directory`, `previews`, `context`, `local-agents`, `triggers`.
-- Settings: `push`, `storage`, `usage`.
-- Org administrator (个性化): `org`, `org-market`, `org-extensions`, `org-models`, `org-previews`, `org-channels`, `org-web-fetch`, `org-context`, `org-triggers`, `org-directory`.
-- Org member: `member`, `member-channels`, `member-previews`, `member-extensions`.
-
-Capture each route at 1280, 768 and 390 in light and dark. Compare the platform hub, org admin and member views side by side. The prototype uses seeded fixtures and existing design components.
+The design shipped in #1656, #1661, #1663, #1664, #1665, #1666, #1667, #1668,
+#1669, #1670, #1671, #1672, #1673, #1674, #1676 and #1679. Wave F (this PR)
+retired the seeded capability prototypes. The product catalog and its responsive
+visual tests cover the implemented pages.
 
 ## AGENTS.md rules touched
 

@@ -83,7 +83,7 @@ describe("RunRow (spec §6.16.23)", () => {
         onRetry={onRetry}
         links={[
           { label: "查看轨迹", href: "/trajectories/c1" },
-          { label: "去配置模型服务", href: "/admin/models" },
+          { label: "去配置模型服务", href: "/admin/capabilities/models" },
         ]}
       />,
       "zh",
@@ -102,7 +102,7 @@ describe("RunRow (spec §6.16.23)", () => {
       "/trajectories/c1",
     );
     expect(screen.getByRole("link", { name: "去配置模型服务" }).getAttribute("href")).toBe(
-      "/admin/models",
+      "/admin/capabilities/models",
     );
   });
 

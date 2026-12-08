@@ -308,7 +308,9 @@ describe("section tab rows beside a section nav span the content column", () => 
     { id: "a", label: "模型" },
     { id: "b", label: "用途默认" },
   ];
-  const nav = [{ group: "组织", items: [{ id: "m", label: "模型", href: "/settings/models" }] }];
+  const nav = [
+    { group: "组织", items: [{ id: "m", label: "模型", href: "/capabilities/models" }] },
+  ];
   const pages: [string, ReactElement][] = [
     [
       "SettingsPage",

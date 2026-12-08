@@ -145,7 +145,7 @@ export const ADMIN_NAV_FIXTURE: {
       { id: "skills", label: "技能", href: "/admin/skills", icon: "skills" },
       { id: "agents", label: "智能体", href: "/admin/agents", icon: "agent" },
       { id: "connectors", label: "连接器", href: "/admin/connectors", icon: "connector" },
-      { id: "models", label: "模型", href: "/admin/models", icon: "cpu" },
+      { id: "models", label: "模型", href: "/admin/capabilities/models", icon: "cpu" },
     ],
   },
   {
