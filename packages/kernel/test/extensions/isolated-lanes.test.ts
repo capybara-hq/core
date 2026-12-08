@@ -1021,15 +1021,21 @@ it("shares a bounded preflight budget across organizations and releases reservat
     expect(() => quota.admitPreflight("e")).toThrow(
       expect.objectContaining({ code: "overloaded" }),
     );
-    const rejected = expect(
-      lanes.invoke("run", ["full"], { ...org("e"), deadlineAt: performance.now() + 20 }),
-    ).rejects.toMatchObject({
+    const callerDeadline = lanes.invoke("run", ["full"], {
+      ...org("e"),
+      deadlineAt: performance.now() + 20,
+    });
+    const callerError = callerDeadline.catch((error: unknown) => error);
+    const queueDeadline = expect(lanes.invoke("run", ["full"], org("e"))).rejects.toMatchObject({
       code: "overloaded",
       reason: "deadline",
       retryAfterMs: expect.any(Number),
     });
     await vi.advanceTimersByTimeAsync(20);
-    await rejected;
+    expect(await callerError).toMatchObject({ code: "deadline" });
+    expect(await callerError).not.toHaveProperty("retryAfterMs");
+    await vi.advanceTimersByTimeAsync(STANDARD_CAPACITY.maxQueueWaitMs - 20);
+    await queueDeadline;
 
     held[0]?.();
     held[0]?.();
