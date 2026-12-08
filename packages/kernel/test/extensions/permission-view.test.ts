@@ -1,3 +1,7 @@
+import {
+  type CredentialPlacementDeclaration,
+  credentialPlacementKey,
+} from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import type { PermissionSet } from "../../src/extensions/permission-set.js";
 import {
@@ -555,4 +559,59 @@ it("reviews scoped secret requests with the exact destination and the raw-read p
       },
     ]),
   });
+});
+
+it("shows both exchange destinations and treats the exact operation key as sensitive", () => {
+  const placement: CredentialPlacementDeclaration = {
+    id: "tenant",
+    scheme: "credential-exchange",
+    operation: "directory.listMembers",
+    destination: { kind: "origin", origin: "https://directory.example" },
+    pathPrefix: "/members",
+    method: "GET",
+    placement: { kind: "bearer" },
+    purpose: { en: "Read directory members", zh: "Read directory members" },
+    exchange: {
+      destination: { kind: "origin", origin: "https://auth.example" },
+      path: "/token",
+      fields: [{ name: "app_secret", configField: "secret" }],
+      tokenPath: ["token"],
+      expiresInPath: ["expires"],
+    },
+  };
+  const key = credentialPlacementKey(placement);
+  expect(key).toMatch(
+    /^permissions\.net\.credential-exchange:body-field:directory:tenant:bearer:[0-9a-f]{64}$/,
+  );
+  expect(isSensitivePermissionKey(key)).toBe(true);
+  expect(
+    permissionGroups(
+      {
+        ...base,
+        permissions: { ...base.permissions, credentialPlacements: [placement] },
+      },
+      new Set([key]),
+    ),
+  ).toMatchObject([
+    {
+      category: "secrets",
+      entries: [
+        {
+          value:
+            "placement:tenant (bearer): GET https://directory.example/members via POST https://auth.example/token",
+          sensitive: true,
+          granted: true,
+        },
+      ],
+    },
+  ]);
+  expect(
+    credentialPlacementKey({
+      ...placement,
+      exchange: {
+        ...placement.exchange,
+        path: "/other",
+      },
+    }),
+  ).not.toBe(key);
 });

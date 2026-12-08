@@ -11,7 +11,12 @@ import { isNetDeniedError, NetDeniedError as SdkNetDeniedError } from "@capybara
 import { startTestPostgres } from "@capybara-hq/testing";
 import { Agent, buildConnector } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createExtensionNet, NO_ORG_PRIVATE_HINT, ORG_PRIVATE_HINT } from "../../src/ctx/net.js";
+import {
+  createExtensionNet,
+  credentialResponseSignals,
+  NO_ORG_PRIVATE_HINT,
+  ORG_PRIVATE_HINT,
+} from "../../src/ctx/net.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
@@ -447,7 +452,13 @@ describe("credentialed extension requests", () => {
       res.end("ok");
     };
     const auth = credential();
-    const response = await makeNet().fetch(auth.origin, {}, { orgId: orgA }, undefined, auth);
+    const response = await makeNet().fetch(
+      auth.origin,
+      { method: "POST" },
+      { orgId: orgA },
+      undefined,
+      auth,
+    );
     expect(injected).toEqual([`Bearer ${value}`]);
     expect(response.headers.get("authorization")).toBeNull();
     expect(response.headers.get("set-cookie")).toBeNull();
@@ -455,6 +466,42 @@ describe("credentialed extension requests", () => {
     expect(response.headers.get(`x-${value}`)).toBeNull();
     expect(response.headers.get("x-safe")).toBe("available");
     await expect(response.text()).resolves.toBe("ok");
+  });
+
+  it("sends one placed-credential POST and returns the sanitized response bound to its grant", async () => {
+    const received: unknown[] = [];
+    handler = (req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+      req.on("end", () => {
+        received.push([req.method, JSON.parse(Buffer.concat(chunks).toString())]);
+        res.setHeader("x-reflected", value);
+        res.end(`echo ${value}`);
+      });
+    };
+    const auth = credential();
+    const grant = new AbortController();
+    const response = await makeNet().fetch(
+      auth.origin,
+      {
+        method: "POST",
+        body: '{"auth":{}}',
+        headers: { "content-type": "application/json" },
+      },
+      { orgId: orgA },
+      undefined,
+      {
+        ...auth,
+        placement: { kind: "body-field", path: ["auth", "token"] },
+        resolve: async () => ({ value, signal: grant.signal }),
+      },
+    );
+    expect(received).toEqual([["POST", { auth: { token: value } }]]);
+    expect(response.headers.has("x-reflected")).toBe(false);
+    await expect(response.text()).resolves.toBe("echo [REDACTED]");
+    expect(credentialResponseSignals.get(response)?.aborted).toBe(false);
+    grant.abort();
+    expect(credentialResponseSignals.get(response)?.aborted).toBe(true);
   });
 
   it("refuses a caller-supplied Host header before resolving the credential", async () => {

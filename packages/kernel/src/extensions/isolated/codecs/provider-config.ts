@@ -1,6 +1,5 @@
 import { type core, z } from "zod";
 import { configFields, getPath } from "../../../config/fields.js";
-import { IsolatedRpcError } from "../rpc-frame.js";
 import { codecValue } from "./index.js";
 
 const projection = z.strictObject({
@@ -31,13 +30,6 @@ export function projectProviderConfig(schema: core.$ZodType | undefined, config:
     }
   }
   return { config: visible, credentialPresent };
-}
-
-export function publicProviderConfig(schema: core.$ZodType | undefined, config: unknown) {
-  const projected = projectProviderConfig(schema, config);
-  if (Object.values(projected.credentialPresent).some(Boolean))
-    throw new IsolatedRpcError("refused");
-  return projected.config;
 }
 
 export const configuredReply = (value: unknown) => codecValue(z.boolean(), value);

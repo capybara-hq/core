@@ -1,3 +1,4 @@
+import type { CredentialPlacementDeclaration } from "@capybara-hq/plugin-sdk";
 import {
   type ExtensionNet,
   type Logger,
@@ -20,6 +21,11 @@ import {
 } from "../net/public-address.js";
 import { safeFetch } from "../net/safe-fetch.js";
 import type { OrgNetworkAllowances } from "../orgs/network-allowances.service.js";
+import {
+  bearerValue,
+  prepareCredentialPlacement,
+  sanitizePlacedCredential,
+} from "./credential-placement.js";
 
 /** Tests only: `safeFetch`'s DNS and dispatcher seams for `ctx.net`. */
 export type ExtensionNetSeams = {
@@ -66,8 +72,13 @@ function noOrgPrivateHint(url: string, plugin: string): string {
 /** Resolved only on the host, after the broker has claimed an invocation's reference. */
 export interface KernelNetCredential {
   origin: string;
-  resolve(): Promise<{ value: string; signal: AbortSignal }>;
+  placement?: CredentialPlacementDeclaration["placement"];
+  rewritten?(): void;
+  resolve(): Promise<{ value: string; signal: AbortSignal; additional?: readonly string[] }>;
 }
+
+/** Couples broker reads of an already buffered response to the credential's live grant. */
+export const credentialResponseSignals = new WeakMap<Response, AbortSignal>();
 
 /** The host can require its broker policy and supply a credential without exposing it to the SDK. */
 export type KernelExtensionNet = {
@@ -240,20 +251,29 @@ export function createExtensionNet(
           throw new Error("The request secret reference is unavailable");
         }
         try {
+          const apply =
+            credential.placement && prepareCredentialPlacement(credential.placement, init);
           signal.throwIfAborted();
           const resolved = await credential.resolve();
           signal = AbortSignal.any([signal, resolved.signal]);
           signal.throwIfAborted();
-          const value = resolved.value;
-          if (value.length > 4096 || !/^[A-Za-z0-9._~+/-]+=*$/.test(value)) {
-            throw new Error("The request credential is invalid");
-          }
-          headers.set("authorization", `Bearer ${value}`);
-          const response = await safeFetch(url, { ...init, headers, signal }, policy, {
+          const request = apply ? apply(resolved.value) : { ...init, headers };
+          if (!apply) headers.set("authorization", `Bearer ${bearerValue(resolved.value)}`);
+          const response = await safeFetch(url, { ...request, signal }, policy, {
             ...deps.seams,
             redirects: "refuse",
           });
-          return sanitizeCredentialedResponse(response, value);
+          const sanitized =
+            credential.placement === undefined
+              ? sanitizeCredentialedResponse(response, resolved.value)
+              : sanitizePlacedCredential(
+                  response,
+                  [resolved.value, ...(resolved.additional ?? [])],
+                  signal,
+                  () => credential.rewritten?.(),
+                );
+          credentialResponseSignals.set(sanitized, signal);
+          return sanitized;
         } catch (e) {
           if (e instanceof NetDeniedError) {
             const host = normalizeHost(target.hostname);

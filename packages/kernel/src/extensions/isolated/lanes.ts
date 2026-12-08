@@ -4,6 +4,7 @@ import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-
 import { canonicalJson } from "../../tools/canonical-json.js";
 import { ISOLATED_GATE_TOKEN, invocationUsesConfig } from "./child-protocol.js";
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
+import type { CredentialConfig } from "./credential-broker.js";
 import { ISOLATED_CALL_TIMEOUT_MS, IsolatedLaneConfig, remainingCallMs } from "./lane-config.js";
 import {
   LaneGroup,
@@ -69,6 +70,7 @@ export interface Invocation {
   deadline?: number;
   codec?: CodecInvocation<unknown, unknown>;
   /** Trusted method policy for the live call. */
+  credentialConfig?: CredentialConfig;
   providerProbe?: boolean;
   privateSearch?: boolean;
   toolCall?: unknown;

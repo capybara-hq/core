@@ -1,13 +1,24 @@
 import {
+  type CredentialPlacementDeclaration,
   type ExtensionContext,
+  platformOnly,
   SECRET_RAW_READ_KEY_PREFIX,
+  secret,
   secretReferenceKey,
 } from "@capybara-hq/plugin-sdk";
 import { beforeEach, expect, it, vi } from "vitest";
+import { z } from "zod";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import {
+  prepareCredentialPlacement,
+  sanitizePlacedCredential,
+} from "../../src/ctx/credential-placement.js";
 import type { ExtensionEffects } from "../../src/ctx/durable-effects.service.js";
+import { credentialResponseSignals } from "../../src/ctx/net.js";
 import { createScopedSecrets } from "../../src/ctx/secrets.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import { CodecInvocation, type CodecScope } from "../../src/extensions/isolated/codecs/index.js";
+import { ConfigCredentialBroker } from "../../src/extensions/isolated/credential-broker.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
@@ -542,4 +553,283 @@ it("denies egress during a provider configuration probe", async () => {
     ),
   ).rejects.toMatchObject({ code: "refused" });
   expect(fetcher).not.toHaveBeenCalled();
+});
+
+const destination = { kind: "origin", origin: "https://vendor.example" } as const;
+const operation = "web-search.search" as const;
+const configPolicy: CredentialPlacementDeclaration = {
+  id: "search",
+  scheme: "bearer",
+  placement: { kind: "bearer" },
+  operation,
+  field: "key",
+  destination: { kind: "config-url", field: "url" },
+  method: "GET",
+  pathPrefix: "/",
+  purpose: { en: "Search", zh: "Search" },
+};
+
+it("validates host placement slots before resolving a credential", async () => {
+  expect(() =>
+    prepareCredentialPlacement(
+      { kind: "named-header", name: "x-api-key" },
+      {
+        headers: { "X-Api-Key": "forged" },
+      },
+    ),
+  ).toThrow();
+  expect(() =>
+    prepareCredentialPlacement({ kind: "named-header", name: "x-forwarded-host" }, {}),
+  ).toThrow();
+  const named = prepareCredentialPlacement({ kind: "named-header", name: "x-api-key" }, {});
+  expect(new Headers(named("actual").headers).get("x-api-key")).toBe("actual");
+  const body = {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: '{"auth":{"other":1}}',
+  };
+  expect(() =>
+    prepareCredentialPlacement({ kind: "body-field", path: ["auth", "other"] }, body),
+  ).toThrow();
+  expect(() =>
+    prepareCredentialPlacement({ kind: "body-field", path: ["__proto__", "key"] }, body),
+  ).toThrow();
+  const insert = prepareCredentialPlacement({ kind: "body-field", path: ["auth", "key"] }, body);
+  expect(insert("actual").body).toBe('{"auth":{"other":1,"key":"actual"}}');
+});
+
+it("removes credentials split across response chunks and in headers", async () => {
+  const source = new ReadableStream({
+    start(controller) {
+      controller.enqueue(Buffer.from("before private-"));
+      controller.enqueue(Buffer.from("token after"));
+      controller.close();
+    },
+  });
+  const rewrite = vi.fn();
+  const safe = sanitizePlacedCredential(
+    new Response(source, {
+      headers: { "x-echo": "private-token", "content-length": "26" },
+    }),
+    ["private-token"],
+    current.signal,
+    rewrite,
+  );
+  await expect(safe.text()).resolves.toBe("before [REDACTED] after");
+  expect(safe.headers.has("x-echo")).toBe(false);
+  expect(safe.headers.has("content-length")).toBe(false);
+  expect(rewrite).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  {
+    label: "platform source on overridable URL",
+    source: "platform",
+    pinned: false,
+    allowed: false,
+  },
+  {
+    label: "platform source on platform-only URL",
+    source: "platform",
+    pinned: true,
+    allowed: true,
+  },
+  { label: "org copy on overridable URL", source: "copy", pinned: false, allowed: true },
+] as const)(
+  "checks Jina's $label and rejects replay across scopes",
+  async ({ source, pinned, allowed }) => {
+    const auth = new AbortController();
+    const scope: CodecScope = {
+      invocation: "test",
+      lane: "lane",
+      role: "api",
+      mode: "org",
+      revision: "rev",
+      orgId: "org-a",
+    };
+    const call = new CodecInvocation(scope, {
+      parentDeadline: performance.now() + 5000,
+      maxTimeoutMs: 5000,
+      maxReferences: 1,
+    });
+    const credentials = new ConfigCredentialBroker({
+      revision: scope.revision,
+      schema: z.object({
+        key: secret(z.string()),
+        url: pinned ? platformOnly(z.string()) : z.string(),
+      }),
+      declarations: [configPolicy],
+      authorize: async () => ({ signal: auth.signal, generation: 1 }),
+      network: async () => true,
+      fetch: async () => new Response("unused"),
+      retired: auth.signal,
+    });
+    try {
+      const pending = credentials.issue(
+        "search",
+        {
+          operation,
+          config: { key: "fixture-token", url: destination.origin },
+          source,
+        },
+        call,
+        "org-a",
+        current.signal,
+      );
+      if (!allowed) {
+        await expect(pending).rejects.toMatchObject({ code: "refused" });
+        return;
+      }
+      const id = await pending;
+      const url = new URL(destination.origin);
+      const claim = (requester: CodecScope) =>
+        credentials.claim(
+          id,
+          url,
+          "GET",
+          call,
+          requester,
+          current.signal,
+          () => {},
+          () => {},
+        );
+      expect(claim({ ...scope, orgId: "org-b" })).toBeUndefined();
+      const ref = claim(scope);
+      await expect(ref?.resolve()).resolves.toMatchObject({ value: "fixture-token" });
+      expect(claim(scope)).toBeUndefined();
+    } finally {
+      call.close();
+      auth.abort();
+    }
+  },
+);
+
+it("refuses already buffered response bytes when the credential grant ends", async () => {
+  const grant = new AbortController();
+  const response = new Response(new Uint8Array(65_537));
+  credentialResponseSignals.set(response, grant.signal);
+  network.mockResolvedValue(true);
+  fetcher.mockResolvedValueOnce(response);
+  const invocation: Invocation = { ...org, cleanup: new Set() };
+  try {
+    const opened = (await broker(
+      "broker.net.fetch",
+      ["https://vendor.example", { method: "GET", headers: [] }],
+      invocation,
+      current.signal,
+    )) as { stream: string };
+    const first = await broker("broker.net.read", [opened.stream], invocation, current.signal);
+    expect(first).toBeInstanceOf(RpcByteChunk);
+    grant.abort();
+    await expect(
+      broker("broker.net.read", [opened.stream], invocation, current.signal),
+    ).rejects.toMatchObject({ code: "refused" });
+  } finally {
+    grant.abort();
+    await Promise.all([...(invocation.cleanup ?? [])].map((dispose) => dispose()));
+  }
+});
+
+it("shares a cold directory exchange while each caller keeps its own cancellation", async () => {
+  const lease = new AbortController();
+  const abandoned = new AbortController();
+  let resolveUpstream!: (response: Response) => void;
+  const upstream = new Promise<Response>((resolve) => {
+    resolveUpstream = resolve;
+  });
+  const reads = vi.fn(() => "application-secret");
+  const config = {
+    appId: "application",
+    get appSecret() {
+      return reads();
+    },
+  };
+  const policy: CredentialPlacementDeclaration = {
+    id: "tenant",
+    scheme: "credential-exchange",
+    operation: "directory.listMembers",
+    destination,
+    pathPrefix: "/members",
+    method: "GET",
+    placement: { kind: "bearer" },
+    purpose: { en: "Read members", zh: "Read members" },
+    exchange: {
+      destination,
+      path: "/exchange",
+      fields: [
+        { name: "app_id", configField: "appId" },
+        { name: "app_secret", configField: "appSecret" },
+      ],
+      tokenPath: ["token"],
+      expiresInPath: ["expires"],
+    },
+  };
+  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => upstream);
+  const credentials = new ConfigCredentialBroker({
+    revision: "rev",
+    schema: z.object({ appId: z.string(), appSecret: secret(z.string()) }),
+    declarations: [policy],
+    authorize: async () => ({ signal: lease.signal, generation: 1 }),
+    network: async () => true,
+    fetch,
+    retired: lease.signal,
+  });
+  const calls: CodecInvocation<unknown, unknown>[] = [];
+  async function invoke(invocation: string, signal: AbortSignal) {
+    const scope: CodecScope = {
+      invocation,
+      lane: "lane",
+      role: "worker",
+      mode: "org",
+      orgId: "org",
+      revision: "rev",
+    };
+    const call = new CodecInvocation<unknown, unknown>(scope, {
+      parentDeadline: performance.now() + 10_000,
+      maxTimeoutMs: 10_000,
+      maxReferences: 1,
+      signal,
+    });
+    calls.push(call);
+    const handle = await credentials.issue(
+      "tenant",
+      {
+        operation: policy.operation,
+        config,
+        source: "copy",
+      },
+      call,
+      "org",
+      signal,
+    );
+    const credential = credentials.claim(
+      handle,
+      new URL("/members", destination.origin),
+      "GET",
+      call,
+      scope,
+      signal,
+      () => {},
+      () => {},
+    );
+    if (!credential) throw new Error("Expected credential");
+    return credential.resolve();
+  }
+  try {
+    const first = invoke("first", abandoned.signal);
+    const failure = expect(first).rejects.toBeDefined();
+    const second = invoke("second", lease.signal);
+    await vi.waitFor(() => expect(reads.mock.calls.length).toBeGreaterThanOrEqual(4));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    abandoned.abort();
+    await failure;
+    expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+    resolveUpstream(Response.json({ token: "derived-token", expires: 3_600 }));
+    await expect(second).resolves.toMatchObject({ value: "derived-token" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    lease.abort();
+    for (const call of calls) call.close();
+    resolveUpstream(Response.json({ token: "cleanup", expires: 30 }));
+  }
 });

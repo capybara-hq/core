@@ -158,12 +158,13 @@ export class ChildRegistrationLedger {
           handlers.push([
             "directory.listMembers",
             async ([value], signal) => {
-              const { cursor, ...call } = directoryRequest(value);
+              const { cursor, credentialPresent, ...call } = directoryRequest(value);
               return checkControlReply(
                 directoryReply(
                   await provider.listMembers({
                     ...call,
                     ...(cursor !== undefined && { cursor }),
+                    ...(credentialPresent && { credentialPresent }),
                     signal,
                   }),
                 ),

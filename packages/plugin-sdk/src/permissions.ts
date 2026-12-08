@@ -1,3 +1,7 @@
+import {
+  type CredentialPlacementDeclaration,
+  credentialPlacementsSchema,
+} from "./credential-placement.js";
 import { DEVICE_PROVIDER_EXTENSION_POINT, DEVICE_SERVICE_NAME_RE } from "./device-provider.js";
 import { DIAL_IN_PROTOCOL_RE } from "./dial-in.js";
 import { POLICY_HOOKS, type PolicyHook } from "./hooks.js";
@@ -46,6 +50,8 @@ export interface ExtensionPermissions {
   secrets?: boolean;
   /** Named org secrets the broker may use at one reviewed destination. */
   secretReferences?: SecretReferenceDeclaration[];
+  /** Config-backed credentials available only to a reviewed isolated provider operation. */
+  credentialPlacements?: CredentialPlacementDeclaration[];
   /** Named secrets this revision may read in plaintext in a verified org. */
   secretsRawRead?: SecretRawReadDeclaration[];
   /**
@@ -222,6 +228,7 @@ export const PERMISSION_DECLARATION_KEYS = [
   "outbox",
   "secrets",
   "secretReferences",
+  "credentialPlacements",
   "secretsRawRead",
   "http",
   "tools",
@@ -386,6 +393,20 @@ function validateNormalizedPermissions(
       ) {
         errs.push("permissions.fullAccess.rawEgress needs a purpose with nonempty zh/en text");
       }
+    }
+  }
+  if (p.credentialPlacements !== undefined) {
+    const placements = credentialPlacementsSchema.safeParse(p.credentialPlacements);
+    if (!placements.success) {
+      errs.push(
+        "permissions.credentialPlacements needs unique, bounded credential operations with reviewed destinations and purposes",
+      );
+    } else if (
+      placements.data.some(({ operation }) => !provides.includes(`${operation.split(".")[0]}@1`))
+    ) {
+      errs.push(
+        "permissions.credentialPlacements must name an operation on an extension point the plugin provides",
+      );
     }
   }
   if (p.net !== undefined) errs.push(...privateEndpointErrors(p.net));

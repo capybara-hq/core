@@ -79,7 +79,8 @@ export interface ExtensionNet {
    * the target be one of the internal endpoints a super admin allowed for that org. Without it
    * (the platform's own endpoints) public addresses are reachable, plus the `net.privateEndpoints`
    * aliases a super admin granted to this plugin. `opts.secretRef` authenticates a single
-   * request to its reviewed HTTPS origin. Credentialed requests refuse all redirects.
+   * request to its reviewed HTTPS origin. Obtain the reference through `ctx.secrets.reference` or
+   * `ctx.secrets.configReference`. Credentialed requests refuse all redirects.
    * A network refusal rejects with {@link NetDeniedError}.
    */
   fetch(

@@ -496,6 +496,8 @@ export interface ExtensionContext {
   secrets: {
     /** Issues an opaque reference in the current isolated org invocation. */
     reference(name: string, use: SecretReferenceUse): Promise<SecretReference>;
+    /** Claim one reviewed config-backed credential during its isolated provider operation. */
+    configReference?(declaration: string): Promise<SecretReference>;
     /** Requires a named `permissions.secretsRawRead` grant in the active organization. */
     get(orgId: string, key: string): Promise<string | null>;
     /** Requires `permissions.secrets`. */

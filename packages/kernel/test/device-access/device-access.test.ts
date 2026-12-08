@@ -533,7 +533,6 @@ describe("ctx.deviceAccess", () => {
 
   it("two extensions declaring the same service name run and reach separate services", async () => {
     allowReview();
-    const services = k.app.get(DeviceServices);
     const starts = await fakeServiceStarts(sandboxRoot);
     const mine = await ensureServiceInOrg(CALLER, callOf(), echoServiceSpec());
     const theirs = await ensureServiceInOrg(OTHER, callOf(), echoServiceSpec());

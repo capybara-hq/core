@@ -20,6 +20,7 @@ const request = z
     query: z.string().min(2).max(500),
     orgId: z.string().min(1),
     config: z.record(z.string(), z.unknown()),
+    credentialPresent: z.record(z.string(), z.boolean()).optional(),
     allowedDomains: domains.optional(),
     blockedDomains: domains.optional(),
     maxResults: z.number().int().min(1).max(20),
@@ -35,9 +36,10 @@ const hit = z.object({
 });
 
 export function searchRequest(value: unknown) {
-  const { allowedDomains, blockedDomains, ...rest } = codecValue(request, value);
+  const { allowedDomains, blockedDomains, credentialPresent, ...rest } = codecValue(request, value);
   return {
     ...rest,
+    ...(credentialPresent && { credentialPresent }),
     ...(allowedDomains && { allowedDomains }),
     ...(blockedDomains && { blockedDomains }),
   };

@@ -38,6 +38,8 @@ export interface Directory {
      */
     orgId?: string;
     cursor?: string;
+    /** Presence by config field path for isolated providers using brokered credentials. */
+    credentialPresent?: Readonly<Record<string, boolean>>;
     signal: AbortSignal;
   }): Promise<{ members: DirectoryMember[]; next?: string }>;
 }

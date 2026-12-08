@@ -201,6 +201,7 @@ export function createScopedSecrets(options: {
   store: Pick<KernelSecrets, "get" | "set">;
   keys: ReadonlySet<string>;
   authorize(key: string): Promise<AbortSignal>;
+  generation?(): number | undefined;
   refuse(key: string): never;
 }) {
   const check = async (orgId: string, key: string) => {
@@ -214,6 +215,12 @@ export function createScopedSecrets(options: {
   };
   return {
     namespace: options.namespace,
+    async checkConfigReference(orgId: string, key: string) {
+      const signal = await check(orgId, key);
+      const generation = options.generation?.();
+      if (generation === undefined) return options.refuse(key);
+      return { signal, generation };
+    },
     checkReference(orgId: string, name: string, use: SecretReferenceUse) {
       return check(orgId, secretReferenceKey(name, use));
     },

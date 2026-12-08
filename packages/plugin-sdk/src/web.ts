@@ -47,6 +47,8 @@ export interface WebSearchProvider {
      * URL an org set is checked against that org's network rules. The kernel always sets it.
      */
     orgId?: string;
+    /** Presence by config field path for isolated providers using brokered credentials. */
+    credentialPresent?: Readonly<Record<string, boolean>>;
     signal: AbortSignal;
   }): Promise<{ results: WebSearchResult[] }>;
 }

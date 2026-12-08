@@ -106,7 +106,8 @@ export interface MarketplaceParseOptions {
 const M = MARKETPLACE_LIMITS;
 const MAX_ERRORS = 50;
 /** Kernel permission key format: `<category>[:<value>]`, the category lowercase letters and dots. */
-const PERMISSION_KEY_RE = /^[a-z][a-z.]{0,62}(?::[^\r\n]{1,256})?$/;
+const PERMISSION_KEY_RE =
+  /^(?:[a-z][a-z.]{0,62}|permissions\.net\.credential-exchange)(?::[^\r\n]{1,256})?$/;
 const SHA256_INTEGRITY_RE = /^sha256-[A-Za-z0-9+/]{43}=$/;
 const COMMIT_RE = /^[0-9a-f]{40}$/;
 const HTTPS_URL_RE = /^https:\/\/\S+$/;

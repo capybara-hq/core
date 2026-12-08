@@ -1753,6 +1753,7 @@ written in an active span include `traceId` and `spanId`. Resources include `ser
 | `capybara.isolation.cold_wait` | Isolated calls that waited on a lane start |
 | `capybara.isolation.rejections` | Isolated calls refused as `overloaded` before a lane, by `reason` (`queue_full`, `deadline`, `call_limit`, `preflight_limit`, `crash_backoff`; a lane's refused broker callbacks: `callback_budget`, `callback_limit`) |
 | `capybara.isolation.search_logs_suppressed` | Plugin log calls suppressed during isolated web search |
+| `capybara.isolation.credential_response_rewrites` | Reflected credentials removed from brokered responses |
 | `capybara.isolation.streams`, `capybara.isolation.stream_frames` | Open broker byte streams and their frames, by `kind` (`net`, `storage`, `models`, `upload`) |
 | `capybara.isolation.grant_epoch_lag_seconds` | Seconds since the replica's last successful grant epoch read |
 

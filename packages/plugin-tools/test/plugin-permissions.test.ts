@@ -241,3 +241,28 @@ describe("Revocable capability declarations", () => {
     expect(checkPluginPermissions([fixture("plugin-perm-revocable-declared")])).toEqual([]);
   });
 });
+
+it("checks config references against reviewed credential declaration IDs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "capybara-placement-check-"));
+  try {
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { defineExtension } from "@capybara-hq/plugin-sdk";
+      export default defineExtension({
+        name: "test", provides: ["web-search@1"],
+        permissions: { credentialPlacements: [{ id: "search" }] },
+        setup(ctx) {
+          void ctx.secrets.configReference("search");
+          void ctx.secrets.configReference("other");
+        },
+      });
+    `,
+    );
+    const findings = checkPluginPermissions([dir]);
+    expect(findings.map(({ rule }) => rule)).toEqual(["perm-secrets"]);
+    expect(findings[0]?.message).toContain("permissions.credentialPlacements");
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+});

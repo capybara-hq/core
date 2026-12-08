@@ -14,6 +14,13 @@ export * from "./connector.js";
 export * from "./connector-auth.js";
 export * from "./context.js";
 export * from "./conversation-target.js";
+export {
+  CREDENTIAL_PLACEMENT_KEY_PREFIXES,
+  type CredentialDestination,
+  type CredentialPlacement,
+  type CredentialPlacementDeclaration,
+  credentialPlacementKey,
+} from "./credential-placement.js";
 export * from "./ctx.js";
 export * from "./define-extension.js";
 export { DEVICE_DEFAULT_STATE_PATH, DEVICE_DENIED_SECRET_PATHS } from "./device-denied-paths.js";

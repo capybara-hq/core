@@ -1079,7 +1079,9 @@ export function createExtensionContext(
         })
       : api;
   const hasScopedSecrets =
-    (perms.secretReferences?.length ?? 0) > 0 || (perms.secretsRawRead?.length ?? 0) > 0;
+    (perms.secretReferences?.length ?? 0) > 0 ||
+    (perms.secretsRawRead?.length ?? 0) > 0 ||
+    (perms.credentialPlacements?.length ?? 0) > 0;
   const store =
     perms.secrets || hasScopedSecrets ? createSecrets(deps.db, deps.keyring, name) : undefined;
   const scopedSecrets =
@@ -1093,6 +1095,7 @@ export function createExtensionContext(
             await revoked(key);
             return leaseSignal(key);
           },
+          generation: () => lease?.current()?.generation,
           refuse: deny,
         })
       : undefined;

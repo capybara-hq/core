@@ -16,6 +16,7 @@ const request = z.strictObject({
   orgId: z.string().min(1),
   cursor: z.string().optional(),
   config: z.record(z.string(), z.unknown()),
+  credentialPresent: z.record(z.string(), z.boolean()).optional(),
 });
 const reply = z.object({
   members: z.array(

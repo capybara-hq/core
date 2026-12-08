@@ -344,7 +344,7 @@ this wiring, and the other rebases on it:
 | --- | --- | --- | --- |
 | P2.1 | **Isolated plugins CI job.** Real isolated tier, dedicated PG identity, denied direct egress, and a failure if a fixture gets full access. Covers registration, fencing, timeouts, permission denial, repeated migration and two-replica revocation. Starts with todo, Google, the themes and push. | normal | Codex |
 | P2.2 | **Google identity isolated.** Republish Google on the 2.3a train, verify sign-in isolated end to end in P2.1 (test-config isolation), and record the evidence. | high | Claude |
-| P2.3 | Republish todo, the themes and push on their trains. | normal | Codex |
+| P2.3 | Republish todo, the themes and push on their trains. Before marking web search isolatable, republish Jina with brokered credentials and a `platformOnly` search URL or a reviewed fixed origin for platform keys. | normal | Codex |
 
 ### Wave 2.6: host doctor
 
@@ -357,7 +357,7 @@ this wiring, and the other rebases on it:
 | Task | Deliverable | Gate | Risk | Executor |
 | --- | --- | --- | --- | --- |
 | 2.5a | Mark `identity-source@1` isolatable in the catalog. This triggers the drain to the isolated form and retires the full-access grants. Note from #1458 (1.3c): an extra-manifest pin admitted in process under its full-access grant (#1371) keeps that tier while the grant stays live, so retirement must cover its `execution.provider.unsupported:identity-source@1` forcing key too (until then such a pin stays in process after the point becomes isolatable). | P2.2 evidence | high | Claude |
-| 2.5b | Mark push, trigger-source, context, counter, directory, web-search and file-preview isolatable, one commit per point. **Push depends on 2.3f** (until then its isolated send path is fail closed); **directory and web-search depend on 2.3g** for providers whose credentials 2.2d's Bearer reference does not cover (Slack, Lark, Jina). | P2.1/P2.3 fixture evidence per point; for push, 2.3f landed and push-apns, push-fcm and push-jpush republished on it | high | Claude |
+| 2.5b | Mark push, trigger-source, context, counter, directory, web-search and file-preview isolatable, one commit per point. **Push depends on 2.3f** (until then its isolated send path is fail closed); **directory and web-search depend on 2.3g** for providers whose credentials 2.2d's Bearer reference does not cover (Slack, Lark, Jina). | P2.1/P2.3 fixture evidence per point; for push, 2.3f landed and push-apns, push-fcm and push-jpush republished on it; for web-search, Jina supports a reviewed fixed origin or a platform-only search URL for platform credentials | high | Claude |
 
 ### Wave 2.7: ramp profiles and baseline (end of phase 2)
 
