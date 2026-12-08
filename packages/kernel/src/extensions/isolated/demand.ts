@@ -1,6 +1,12 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import type { KernelSchemaDb } from "../../db/kernel-schema.js";
+import { KernelDb } from "../../infra/database/kernel-db.js";
 import { asPlatform } from "../../infra/database/org-scope.js";
+import { TransactionHost } from "../../infra/database/transaction-host.js";
+import { Transactional } from "../../infra/database/transactional.decorator.js";
+import { KERNEL_LOGGER } from "../../infra/tokens.js";
+import type { KernelLogger } from "../../log.js";
 import type { ServingMode, WorkKind } from "./lane-groups.js";
 
 export const MINUTE_MS = 60_000;
@@ -112,16 +118,19 @@ interface RevisionDemand {
   sampledAt?: number;
 }
 
+@Injectable()
 export class LaneDemandStore {
   private readonly pending = new Map<string, RevisionDemand>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private writing = false;
   private stopped = false;
   private nextFlush = 0;
+  private readonly inOwnContext = AsyncLocalStorage.snapshot();
 
   constructor(
-    private readonly db: KernelSchemaDb,
-    private readonly onError: () => void,
+    @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
   ) {}
 
   report(record: RevisionDemand): void {
@@ -155,26 +164,30 @@ export class LaneDemandStore {
     if (this.stopped || this.timer || this.writing || this.pending.size === 0) return;
     // Briefly coalesce the supervisors' local minute reports into one replica batch.
     const delay = Math.max(1_000, this.nextFlush - performance.now());
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      this.writing = true;
-      this.nextFlush = performance.now() + MINUTE_MS;
-      const batch = [...this.pending.values()];
-      this.pending.clear();
-      void this.write(batch)
-        .catch(() => this.onError())
-        .finally(() => {
-          this.writing = false;
-          this.schedule();
-        });
-    }, delay);
+    this.timer = setTimeout(
+      () =>
+        this.inOwnContext(() => {
+          this.timer = undefined;
+          this.writing = true;
+          this.nextFlush = performance.now() + MINUTE_MS;
+          const batch = [...this.pending.values()];
+          this.pending.clear();
+          void this.write(batch)
+            .catch(() => this.log.warn("Could not flush advisory isolated lane demand"))
+            .finally(() => {
+              this.writing = false;
+              this.schedule();
+            });
+        }),
+      delay,
+    );
     this.timer.unref();
   }
 
   async read(plugin: string, revision: string, limit: number): Promise<LaneDemandSample[]> {
     // org-filter: deployment-wide startup sizing for this exact revision
     return asPlatform("read isolated lane startup demand", async () => {
-      const rows = await this.db
+      const rows = await this.kdb.db
         .selectFrom("extension_lane_demand")
         .select(["mode", "org_id", "unary_demand", "stream_demand"])
         .where("plugin", "=", plugin)
@@ -191,6 +204,7 @@ export class LaneDemandStore {
     });
   }
 
+  @Transactional()
   async write(batch: readonly RevisionDemand[], now = Date.now()): Promise<void> {
     const minute = new Date(Math.floor(now / MINUTE_MS) * MINUTE_MS);
     const rows = batch.flatMap(({ plugin, revision, samples, replicas, sampledAt = now }) =>
@@ -214,34 +228,33 @@ export class LaneDemandStore {
         (a.org_id ?? "").localeCompare(b.org_id ?? ""),
     );
     // org-filter: deployment-wide advisory upserts from only this replica's own samples
-    await asPlatform("flush isolated lane demand", () =>
-      this.db.transaction().execute(async (db) => {
-        for (let i = 0; i < rows.length; i += UPSERT_BATCH_SIZE) {
-          await db
-            .insertInto("extension_lane_demand")
-            .values(rows.slice(i, i + UPSERT_BATCH_SIZE))
-            .onConflict((conflict) =>
-              conflict
-                .constraint("extension_lane_demand_group")
-                .doUpdateSet({
-                  sampled_at: (eb) => eb.ref("excluded.sampled_at"),
-                  unary_demand: sql<number>`case when excluded.sampled_at = extension_lane_demand.sampled_at
+    await asPlatform("flush isolated lane demand", async () => {
+      const db = this.kdb.db;
+      for (let i = 0; i < rows.length; i += UPSERT_BATCH_SIZE) {
+        await db
+          .insertInto("extension_lane_demand")
+          .values(rows.slice(i, i + UPSERT_BATCH_SIZE))
+          .onConflict((conflict) =>
+            conflict
+              .constraint("extension_lane_demand_group")
+              .doUpdateSet({
+                sampled_at: (eb) => eb.ref("excluded.sampled_at"),
+                unary_demand: sql<number>`case when excluded.sampled_at = extension_lane_demand.sampled_at
                   then greatest(extension_lane_demand.unary_demand, excluded.unary_demand)
                   else excluded.unary_demand end`,
-                  stream_demand: sql<number>`case when excluded.sampled_at = extension_lane_demand.sampled_at
+                stream_demand: sql<number>`case when excluded.sampled_at = extension_lane_demand.sampled_at
                   then greatest(extension_lane_demand.stream_demand, excluded.stream_demand)
                   else excluded.stream_demand end`,
-                })
-                .whereRef("excluded.sampled_at", ">=", "extension_lane_demand.sampled_at"),
-            )
-            .execute();
-        }
-        await sql`delete from extension_lane_demand where ctid in (
+              })
+              .whereRef("excluded.sampled_at", ">=", "extension_lane_demand.sampled_at"),
+          )
+          .execute();
+      }
+      await sql`delete from extension_lane_demand where ctid in (
           select ctid from extension_lane_demand
           where sampled_at < ${new Date(minute.getTime() - RETENTION_MS)}
           order by sampled_at limit ${UPSERT_BATCH_SIZE} for update skip locked
         )`.execute(db);
-      }),
-    );
+    });
   }
 }

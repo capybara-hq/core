@@ -424,7 +424,7 @@ it("treats a malformed scope as inherited without discarding the other scope", a
 });
 
 it("merges replica demand only within the same minute and keeps org rows isolated", async () => {
-  const store = new LaneDemandStore(peerDb, () => {});
+  const store = kernel.app.get(LaneDemandStore);
   const revision = "test-demand";
   const now = Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS - MINUTE_MS;
   const report = (orgId: string, unary: number, stream: number, replicas: number, at: number) =>

@@ -982,7 +982,6 @@ export class ExtensionHost {
       stop: AbortController;
     }
   >();
-  private readonly laneDemand: LaneDemandStore;
   private demandReplicaCount = 1;
   private nextReplicaCountRead = 0;
   private replicaCountReading: Promise<void> | undefined;
@@ -1195,11 +1194,9 @@ export class ExtensionHost {
     @Optional()
     @Inject(CapacityOverrides)
     private readonly capacityOverrides?: Pick<CapacityOverrides, "readFor">,
+    @Optional() @Inject(LaneDemandStore) private readonly laneDemand?: LaneDemandStore,
   ) {
     const c = config.get();
-    this.laneDemand = new LaneDemandStore(kernelDb(kdb.pool), () =>
-      this.log.warn("Could not flush advisory isolated lane demand"),
-    );
     this.hooks = new HookRegistry({
       instances: () => this.registry.all(),
       current: (plugin) => this.registry.current(plugin),
@@ -3349,7 +3346,7 @@ export class ExtensionHost {
 
   private async prewarmAtStartup(inst: ExtensionInstance): Promise<void> {
     const lanes = this.isolatedLanes.get(inst);
-    if (!lanes) return;
+    if (!lanes || !this.laneDemand) return;
     const signal = AbortSignal.any([
       inst.signal,
       this.abort.signal,
@@ -4048,7 +4045,7 @@ export class ExtensionHost {
               (staging || current()) && (await checkWarmGrant(orgId)) && (staging || current()),
             report: (samples) => {
               if (!current()) return;
-              this.laneDemand.report({
+              this.laneDemand?.report({
                 plugin: name,
                 revision,
                 replicas: this.demandReplicaCount,
@@ -4057,7 +4054,7 @@ export class ExtensionHost {
               void this.refreshDemandReplicaCount();
               refreshFloor();
             },
-            forget: (orgId) => this.laneDemand.forget(name, revision, orgId),
+            forget: (orgId) => this.laneDemand?.forget(name, revision, orgId),
           },
           readOrgAdmissionPolicy: async (orgId) => {
             const result = await this.capacityOverrides?.readFor(name, orgId);
@@ -5061,7 +5058,7 @@ export class ExtensionHost {
     this.closed = true;
     this.silentToolWarnings.clear();
     this.grantEpoch.stop();
-    this.laneDemand.stop();
+    this.laneDemand?.stop();
     this.unobserveEpochLag();
     await this.epochReader
       .close()
