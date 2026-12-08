@@ -168,6 +168,7 @@ import {
   stillStartingUnsent,
 } from "./call-scope.js";
 import { canonicalJson } from "./canonical-json.js";
+import { ConnectorDisabled } from "./connector-disabled.js";
 import { type ConnectorAuth, CredentialMissing, Credentials } from "./credentials.js";
 import { ToolDrift } from "./drift.js";
 import { ElicitationSession } from "./elicitation.js";
@@ -5269,6 +5270,8 @@ export class ToolPipeline {
       await getAuth();
     } catch (e) {
       if (e instanceof CredentialMissing) return missing(e);
+      // an administrator disabled the connector after the status check: not a run failure
+      if (e instanceof ConnectorDisabled) return { kind: "error", message: e.message };
       // the authorization server is briefly unavailable for the token (OAuth): an actionable
       // message for the model instead of failing the whole turn
       if (e instanceof ToolError) return { kind: "error", message: e.message };
@@ -5340,6 +5343,8 @@ export class ToolPipeline {
       const ask = await asked();
       if (ask) return ask;
       if (e instanceof CredentialMissing) return missing(e);
+      // disabled during a refresh after a 401: the service did not fail, the breaker stays as is
+      if (e instanceof ConnectorDisabled) return clean({ kind: "error", message: e.message });
       // 熔断只计远端不可用（连接 / 传输错误、HTTP 5xx：连接器抛 kind = unavailable 的 ToolError 或原始错误）。
       // 其余 ToolError（JSON-RPC 业务错误、鉴权失败、重定向等）说明服务可达，与 isError 结果一样算成功。
       if (e instanceof ToolError && e.kind !== "unavailable")

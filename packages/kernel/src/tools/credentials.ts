@@ -13,6 +13,7 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER, KEYRING, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { canonicalJson } from "./canonical-json.js";
+import { ConnectorDisabled } from "./connector-disabled.js";
 import { ConnectorEgress } from "./connector-egress.js";
 import { type SetupNeed, setupNeed } from "./connector-setup.js";
 import {
@@ -221,10 +222,7 @@ export class Credentials {
           .where("id", "=", connectorId)
           .where("deleted_at", "is", null)
           .executeTakeFirst();
-        if (connector?.status === "disabled") {
-          const message = "The connector is disabled; ask an administrator to enable it";
-          throw new ApiError("validation_failed", message, [{ path: "status", message }]);
-        }
+        if (connector?.status === "disabled") throw new ConnectorDisabled();
         return connector ? this.oauthClient(orgId, connectorId) : null;
       },
       readTokens: (orgId, connectorId, owner) => this.oauthTokens(orgId, connectorId, owner),

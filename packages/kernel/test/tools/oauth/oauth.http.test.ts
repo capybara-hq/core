@@ -683,6 +683,72 @@ describe("刷新", () => {
     expect(refreshes(as)).toMatchObject([{ status: 200 }]);
   });
 
+  it("a connector disabled before the first credential read is a tool error, not a failed run", async () => {
+    const { mcp } = await servers();
+    const app = await installDcr(mcp);
+    await connectFully(app.id);
+    const credentials = k.app.get(Credentials);
+    const original = credentials.injection.bind(credentials);
+    // the admission check already passed; the switch lands before the credential is read
+    const read = vi
+      .spyOn(credentials, "injection")
+      .mockImplementation(async (...args: Parameters<Credentials["injection"]>) => {
+        await db
+          .updateTable("connectors")
+          .set({ status: "disabled" })
+          .where("id", "=", app.id)
+          .where("org_id", "=", orgId)
+          .execute();
+        return original(...args);
+      });
+    try {
+      const convId = await createConv(req, orgId, await agentFor(app.id));
+      const r = await runTool(convId, 1, "mcp__docs__whoami");
+      expect(read).toHaveBeenCalled();
+      expect(r).toMatchObject({
+        isError: true,
+        content: "The connector is disabled; ask an administrator to enable it",
+      });
+      expect(ofType(await eventsOf(db, convId), "run_failed")).toEqual([]);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("a connector disabled while a 401 refresh starts is a tool error, not a failed run", async () => {
+    const { as, mcp } = await servers();
+    const app = await installDcr(mcp);
+    await connectFully(app.id);
+    as.revokeAccessTokens();
+    const credentials = k.app.get(Credentials);
+    const original = credentials.onUnauthorized.bind(credentials);
+    // the admission check already passed; the switch lands before the refresh reads the client
+    const refresh = vi
+      .spyOn(credentials, "onUnauthorized")
+      .mockImplementation(async (...args: Parameters<Credentials["onUnauthorized"]>) => {
+        await db
+          .updateTable("connectors")
+          .set({ status: "disabled" })
+          .where("id", "=", app.id)
+          .where("org_id", "=", orgId)
+          .execute();
+        return original(...args);
+      });
+    try {
+      const convId = await createConv(req, orgId, await agentFor(app.id));
+      const r = await runTool(convId, 1, "mcp__docs__whoami");
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(r).toMatchObject({
+        isError: true,
+        content: "The connector is disabled; ask an administrator to enable it",
+      });
+      expect(ofType(await eventsOf(db, convId), "run_failed")).toEqual([]);
+      expect(refreshes(as)).toEqual([]);
+    } finally {
+      refresh.mockRestore();
+    }
+  });
+
   it("refresh 失败 → 凭据失效、connection_required 与工具错误；之后重新连接即可", async () => {
     const { as, mcp } = await servers();
     const app = await installDcr(mcp);

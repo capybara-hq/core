@@ -8,6 +8,7 @@ import { audit } from "../../identity/audit.js";
 import { currentScope } from "../../infra/database/org-scope.js";
 import { can } from "../../orgs/roles.js";
 import { canonicalJson } from "../canonical-json.js";
+import { ConnectorDisabled } from "../connector-disabled.js";
 import type { ConnectorAuth } from "../credentials.js";
 import type { OAuthClientRecord } from "./tokens.js";
 
@@ -112,14 +113,16 @@ export async function verifyPersonalDestination(
 ) {
   const row = await db
     .selectFrom("connectors")
-    .select(["connector", "endpoint", "auth", "git_hosts"])
+    .select(["connector", "endpoint", "auth", "git_hosts", "status"])
     .where("org_id", "=", orgId)
     .where("id", "=", connectorId)
-    .where("status", "=", "active")
     .where("deleted_at", "is", null)
     .executeTakeFirst();
+  // disabled after the caller's own status check: a refusal the caller reports as such
+  if (row?.status === "disabled") throw new ConnectorDisabled();
   if (
     !row ||
+    row.status !== "active" ||
     canonicalJson(row.auth) !== canonicalJson(auth) ||
     (use.operation === "git"
       ? !row.git_hosts?.some(
