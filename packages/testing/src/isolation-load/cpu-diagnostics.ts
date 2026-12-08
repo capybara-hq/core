@@ -50,7 +50,7 @@ function loadSummary(samples: readonly LoadAverage[], stat: (values: number[]) =
 }
 
 /** The two replicas share a thread. Attribute CPU at async callback boundaries during heavy load. */
-export function replicaCpuDiagnostics(replicas: number) {
+export function replicaCpuDiagnostics(replicas: number, readThreadCpu = threadCpuUsage) {
   const context = new AsyncLocalStorage<number>();
   let stop: (() => HeavyPhaseCpu) | undefined;
   return {
@@ -70,7 +70,7 @@ export function replicaCpuDiagnostics(replicas: number) {
       let previousThread: NodeJS.CpuUsage | undefined;
       const switchTo = (replica: number | undefined) => {
         if (currentReplica === replica) return;
-        const currentThread = threadCpuUsage();
+        const currentThread = readThreadCpu();
         if (currentReplica !== undefined && previousThread !== undefined) {
           const used =
             currentThread.user + currentThread.system - previousThread.user - previousThread.system;
