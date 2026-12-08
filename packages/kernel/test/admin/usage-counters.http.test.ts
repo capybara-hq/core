@@ -179,9 +179,11 @@ it("passes seven contiguous days in the requested reporting zone", async () => {
   }
 });
 
-it("rejects an invalid reporting zone before calling any source", async () => {
-  const response = await read(b, admin, "Mars/Olympus");
-  expect(response.statusCode).toBe(400);
+it("rejects unrecognized zones and offsets before calling any source", async () => {
+  for (const zone of ["Mars/Olympus", "+01:00"]) {
+    const response = await read(b, admin, zone);
+    expect(response.statusCode, zone).toBe(400);
+  }
 });
 
 it("omits a source when the selected org switches the extension off", async () => {

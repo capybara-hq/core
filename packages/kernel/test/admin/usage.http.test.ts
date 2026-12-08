@@ -165,10 +165,12 @@ describe("GET /admin/overview/usage", () => {
     expect(keys).toHaveLength(1);
   });
 
-  it("refuses a missing or unknown zone with validation_failed", async () => {
+  it("refuses missing, unknown and offset zones with validation_failed", async () => {
     for (const url of [
       "/api/v1/admin/overview/usage",
       "/api/v1/admin/overview/usage?tz=Mars%2FOlympus",
+      "/api/v1/admin/overview/usage?tz=%2B01%3A00",
+      "/api/v1/admin/overview/usage?tz=-05",
       "/api/v1/admin/overview/usage?tz=",
     ]) {
       const res = await rootA({ method: "GET", url });

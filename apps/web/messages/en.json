@@ -4857,7 +4857,9 @@
           "sources": "Counter sources",
           "window": "Reporting window {from} to {to} ({zone}). The end is exclusive.",
           "computedAt": "Report computed at {date}.",
-          "platformSource": "Platform totals",
+          "platformHeading": "Platform totals",
+          "sourceList": "Data sources for platform usage",
+          "platformSource": "Run and model records",
           "platformSources": "Run history and recorded model usage."
         },
         "ranking": {

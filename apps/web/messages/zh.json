@@ -4845,7 +4845,9 @@
           "sources": "计数来源",
           "window": "统计区间为 {from} 至 {to}（{zone}），不含结束时刻。",
           "computedAt": "报表生成于 {date}。",
-          "platformSource": "平台汇总",
+          "platformHeading": "平台汇总",
+          "sourceList": "平台用量数据来源",
+          "platformSource": "运行与模型记录",
           "platformSources": "运行记录和已记录的模型用量。"
         },
         "ranking": {
