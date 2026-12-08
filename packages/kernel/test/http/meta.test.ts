@@ -169,7 +169,7 @@ describe("GET /api/v1/meta", () => {
       { appId: "com.example.b", providers: ["fake-push"] },
     ]);
     // the tracked proxy keeps apps() synchronous
-    expect(app.get(PushProviderHost).provider("fake-push")?.apps()).toEqual([
+    expect(await app.get(PushProviderHost).provider("fake-push")?.apps()).toEqual([
       "com.example.b",
       "com.example.a",
     ]);

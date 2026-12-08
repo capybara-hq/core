@@ -18,16 +18,20 @@ export interface TriggerEventDeclaration {
   facts: Record<string, TriggerFactDeclaration>;
 }
 
+/** One authenticated candidate batch for the source's visibility check. */
+export interface TriggerVisibilityRequest {
+  orgId: string;
+  accountIds: string[];
+  subject: TriggerSubject;
+  config?: unknown;
+  signal?: AbortSignal;
+}
+
 /** What a `trigger-source@1` provider implements. */
 export interface TriggerSource {
   events(): TriggerEventDeclaration[];
   /** Of `accountIds`, the accounts that may see `subject`. */
-  visible(args: {
-    orgId: string;
-    accountIds: string[];
-    subject: TriggerSubject;
-    config?: unknown;
-  }): Promise<string[]>;
+  visible(args: TriggerVisibilityRequest): Promise<string[]>;
   /** A link a person can open for the subject, or null. */
   subjectLink?(args: { orgId: string; subject: TriggerSubject }): Promise<string | null>;
 }

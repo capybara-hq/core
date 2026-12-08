@@ -7,13 +7,14 @@ import {
   staticPermissionDeclarations,
   type ToolHandler,
   type ToolSpec,
-  type TriggerSource,
 } from "@capybara-hq/plugin-sdk";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import type { ExtensionDbCredentials } from "../../src/db/extension-db-pool.js";
 import { isolatedConfigFingerprint } from "../../src/extensions/effective-config.js";
+import type { IsolatedInvocationGrant } from "../../src/extensions/isolated/authorization.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
+import type { TriggerSourceWithDeadline } from "../../src/extensions/isolated/codecs/trigger-source.js";
 import { IsolatedLaneConfig } from "../../src/extensions/isolated/lane-config.js";
 import type {
   BrokerCall,
@@ -111,13 +112,14 @@ const call: Parameters<ToolHandler>[1] = {
 async function fixture(
   roles: ServingRole[] = ["api", "worker"],
   credentials?: ExtensionDbCredentials,
+  authorize?: () => Promise<IsolatedInvocationGrant | undefined>,
 ) {
   let current = true;
   let handler: ToolHandler | undefined;
   let registered: ToolSpec | undefined;
   let setupCheck: SetupCheckDefinition | undefined;
   let queue: ((data: unknown) => unknown) | undefined;
-  let source: TriggerSource | undefined;
+  let source: TriggerSourceWithDeadline | undefined;
   const logs: string[] = [];
   const effective = vi.fn(async () => ({ ok: true as const, config: { token: "config-sek" } }));
   const ctx = {
@@ -140,7 +142,7 @@ async function fixture(
         queue = run;
       },
     },
-    provide(_point: string, impl: TriggerSource) {
+    provide(_point: string, impl: TriggerSourceWithDeadline) {
       source = impl;
     },
   } as unknown as KernelExtensionContext;
@@ -176,8 +178,9 @@ async function fixture(
     rls: "enforce",
     roles,
     effective,
-    authorize: async () =>
-      current ? { signal: new AbortController().signal, release() {} } : undefined,
+    authorize:
+      authorize ??
+      (async () => (current ? { signal: new AbortController().signal, release() {} } : undefined)),
     broker: {
       plugin: "isolated",
       current: () => current,
@@ -338,7 +341,12 @@ it("sends trigger source visibility and subject links to the caller's org lane",
     source?.visible({ orgId: "org-b", accountIds: ["account-a"], subject, config: {} }),
   ).resolves.toEqual(["account-a"]);
   await source?.subjectLink?.({ orgId: "org-b", subject });
-  expect(adapter.effective).toHaveBeenCalledExactlyOnceWith("org-b");
+  expect(adapter.effective).not.toHaveBeenCalled();
+  expect(transport.invoke).toHaveBeenCalledWith(
+    "trigger-source.subjectLink",
+    [{ orgId: "org-b", subject }],
+    expect.objectContaining({ config: undefined }),
+  );
   for (const id of ["trigger-source.visible", "trigger-source.subjectLink"]) {
     expect(transport.invoke).toHaveBeenCalledWith(
       id,
@@ -530,5 +538,88 @@ it("keeps the kernel's redaction snapshot independent of config mutations by the
   } finally {
     await child.close();
     await rm(root, { force: true, recursive: true });
+  }
+});
+
+it("shares one deadline across all trigger visibility batches", async () => {
+  transport.register.mockResolvedValue([
+    {
+      kind: "trigger-source",
+      id: "trigger-source",
+      events: [],
+      visibleId: "trigger-source.visible",
+    },
+  ]);
+  transport.invoke.mockResolvedValueOnce(["account-0"] as never);
+  transport.invoke.mockResolvedValueOnce(["account-256"] as never);
+  const adapter = await fixture(["worker"]);
+  await adapter.setup();
+  const deadline = performance.now() + 1_000;
+  try {
+    const answer = await adapter.source()?.visible(
+      {
+        orgId: "org-b",
+        accountIds: Array.from({ length: 260 }, (_, index) => `account-${index}`),
+        subject: { kind: "item", id: "item-1", title: "Item" },
+        config: {},
+      },
+      deadline,
+    );
+    expect(answer).toEqual(["account-0", "account-256"]);
+    expect(transport.invoke).toHaveBeenCalledTimes(2);
+    for (const [id, , invocation] of transport.invoke.mock.calls) {
+      expect(id).toBe("trigger-source.visible");
+      expect(invocation.deadline).toBe(deadline);
+    }
+  } finally {
+    await adapter.dispose();
+  }
+});
+
+it("releases a grant returned after the codec deadline without admitting the call", async () => {
+  transport.register.mockResolvedValue([
+    {
+      kind: "trigger-source",
+      id: "trigger-source",
+      events: [],
+      visibleId: "trigger-source.visible",
+    },
+  ]);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  let releaseGrant!: (grant: IsolatedInvocationGrant) => void;
+  let enterGrant!: () => void;
+  const release = vi.fn();
+  const entered = new Promise<void>((resolve) => {
+    enterGrant = resolve;
+  });
+  const grant = new Promise<IsolatedInvocationGrant>((resolve) => {
+    releaseGrant = resolve;
+  });
+  const adapter = await fixture(["worker"], undefined, () => {
+    enterGrant();
+    return grant;
+  });
+  try {
+    await adapter.setup();
+    const pending = adapter.source()?.visible(
+      {
+        orgId: "org-b",
+        accountIds: ["account"],
+        subject: { kind: "item", id: "item-1", title: "Item" },
+        config: {},
+      },
+      performance.now() + 25,
+    );
+    const checked = expect(pending).rejects.toMatchObject({ code: "deadline" });
+    await entered;
+    await vi.advanceTimersByTimeAsync(25);
+    await checked;
+    releaseGrant({ release, signal: new AbortController().signal });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(release).toHaveBeenCalledOnce();
+    expect(transport.invoke).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    await adapter.dispose();
   }
 });

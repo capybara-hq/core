@@ -15,6 +15,7 @@ import { ApiError } from "../../errors.js";
 import { CapabilityAvailability } from "../../extensions/capability-availability.js";
 import { ExtensionDisplayNames } from "../../extensions/display-name.js";
 import { ExtensionsModule } from "../../extensions/extensions.module.js";
+import type { TriggerSourceWithDeadline } from "../../extensions/isolated/codecs/trigger-source.js";
 import { ExtensionPointDefaults } from "../../extensions/point-defaults.js";
 import { oweOfferDeclinedIn } from "../../extensions/run-lifecycle-owe.js";
 import { audit } from "../../identity/audit.js";
@@ -726,13 +727,16 @@ export class AcceptanceService {
     const ms = this.config.get().tools.timeoutMs;
     let seen: string[];
     try {
-      seen = await withDeadline(offer.source, "visible()", ms, () =>
-        source.impl.visible({
-          orgId,
-          accountIds: [accountId],
-          subject: ev.subject,
-          config: source.config,
-        }),
+      seen = await withDeadline(offer.source, "visible()", ms, (deadline) =>
+        (source.impl as TriggerSourceWithDeadline).visible(
+          {
+            orgId,
+            accountIds: [accountId],
+            subject: ev.subject,
+            config: source.config,
+          },
+          deadline,
+        ),
       );
     } catch (err) {
       // a source that times out or fails cannot confirm the person still sees the item

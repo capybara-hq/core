@@ -11,6 +11,7 @@ import {
   childConfigPrepareSchema,
   childInvokeSchema,
 } from "../../src/extensions/isolated/child-protocol.js";
+import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
 import { LaneGroup, laneClassOf, laneSlots } from "../../src/extensions/isolated/lane-groups.js";
 import {
   type BrokerCall,
@@ -1565,4 +1566,252 @@ describe("lane groups and classes", () => {
       stream.release();
     }
   });
+});
+
+it("spends cold lane wait before sending the codec RPC and clamps its maximum", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const lanes = supervisor();
+  await lanes.register();
+  const beforeReady = gate();
+  const starting = gate();
+  beforeInitialize = (orgId) => {
+    if (orgId !== "deadline-org") return;
+    starting.resolve();
+    return beforeReady.promise;
+  };
+  const calls = vi.spyOn(IsolatedRpcPeer.prototype, "call");
+  const pending = lanes.invoke("run", ["answer"], {
+    ...org("deadline-org"),
+    deadline: performance.now() + 80_000,
+  });
+  await starting.promise;
+  await vi.advanceTimersByTimeAsync(250);
+  beforeReady.resolve();
+  await expect(pending).resolves.toBe("answer");
+  expect(calls.mock.calls.find(([method]) => method === "invoke")?.[2]?.timeoutMs).toBe(59_750);
+});
+
+it("does not dispatch after a deadline reached in the cold lane wait", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const lanes = supervisor();
+  await lanes.register();
+  const beforeReady = gate();
+  const starting = gate();
+  beforeInitialize = (orgId) => {
+    if (orgId !== "deadline-org") return;
+    starting.resolve();
+    return beforeReady.promise;
+  };
+  const calls = vi.spyOn(IsolatedRpcPeer.prototype, "call");
+  const pending = lanes.invoke("run", ["never sent"], {
+    ...org("deadline-org"),
+    deadline: performance.now() + 50,
+  });
+  await starting.promise;
+  const checked = expect(pending).rejects.toMatchObject({ code: "deadline" });
+  await vi.advanceTimersByTimeAsync(50);
+  beforeReady.resolve();
+  await checked;
+  expect(calls.mock.calls.some(([method]) => method === "invoke")).toBe(false);
+});
+
+it("keeps the 60-second RPC budget for calls without a codec deadline", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  const calls = vi.spyOn(IsolatedRpcPeer.prototype, "call");
+  await expect(lanes.invoke("run", ["answer"], org("legacy"))).resolves.toBe("answer");
+  const call = calls.mock.calls.find(([method]) => method === "invoke");
+  expect(call?.[2]?.timeoutMs ?? 60_000).toBeGreaterThan(59_000);
+  expect(call?.[2]?.timeoutMs ?? 60_000).toBeLessThanOrEqual(60_000);
+});
+
+it("dispatches a queued codec with only its remaining budget and drops an expired waiter", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const lanes = supervisor(
+    new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      callsPerLane: 1,
+      maxLanesPerGroup: 1,
+    })),
+  );
+  await lanes.register();
+  const busy = gate();
+  const entered = gate();
+  handleInvocation = async (_method, payload) => {
+    const { args } = payload as Request;
+    if (args[0] === "busy") {
+      entered.resolve();
+      await busy.promise;
+    }
+    return args[0];
+  };
+  const first = lanes.invoke("run", ["busy"], org("one"));
+  await entered.promise;
+  const calls = vi.spyOn(IsolatedRpcPeer.prototype, "call");
+  const enqueue = (id: string, maxTimeoutMs: number) => {
+    const codec = new CodecInvocation(
+      { invocation: id, mode: "org", orgId: "one", role: "api", revision: "revision-a" },
+      { parentDeadline: performance.now() + maxTimeoutMs, maxTimeoutMs, maxReferences: 0 },
+    );
+    return codec
+      .run(() =>
+        lanes.invoke("run", [id], {
+          ...org("one"),
+          codec,
+          deadline: codec.deadline,
+        }),
+      )
+      .finally(() => codec.close());
+  };
+  const expires = enqueue("expires", 25).catch((error: unknown) => error);
+  const next = enqueue("resumes", 100);
+  await vi.advanceTimersByTimeAsync(40);
+  expect(await expires).toMatchObject({ code: "deadline" });
+  expect(calls.mock.calls.some(([method]) => method === "invoke")).toBe(false);
+  busy.resolve();
+  await expect(first).resolves.toBe("busy");
+  await expect(next).resolves.toBe("resumes");
+  const sent = calls.mock.calls.filter(([method]) => method === "invoke");
+  expect(sent).toHaveLength(1);
+  expect(sent[0]?.[2]?.timeoutMs).toBe(60);
+});
+
+it("uses the live lane scope for codec references and refuses a child-supplied scope", async () => {
+  const lanes = supervisor(
+    undefined,
+    "revision-a",
+    undefined,
+    async (_method, args, bound, scope, requester) => {
+      expect(scope.aborted).toBe(false);
+      expect(requester).toMatchObject({
+        mode: "org",
+        role: "api",
+        orgId: "one",
+        revision: "revision-a",
+      });
+      if (!requester || !bound.codec) throw new Error("Expected a live codec");
+      return args[0] === "handle"
+        ? bound.codec.resolveHandle(String(args[1]), requester)
+        : bound.codec.resolveCallback(String(args[1]), requester);
+    },
+  );
+  await lanes.register();
+  const first = gate();
+  const second = gate();
+  let issued: readonly unknown[] = [];
+  handleInvocation = async (_method, payload) => {
+    const { invocation, args } = payload as Request;
+    const lane = created.at(-1)?.peer;
+    if (!lane) throw new Error("Expected a lane");
+    if (invocation === "first") {
+      issued = args;
+      first.resolve();
+      await second.promise;
+      const [handle, callback] = issued;
+      await expect(
+        lane.call("broker.test", {
+          invocation,
+          args: ["handle", handle],
+          orgId: "forged",
+        }),
+      ).rejects.toMatchObject({ code: "refused" });
+      return [
+        await lane.call("broker.test", { invocation, args: ["handle", handle] }),
+        await lane.call("broker.test", { invocation, args: ["callback", callback] }),
+      ];
+    }
+    try {
+      return [
+        await lane.call("broker.test", { invocation, args: ["handle", issued[0]] }),
+        await lane.call("broker.test", { invocation, args: ["callback", issued[1]] }),
+      ];
+    } finally {
+      second.resolve();
+    }
+  };
+  const invoke = (name: string) => {
+    const codec = new CodecInvocation(
+      { invocation: name, mode: "org", orgId: "one", role: "api", revision: "revision-a" },
+      { parentDeadline: performance.now() + 2_000, maxTimeoutMs: 2_000, maxReferences: 2 },
+    );
+    return codec
+      .run(() =>
+        lanes.invoke("run", () => [codec.issueHandle("resource"), codec.issueCallback("handler")], {
+          ...org("one"),
+          codec,
+          deadline: codec.deadline,
+        }),
+      )
+      .finally(() => codec.close());
+  };
+  const owner = invoke("first");
+  await first.promise;
+  await expect(invoke("second")).resolves.toEqual([null, null]);
+  await expect(owner).resolves.toEqual(["resource", "handler"]);
+  expect(created.filter(({ scope }) => scope === "org")).toHaveLength(1);
+});
+
+it("passes the same codec deadline through config prepare and the final invoke", async () => {
+  vi.useFakeTimers({ toFake: ["performance"] });
+  const calls = vi.spyOn(IsolatedRpcPeer.prototype, "call");
+  const lanes = supervisor();
+  await lanes.register();
+  beforeInitialize = (orgId) => {
+    if (orgId === "budget") vi.advanceTimersByTime(30);
+    return undefined;
+  };
+  handleConfig = () => {
+    vi.advanceTimersByTime(70);
+    return null;
+  };
+  await expect(
+    lanes.invoke("run", ["ok"], {
+      ...org("budget"),
+      deadline: performance.now() + 200,
+    }),
+  ).resolves.toBe("ok");
+  const timeout = (method: string) =>
+    calls.mock.calls.find(([name]) => name === method)?.[2]?.timeoutMs;
+  expect(timeout("config.prepare")).toBe(170);
+  expect(timeout("invoke")).toBe(100);
+});
+
+it("never emits an invoke when config prepare completes after the codec deadline", async () => {
+  vi.useFakeTimers({ toFake: ["performance"] });
+  const calls = vi.spyOn(IsolatedRpcPeer.prototype, "call");
+  const lanes = supervisor();
+  await lanes.register();
+  handleConfig = () => {
+    vi.advanceTimersByTime(50);
+    return null;
+  };
+  await expect(
+    lanes.invoke("run", ["late"], {
+      ...org("budget"),
+      deadline: performance.now() + 50,
+    }),
+  ).rejects.toMatchObject({ code: "deadline" });
+  expect(calls.mock.calls.some(([name]) => name === "config.prepare")).toBe(true);
+  expect(calls.mock.calls.some(([name]) => name === "invoke")).toBe(false);
+});
+
+it("never prepares a deployment config snapshot for the public-only codec callbacks", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  const calls = vi.spyOn(IsolatedRpcPeer.prototype, "call");
+  for (const method of ["push-provider.apps", "push-provider.send", "trigger-source.subjectLink"]) {
+    await expect(
+      lanes.invoke(method, ["public"], {
+        ...org("public-org"),
+        config: { secret: "private" },
+      }),
+    ).resolves.toBe("public");
+  }
+  expect(calls.mock.calls.some(([name]) => name === "config.prepare")).toBe(false);
+  for (const [name, payload] of calls.mock.calls.filter(([name]) => name === "invoke")) {
+    expect(name).toBe("invoke");
+    expect(childInvokeSchema.safeParse(payload).success).toBe(true);
+    expect(payload).not.toHaveProperty("configVersion");
+    expect(JSON.stringify(payload)).not.toContain("private");
+  }
 });

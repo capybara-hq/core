@@ -142,7 +142,7 @@ export class PushDelivery {
       this.log.info("push delivery dropped: its provider is not enabled", { ...fields, plugin });
       return "dropped";
     }
-    if (!this.host.covers(plugin, row.app_id)) {
+    if (!(await this.host.covers(plugin, row.app_id, provider))) {
       this.log.info("push delivery dropped: its provider no longer covers the app", {
         ...fields,
         plugin,

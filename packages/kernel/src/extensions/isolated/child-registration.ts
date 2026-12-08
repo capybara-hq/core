@@ -1,11 +1,19 @@
 import {
+  type BrokeredPushProvider,
+  type ContextProvider,
   type ExtensionContext,
   type SetupCheckArgs,
   TRIGGER_SOURCE_EXTENSION_POINT,
   type TriggerSource,
+  type UsageCounterReporter,
   validateToolSpec,
 } from "@capybara-hq/plugin-sdk";
 import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
+
+import { contextReply, contextRequest } from "./codecs/context.js";
+import { counterRequest } from "./codecs/counter.js";
+import { pushApps, pushChildAppsRequest, pushChildRequest } from "./codecs/push-provider.js";
+import { triggerLinkRequest, triggerVisibilityRequest } from "./codecs/trigger-source.js";
 
 type Handler = (
   args: unknown[],
@@ -115,6 +123,57 @@ export class ChildRegistrationLedger {
         },
       },
       provide: (point, impl) => {
+        if (point === "context@1") {
+          const provider = impl as ContextProvider;
+          if (typeof provider?.provide !== "function") throw new Error("Invalid context provider");
+          this.add({ kind: "context", id: "context.provide" }, [
+            [
+              "context.provide",
+              async ([value], signal, config) =>
+                contextReply(await provider.provide({ ...contextRequest(value), config, signal })),
+            ],
+          ]);
+          return;
+        }
+        if (point === "counter@1") {
+          const provider = impl as UsageCounterReporter;
+          if (typeof provider?.report !== "function") throw new Error("Invalid usage reporter");
+          this.add({ kind: "counter", id: "counter.report" }, [
+            [
+              "counter.report",
+              async ([value], signal, config) => {
+                await provider.report(counterRequest(value), signal, { config });
+                return null;
+              },
+            ],
+          ]);
+          return;
+        }
+        if (point === "push-provider@1") {
+          const provider = impl as BrokeredPushProvider;
+          if (typeof provider?.apps !== "function" || typeof provider?.send !== "function") {
+            throw new Error("Invalid brokered push provider");
+          }
+          this.add(
+            {
+              kind: "push-provider",
+              id: "push-provider",
+              appsId: "push-provider.apps",
+              sendId: "push-provider.send",
+            },
+            [
+              [
+                "push-provider.apps",
+                async ([value]) => pushApps(await provider.apps(pushChildAppsRequest(value))),
+              ],
+              [
+                "push-provider.send",
+                ([value], signal) => provider.send({ ...pushChildRequest(value), signal }),
+              ],
+            ],
+          );
+          return;
+        }
         if (point !== TRIGGER_SOURCE_EXTENSION_POINT)
           throw new Error("This extension point requires a trusted extension");
         const source = impl as TriggerSource;
@@ -125,15 +184,26 @@ export class ChildRegistrationLedger {
         const handlers: [string, Handler][] = [
           [
             visibility,
-            ([arg], _signal, config) =>
-              source.visible({ ...(arg as Parameters<TriggerSource["visible"]>[0]), config }),
+            ([arg], signal, config) => {
+              const { orgId, accountIds, subject } = triggerVisibilityRequest(arg);
+              return source.visible({
+                orgId,
+                accountIds,
+                subject: subject as Parameters<TriggerSource["visible"]>[0]["subject"],
+                config,
+                signal,
+              });
+            },
           ],
         ];
         if (typeof source.subjectLink === "function") {
           const link = source.subjectLink.bind(source);
           handlers.push([
             subjectLink,
-            ([arg]) => link(arg as Parameters<NonNullable<TriggerSource["subjectLink"]>>[0]),
+            ([arg]) =>
+              link(
+                triggerLinkRequest(arg) as Parameters<NonNullable<TriggerSource["subjectLink"]>>[0],
+              ),
           ]);
         }
         this.add(

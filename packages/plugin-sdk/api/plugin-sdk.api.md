@@ -285,6 +285,14 @@ export interface BootstrapManifest {
 export const BootstrapManifestSchema: z.ZodType<BootstrapManifest>;
 
 // @public
+export interface BrokeredPushProvider {
+    apps(args: PushAppsRequest): readonly string[] | Promise<readonly string[]>;
+    send(args: PushCodecRequest & {
+        signal: AbortSignal;
+    }): Promise<PushResult[]>;
+}
+
+// @public
 export const BUILTIN_AVATAR_PRESET_IDS: readonly ["capybara", "black-bear", "panda", "elephant", "fox", "owl", "penguin", "rabbit", "turtle", "whale"];
 
 // @public
@@ -940,6 +948,9 @@ export const CONTEXT_LIMITS: {
     readonly timeoutMs: 2000;
     readonly maxBytes: 32768;
 };
+
+// @public
+export type ContextCodecRequest = Omit<ContextRequest, "config" | "signal">;
 
 // @public
 export interface ContextProvider {
@@ -4570,11 +4581,24 @@ export const PUSH_LIMITS: {
 export const PUSH_PROVIDER_EXTENSION_POINT = "push-provider@1";
 
 // @public
+export interface PushAppsRequest {
+    credentialPresent: Readonly<Record<string, boolean>>;
+    publicConfig: Readonly<Record<string, unknown>>;
+}
+
+// @public
 export interface PushCapabilityV1 {
     register(): Promise<PushRegistration>;
     registered(id: string): Promise<void>;
     status(): Promise<PushStatus>;
     unregister(): Promise<void>;
+}
+
+// @public
+export interface PushCodecRequest {
+    config: PushAppsRequest;
+    message: PushMessage;
+    registration: PushRegistrationReference;
 }
 
 // @public
@@ -4609,7 +4633,7 @@ export type PushPlatform = "ios" | "android";
 
 // @public
 export interface PushProvider {
-    apps(): readonly string[];
+    apps(): readonly string[] | Promise<readonly string[]>;
     send(args: {
         registrations: readonly PushTarget[];
         message: PushMessage;
@@ -4623,6 +4647,14 @@ export interface PushRegistration {
     platform: PushPlatform;
     provider: string;
     token: string;
+}
+
+// @public
+export interface PushRegistrationReference {
+    appId: string;
+    handle: CodecHandleId;
+    id: string;
+    platform: PushPlatform;
 }
 
 // @public
@@ -6322,12 +6354,7 @@ export interface TriggerSource {
         orgId: string;
         subject: TriggerSubject;
     }): Promise<string | null>;
-    visible(args: {
-        orgId: string;
-        accountIds: string[];
-        subject: TriggerSubject;
-        config?: unknown;
-    }): Promise<string[]>;
+    visible(args: TriggerVisibilityRequest): Promise<string[]>;
 }
 
 // @public
@@ -6336,6 +6363,15 @@ export interface TriggerSubject {
     kind: string;
     title: string;
     url?: string;
+}
+
+// @public
+export interface TriggerVisibilityRequest {
+    accountIds: string[];
+    config?: unknown;
+    orgId: string;
+    signal?: AbortSignal;
+    subject: TriggerSubject;
 }
 
 // @public
@@ -6704,6 +6740,11 @@ export interface UsageCounterObservation {
 // @public
 export interface UsageCounterProvider {
     readUsageCounters(request: UsageCounterRequest): Promise<readonly UsageCounterObservation[]>;
+}
+
+// @public
+export interface UsageCounterReporter {
+    report(payload: UsageReportPayload, signal: AbortSignal, call: HookCall): Promise<void>;
 }
 
 // @public

@@ -14,6 +14,7 @@ import {
   CapabilityAvailabilityModule,
 } from "../../extensions/capability-availability.js";
 import { ExtensionsModule } from "../../extensions/extensions.module.js";
+import type { TriggerSourceWithDeadline } from "../../extensions/isolated/codecs/trigger-source.js";
 import { ExtensionPointDefaults } from "../../extensions/point-defaults.js";
 import { ReplicaStatusStore } from "../../extensions/sources.js";
 import { InboxItemsModule, InboxItemsService } from "../../inbox/inbox-items.service.js";
@@ -168,7 +169,10 @@ export class TriggerDispatcher {
     )
       return;
     const ms = this.config.get().tools.timeoutMs;
-    const ask = async <T>(what: string, call: () => T | Promise<T>): Promise<T | undefined> => {
+    const ask = async <T>(
+      what: string,
+      call: (deadline: number) => T | Promise<T>,
+    ): Promise<T | undefined> => {
       try {
         return await withDeadline(ev.plugin, what, ms, call);
       } catch (err) {
@@ -197,13 +201,16 @@ export class TriggerDispatcher {
         cause,
         settings,
         visible: async (accountIds) =>
-          ask("visible()", () =>
-            source.impl.visible({
-              orgId,
-              accountIds,
-              subject: ev.subject,
-              config: source.config,
-            }),
+          ask("visible()", (deadline) =>
+            (source.impl as TriggerSourceWithDeadline).visible(
+              {
+                orgId,
+                accountIds,
+                subject: ev.subject,
+                config: source.config,
+              },
+              deadline,
+            ),
           ),
       });
       return;
@@ -217,13 +224,16 @@ export class TriggerDispatcher {
     let admitted = new Set<string>();
     const owners = [...new Set(matching.map((a) => a.accountId))].sort();
     if (owners.length > 0) {
-      const seen = await ask("visible()", () =>
-        source.impl.visible({
-          orgId,
-          accountIds: owners,
-          subject: ev.subject,
-          config: source.config,
-        }),
+      const seen = await ask("visible()", (deadline) =>
+        (source.impl as TriggerSourceWithDeadline).visible(
+          {
+            orgId,
+            accountIds: owners,
+            subject: ev.subject,
+            config: source.config,
+          },
+          deadline,
+        ),
       );
       if (seen === undefined) return;
       admitted = new Set(seen.filter((a) => owners.includes(a)));

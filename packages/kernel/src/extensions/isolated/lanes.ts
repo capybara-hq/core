@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-presets.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
-import { ISOLATED_GATE_TOKEN } from "./child-protocol.js";
+import { ISOLATED_GATE_TOKEN, invocationUsesConfig } from "./child-protocol.js";
+import type { CodecInvocation, CodecScope } from "./codecs/index.js";
 import { ISOLATED_CALL_TIMEOUT_MS, IsolatedLaneConfig, remainingCallMs } from "./lane-config.js";
 import {
   LaneGroup,
@@ -63,6 +64,9 @@ export interface Invocation {
   work?: WorkKind;
   config?: unknown;
   signal?: AbortSignal | undefined;
+  /** Absolute cutoff from the trusted codec adapter, on the performance.now() clock. */
+  deadline?: number;
+  codec?: CodecInvocation<unknown, unknown>;
   toolCall?: unknown;
   cleanup?: Set<() => Promise<unknown> | undefined>;
   /** `performance.now()` when the kernel took the call, for the call overhead metric. */
@@ -75,6 +79,7 @@ export type BrokerCall = (
   args: unknown[],
   invocation: Invocation,
   signal: AbortSignal,
+  requester?: CodecScope,
 ) => Promise<unknown>;
 
 export interface IsolatedLaneOptions {
@@ -392,13 +397,33 @@ export class IsolatedExtensionQuota {
   }
 }
 
+type BoundInvocation = Invocation & { readonly id: string };
+
+interface LaneIdentity {
+  readonly lane: string;
+  readonly mode: InvocationMode | "registration";
+  readonly orgId: string | undefined;
+  readonly revision: string;
+}
+
+function codecScope(
+  { lane, mode, orgId, revision }: LaneIdentity,
+  { id, role }: BoundInvocation,
+): CodecScope {
+  if ((mode !== "org" && mode !== "deployment") || role === undefined) {
+    throw new IsolatedRpcError("refused");
+  }
+  return { invocation: id, lane, mode, orgId, revision, role };
+}
+
 interface Lane {
+  identity: LaneIdentity;
   rpc: IsolatedRpcPeer;
   configs: IsolatedLaneConfig;
   /** `reason`: why a planned close happens (for the lane exit metric); default `normal`. */
   close(reason?: LaneExitReason): Promise<void>;
   ready: unknown;
-  invocations: Map<string, Invocation>;
+  invocations: Map<string, BoundInvocation>;
 }
 
 interface LaneProcess {
@@ -597,8 +622,17 @@ export class IsolatedLanes {
     }
   }
 
-  async invoke(callback: string, args: readonly unknown[], scope: Invocation): Promise<unknown> {
+  async invoke(
+    callback: string,
+    args: readonly unknown[] | (() => readonly unknown[]),
+    scope: Invocation,
+  ): Promise<unknown> {
     if (this.lifetime.aborted || this.expected === undefined) throw new IsolatedRpcError("closed");
+    const deadlineAt = Math.min(
+      scope.deadline ?? scope.codec?.deadline ?? Infinity,
+      performance.now() + ISOLATED_CALL_TIMEOUT_MS,
+    );
+    if (scope.deadline !== undefined) remainingCallMs(deadlineAt);
     if (scope.signal?.aborted) throw new IsolatedRpcError("cancelled");
     const observer = this.options.observer;
     const labels: CallLabels =
@@ -617,17 +651,19 @@ export class IsolatedLanes {
 
     let serving: ServingLane | undefined;
     let lane: Lane | undefined;
-    const invocation = randomUUID();
+    const invocation = scope.codec?.scope.invocation ?? randomUUID();
     const controller = new AbortController();
     const cleanup = new Set<() => Promise<unknown> | undefined>();
-    const deadlineAt = performance.now() + ISOLATED_CALL_TIMEOUT_MS;
-    const callSignal = AbortSignal.any([
-      controller.signal,
-      this.lifetime,
-      AbortSignal.timeout(ISOLATED_CALL_TIMEOUT_MS),
-      ...(scope.signal ? [scope.signal] : []),
-    ]);
     try {
+      const callSignal = AbortSignal.any([
+        controller.signal,
+        this.lifetime,
+        ...(scope.codec ? [scope.codec.signal] : []),
+        ...(scope.codec && scope.codec.deadline <= deadlineAt
+          ? []
+          : [AbortSignal.timeout(remainingCallMs(deadlineAt))]),
+        ...(scope.signal ? [scope.signal] : []),
+      ]);
       let cold = scope.grantChecked === true;
       if (scope.mode === "setupCheck") {
         lane = await this.openControl(scope.mode, scope.orgId, callSignal);
@@ -651,7 +687,15 @@ export class IsolatedLanes {
         }
         lane = await waitForLane(serving.opening, callSignal);
       }
-      lane.invocations.set(invocation, { ...scope, signal: callSignal, cleanup });
+      remainingCallMs(deadlineAt);
+      const bound: BoundInvocation = Object.freeze({
+        ...scope,
+        id: invocation,
+        signal: callSignal,
+        cleanup,
+      });
+      scope.codec?.bindLane(codecScope(lane.identity, bound));
+      lane.invocations.set(invocation, bound);
       return await this.sendInvoke(
         lane,
         callback,
@@ -667,6 +711,9 @@ export class IsolatedLanes {
           observer?.invoked(scope.orgId);
         },
       );
+    } catch (error) {
+      if (scope.deadline !== undefined) remainingCallMs(deadlineAt);
+      throw error;
     } finally {
       controller.abort();
       lane?.invocations.delete(invocation);
@@ -694,26 +741,31 @@ export class IsolatedLanes {
     lane: Lane,
     callback: string,
     invocation: string,
-    args: readonly unknown[],
+    args: readonly unknown[] | (() => readonly unknown[]),
     config: unknown,
     signal: AbortSignal,
     deadlineAt: number,
     onDispatch: () => void,
   ): Promise<unknown> {
-    return lane.configs.withVersion(
-      config,
-      signal,
-      (configVersion) => {
-        const timeoutMs = remainingCallMs(deadlineAt);
-        onDispatch();
-        return lane.rpc.call(
-          "invoke",
-          { callback, invocation, args, configVersion },
-          { signal, timeoutMs, cancelGraceMs: CANCELLATION_GRACE_MS },
-        );
-      },
-      deadlineAt,
-    );
+    const dispatch = (configVersion?: string) => {
+      remainingCallMs(deadlineAt);
+      const payload = typeof args === "function" ? args() : args;
+      const timeoutMs = remainingCallMs(deadlineAt);
+      onDispatch();
+      return lane.rpc.call(
+        "invoke",
+        {
+          callback,
+          invocation,
+          args: payload,
+          ...(configVersion !== undefined && { configVersion }),
+        },
+        { signal, timeoutMs, cancelGraceMs: CANCELLATION_GRACE_MS },
+      );
+    };
+    return invocationUsesConfig(callback)
+      ? lane.configs.withVersion(config, signal, dispatch, deadlineAt)
+      : dispatch();
   }
 
   private admit(
@@ -1125,7 +1177,13 @@ export class IsolatedLanes {
       orgId,
     };
     const nonce = randomUUID();
-    const invocations = new Map<string, Invocation>();
+    const identity: LaneIdentity = Object.freeze({
+      lane: nonce,
+      mode,
+      orgId,
+      revision: this.options.revision,
+    });
+    const invocations = new Map<string, BoundInvocation>();
     let close: ((reason?: LaneExitReason) => Promise<void>) | undefined;
     let sandboxCheck: ReturnType<typeof readSandboxCheck> | undefined;
     let gate: PostgresGate | undefined;
@@ -1250,6 +1308,7 @@ export class IsolatedLanes {
               binary ? [...frame.args, binary.bytes] : frame.args,
               scope,
               AbortSignal.any([requestSignal, end, ...(scope.signal ? [scope.signal] : [])]),
+              scope.codec ? codecScope(identity, scope) : undefined,
             );
           } finally {
             releaseService();
@@ -1316,7 +1375,14 @@ export class IsolatedLanes {
         measure.reason,
         (performance.now() - startedAt) / 1000,
       );
-      return { rpc, configs: new IsolatedLaneConfig(rpc, orgId), close, ready, invocations };
+      return {
+        identity,
+        rpc,
+        configs: new IsolatedLaneConfig(rpc, orgId),
+        close,
+        ready,
+        invocations,
+      };
     } catch (error) {
       const failure = startFailure(error, admission);
       this.options.observer?.laneStartFailed(labels, failure);
