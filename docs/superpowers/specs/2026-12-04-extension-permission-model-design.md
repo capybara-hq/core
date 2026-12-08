@@ -439,17 +439,38 @@ The template keeps vendor formats in the plugin, keeps the kernel's part protoco
 schemes and two placements), and the same placement and scheme machinery serves the other points
 below.
 
-**Needs a maintainer ruling:**
-1. the closed scheme set (`bearer`, `basic`, `apns-provider-token`, `google-service-account`) and
-   its catalog keys;
-2. kernel-side caching of signed provider tokens and access tokens (APNs throttles token
-   regeneration, so the kernel must cache);
-3. HTTP/2 and connection reuse on the kernel egress path for brokered delivery. APNs requires
-   HTTP/2 and recommends long-lived connections. Today `safeFetch` builds one agent per request.
-   The proposal is a pinned, per-(revision, origin) pooled HTTP/2 client owned by the broker,
-   re-checked on DNS change;
-4. whether response bodies are rewritten to remove the token and credential (recommended) or
-   refused when they contain them.
+**Rulings (coordinator decision 2026-12-08, under the maintainer's authorization to follow the
+recommendation):**
+1. **Closed scheme set.**
+   - Credential schemes: `bearer`, `basic`, `apns-provider-token`, `google-service-account`, and
+     `credential-exchange`. The exchange scheme covers client credentials sent in a body to a
+     reviewed exchange endpoint for a bearer token, as Lark's `tenant_access_token` does; the
+     exchange endpoint is itself a reviewed origin.
+   - Placements: path segment, JSON body pointer, `named-header` and `body-field`.
+   - Each scheme has its own catalog key prefix. The keys are sensitive and revocable one by one.
+   - New schemes or placements require a spec change.
+2. **Kernel token caches.**
+   - Signed provider tokens and exchanged access tokens are cached in the kernel, keyed by revision
+     and config fingerprint.
+   - APNs tokens live at most 40 minutes. Google and exchange tokens live for their `expires_in`
+     minus a margin.
+   - A cache is cleared on config change, on revocation and when the revision is retired.
+   - Caches are in-process and per replica. They hold derived values, not shared state; a lost
+     entry is signed or exchanged again.
+3. **HTTP/2 and connection reuse.**
+   - The broker holds one pinned, reusable HTTP/2 client per revision and origin.
+   - It repeats the connection checks when DNS changes, closes the client when idle, and closes it
+     immediately on revocation.
+4. **Tokens or credentials in responses.** The kernel rewrites them out of the headers and body
+   and does not refuse the response. Each rewrite is counted in a metric and logged without the
+   value.
+
+**Destination rule for platform secrets (same decision).** A request carrying a platform secret,
+whether a secret config field or a provider credential, may go only to a manifest-reviewed origin
+or to a URL taken from a **platform-only** config field. A URL from an org-overridable field never
+receives a platform secret; an org could point it at a server it controls. A secret from an
+org's own overridable config may go to that org's own overridable URL, under the org's network
+allowances and the declared scheme.
 
 **Coverage of other points.** The 2.2d Bearer reference covers plugin-named namespace secrets at a
 fixed origin. Against today's official providers:
