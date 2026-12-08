@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb, KERNEL_APPLICATION_NAME } from "../../src/db/pool.js";
+import { withUnscopedQueryCheck } from "../../src/infra/database/org-scope.js";
 import { rlsEnforceProblem } from "../../src/infra/database/rls-role.js";
 import { RUN_QUEUE_NAME, type RunJobData, runJobId } from "../../src/runtime/run-jobs.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
@@ -94,14 +95,17 @@ describe("RLS enforced on two replicas", () => {
     );
     const runtime = createDb(db.url, 1, undefined, { rls: "enforce" });
     try {
-      const ownership = await sql<{ owns: boolean }>`
-        SELECT pg_has_role(relowner, 'MEMBER') AS owns
-        FROM pg_class WHERE oid = 'capybara.memberships'::regclass
-      `.execute(runtime);
-      expect(ownership.rows).toEqual([{ owns: false }]);
-      expect(await rlsEnforceProblem(runtime, "capybara_owner")).toBeUndefined();
-      const rows = await kernelDb(runtime).selectFrom("memberships").select("org_id").execute();
-      expect(rows).toEqual([]);
+      // Unscoped on purpose: the runtime role must see no org row without a scope.
+      await withUnscopedQueryCheck(undefined, async () => {
+        const ownership = await sql<{ owns: boolean }>`
+          SELECT pg_has_role(relowner, 'MEMBER') AS owns
+          FROM pg_class WHERE oid = 'capybara.memberships'::regclass
+        `.execute(runtime);
+        expect(ownership.rows).toEqual([{ owns: false }]);
+        expect(await rlsEnforceProblem(runtime, "capybara_owner")).toBeUndefined();
+        const rows = await kernelDb(runtime).selectFrom("memberships").select("org_id").execute();
+        expect(rows).toEqual([]);
+      });
     } finally {
       await runtime.destroy();
     }

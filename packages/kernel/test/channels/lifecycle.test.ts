@@ -20,7 +20,7 @@ import { CHANNEL_QUEUE_NAME, inboundJobId } from "../../src/channels/outbound.js
 import { channelLeaseKey } from "../../src/channels/supervisor.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { currentScope, type OrgScope } from "../../src/infra/database/org-scope.js";
+import { asPlatform, currentScope, type OrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -194,7 +194,12 @@ describe("渠道连接生命周期", () => {
     await a.app.get(ChannelInbound).handle(connId, dm("after-delete", "u-doomed", "hello"));
     expect(await threadsOf(connId)).toBe(0);
     expect(im.sent.length).toBe(before);
-    await expect(a.app.get(ChannelConnections).row(connId)).resolves.toBeUndefined();
+    // As a webhook identifies its connection before it knows the org
+    await expect(
+      asPlatform("identify a deleted org's connection", () =>
+        a.app.get(ChannelConnections).row(connId),
+      ),
+    ).resolves.toBeUndefined();
   });
 
   it("组织停用插件 → 广播 channel.changed，长连接立即断开（不等扫描复核）", async () => {

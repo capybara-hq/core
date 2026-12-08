@@ -142,6 +142,10 @@ export default defineConfig({
         test: {
           name: "kernel-container",
           env: { CAPYBARA_TEST_RLS: kernelTestRls },
+          // The same unscoped-query guard as kernel-integration; replicas report to it from their
+          // child processes.
+          setupFiles:
+            kernelTestRls === "enforce" ? ["packages/testing/test/integration-setup.ts"] : [],
           include: containerTests.map(kernelTest),
           globalSetup: ["packages/testing/src/global-setup.ts"],
           testTimeout: 240_000,

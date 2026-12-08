@@ -1,4 +1,12 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it } from "vitest";
+import {
+  readUnscopedReports,
+  UNSCOPED_REPORT_DIR_ENV,
+  unscopedQueryReporter,
+} from "../src/unscoped-query-report.js";
 import { createUnscopedQueryGuard } from "./unscoped-query-guard.js";
 
 const origin = {
@@ -23,4 +31,24 @@ it("no unscoped query passes, and an origin without a source frame is still repo
   const unknown = createUnscopedQueryGuard();
   unknown.check("agents", "select 1", undefined);
   expect(() => unknown.assertNone()).toThrow(/unknown origin queried agents/);
+});
+
+it("a replica's report reaches the test file's guard with its source line", () => {
+  const dir = mkdtempSync(join(tmpdir(), "capybara-unscoped-test-"));
+  try {
+    const report = unscopedQueryReporter({ [UNSCOPED_REPORT_DIR_ENV]: dir });
+    report?.("agents", 'select * from "capybara"."agents"', origin);
+    report?.("runs", "select 2", undefined);
+    const guard = createUnscopedQueryGuard();
+    readUnscopedReports(dir, (table, sql, at) => guard.check(table, sql, at));
+    expect(() => guard.assertNone()).toThrow(
+      /agents\.service\.ts:75 queried agents without an org or platform scope\nselect \* from "capybara"\."agents"[\s\S]*unknown origin queried runs/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("without the report directory a replica installs no check", () => {
+  expect(unscopedQueryReporter({})).toBeUndefined();
 });
