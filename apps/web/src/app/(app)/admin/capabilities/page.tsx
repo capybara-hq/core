@@ -1,6 +1,6 @@
 import { parseModelsTab } from "../../../../lib/models";
 import { firstPlatformParam } from "../../../../lib/platform-capability-sections";
-import PlatformHubView from "./models/view";
+import PlatformHubView from "./view";
 
 export default async function CapabilityHubPage({
   searchParams,
