@@ -1,5 +1,25 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.67
+
+### Patch Changes
+
+- d8f2200: Prewarm isolated serving lanes from recent demand and stage eligible replacements before local cutover. Exercise warm cutover and revocation during isolated load tests.
+- 7a02d13: Add a split MCP upstream experiment and per-call, scheduler, Redis, and PostgreSQL diagnostics to the isolation load harness.
+- 6cf3b59: Run each isolation-load kernel replica and the fake upstreams in separate processes. Report phase CPU, event-loop delay and fairness per replica.
+- 7bb4bb4: Dual-replica kernels report unscoped org queries to the test file when `CAPYBARA_TEST_UNSCOPED_REPORT_DIR` is set (the repository's test setup sets it), so the unscoped-query guard covers queries made in replica processes.
+- Updated dependencies [a3d3271]
+- Updated dependencies [b898a59]
+- Updated dependencies [1a3a9f9]
+- Updated dependencies [237d30a]
+- Updated dependencies [d8f2200]
+- Updated dependencies [31192e0]
+- Updated dependencies [67799a4]
+- Updated dependencies [b7dcdce]
+  - @capybara-hq/kernel@0.1.0-rc.160
+  - @capybara-hq/plugin-sdk@0.1.0-rc.111
+  - @capybara-hq/plugin-tools@0.1.0-rc.41
+
 ## 0.1.0-rc.66
 
 ### Patch Changes

@@ -1,5 +1,14 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.111
+
+### Patch Changes
+
+- 237d30a: Add a reviewed OAuth policy for isolated identity sources. The kernel exchanges the callback code, verifies external identity evidence, and retains control of account linking and session issuance.
+- 67799a4: Add reviewed push delivery endpoints, kernel-held device token and credential placement, and
+  pinned reusable egress for the isolated push broker. Use the declared operation to identify
+  directory and web-search credential exchange permissions.
+
 ## 0.1.0-rc.110
 
 ### Minor Changes

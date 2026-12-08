@@ -1,5 +1,29 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.160
+
+### Minor Changes
+
+- d8f2200: Prewarm isolated serving lanes from recent demand and stage eligible replacements before local cutover. Exercise warm cutover and revocation during isolated load tests.
+
+### Patch Changes
+
+- a3d3271: Bound isolated admission override reads and count the fallbacks to preset capacity.
+- b898a59: Reuse checked connections for serving Git and OAuth requests. Keep connector and credential
+  ownership separate, and retire the affected connections when access is withdrawn.
+- 1a3a9f9: Reuse checked connections for serving extension network calls while preserving per-request egress
+  checks, tenant isolation, and revocation.
+- 237d30a: Add a reviewed OAuth policy for isolated identity sources. The kernel exchanges the callback code, verifies external identity evidence, and retains control of account linking and session issuance.
+- 31192e0: The entries of a config-managed marketplace name their source by the owner its marketplace.json
+  names, as the marketplace list does, instead of the manifest key.
+- 67799a4: Add reviewed push delivery endpoints, kernel-held device token and credential placement, and
+  pinned reusable egress for the isolated push broker. Use the declared operation to identify
+  directory and web-search credential exchange permissions.
+- b7dcdce: Handle interrupted isolated reloads as normal lifecycle outcomes and require an exact installed revision match before warm staging.
+- Updated dependencies [237d30a]
+- Updated dependencies [67799a4]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.111
+
 ## 0.1.0-rc.159
 
 ### Minor Changes
