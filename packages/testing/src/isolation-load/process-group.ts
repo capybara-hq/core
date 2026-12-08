@@ -1,0 +1,200 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
+import { extname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { runnerArgv, runnerEnv } from "../dual-replica.js";
+import type {
+  Argument,
+  ChildMessage,
+  Method,
+  Result,
+  StartResult,
+  WorkerStart,
+} from "./process-protocol.js";
+
+const ENTRY = fileURLToPath(
+  new URL(`./process-entry${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
+);
+const START_MS = 120_000;
+const REQUEST_MS = 65_000;
+const STOP_MS = 15_000;
+
+interface Pending {
+  resolve(value: unknown): void;
+  reject(error: Error): void;
+  timer: NodeJS.Timeout;
+}
+
+export interface LoadWorker<T extends WorkerStart = WorkerStart> {
+  pid: number;
+  ready: StartResult<T>;
+  request<M extends Method>(method: M, argument: Argument<M>): Promise<Result<M>>;
+  close(): Promise<void>;
+}
+
+function exited(child: ChildProcess): Promise<void> {
+  return new Promise((resolve) => child.once("close", () => resolve()));
+}
+
+/** All Node workers are owned by a single run, and a dead worker cancels that run. */
+export class LoadProcessGroup {
+  private readonly abort = new AbortController();
+  private readonly workers = new Set<() => Promise<void>>();
+  private readonly pending = new Set<(error: Error) => void>();
+  readonly signal: AbortSignal = this.abort.signal;
+  readonly failed = new Promise<Error>((resolve) =>
+    this.signal.addEventListener("abort", () => resolve(this.signal.reason as Error), {
+      once: true,
+    }),
+  );
+
+  private fail(error: Error) {
+    if (this.signal.aborted) return;
+    this.abort.abort(error);
+    for (const reject of this.pending) reject(error);
+    void this.close();
+  }
+
+  async start<T extends WorkerStart>(
+    label: string,
+    outDir: string,
+    config: T,
+  ): Promise<LoadWorker<T>> {
+    this.signal.throwIfAborted();
+    const directory = join(outDir, "logs");
+    await mkdir(directory, { recursive: true });
+    const logPath = join(directory, `${label}.log`);
+    const log = openSync(logPath, "a");
+    let child: ChildProcess;
+    try {
+      this.signal.throwIfAborted();
+      child = spawn(process.execPath, runnerArgv(ENTRY, config.role === "replica"), {
+        env: runnerEnv(ENTRY),
+        stdio: ["ignore", log, log, "ipc"],
+      });
+    } finally {
+      closeSync(log);
+    }
+
+    let sequence = 0;
+    let stopping = false;
+    let closing: Promise<void> | undefined;
+    const closed = exited(child);
+    const requests = new Map<number, Pending>();
+    const failure = (detail: string) =>
+      new Error(`${label} (PID ${child.pid ?? "unavailable"}) ${detail}. See ${logPath}`);
+    const rejectPending = (error: Error) => {
+      for (const task of requests.values()) {
+        clearTimeout(task.timer);
+        task.reject(error);
+      }
+      requests.clear();
+    };
+    this.pending.add(rejectPending);
+
+    const stop = () => {
+      closing ??= (async () => {
+        stopping = true;
+        if (child.exitCode === null && child.signalCode === null) {
+          if (child.connected) child.send({ id: 0, method: "stop" }, () => {});
+          const deadline = setTimeout(() => child.kill("SIGKILL"), STOP_MS);
+          try {
+            await closed;
+          } finally {
+            clearTimeout(deadline);
+          }
+        }
+        await closed;
+        this.pending.delete(rejectPending);
+        this.workers.delete(stop);
+      })();
+      return closing;
+    };
+    this.workers.add(stop);
+
+    let ready: StartResult<T>;
+    try {
+      ready = await new Promise<StartResult<T>>((resolve, reject) => {
+        const timeout = setTimeout(() => this.fail(failure("did not become ready")), START_MS);
+        const onAbort = () => failStart(this.signal.reason as Error);
+        const clearStart = () => {
+          clearTimeout(timeout);
+          this.signal.removeEventListener("abort", onAbort);
+        };
+        const failStart = (error: Error) => {
+          clearStart();
+          reject(error);
+        };
+        const failPeer = (detail: string) => {
+          const error = failure(detail);
+          if (!stopping) this.fail(error);
+          rejectPending(error);
+          failStart(error);
+        };
+        if (this.signal.aborted) onAbort();
+        else this.signal.addEventListener("abort", onAbort, { once: true });
+        child.on("message", (message: ChildMessage) => {
+          if (message.type === "ready") {
+            clearStart();
+            resolve(message.result as StartResult<T>);
+          } else if (message.type === "failed") {
+            failPeer(`failed: ${message.error.message}`);
+          } else if (message.type === "reply") {
+            const request = requests.get(message.id);
+            if (!request) return;
+            requests.delete(message.id);
+            clearTimeout(request.timer);
+            if ("error" in message)
+              request.reject(Object.assign(new Error(message.error.message), message.error));
+            else request.resolve(message.result);
+          }
+        });
+        child.on("error", (error) => failPeer(error.message));
+        child.once("disconnect", () => {
+          if (!stopping) failPeer("disconnected unexpectedly");
+        });
+        child.once("exit", (code, signal) => failPeer(`exited with ${signal ?? code}`));
+        if (!stopping) {
+          child.send({ config }, (error) => {
+            if (error) failPeer(error.message);
+          });
+        }
+      });
+    } catch (error) {
+      await stop();
+      throw error;
+    }
+    const pid = child.pid;
+    if (pid === undefined) {
+      await stop();
+      throw failure("has no process ID");
+    }
+    return {
+      pid,
+      ready,
+      request: <M extends Method>(method: M, argument: Argument<M>) => {
+        if (this.signal.aborted) return Promise.reject(this.signal.reason);
+        if (stopping || !child.connected) {
+          const error = failure("is not connected");
+          if (!stopping) this.fail(error);
+          return Promise.reject(error);
+        }
+        return new Promise<Result<M>>((resolve, reject) => {
+          const id = ++sequence;
+          const rejectTransport = (detail: string) => this.fail(failure(`${method} ${detail}`));
+          const timer = setTimeout(() => rejectTransport("timed out"), REQUEST_MS);
+          requests.set(id, { resolve: (value) => resolve(value as Result<M>), reject, timer });
+          child.send({ id, method, argument }, (error) => {
+            if (error) rejectTransport(error.message);
+          });
+        });
+      },
+      close: stop,
+    };
+  }
+
+  async close(): Promise<void> {
+    await Promise.all([...this.workers].map((stop) => stop()));
+  }
+}

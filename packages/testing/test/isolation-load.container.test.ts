@@ -78,7 +78,7 @@ async function outDir(): Promise<string> {
   return dir;
 }
 
-function expectShape(report: IsolationLoadReport) {
+function expectShape(report: IsolationLoadReport, replicas = 2) {
   expect(report).toMatchObject({ harness: "isolation-load", version: 1, profile: "ci" });
   expect(report.status).toBe("completed");
   expect(report.budgets.map((b) => b.id)).toEqual(BUDGET_IDS);
@@ -92,6 +92,30 @@ function expectShape(report: IsolationLoadReport) {
     } else {
       expect(["PASS", "MISS", "SKIPPED"]).toContain(budget.status);
     }
+  }
+  for (const arm of Object.values(report.arms)) {
+    const processes = arm.processes ?? [];
+    expect(processes).toHaveLength(replicas + 2);
+    expect(new Set(processes.map((entry) => entry.pid)).size).toBe(replicas + 2);
+    expect(processes.find((entry) => entry.role === "driver")?.pid).toBe(process.pid);
+    expect(processes.filter((entry) => entry.role === "replica")).toHaveLength(replicas);
+    expect(processes.filter((entry) => entry.role === "upstream")).toHaveLength(1);
+    for (const entry of processes) {
+      expect(entry.phases.map((phase) => phase.phase)).toEqual(["warmup", "steady-a", "steady-b"]);
+      for (const phase of entry.phases) {
+        expect(phase.pid).toBe(entry.pid);
+        expect(phase.cpuCores).toBeGreaterThanOrEqual(0);
+        expect(phase.eventLoopDelayMs).toMatchObject({
+          p50: expect.any(Number),
+          p99: expect.any(Number),
+          max: expect.any(Number),
+        });
+      }
+    }
+    expect(arm.fairnessByReplica?.find((view) => view.replica === 0)?.heavyCalls).toBeGreaterThan(
+      0,
+    );
+    expect(arm.fairnessByReplica?.slice(1).every((view) => view.heavyCalls === 0)).toBe(true);
   }
   const control = report.arms.control;
   expect(control?.samples.ok).toBeGreaterThan(0);
@@ -250,28 +274,31 @@ describe.skipIf(isolationSkip !== null)(
 describe.skipIf(docker !== null)(
   `isolation-load control arm smoke${docker ? ` (skipped: ${docker})` : ""}`,
   () => {
-    it("drives the in-process arm and skips the isolated budgets with the reason", async () => {
-      const dir = await outDir();
-      const { report, broken } = await runIsolationLoad({
-        profile: ciProfile,
-        outDir: dir,
-        controlOnly: true,
-        ...SMOKE,
-      });
-      expect(broken).toBeUndefined();
-      expectShape(report);
-      expect(report.arms.isolated).toBeUndefined();
-      expect(report.isolation).toEqual({
-        available: false,
-        reason: "control arm only (--control-only)",
-      });
-      for (const budget of report.budgets) {
-        expect(budget).toMatchObject({
-          status: "SKIPPED",
-          note: "control arm only (--control-only)",
+    it.each([1, 2, 3])(
+      "drives the control arm with %i separate replica processes",
+      async (replicas) => {
+        const dir = await outDir();
+        const { report, broken } = await runIsolationLoad({
+          profile: { ...ciProfile, replicas: [replicas] },
+          outDir: dir,
+          controlOnly: true,
+          ...SMOKE,
         });
-      }
-      await access(join(dir, "report.md"));
-    });
+        expect(broken).toBeUndefined();
+        expectShape(report, replicas);
+        expect(report.arms.isolated).toBeUndefined();
+        expect(report.isolation).toEqual({
+          available: false,
+          reason: "control arm only (--control-only)",
+        });
+        for (const budget of report.budgets) {
+          expect(budget).toMatchObject({
+            status: "SKIPPED",
+            note: "control arm only (--control-only)",
+          });
+        }
+        await access(join(dir, "report.md"));
+      },
+    );
   },
 );

@@ -3,13 +3,9 @@ import { DataPointType, MeterProvider, MetricReader } from "@opentelemetry/sdk-m
 import { round } from "./stats.js";
 
 /**
- * The isolated host's own §7 metrics (plan task 1.2c), read in this process. The arms' kernel
- * replicas run in the harness process, so an in-memory OpenTelemetry reader installed as the
- * global meter provider sees exactly what an exporter would scrape from them (summed over the
- * arm's replicas). The monitor collects a snapshot every second; the report takes the counters
- * and histograms as the difference between the first snapshot at or after the steady window's
- * start and the last one before its end, and the gauges as the samples inside it.
- */
+ * Replicas install independent in-memory OpenTelemetry readers. The driver samples all of them
+ * together. The report takes counter and histogram differences within the steady window and
+ * reports the gauges collected inside it. */
 
 class InMemoryReader extends MetricReader {
   protected async onShutdown(): Promise<void> {}
