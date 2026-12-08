@@ -29,6 +29,7 @@ import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import {
+  BOOTSTRAP_LOCK_KEY,
   BOOTSTRAP_LOCK_TTL,
   BootstrapFailedError,
   BootstrapService,
@@ -38,6 +39,7 @@ import { enabledExtensionsByOrg, isExtensionEnabled } from "../../src/extensions
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { REDIS } from "../../src/infra/tokens.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
 import {
@@ -67,6 +69,7 @@ import {
 import {
   buildKernel,
   createOrgWithProviders,
+  gate,
   PW,
   type Req,
   runConfig,
@@ -2087,10 +2090,10 @@ describe("config-declared names and the lock", () => {
 
   it("stop() ends a start that waits for the bootstrap lock", async () => {
     const fx = await fixture([{ bytes: await lifePkg({ name: "alpha", version: "1.0.0" }) }]);
-    // Another holder of `lock:bootstrap` (the Redis lock, renewed by its holder)
+    const lockKey = `lock:${BOOTSTRAP_LOCK_KEY}`;
     const holder = new Redis(rd.url);
     try {
-      await holder.set("lock:bootstrap", "another-replica", "PX", 60_000);
+      await holder.set(lockKey, "another-replica");
       const config: KernelConfig = runConfig(
         { pg: pgc.url, redis: rd.url },
         { roles: ["api"], extensionHost: { dir: extensionsDir }, log: { level: "error" } },
@@ -2101,17 +2104,45 @@ describe("config-declared names and the lock", () => {
         bootstrap: { dir: fx.dir },
         bootstrapManifest: fx.manifest,
       });
-      const started = k.start();
-      started.catch(() => {});
-      // give the start a moment to reach the bootstrap lock wait (no marker exists for it)
-      await new Promise((r) => setTimeout(r, 500));
-      const t0 = Date.now();
-      await k.close();
-      await expect(started).rejects.toThrow();
-      expect(Date.now() - t0).toBeLessThan(5_000);
-      expect(await installs()).toEqual([]);
+      const waiting = gate();
+      const redis = k.app.get<Redis>(REDIS);
+      const sendCommand = redis.sendCommand.bind(redis);
+      const observeContention = vi
+        .spyOn(redis, "sendCommand")
+        .mockImplementation((command, stream) => {
+          const reply = sendCommand(command, stream);
+          if (
+            command.name !== "set" ||
+            command.args[0] !== lockKey ||
+            !command.args.includes("NX")
+          ) {
+            return reply;
+          }
+          return Promise.resolve(reply).then((result) => {
+            if (result === null) waiting.open();
+            return result;
+          });
+        });
+      try {
+        const started = k.start();
+        await Promise.race([
+          waiting.promise,
+          started.then(() => {
+            throw new Error("The kernel started without waiting for the lock");
+          }),
+        ]);
+        await Promise.all([
+          expect(started).rejects.toMatchObject({ name: "AbortError" }),
+          k.close(),
+        ]);
+        expect(await holder.get(lockKey)).toBe("another-replica");
+        expect(await installs()).toEqual([]);
+      } finally {
+        observeContention.mockRestore();
+        await k.close();
+      }
     } finally {
-      await holder.del("lock:bootstrap");
+      await holder.del(lockKey);
       holder.disconnect();
     }
   });

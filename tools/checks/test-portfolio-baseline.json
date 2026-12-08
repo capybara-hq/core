@@ -41,7 +41,7 @@
     "packages/kernel/test/evals/runs.dual.test.ts": "small app file kept on purpose: two replicas are the subject of the run queue tests",
     "packages/kernel/test/evals/runs.test.ts": "setTimeout waits: 20 ms orders updated_at after the since filter, two 300 ms windows assert at most two in-flight requests after a cancel, and a 2 s window proves a tampered claim is not re-run",
     "packages/kernel/test/extensions/bootstrap-from-builtin.test.ts": "small app file: its own database migrated only to 0049 and filled with pre-bootstrap state before the current migrations and the boot",
-    "packages/kernel/test/extensions/bootstrap.test.ts": "setTimeout waits: the bootstrap lock's TTL renewal, lock steal and start-wait windows; double boot: a kernel per test plus one built to wait on the lock",
+    "packages/kernel/test/extensions/bootstrap.test.ts": "setTimeout waits: the bootstrap lock's TTL renewal and lock steal windows; double boot: a kernel per test plus one built to wait on the lock",
     "packages/kernel/test/extensions/deployment-config.test.ts": "setTimeout wait: a nothing-happened window after a reconcile; double boot: two extension sets, one per describe",
     "packages/kernel/test/extensions/dispose.test.ts": "fixed sleep: a nothing-happened window proving an unloaded instance's worker takes no later job",
     "packages/kernel/test/extensions/hooks.test.ts": "setTimeout waits: quiescence windows before asserting an observe hook was not called",
