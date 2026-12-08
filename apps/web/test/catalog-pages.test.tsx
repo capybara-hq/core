@@ -3820,17 +3820,19 @@ describe("marketplaces: the two tabs share one head", () => {
   const head = () => document.querySelector('[data-part="page-header"]') as HTMLElement;
 
   it.each(LOCALES)(
-    "sources and the market tab lead their filter rows with the search; the market tab has the Plugins head with its counts (%s)",
+    "the two Marketplace tabs share a heading and keep search with the filters (%s)",
     async (locale) => {
       const m = msgs[locale].catalog.admin;
+      const market = msgs[locale].platformCapability.market;
+      const title = msgs[locale].capabilityEntry.marketplace;
       stubApi({
         "GET /api/v1/admin/marketplaces": () => json(200, SOURCES),
         "GET /api/v1/admin/marketplaces/entries": () => json(200, { items: [ENTRY] }),
       });
       await renderRouteWithCache("/admin/marketplace/sources", lastStubRoutes(), { locale });
       const sourcesHead = head();
-      expect(within(sourcesHead).getByText(m.marketplaces.description)).toBeTruthy();
-      // a head without tabs: from 600 its search leads the filter row above the list (spec §4.2)
+      expect(within(sourcesHead).getByRole("heading", { name: title })).toBeTruthy();
+      // On medium and expanded layouts the search sits in the filter row.
       expect(within(sourcesHead).queryByRole("searchbox")).toBeNull();
       const row = document.querySelector('[data-part="list-filters"]') as HTMLElement;
       expect(within(row).getByRole("searchbox", { name: m.marketplaces.search })).toBeTruthy();
@@ -3839,18 +3841,13 @@ describe("marketplaces: the two tabs share one head", () => {
       resetNavigation("/admin/marketplace");
       await renderRouteWithCache(entriesPath(), lastStubRoutes(), { locale });
       const entriesHead = head();
-      expect(within(entriesHead).getByText(m.description)).toBeTruthy();
+      expect(within(entriesHead).getByRole("heading", { name: title })).toBeTruthy();
       const tabs = within(
         entriesHead.querySelector('[data-part="page-header-tabs"]') as HTMLElement,
       )
         .getAllByRole("link")
         .map((a) => a.textContent);
-      expect(tabs).toEqual([
-        `${m.tabs.installed}0`,
-        m.tabs.market,
-        `${m.tabs.pending}0`,
-        m.tabs.inventory,
-      ]);
+      expect(tabs).toEqual([market.browse, market.sources]);
       // with tabs too the search leads the filter row; the tabs stay alone (#54 option A)
       expect(within(entriesHead).queryByRole("searchbox")).toBeNull();
       const field = screen.getByRole("searchbox", { name: m.entries.search });
@@ -4593,17 +4590,17 @@ describe("/admin/plugins and marketplace entries", () => {
     ).toBeTruthy();
   });
 
-  it("the market head has no 添加市场源; the filter row links 市场源", async () => {
+  it("opens marketplace source management from the Sources tab", async () => {
     stubApi({
       "GET /api/v1/admin/marketplaces": () => json(200, SOURCES),
       "GET /api/v1/admin/marketplaces/entries": () =>
         json(200, { items: [entry()], truncated: false }),
     });
     await renderRouteWithCache(entriesPath(), lastStubRoutes());
-    const link = await screen.findByRole("link", { name: en.catalog.admin.actions.sources });
+    const link = await screen.findByRole("link", { name: en.platformCapability.market.sources });
     expect(link.getAttribute("href")).toBe("/admin/marketplace/sources");
     expect(screen.queryByRole("link", { name: "Add marketplace source" })).toBeNull();
-    expect(link.closest('[data-part="page-header"]')).toBeNull();
+    expect(link.closest('[data-part="page-header"]')).not.toBeNull();
   });
 
   it("entries: the marketplaces are a scope (a Segmented here) only when there is more than one", async () => {
@@ -6361,7 +6358,7 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  it("list: the tabs 已安装 / 市场 / 待确认 with counts, the actions, the 内置 chip and the states", async () => {
+  it("list: installed and pending counts, inventory, upload and package states", async () => {
     stubApi(listRoutes);
     await renderRouteWithCache("/admin/plugins", lastStubRoutes());
     const list = await screen.findByRole("table", { name: P.title });
@@ -6370,7 +6367,8 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     expect(tab(P.tabs.installed).getAttribute("href")).toBe("/admin/plugins");
     expect(tab(P.tabs.installed).getAttribute("aria-current")).toBeTruthy();
     expect(tab(P.tabs.installed).textContent).toMatch(/4/);
-    expect(tab(P.tabs.market).getAttribute("href")).toBe("/admin/marketplace");
+    expect(screen.queryByRole("link", { name: P.tabs.market })).toBeNull();
+    expect(tab(P.tabs.inventory).getAttribute("href")).toBe("/admin/plugins/inventory");
     // pending items + pending requests
     expect(tab(P.tabs.pending).getAttribute("href")).toBe("/admin/plugins/pending");
     expect(tab(P.tabs.pending).textContent).toMatch(/2/);

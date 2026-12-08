@@ -37,7 +37,7 @@ test("setup wizard: a fresh deployment opens / → the setup page (language swit
   await expect(page.locator('[data-part="sidebar"][data-context="work"]')).toHaveCount(0);
   await expect(page.getByRole("heading", { level: 1, name: zh.chat.setup.title })).toBeVisible();
   // the e2e stack loads model-fake, but a provider is on only in the orgs that enabled it: the model
-  // step leads the org's admin to Settings → Models, where turning model-fake on completes it (through the
+  // step leads the org's admin to Customize → Models, where turning model-fake on completes it (through the
   // UI alone). The step's action is a link and the page's on / off control a switch: a click lands only once
   // the page is hydrated (a cold `next dev` compile can keep the first document's script from
   // running for a while)
@@ -45,7 +45,7 @@ test("setup wizard: a fresh deployment opens / → the setup page (language swit
   const modelStep = page.getByRole("listitem").filter({ hasText: zh.setupLayout.steps.model });
   await expect(modelStep.getByText(zh.chat.setup.model.enableDescription)).toBeVisible();
   await modelStep.getByRole("link", { name: zh.chat.setup.model.enableAction }).click();
-  await expect(page).toHaveURL(/\/settings\/models$/);
+  await expect(page).toHaveURL(/\/capabilities\/models$/);
   await expect(setup).toBeVisible();
   await expect(page.getByText(zh.models.org.providers.orgFixable)).toBeVisible();
   await hydrated(page);
