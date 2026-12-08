@@ -1,3 +1,5 @@
+import { kernelHeapProfile } from "./kernel-heap-profile.js";
+import { kernelPhaseProfile } from "./kernel-phase-profile.js";
 import { processMeter } from "./process-metrics.js";
 import {
   type ChildMessage,
@@ -35,6 +37,7 @@ async function start(config: WorkerStart) {
 }
 
 const meter = processMeter();
+let profile: ReturnType<typeof kernelPhaseProfile | typeof kernelHeapProfile> | undefined;
 let running: ReturnType<typeof start> | undefined;
 let stopping: Promise<void> | undefined;
 
@@ -45,6 +48,7 @@ function send(message: ChildMessage) {
 function stop() {
   stopping ??= (async () => {
     meter.close();
+    profile?.close();
     // A parent can disappear during startup. Bound cleanup even if startup itself gets stuck.
     setTimeout(() => process.exit(1), 15_000).unref();
     try {
@@ -68,7 +72,12 @@ async function call(request: Request): Promise<unknown> {
   if (request.method === "phase") {
     const phase = request.argument.phase;
     (await running)?.replica?.phase(phase);
-    return meter.transition(phase);
+    if (!profile) return meter.transition(phase);
+    // Keep profile export and initialization outside the measured phases.
+    const previous = meter.transition(null);
+    await profile.transition(phase);
+    meter.transition(phase);
+    return previous;
   }
   const worker = await running;
   if (request.method === "upstreamObservations") {
@@ -99,6 +108,10 @@ async function call(request: Request): Promise<unknown> {
 
 process.on("message", (message: Incoming) => {
   if ("config" in message) {
+    if (message.config.role === "replica" && message.config.profiling) {
+      const { directory, kind } = message.config.profiling;
+      profile ??= kind === "heap" ? kernelHeapProfile(directory) : kernelPhaseProfile(directory);
+    }
     running ??= start(message.config);
     void running.then(
       (worker) => send({ type: "ready", result: worker.ready }),

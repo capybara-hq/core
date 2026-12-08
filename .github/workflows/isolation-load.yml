@@ -10,6 +10,11 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      kernel_profile:
+        description: Repeat the 2.7a-2 CPU pair or heavy heap capture on the shared topology
+        type: choice
+        default: none
+        options: [none, cpu-pair, heap]
       comparison_order:
         description: Run one shared profile or a paired upstream comparison
         type: choice
@@ -37,7 +42,7 @@ on:
       - 'docker/kernel.Dockerfile'
 
 concurrency:
-  group: isolation-load-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
+  group: isolation-load-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}-${{ inputs.kernel_profile || 'none' }}
   cancel-in-progress: true
 
 permissions:
@@ -160,9 +165,28 @@ jobs:
         if: success() || failure()
         env:
           COMPARISON_ORDER: ${{ inputs.comparison_order || 'single' }}
+          KERNEL_PROFILE: ${{ inputs.kernel_profile || 'none' }}
           DIAGNOSTICS: ${{ inputs.diagnostics && 'true' || 'false' }}
         shell: bash
         run: |
+          if [ "$KERNEL_PROFILE" = cpu-pair ]; then
+            pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT/baseline"
+            CAPYBARA_ISOLATION_KERNEL_PROFILE_DIR="$OUT/profiles" \
+              pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT"
+            for phase in steady-a steady-b; do
+              test -s "$OUT/profiles/kernel-isolated-0-$phase.cpuprofile"
+              test -s "$OUT/profiles/kernel-isolated-0-$phase.json"
+            done
+            exit 0
+          fi
+          if [ "$KERNEL_PROFILE" = heap ]; then
+            CAPYBARA_ISOLATION_KERNEL_PROFILE_KIND=heap \
+              CAPYBARA_ISOLATION_KERNEL_PROFILE_DIR="$OUT/profiles" \
+              pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT"
+            test -s "$OUT/profiles/kernel-isolated-0-heavy.heapprofile"
+            test -s "$OUT/profiles/kernel-isolated-0-heavy-heap.json"
+            exit 0
+          fi
           case "$COMPARISON_ORDER" in
             shared-first) modes=(shared split) ;;
             split-first) modes=(split shared) ;;
@@ -184,10 +208,13 @@ jobs:
         if: steps.harness.outcome != 'skipped' && (success() || failure())
         env:
           COMPARISON_ORDER: ${{ inputs.comparison_order || 'single' }}
+          KERNEL_PROFILE: ${{ inputs.kernel_profile || 'none' }}
         shell: bash
         run: |
           reports=("$OUT/report.json")
-          if [ "${COMPARISON_ORDER:-single}" != single ]; then
+          if [ "$KERNEL_PROFILE" = cpu-pair ]; then
+            reports+=("$OUT/baseline/report.json")
+          elif [ "$KERNEL_PROFILE" = none ] && [ "${COMPARISON_ORDER:-single}" != single ]; then
             reports=("$OUT/shared/report.json" "$OUT/split/report.json")
           fi
           for report in "${reports[@]}"; do

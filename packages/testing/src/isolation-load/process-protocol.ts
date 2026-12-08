@@ -33,7 +33,13 @@ export interface RemoteError {
 export type WorkerStart =
   | { role: "upstream"; diagnostics?: true }
   | { role: "heavy-upstream"; diagnostics?: true }
-  | { role: "replica"; kind: "control" | "isolated"; config: KernelConfig; diagnostics?: true };
+  | {
+      role: "replica";
+      kind: "control" | "isolated";
+      config: KernelConfig;
+      diagnostics?: true;
+      profiling?: { directory: string; kind: "cpu" | "heap" };
+    };
 
 export type UpstreamUrls = { model: string; channel: string; mcp: string };
 export type StartResult<T extends WorkerStart> = T extends { role: "upstream" }
