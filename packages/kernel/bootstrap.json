@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "marketplace": {
     "url": "https://github.com/capybara-hq/plugins.git",
-    "commit": "05bf79c6202d167147973c0f597ac98b1d82751b"
+    "commit": "15a4b772d3583175353a8bf8c3194be16f584231"
   },
   "plugins": [
     {
@@ -58,8 +58,8 @@
       "name": "ark",
       "source": "npm",
       "npm": "@capybara-hq/plugin-ark",
-      "version": "0.1.0-rc.19",
-      "integrity": "sha512-Y2JGVZ9gNuB8UoMbk36IvC18TOLnaC798Zga954vdYM4Em1678TWJLk2eGWToKWxYR19+m3usPtiLYh3YPLUVA==",
+      "version": "0.1.0-rc.20",
+      "integrity": "sha512-t8EC8TZxfEQ9MjGfnbZrqPbAp43DiSq5n6iRYSnDwqaKspVxfD9XQPhl/NcS50AgMyuDasmjcJh5dakf5qsMOg==",
       "required": false
     },
     {
@@ -107,8 +107,8 @@
       "name": "todo",
       "source": "npm",
       "npm": "@capybara-hq/plugin-todo",
-      "version": "0.1.0-rc.22",
-      "integrity": "sha512-SGmz4v0rsJ0v8ZhuBSIsi/H2BH25cWLWahtLRb3/Wadwq8xRE7WD1WhRm5g/bIpg/TJtDQ97U2o08i6wnAvg4A==",
+      "version": "0.1.0-rc.23",
+      "integrity": "sha512-Yy2/wRg3YVIFFadA/jmU91Bi0WdikkyZA8xlxp9NsJQv6KlhWO9IWp3PRyqsxPJzIa6Hgy3dBeWtP10SpNKJ2A==",
       "required": false
     },
     {

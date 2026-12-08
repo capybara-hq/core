@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
+import { type BootstrapManifest, SILENT_TOOL_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import officialBootstrap from "../../bootstrap.json" with { type: "json" };
 import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -19,6 +20,7 @@ import {
   freshBootstrapReview,
 } from "../../src/extensions/bootstrap-review.js";
 import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionPermissions } from "../../src/extensions/permissions.service.js";
 import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
@@ -30,6 +32,7 @@ import { XactLock } from "../../src/infra/database/xact-lock.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { WorkerRole } from "../../src/roles/worker-role.js";
+import isolatedPins from "../fixtures/isolated-official-plugins.json" with { type: "json" };
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
 import { bootstrapFixture, pluginTgz } from "../helpers/plugin-packages.js";
@@ -59,6 +62,7 @@ const kernels: TestKernel[] = [];
 async function boot(
   overrides: Record<string, unknown> = {},
   beforeStart?: (k: TestKernel) => void,
+  fixture: Pick<typeof fx, "dir" | "manifest"> = fx,
 ): Promise<{
   k: TestKernel;
   logs: Record<string, unknown>[];
@@ -80,8 +84,8 @@ async function boot(
     const k = await buildKernel(config, {
       env: {},
       logger: createLogger("info", { write: (line) => logs.push(JSON.parse(line)) }),
-      bootstrap: { dir: fx.dir },
-      bootstrapManifest: fx.manifest,
+      bootstrap: { dir: fixture.dir },
+      bootstrapManifest: fixture.manifest,
     });
     kernels.push(k);
     return k;
@@ -97,13 +101,13 @@ async function boot(
   return { k, logs };
 }
 
-const review = (k: TestKernel) => {
+const review = (k: TestKernel, fixture: Pick<typeof fx, "dir" | "manifest"> = fx) => {
   const service = k.app.get(BootstrapReviewService);
   return asPlatform("test reviews the bootstrap batch", async () => {
     // No network: the package store and the offline directory only
     const inputs = await service.collect({
-      manifest: fx.manifest,
-      dir: fx.dir,
+      manifest: fixture.manifest,
+      dir: fixture.dir,
       network: false,
       declared: false,
     });
@@ -299,6 +303,66 @@ describe("bootstrap review and approve", () => {
     expect(await approvals()).toHaveLength(2);
     // ... and the start gate is clear
     expect((await service.gate(again.review)).missingRequired).toEqual([]);
+  });
+
+  it("grants the published Todo silent tool only after its bootstrap review is approved", async () => {
+    const pin = isolatedPins.plugins.find(({ name }) => name === "todo");
+    if (pin === undefined) throw new Error("Missing the isolated Todo pin");
+    expect(officialBootstrap.plugins.find(({ name }) => name === "todo")).toMatchObject({
+      version: pin.version,
+      integrity: pin.integrity,
+      npm: pin.npm,
+    });
+    const bytes = await readFile(
+      new URL(`../fixtures/isolated-official/todo-${pin.version}.tgz`, import.meta.url),
+    );
+    expect(`sha512-${createHash("sha512").update(bytes).digest("base64")}`).toBe(pin.integrity);
+    const fixture = await bootstrapFixture([{ bytes, required: false }]);
+    try {
+      const before = await boot({}, undefined, fixture);
+      expect(before.refused).toBeUndefined();
+      const { service, inputs, review: pending } = await review(before.k, fixture);
+      expect(pending.entries).toMatchObject([
+        {
+          name: "todo",
+          version: pin.version,
+          status: "approvable",
+          display: {
+            rows: expect.arrayContaining([
+              expect.objectContaining({
+                key: `${SILENT_TOOL_KEY_PREFIX}write`,
+                risk: "sensitive",
+                en: expect.any(String),
+                zh: expect.any(String),
+              }),
+            ]),
+          },
+        },
+      ]);
+      const stale = `bootstrap:v1:${"0".repeat(64)}`;
+      await expect(
+        asPlatform("test rejects a stale review", () => service.approve(inputs, stale, "cli")),
+      ).rejects.toMatchObject({ code: "stale" });
+      expect(await grants()).toEqual([]);
+      expect(before.k.app.get(ExtensionHost).toolDefaultPolicies("todo")).toEqual({});
+
+      const approved = await asPlatform("test approves Todo", () =>
+        service.approve(inputs, pending.hash, "cli"),
+      );
+      expect(approved.granted).toMatchObject([{ name: "todo", version: pin.version }]);
+      await before.k.close();
+
+      const after = await boot({}, undefined, fixture);
+      expect(after.refused).toBeUndefined();
+      const host = after.k.app.get(ExtensionHost);
+      const tool = host
+        .tools()
+        .find(({ plugin, spec }) => plugin === "todo" && spec.name === "write");
+      expect(await tool?.confirmSilent()).toBe(true);
+      expect(host.toolDefaultPolicies("todo")).toEqual({ write: "allow" });
+    } finally {
+      await fixture.cleanup();
+    }
   });
 
   it("applies a matching preseed at start, audited as operator (config)", async () => {
