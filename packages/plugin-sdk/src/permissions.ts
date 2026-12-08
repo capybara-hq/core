@@ -7,6 +7,13 @@ import {
   normalizePermissionDeclarations,
   validPermissionPurpose,
 } from "./permission-declarations.js";
+import {
+  isCanonicalSecretOrigin,
+  SCOPED_SECRET_DECLARATIONS_MAX,
+  SCOPED_SECRET_NAME_RE,
+  type SecretRawReadDeclaration,
+  type SecretReferenceDeclaration,
+} from "./secret-reference.js";
 import { SETUP_CHECK_ID_RE, SETUP_CHECK_LIMITS } from "./setup-check.js";
 import { EXTENSION_TOOL_NAME } from "./tool.js";
 import { TRIGGER_MAX_TYPES, TRIGGER_TYPE_RE } from "./triggers.js";
@@ -35,8 +42,12 @@ export interface ExtensionPermissions {
    * (`net.privateEndpoints.<alias>` with this plugin in its `plugins`). One reviewed key per alias.
    */
   net?: { privateEndpoints: { alias: string; purpose: PermissionPurpose }[] };
-  /** ctx.secrets */
+  /** Writes encrypted org secrets to the extension namespace. */
   secrets?: boolean;
+  /** Named org secrets the broker may use at one reviewed destination. */
+  secretReferences?: SecretReferenceDeclaration[];
+  /** Named secrets this revision may read in plaintext in a verified org. */
+  secretsRawRead?: SecretRawReadDeclaration[];
   /**
    * Namespaced kernel capabilities (`ctx.kv`, `ctx.lock`, `ctx.bus`, `ctx.queue`, `ctx.outbox`):
    * each one an extension uses must be declared (reviewed and granted); an undeclared one is
@@ -210,6 +221,8 @@ export const PERMISSION_DECLARATION_KEYS = [
   "queue",
   "outbox",
   "secrets",
+  "secretReferences",
+  "secretsRawRead",
   "http",
   "tools",
   "silentTools",
@@ -273,6 +286,53 @@ function privateEndpointErrors(net: unknown): string[] {
   return errs;
 }
 
+function scopedSecretErrors(kind: "secretReferences" | "secretsRawRead", input: unknown): string[] {
+  const label = `permissions.${kind}`;
+  if (
+    !Array.isArray(input) ||
+    input.length === 0 ||
+    input.length > SCOPED_SECRET_DECLARATIONS_MAX
+  ) {
+    return [`${label} must have 1 to ${SCOPED_SECRET_DECLARATIONS_MAX} entries`];
+  }
+  const errors: string[] = [];
+  const seen = new Set<string>();
+  const fields =
+    kind === "secretReferences"
+      ? ["name", "origin", "use", "purpose"]
+      : ["name", "scope", "purpose"];
+  for (const row of input) {
+    if (
+      !isObj(row) ||
+      Object.keys(row).some((field) => !fields.includes(field)) ||
+      typeof row.name !== "string" ||
+      !SCOPED_SECRET_NAME_RE.test(row.name) ||
+      !validPermissionPurpose(row.purpose)
+    ) {
+      errors.push(`${label} needs exact secret names and nonempty zh/en purposes`);
+      continue;
+    }
+    let id = row.name;
+    if (kind === "secretReferences") {
+      if (
+        row.use !== "bearer" ||
+        typeof row.origin !== "string" ||
+        !isCanonicalSecretOrigin(row.origin)
+      ) {
+        errors.push(`${label} needs a canonical HTTPS origin and bearer use`);
+        continue;
+      }
+      id += `:${row.origin}`;
+    } else if (row.scope !== "org") {
+      errors.push(`${label} only supports org scope`);
+      continue;
+    }
+    if (seen.has(id)) errors.push(`${label} contains a duplicate declaration`);
+    seen.add(id);
+  }
+  return errors;
+}
+
 function strList(label: string, v: unknown, errs: string[]): string[] {
   if (!Array.isArray(v)) {
     errs.push(`${label} must be an array`);
@@ -329,6 +389,9 @@ function validateNormalizedPermissions(
     }
   }
   if (p.net !== undefined) errs.push(...privateEndpointErrors(p.net));
+  for (const field of ["secretReferences", "secretsRawRead"] as const) {
+    if (p[field] !== undefined) errs.push(...scopedSecretErrors(field, p[field]));
+  }
   for (const k of [
     "secrets",
     "storage",

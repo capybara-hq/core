@@ -19,7 +19,7 @@ import { privateEndpointReview } from "../../src/net/private-endpoints.js";
  */
 
 const network = { zh: "调用接口", en: "Calls the API" };
-const secrets = { zh: "读取密钥", en: "Reads secrets" };
+const secrets = { zh: "写入密钥", en: "Writes secrets" };
 const sha = (seed: string) => createHash("sha512").update(seed).digest("hex");
 
 const setOf = (opts: { secrets?: boolean; warnings?: string; en?: string } = {}) =>
@@ -224,15 +224,13 @@ describe("reviewDisplay", () => {
     ).rows;
     const previous = {
       ...previousOf(rows),
-      realms: { server: ["permissions.secrets"] },
       state: "partially_revoked" as const,
       disabledKeys: ["permissions.secrets"],
     };
     const display = reviewDisplay(input({ set, previous }));
     expect(display.rows.find((row) => row.key === "permissions.secrets")?.change).toBe("regranted");
-    expect(display.rows.find((row) => row.key === "execution.full-access:server")?.change).toBe(
-      "retained",
-    );
+    expect(display.rows.some((row) => row.key === "execution.full-access:server")).toBe(false);
+    expect(display.execution.server).toBe("isolated");
   });
 
   it("shows each row with its risk and change against the previous approval", () => {
@@ -246,17 +244,16 @@ describe("reviewDisplay", () => {
       expect.any(String),
     );
     expect(display.rows.map((row) => [row.key, row.change, row.risk])).toEqual([
-      ["execution.full-access:server", "added", "fullAccess"],
       ["permissions.network:api.example.com", "purpose_changed", "sensitive"],
-      ["permissions.secrets", "added", expect.any(String)],
+      ["permissions.secrets", "added", "sensitive"],
     ]);
     expect(display.removed).toEqual(["permissions.storage"]);
     expect(display.execution).toEqual({
       kind: "code",
-      server: "full-access",
+      server: "isolated",
       browser: "none",
       device: "none",
-      realms: { server: ["permissions.secrets"] },
+      realms: {},
       confirmable: true,
     });
     expect(display.previous).toEqual({

@@ -470,13 +470,12 @@ describe("ctx 按权限清单构造", () => {
     expect(await denials()).toEqual([]);
   });
 
-  it("声明了 secrets：可用，且是普通可枚举属性", async () => {
+  it("exposes the secret store for writes without granting plaintext reads", async () => {
     const ctx = createExtensionContext(deps, mf({ permissions: { secrets: true } }), {});
-    expect(typeof ctx.secrets.get).toBe("function");
     expect(Object.keys(ctx)).toContain("secrets");
-    expect(typeof { ...ctx }.secrets.get).toBe("function");
+    expect(typeof { ...ctx }.secrets.set).toBe("function");
+    await expect(ctx.secrets.get("o", "k")).rejects.toBeInstanceOf(ExtensionPermissionError);
     await ctx.close();
-    expect(await denials()).toEqual([]);
   });
 
   it("未声明 storage：访问抛 ExtensionPermissionError 并写审计；getter 不可枚举", async () => {

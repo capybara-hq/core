@@ -5,6 +5,8 @@ import {
   deviceServiceId,
   PRIVATE_ENDPOINT_KEY_PREFIX,
   RAW_EGRESS_PERMISSION_KEY,
+  SECRET_RAW_READ_KEY_PREFIX,
+  SECRET_REFERENCE_KEY_PREFIX,
   UI_COMPONENT_KEY_PREFIX,
 } from "@capybara-hq/plugin-sdk";
 import {
@@ -634,6 +636,8 @@ export async function everApprovedDataCapability(db: KernelSchemaDb): Promise<bo
         select 1 from jsonb_array_elements_text(g.keys) as k(key)
         where k.key like 'table:%' or k.key like 'permissions.network:%'
           or k.key like ${`${PRIVATE_ENDPOINT_KEY_PREFIX}%`}
+          or k.key like ${`${SECRET_RAW_READ_KEY_PREFIX}%`}
+          or k.key like ${`${SECRET_REFERENCE_KEY_PREFIX}%`}
       ))`,
     )
     .limit(1)

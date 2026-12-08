@@ -210,8 +210,8 @@ it("limits setup checks to header-free typed HEAD probes", async () => {
       setup(ctx) {
         ctx.setup.check("probe", {
           place: "extension-deployment",
-          async run({ mode, target, config }) {
-            const result = await ctx.net.fetch("https://example.test/health", { method: mode });
+          async run({ mode, target, config, secretRef }) {
+            const result = await ctx.net.fetch("https://example.test/health", { method: mode }, { secretRef });
             return { status: result.status, config, targetConfig: target.config };
           },
         });
@@ -222,18 +222,25 @@ it("limits setup checks to header-free typed HEAD probes", async () => {
   );
   await handle("initialize", { ...initialize, mode: "setupCheck" }, signal);
   await prepareFixtureConfig(handle, { region: "one" });
-  const invoke = (method: string) =>
+  const invoke = (method: string, secretRef?: string) =>
     handle(
       "invoke",
       {
         callback: "setup.check:probe",
         invocation: "probe",
         configVersion: fixtureConfigVersion,
-        args: [{ mode: method, target: { kind: "extension-deployment", plugin: "test-plugin" } }],
+        args: [
+          {
+            mode: method,
+            target: { kind: "extension-deployment", plugin: "test-plugin" },
+            secretRef,
+          },
+        ],
       },
       signal,
     );
   await expect(invoke("GET")).rejects.toThrow("HEAD probes");
+  await expect(invoke("HEAD", "opaque-reference")).rejects.toThrow("HEAD probes");
   expect(broker).not.toHaveBeenCalled();
   await expect(invoke("HEAD")).resolves.toEqual({
     status: 204,

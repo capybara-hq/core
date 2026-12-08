@@ -1,3 +1,5 @@
+import type { SecretReference } from "./secret-reference.js";
+
 /**
  * Guarded outbound HTTP for URLs a person supplied (`ctx.net`).
  *
@@ -76,7 +78,13 @@ export interface ExtensionNet {
    * `opts.orgId` is the org the request is made for (e.g. `ConnectorOpenArgs.orgId`): only then may
    * the target be one of the internal endpoints a super admin allowed for that org. Without it
    * (the platform's own endpoints) public addresses are reachable, plus the `net.privateEndpoints`
-   * aliases a super admin granted to this plugin. A refusal rejects with {@link NetDeniedError}.
+   * aliases a super admin granted to this plugin. `opts.secretRef` authenticates a single
+   * request to its reviewed HTTPS origin. Credentialed requests refuse all redirects.
+   * A network refusal rejects with {@link NetDeniedError}.
    */
-  fetch(url: string, init?: RequestInit, opts?: { orgId?: string }): Promise<Response>;
+  fetch(
+    url: string,
+    init?: RequestInit,
+    opts?: { orgId?: string; secretRef?: SecretReference },
+  ): Promise<Response>;
 }

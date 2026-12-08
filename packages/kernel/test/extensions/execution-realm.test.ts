@@ -92,7 +92,6 @@ describe("executionDecision: spec rows", () => {
         "execution.provider.unsupported:model-provider@2",
         "permissions.fullaccess.rawegress",
         "permissions.http.member:GET /x",
-        "permissions.secrets",
         "requires:channel@1",
       ],
     });
@@ -204,11 +203,14 @@ describe("executionDecision: spec rows", () => {
     ]);
     // a server another key already forces keeps its own forcing keys (no new review)
     const forced = executionDecision({
-      keys: ["permissions.secrets", host],
+      keys: ["permissions.http.member:GET /x", host],
       server: true,
       host: "available",
     });
-    expect(forced.server).toEqual({ mode: "full-access", forcingKeys: ["permissions.secrets"] });
+    expect(forced.server).toEqual({
+      mode: "full-access",
+      forcingKeys: ["permissions.http.member:GET /x"],
+    });
   });
 
   it("an unknown key is reported and fails closed into server full access", () => {
@@ -235,9 +237,13 @@ describe("executionDecision: spec rows", () => {
   it("describes the decision on one line", () => {
     expect(
       describeExecution(
-        executionDecision({ keys: ["permissions.secrets"], server: true, host: "available" }),
+        executionDecision({
+          keys: ["permissions.http.member:GET /x"],
+          server: true,
+          host: "available",
+        }),
       ),
-    ).toBe("server: full access (forced by permissions.secrets)");
+    ).toBe("server: full access (forced by permissions.http.member:GET /x)");
     expect(
       describeExecution(executionDecision({ keys: [], server: false, host: "available" })),
     ).toBe("declarative only: no extension process");
@@ -258,7 +264,6 @@ describe("PERMISSION_REALM_FIT", () => {
 
   it("matches today's isolated admission: trusted-only capabilities never fit isolation", () => {
     for (const family of [
-      "permissions.secrets",
       "permissions.http",
       "permissions.hooks.policy",
       "permissions.dialin",

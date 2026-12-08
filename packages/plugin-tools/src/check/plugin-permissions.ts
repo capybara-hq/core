@@ -98,6 +98,8 @@ export function findMarker(f: ParsedFile, at: Node): { reason: string } | undefi
 interface Manifest {
   revocable: ReadonlySet<string>;
   secrets: boolean;
+  secretsRawRead: Set<string>;
+  secretReferences: Set<string>;
   http: Set<string>;
   tools: Set<string>;
   silentTools: string[];
@@ -187,6 +189,8 @@ function readManifest(obj: Node, decls: Map<string, Node>): Manifest {
   const m: Manifest = {
     revocable,
     secrets: false,
+    secretsRawRead: new Set(),
+    secretReferences: new Set(),
     http: new Set(),
     tools: new Set(),
     silentTools: [],
@@ -227,6 +231,13 @@ function readManifest(obj: Node, decls: Map<string, Node>): Manifest {
     };
     for (const name of REVOCABLE_CAPABILITIES) if (flag(name)) revocable.add(name);
     m.secrets = flag("secrets");
+    for (const list of ["secretsRawRead", "secretReferences"] as const) {
+      for (const row of declarations(prop(pe, list)?.value as Node | undefined, decls)) {
+        if (row.type !== "ObjectExpression") continue;
+        const name = stringValue(prop(row, "name")?.value);
+        if (name !== undefined) m[list].add(name);
+      }
+    }
     m.storage = flag("storage");
     // an empty list declares nothing (ctx.models is gated on at least one purpose)
     const models = prop(pe, "models");
@@ -472,7 +483,24 @@ function scanContext(
         if (obj.type !== "MemberExpression" || !isCtx(obj.object)) return;
         const area = memberName(obj);
         if (area !== undefined) onCall?.(area, method);
-        if (area === "http" && method === "route") {
+        if (area === "secrets" && (method === "reference" || method === "get")) {
+          const field = method === "reference" ? "secretReferences" : "secretsRawRead";
+          const arg = args[method === "reference" ? 0 : 1];
+          const name = arg ? stringValue(resolve(arg, decls)) : undefined;
+          if (m[field].size === 0 || (name !== undefined && !m[field].has(name))) {
+            add(
+              n,
+              "perm-secrets",
+              `ctx.secrets.${method} requires a named declaration in permissions.${field}`,
+            );
+          } else if (name === undefined) {
+            dynamic(n, "perm-secrets", `the secret name supplied to ctx.secrets.${method}`);
+          }
+        } else if (area === "secrets" && method === "set") {
+          if (!m.secrets) {
+            add(n, "perm-secrets", "ctx.secrets.set requires permissions.secrets");
+          }
+        } else if (area === "http" && method === "route") {
           const verb = args[0] ? stringValue(resolve(args[0], decls)) : undefined;
           const path = args[1] ? stringValue(resolve(args[1], decls)) : undefined;
           if (verb === undefined || path === undefined) {
@@ -558,12 +586,16 @@ function scanContext(
         if (!legacyChecks) return;
         const unconfirmed = (rule: string, what: string) => dynamic(n, rule, what);
         if (name === undefined) return unconfirmed("perm-reserved", "a computed ctx member");
-        if (name === "secrets" && !m.secrets) {
-          add(
-            n,
-            "perm-secrets",
-            "ctx.secrets is used but not declared; set permissions.secrets to true in the extension manifest",
-          );
+        if (name === "secrets") {
+          const method = parent?.type === "MemberExpression" ? memberName(parent) : undefined;
+          if (method === "get" || method === "set" || method === "reference") return;
+          if (!m.secrets && m.secretsRawRead.size === 0 && m.secretReferences.size === 0) {
+            add(
+              n,
+              "perm-secrets",
+              "ctx.secrets requires permissions.secrets, permissions.secretsRawRead or permissions.secretReferences",
+            );
+          }
         } else if (name === "storage") {
           if (!m.storage) {
             add(
@@ -715,7 +747,7 @@ function scanFile(
 
 /**
  * 插件权限静态检查（AST）：把 setup(ctx) 里对平台能力的访问与 defineExtension 清单比对。规则：
- * - perm-secrets：用了 ctx.secrets 而 permissions.secrets 不是 true；
+ * - perm-secrets: a secret operation is missing its write, raw-read, or reference declaration;
  * - perm-http：ctx.http.route(method, path) 不在 permissions.http 里；
  * - perm-tools：ctx.tools.register({ name }) 的名字不在 permissions.tools 里；
  * - perm-extension-point: direct extension point access was removed;

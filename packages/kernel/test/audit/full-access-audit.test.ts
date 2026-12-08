@@ -198,7 +198,8 @@ describe("full-access events in the affected orgs", () => {
 
   it("copies revocation, continuity, retirement and browser kill, with redacted detail", async () => {
     await switchOn("org-b", "fa-events");
-    const grant = await record(revision("fa-events"), { server: ["permissions.secrets"] });
+    const routeKey = "permissions.http.member:GET /probe";
+    const grant = await record(revision("fa-events"), { server: [routeKey] });
     const base = {
       plugin: "fa-events",
       version: grant.revision.version,
@@ -217,7 +218,7 @@ describe("full-access events in the affected orgs", () => {
     for (const [action, detail] of [
       [
         "extension.grant_revoked",
-        { ...base, realms: grant.realms, keys: ["permissions.secrets"], state: "revoked" },
+        { ...base, realms: grant.realms, keys: [routeKey], state: "revoked" },
       ],
       ["extension.full_access_continued", { ...base, realms: grant.realms, continuedFrom: base }],
       [

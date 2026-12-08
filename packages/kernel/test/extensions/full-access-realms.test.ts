@@ -179,9 +179,11 @@ describe("revision placements by execution decision", () => {
   });
 
   it("another forcing key keeps the reviewed exception after the host reason retires", () => {
-    const section = sectionOf({ permissions: { secrets: true } });
+    const section = sectionOf({
+      permissions: { http: [{ method: "GET", path: "/probe", access: "member" }] },
+    });
     const g = grant(
-      { server: ["permissions.secrets", HOST_NO_ISOLATION_KEY] },
+      { server: ["permissions.http.member:GET /probe", HOST_NO_ISOLATION_KEY] },
       { retiredForcing: { server: [HOST_NO_ISOLATION_KEY] } },
     );
     expect(revisionPlacementOf(install(section), "available", g)).toMatchObject({
@@ -227,10 +229,15 @@ describe("isolated admission", () => {
     );
     expect(admitted(component, true)).toBe(true);
     // a browser grant never admits server-realm capabilities
-    const secrets = sectionOf({ permissions: { secrets: true, client: true } }, {
-      client: { entry: "./dist/client.mjs" },
-    } as never);
-    expect(admitted(secrets, true)).toBe(false);
+    const routes = sectionOf(
+      {
+        permissions: { http: [{ method: "GET", path: "/probe", access: "member" }], client: true },
+      },
+      {
+        client: { entry: "./dist/client.mjs" },
+      } as never,
+    );
+    expect(admitted(routes, true)).toBe(false);
   });
 
   it("derives the browser grant from the revision's live grant", () => {

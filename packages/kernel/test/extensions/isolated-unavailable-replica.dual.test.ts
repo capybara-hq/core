@@ -707,7 +707,7 @@ it("keeps a plugin with client code serving while its upgrade waits for a grant"
 
 it("never starts an upgrade approved between its grant read and its activation in a tier the grant did not decide", async () => {
   const name = "race-upgrade";
-  // v1 reads secrets (server full access, in process under its grant); v2 drops them: its
+  // v1 declares an HTTP route (server full access under its grant); v2 drops it, so its
   // decision is isolated. Both modules load in process only if placed there.
   const pkg = (version: string, permissions: Record<string, unknown>) =>
     pluginTgz({
@@ -720,7 +720,7 @@ it("never starts an upgrade approved between its grant read and its activation i
         ].join("\n"),
       },
     });
-  const v1 = await pkg("1.0.0", { secrets: true });
+  const v1 = await pkg("1.0.0", { http: [{ method: "GET", path: "/probe", access: "member" }] });
   const r = await startIsolatedReplicas({ readiness: [true], bytes: v1, name });
   try {
     const [host] = r.hosts as [ExtensionHost];

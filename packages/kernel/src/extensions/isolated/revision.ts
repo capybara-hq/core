@@ -301,7 +301,7 @@ interface RevisionOptions {
   observer?: IsolationObserver | undefined;
   rls: RlsMode;
   roles: readonly ServingRole[];
-  broker: Omit<BrokerOptions, "ctx" | "redactLog">;
+  broker: Omit<BrokerOptions, "ctx" | "redactLog" | "revision">;
   /** Supplied by the push egress broker once scoped reference injection is available. */
   pushBroker?: PushCodecBroker;
   authorize: (orgId?: string) => Promise<IsolatedInvocationGrant | undefined>;
@@ -393,6 +393,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         observer: options.observer,
         broker: createIsolatedBroker({
           ...options.broker,
+          revision: options.revision,
           ctx,
           observer: options.observer,
           redactLog(message, effectiveConfig) {

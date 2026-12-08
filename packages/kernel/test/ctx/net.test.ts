@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { isNetDeniedError, NetDeniedError as SdkNetDeniedError } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres } from "@capybara-hq/testing";
 import { Agent, buildConnector } from "undici";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createExtensionNet, NO_ORG_PRIVATE_HINT, ORG_PRIVATE_HINT } from "../../src/ctx/net.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -425,5 +425,83 @@ describe("ctx.net.fetch: config", () => {
     await allow(orgA, "meta.internal");
     const named = await refused(net.fetch("https://meta.internal/latest", {}, { orgId: orgA }));
     expect(named.message).toMatch(/link-local/);
+  });
+});
+
+describe("credentialed extension requests", () => {
+  const value = "sensitive-fixture-value";
+  const credential = () => ({
+    origin: `https://public.example:${tlsPort}`,
+    resolve: async () => ({ value, signal: new AbortController().signal }),
+  });
+
+  it("sends the Bearer credential and strips authentication and reflected secret headers", async () => {
+    const injected: (string | undefined)[] = [];
+    handler = (req, res) => {
+      injected.push(req.headers.authorization);
+      res.setHeader("authorization", `Bearer ${value}`);
+      res.setHeader("set-cookie", "session=private");
+      res.setHeader("x-reflected", `echo ${value}`);
+      res.setHeader(`x-${value}`, "reflected name");
+      res.setHeader("x-safe", "available");
+      res.end("ok");
+    };
+    const auth = credential();
+    const response = await makeNet().fetch(auth.origin, {}, { orgId: orgA }, undefined, auth);
+    expect(injected).toEqual([`Bearer ${value}`]);
+    expect(response.headers.get("authorization")).toBeNull();
+    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(response.headers.get("x-reflected")).toBeNull();
+    expect(response.headers.get(`x-${value}`)).toBeNull();
+    expect(response.headers.get("x-safe")).toBe("available");
+    await expect(response.text()).resolves.toBe("ok");
+  });
+
+  it("refuses a caller-supplied Host header before resolving the credential", async () => {
+    const auth = credential();
+    const resolve = vi.fn(auth.resolve);
+    await expect(
+      makeNet().fetch(
+        auth.origin,
+        { headers: { host: "other.internal" } },
+        { orgId: orgA },
+        undefined,
+        { ...auth, resolve },
+      ),
+    ).rejects.toThrow("The request secret reference is unavailable");
+    expect(resolve).not.toHaveBeenCalled();
+    expect(seen).toEqual([]);
+  });
+
+  it("keeps credential resolution errors out of the result and warning logs", async () => {
+    const { origin } = credential();
+    await expect(
+      makeNet().fetch(origin, {}, { orgId: orgA }, undefined, {
+        origin,
+        async resolve() {
+          throw new Error(`Failed to resolve ${value}`);
+        },
+      }),
+    ).rejects.toThrow(/^The credentialed request failed\.$/);
+    expect(seen).toEqual([]);
+    expect(JSON.stringify(warnings)).not.toContain(value);
+  });
+
+  it("rejects cross-origin redirects even in manual mode without contacting the destination", async () => {
+    handler = (_req, res) => {
+      res.writeHead(302, { location: `https://other.internal:${tlsPort}/redirected` }).end();
+    };
+    const auth = credential();
+    const denial = await refused(
+      makeNet().fetch(
+        `${auth.origin}/first`,
+        { redirect: "manual" },
+        { orgId: orgA },
+        undefined,
+        auth,
+      ),
+    );
+    expect(denial.code).toBe("net.redirect");
+    expect(seen).toEqual([`public.example:${tlsPort}/first`]);
   });
 });

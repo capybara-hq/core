@@ -4,6 +4,7 @@ import {
   EXTENSION_POINTS,
   ExtensionPermissionError,
   ExtensionPointUnavailableError,
+  permissionKeys,
   validatePermissions,
 } from "../src/index.js";
 
@@ -263,6 +264,61 @@ describe("permissions.dialIn", () => {
       expect(validatePermissions("p", { dialIn }, provides), JSON.stringify(dialIn)).not.toEqual(
         [],
       );
+    }
+  });
+});
+
+describe("scoped secrets", () => {
+  const purpose = { en: "Authenticate vendor requests.", zh: "验证供应商请求的身份。" };
+  const reference = {
+    name: "api-key",
+    origin: "https://vendor.example",
+    use: "bearer",
+    purpose,
+  } as const;
+  const raw = { name: "api-key", scope: "org", purpose } as const;
+
+  it("keeps the reference, raw read, and legacy permissions distinct", () => {
+    const permissions = { secrets: true, secretReferences: [reference], secretsRawRead: [raw] };
+    expect(validatePermissions("vendor", permissions)).toEqual([]);
+    expect(permissionKeys({ permissions })).toEqual(
+      expect.arrayContaining([
+        "permissions.secrets",
+        "permissions.secrets.rawread:api-key",
+        "permissions.secrets.reference:api-key:bearer:https://vendor.example",
+      ]),
+    );
+    expect(
+      permissionKeys({
+        permissions: {
+          secretReferences: [{ ...reference, origin: "https://vendor.example:8443" }],
+        },
+      }),
+    ).toEqual(["permissions.secrets.reference:api-key:bearer:https://vendor.example:8443"]);
+  });
+
+  it.each([
+    "http://vendor.example",
+    "https://vendor.example:443",
+    "https://vendor.example/v1",
+    "https://vendor.example/",
+    "https://vendor.example#fragment",
+    "https://*.example",
+    "https://name:password@vendor.example",
+  ])("rejects a noncanonical or broad origin: %s", (origin) => {
+    expect(
+      validatePermissions("vendor", { secretReferences: [{ ...reference, origin }] }),
+    ).not.toEqual([]);
+  });
+
+  it("rejects wildcard names, unrecognized uses, duplicate rows, and missing purposes", () => {
+    for (const permissions of [
+      { secretReferences: [{ ...reference, use: "sign" }] },
+      { secretReferences: [reference, reference] },
+      { secretsRawRead: [{ ...raw, name: "*" }] },
+      { secretsRawRead: [{ ...raw, purpose: { en: purpose.en } }] },
+    ]) {
+      expect(validatePermissions("vendor", permissions)).not.toEqual([]);
     }
   });
 });

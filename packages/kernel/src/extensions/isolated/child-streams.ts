@@ -87,7 +87,8 @@ export function childNet(
         if (
           request.method !== "HEAD" ||
           [...request.headers].length > 0 ||
-          opts?.orgId !== undefined
+          opts?.orgId !== undefined ||
+          opts?.secretRef !== undefined
         ) {
           throw new Error("Setup checks may only make header-free HEAD probes");
         }

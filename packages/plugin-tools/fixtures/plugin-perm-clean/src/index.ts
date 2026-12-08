@@ -20,7 +20,9 @@ export default defineExtension({
   requires: ["counter@1"],
   optional: ["model-provider@2"],
   permissions: {
-    secrets: true,
+    secretsRawRead: [
+      { name: "token", scope: "org", purpose: { en: "Read the test token.", zh: "读取测试令牌。" } },
+    ],
     http: [{ method: "GET", path: "/count", access: "public" }],
     tools: ["write"],
   },
