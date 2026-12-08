@@ -123,10 +123,16 @@ export function startMonitor(opts: {
         ok
           ? client
               .query<ServiceWait>(
-                `SELECT state, wait_event_type AS type, wait_event AS event, count(*)::int AS backends
-             FROM pg_stat_activity
-            WHERE datname = $1 AND pid <> pg_backend_pid()
-            GROUP BY state, wait_event_type, wait_event`,
+                `SELECT CASE
+                      WHEN application_name = 'isolation-load-probe' THEN 'service-probe'
+                      WHEN usename = 'capybara_runtime' THEN 'kernel'
+                      WHEN starts_with(usename::text, 'cap_ext_') THEN 'extension'
+                      ELSE 'other'
+                    END AS backend,
+                    state, wait_event_type AS type, wait_event AS event, count(*)::int AS backends
+               FROM pg_stat_activity
+              WHERE datname = $1 AND pid <> pg_backend_pid()
+              GROUP BY 1, state, wait_event_type, wait_event`,
                 [opts.database],
               )
               .then(
@@ -138,7 +144,7 @@ export function startMonitor(opts: {
     ]);
     diagnostics.push({
       at,
-      host: pressure,
+      host: pressure && { someUs: pressure.someUs, fullUs: null },
       scheduler: Object.fromEntries(scheduler),
       postgresWaits: waits,
     });

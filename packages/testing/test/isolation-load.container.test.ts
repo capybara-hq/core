@@ -163,6 +163,19 @@ async function expectDiagnostics(
     serverMs: expect.any(Number),
   });
   expect(member?.connectorTiming?.upstreamMs).toBeGreaterThan(0);
+  expect(member?.diagnosticId).toMatch(new RegExp(`^load-${kind}-[0-9]+$`));
+  expect(member?.residuals).toMatchObject({
+    handlerOutsideMcpMs: expect.any(Number),
+    externalIpcResidualMs: expect.any(Number),
+    replicaUncoveredMs: expect.any(Number),
+  });
+  const phase = measured?.memberStages?.[0]?.phases.at(-1);
+  expect(phase?.tails.byReplicaLatency.pairedCalls).toBeGreaterThan(0);
+  expect(phase?.tails.byDriverRtt.pairedCalls).toBeGreaterThan(0);
+  expect(measured?.resourceDiagnostics?.at(-1)?.host.delta.fullUs).toBeNull();
+  expect(measured?.resourceDiagnostics?.at(-1)?.postgresWaits.events).toEqual(
+    expect.arrayContaining([expect.objectContaining({ backend: "kernel" })]),
+  );
   expect(heavy?.mcp).toMatchObject({ requests: 1, roles: ["heavy-upstream"] });
 }
 

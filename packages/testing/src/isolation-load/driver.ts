@@ -13,6 +13,7 @@ import {
   steadyLoad,
   zipfSampler,
 } from "./load-model.js";
+import { type CallResiduals, callResiduals } from "./member-stages.js";
 import type { Phase } from "./process-metrics.js";
 import type { FixtureObservation } from "./process-protocol.js";
 import type { IsolationLoadProfile } from "./profile.js";
@@ -44,6 +45,7 @@ export interface Sample {
   /** Driver round trip, including IPC and both event loops. Diagnostic only. */
   driverRoundTripMs?: number;
   diagnosticId?: string;
+  residuals?: CallResiduals;
   handlerMs?: number;
   mcp?: { requests: number; completed: number; serverMs?: number; roles: string[] };
   connectorTiming?: FixtureObservation["connectorTiming"];
@@ -156,7 +158,9 @@ export async function drive(opts: {
     const issuedAt = now();
     const started = performance.now();
     const diagnosticId =
-      workload === "connector" && infra.diagnostics ? `load-${++connectorSequence}` : undefined;
+      workload === "connector" && infra.diagnostics
+        ? `load-${arm.kind}-${++connectorSequence}`
+        : undefined;
     const settle = (fields: Partial<Sample> & { ok: boolean }): Sample => {
       const sample: Sample = {
         arm: arm.kind,
@@ -173,6 +177,7 @@ export async function drive(opts: {
         ...(diagnosticId && { diagnosticId }),
         ...fields,
       };
+      if (sample.ok && workload === "connector") sample.residuals = callResiduals(sample);
       samples.push(sample);
       return sample;
     };

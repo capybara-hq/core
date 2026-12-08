@@ -5,6 +5,7 @@ import { summarize } from "./stats.js";
 export type CpuPressure = { someUs: number | null; fullUs: number | null };
 export type SchedulerWait = { started: string; waitNs: number };
 export type ServiceWait = {
+  backend: "service-probe" | "kernel" | "extension" | "other";
   state: string | null;
   type: string | null;
   event: string | null;
@@ -157,7 +158,7 @@ export function summarizeResources(
     const groupWaits = new Map<string, ServiceWait>();
     for (const sample of within) {
       for (const row of sample.postgresWaits ?? []) {
-        const key = JSON.stringify([row.state, row.type, row.event]);
+        const key = JSON.stringify([row.backend, row.state, row.type, row.event]);
         const prior = groupWaits.get(key);
         groupWaits.set(key, { ...row, backends: row.backends + (prior?.backends ?? 0) });
       }
@@ -202,7 +203,7 @@ export function renderResources(
       "",
       "| Resource | CPU PSI some (ms) | CPU PSI full (ms) | Run-queue wait (ms) | Samples |",
       "| --- | ---: | ---: | ---: | ---: |",
-      `| Host | ${milliseconds(phase.host.delta.someUs, 1e3)} | ${milliseconds(phase.host.delta.fullUs, 1e3)} | n/a | ${phase.host.samples} |`,
+      `| Host | ${milliseconds(phase.host.delta.someUs, 1e3)} | not applicable | n/a | ${phase.host.samples} |`,
     );
     for (const row of phase.scheduler) {
       lines.push(`| ${row.label} | n/a | n/a | ${milliseconds(row.delta, 1e6)} | ${row.samples} |`);
@@ -219,12 +220,12 @@ export function renderResources(
       "",
       `PostgreSQL wait events (${phase.postgresWaits.samples} snapshots, counts are backend observations)`,
       "",
-      "| State | Wait type | Wait event | Observations |",
-      "| --- | --- | --- | ---: |",
+      "| Backend category | State | Wait type | Wait event | Observations |",
+      "| --- | --- | --- | --- | ---: |",
     );
     for (const row of phase.postgresWaits.events) {
       lines.push(
-        `| ${row.state ?? "n/a"} | ${row.type ?? "n/a"} | ${row.event ?? "n/a"} | ${row.backends} |`,
+        `| ${row.backend} | ${row.state ?? "n/a"} | ${row.type ?? "n/a"} | ${row.event ?? "n/a"} | ${row.backends} |`,
       );
     }
   }

@@ -878,25 +878,30 @@ export function renderMarkdown(report: IsolationLoadReport): string {
     if (!arm?.memberStages?.length) continue;
     lines.push("", `## ${arm.kind} member connector stages`, "");
     lines.push(
-      "Times are in ms. Request counts are unitless. Tail medians use the same slowest replica-latency cohort for every stage. Dispatch and handler subspans are nested.",
+      "Times are in ms. Request counts are unitless. Dispatch and handler subspans are nested. Each tail ranks calls separately at p95 (including ties) and uses only complete calls for all its stage means.",
     );
     if (arm.upstreamDropped) lines.push(`MCP observations dropped: ${arm.upstreamDropped}.`);
     for (const row of arm.memberStages) {
       for (const phase of row.phases) {
-        lines.push(
-          "",
-          `### Replica ${row.replica}, ${phase.phase} (${phase.calls} calls, ${phase.tailCalls} in tail)`,
-          "",
-        );
-        lines.push(
-          "| Stage | Samples | p50 | p95 | p99 | Tail median |",
-          "| --- | ---: | ---: | ---: | ---: | ---: |",
-        );
+        lines.push("", `### Replica ${row.replica}, ${phase.phase} (${phase.calls} calls)`, "");
+        lines.push("| Stage | Samples | p50 | p95 | p99 |", "| --- | ---: | ---: | ---: | ---: |");
         for (const [stage, values] of Object.entries(phase.stages)) {
           const label = STAGE_LABELS[stage as keyof typeof STAGE_LABELS];
           lines.push(
-            `| ${label} | ${values.count} | ${values.p50 ?? "n/a"} | ${values.p95 ?? "n/a"} | ${values.p99 ?? "n/a"} | ${values.tailMedian ?? "n/a"} |`,
+            `| ${label} | ${values.count} | ${values.p50 ?? "n/a"} | ${values.p95 ?? "n/a"} | ${values.p99 ?? "n/a"} |`,
           );
+        }
+        const { byReplicaLatency, byDriverRtt } = phase.tails;
+        lines.push(
+          "",
+          `Replica latency tail: ${byReplicaLatency.pairedCalls}/${byReplicaLatency.selectedCalls} paired calls. Driver RTT tail: ${byDriverRtt.pairedCalls}/${byDriverRtt.selectedCalls} paired calls.`,
+          "",
+          "| Stage | Replica latency tail mean | Driver RTT tail mean |",
+          "| --- | ---: | ---: |",
+        );
+        for (const [stage, mean] of Object.entries(byReplicaLatency.means)) {
+          const label = STAGE_LABELS[stage as keyof typeof STAGE_LABELS];
+          lines.push(`| ${label} | ${mean ?? "n/a"} | ${byDriverRtt.means[stage] ?? "n/a"} |`);
         }
       }
     }

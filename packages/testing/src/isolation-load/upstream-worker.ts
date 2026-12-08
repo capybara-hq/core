@@ -53,7 +53,7 @@ export async function startMcpUpstream(diagnostics = false) {
     ...(diagnostics && {
       onRequestComplete(observation) {
         const id = observation.headers["x-capybara-load-call"];
-        if (!id || !/^load-[0-9]+$/.test(id)) return;
+        if (!id || !/^load-(?:control|isolated)-[0-9]+$/.test(id)) return;
         if (observations.visits.length >= 250_000) {
           observations.dropped++;
           return;

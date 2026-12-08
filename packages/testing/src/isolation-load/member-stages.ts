@@ -1,6 +1,6 @@
 import type { Phase, Sample } from "./driver.js";
 import type { UpstreamObservation } from "./process-protocol.js";
-import { percentile, summarize } from "./stats.js";
+import { percentile, round, summarize } from "./stats.js";
 
 export type McpTraffic = { role: "upstream" | "heavy-upstream" } & UpstreamObservation;
 
@@ -29,8 +29,42 @@ export function joinMcpTraffic(samples: Sample[], traffic: McpTraffic[], dropped
 
 export const MEMBER_PHASES = ["warmup", "steady-a", "steady-b"] as const satisfies readonly Phase[];
 
+export interface CallResiduals {
+  handlerOutsideMcpMs?: number;
+  externalIpcResidualMs?: number;
+  replicaUncoveredMs?: number;
+}
+
+function responseTransport(sample: Sample): number | undefined {
+  return sample.arm === "control" ? 0 : sample.timing?.responseTransportMs;
+}
+
+export function callResiduals(sample: Sample): CallResiduals {
+  const { handlerMs, driverRoundTripMs, latencyMs, dispatchMs } = sample;
+  const upstreamMs = sample.connectorTiming?.upstreamMs;
+  const responseMs = responseTransport(sample);
+  // Keep signed differences so the observed spans can be reconciled.
+  return {
+    ...(handlerMs !== undefined &&
+      upstreamMs !== undefined && {
+        handlerOutsideMcpMs: handlerMs - upstreamMs,
+      }),
+    ...(driverRoundTripMs !== undefined && {
+      externalIpcResidualMs: driverRoundTripMs - latencyMs,
+    }),
+    ...(dispatchMs !== undefined &&
+      handlerMs !== undefined &&
+      responseMs !== undefined && {
+        replicaUncoveredMs: latencyMs - dispatchMs - handlerMs - responseMs,
+      }),
+  };
+}
+
 export const STAGE_LABELS = {
   replicaLatencyMs: "Replica latency",
+  driverRttMs: "Driver round trip",
+  externalIpcResidualMs: "Driver RTT minus replica latency (external IPC and queue)",
+  replicaUncoveredMs: "Replica time outside dispatch, handler and return",
   inboundMs: "Driver to replica (IPC + inbound queue)",
   dispatchMs: "Replica dispatch through handler start",
   preflightMs: "Kernel preflight",
@@ -38,6 +72,7 @@ export const STAGE_LABELS = {
   laneAdmissionMs: "Reservation to send",
   requestTransportMs: "Replica send to child start",
   handlerMs: "Fixture handler",
+  handlerOutsideMcpMs: "Handler outside the MCP round trip",
   sqlMs: "Fixture SQL spans",
   kvMs: "Fixture KV spans",
   upstreamMs: "Upstream round trip",
@@ -53,8 +88,13 @@ type Stage = keyof typeof STAGE_LABELS;
 function observation(sample: Sample): Record<Stage, number | undefined> {
   const elapsed = (end: number | undefined, start: number | undefined) =>
     end === undefined || start === undefined ? undefined : Math.max(0, end - start);
+  const { handlerOutsideMcpMs, externalIpcResidualMs, replicaUncoveredMs } = callResiduals(sample);
   return {
+    handlerOutsideMcpMs,
+    externalIpcResidualMs,
+    replicaUncoveredMs,
     replicaLatencyMs: sample.latencyMs,
+    driverRttMs: sample.driverRoundTripMs,
     inboundMs: elapsed(sample.replicaAcceptedAt, sample.issuedAt),
     dispatchMs: sample.dispatchMs,
     preflightMs: sample.timing?.preflightMs,
@@ -70,31 +110,72 @@ function observation(sample: Sample): Record<Stage, number | undefined> {
       sample.mcp?.requests === 1 && sample.mcp.completed === 1
         ? elapsed(sample.connectorTiming?.upstreamMs, sample.mcp.serverMs)
         : undefined,
-    responseTransportMs: sample.timing?.responseTransportMs,
+    responseTransportMs: responseTransport(sample),
     outboundMs: elapsed(sample.endedAt, sample.replicaCompletedAt),
     requests: sample.mcp?.requests,
   };
 }
 
-function summarizePhase(samples: Sample[]) {
-  const values = samples.map(observation);
+const TAIL_STAGES = [
+  "replicaLatencyMs",
+  "driverRttMs",
+  "externalIpcResidualMs",
+  "dispatchMs",
+  "handlerOutsideMcpMs",
+  "upstreamMs",
+  "responseTransportMs",
+  "replicaUncoveredMs",
+] as const satisfies readonly Stage[];
+
+function summarizeTail(
+  values: ReturnType<typeof observation>[],
+  rankBy: "replicaLatencyMs" | "driverRttMs",
+) {
+  const ranked = values.flatMap((value) => {
+    const latency = value[rankBy];
+    return latency !== undefined && Number.isFinite(latency) ? [{ value, latency }] : [];
+  });
   const cutoff = percentile(
-    samples.map(({ latencyMs }) => latencyMs).sort((a, b) => a - b),
+    ranked.map(({ latency }) => latency).sort((a, b) => a - b),
     95,
   );
-  const tail =
-    cutoff === null ? [] : values.filter((sample) => (sample.replicaLatencyMs ?? 0) >= cutoff);
-  const stages = Object.fromEntries(
-    (Object.keys(STAGE_LABELS) as Stage[]).map((stage) => {
-      const available = (group: typeof values) =>
-        group.flatMap((sample) => (sample[stage] === undefined ? [] : [sample[stage]]));
-      return [
-        stage,
-        { ...summarize(available(values)), tailMedian: summarize(available(tail)).p50 },
-      ];
-    }),
+  const selected = cutoff === null ? [] : ranked.filter(({ latency }) => latency >= cutoff);
+  const paired = selected.filter(
+    (entry): entry is typeof entry & { value: Record<(typeof TAIL_STAGES)[number], number> } =>
+      TAIL_STAGES.every((stage) => {
+        const n = entry.value[stage];
+        return n !== undefined && Number.isFinite(n);
+      }),
   );
-  return { calls: samples.length, tailCalls: tail.length, stages };
+  const means = Object.fromEntries(
+    TAIL_STAGES.map((stage) => [
+      stage,
+      round(
+        paired.length
+          ? paired.reduce((sum, { value }) => sum + value[stage], 0) / paired.length
+          : null,
+      ),
+    ]),
+  );
+  return { selectedCalls: selected.length, pairedCalls: paired.length, means };
+}
+
+function summarizePhase(samples: Sample[]) {
+  const values = samples.map(observation);
+  const stages = Object.fromEntries(
+    (Object.keys(STAGE_LABELS) as Stage[]).map((stage) => [
+      stage,
+      summarize(values.flatMap((sample) => (sample[stage] === undefined ? [] : [sample[stage]]))),
+    ]),
+  );
+  return {
+    calls: samples.length,
+    stages,
+    tails: {
+      byReplicaLatency: summarizeTail(values, "replicaLatencyMs"),
+      byDriverRtt: summarizeTail(values, "driverRttMs"),
+    },
+  };
 }
 
 export function summarizeMemberStages(samples: Sample[], replicas: number) {

@@ -80,13 +80,16 @@ and ends when the response finishes. Only the per-call ID and request metadata e
 artifact. The report uses that ID to count observed HTTP requests. Redis PING and PostgreSQL
 SELECT 1 are separate client probes from each replica. Fixture KV and SQL spans include
 broker and connection costs on their actual paths. PostgreSQL wait events are sampled
-for the whole arm database and include backend counts.
+for the whole arm database and include backend counts by harness category, excluding raw logins and SQL text.
 
 On Linux the optional sampler reads host and cgroup CPU pressure and main-thread scheduler
 wait. CI enables the kernel's scheduler counters for the diagnostic run. Counters that
 are disabled, inaccessible or missing after a process exits are reported as unavailable.
 These measures are per-phase observations. Individual stage p95s are marginal percentiles
-and cannot be added to reconstruct end-to-end p95.
+and cannot be added to reconstruct end-to-end p95. The raw call samples include signed
+residuals for handler time outside MCP, external IPC and queueing, and uncovered replica time.
+The replica-latency and driver-RTT tails each show the selected count, the complete paired
+count and arithmetic means over those same paired calls.
 
 ## Requirements
 
