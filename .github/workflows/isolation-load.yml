@@ -145,6 +145,8 @@ jobs:
 
       # Exit 0 on a completed run whatever the budgets say, 1 when the harness produced no data.
       - name: Run the isolation-load ci profile
+        env:
+          CAPYBARA_TEST_CONNECTOR_CPU_CORES: '2'
         id: harness
         if: success() || failure()
         run: pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT"
