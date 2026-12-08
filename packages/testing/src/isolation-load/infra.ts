@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, fork, spawn } from "node:child_process";
 import { chmod, lstat, mkdir, mkdtemp } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { join } from "node:path";
@@ -7,10 +7,11 @@ import { GenericContainer, type StartedTestContainer, TestContainers, Wait } fro
 import { startPostgresContainer, startRedisContainer, type TestContainer } from "../containers.js";
 import { TSX_LOADER } from "../dual-replica.js";
 import { type FakeChannelServer, startFakeChannelServer } from "../fake-channel.js";
-import { type FakeMcpServer, startFakeMcpServer } from "../fake-mcp-server.js";
+import type { FakeMcpServer } from "../fake-mcp-server.js";
 import { type FakeModelServer, startFakeModelServer } from "../fake-model-server.js";
 import { packFixture } from "../fixtures.js";
 import type { IsolationProfile } from "./environment.js";
+import { startMeasuredMcp } from "./upstream-diagnostics.js";
 
 /** The fixture plugins of the three workloads (`fixtures/extensions/isolation-load-*`). */
 export const WORKLOADS = {
@@ -41,6 +42,7 @@ export interface Infra {
   model: FakeModelServer;
   channel: FakeChannelServer;
   mcp: FakeMcpServer;
+  heavyMcpUrl: string;
   isolation?: IsolationStack;
   stop(): Promise<void>;
 }
@@ -161,27 +163,41 @@ export async function startInfra(opts: {
     stops.push(() => model.stop());
     const channel = await startFakeChannelServer();
     stops.push(() => channel.stop());
-    const mcp = await startFakeMcpServer({
-      tools: [
-        {
-          name: "lookup",
-          description: "Look a key up.",
-          inputSchema: { type: "object", properties: { key: { type: "string" } } },
-          handler: async (info) => {
-            const key = String(info.args.key);
-            // Keep heavy requests in flight long enough to overlap after staggered preflights.
-            if (key.startsWith("heavy-")) await new Promise((resolve) => setTimeout(resolve, 25));
-            return { content: [{ type: "text", text: `value-of-${key}` }] };
-          },
-        },
-      ],
-    });
+    const mcp = await startMeasuredMcp(join(opts.workDir, "logs/upstream-shared.json"));
     stops.push(() => mcp.stop());
+    let heavyMcpUrl = mcp.url;
+    if (process.env.CAPYBARA_ISOLATION_LOAD_UPSTREAM === "split") {
+      const worker = fork(
+        fileURLToPath(new URL("./upstream-worker.ts", import.meta.url)),
+        [join(opts.workDir, "logs/upstream-heavy.json")],
+        {
+          execArgv: ["--import", TSX_LOADER],
+          env: { ...process.env, TSX_TSCONFIG_PATH: REPO_TSCONFIG },
+          stdio: ["ignore", "inherit", "inherit", "ipc"],
+        },
+      );
+      const exited = new Promise<void>((resolve) => worker.once("close", () => resolve()));
+      stops.push(async () => {
+        if (worker.connected) worker.send("stop");
+        await exited;
+      });
+      heavyMcpUrl = await Promise.race([
+        new Promise<string>((resolve, reject) => {
+          worker.once("error", reject);
+          worker.once("message", (message) => {
+            const url = (message as { url?: string }).url;
+            if (typeof url === "string") resolve(url);
+            else reject(new Error("The fake upstream sent an invalid endpoint"));
+          });
+        }),
+        exited.then(() => {
+          throw new Error("The fake upstream exited before it listened");
+        }),
+      ]);
+    }
     // The fake servers keep every request for assertions; a load run does not need them.
     const trim = setInterval(() => {
       model.requests.length = 0;
-      mcp.calls.length = 0;
-      mcp.requests.length = 0;
       channel.sent.length = 0;
       channel.updated.length = 0;
     }, 5_000);
@@ -198,6 +214,7 @@ export async function startInfra(opts: {
       model,
       channel,
       mcp,
+      heavyMcpUrl,
       ...(isolation && { isolation }),
       stop,
     };

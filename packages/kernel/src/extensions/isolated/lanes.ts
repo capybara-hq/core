@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-presets.js";
 import { canonicalJson } from "../../tools/canonical-json.js";

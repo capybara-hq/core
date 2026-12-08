@@ -121,7 +121,7 @@ export async function drive(opts: {
       key: `inbound-${++sequence}`,
     }),
     connector: (heavy: boolean) => ({
-      url: infra.mcp.url,
+      url: heavy ? infra.heavyMcpUrl : infra.mcp.url,
       key: `${heavy ? "heavy" : "key"}-${Math.floor(random() * 500)}`,
     }),
   };
@@ -174,7 +174,12 @@ export async function drive(opts: {
           }),
           ...(answer.deltas !== undefined && { deltas: answer.deltas }),
         }),
-      (error: unknown) => settle({ ok: false, reason: reasonOf(error) }),
+      (error: unknown) => {
+        const failure = (error as { fixtureFailure?: unknown } | null)?.fixtureFailure;
+        const sample = settle({ ok: false, reason: reasonOf(error) });
+        if (failure) Object.assign(sample, { fixtureFailure: failure });
+        return sample;
+      },
     );
     outstanding.add(call);
     void call.finally(() => outstanding.delete(call));

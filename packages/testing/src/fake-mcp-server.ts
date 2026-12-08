@@ -103,6 +103,13 @@ export interface FakeMcpRequest {
 }
 
 export interface FakeMcpServerOptions {
+  onHttpComplete?: (sample: {
+    at: number;
+    principal: string | string[] | undefined;
+    ms: number;
+    status: number;
+    complete: boolean;
+  }) => void;
   tools: FakeMcpTool[];
   /** 给出时声明 resources 能力（空数组也算支持）。 */
   resources?: FakeMcpResource[];
@@ -450,6 +457,18 @@ export async function startFakeMcpServer(opts: FakeMcpServerOptions): Promise<Fa
   };
 
   const http = createServer((req, res) => {
+    if (opts.onHttpComplete) {
+      const at = performance.timeOrigin + performance.now();
+      res.once("close", () =>
+        opts.onHttpComplete?.({
+          at,
+          principal: req.headers["x-load-principal"],
+          ms: performance.timeOrigin + performance.now() - at,
+          status: res.statusCode,
+          complete: res.writableFinished,
+        }),
+      );
+    }
     handle(req, res).catch((e: unknown) => {
       if (!res.headersSent) send(res, 500, String(e));
       else res.end();

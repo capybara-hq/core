@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { EventEmitter } from "node:events";
 import { createWriteStream } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type CapacityConfig,
@@ -101,7 +101,14 @@ const CALL_DEADLINE_MS = 60_000;
 function parseAnswer(result: unknown): FixtureAnswer {
   const content = (result as ToolResult | undefined)?.content?.[0];
   if (content?.type !== "text") throw new Error("The fixture returned no text content");
-  return JSON.parse(content.text) as FixtureAnswer;
+  const answer = JSON.parse(content.text) as FixtureAnswer & { fixtureFailure?: unknown };
+  if (answer.fixtureFailure) {
+    throw Object.assign(new Error("The diagnostic fixture failed"), {
+      code: "failed",
+      fixtureFailure: answer.fixtureFailure,
+    });
+  }
+  return answer;
 }
 
 /**
@@ -179,6 +186,16 @@ export async function startArm(opts: {
       poolMax: 10,
     });
     const logDir = join(opts.workDir, "logs");
+    if (kind === "isolated") {
+      const errors: unknown[] = [];
+      const failure = channel("capybara.test.isolation-load.broker-error");
+      const receive = (sample: unknown) => errors.push(sample);
+      failure.subscribe(receive);
+      cleanup.push(async () => {
+        failure.unsubscribe(receive);
+        await writeFile(join(logDir, "isolated-broker-errors.json"), JSON.stringify(errors));
+      });
+    }
     await mkdir(logDir, { recursive: true });
     const log = createWriteStream(join(logDir, `kernel-${kind}.log`), { flags: "a" });
     cleanup.push(() => new Promise((resolve) => log.end(resolve)));
@@ -259,7 +276,9 @@ export async function startArm(opts: {
     const owner = requests[0] as KernelRequest;
     const orgId = await createOrg(owner, "Isolation load");
     for (const name of FIXTURE_NAMES) await enableOrgExtension(owner, orgId, name);
-    await allowFakeOrigins(fresh.url, orgId, [infra.model.url, infra.channel.url, infra.mcp.url]);
+    await allowFakeOrigins(fresh.url, orgId, [
+      ...new Set([infra.model.url, infra.channel.url, infra.mcp.url, infra.heavyMcpUrl]),
+    ]);
 
     return {
       kind,

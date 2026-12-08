@@ -75,54 +75,91 @@ export default defineExtension({
       const parsed = Input.safeParse(input);
       if (!parsed.success) throw new ToolError("Pass { url, key }.");
       const { url, key } = parsed.data;
-      const cached = await ctx.kv.get(`lookup:${key}`);
-      const row = (await ctx.db
-        .selectFrom("lookups")
-        .select("hits")
-        .where("org_id", "=", call.orgId)
-        .where("key", "=", key)
-        .executeTakeFirst()) as { hits: number } | undefined;
-      const hits = (row?.hits ?? 0) + 1;
-      await ctx.db
-        .insertInto("lookups")
-        .values({ org_id: call.orgId, key, hits })
-        .onConflict((conflict) => conflict.columns(["org_id", "key"]).doUpdateSet({ hits }))
-        .execute();
-      const response = await ctx.net.fetch(url, {
-        method: "POST",
-        headers: {
-          accept: "application/json, text/event-stream",
-          "content-type": "application/json",
-          "mcp-protocol-version": "2025-06-18",
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "lookup", arguments: { key } },
-        }),
-        signal: call.signal,
-      });
-      if (!response.ok)
-        throw new ToolError(
-          `The fake MCP server answered HTTP ${response.status}; check its URL and retry.`,
-        );
-      const answer = McpAnswer.safeParse(await response.json());
-      const text = answer.success ? answer.data.result.content[0]?.text : undefined;
-      if (text === undefined)
-        throw new ToolError(
-          "The fake MCP server returned no text; check its lookup tool and retry.",
-        );
-      await ctx.kv.set(`lookup:${key}`, text, { ttlSeconds: 60 });
-      const finishedAt = now();
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({ startedAt, finishedAt, hits, cached: cached !== null }),
+      let stage = "kv-get";
+      try {
+        const cached = await ctx.kv.get(`lookup:${key}`);
+        stage = "pg-select";
+        const row = (await ctx.db
+          .selectFrom("lookups")
+          .select("hits")
+          .where("org_id", "=", call.orgId)
+          .where("key", "=", key)
+          .executeTakeFirst()) as { hits: number } | undefined;
+        const hits = (row?.hits ?? 0) + 1;
+        stage = "pg-upsert";
+        await ctx.db
+          .insertInto("lookups")
+          .values({ org_id: call.orgId, key, hits })
+          .onConflict((conflict) => conflict.columns(["org_id", "key"]).doUpdateSet({ hits }))
+          .execute();
+        stage = "net-fetch";
+        const response = await ctx.net.fetch(url, {
+          method: "POST",
+          headers: {
+            "x-load-principal": key.startsWith("heavy-") ? "heavy" : "member",
+            accept: "application/json, text/event-stream",
+            "content-type": "application/json",
+            "mcp-protocol-version": "2025-06-18",
           },
-        ],
-      };
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "lookup", arguments: { key } },
+          }),
+          signal: call.signal,
+        });
+        stage = `net-status-${response.status}`;
+        if (!response.ok)
+          throw new ToolError(
+            `The fake MCP server answered HTTP ${response.status}; check its URL and retry.`,
+          );
+        stage = "net-json";
+        const answer = McpAnswer.safeParse(await response.json());
+        stage = "net-payload";
+        const text = answer.success ? answer.data.result.content[0]?.text : undefined;
+        if (text === undefined)
+          throw new ToolError(
+            "The fake MCP server returned no text; check its lookup tool and retry.",
+          );
+        stage = "kv-set";
+        await ctx.kv.set(`lookup:${key}`, text, { ttlSeconds: 60 });
+        const finishedAt = now();
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ startedAt, finishedAt, hits, cached: cached !== null }),
+            },
+          ],
+        };
+      } catch (error) {
+        const code =
+          error !== null && typeof error === "object" && "code" in error ? error.code : undefined;
+        const cause =
+          error instanceof Error &&
+          error.cause !== null &&
+          typeof error.cause === "object" &&
+          "code" in error.cause
+            ? error.cause.code
+            : undefined;
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                fixtureFailure: {
+                  callId: call.callId,
+                  stage,
+                  code,
+                  cause,
+                  name: error instanceof Error ? error.name : undefined,
+                },
+              }),
+            },
+          ],
+        };
+      }
     });
   },
 });

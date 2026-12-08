@@ -146,6 +146,8 @@ jobs:
       # Exit 0 on a completed run whatever the budgets say, 1 when the harness produced no data.
       - name: Run the isolation-load ci profile
         id: harness
+        env:
+          CAPYBARA_ISOLATION_LOAD_UPSTREAM: ${{ endsWith(github.ref_name, '-split') && 'split' || 'shared' }}
         if: success() || failure()
         run: pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT"
 
