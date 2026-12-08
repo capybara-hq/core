@@ -109,6 +109,7 @@ interface RevisionDemand {
   revision: string;
   samples: readonly LaneDemandSample[];
   replicas: number;
+  sampledAt?: number;
 }
 
 export class LaneDemandStore {
@@ -125,7 +126,10 @@ export class LaneDemandStore {
 
   report(record: RevisionDemand): void {
     if (this.stopped || record.samples.length === 0) return;
-    this.pending.set(JSON.stringify([record.plugin, record.revision]), record);
+    this.pending.set(JSON.stringify([record.plugin, record.revision]), {
+      ...record,
+      sampledAt: Date.now(),
+    });
     this.schedule();
   }
 
@@ -189,18 +193,26 @@ export class LaneDemandStore {
 
   async write(batch: readonly RevisionDemand[], now = Date.now()): Promise<void> {
     const minute = new Date(Math.floor(now / MINUTE_MS) * MINUTE_MS);
-    const rows = batch.flatMap(({ plugin, revision, samples, replicas }) =>
+    const rows = batch.flatMap(({ plugin, revision, samples, replicas, sampledAt = now }) =>
       samples.map(({ mode, orgId, demand }) => ({
         plugin,
         revision,
         mode,
         org_id: orgId ?? null,
-        sampled_at: minute,
+        sampled_at: new Date(Math.floor(sampledAt / MINUTE_MS) * MINUTE_MS),
         unary_demand: Math.min(2_147_483_647, demand.unary * replicas),
         stream_demand: Math.min(2_147_483_647, demand.stream * replicas),
       })),
     );
     if (rows.length === 0) return;
+    // Acquire the same row locks in the same order on every replica.
+    rows.sort(
+      (a, b) =>
+        a.plugin.localeCompare(b.plugin) ||
+        a.revision.localeCompare(b.revision) ||
+        a.mode.localeCompare(b.mode) ||
+        (a.org_id ?? "").localeCompare(b.org_id ?? ""),
+    );
     // org-filter: deployment-wide advisory upserts from only this replica's own samples
     await asPlatform("flush isolated lane demand", () =>
       this.db.transaction().execute(async (db) => {
