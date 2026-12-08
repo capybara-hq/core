@@ -170,6 +170,47 @@ it("erases only the deleted org's capability denials", async () => {
   ).toEqual([denial]);
 });
 
+it("erases the deleted org's capacity override and preserves other scopes", async () => {
+  const db = kernelDb(pool);
+  const target = "capacity-erasure-target";
+  const survivor = "capacity-erasure-survivor";
+  const plugin = "capacity-erasure-fixture";
+  await db
+    .insertInto("orgs")
+    .values([
+      { id: target, slug: target, name: "Target", deleted_at: new Date() },
+      { id: survivor, slug: survivor, name: "Survivor" },
+    ])
+    .execute();
+  await db
+    .insertInto("extension_capacity_overrides")
+    .values([
+      { plugin, org_id: target, overrides: '{"weight":2}' },
+      { plugin, org_id: survivor, overrides: '{"weight":3}' },
+      { plugin, org_id: null, overrides: '{"maxLanesPerGroup":8}' },
+    ])
+    .execute();
+
+  await withOrgScope(target, async () => {
+    expect(await orgResidual(db, target)).toBe("extension_capacity_overrides");
+    expect(await db.transaction().execute((tx) => eraseOrgBatch(tx, target, "rows"))).toEqual({
+      removed: 1,
+    });
+    expect(await orgResidual(db, target)).toBeUndefined();
+  });
+  expect(
+    await db
+      .selectFrom("extension_capacity_overrides")
+      .select(["org_id", "overrides"])
+      .where("plugin", "=", plugin)
+      .orderBy("org_id")
+      .execute(),
+  ).toEqual([
+    { org_id: survivor, overrides: { weight: 3 } },
+    { org_id: null, overrides: { maxLanesPerGroup: 8 } },
+  ]);
+});
+
 it("removes only the deleted org's durable receipts and retains the cancellation record", async () => {
   const db = kernelDb(pool);
   await sql`insert into capybara.orgs (id,slug,name,deleted_at) values

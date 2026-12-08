@@ -5238,6 +5238,7 @@
         "extensionPermissionDenied": "扩展的调用因缺少权限被拒绝",
         "extensionDeploymentConfigUpdated": "修改了扩展的部署配置",
         "extensionConfigCleared": "清除了扩展的部署配置",
+        "extensionCapacityUpdated": "更新了扩展的容量覆盖",
         "modelPriceUpdated": "修改了模型价格",
         "modelPriceDeleted": "删除了模型价格",
         "modelPurposeMapped": "修改了用途的默认模型",

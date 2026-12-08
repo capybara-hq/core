@@ -82,6 +82,16 @@ export const PLATFORM_EXCLUSIONS: readonly {
   },
   // extensions-admin
   {
+    route: "PUT /api/v1/admin/extensions/:name/capacity/mode",
+    category: "human-only",
+    reason: "Changes the process isolation boundary between orgs",
+  },
+  {
+    route: "PUT /api/v1/admin/extensions/:name/capacity/orgs/:targetOrgId/mode",
+    category: "human-only",
+    reason: "Changes the process isolation boundary between orgs",
+  },
+  {
     route: "GET /api/v1/admin/extensions/:name/org-overrides",
     category: "secret",
     reason:
