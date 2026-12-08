@@ -202,11 +202,25 @@
   white-space: nowrap;
 }
 
+/*
+ * The nav keeps its height and only shrinks, scrolling on its own, when it does not fit between
+ * the pinned top block and the account row (the admin console on a short window, #1705); the
+ * conversations (flex 1 from 0) give up their room first. Like the conversations' box it runs out
+ * over the sidebar's side padding, so the scrollbar sits on the border, and pads its content back;
+ * its space.2 block padding, taken back by the same negative margin, keeps the layout as it was
+ * and leaves room inside the scroll box for the rail's badges over an item's top corner.
+ */
 .cb-sidebar-nav {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
   flex-direction: column;
   gap: 2px;
+  min-height: 0;
+  margin: calc(-1 * var(--cb-space-2));
+  padding: var(--cb-space-2);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--cb-scroll-thumb) transparent;
 }
 .cb-sidebar-item,
 .cb-sidebar-conv,
@@ -734,6 +748,13 @@
   display: flex;
   flex-direction: column;
   align-items: center;
+}
+/* The rail's nav scroll box spans the rail's full width (its padding is space.1), so a rail badge
+   past an item's end stays inside it. */
+.cb-sidebar[data-mode="rail"] .cb-sidebar-nav {
+  align-self: stretch;
+  margin-inline: calc(-1 * var(--cb-space-1));
+  padding-inline: var(--cb-space-1);
 }
 .cb-sidebar[data-mode="rail"] .cb-sidebar-org {
   justify-content: center;
