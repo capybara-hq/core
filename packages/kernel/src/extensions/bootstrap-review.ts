@@ -286,11 +286,6 @@ const SOURCE: Record<ApprovalVia, NewRevisionGrant["source"]> = {
   config: "operator_config",
   auto: "auto",
 };
-const AUTHORITY: Record<ApprovalVia, GrantAuthority> = {
-  cli: "operator",
-  config: "operator",
-  auto: "auto",
-};
 
 /** `sha512-<base64>` (a pin's integrity) as lowercase hex. */
 export function integrityHex(integrity: string): string {

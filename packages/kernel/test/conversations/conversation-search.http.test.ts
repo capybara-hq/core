@@ -1,8 +1,6 @@
-import { randomUUID } from "node:crypto";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { ConversationEvent } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { legacyDbFor } from "../helpers/conversations.js";
@@ -21,7 +19,6 @@ import {
   startKernel,
   type TestKernel,
   waitFor,
-  waitForEvent,
 } from "../helpers/runs.js";
 
 /** Web order Task 2: title search, run activity and the archived count of the conversation lists. */
@@ -32,7 +29,6 @@ let raw: ReturnType<typeof createDb>;
 let db: KernelSchemaDb;
 let k: TestKernel;
 let owner: Req;
-let ownerId: string;
 let orgId: string;
 let agentId: string;
 
@@ -50,7 +46,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await truncateTables(raw, "capybara.accounts, capybara.orgs");
   const accounts = accountsFor(db);
-  ownerId = (await accounts.createLocal({ login: "owner", password: PW, displayName: "O" })).id;
+  await accounts.createLocal({ login: "owner", password: PW, displayName: "O" });
   owner = await session(k, "owner");
   orgId = await createOrgWithProviders(k, owner);
   agentId = await createAgent(owner, orgId);
