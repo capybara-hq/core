@@ -3643,7 +3643,8 @@ export class ExtensionHost {
     const epoch = this.grantEpoch.fresh();
     if (epoch === undefined) return;
     for (const [plugin, cutover] of this.isolatedCutovers) {
-      const check = this.isolatedWarmChecks.get(cutover.previous);
+      const checked = cutover.candidate ?? cutover.previous;
+      const check = this.isolatedWarmChecks.get(checked);
       if (!check) continue;
       for (const { orgId } of cutover.targets) {
         if (
@@ -3661,8 +3662,9 @@ export class ExtensionHost {
         if (this.grantEpoch.fresh() !== epoch) return;
         if (
           allowed === false &&
-          this.isolatedCutovers.get(plugin) === cutover &&
-          !cutover.stop.signal.aborted
+          !cutover.stop.signal.aborted &&
+          (this.isolatedCutovers.get(plugin) === cutover ||
+            (cutover.candidate === checked && this.registry.current(plugin) === checked))
         )
           this.revokeIsolatedInvocations({ plugin, orgId });
       }
