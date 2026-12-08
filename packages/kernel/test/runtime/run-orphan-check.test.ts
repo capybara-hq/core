@@ -20,7 +20,11 @@ import { createLogger } from "../../src/log.js";
 import { ConversationLock } from "../../src/runtime/conversation-lock.js";
 import { QUEUE_LOST_JOBS_KEY } from "../../src/runtime/queue-lost-jobs.js";
 import { RunFinish } from "../../src/runtime/run-finish.js";
-import { RUN_ORPHAN_CHECK_JOB, RunOrphanCheck } from "../../src/runtime/run-orphan-check.job.js";
+import {
+  RUN_ORPHAN_CHECK_BOUNDS,
+  RUN_ORPHAN_CHECK_JOB,
+  RunOrphanCheck,
+} from "../../src/runtime/run-orphan-check.job.js";
 import { RUN_QUEUE_NAME, runJobId, SUBAGENT_RUN_QUEUE_NAME } from "../../src/runtime/run-queue.js";
 import {
   USAGE_REPORT_JOB,
@@ -106,6 +110,14 @@ let redis: Redis;
 /** The error lines the kernel logged (the canary's line among them). */
 const errors: Record<string, unknown>[] = [];
 
+/**
+ * Smaller pass bounds than production's (500 x 10): one pass still covers the 600 candidates of
+ * "reaches an orphan behind healthy candidates" over several pages, and a run beyond one pass
+ * needs 751 rows instead of 5001 (each inspected candidate costs a lock, outbox and queue look).
+ */
+const BOUNDS = { batch: 50, maxPages: 15 };
+const BEYOND_ONE_PASS = BOUNDS.batch * BOUNDS.maxPages + 1;
+
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const raw = createDb(pgc.url, 3);
@@ -126,7 +138,7 @@ beforeAll(async () => {
         extensionConfig: { "model-script": { rules: RULES }, "device-fake": { root } },
       },
     ),
-    { logger },
+    { logger, overrides: [{ provide: RUN_ORPHAN_CHECK_BOUNDS, useValue: BOUNDS }] },
   );
   // the tests call check() themselves and assert what it repaired
   k.app.get(LockedIntervalScheduler).stop(RUN_ORPHAN_CHECK_JOB);
@@ -538,14 +550,14 @@ describe("run-orphan-check", () => {
     ).toEqual([]);
   });
 
-  it("rotates across bounded passes to reach an orphan behind 5001 healthy runs", async () => {
-    // 600 queued runs older than the orphan, each with its job still owed (Redis was down): a
-    // first page of candidates the check must pass over
+  it("rotates across bounded passes to reach an orphan behind more healthy runs than one pass reads", async () => {
+    // more queued runs older than the orphan than one pass inspects, each with its job still owed
+    // (Redis was down): the first pass stops before the orphan, the next resumes at its cursor
     await sql`
       WITH c AS (
         INSERT INTO capybara.conversations (id, org_id, agent_id, account_id, title)
         SELECT gen_random_uuid()::text, ${orgId}, ${agentId}, ${ownerId}, 'Waiting'
-        FROM generate_series(1, 5001)
+        FROM generate_series(1, ${BEYOND_ONE_PASS}::integer)
         RETURNING id
       ), r AS (
         INSERT INTO capybara.runs
