@@ -27,6 +27,8 @@ let url: string;
 const failures = new Map<string, Failure[]>();
 /** Every request path, in order of arrival. */
 const requests: string[] = [];
+/** TCP connections accepted. */
+let sockets = 0;
 /** Packages served: request path of the packument -> [name, tgz]. */
 const packages: Record<string, [string, Uint8Array]> = {
   "/@acme%2fplugin-a": ["@acme/plugin-a", A],
@@ -67,6 +69,7 @@ beforeAll(async () => {
     }
     res.writeHead(404).end();
   });
+  server.on("connection", () => sockets++);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
@@ -76,6 +79,7 @@ afterAll(async () => {
 beforeEach(() => {
   failures.clear();
   requests.length = 0;
+  sockets = 0;
 });
 
 const entry = (name: string, npm: string, integrity: string) => ({
@@ -115,6 +119,20 @@ const failureOf = (p: Promise<unknown>) =>
     },
     (e: unknown) => e as Error & { code?: string },
   );
+
+describe("resolveBootstrapPackages: connection reuse", () => {
+  it("shares one registry connection across the batch and closes it when the run ends", async () => {
+    const out = await resolveBootstrapPackages(manifest(A_ENTRY, B_ENTRY), options());
+    expect(out.size).toBe(2);
+    // two packuments and two tarballs: one socket per request before connection reuse; a
+    // sequential batch now needs at most two (a request sent as the previous body ends may open
+    // the owner's second connection before the first returns to the pool)
+    expect(requests).toHaveLength(4);
+    expect(sockets).toBeLessThanOrEqual(2);
+    const open = () => new Promise<number>((r) => server.getConnections((_e, n) => r(n)));
+    while ((await open()) > 0) await new Promise((r) => setImmediate(r));
+  });
+});
 
 describe("resolveBootstrapPackages: npm download retries", () => {
   it("retries a lookup and a tarball that fail transiently, then obtains every package", async () => {

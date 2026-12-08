@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { type MarketplaceManifest, parseMarketplaceManifest } from "@capybara-hq/plugin-sdk";
 import type { KernelConfig } from "../config/schema.js";
 import { ApiError } from "../errors.js";
+import type { KernelFetch } from "../net/kernel-fetch-owner.js";
 import { type LookupFn, NetDeniedError, type NetPolicy } from "../net/public-address.js";
 import { describeFetchError, safeFetch } from "../net/safe-fetch.js";
 import { isLoopback, readCapped } from "../packages/npm.js";
@@ -17,6 +18,7 @@ export async function requireMarketplacePublisher(
   config: Pick<KernelConfig, "packages" | "marketplaces" | "net">,
   revision: OfficialNpmRevision,
   signal?: AbortSignal,
+  fetch?: KernelFetch,
 ): Promise<OfficialPublisherProof> {
   try {
     return await fetchOfficialPublisher(
@@ -24,6 +26,7 @@ export async function requireMarketplacePublisher(
         registry: config.packages.npmRegistry,
         maxBytes: config.packages.maxBytes,
         net: marketplaceNetPolicy(config),
+        ...(fetch !== undefined && { fetch }),
         ...(config.packages.npmToken !== undefined && { token: config.packages.npmToken }),
       },
       revision,
@@ -138,6 +141,8 @@ export interface MarketplaceFetchOptions {
   /** Retry of transient failures (connection errors, HTTP 502 / 503 / 504); tests shorten it. */
   retry?: { attempts?: number; backoffMs?: number };
   signal: AbortSignal;
+  /** The owner's transport (connection reuse); default: one dispatcher per request. */
+  fetch?: KernelFetch;
 }
 
 export type MarketplaceFetchResult =
@@ -183,7 +188,7 @@ export async function fetchMarketplaceManifest(
   const signal = AbortSignal.any([o.signal, AbortSignal.timeout(o.timeoutMs)]);
   let res: Response;
   try {
-    res = await safeFetch(target.href, { headers, signal }, o.net, {
+    res = await (o.fetch ?? safeFetch)(target.href, { headers, signal }, o.net, {
       ...(o.lookup !== undefined && { lookup: o.lookup }),
       retry: o.retry ?? {},
     });
@@ -264,6 +269,7 @@ export async function fetchMarketplaceArchive(
     lookup?: LookupFn;
     retry?: { attempts?: number; backoffMs?: number };
     signal?: AbortSignal;
+    fetch?: KernelFetch;
   },
 ): Promise<{ bytes: Uint8Array; integrity: string }> {
   const failed = (m: string) => new ApiError("marketplace.fetch_failed", m);
@@ -275,7 +281,7 @@ export async function fetchMarketplaceArchive(
   const signal = o.signal ? AbortSignal.any([o.signal, timeout]) : timeout;
   let res: Response;
   try {
-    res = await safeFetch(new URL(archive.url).href, { signal }, o.net, {
+    res = await (o.fetch ?? safeFetch)(new URL(archive.url).href, { signal }, o.net, {
       ...(o.lookup !== undefined && { lookup: o.lookup }),
       retry: o.retry ?? {},
     });

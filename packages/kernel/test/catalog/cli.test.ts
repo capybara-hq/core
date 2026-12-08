@@ -326,6 +326,71 @@ describe("loadCliObjectStore", () => {
     }
   });
 
+  it("reuses the selected store's connections until close and releases an abandoned setup's", async () => {
+    let sockets = 0;
+    const server = createServer((_req, res) => res.end("stored object"));
+    server.on("connection", () => sockets++);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const open = () => new Promise<number>((r) => server.getConnections((_e, n) => r(n)));
+    const settled = async () => {
+      while ((await open()) > 0) await new Promise((r) => setImmediate(r));
+    };
+    try {
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const url = `${origin}/bucket/key`;
+      const name = "object-store-s3";
+      const permissions = {
+        permissions: {
+          net: {
+            privateEndpoints: [
+              { alias: "object-store", purpose: { en: "Reads objects", zh: "读取对象" } },
+            ],
+          },
+        },
+      };
+      const cliFor = async (fixture: Installed) => {
+        const cli = await cliOf([], [name], false, [fixture]);
+        cli.config.net.privateEndpoints = {
+          "object-store": { origin, pathPrefix: "/", plugins: [name], allowLoopback: true },
+        };
+        return cli;
+      };
+      // a setup that makes a request and then fails: its connections close with it
+      const failing = await installedStore(
+        name,
+        permissions,
+        `return ctx.net.fetch(${JSON.stringify(url)}).then((r) => r.text()).then(() => { throw new Error("setup failed"); });`,
+      );
+      const abandoned = await loadCliObjectStore(
+        await cliFor(failing),
+        log,
+        syncDir,
+        new AbortController().signal,
+      );
+      expect(abandoned.store).toBeUndefined();
+      expect(sockets).toBe(1);
+      await settled();
+      // the selected store: a multi-request command shares connections until the CLI closes
+      const working = await installedStore(
+        name,
+        permissions,
+        'ctx.provide("object-store@1", { probe: (url) => ctx.net.fetch(url) });',
+      );
+      const stop = new AbortController();
+      const { store } = await loadCliObjectStore(await cliFor(working), log, syncDir, stop.signal);
+      const probe = (store as unknown as { probe(url: string): Promise<Response> }).probe;
+      const before = sockets;
+      for (const _ of [1, 2, 3, 4]) expect(await (await probe(url)).text()).toBe("stored object");
+      expect(sockets - before).toBeLessThanOrEqual(2);
+      stop.abort();
+      await expect(probe(url)).rejects.toThrow();
+      await settled();
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it("refuses an unverified package even with a grant", async () => {
     const store = await installedStore("unsigned-store");
     store.desired.source = "file";

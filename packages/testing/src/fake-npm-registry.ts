@@ -32,6 +32,8 @@ export interface FakeNpmRegistry {
   authorizations: (string | undefined)[];
   /** The `accept` request header of each request (undefined when absent), as {@link requests}. */
   accepts: (string | undefined)[];
+  /** TCP connections accepted so far (connection reuse checks). */
+  readonly sockets: number;
   stop(): Promise<void>;
 }
 
@@ -214,6 +216,8 @@ export async function startFakeNpmRegistry(opts: {
     };
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(doc));
   });
+  let sockets = 0;
+  server.on("connection", () => sockets++);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
@@ -221,6 +225,9 @@ export async function startFakeNpmRegistry(opts: {
     requests,
     authorizations,
     accepts,
+    get sockets() {
+      return sockets;
+    },
     stop: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();

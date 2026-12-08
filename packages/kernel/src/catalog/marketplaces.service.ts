@@ -15,7 +15,7 @@ import {
   SDK_VERSION,
   SEMVER_VERSION_RE,
 } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, type OnModuleDestroy } from "@nestjs/common";
 import { sql } from "kysely";
 import semver from "semver";
 import { CLAUDE_PLUGIN_FILE, type ClaudeEntryOverlay } from "../claude-code/manifest.js";
@@ -38,6 +38,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, KEYRING } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { FetchOwners, type KernelFetch } from "../net/kernel-fetch-owner.js";
 import { KERNEL_VERSION } from "../version.js";
 import {
   expandGitUrl,
@@ -727,7 +728,10 @@ export async function loadMarketplaceEntry(
  * by every replica.
  */
 @Injectable()
-export class MarketplacesService {
+export class MarketplacesService implements OnModuleDestroy {
+  /** Operation owners of the running refreshes, closed when the service stops. */
+  private readonly transport = new FetchOwners();
+
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     /** The super admin lock (identity/super-admin.ts): joins the caller's transaction. */
@@ -738,6 +742,10 @@ export class MarketplacesService {
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
   ) {}
+
+  onModuleDestroy(): void {
+    this.transport.close();
+  }
 
   /** The kernel-schema handle of the current context (the transaction, else the pool). */
   private get db(): KernelSchemaDb {
@@ -1238,11 +1246,23 @@ export class MarketplacesService {
    * `marketplace.invalid` when some URL returned an invalid manifest, else `marketplace.fetch_failed`
    * (the message gives each URL's failure).
    */
-  async refresh(
+  refresh(
     id: string,
     signal: AbortSignal,
     actor?: string,
     opts: ActorOpts & { throwOnError?: boolean } = {},
+  ): Promise<MarketplaceView> {
+    // one owner per refresh: the manifest, Git, heads and icons share it under this
+    // marketplace's credential, and it closes when the refresh settles
+    return this.transport.run((fetch) => this.refreshWith(fetch, id, signal, actor, opts));
+  }
+
+  private async refreshWith(
+    fetch: KernelFetch,
+    id: string,
+    signal: AbortSignal,
+    actor: string | undefined,
+    opts: ActorOpts & { throwOnError?: boolean },
   ): Promise<MarketplaceView> {
     const config = this.config.get();
     const row = (await this.db
@@ -1271,7 +1291,7 @@ export class MarketplacesService {
     let outcome: RefreshOutcome;
     if (row.form === "git") {
       try {
-        outcome = await this.fetchGit(row, creds, signal);
+        outcome = await this.fetchGit(row, creds, signal, fetch);
       } catch (e) {
         if (!(e instanceof GitSourceError || e instanceof MarketplaceInvalidError)) throw e;
         if (e instanceof MarketplaceInvalidError) sawInvalid = true;
@@ -1295,6 +1315,7 @@ export class MarketplacesService {
           timeoutMs: MARKETPLACE_FETCH_TIMEOUT_MS,
           net: marketplaceNetPolicy(config),
           signal,
+          fetch,
         });
         outcome = r.status === "not_modified" ? "not_modified" : r;
         break;
@@ -1319,6 +1340,7 @@ export class MarketplacesService {
             outcome === "not_modified" ? undefined : outcome.manifest.plugins,
             { url: row.url, ...creds },
             signal,
+            fetch,
           );
     const lastError = status === "error" ? errors.join("\n").slice(0, MAX_ERROR_CHARS) : null;
 
@@ -1330,7 +1352,12 @@ export class MarketplacesService {
     if (outcome !== undefined) {
       // a failed icon never fails the refresh: the entry shows its initial
       try {
-        await this.syncIcons(row, outcome === "not_modified" ? undefined : outcome.icons, signal);
+        await this.syncIcons(
+          row,
+          outcome === "not_modified" ? undefined : outcome.icons,
+          signal,
+          fetch,
+        );
         // only now is the commit fully synced: a refresh at it may be not_modified from here on
         if (outcome !== "not_modified" && outcome.commit !== undefined) {
           await this.db
@@ -1381,6 +1408,7 @@ export class MarketplacesService {
     row: SourceRow,
     creds: MarketplaceCredentials,
     signal: AbortSignal,
+    fetch: KernelFetch,
   ): Promise<
     | {
         manifest: MarketplaceManifest;
@@ -1398,6 +1426,7 @@ export class MarketplacesService {
       net: marketplaceNetPolicy(config),
       maxBytes: config.packages.maxBytes,
       signal,
+      fetch,
       ...(creds.token !== undefined && {
         token: creds.token,
         tokenOrigin: new URL(row.url).origin,
@@ -1568,6 +1597,7 @@ export class MarketplacesService {
     fresh: MarketplaceEntry[] | undefined,
     m: { url: string } & MarketplaceCredentials,
     signal: AbortSignal,
+    fetch: KernelFetch,
   ): Promise<Map<string, { commit: string; tree: string | null }>> {
     const config = this.config.get();
     const listed =
@@ -1601,6 +1631,7 @@ export class MarketplacesService {
             net: marketplaceNetPolicy(config),
             maxBytes: config.packages.maxBytes,
             signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+            fetch,
             ...(m.token !== undefined && {
               token: m.token,
               tokenOrigin: new URL(m.url).origin,
@@ -1655,6 +1686,7 @@ export class MarketplacesService {
     row: SourceRow,
     fresh: Map<string, Uint8Array> | undefined,
     signal: AbortSignal,
+    fetch: KernelFetch,
   ): Promise<void> {
     const config = this.config.get();
     const entries = await this.db
@@ -1733,7 +1765,7 @@ export class MarketplacesService {
       Array.from({ length: Math.min(MARKETPLACE_ICON_CONCURRENCY, queue.length) }, async () => {
         for (let url = queue.shift(); url !== undefined; url = queue.shift()) {
           if (signal.aborted) return;
-          const r = await fetchMarketplaceIcon(url, { net, signal });
+          const r = await fetchMarketplaceIcon(url, { net, signal, fetch });
           if (typeof r === "string") {
             problems.push({ icon: url, problem: r });
             // an aborted refresh says nothing about the URL

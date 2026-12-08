@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { GIT_MARKETPLACE_USERNAME_DEFAULT, GIT_USERNAME_RE } from "@capybara-hq/plugin-sdk";
 import git, { type GitHttpRequest, type GitHttpResponse, type HttpClient } from "isomorphic-git";
+import type { KernelFetch } from "../net/kernel-fetch-owner.js";
 import { NetDeniedError, type NetPolicy } from "../net/public-address.js";
 import { describeFetchError, NetBodyTooLargeError, safeFetch } from "../net/safe-fetch.js";
 import {
@@ -77,6 +78,11 @@ export type GitOptions = {
   tempRoot?: string;
   /** Retry of transient failures (connection errors, HTTP 502 / 503 / 504); tests shorten it. */
   retry?: { attempts?: number; backoffMs?: number };
+  /**
+   * The operation's transport (connection reuse); default: one dispatcher per request. Its owner
+   * serves this operation's credential only.
+   */
+  fetch?: KernelFetch;
 };
 
 export type GitSourceErrorCode =
@@ -208,7 +214,7 @@ function startOp(loc: GitLocation, o: GitOptions): Op {
       if (auth !== undefined && o.tokenOrigin === target.origin) headers.authorization = auth;
       const method = req.method ?? "GET";
       const body = req.body === undefined ? undefined : await collect(req.body);
-      const res = await safeFetch(
+      const res = await (o.fetch ?? safeFetch)(
         target.href,
         { method, headers, ...(body !== undefined && { body }), signal },
         o.net,

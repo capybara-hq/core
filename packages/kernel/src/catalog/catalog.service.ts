@@ -4,7 +4,7 @@ import {
   marketplaceEntryVersion,
   type PluginManifest,
 } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, type OnModuleDestroy } from "@nestjs/common";
 import { sql } from "kysely";
 import type { TranslationReport } from "../claude-code/report.js";
 import type { KernelSchemaDb, SourceFormat } from "../db/kernel-schema.js";
@@ -26,6 +26,7 @@ import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { HintPublisher } from "../invalidation/audiences.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
+import { FetchOwners } from "../net/kernel-fetch-owner.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import type { OfficialPublisherProof } from "../packages/official-publisher.js";
 import { sameRepository } from "../packages/provenance.js";
@@ -344,7 +345,13 @@ export const CATALOG_LIST_MAX_LIMIT = 1000;
  * shared by every replica.
  */
 @Injectable()
-export class CatalogService {
+export class CatalogService implements OnModuleDestroy {
+  /**
+   * Archive downloads and publisher proofs (no credential, or the deployment's npm token); each
+   * Git read gets its own operation owner for its marketplace or import credential.
+   */
+  private readonly transport = new FetchOwners();
+
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     /** The super admin lock (identity/super-admin.ts): joins the caller's transaction. */
@@ -369,6 +376,10 @@ export class CatalogService {
     @Inject(ConnectorEgress) private readonly egress: ConnectorEgress,
   ) {}
 
+  onModuleDestroy(): void {
+    this.transport.close();
+  }
+
   /** The kernel-schema handle of the current context (the transaction, else the pool). */
   private get db(): KernelSchemaDb {
     return this.kdb.db;
@@ -385,6 +396,7 @@ export class CatalogService {
       timeoutMs: 120_000,
       net: marketplaceNetPolicy(config),
       ...(signal !== undefined && { signal }),
+      fetch: this.transport.fetch,
     });
   }
 
@@ -478,6 +490,7 @@ export class CatalogService {
             config,
             { name: src.npm.package, version: src.npm.version, integrity: got.integrity },
             opts.signal,
+            this.transport.fetch,
           );
           detail.publisherProof = publisherProof;
           provenance = { provenance: publisherProof };
@@ -690,10 +703,16 @@ export class CatalogService {
       ...(o.username !== undefined && { username: o.username }),
     };
     try {
-      const commit = await resolveGitCommit(loc, options);
-      const dir = normalGitPath(loc.path);
-      const read = await readGitTreeAndOids({ ...loc, commit }, { ...options, trees: () => [dir] });
-      return { commit, files: read.files, tree: read.trees.get(dir) };
+      // one owner per read: the resolve and the read share it under this read's credential
+      return await this.transport.run(async (fetch) => {
+        const commit = await resolveGitCommit(loc, { ...options, fetch });
+        const dir = normalGitPath(loc.path);
+        const read = await readGitTreeAndOids(
+          { ...loc, commit },
+          { ...options, fetch, trees: () => [dir] },
+        );
+        return { commit, files: read.files, tree: read.trees.get(dir) };
+      });
     } catch (e) {
       throw gitApiError(e, loc);
     }

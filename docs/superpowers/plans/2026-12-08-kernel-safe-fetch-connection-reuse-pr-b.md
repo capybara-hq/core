@@ -38,7 +38,8 @@ Optional `fetch?: KernelFetch` in `MarketplaceFetchOptions`, the archive and ico
 | `CatalogService.readGit` (marketplace Git entry, direct Git import) | operation owner per read (resolve + read share it) | the selected marketplace or import token |
 | `CatalogService` archive downloads and its publisher proof | service owner | none, or the deployment npm token |
 | `ExtensionInstalls` packument, tarball, provenance and attestation evidence | service owner | the deployment npm token, still sent only to the registry origin; an off-origin tarball gets no token |
-| `PluginImport`, `PlatformPluginUpdater`, `PublisherProofJob` publisher proof | operation owner around the call (its cache-busting attempts reuse) | deployment npm token |
+| `PublisherProofRecheckJob` publisher proofs | one operation owner per pass | deployment npm token |
+| `PluginImport`, `PlatformPluginUpdater` publisher proof | none: one attestation request per operation, nothing to reuse | deployment npm token |
 | `resolveBootstrapPackages` | one lazily created npm owner for the batch; one lazily created owner per marketplace for Git entries; all closed in `finally` | npm token; each marketplace's own token. Offline entries create no owner and make no request |
 | `openCatalogCli` | its Nest services' owners close with `app.close()`; the object-store `ctx.net` uses `reuseConnections` with one stop signal per selected revision, aborted when setup fails or yields no store and on `close()` | the selected revision's reviewed alias |
 
@@ -69,3 +70,21 @@ keep their paths.
   multi-request CLI command plus a failed setup. The PR lists sockets by owner before and after.
 - Local: these focused tests and `pnpm verify --fast`; CI (including isolation-load) is the gate.
   Kernel and image changesets.
+
+## 6. As built
+
+- An owner allows four HTTP/1.1 connections per origin. A request sent as the previous body ends
+  can open the second one before undici returns the first to the pool, so a sequential operation
+  uses at most two sockets per origin, however many requests it makes (measured below).
+- `verifyPersonalDestination` also raises `ConnectorDisabled`: for a personal OAuth credential the
+  disabled race surfaced there first, as `oauth.audience_mismatch`.
+
+| Path (same local fixtures) | Requests | Sockets before | Sockets after |
+| --- | --- | --- | --- |
+| `ExtensionInstalls`: 2 packuments + 2 tarballs + 1 attestations | 5 | 5 | 2 |
+| `CatalogService`: 3 archives on one origin | 3 | 3 | 2 |
+| npm library: 2 x (packument + tarball + attestations) | 6 | 6 | 2 |
+| Git source: resolve + read | 3 | 3 | 1 |
+| Marketplace icons: 4 on one host | 4 | 4 | 2 |
+| Bootstrap: 2 npm entries (packument + tarball each) | 4 | 4 | 2 |
+| CLI object store: 4 probes | 4 | 4 | at most 2 |
