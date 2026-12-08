@@ -49,8 +49,9 @@ beforeAll(async () => {
   const db = kernelDb(raw);
   creds = credentialsFor(db, ring, log);
   await seedCredentialActors(db, ORG, ["u1", "u2", "u9"]);
-  await seedCredentialConnector(db, ORG, "app_p", { type: "bearer", ownership: "personal" });
-  await seedCredentialConnector(db, ORG, "app_nothing", { type: "bearer", ownership: "personal" });
+  for (const id of ["app_p", "app_nothing", "app_c", "app_s2"]) {
+    await seedCredentialConnector(db, ORG, id, { type: "bearer", ownership: "personal" });
+  }
 });
 afterAll(async () => {
   await raw.destroy();

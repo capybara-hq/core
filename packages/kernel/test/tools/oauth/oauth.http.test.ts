@@ -21,7 +21,7 @@ import {
   withOrgScope,
 } from "../../../src/infra/database/org-scope.js";
 import { createLogger } from "../../../src/log.js";
-import { Credentials } from "../../../src/tools/credentials.js";
+import { type ConnectorAuth, Credentials } from "../../../src/tools/credentials.js";
 import { ToolRegistry } from "../../../src/tools/registry.js";
 import { truncateTables } from "../../helpers/db.js";
 import { onlyBuiltins } from "../../helpers/disabled-tools.js";
@@ -578,12 +578,13 @@ describe("刷新", () => {
     const provider = k.app.get(ToolRegistry).findConnector("fake");
     const instance = k.app.get(ExtensionRegistry).current("fake-connector");
     if (!provider || !instance) throw new Error("Expected the serving test connector");
-    const auth = {
-      type: "oauth_code",
-      ownership: "personal",
-      discovery: "mcp",
-      client: "dcr",
-    } as const;
+    const saved = await db
+      .selectFrom("connectors")
+      .select(["auth", "endpoint"])
+      .where("id", "=", app.id)
+      .where("org_id", "=", orgId)
+      .executeTakeFirstOrThrow();
+    const auth = saved.auth as ConnectorAuth;
     await withOrgScope(orgId, () =>
       credentials.setOAuthTokens(
         orgId,
@@ -611,7 +612,7 @@ describe("刷新", () => {
           credentials.injection(orgId, app.id, auth, "not-a-member", {
             operation: "tool",
             connector: provider,
-            endpoint: { url: mcp.url },
+            endpoint: saved.endpoint,
           }),
         ).rejects.toMatchObject({ code: "forbidden" });
         grant.mockResolvedValue(false);
@@ -619,7 +620,7 @@ describe("刷新", () => {
           credentials.injection(orgId, app.id, auth, ownerId, {
             operation: "tool",
             connector: provider,
-            endpoint: { url: mcp.url },
+            endpoint: saved.endpoint,
           }),
         ).rejects.toMatchObject({ code: "forbidden" });
       });
