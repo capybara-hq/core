@@ -279,8 +279,10 @@ export function createChildSession(
       get deviceAccess() {
         return noGroup();
       },
-      get secrets() {
-        return noGroup();
+      secrets: {
+        reference: (name, use) => broker("secrets", "reference", [name, use]),
+        get: (orgId, name) => broker("secrets", "get", [orgId, name]),
+        set: (orgId, name, value) => broker("secrets", "set", [orgId, name, value]),
       },
       log: { info: logFor("info"), warn: logFor("warn"), error: logFor("error") },
       kv: {
