@@ -56,6 +56,7 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
   readonly waiting: Admission[] = [];
   private readonly waitingByPrincipal = new Map<string, number>();
   private readonly unaryByPrincipal = new Map<string, number>();
+  private readonly dominantPrincipals = new Set<string>();
   lowSince: number | undefined;
   crashedAt: number | undefined;
   demand: ServingDemand | undefined;
@@ -85,6 +86,7 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
     if (work === "unary") {
       changeCount(slot.unaryByPrincipal, principal, delta);
       changeCount(this.unaryByPrincipal, principal, delta);
+      if (!this.unaryByPrincipal.has(principal)) this.dominantPrincipals.delete(principal);
     }
   }
 
@@ -104,7 +106,12 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
     const contested =
       work === "unary" &&
       this.waitingByPrincipal.size > Number(this.waitingByPrincipal.has(principal));
-    const dominant = work === "unary" && (this.unaryByPrincipal.get(principal) ?? 0) + 1 >= cap;
+    const running = this.unaryByPrincipal.get(principal) ?? 0;
+    const demand = running + Math.max(1, this.waitingByPrincipal.get(principal) ?? 0);
+    // Keep a dominant burst together through brief drops in concurrency. Retain the
+    // affinity only while that principal has unary reservations in this group.
+    if (work === "unary" && running > 0 && demand >= cap) this.dominantPrincipals.add(principal);
+    const dominant = work === "unary" && this.dominantPrincipals.has(principal);
     let preferred: Slot | undefined;
     let affinity = 0;
     let lowest = Infinity;
