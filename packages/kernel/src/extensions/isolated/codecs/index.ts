@@ -30,7 +30,13 @@ export class CodecRegistry {
   private readonly codecs = new Map<ExtensionPointRef, ExtensionCodec>();
 
   register({ point, methods }: ExtensionCodec): void {
-    const { name, major } = parseExtensionPoint(point);
+    let parsed: ReturnType<typeof parseExtensionPoint>;
+    try {
+      parsed = parseExtensionPoint(point);
+    } catch {
+      throw new IsolatedRpcError("invalid");
+    }
+    const { name, major } = parsed;
     if (
       point !== `${name}@${major}` ||
       !Object.hasOwn(EXTENSION_POINTS, name) ||
@@ -74,7 +80,11 @@ type Reference<Handle, Callback> = { expiresAt: number } & (
   | { kind: "callback"; value: Callback }
 );
 
-/** One live invocation selected by the trusted lane context on the serving replica. */
+/**
+ * One live invocation selected by the trusted lane context on the serving replica.
+ * The adapter constructs it before admission and queueing because the method limit starts at
+ * construction. For reference lookup and release, use the requester's trusted lane scope.
+ */
 export class CodecInvocation<Handle, Callback> {
   readonly scope: CodecScope;
   readonly deadline: number;
@@ -161,22 +171,28 @@ export class CodecInvocation<Handle, Callback> {
     return this.issue({ kind: "callback", value, expiresAt }) as CodecCallbackId;
   }
 
-  resolveHandle(id: string): Handle | undefined {
-    const entry = this.lookup(id);
+  resolveHandle(id: string, requester: CodecScope): Handle | undefined {
+    const entry = this.lookup(id, requester);
     return entry?.kind === "handle" ? entry.value : undefined;
   }
 
-  resolveCallback(id: string): Callback | undefined {
-    const entry = this.lookup(id);
+  resolveCallback(id: string, requester: CodecScope): Callback | undefined {
+    const entry = this.lookup(id, requester);
     return entry?.kind === "callback" ? entry.value : undefined;
   }
 
-  releaseHandle(id: string): boolean {
-    return this.lookup(id)?.kind === "handle" && this.references.delete(id);
+  releaseHandle(id: string, requester: CodecScope): boolean {
+    return this.lookup(id, requester)?.kind === "handle" && this.references.delete(id);
   }
 
-  releaseCallback(id: string): boolean {
-    return this.lookup(id)?.kind === "callback" && this.references.delete(id);
+  releaseCallback(id: string, requester: CodecScope): boolean {
+    return this.lookup(id, requester)?.kind === "callback" && this.references.delete(id);
+  }
+
+  /** Release invocation resources after the adapter's final run settles successfully. */
+  complete(): void {
+    this.checkActive(this.now());
+    this.end("closed");
   }
 
   close(): void {
@@ -185,7 +201,7 @@ export class CodecInvocation<Handle, Callback> {
 
   private readonly cancel = () => this.close();
 
-  private end(code: "deadline" | "cancelled"): void {
+  private end(code: "deadline" | "cancelled" | "closed"): void {
     if (this.signal.aborted) return;
     clearTimeout(this.timer);
     this.parent?.removeEventListener("abort", this.cancel);
@@ -216,7 +232,18 @@ export class CodecInvocation<Handle, Callback> {
     if (now >= this.deadline) this.end("deadline");
   }
 
-  private lookup(id: string): Reference<Handle, Callback> | undefined {
+  private lookup(id: string, requester: CodecScope): Reference<Handle, Callback> | undefined {
+    const { invocation, lane, role, revision, orgId } = this.scope;
+    if (
+      requester.invocation !== invocation ||
+      requester.lane !== lane ||
+      requester.role !== role ||
+      requester.revision !== revision ||
+      requester.orgId !== orgId
+    ) {
+      return undefined;
+    }
+
     const now = this.now();
     this.checkActive(now);
     if (this.signal.aborted) return;

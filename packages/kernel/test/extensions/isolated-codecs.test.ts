@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { getEventListeners } from "node:events";
+import type { ExtensionPointRef } from "@capybara-hq/plugin-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CODEC_CONTROL_BYTES,
@@ -16,6 +17,7 @@ import {
 import {
   decodeFrame,
   HEADER_BYTES,
+  IsolatedRpcError,
   RpcByteChunk,
   type RpcFrame,
   readFrameHeader,
@@ -55,7 +57,13 @@ describe("isolated codec registry", () => {
     method.maxTimeoutMs = 200;
     expect(registry.get("model-provider@2")?.methods.stream).toEqual({ maxTimeoutMs: 100 });
     expect(registry.get("model-provider@1")).toBeUndefined();
-    expect(() => registry.register({ point: "model-provider@1", methods: {} })).toThrow();
+    expect(() => registry.register({ point: "model-provider@1", methods: {} })).toThrow(
+      IsolatedRpcError,
+    );
+    const malformed = "private invalid point" as ExtensionPointRef;
+    expect(() => registry.register({ point: malformed, methods: {} })).toThrow(
+      new IsolatedRpcError("invalid"),
+    );
     expect(() => registry.register({ point: "model-provider@2", methods: {} })).toThrow();
     expect(() =>
       registry.register({ point: "channel@1", methods: { connect: { maxTimeoutMs: Infinity } } }),
@@ -141,14 +149,14 @@ describe("isolated codec invocation", () => {
     owned.close();
   });
 
-  it("resolves each ID only in its issuing invocation and kind", () => {
+  it("refuses lookup and release in the same table for a mismatched requester scope", () => {
     const owned = invocation();
     const handle = owned.issueHandle("resource");
     const callback = owned.issueCallback("handler");
-    expect(owned.resolveHandle(handle)).toBe("resource");
-    expect(owned.resolveCallback(callback)).toBe("handler");
-    expect(owned.resolveHandle(callback)).toBeUndefined();
-    expect(owned.resolveCallback(handle)).toBeUndefined();
+    expect(owned.resolveHandle(handle, scope)).toBe("resource");
+    expect(owned.resolveCallback(callback, scope)).toBe("handler");
+    expect(owned.resolveHandle(callback, scope)).toBeUndefined();
+    expect(owned.resolveCallback(handle, scope)).toBeUndefined();
     for (const otherScope of [
       { ...scope, invocation: "other" },
       { ...scope, lane: "other" },
@@ -156,12 +164,16 @@ describe("isolated codec invocation", () => {
       { ...scope, revision: "other" },
       { ...scope, orgId: "other" },
     ]) {
-      const other = invocation({}, otherScope);
-      expect(other.resolveHandle(handle)).toBeUndefined();
-      expect(other.resolveCallback(callback)).toBeUndefined();
-      other.close();
+      expect(owned.resolveHandle(handle, otherScope)).toBeUndefined();
+      expect(owned.resolveCallback(callback, otherScope)).toBeUndefined();
+      expect(owned.releaseHandle(handle, otherScope)).toBe(false);
+      expect(owned.releaseCallback(callback, otherScope)).toBe(false);
     }
-    owned.close();
+    expect(owned.resolveHandle(handle, { ...scope })).toBe("resource");
+    expect(owned.resolveCallback(callback, { ...scope })).toBe("handler");
+    expect(owned.releaseHandle(handle, scope)).toBe(true);
+    expect(owned.releaseCallback(callback, scope)).toBe(true);
+    owned.complete();
   });
 
   it("expires and releases references under the invocation and reference deadlines", async () => {
@@ -170,43 +182,48 @@ describe("isolated codec invocation", () => {
     const long = owned.issueHandle("long", performance.now() + 10_000);
     expect(() => owned.issueCallback("over budget")).toThrow("budget exhausted");
     await vi.advanceTimersByTimeAsync(10);
-    expect(owned.resolveHandle(short)).toBeUndefined();
+    expect(owned.resolveHandle(short, scope)).toBeUndefined();
     const callback = owned.issueCallback("handler");
-    expect(owned.releaseCallback(callback)).toBe(true);
-    expect(owned.resolveCallback(callback)).toBeUndefined();
-    expect(owned.resolveHandle(long)).toBe("long");
+    expect(owned.releaseCallback(callback, scope)).toBe(true);
+    expect(owned.resolveCallback(callback, scope)).toBeUndefined();
+    expect(owned.resolveHandle(long, scope)).toBe("long");
     await vi.advanceTimersByTimeAsync(90);
-    expect(owned.resolveHandle(long)).toBeUndefined();
+    expect(owned.resolveHandle(long, scope)).toBeUndefined();
     expect(owned.referenceCount).toBe(0);
     expect(owned.signal.reason).toMatchObject({ code: "deadline" });
   });
 
-  it("keeps the smaller deadline, spends queue time and rejects late results", async () => {
-    const parent = invocation();
-    const method = invocation({ maxTimeoutMs: 50 });
-    expect(parent.remainingMs()).toBe(100);
-    expect(method.remainingMs()).toBe(50);
-    await vi.advanceTimersByTimeAsync(25);
-    expect(parent.remainingMs()).toBe(75);
-    expect(method.remainingMs()).toBe(25);
-    let release!: (value: string) => void;
-    const reply = new Promise<string>((resolve) => {
-      release = resolve;
-    });
-    const run = method.run((signal) => {
-      expect(signal).toBe(method.signal);
-      return reply;
-    });
-    const checked = expect(run).rejects.toMatchObject({ code: "deadline" });
-    await vi.advanceTimersByTimeAsync(25);
-    await checked;
-    release("late");
-    expect(() => method.remainingMs()).toThrow("deadline exceeded");
-    const dispatch = vi.fn();
-    await expect(method.run(dispatch)).rejects.toMatchObject({ code: "deadline" });
-    expect(dispatch).not.toHaveBeenCalled();
-    parent.close();
-  });
+  it.each([
+    { parentMs: 100, methodMs: 50 },
+    { parentMs: 50, methodMs: 100 },
+  ])(
+    "spends the same invocation's queue time before dispatch ($parentMs/$methodMs ms)",
+    async ({ parentMs, methodMs }) => {
+      const owned = invocation({
+        parentDeadline: performance.now() + parentMs,
+        maxTimeoutMs: methodMs,
+      });
+      expect(owned.remainingMs()).toBe(50);
+      await vi.advanceTimersByTimeAsync(25);
+      let release!: (value: string) => void;
+      const reply = new Promise<string>((resolve) => {
+        release = resolve;
+      });
+      const dispatch = vi.fn((signal: AbortSignal) => {
+        expect(signal).toBe(owned.signal);
+        expect(owned.remainingMs()).toBe(25);
+        return reply;
+      });
+      const run = owned.run(dispatch);
+      const checked = expect(run).rejects.toMatchObject({ code: "deadline" });
+      await vi.advanceTimersByTimeAsync(25);
+      await checked;
+      release("late");
+      expect(() => owned.remainingMs()).toThrow("deadline exceeded");
+      await expect(owned.run(dispatch)).rejects.toMatchObject({ code: "deadline" });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("rejects a result past the monotonic deadline before the timer runs", async () => {
     let now = 1;
@@ -227,7 +244,7 @@ describe("isolated codec invocation", () => {
     const pending = owned.run(() => new Promise(() => {}));
     parent.abort(new Error("private reason"));
     await expect(pending).rejects.toThrow(/^Isolated RPC call cancelled$/);
-    expect(owned.resolveHandle(handle)).toBeUndefined();
+    expect(owned.resolveHandle(handle, scope)).toBeUndefined();
     expect(owned.referenceCount).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -241,10 +258,17 @@ describe("isolated codec invocation", () => {
       return { owned, parent };
     });
     expect(vi.getTimerCount()).toBe(1_000);
-    for (const [index, { owned, parent }] of invocations.entries()) {
-      if (index % 3 === 0) owned.close();
-      if (index % 3 === 1) parent.abort();
-    }
+    await Promise.all(
+      invocations.map(async ({ owned, parent }, index) => {
+        if (index % 3 === 0) {
+          await expect(owned.run(async () => "success")).resolves.toBe("success");
+          expect(getEventListeners(owned.signal, "abort")).toHaveLength(0);
+          owned.complete();
+          expect(owned.signal.reason).toMatchObject({ code: "closed" });
+        }
+        if (index % 3 === 1) parent.abort();
+      }),
+    );
     expect(vi.getTimerCount()).toBe(333);
     await vi.advanceTimersByTimeAsync(100);
     expect(vi.getTimerCount()).toBe(0);
