@@ -4450,6 +4450,13 @@ export class ExtensionHost {
       };
       const failure = (err: unknown) => {
         if (this.closed) throw err;
+        if (err instanceof StagedReloadInterrupted) {
+          this.log.info("Staged plugin reload interrupted after a deployment config change", {
+            plugin,
+            changed,
+          });
+          return "reload_interrupted" as const;
+        }
         this.log.error("plugin reload after a deployment config change failed", {
           plugin,
           changed,
