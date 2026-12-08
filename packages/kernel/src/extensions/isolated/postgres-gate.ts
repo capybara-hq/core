@@ -11,7 +11,7 @@ import { chmod, lstat, realpath, rm } from "node:fs/promises";
 import { createConnection, createServer, type Socket } from "node:net";
 import { basename, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
-import { ISOLATED_PG_POOL_LIFETIME_SECONDS } from "./postgres-lifetime.js";
+import { ISOLATED_CALL_TIMEOUT_MS, ISOLATED_PG_POOL_LIFETIME_SECONDS } from "./lane-limits.js";
 
 const pbkdf2 = promisify(pbkdf2Callback);
 
@@ -20,9 +20,8 @@ const MAX_CONNECTIONS = 2;
 /** From accepting the child's connection to relaying: its startup, its token and the upstream login. */
 const AUTH_MS = 5_000;
 const IDLE_MS = 15_000;
-// The pool stops reusing an aged client. The gate still closes a peer that never drains.
-const MAX_DRAIN_MS = 60_000;
-const MAX_AGE_MS = AUTH_MS + ISOLATED_PG_POOL_LIFETIME_SECONDS * 1_000 + MAX_DRAIN_MS;
+// Allow one full invocation to finish if it started just before pool retirement.
+const MAX_AGE_MS = AUTH_MS + ISOLATED_PG_POOL_LIFETIME_SECONDS * 1_000 + ISOLATED_CALL_TIMEOUT_MS;
 const CANCEL_MS = 1_000;
 const POSTGRES_VERSION = 196608;
 /** Gate tokens: unused ones expire, and a lane holds only a few at a time. */
@@ -740,7 +739,8 @@ export async function startPostgresGate(options: PostgresGateOptions): Promise<P
     }
     // A pooled client can reconnect after its predecessor closed locally but before the gate
     // has finished cancelling that backend. Park a bounded number of sockets without opening
-    // any upstream connection until a slot is released.
+    // any upstream connection until a slot is released. Paused sockets are unread until then
+    // and go through the same startup and authentication checks when admitted.
     const drop = () => {
       remove();
       client.destroy();

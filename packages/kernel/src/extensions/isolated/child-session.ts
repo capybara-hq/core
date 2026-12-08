@@ -43,7 +43,7 @@ import {
 import { ChildRegistrationLedger } from "./child-registration.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
 import { readPreview } from "./codecs/file-preview.js";
-import { ISOLATED_PG_POOL_LIFETIME_SECONDS } from "./postgres-lifetime.js";
+import { ISOLATED_PG_POOL_LIFETIME_SECONDS } from "./lane-limits.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 
 type Invocation = {

@@ -7,9 +7,10 @@ import {
   ISOLATED_CONFIG_BYTES,
   ISOLATED_CONFIG_VERSIONS,
 } from "./child-protocol.js";
+import { ISOLATED_CALL_TIMEOUT_MS } from "./lane-limits.js";
 import { IsolatedRpcError, type IsolatedRpcPeer } from "./rpc.js";
 
-export const ISOLATED_CALL_TIMEOUT_MS = 60_000;
+export { ISOLATED_CALL_TIMEOUT_MS } from "./lane-limits.js";
 
 export function remainingCallMs(deadlineAt: number): number {
   const remaining = Math.floor(deadlineAt - performance.now());

@@ -222,6 +222,7 @@ export class RotatingExtensionPool implements ExtensionDbPoolControl {
       this.tracked = true;
       this.untrack = this.credentials?.track?.(this);
     }
+    // Keep the caller scope through the initial checkout and its credential-recovery retry.
     const finishCheckout = this.trackCheckout?.();
     try {
       return await this.checkout();
