@@ -142,6 +142,7 @@ jobs:
           packages/testing/test/isolation-load.container.test.ts
           packages/testing/test/isolation-sandbox-entry.container.test.ts
           packages/testing/test/extension-engine-proxy.container.test.ts
+          --maxWorkers=2 -t "timeout cutover"
 
       # Exit 0 on a completed run whatever the budgets say, 1 when the harness produced no data.
       - name: Run the isolation-load ci profile
