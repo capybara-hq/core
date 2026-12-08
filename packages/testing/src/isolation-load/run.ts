@@ -347,6 +347,15 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             traffic.map((visit) => JSON.stringify(visit)).join("\n"),
           );
         }
+        // Raw cgroup counters, so lane CPU can be recomputed over any interval from the artifact.
+        if (measured.laneCpu?.length) {
+          await writeFile(
+            join(options.outDir, `lane-cpu-${kind}.jsonl`),
+            measured.laneCpu
+              .map(({ diagnostics: _pressure, ...counters }) => JSON.stringify(counters))
+              .join("\n"),
+          );
+        }
         await writeFile(
           join(options.outDir, `samples-${kind}.jsonl`),
           samples.map((sample) => JSON.stringify(sample)).join("\n"),

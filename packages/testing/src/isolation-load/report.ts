@@ -14,6 +14,7 @@ import { summarizeLaneCpu } from "./lane-cpu.js";
 import type { OfferedLoad } from "./load-model.js";
 import { STAGE_LABELS, summarizeMemberStages } from "./member-stages.js";
 import type { MonitorResult } from "./monitor.js";
+import { checkPlacement, laneReadyTimes } from "./placement.js";
 import type { ProcessReport } from "./process-metrics.js";
 import type { Budgets } from "./profile.js";
 import {
@@ -100,6 +101,8 @@ export interface ArmReport {
   laneCpu?: ReturnType<typeof summarizeLaneCpu>;
   runnerCpu?: RunnerCpu;
   admissionDiagnostics?: ReturnType<typeof summarizeAdmission>;
+  /** Plan task 2.2g's acceptance: member time inside its lane and the member lanes' pressure. */
+  placement?: ReturnType<typeof checkPlacement>;
 }
 
 /** Isolated minus in-process, percentile by percentile. */
@@ -214,6 +217,10 @@ export function armReport(
         )
       : null;
   const { host: _snapshots, laneCpu, diagnostics: _diagnostics, ...resources } = monitor;
+  const lanes =
+    laneCpu && driven.heavyStartedAt !== undefined
+      ? summarizeLaneCpu(laneCpu, driven.window, driven.heavyStartedAt, laneReadyTimes(samples))
+      : undefined;
   return {
     kind,
     replicas,
@@ -275,10 +282,9 @@ export function armReport(
     ...(host && { host }),
     ...(driven.runnerCpu && { runnerCpu: driven.runnerCpu }),
     ...(kind === "isolated" && { admissionDiagnostics: summarizeAdmission(measured, driven) }),
-    ...(laneCpu &&
-      driven.heavyStartedAt !== undefined && {
-        laneCpu: summarizeLaneCpu(laneCpu, driven.window, driven.heavyStartedAt),
-      }),
+    ...(lanes && { laneCpu: lanes }),
+    ...(kind === "isolated" &&
+      driven.heavyStartedAt !== undefined && { placement: checkPlacement(samples, lanes) }),
     memberStages: summarizeMemberStages(samples, replicas),
     resources,
   };
@@ -666,6 +672,43 @@ function renderHeavyDiagnostics(
   );
 }
 
+function renderPlacement(lines: string[], placement: NonNullable<ArmReport["placement"]>) {
+  const verdict = (pass: boolean | null) => (pass === null ? "no data" : pass ? "PASS" : "MISS");
+  const percent = (value: number | null | undefined) =>
+    value == null ? "n/a" : `${(value * 100).toFixed(1)}%`;
+  const { limits } = placement;
+  lines.push(
+    "",
+    "## Lane placement acceptance (plan 2.2g)",
+    "",
+    `Overall: ${verdict(placement.pass)}. Member time inside its lane is the child handler minus the brokered kv, SQL and net spans (needs diagnostics).`,
+    "",
+    "| Replica | Heavy | In-lane p95 baseline | In-lane p95 heavy | Limit | Result | Handler p95 rise |",
+    "| ---: | --- | ---: | ---: | ---: | --- | ---: |",
+  );
+  for (const row of placement.inLane) {
+    lines.push(
+      `| ${row.replica} | ${row.heavy ? "yes" : "no"} | ${ms(row.baselineMs)} | ${ms(row.heavyMs)} | ${ms(row.limitMs)} | ${row.heavy ? verdict(row.pass) : `${verdict(row.pass)} (reference)`} | ${percent(row.handlerRise)} |`,
+    );
+  }
+  lines.push(
+    "",
+    `Lanes serving warm connector calls in the heavy phase. Lanes with members must stay at or below ${percent(limits.laneThrottled)} throttled periods and ${percent(limits.laneCpuOfQuota)} CPU of quota, judged after the lane was ready (its first handler start); the whole phase is a reference.`,
+    "",
+    "| Lane | Replicas | Heavy calls | Member calls | Ready | CPU / quota after ready | Throttled after ready | CPU / quota whole phase | Throttled whole phase | Result |",
+    "| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- |",
+  );
+  for (const lane of placement.lanes) {
+    lines.push(
+      `| ${lane.laneId.slice(0, 8)} | ${lane.replicas.join(", ")} | ${lane.heavyCalls} | ${lane.memberCalls} | ${lane.readyAt ?? "n/a"} | ${percent(lane.afterReady?.cpuOfQuota)} | ${percent(lane.afterReady?.throttledFraction)} | ${percent(lane.wholePhase?.cpuOfQuota)} | ${percent(lane.wholePhase?.throttledFraction)} | ${lane.memberCalls === 0 ? "not judged" : verdict(lane.pass)} |`,
+    );
+  }
+  lines.push(
+    "",
+    `Report item: loaded replica's member handler p95 rise minus the unloaded replica's: ${placement.replicaDifference === null ? "n/a" : `${(placement.replicaDifference * 100).toFixed(1)} pp`}.`,
+  );
+}
+
 function renderFairness(
   lines: string[],
   checks: NonNullable<IsolationLoadReport["fairnessChecks"]>,
@@ -821,6 +864,7 @@ export function renderMarkdown(report: IsolationLoadReport): string {
     );
   }
   if (report.fairnessChecks) renderFairness(lines, report.fairnessChecks);
+  if (report.arms.isolated?.placement) renderPlacement(lines, report.arms.isolated.placement);
   renderHeavyDiagnostics(lines, control, isolated);
   lines.push(
     "",

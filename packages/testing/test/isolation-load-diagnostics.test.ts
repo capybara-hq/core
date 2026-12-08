@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { Sample } from "../src/isolation-load/driver.js";
+import { type LaneCpuSample, summarizeLaneCpu } from "../src/isolation-load/lane-cpu.js";
 import {
   callResiduals,
   joinMcpTraffic,
   summarizeMemberStages,
 } from "../src/isolation-load/member-stages.js";
+import { checkPlacement, laneReadyTimes } from "../src/isolation-load/placement.js";
 import {
   parseCpuPressure,
   parseSchedulerWait,
@@ -147,5 +149,136 @@ describe("isolation load call stages", () => {
       upstreamResidualMs: { p95: 3 },
       requests: { count: 1, p95: 1 },
     });
+  });
+});
+
+describe("isolation load lane placement acceptance", () => {
+  const timing = (laneId: string): NonNullable<Sample["timing"]> => ({
+    preflightMs: 0,
+    fairQueueMs: 0,
+    laneAdmissionMs: 0,
+    requestTransportMs: 0,
+    childMs: 0,
+    responseTransportMs: 0,
+    principalReserved: 1,
+    laneReserved: 1,
+    laneSlots: 16,
+    readySlots: 16,
+    configuredSlots: 128,
+    laneId,
+  });
+  const call = (
+    phase: Sample["phase"],
+    principal: Sample["principal"],
+    replica: number,
+    laneId: string,
+    issuedAt: number,
+    handlerMs: number,
+    brokeredMs: number,
+  ): Sample => ({
+    arm: "isolated",
+    phase,
+    workload: "connector",
+    principal,
+    member: 1,
+    replica,
+    kind: "warm",
+    ok: true,
+    issuedAt,
+    endedAt: issuedAt + handlerMs,
+    latencyMs: handlerMs,
+    handlerMs,
+    dispatchMs: 2,
+    connectorTiming: { kvMs: brokeredMs, sqlMs: 0, upstreamMs: 0 },
+    timing: timing(laneId),
+  });
+  // The lane's cgroup counters: cumulative usage (µs), periods and throttled periods per second.
+  const cpu = (
+    laneId: string,
+    rows: [at: number, usage: number, periods: number, throttled: number][],
+  ) =>
+    rows.map(
+      ([at, usageUsec, periods, throttledPeriods]): LaneCpuSample => ({
+        laneId,
+        at,
+        quota: "50000 100000",
+        usageUsec,
+        periods,
+        throttledPeriods,
+        throttledUsec: 0,
+      }),
+    );
+
+  it("judges a lane started under load only after it was ready and keeps the whole phase", () => {
+    const window = { start: 0, end: 11_000 };
+    const heavyStartedAt = 4_000;
+    // "fresh" starts in the heavy phase: its first second is a throttled start-up burst.
+    const fresh = cpu("fresh", [
+      [5_000, 0, 0, 0],
+      [6_000, 500_000, 10, 8],
+      [7_000, 520_000, 20, 8],
+      [10_000, 580_000, 50, 8],
+    ]);
+    const home = cpu("home", [
+      [1_000, 0, 0, 0],
+      [4_000, 30_000, 30, 0],
+      [10_000, 2_130_000, 90, 6],
+    ]);
+    const samples = [
+      call("steady-a", "member", 0, "home", 1_000, 10, 9.9),
+      call("steady-a", "member", 1, "other", 1_000, 10, 9.9),
+      call("steady-b", "heavy", 0, "home", 4_500, 20, 19.9),
+      call("steady-b", "member", 0, "fresh", 5_998, 30, 29.9),
+      call("steady-b", "member", 1, "other", 6_000, 12, 11.9),
+    ];
+    const ready = laneReadyTimes(samples);
+    expect(ready.get("fresh")).toBe(6_000);
+    const lanes = summarizeLaneCpu([...fresh, ...home], window, heavyStartedAt, ready);
+    const freshLane = lanes.find((lane) => lane.laneId === "fresh");
+    expect(freshLane?.heavy?.throttledFraction).toBeCloseTo(8 / 50);
+    expect(freshLane?.heavyAfterReady?.throttledFraction).toBe(0);
+    expect(freshLane?.heavyAfterReady?.meanCores).toBeCloseTo(0.02);
+
+    const placement = checkPlacement(samples, lanes);
+    expect(placement.lanes.map(({ laneId, pass }) => [laneId, pass])).toEqual([
+      ["home", null],
+      ["fresh", true],
+      ["other", null],
+    ]);
+    expect(placement.lanes[1]?.wholePhase?.throttledFraction).toBeCloseTo(8 / 50);
+    // The member's in-lane time is 0.1 ms in both phases; its handler tripled on replica 0.
+    expect(placement.inLane[0]).toMatchObject({ replica: 0, heavy: true, pass: true });
+    expect(placement.inLane[0]?.handlerRise).toBeCloseTo(2);
+    expect(placement.replicaDifference).toBeCloseTo(2 - 0.2);
+    expect(placement.pass).toBe(true);
+  });
+
+  it("fails a member lane under pressure after it was ready and a member's in-lane rise", () => {
+    const lanes = summarizeLaneCpu(
+      cpu("shared", [
+        [1_000, 0, 0, 0],
+        [4_000, 30_000, 30, 0],
+        [10_000, 2_130_000, 90, 6],
+      ]),
+      { start: 0, end: 11_000 },
+      4_000,
+      new Map([["shared", 1_000]]),
+    );
+    const samples = [
+      call("steady-a", "member", 0, "shared", 1_000, 10, 9),
+      call("steady-b", "heavy", 0, "shared", 4_500, 20, 19.9),
+      call("steady-b", "member", 0, "shared", 5_000, 14, 10),
+    ];
+    const placement = checkPlacement(samples, lanes);
+    // 2.1 cores-seconds over 6 s on a 0.5-core quota is 70%; 6 of 60 periods were throttled.
+    expect(placement.lanes[0]?.afterReady?.cpuOfQuota).toBeCloseTo(0.7);
+    expect(placement.lanes[0]?.pass).toBe(false);
+    expect(placement.inLane[0]).toMatchObject({
+      baselineMs: 1,
+      heavyMs: 4,
+      limitMs: 2,
+      pass: false,
+    });
+    expect(placement.pass).toBe(false);
   });
 });
