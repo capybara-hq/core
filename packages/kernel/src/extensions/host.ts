@@ -91,6 +91,10 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { LockService } from "../infra/lock/lock.service.js";
+import {
+  PRESENCE_DEFAULT_INTERVAL_MS,
+  readLiveReplicas,
+} from "../infra/presence/replica-presence.js";
 import { KERNEL_LOGGER, KEYRING, REDIS, REDIS_SUBSCRIBER } from "../infra/tokens.js";
 import {
   KERNEL_APP_OPTIONS,
@@ -109,6 +113,7 @@ import { canonicalJson } from "../tools/canonical-json.js";
 import { extensionToolPolicies } from "../tools/default-policy.js";
 import { EmbedTokens } from "../ui/embed-token.js";
 import type { UiActionHandler, UiQueryHandler, UiRender } from "../ui/registry.js";
+import { untilAborted } from "../until-aborted.js";
 import {
   type AdmissionGrant,
   type ApprovalDecision,
@@ -166,7 +171,13 @@ import {
   readConfiguredExtensionPackage,
   stageConfiguredExtensionPackage,
 } from "./isolated/configured-package.js";
-import { IsolatedExtensionQuota, type IsolatedLanes, warningWindow } from "./isolated/lanes.js";
+import { LaneDemandStore, MINUTE_MS } from "./isolated/demand.js";
+import {
+  IsolatedExtensionQuota,
+  type IsolatedLanes,
+  type WarmLaneTarget,
+  warningWindow,
+} from "./isolated/lanes.js";
 import { IsolationObserver, OrgLabels, observeGrantEpochLag } from "./isolated/metrics.js";
 import { isolatedRevision } from "./isolated/revision.js";
 import {
@@ -256,6 +267,9 @@ const CLOSED_DURING_LOAD = "plugin host closed during load";
 
 /** 停机时等进行中的 unload / reload 的上限（之后直接关闭 setup 中的 ctx、撤销其余实例）。 */
 const CLOSE_LIFECYCLE_WAIT_MS = 2_000;
+const STARTUP_LANE_WARMUP_MS = 3_000;
+// Two normal setup windows give busy lanes time to drain without pinning the old generation.
+const CUTOVER_LANE_WARMUP_MS = 120_000;
 /** 部署已知插件名（配置声明 / 安装记录）缓存的有效期：路由闸门 503 / 404 用，跨副本靠它收敛。 */
 const KNOWN_NAMES_TTL_MS = 5_000;
 const ISOLATION_DIAGNOSTIC_TTL_MS = 2_000;
@@ -957,6 +971,21 @@ export class ExtensionHost {
   private readonly quota = new Map<string, IsolatedExtensionQuota>();
   private readonly isolatedAuthority = new WeakMap<ExtensionInstance, AbortController>();
   private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
+  private readonly isolatedWarmChecks = new WeakMap<
+    ExtensionInstance,
+    (orgId?: string) => Promise<boolean>
+  >();
+  private readonly isolatedCutovers = new Map<
+    string,
+    {
+      previous: ExtensionInstance;
+      stop: AbortController;
+    }
+  >();
+  private readonly laneDemand: LaneDemandStore;
+  private demandReplicaCount = 1;
+  private nextReplicaCountRead = 0;
+  private replicaCountReading: Promise<void> | undefined;
   /** Failed isolated lane starts: one warning per plugin per minute through a crash loop. */
   private readonly laneStartWarnings = warningWindow(60_000);
   /** This replica's live `ctx.db` pools by extension, for the `extension-db-login-changed` hint. */
@@ -1168,6 +1197,9 @@ export class ExtensionHost {
     private readonly capacityOverrides?: Pick<CapacityOverrides, "readFor">,
   ) {
     const c = config.get();
+    this.laneDemand = new LaneDemandStore(kernelDb(kdb.pool), () =>
+      this.log.warn("Could not flush advisory isolated lane demand"),
+    );
     this.hooks = new HookRegistry({
       instances: () => this.registry.all(),
       current: (plugin) => this.registry.current(plugin),
@@ -1196,18 +1228,22 @@ export class ExtensionHost {
           );
         void this.revisionLeases
           .epochChanged()
-          .catch((err: unknown) =>
-            this.log.warn("extension permission lease revalidation failed", { err }),
-          );
+          .then(() => this.fenceUnconfirmedCutovers())
+          .catch((err: unknown) => {
+            this.fenceUnconfirmedCutovers();
+            this.log.warn("extension permission lease revalidation failed", { err });
+          });
       },
       onSettleDeadline: () => {
         this.isolatedGrants.fenceStale();
         this.revisionLeases.fenceStale();
+        this.fenceUnconfirmedCutovers();
       },
       onExpired: () => {
         this.log.warn("isolated extension grants fenced: the grant epoch could not be read");
         this.isolatedGrants.fenceAll();
         this.revisionLeases.fenceAll();
+        this.fenceUnconfirmedCutovers();
       },
       onFault: (err) => this.log.warn("reading the extension grant epoch failed", { err }),
     });
@@ -3241,7 +3277,7 @@ export class ExtensionHost {
     };
     let inst: ExtensionInstance;
     try {
-      inst = await this.setup(spec, setupTimeoutMs, a.grant.lease);
+      inst = await this.setupReplacement(spec, setupTimeoutMs, a.grant.lease);
     } catch (e) {
       if (this.closed) throw new Error(CLOSED_DURING_LOAD, { cause: e });
       if (a.fatal && !a.isolated) throw e;
@@ -3268,6 +3304,185 @@ export class ExtensionHost {
     });
     if (old) this.retire(old);
     return inst;
+  }
+
+  private async refreshDemandReplicaCount(): Promise<void> {
+    if (this.closed || performance.now() < this.nextReplicaCountRead) return;
+    if (this.replicaCountReading) return this.replicaCountReading;
+    const roles = this.config.get().roles;
+    this.replicaCountReading = readLiveReplicas(this.deps.redis, PRESENCE_DEFAULT_INTERVAL_MS * 3)
+      .then(
+        (replicas) => {
+          const peers = replicas.filter(
+            (replica) =>
+              replica.id !== this.status.replicaId &&
+              replica.roles.some((role) => roles.includes(role)),
+          );
+          this.demandReplicaCount = 1 + peers.length;
+        },
+        () => {
+          this.demandReplicaCount = 1;
+        },
+      )
+      .finally(() => {
+        this.nextReplicaCountRead = performance.now() + MINUTE_MS;
+        this.replicaCountReading = undefined;
+      });
+    return this.replicaCountReading;
+  }
+
+  private async eligibleWarmTargets(
+    inst: ExtensionInstance,
+    targets: readonly WarmLaneTarget[],
+    signal: AbortSignal,
+  ): Promise<WarmLaneTarget[]> {
+    const check = this.isolatedWarmChecks.get(inst);
+    const eligible: WarmLaneTarget[] = [];
+    if (!check) return eligible;
+    for (const target of targets) {
+      if (signal.aborted) break;
+      const allowed = await untilAborted(check(target.orgId), signal).catch(() => false);
+      if (allowed && !signal.aborted) eligible.push(target);
+    }
+    return eligible;
+  }
+
+  private async prewarmAtStartup(inst: ExtensionInstance): Promise<void> {
+    const lanes = this.isolatedLanes.get(inst);
+    if (!lanes) return;
+    const signal = AbortSignal.any([
+      inst.signal,
+      this.abort.signal,
+      AbortSignal.timeout(STARTUP_LANE_WARMUP_MS),
+    ]);
+    try {
+      await untilAborted(
+        Promise.all([this.refreshDemandReplicaCount(), this.grantEpoch.ensureFresh()]),
+        signal,
+      );
+      const samples = await untilAborted(
+        this.laneDemand.read(inst.name, inst.sha256 ?? inst.entryUrl, this.capacity().servingLanes),
+        signal,
+      );
+      const targets = lanes.startupWarmTargets(samples, this.demandReplicaCount);
+      await lanes.prewarm(await this.eligibleWarmTargets(inst, targets, signal), signal, "prewarm");
+    } catch {
+      // Advisory storage or presence failure leaves ordinary on-demand startup in place.
+    }
+  }
+
+  private withdrawCutoverInstance(previous: ExtensionInstance): void {
+    if (this.registry.current(previous.name) !== previous) return;
+    this.isolatedAuthority.get(previous)?.abort();
+    this.registry.deactivate(previous.name);
+    this.retire(previous);
+  }
+
+  private stopUnsafeCutover(plugin: string): void {
+    const cutover = this.isolatedCutovers.get(plugin);
+    if (!cutover) return;
+    cutover.stop.abort();
+    this.withdrawCutoverInstance(cutover.previous);
+  }
+
+  private fenceUnconfirmedCutovers(): void {
+    for (const [plugin, { previous }] of this.isolatedCutovers)
+      if (!previous.confirmedForCutover()) this.stopUnsafeCutover(plugin);
+  }
+
+  private async setupReplacement(
+    spec: InstanceSpec,
+    timeoutMs?: number,
+    admission?: AdmissionLeaseState,
+  ): Promise<ExtensionInstance> {
+    const name = spec.manifest.name;
+    const previous = this.registry.current(name);
+    if (!previous || !spec.isolated) {
+      const inst = await this.setup(spec, timeoutMs, admission);
+      if (!previous) await this.prewarmAtStartup(inst);
+      return inst;
+    }
+
+    // Install selection has already moved in PostgreSQL. Never keep the old SHA serving while
+    // warming the replacement. An already unauthorized generation also gets no warm-up grace.
+    if (
+      (previous.source === "install" && previous.sha256 !== spec.sha256) ||
+      !previous.confirmedForCutover()
+    ) {
+      this.withdrawCutoverInstance(previous);
+      return this.setup(spec, timeoutMs, admission);
+    }
+
+    const old = this.isolatedLanes.get(previous);
+    const checkOld = this.isolatedWarmChecks.get(previous);
+    if (!old || !checkOld) return this.setup(spec, timeoutMs, admission);
+
+    const stop = new AbortController();
+    this.isolatedCutovers.set(name, { previous, stop });
+    try {
+      const confirmation = AbortSignal.any([
+        this.abort.signal,
+        stop.signal,
+        AbortSignal.timeout(STARTUP_LANE_WARMUP_MS),
+      ]);
+      if (!(await untilAborted(checkOld(), confirmation).catch(() => false))) {
+        this.stopUnsafeCutover(name);
+      }
+      const next = await this.setup(spec, timeoutMs, admission);
+      try {
+        await this.prewarmCutover(previous, next, old.warmTargets(), stop.signal);
+        const checkNext = this.isolatedWarmChecks.get(next);
+        const publish = AbortSignal.any([
+          this.abort.signal,
+          next.signal,
+          AbortSignal.timeout(STARTUP_LANE_WARMUP_MS),
+        ]);
+        if (checkNext && !(await untilAborted(checkNext(), publish).catch(() => false))) {
+          throw new Error("The isolated replacement grant could not be confirmed");
+        }
+        return next;
+      } catch (err) {
+        await this.disposeQuietly(next, 0);
+        throw err;
+      }
+    } finally {
+      this.isolatedCutovers.delete(name);
+    }
+  }
+
+  private async prewarmCutover(
+    previous: ExtensionInstance,
+    next: ExtensionInstance,
+    targets: readonly WarmLaneTarget[],
+    stopped: AbortSignal,
+  ): Promise<void> {
+    const lanes = this.isolatedLanes.get(next);
+    if (!lanes || targets.length === 0 || stopped.aborted) return;
+    const timeout = AbortSignal.timeout(CUTOVER_LANE_WARMUP_MS);
+    const signal = AbortSignal.any([
+      this.abort.signal,
+      previous.signal,
+      next.signal,
+      stopped,
+      timeout,
+    ]);
+    const eligible = await this.eligibleWarmTargets(next, targets, signal);
+    await lanes.prewarm(eligible, signal, "cutover");
+    if (!previous.confirmedForCutover()) this.stopUnsafeCutover(previous.name);
+    if (stopped.aborted) {
+      lanes.revokeOrg();
+    } else if (timeout.aborted && !this.closed) {
+      this.withdrawCutoverInstance(previous);
+      new IsolationObserver(
+        next.name,
+        next.revisionKey,
+        this.orgLabels.label,
+      ).cutoverColdFallback();
+      this.log.warn("Isolated cutover reached its prewarm deadline", {
+        plugin: next.name,
+        waitMs: CUTOVER_LANE_WARMUP_MS,
+      });
+    }
   }
 
   /**
@@ -3334,6 +3549,10 @@ export class ExtensionHost {
 
   revokeIsolatedInvocations(scope: IsolatedRevocation): void {
     this.isolatedGrants.revoke(scope);
+    if (scope.orgId === undefined) {
+      for (const plugin of this.isolatedCutovers.keys())
+        if (scope.plugin === undefined || scope.plugin === plugin) this.stopUnsafeCutover(plugin);
+    }
     for (const instance of this.registry.all()) {
       if (scope.plugin !== undefined && scope.plugin !== instance.name) continue;
       this.isolatedLanes.get(instance)?.revokeOrg(scope.orgId);
@@ -3345,6 +3564,7 @@ export class ExtensionHost {
    * replica's leases of the plugin revalidate now (plan task 1.3e).
    */
   fenceRevocation(plugin: string): Promise<void> {
+    this.stopUnsafeCutover(plugin);
     return this.revisionLeases.fence(plugin);
   }
 
@@ -3710,6 +3930,7 @@ export class ExtensionHost {
     let ctx: KernelExtensionContext | undefined;
     let active: ExtensionInstance | undefined;
     let lanes: IsolatedLanes | undefined;
+    let warmCheck: ((orgId?: string) => Promise<boolean>) | undefined;
     const authority = spec.isolated ? new AbortController() : undefined;
     const name = spec.manifest.name;
     let extensionDb: ReturnType<typeof extensionDbPool> | undefined;
@@ -3751,26 +3972,56 @@ export class ExtensionHost {
           declaredSha512 === null
             ? undefined
             : { version: declaredVersion, sha512: declaredSha512 };
-        const authorize = (orgId?: string) => {
-          if (!current()) return Promise.resolve(undefined);
-          const scope = orgId === undefined ? { plugin: name } : { plugin: name, orgId };
-          const check = async () =>
-            current() &&
-            (await readIsolatedGrant(db, {
+        const checkGrant = (orgId?: string): Promise<boolean> => {
+          const read = () =>
+            readIsolatedGrant(db, {
               plugin: name,
               installedSha: spec.source === "install" ? spec.sha256 : undefined,
               ...(spec.source !== "install" && { revision: declaredRevision }),
               permissions: spec.permissions,
               orgId,
-            })) &&
-            current();
+            });
+          return orgId === undefined ? read() : withOrgScope(orgId, read);
+        };
+        const checkWarmGrant = async (orgId?: string): Promise<boolean> => {
+          const epoch = this.grantEpoch.fresh();
+          if (authority.signal.aborted || this.closed || epoch === undefined) return false;
+          return (
+            (await checkGrant(orgId)) &&
+            !authority.signal.aborted &&
+            !this.closed &&
+            this.grantEpoch.fresh() === epoch
+          );
+        };
+        warmCheck = checkWarmGrant;
+        const authorize = (orgId?: string) => {
+          if (!current()) return Promise.resolve(undefined);
+          const scope = orgId === undefined ? { plugin: name } : { plugin: name, orgId };
           return this.isolatedGrants.issue(
             scope,
-            () => (orgId === undefined ? check() : withOrgScope(orgId, check)),
+            async () => current() && (await checkGrant(orgId)) && current(),
             () => lanes?.revokeOrg(orgId),
             authority.signal,
           );
         };
+        let configuredFloor: number | undefined;
+        let pendingFloor = false;
+        const refreshFloor = () => {
+          if (!this.capacityOverrides || pendingFloor || authority.signal.aborted) return;
+          pendingFloor = true;
+          void this.capacityOverrides
+            .readFor(name)
+            .then(
+              ({ extension }) => {
+                configuredFloor = extension?.minWarmLanes;
+              },
+              () => {},
+            )
+            .finally(() => {
+              pendingFloor = false;
+            });
+        };
+        refreshFloor();
         const declared = spec.manifest.permissions?.network ?? [];
         manifest = await isolatedRevision({
           manifest,
@@ -3791,6 +4042,23 @@ export class ExtensionHost {
           runtimeUrl: this.config.get().db.url,
           signal: AbortSignal.any([this.abort.signal, authority.signal]),
           quota,
+          demand: {
+            configuredFloor: () => configuredFloor,
+            authorize: async ({ orgId }, staging) =>
+              (staging || current()) && (await checkWarmGrant(orgId)) && (staging || current()),
+            report: (samples) => {
+              if (!current()) return;
+              this.laneDemand.report({
+                plugin: name,
+                revision,
+                replicas: this.demandReplicaCount,
+                samples,
+              });
+              void this.refreshDemandReplicaCount();
+              refreshFloor();
+            },
+            forget: (orgId) => this.laneDemand.forget(name, revision, orgId),
+          },
           readOrgAdmissionPolicy: async (orgId) => {
             const result = await this.capacityOverrides?.readFor(name, orgId);
             if (result?.org) {
@@ -3905,6 +4173,7 @@ export class ExtensionHost {
       });
       if (authority) this.isolatedAuthority.set(active, authority);
       if (lanes) this.isolatedLanes.set(active, lanes);
+      if (warmCheck) this.isolatedWarmChecks.set(active, warmCheck);
       return active;
     })().catch(async (error: unknown) => {
       authority?.abort();
@@ -4660,7 +4929,7 @@ export class ExtensionHost {
         `plugin ${plugin}: required extension point ${missing.join(", ")} has no provider`,
       );
     }
-    const inst = await this.setup(spec, this.reloadSetupTimeoutMs(), admission);
+    const inst = await this.setupReplacement(spec, this.reloadSetupTimeoutMs(), admission);
     if (this.closed) {
       await this.disposeQuietly(inst, 0);
       throw new Error("plugin host is closed");
@@ -4792,6 +5061,7 @@ export class ExtensionHost {
     this.closed = true;
     this.silentToolWarnings.clear();
     this.grantEpoch.stop();
+    this.laneDemand.stop();
     this.unobserveEpochLag();
     await this.epochReader
       .close()

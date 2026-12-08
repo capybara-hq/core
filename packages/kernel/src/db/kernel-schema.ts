@@ -1984,6 +1984,16 @@ export interface ExtensionCapacityOverridesTable {
   overrides: Json;
 }
 
+export interface ExtensionLaneDemandTable {
+  plugin: string;
+  revision: string;
+  mode: "org" | "deployment";
+  org_id: string | null;
+  sampled_at: Ts;
+  unary_demand: number;
+  stream_demand: number;
+}
+
 export interface ExtensionUsageTable {
   org_id: string;
   plugin: string;
@@ -2711,6 +2721,7 @@ export interface KernelDatabase {
   extension_replica_isolation: ExtensionReplicaIsolationTable;
   extension_grant_epoch: ExtensionGrantEpochTable;
   extension_capacity_overrides: ExtensionCapacityOverridesTable;
+  extension_lane_demand: ExtensionLaneDemandTable;
   extension_usage: ExtensionUsageTable;
   extension_usage_batches: ExtensionUsageBatchesTable;
   extension_name_owners: ExtensionNameOwnersTable;

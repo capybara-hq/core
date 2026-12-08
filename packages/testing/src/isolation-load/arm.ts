@@ -5,11 +5,14 @@ import { createWriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  asPlatform,
   type CapacityConfig,
   closeKernelApp,
   createDb,
   createLogger,
+  ExtensionAdminOps,
   ExtensionHost,
+  ExtensionInstalls,
   ExtensionRegistry,
   ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
   ISOLATED_SERVING_DIAGNOSTICS,
@@ -30,6 +33,7 @@ import {
   createLocalAccount,
   createOrg,
   enableOrgExtension,
+  grantPackageRevision,
   type KernelApp,
   type KernelRequest,
   login,
@@ -127,6 +131,20 @@ async function allowFakeOrigins(adminUrl: string, orgId: string, urls: string[])
   }
 }
 
+export async function installLoadConnector(replica: ArmReplica, bytes: Uint8Array): Promise<void> {
+  await asPlatform("stage the isolation load connector install", async () => {
+    const plugin = WORKLOADS.connector.plugin;
+    const archive = await replica.app.get(ExtensionInstalls).ingest(null, bytes, {
+      source: "file",
+      ref: plugin,
+    });
+    const ops = replica.app.get(ExtensionAdminOps);
+    await grantPackageRevision(replica.app, bytes, { host: "available" });
+    await ops.install(plugin, archive.sha256, null);
+    await ops.enable(plugin, null);
+  });
+}
+
 /**
  * Starts one arm: a fresh database on the shared server, `replicas` kernel applications in this
  * process and one org with the three fixture extensions on. The control arm loads the fixtures in
@@ -141,6 +159,7 @@ export async function startArm(opts: {
   workDir: string;
   /** `extensionHost.capacity` of every replica (only the isolated arm reads it). */
   capacity?: CapacityConfig;
+  installedConnector?: Uint8Array;
 }): Promise<Arm> {
   const { kind, infra } = opts;
   if (kind === "isolated" && !infra.isolation) {
@@ -188,7 +207,10 @@ export async function startArm(opts: {
     const isolation = infra.isolation;
     const extensions =
       kind === "isolated" && isolation
-        ? isolation.archives
+        ? isolation.archives.filter(
+            (_, index) =>
+              !opts.installedConnector || FIXTURE_NAMES[index] !== WORKLOADS.connector.plugin,
+          )
         : FIXTURE_NAMES.map((name) => fakeExtensionEntry(name));
     const replicas: ArmReplica[] = [];
     for (let index = 0; index < opts.replicas; index++) {
@@ -231,6 +253,12 @@ export async function startArm(opts: {
         host: app.get(ExtensionHost),
         registry: app.get(ExtensionRegistry),
       });
+    }
+    if (opts.installedConnector) {
+      const first = replicas[0];
+      if (!first) throw new Error("The installed connector needs a kernel replica");
+      await installLoadConnector(first, opts.installedConnector);
+      for (const replica of replicas) await replica.host.converge();
     }
     const handler = (replica: ArmReplica, workload: Workload) => {
       const { plugin, tool } = WORKLOADS[workload];
