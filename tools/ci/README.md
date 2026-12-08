@@ -68,7 +68,9 @@ containerd namespaces, no bridge), builds the `extension-runtime` target of
 harness self-test (`packages/testing/test/isolation-load.container.test.ts` with
 `CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1`, so a missing profile fails instead of skipping), the
 sandbox entry's diagnostics test (`isolation-sandbox-entry.container.test.ts`) and the guard's
-container test. The `testing-container` files run serially because the isolation stack holds a
+container test. On the disposable runner, the sandbox entry test verifies that the systemd
+scope keeps its explicit swap limit and that the kernel still reports zero swap after
+`systemctl daemon-reload`. The `testing-container` files run serially because the isolation stack holds a
 fixed host guard port until teardown. The job then runs the isolation-load `ci` profile with both
 arms at the profile's 5
 minute steady window (the harness starts the guard and HAProxy itself, as production runs them;

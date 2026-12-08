@@ -57,7 +57,10 @@ it("launches only sealed extension binds and refuses unrelated requests through 
   await chmod(stageLane, 0o666);
   const stagedInode = (await lstat(stageLane)).ino;
   let committed:
-    | { Labels: Record<string, string>; HostConfig: { Mounts: { Source: string }[] } }
+    | {
+        Labels: Record<string, string>;
+        HostConfig: { Mounts: { Source: string }[]; Memory?: number; MemorySwap?: number };
+      }
     | undefined;
   let state = "created";
   const operations: string[] = [];
@@ -294,6 +297,10 @@ it("launches only sealed extension binds and refuses unrelated requests through 
     expect(operations).toEqual([]);
     expect((await send(create, "POST", caller, JSON.stringify(body))).status).toBe(201);
     expect(operations).toEqual(["create", "start"]);
+    expect(committed?.HostConfig).toMatchObject({
+      Memory: 192 * 1024 * 1024,
+      MemorySwap: 192 * 1024 * 1024 + 1,
+    });
     const [pkg, lane] = committed?.HostConfig.Mounts ?? [];
     expect(pkg?.Source.startsWith(`${binds}/`)).toBe(true);
     expect(lane?.Source.startsWith(`${binds}/`)).toBe(true);

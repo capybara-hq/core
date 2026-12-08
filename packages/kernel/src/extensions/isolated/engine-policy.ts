@@ -70,7 +70,10 @@ export function extensionContainerOptions(
       CapDrop: ["ALL"],
       SecurityOpt: ["no-new-privileges=true", "seccomp=builtin"],
       Memory: MEMORY_BYTES,
-      MemorySwap: MEMORY_BYTES,
+      // Docker counts RAM plus swap. runc 1.1.x with systemd drops the explicit zero
+      // difference from the scope (opencontainers/cgroups#74). One byte makes systemd
+      // retain MemorySwapMax, while Linux cgroup v2 rounds it down to zero swap pages.
+      MemorySwap: MEMORY_BYTES + 1,
       NanoCpus: NANO_CPUS,
       PidsLimit: PROCESS_LIMIT,
       Ulimits: [

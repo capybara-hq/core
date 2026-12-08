@@ -91,6 +91,7 @@ jobs:
             "pidfile": "/run/cil-docker/docker.pid",
             "containerd-namespace": "cil",
             "containerd-plugins-namespace": "cil-plugins",
+            "exec-opts": ["native.cgroupdriver=systemd"],
             "bridge": "cil0",
             "iptables": false,
             "ip6tables": false,
@@ -135,6 +136,7 @@ jobs:
       - name: Isolated host self-tests
         env:
           CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD: '1'
+          CAPYBARA_TEST_SYSTEMD_RELOAD: '1'
         run: >-
           pnpm exec vitest run --project testing-container
           packages/testing/test/isolation-load.container.test.ts
