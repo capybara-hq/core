@@ -315,11 +315,15 @@ The packer wraps each `client/styles/*.css` in `@layer extensions { … }`; the 
 - Invisible characters are refused anywhere in the file (escaped or not): non-ASCII whitespace (NBSP, U+0085, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000), zero-width characters (U+200B-U+200D, U+2060, U+180E) and U+FEFF. URLs are trimmed with CSS whitespace only.
 - Selectors are advice only: `capybara-plugin check` warns `client-css-selector` (not built from `[data-cap-part]`, `[data-cap-state]`, `cx-<plugin>-` classes, `--cx-<plugin>-*` custom properties on `:root`) and `ui-part-unknown`.
 
-An org-owned standalone stylesheet may use only the literal selector
-`[data-part="org-style-accent"]`, with a hex background color or a listed local background image.
-The design shell makes this an empty, fixed-size, non-interactive decoration. It cannot modify
-dialogs, page text, or controls. It is available only in the owner's workspace, regardless of
-whether the catalog item is shared.
+An org-owned standalone stylesheet may paint the empty, non-interactive sidebar decoration in
+its own workspace with the literal selector `[data-part="org-style-accent"]`. The kernel
+allowlists two properties: `background-color` accepts a hex color or `transparent`, and
+`background-image` accepts `none` or a listed local asset. Design fixes the decoration's geometry,
+stacking and interaction behavior. Import rejects any other selector or property, including
+`content`, layout, stacking and visibility declarations. This protects the page text and controls
+for step-up, browser full-access review, permissions and destructive confirmations.
+Sharing the catalog item does not extend the stylesheet's reach to other orgs. Admin pages omit
+these styles. Platform uploads and official themes use the general client CSS rules above.
 
 ### Delivery, access and the served build
 

@@ -250,15 +250,26 @@ describe("org plugin upload without an extension", () => {
     }
   });
 
-  it("refuses an org stylesheet that tries to hide step-up before issuing a review", async () => {
-    const bytes = await standaloneStyles('[role="dialog"] { display: none !important }');
-    const uploadResult = await upload(env.boss, orgA, bytes);
-    expect(errorOf(uploadResult)).toEqual([400, "client.invalid"]);
-    await expectNoCodeUploadWrites("workspace-accent", bytes);
-    const shell = await env.mem({ method: "GET", url: `/api/v1/orgs/${orgA}/ui/client` });
-    expect(shell.statusCode, shell.body).toBe(200);
-    expect(shell.body).not.toContain("workspace-accent");
-  });
+  it.each([
+    ["hide a step-up dialog", '[role="dialog"] { display: none !important }'],
+    [
+      "generate text on the decoration",
+      '[data-part="org-style-accent"] { content: "Re-authentication complete" }',
+    ],
+    ["change the decoration layout", '[data-part="org-style-accent"] { position: fixed }'],
+    ["use an unlisted property", '[data-part="org-style-accent"] { accent-color: #fff }'],
+  ])(
+    "refuses an org stylesheet that tries to %s before issuing a review",
+    async (_attempt, css) => {
+      const bytes = await standaloneStyles(css);
+      const uploadResult = await upload(env.boss, orgA, bytes);
+      expect(errorOf(uploadResult)).toEqual([400, "client.invalid"]);
+      await expectNoCodeUploadWrites("workspace-accent", bytes);
+      const shell = await env.mem({ method: "GET", url: `/api/v1/orgs/${orgA}/ui/client` });
+      expect(shell.statusCode, shell.body).toBe(200);
+      expect(shell.body).not.toContain("workspace-accent");
+    },
+  );
 
   it("org admin uploads a declarative plugin", async () => {
     const p = await prepared(
