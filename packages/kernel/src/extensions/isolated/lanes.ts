@@ -354,7 +354,11 @@ export class IsolatedExtensionQuota {
     return this.calls[work] < limits.servingLanes * laneSlots(limits, laneClass)[work];
   }
 
-  call(work: WorkKind = "unary", laneClass: ServingLaneClass = "standard"): () => void {
+  call(
+    work: WorkKind,
+    laneClass: ServingLaneClass,
+    phase: "serving" | "preflight" = "serving",
+  ): () => void {
     if (!this.hasCall(work, laneClass)) {
       throw new IsolatedRejection("call_limit");
     }
@@ -363,8 +367,11 @@ export class IsolatedExtensionQuota {
     return () => {
       if (!held) return;
       held = false;
+      // A preflight only unblocks serving work if it can free a saturated call budget.
+      const wake =
+        this.admission.size > 0 && (phase === "serving" || !this.hasCall(work, laneClass));
       this.calls[work]--;
-      if (this.admission.size > 0) {
+      if (wake) {
         for (const listener of this.available) listener();
       }
     };
@@ -378,7 +385,7 @@ export class IsolatedExtensionQuota {
       ? limits.controlWaiters + this.processLimit("setupCheck")
       : limits.preflightsPerOrg;
     if (count >= limit) throw new IsolatedRejection("preflight_limit");
-    const release = setupCheck ? undefined : this.call();
+    const release = setupCheck ? undefined : this.call("unary", "standard", "preflight");
     this.preflights.set(key, count + 1);
     let held = true;
     return () => {
@@ -792,13 +799,11 @@ export class IsolatedLanes {
       work,
       policy: scope.orgAdmissionPolicy,
     };
-    if (group && fair.size === 0 && !this.blocked(identity)) {
-      const warm = this.availableSlot(group, work, true);
-      if (warm) {
-        const reservation = this.claim(warm, identity);
-        this.schedule();
-        return Promise.resolve(reservation);
-      }
+    const warm = group && this.availableSlot(group, work, true);
+    if (warm && fair.size === 0 && !this.blocked(identity)) {
+      const reservation = this.claim(warm, identity);
+      this.schedule();
+      return Promise.resolve(reservation);
     }
     const limits = this.limits;
     if (fair.isFull(identity, limits) || (group?.waiting.length ?? 0) >= limits.maxQueuedPerLane) {
@@ -808,7 +813,7 @@ export class IsolatedLanes {
       group = new LaneGroup(key, mode, orgId);
       this.groups.set(key, group);
     }
-    return this.enqueue(group, signal, labels, deadline, identity);
+    return this.enqueue(group, signal, labels, deadline, identity, warm !== undefined);
   }
 
   private enqueue(
@@ -817,6 +822,7 @@ export class IsolatedLanes {
     labels: CallLabels,
     deadline: QueueDeadline,
     identity: Omit<FairRequest, "admit">,
+    warm: boolean,
   ): Promise<ServingReservation> {
     return new Promise((resolve, reject) => {
       const remove = (error: IsolatedRpcError) => {
@@ -827,11 +833,8 @@ export class IsolatedLanes {
       const expire = () => this.expired(labels, deadline);
       const abort = () =>
         remove(performance.now() >= deadline.at ? expire() : new IsolatedRpcError("cancelled"));
-      const timer = setTimeout(
-        () => remove(expire()),
-        Math.max(1, Math.ceil(deadline.at - performance.now())),
-      );
-      timer.unref();
+      let pending = true;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const request: FairRequest = {
         ...identity,
         admit: () => this.tryAdmission(group, admission),
@@ -848,11 +851,21 @@ export class IsolatedLanes {
         resolve,
         reject,
         cleanup: () => {
+          pending = false;
           clearTimeout(timer);
           signal.removeEventListener("abort", abort);
         },
       };
       group.waiting.push(admission);
+      // A warm arrival can run the next fair turn immediately. Older eligible
+      // work still has its place, and a same-turn reservation needs no timer.
+      if (warm && !this.blocked(identity)) this.options.quota.admission.admitNext();
+      if (!pending) return;
+      timer = setTimeout(
+        () => remove(expire()),
+        Math.max(1, Math.ceil(deadline.at - performance.now())),
+      );
+      timer.unref();
       signal.addEventListener("abort", abort, { once: true });
       this.schedule();
     });
@@ -879,13 +892,16 @@ export class IsolatedLanes {
     if (this.scheduled || this.lifetime.aborted) return;
     this.scheduled = true;
     queueMicrotask(() => {
-      this.scheduled = false;
-      if (this.lifetime.aborted) return;
-      this.admitControl();
-      while (this.options.quota.admission.admitNext()) {
-        // Every reservation consumes its organization's scheduling credit.
+      try {
+        if (this.lifetime.aborted) return;
+        this.admitControl();
+        while (this.options.quota.admission.admitNext()) {
+          // Every reservation consumes its organization's scheduling credit.
+        }
+        this.reconcile();
+      } finally {
+        this.scheduled = false;
       }
-      this.reconcile();
     });
   }
 

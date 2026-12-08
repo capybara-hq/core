@@ -9,6 +9,7 @@ import {
 import { beforeEach, expect, it, vi } from "vitest";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import type { ExtensionDbCredentials } from "../../src/db/extension-db-pool.js";
+import type { OrgAdmissionPolicy } from "../../src/extensions/isolated/fair-queue.js";
 import type {
   BrokerCall,
   Invocation,
@@ -104,6 +105,7 @@ const call: Parameters<ToolHandler>[1] = {
 async function fixture(
   roles: ServingRole[] = ["api", "worker"],
   credentials?: ExtensionDbCredentials,
+  readOrgAdmissionPolicy?: (orgId: string) => Promise<OrgAdmissionPolicy | undefined>,
 ) {
   let current = true;
   let handler: ToolHandler | undefined;
@@ -169,6 +171,7 @@ async function fixture(
     rls: "enforce",
     roles,
     effective,
+    readOrgAdmissionPolicy,
     authorize: async () =>
       current ? { signal: new AbortController().signal, release() {} } : undefined,
     broker: {
@@ -324,6 +327,21 @@ it("leaves non-tool callbacks in the org service bucket", async () => {
     [{ job: "id" }],
     expect.objectContaining({ orgId: "org-a", admission: undefined, deadlineAt: undefined }),
   );
+});
+
+it("loads the org admission override only for authorized serving work", async () => {
+  const policy = { weight: 3, maxShare: 0.35 };
+  const read = vi.fn(async (_orgId: string) => policy);
+  const adapter = await fixture(undefined, undefined, read);
+  await adapter.setup();
+
+  await adapter.tool();
+  expect(read).toHaveBeenCalledExactlyOnceWith("org-a");
+  expect(transport.invoke.mock.lastCall?.[2].orgAdmissionPolicy).toEqual(policy);
+
+  adapter.replace();
+  await expect(adapter.tool()).rejects.toMatchObject({ code: "refused" });
+  expect(read).toHaveBeenCalledTimes(1);
 });
 
 it("resolves org config when the caller has not supplied one", async () => {

@@ -44,6 +44,7 @@ import {
 import type { IsolatedInvocationGrant } from "./authorization.js";
 import { type BrokerOptions, createIsolatedBroker } from "./broker.js";
 import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
+import type { OrgAdmissionPolicy } from "./fair-queue.js";
 import { IsolatedDbCredential, refusalWarnings } from "./gate-credential.js";
 import {
   type Invocation,
@@ -259,6 +260,7 @@ interface RevisionOptions {
   broker: Omit<BrokerOptions, "ctx" | "redactLog">;
   authorize: (orgId?: string) => Promise<IsolatedInvocationGrant | undefined>;
   effective: (orgId: string) => Promise<{ ok: boolean; config?: unknown }>;
+  readOrgAdmissionPolicy?: ((orgId: string) => Promise<OrgAdmissionPolicy | undefined>) | undefined;
 }
 
 async function verifyDatabase(options: RevisionOptions, socket: string): Promise<void> {
@@ -380,16 +382,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         },
       );
       for (const descriptor of descriptors) {
-        await bind(
-          ctx,
-          instance,
-          descriptor,
-          options.effective,
-          options.authorize,
-          options.roles,
-          options.quota,
-          options.observer,
-        );
+        await bind(ctx, instance, descriptor, options);
       }
     },
     async dispose() {
@@ -402,8 +395,6 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
   };
 }
 
-type Effective = RevisionOptions["effective"];
-type Authorize = RevisionOptions["authorize"];
 type Meta = {
   orgId?: string | null | undefined;
   config?: unknown;
@@ -419,11 +410,17 @@ async function bind(
   ctx: KernelExtensionContext,
   lanes: IsolatedLanes,
   descriptor: ChildCallback,
-  effective: Effective,
-  authorize: Authorize,
-  roles: readonly ServingRole[],
-  quota: IsolatedExtensionQuota,
-  observer: IsolationObserver | undefined,
+  {
+    effective,
+    authorize,
+    roles,
+    quota,
+    observer,
+    readOrgAdmissionPolicy,
+  }: Pick<
+    RevisionOptions,
+    "effective" | "authorize" | "roles" | "quota" | "observer" | "readOrgAdmissionPolicy"
+  >,
 ) {
   const requested =
     descriptor.kind === "queue"
@@ -479,6 +476,7 @@ async function bind(
       throw error;
     }
     let config: unknown;
+    let orgAdmissionPolicy: OrgAdmissionPolicy | undefined;
     let grant: IsolatedInvocationGrant | undefined;
     try {
       config = meta.config;
@@ -489,6 +487,13 @@ async function bind(
         config = resolved.config;
       }
       grant = await authorize(orgId);
+      // Charge the lookup to the existing preflight budget, before scheduling begins.
+      if (grant && orgId !== undefined && !setupCheck) {
+        orgAdmissionPolicy = await readOrgAdmissionPolicy?.(orgId);
+      }
+    } catch (error) {
+      grant?.release();
+      throw error;
     } finally {
       releaseAdmission();
     }
@@ -504,6 +509,7 @@ async function bind(
           conversationId: dispatchCall.rootConversationId,
         },
         deadlineAt: facts?.deadlineAt,
+        orgAdmissionPolicy,
         orgId,
         role,
         mode: setupCheck ? "setupCheck" : orgId === undefined ? "deployment" : "org",
