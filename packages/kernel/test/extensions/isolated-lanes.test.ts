@@ -1001,6 +1001,35 @@ it("revokes a gate while its serving lane is initializing", async () => {
   }
 });
 
+it("wakes fair admission when preflight releases a saturated serving quota", () => {
+  const quota = new IsolatedExtensionQuota(() => ({
+    ...STANDARD_CAPACITY,
+    servingLanes: 1,
+    callsPerLane: 2,
+  }));
+  const wake = vi.fn();
+  const unwatch = quota.watch(wake);
+  const removeFair = quota.admission.add({
+    org: "b",
+    principal: "service",
+    conversation: undefined,
+    work: "unary",
+    policy: undefined,
+    admit: () => false,
+  });
+
+  quota.admitPreflight("a")();
+  expect(wake).not.toHaveBeenCalled();
+  const first = quota.admitPreflight("a");
+  const second = quota.admitPreflight("a");
+  first();
+  second();
+  expect(wake).toHaveBeenCalledTimes(1);
+
+  removeFair();
+  unwatch();
+});
+
 it("shares a bounded preflight budget across organizations and releases reservations once", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const quota = new IsolatedExtensionQuota(() => ({

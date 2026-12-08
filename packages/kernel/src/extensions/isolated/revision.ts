@@ -72,6 +72,7 @@ import {
   triggerVisibilityBatches,
   triggerVisible,
 } from "./codecs/trigger-source.js";
+import type { OrgAdmissionPolicy } from "./fair-queue.js";
 import { IsolatedDbCredential, refusalWarnings } from "./gate-credential.js";
 import {
   type Invocation,
@@ -307,6 +308,7 @@ interface RevisionOptions {
   pushBroker?: PushCodecBroker;
   authorize: (orgId?: string) => Promise<IsolatedInvocationGrant | undefined>;
   effective: (orgId: string) => Promise<{ ok: boolean; config?: unknown }>;
+  readOrgAdmissionPolicy?: ((orgId: string) => Promise<OrgAdmissionPolicy | undefined>) | undefined;
 }
 
 async function verifyDatabase(options: RevisionOptions, socket: string): Promise<void> {
@@ -442,6 +444,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             revision: options.revision,
             pushBroker: options.pushBroker,
             deploymentSchema: config?.deployment,
+            readOrgAdmissionPolicy: options.readOrgAdmissionPolicy,
           },
         );
       }
@@ -491,7 +494,8 @@ async function bind(
     revision,
     pushBroker,
     deploymentSchema,
-  }: Pick<RevisionOptions, "manifest" | "revision"> & {
+    readOrgAdmissionPolicy,
+  }: Pick<RevisionOptions, "manifest" | "revision" | "readOrgAdmissionPolicy"> & {
     pushBroker: PushCodecBroker | undefined;
     deploymentSchema: z.core.$ZodType | undefined;
   },
@@ -578,6 +582,7 @@ async function bind(
         throw error;
       }
       let config = meta.config;
+      let orgAdmissionPolicy: OrgAdmissionPolicy | undefined;
       let grant: IsolatedInvocationGrant | undefined;
       try {
         if (orgId !== undefined && !setupCheck && !Object.hasOwn(meta, "config")) {
@@ -589,6 +594,13 @@ async function bind(
           config = resolved.config;
         }
         grant = await authorize(orgId);
+        // Charge the admission policy lookup to the same preflight reservation.
+        if (grant && orgId !== undefined && !setupCheck) {
+          orgAdmissionPolicy = await readOrgAdmissionPolicy?.(orgId);
+        }
+      } catch (error) {
+        grant?.release();
+        throw error;
       } finally {
         releaseAdmission();
       }
@@ -605,6 +617,7 @@ async function bind(
             conversationId: dispatchCall.rootConversationId,
           },
           deadlineAt: facts?.deadlineAt,
+          orgAdmissionPolicy,
           orgId,
           role,
           mode: setupCheck ? "setupCheck" : mode,
