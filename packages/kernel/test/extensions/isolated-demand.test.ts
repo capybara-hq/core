@@ -4,12 +4,15 @@ import { MINUTE_MS, ServingDemand, warmLaneFloor } from "../../src/extensions/is
 describe("isolated serving demand", () => {
   it("weights demand by time, includes idle time and expires old peaks", () => {
     const demand = new ServingDemand(0);
-    demand.change("unary", 12, 0);
-    demand.change("stream", 2, 0);
-    demand.change("unary", -12, 3 * MINUTE_MS);
-    demand.change("stream", -2, 12 * MINUTE_MS);
-    demand.change("unary", 100, 14 * MINUTE_MS);
-    demand.change("unary", -100, 14 * MINUTE_MS + 1);
+    const change = (work: "unary" | "stream", delta: number, at: number) => {
+      for (let i = 0; i < Math.abs(delta); i++) demand.change(work, delta > 0 ? 1 : -1, at);
+    };
+    change("unary", 12, 0);
+    change("stream", 2, 0);
+    change("unary", -12, 3 * MINUTE_MS);
+    change("stream", -2, 12 * MINUTE_MS);
+    change("unary", 100, 14 * MINUTE_MS);
+    change("unary", -100, 14 * MINUTE_MS + 1);
     expect(demand.percentile(15 * MINUTE_MS)).toEqual({ unary: 12, stream: 2 });
     expect(demand.percentile(30 * MINUTE_MS)).toEqual({ unary: 0, stream: 0 });
   });
