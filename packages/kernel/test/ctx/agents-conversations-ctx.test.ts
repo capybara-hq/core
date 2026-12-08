@@ -3,9 +3,8 @@ import { fileURLToPath } from "node:url";
 import {
   CtxReadError,
   defineExtension,
-  type ExtensionManifest,
+  type ExtensionDefinition,
   ExtensionPermissionError,
-  permissionKeys,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
@@ -17,6 +16,7 @@ import { createKeyring } from "../../src/ctx/secrets.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { buildPermissionSet, permissionKeys } from "../../src/extensions/permission-set.js";
 import { type LeaseState, RevisionLeases } from "../../src/extensions/revocation-leases.js";
 import type { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -40,7 +40,7 @@ let redis: Redis;
 let sub: ReturnType<typeof createBusSubscriber>;
 const quiet = { info() {}, warn() {}, error() {} };
 
-const manifest = (over: Partial<ExtensionManifest> = {}) =>
+const manifest = (over: Partial<ExtensionDefinition> = {}) =>
   defineExtension({
     name: PLUGIN,
     version: "0.1.0",
@@ -230,7 +230,16 @@ const ctxFor = (m = manifest()) => {
     status: "approved",
     generation: 1,
     refused: new Set(),
-    serving: new Set(permissionKeys(m)),
+    serving: new Set(
+      permissionKeys(
+        buildPermissionSet({
+          provides: m.provides,
+          config: { deployment: [] },
+          tables: [],
+          permissions: m.permissions,
+        }),
+      ),
+    ),
     realmsRevoked: [],
   };
   const leases = new RevisionLeases({

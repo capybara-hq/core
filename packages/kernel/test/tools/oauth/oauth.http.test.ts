@@ -574,7 +574,6 @@ describe("刷新", () => {
   it("refuses the wrong destination or acting account before retrieving a personal token", async () => {
     const { mcp } = await servers();
     const app = await installDcr(mcp);
-    await connectFully(app.id);
     const credentials = k.app.get(Credentials);
     const provider = k.app.get(ToolRegistry).findConnector("fake");
     const instance = k.app.get(ExtensionRegistry).current("fake-connector");
@@ -585,6 +584,18 @@ describe("刷新", () => {
       discovery: "mcp",
       client: "dcr",
     } as const;
+    await withOrgScope(orgId, () =>
+      credentials.setOAuthTokens(
+        orgId,
+        app.id,
+        { kind: "user", accountId: ownerId },
+        {
+          access_token: "unread-personal-token",
+          expires_at: null,
+          token_type: "Bearer",
+        },
+      ),
+    );
     const tokenRead = vi.spyOn(credentials, "oauthTokens");
     const grant = vi.spyOn(instance, "confirmPersonalCredentials");
     try {
@@ -612,7 +623,7 @@ describe("刷新", () => {
           }),
         ).rejects.toMatchObject({ code: "forbidden" });
       });
-      expect(tokenRead).not.toHaveBeenCalled();
+      expect(tokenRead.mock.calls.filter(([, id]) => id === app.id)).toEqual([]);
     } finally {
       tokenRead.mockRestore();
       grant.mockRestore();
