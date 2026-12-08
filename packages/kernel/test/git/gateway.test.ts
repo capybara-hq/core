@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GitHostEntry } from "@capybara-hq/plugin-sdk";
@@ -41,11 +42,12 @@ import {
   gitTicketKey,
   hashGitTicket,
 } from "../../src/git/tickets.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { REDIS } from "../../src/infra/tokens.js";
 import { createLogger } from "../../src/log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { RunFinish } from "../../src/runtime/run-finish.js";
+import { ConnectorsService } from "../../src/tools/connectors.service.js";
 import { type ConnectorAuth, Credentials } from "../../src/tools/credentials.js";
 import { gitAskKey } from "../../src/tools/git-asks.js";
 import { legacyDbFor } from "../helpers/conversations.js";
@@ -336,6 +338,106 @@ describe("path parsing and repo allowlists", () => {
     expect(repoAllowed(["acme/*"], "acmex/app")).toBe(false);
     expect(repoAllowed(["acme/other"], "acme/app")).toBe(false);
     expect(repoAllowed([], "acme/app")).toBe(false);
+  });
+});
+
+describe("serving egress connections", () => {
+  it("partitions rotated credentials and dispatches a streamed POST once on a warm client", async () => {
+    const seen: Array<{ method: string | undefined; socket: Socket }> = [];
+    const host = createServer((req, res) => {
+      seen.push({ method: req.method, socket: req.socket });
+      req.resume();
+      req.once("end", () => {
+        if (req.method === "POST") req.socket.destroy();
+        else res.end("refs");
+      });
+    });
+    servers.push(host);
+    host.listen(0, "127.0.0.1");
+    await once(host, "listening");
+    upstream = `http://127.0.0.1:${(host.address() as AddressInfo).port}`;
+    const { ticket } = await ticketFor();
+    const get = () =>
+      fetch(
+        `http://127.0.0.1:${k.port}/git/v1/github.com/acme/app.git/info/refs?service=git-upload-pack`,
+        {
+          headers: { authorization: `Bearer ${ticket}` },
+        },
+      );
+    const setToken = (token: string) =>
+      withOrgScope(orgId, () =>
+        k.app
+          .get(Credentials)
+          .setStatic(orgId, connectorId, PERSONAL, { kind: "user", accountId: aliceId }, { token }),
+      );
+    try {
+      for (let i = 0; i < 4; i++) expect(await (await get()).text()).toBe("refs");
+      const first = new Set(seen.map(({ socket }) => socket));
+      expect(first.size).toBeLessThan(4);
+      await setToken(`ghp_${randomBytes(18).toString("hex")}`);
+      for (let i = 0; i < 4; i++) expect(await (await get()).text()).toBe("refs");
+      const rotated = new Set(seen.slice(4).map(({ socket }) => socket));
+      expect(rotated.size).toBeLessThan(4);
+      expect([...rotated].every((socket) => !first.has(socket))).toBe(true);
+      await rawPost(UPLOAD, ticket, [Buffer.from("one upload request")], {
+        type: "application/x-git-upload-pack-request",
+      });
+      const posts = seen.filter(({ method }) => method === "POST");
+      expect(posts).toHaveLength(1);
+      const post = posts[0];
+      if (!post) throw new Error("Missing upstream POST");
+      expect(rotated.has(post.socket)).toBe(true);
+
+      expect(await (await get()).text()).toBe("refs");
+      const current = seen.at(-1)?.socket;
+      if (!current) throw new Error("Missing warmed request");
+      const closed = once(current, "close");
+      await withOrgScope(orgId, () =>
+        k.app.get(Credentials).clear(orgId, connectorId, { kind: "user", accountId: aliceId }),
+      );
+      await closed;
+      expect((await get()).status).toBe(403);
+    } finally {
+      await setToken(TOKEN);
+      host.closeAllConnections();
+    }
+  });
+
+  it("closes the connector's idle gateway client when the connector is disabled", async () => {
+    let active: Socket | undefined;
+    const host = createServer((req, res) => {
+      active = req.socket;
+      res.end("refs");
+    });
+    servers.push(host);
+    host.listen(0, "127.0.0.1");
+    await once(host, "listening");
+    upstream = `http://127.0.0.1:${(host.address() as AddressInfo).port}`;
+    const { ticket } = await ticketFor();
+    const get = () =>
+      fetch(
+        `http://127.0.0.1:${k.port}/git/v1/github.com/acme/app.git/info/refs?service=git-upload-pack`,
+        {
+          headers: { authorization: `Bearer ${ticket}` },
+        },
+      );
+    const status = (value: "active" | "disabled") =>
+      asPlatform("Change fixture connector status", () =>
+        k.app
+          .get(ConnectorsService)
+          .setStatusAsPlatform(connectorId, value, { accountId: ownerId }),
+      );
+    try {
+      expect(await (await get()).text()).toBe("refs");
+      if (!active) throw new Error("Missing warmed socket");
+      const closed = once(active, "close");
+      await status("disabled");
+      await closed;
+      expect((await get()).status).toBe(403);
+    } finally {
+      await status("active");
+      host.closeAllConnections();
+    }
   });
 });
 

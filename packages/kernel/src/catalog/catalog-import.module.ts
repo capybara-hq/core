@@ -5,6 +5,7 @@ import { SuperAdminLockModule } from "../identity/super-admin.js";
 import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { StorageModule } from "../storage/storage.module.js";
+import { CredentialsModule } from "../tools/credentials.module.js";
 import { CatalogService } from "./catalog.service.js";
 import { ComponentPromotion } from "./component-promotion.js";
 import { CatalogItemLock, CatalogSourceLock } from "./locks.js";
@@ -28,6 +29,7 @@ import { PluginImport } from "./plugin-import.js";
     // an org upload re-checks the owner org's admin (`PluginImport`, ruling P3-7)
     OrgLockModule,
     StorageModule,
+    CredentialsModule,
     // the client build prefix goes with an expired org upload's package (`PluginImport`)
     ClientModule,
   ],

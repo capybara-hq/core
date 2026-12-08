@@ -1,5 +1,6 @@
 import { Module } from "@nestjs/common";
 import { ExtensionRegistryModule } from "../extensions/registry.js";
+import { ConnectorEgress } from "./connector-egress.js";
 import { Credentials } from "./credentials.js";
 
 /**
@@ -9,7 +10,7 @@ import { Credentials } from "./credentials.js";
  */
 @Module({
   imports: [ExtensionRegistryModule],
-  providers: [Credentials],
-  exports: [Credentials],
+  providers: [Credentials, ConnectorEgress],
+  exports: [Credentials, ConnectorEgress],
 })
 export class CredentialsModule {}

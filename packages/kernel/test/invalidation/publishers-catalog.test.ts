@@ -9,6 +9,7 @@ import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import { AgentSkillsService } from "../../src/skills/agent-skills.service.js";
+import { ConnectorEgress } from "../../src/tools/connector-egress.js";
 import {
   configureConnector,
   importDeployedPlugin,
@@ -292,6 +293,7 @@ describe("capability hints", () => {
           env.k.app.get(KernelDb).db,
           env.k.app.get(InvalidationHints),
           itemId,
+          env.k.app.get(ConnectorEgress),
         ),
       ),
     );

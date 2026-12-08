@@ -13,6 +13,7 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER, KEYRING, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { canonicalJson } from "./canonical-json.js";
+import { ConnectorEgress } from "./connector-egress.js";
 import { type SetupNeed, setupNeed } from "./connector-setup.js";
 import {
   auditPersonalUse,
@@ -207,16 +208,38 @@ export class Credentials {
     @Inject(KernelConfigService) config: Pick<KernelConfigService, "get">,
     @Inject(LockService) locks: Pick<LockService, "lease" | "releaseIf" | "renew">,
     @Inject(REDIS) redis: Pick<Redis, "exists">,
+    @Inject(ConnectorEgress)
+    private readonly egress: Pick<ConnectorEgress, "run" | "fenceAfterCommit">,
     @Inject(ExtensionRegistry) private readonly extensions?: ExtensionRegistry,
   ) {
     const store: OAuthStore = {
-      readClient: (orgId, connectorId) => this.oauthClient(orgId, connectorId),
+      readClient: async (orgId, connectorId) => {
+        const connector = await this.db
+          .selectFrom("connectors")
+          .select("status")
+          .where("org_id", "=", orgId)
+          .where("id", "=", connectorId)
+          .where("deleted_at", "is", null)
+          .executeTakeFirst();
+        if (connector?.status === "disabled") {
+          const message = "The connector is disabled; ask an administrator to enable it";
+          throw new ApiError("validation_failed", message, [{ path: "status", message }]);
+        }
+        return connector ? this.oauthClient(orgId, connectorId) : null;
+      },
       readTokens: (orgId, connectorId, owner) => this.oauthTokens(orgId, connectorId, owner),
       writeTokens: (orgId, connectorId, owner, rec) =>
         this.setOAuthTokens(orgId, connectorId, owner, rec),
       deleteTokens: (orgId, connectorId, owner) => this.clear(orgId, connectorId, owner),
     };
-    this.tokens = new OAuthTokens(store, locks, redis, () => oauthHttpOptions(config.get()), log);
+    this.tokens = new OAuthTokens(
+      store,
+      locks,
+      redis,
+      () => oauthHttpOptions(config.get()),
+      log,
+      egress,
+    );
   }
 
   private oauth(): OAuthTokens {
@@ -374,6 +397,11 @@ export class Credentials {
 
   async clear(orgId: string, connectorId: string, owner: CredentialOwner): Promise<void> {
     await this.secrets().delete(orgId, keyOf(connectorId, owner));
+    this.egress.fenceAfterCommit({
+      orgId,
+      connectorId,
+      ...(owner.kind === "user" && { accountId: owner.accountId }),
+    });
   }
 
   /**
@@ -388,6 +416,7 @@ export class Credentials {
       .where("org_id", "=", orgId)
       .where((eb) => eb.or([eb("key", "=", orgKey(connectorId)), eb("key", "like", `${users}%`)]))
       .execute();
+    this.egress.fenceAfterCommit({ orgId, connectorId });
   }
 
   /**
@@ -402,6 +431,7 @@ export class Credentials {
       .where("org_id", "=", orgId)
       .where("key", "like", `${users}%`)
       .execute();
+    this.egress.fenceAfterCommit({ orgId, connectorId });
   }
 
   /**
@@ -410,6 +440,7 @@ export class Credentials {
    */
   async clearOAuthClient(orgId: string, connectorId: string): Promise<void> {
     await this.secrets().delete(orgId, clientKey(connectorId));
+    this.egress.fenceAfterCommit({ orgId, connectorId });
   }
 
   /** 删除某连接器的全部凭据（组织凭据与所有成员的个人凭据），连接器删除时调用。 */
@@ -421,11 +452,14 @@ export class Credentials {
       .where("org_id", "=", orgId)
       .where("key", "like", `${prefix}%`)
       .execute();
+    this.egress.fenceAfterCommit({ orgId, connectorId });
   }
 
   /** 删除某账号在该组织所有连接器上的个人凭据，见 {@link clearAccountCredentials}。 */
   async clearAccount(orgId: string, accountId: string): Promise<number> {
-    return clearAccountCredentials(this.db.db, orgId, accountId);
+    const removed = await clearAccountCredentials(this.db.db, orgId, accountId);
+    this.egress.fenceAfterCommit({ orgId, accountId });
+    return removed;
   }
 
   /**

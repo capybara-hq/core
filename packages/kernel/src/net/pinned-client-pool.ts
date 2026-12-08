@@ -16,6 +16,7 @@ type Entry = {
   users: number;
   authorities: readonly AbortSignal[];
   orgs: readonly (string | undefined)[];
+  partition: readonly (string | undefined)[];
   tenant: string;
   pooled: boolean;
   drained?: true;
@@ -67,12 +68,21 @@ export class PinnedClientPool {
   }
 
   revokeOrg(org: string) {
+    this.revokeWhere((_partition, orgs) => orgs.includes(org));
+  }
+
+  revokeWhere(
+    matches: (
+      partition: readonly (string | undefined)[],
+      orgs: readonly (string | undefined)[],
+    ) => boolean,
+  ) {
     for (const [key, entry] of this.entries) {
-      if (entry.orgs.includes(org)) this.destroy(key, entry);
+      if (matches(entry.partition, entry.orgs)) this.destroy(key, entry);
     }
     for (const entries of [this.draining, this.oneShot]) {
       for (const entry of entries) {
-        if (entry.orgs.includes(org)) this.destroy("", entry);
+        if (matches(entry.partition, entry.orgs)) this.destroy("", entry);
       }
     }
   }
@@ -195,6 +205,7 @@ export class PinnedClientPool {
               users: 0,
               authorities,
               orgs,
+              partition,
               tenant,
               pooled,
               stop,

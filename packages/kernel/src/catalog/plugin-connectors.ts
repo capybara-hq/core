@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { type HintPublisher, publishCapabilities } from "../invalidation/audiences.js";
+import type { ConnectorEgress } from "../tools/connector-egress.js";
 
 // The connectors a plugin's connector templates made, switched off and on with the plugin (spec §5
 // rule 8): an org's uninstall or switch-off (`ConnectorsService.disableWithPluginIn`), the super
@@ -64,6 +65,7 @@ export async function switchOffItemConnectors(
   db: KernelSchemaDb,
   hints: HintPublisher,
   itemId: string,
+  egress: Pick<ConnectorEgress, "fenceAfterCommit">,
 ): Promise<number> {
   const templateIds = (
     await db
@@ -87,6 +89,7 @@ export async function switchOffItemConnectors(
     )
     .returning(["id", "org_id"])
     .execute();
+  for (const row of rows) egress.fenceAfterCommit({ orgId: row.org_id, connectorId: row.id });
   publishCapabilities(
     hints,
     rows.map((r) => r.org_id),

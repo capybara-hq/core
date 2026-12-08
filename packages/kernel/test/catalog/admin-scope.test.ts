@@ -1,8 +1,18 @@
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo, Socket } from "node:net";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { CatalogService } from "../../src/catalog/catalog.service.js";
 import { orgUsable } from "../../src/catalog/org-intent.js";
+import { GitGateway } from "../../src/git/gateway.js";
+import { GitIdentities } from "../../src/git/identity.js";
+import { ConnectorEgress } from "../../src/tools/connector-egress.js";
 import { ConnectorsService } from "../../src/tools/connectors.service.js";
+import { Credentials } from "../../src/tools/credentials.js";
+import { OAuthFlow } from "../../src/tools/oauth/flow.js";
+import { barrier } from "../helpers/managed-background.js";
 import { createOrg, enableConnectorExtensions, waitFor } from "../helpers/runs.js";
 import {
   configureConnector,
@@ -494,6 +504,100 @@ describe("delete", () => {
     await waitFor(async () => (await usableOrgs(itemId)).join() === env.orgId, 30_000, "installed");
     return itemId;
   }
+
+  it("injects the same connector egress into every serving owner and the catalog", () => {
+    const egress = env.k.app.get(ConnectorEgress);
+    const services = [
+      env.k.app.get(CatalogService),
+      env.k.app.get(ConnectorsService),
+      env.k.app.get(Credentials),
+      env.k.app.get(GitGateway),
+      env.k.app.get(GitIdentities),
+      env.k.app.get(OAuthFlow),
+    ];
+    for (const service of services) expect(Reflect.get(service, "egress")).toBe(egress);
+  });
+
+  it("fences in-flight requests and idle sockets in every org when a catalog item is deleted", async () => {
+    const tgz = await templatePlugin("gh", mcpTemplate({ endpoint: { url: env.mcp.url } }), {
+      name: "fence-gh",
+    });
+    const itemId = await importNamed(tgz);
+    const template = await env.db
+      .selectFrom("platform_connector_templates")
+      .select("id")
+      .where("catalog_item_id", "=", itemId)
+      .executeTakeFirstOrThrow();
+    await env.db
+      .insertInto("connectors")
+      .values({
+        id: randomUUID(),
+        org_id: orgB,
+        slug: "fence-gh-copy",
+        name: "Second org connector",
+        connector: "fake",
+        endpoint: JSON.stringify({ url: env.mcp.url }),
+        auth: JSON.stringify({ type: "none" }),
+        status: "active",
+        created_by: env.rootId,
+        platform_template_id: template.id,
+        catalog_item_id: itemId,
+      })
+      .execute();
+    const connectors = await env.db
+      .selectFrom("connectors")
+      .select(["id", "org_id"])
+      .where("catalog_item_id", "=", itemId)
+      .where("deleted_at", "is", null)
+      .execute();
+    expect(connectors.map((row) => row.org_id).sort()).toEqual([env.orgId, orgB].sort());
+
+    const started = barrier();
+    let streaming = 0;
+    const sockets = new Set<Socket>();
+    const server = createServer((req, res) => {
+      sockets.add(req.socket);
+      if (req.url === "/held") {
+        res.write("partial");
+        if (++streaming === connectors.length) started.resolve();
+      } else res.end("ready");
+    });
+    server.keepAliveTimeout = 120_000;
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const policy = { allowInsecureLoopback: true, allowPrivateHosts: [], trustedOrigins: [] };
+    const egress = env.k.app.get(ConnectorEgress);
+    const request = (
+      connector: (typeof connectors)[number],
+      owner: "git-gateway" | "git-identity",
+      path: string,
+    ) =>
+      egress.run(owner, { orgId: connector.org_id, connectorId: connector.id }, async (fetch) =>
+        (await fetch(origin + path, { signal: new AbortController().signal }, policy)).text(),
+      );
+    try {
+      for (const connector of connectors) {
+        expect(await request(connector, "git-identity", "/warm")).toBe("ready");
+      }
+      const inFlight = connectors.map((connector) => request(connector, "git-gateway", "/held"));
+      for (const pending of inFlight) void pending.catch(() => {});
+      await started.promise;
+      expect(sockets.size).toBe(4);
+      const del = await env.root({ method: "DELETE", url: `${base}/${itemId}` });
+      expect(del.statusCode, del.body).toBe(204);
+      for (const pending of inFlight)
+        await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      await waitFor(
+        async () => [...sockets].every((socket) => socket.destroyed),
+        5_000,
+        "catalog deletion closes every affected socket",
+      );
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 
   it("deleting a plugin switches its connectors off; importing it again relinks them and switches them back on", async () => {
     const tgz = await templatePlugin("gh", mcpTemplate({ endpoint: { url: env.mcp.url } }), {

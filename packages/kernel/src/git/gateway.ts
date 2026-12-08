@@ -16,8 +16,12 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { NetDeniedError } from "../net/public-address.js";
-import { safeFetch } from "../net/safe-fetch.js";
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
+import {
+  ConnectorEgress,
+  type ConnectorFetch,
+  withConnectorEgress,
+} from "../tools/connector-egress.js";
 import { type ConnectorAuth, CredentialMissing, Credentials } from "../tools/credentials.js";
 import {
   gitAskedNote,
@@ -336,6 +340,7 @@ export class GitGateway {
     /** Read per request: `tools.git.*` is read live. */
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "info" | "warn" | "debug">,
+    @Inject(ConnectorEgress) private readonly egress: ConnectorEgress,
     @Optional() @Inject(GIT_UPSTREAM_ORIGIN) private readonly upstreamOrigin?: GitUpstreamOrigin,
   ) {}
 
@@ -449,17 +454,24 @@ export class GitGateway {
     }
     const push: PushAudit = { refs: [] };
     try {
-      await this.relay(req, reply, {
-        target,
-        binding,
-        source,
-        body: metered,
-        fields,
-        text,
-        said,
-        transfer,
-        push,
-      });
+      await withConnectorEgress(
+        this.egress,
+        "git-gateway",
+        { orgId: binding.orgId, connectorId: source.connectorId, accountId: binding.accountId },
+        (fetch) =>
+          this.relay(req, reply, {
+            target,
+            binding,
+            source,
+            body: metered,
+            fields,
+            text,
+            said,
+            transfer,
+            push,
+            fetch,
+          }),
+      );
     } catch (e) {
       // anything unexpected before the answer started is a 502 git prints; after, the
       // connection is cut (git reports the transfer broke)
@@ -585,6 +597,7 @@ export class GitGateway {
       said: (message: string) => string;
       transfer: Transfer;
       push: PushAudit;
+      fetch: ConnectorFetch;
     },
   ): Promise<void> {
     const { target, binding, source, fields, text, said, transfer, push } = c;
@@ -718,7 +731,7 @@ export class GitGateway {
       headers.set("authorization", value);
       const body = unsent === undefined ? undefined : (Readable.toWeb(unsent) as ReadableStream);
       unsent = undefined;
-      return safeFetch(
+      return c.fetch(
         url,
         {
           method: req.method,
