@@ -1919,6 +1919,11 @@ it("does not dispatch after a deadline reached in the cold lane wait", async () 
     return beforeReady.promise;
   };
   const calls = vi.spyOn(IsolatedRpcPeer.prototype, "call");
+  // The call's own deadline aborts the wait with a TimeoutError, as AbortSignal.timeout did.
+  const waits = vi.spyOn(
+    lanes as unknown as { waitForServingLane(...args: unknown[]): Promise<unknown> },
+    "waitForServingLane",
+  );
   const pending = lanes.invoke("run", ["never sent"], {
     ...org("deadline-org"),
     deadline: performance.now() + 50,
@@ -1926,6 +1931,8 @@ it("does not dispatch after a deadline reached in the cold lane wait", async () 
   await starting.promise;
   const checked = expect(pending).rejects.toMatchObject({ code: "deadline" });
   await vi.advanceTimersByTimeAsync(50);
+  const waited = waits.mock.calls[0]?.[3] as AbortSignal | undefined;
+  expect(waited?.reason).toMatchObject({ name: "TimeoutError" });
   beforeReady.resolve();
   await checked;
   expect(calls.mock.calls.some(([method]) => method === "invoke")).toBe(false);

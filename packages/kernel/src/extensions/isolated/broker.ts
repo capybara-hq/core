@@ -15,7 +15,11 @@ import {
   type ExtensionEffects,
 } from "../../ctx/durable-effects.service.js";
 import type { ExtensionEffectKeys } from "../../ctx/durable-keys.js";
-import { credentialResponseSignals, type KernelNetCredential } from "../../ctx/net.js";
+import {
+  credentialResponseSignals,
+  type KernelNetCredential,
+  releaseCredentialResponse,
+} from "../../ctx/net.js";
 import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
 import { ISOLATED_MODEL_RESULT_BYTES } from "./child-protocol.js";
 import { pullPreview } from "./codecs/file-preview.js";
@@ -316,12 +320,16 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     body: ReadableStream<Uint8Array>,
     kind: "net" | "storage",
     lifetime?: AbortSignal,
+    released?: () => void,
   ) => {
     const reader = body.getReader();
     return readers.add<Reader>(
       scope,
       { reader, reading: false, lifetime },
-      () => reader.cancel(),
+      () => {
+        released?.();
+        return reader.cancel();
+      },
       kind,
     );
   };
@@ -853,14 +861,18 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         // The request was sent under a live grant. Acknowledge it without handing over its body
         // or potentially sensitive response headers after revocation.
         void response.body?.cancel().catch(() => {});
+        releaseCredentialResponse(response);
         return { status: response.status, statusText: "", headers: [] };
       }
+      if (!response.body) releaseCredentialResponse(response);
       return {
         status: response.status,
         statusText: response.statusText,
         headers: [...response.headers],
         ...(response.body && {
-          stream: openReader(scope, response.body, "net", credentialLifetime),
+          stream: openReader(scope, response.body, "net", credentialLifetime, () =>
+            releaseCredentialResponse(response),
+          ),
         }),
       };
     }

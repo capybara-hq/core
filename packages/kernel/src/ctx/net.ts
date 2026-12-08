@@ -90,6 +90,30 @@ export interface KernelNetCredential {
 /** Couples broker reads of an already buffered response to the credential's live grant. */
 export const credentialResponseSignals = new WeakMap<Response, AbortSignal>();
 
+const credentialResponseReleases = new WeakMap<Response, () => void>();
+
+/**
+ * Binds a credentialed response to its lifetime, released with
+ * {@link releaseCredentialResponse} once its reader is closed (the broker's reader close or the
+ * invocation cleanup). The lifetime outlives the request: the redaction pipe reads ahead, so the
+ * pool can release the request while held-back bytes are still unread, and those bytes must
+ * still be refused once the credential's grant ends.
+ */
+export function bindCredentialResponse(
+  response: Response,
+  lifetime: AbortSignal,
+  release?: () => void,
+): void {
+  credentialResponseSignals.set(response, lifetime);
+  if (release) credentialResponseReleases.set(response, release);
+}
+
+/** Releases what {@link bindCredentialResponse} bound (idempotent). */
+export function releaseCredentialResponse(response: Response): void {
+  credentialResponseReleases.get(response)?.();
+  credentialResponseReleases.delete(response);
+}
+
 /** The host can require its broker policy and supply a credential without exposing it to the SDK. */
 export type KernelExtensionNet = {
   fetch(
@@ -338,7 +362,9 @@ export function createExtensionNet(
         ...(preflight ? [preflight] : []),
         ...authorities,
       ]);
+    const followed: AbortSignal[] = [];
     const follow = (source: AbortSignal) => {
+      followed.push(source);
       if (link) link.follow(source);
       else signal = AbortSignal.any([signal, source]);
     };
@@ -446,6 +472,7 @@ export function createExtensionNet(
       ) {
         throw new Error("The request secret reference is unavailable");
       }
+      let lifetime: LinkedSignal | undefined;
       try {
         const apply =
           credential.placement && prepareCredentialPlacement(credential.placement, init);
@@ -456,6 +483,11 @@ export function createExtensionNet(
         const request = apply ? apply(resolved.value) : { ...init, headers };
         if (!apply) headers.set("authorization", `Bearer ${bearerValue(resolved.value)}`);
         if (resolved.authoritySignal) authorities.push(resolved.authoritySignal);
+        // With a pool, the request's own link ends when the pool releases the upstream body; the
+        // sanitized response keeps a lifetime of its own until its reader is released.
+        lifetime = link
+          ? linkSignals([deps.signal, init?.signal, preflight, authoritySignal, ...followed])
+          : undefined;
         const response = await dispatch(
           request,
           "refuse",
@@ -467,12 +499,13 @@ export function createExtensionNet(
             : sanitizePlacedCredential(
                 response,
                 [resolved.value, ...(resolved.additional ?? [])],
-                signal,
+                lifetime?.signal ?? signal,
                 () => credential.rewritten?.(),
               );
-        credentialResponseSignals.set(sanitized, signal);
+        bindCredentialResponse(sanitized, lifetime?.signal ?? signal, lifetime?.dispose);
         return sanitized;
       } catch (e) {
+        lifetime?.dispose();
         if (e instanceof NetDeniedError) {
           const host = normalizeHost(target.hostname);
           throw refusal(

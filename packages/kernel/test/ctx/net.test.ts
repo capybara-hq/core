@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import {
   createServer as createHttpServer,
   type IncomingMessage,
@@ -16,6 +17,7 @@ import {
   credentialResponseSignals,
   NO_ORG_PRIVATE_HINT,
   ORG_PRIVATE_HINT,
+  releaseCredentialResponse,
 } from "../../src/ctx/net.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -596,6 +598,52 @@ describe("credentialed extension requests", () => {
     expect(credentialResponseSignals.get(response)?.aborted).toBe(false);
     grant.abort();
     expect(credentialResponseSignals.get(response)?.aborted).toBe(true);
+  });
+
+  it("keeps a pooled credentialed response bound to its grant after the pool read the upstream body", async () => {
+    let finish = () => {};
+    handler = (_req, res) => {
+      res.write(`echo ${value}`);
+      finish = () => res.end(" done");
+    };
+    const life = new AbortController();
+    const grant = new AbortController();
+    const net = makeNet(life.signal, true);
+    const following = () => getEventListeners(grant.signal, "abort").length;
+    const auth = credential();
+    const response = await net.fetch(
+      auth.origin,
+      { method: "POST", body: '{"auth":{}}', headers: { "content-type": "application/json" } },
+      { orgId: orgA },
+      undefined,
+      {
+        ...auth,
+        placement: { kind: "body-field", path: ["auth", "token"] },
+        resolve: async () => ({ value, signal: grant.signal }),
+      },
+    );
+    const reader = response.body?.getReader();
+    try {
+      const open = following();
+      finish();
+      // The sanitizer holds a tail back for redaction across chunks and its pipe reads ahead of
+      // the reader: once the reader has taken what the pipe passed on, the pipe drains the
+      // upstream body and the pool releases the request while the held-back tail is unread.
+      await vi.waitFor(async () => {
+        if (following() === open) expect((await reader?.read())?.done).toBe(false);
+        expect(following()).toBe(open - 1);
+      });
+      const lifetime = credentialResponseSignals.get(response);
+      expect(lifetime?.aborted).toBe(false);
+      grant.abort(new Error("reference revoked"));
+      expect(lifetime?.aborted).toBe(true);
+      releaseCredentialResponse(response);
+      expect(following()).toBe(0);
+    } finally {
+      finish();
+      await reader?.cancel().catch(() => {});
+      life.abort();
+    }
   });
 
   it("reuses a credential's connection across references and separates a rotated value", async () => {
