@@ -2,7 +2,17 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { sortedJson } from "./sorted-json.js";
 
-const claim = z.string().regex(/^[A-Za-z0-9_:-]{1,80}$/);
+/**
+ * A claim name: a simple name, or an absolute `https` URI with a lower-case DNS host, no port, user,
+ * query or fragment, and plain path segments (collision-resistant names such as Slack's
+ * `https://slack.com/team_id`, RFC 7519 §4.2).
+ */
+const claim = z
+  .string()
+  .max(256)
+  .regex(
+    /^(?:[A-Za-z0-9_:-]{1,80}|https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?:\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*)$/,
+  );
 const field = z
   .string()
   .regex(/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/)
