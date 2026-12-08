@@ -574,6 +574,22 @@ sizing table and never replaces the reference row.
 | `capacity` | Manual workflow, one replica on one reference-class host | Ramp mode: load rises in steps (each held 5 min at steady state, then a 3% burst step) per workload mix until a §1 budget is missed; the last step that meets every budget is the sustainable load | Records, per mix: sustainable concurrent isolated calls and streams, invocations/s and callbacks/s, lane count, memory per lane and per node, kernel CPU, PostgreSQL backends, and the members that load maps to under the §1 model (sustainable concurrent runs ÷ 2% steady, ÷ 3% burst; the smaller is the rating). Lanes and memory per lane within 20% of §4, or §4 is updated with the measured figures in the same PR. Zero `overloaded` rejections at the sustainable load |
 | `scale` | Manual workflow, N replicas on N reference-class hosts, N = 2 and 3 | The same ramp for the reference mix, across the replicas; 30 min steady at the sustainable load plus a burst; a rolling upgrade and a revision cutover during the run | Sustainable load ≥ 0.8 × N × the `capacity` result for that mix. At that load: revocation ≤ 5 s after commit on every replica, the grant epoch fence holds through an epoch outage (refusals and fences within 5 s, recovery after), fair queuing holds (a heavy principal or org raises others' p95 by at most 20%), every §1 latency budget holds, zero `overloaded` rejections |
 
+**Fairness on shared runners (maintainer decision 2026-12-08).** The `ci` profile's 20% member
+rise assumes the host is within capacity. #1689 showed that on a CI runner the in-process control
+arm itself can rise by more than 100%, because both replicas, the driver and the fake upstreams
+shared one Node event loop. Two rules follow:
+- **Topology.** Every profile runs each kernel replica in its own process and the fake upstreams in
+  a separate process. Each process reports its event-loop delay (`monitorEventLoopDelay`) and CPU.
+- **Reading the fairness budget on `ci`.**
+  - A run whose control arm rises by more than 20% marks the fairness budget "invalid:
+    host/harness saturated" instead of a miss.
+  - Otherwise the gate is the isolated rise minus the control rise, at most 20 percentage points on
+    two consecutive runs.
+  - The fair-queue wait and the reservation-to-send time each add at most 1 ms (or 20% of the
+    baseline, whichever is larger) to the members' p95.
+  - The absolute 20% rise is measured on reference-class hardware at sustainable load: recorded by
+    the step 2 baseline, and a hard gate in the `scale` run (4.3b).
+
 The workload mixes are the §1 ratios (the reference mix) plus three skewed mixes: model-stream
 heavy (×3 streams), channel heavy (×3 inbound and sends) and connector heavy (×3 tool invocations
 and callbacks). Every run reports p50, p95 and p99 added overhead against the in-process control
