@@ -8,4 +8,4 @@
 
 Add the opt-in counter usage reporting contract and an organization-scoped report for super admins. Extension counters are reported separately from platform billing totals.
 
-Add counter reporting and trusted-placement fixtures for tests and recognize the point’s org-bound config in plugin checks.
+Add fixtures for counter reporting and trusted placement. Plugin checks now recognize that reporting receives the organization’s effective configuration.

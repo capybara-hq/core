@@ -161,7 +161,7 @@ it("names every source omitted by the provider limit", async () => {
   if (!template) throw new Error("The counter fixture is missing");
   const list = vi
     .spyOn(registry, "list")
-    .mockReturnValue(names.map((plugin) => ({ ...template, plugin, impl: {} })));
+    .mockReturnValue(names.toReversed().map((plugin) => ({ ...template, plugin, impl: {} })));
   try {
     const result = await read(orgId);
     expect(result.statusCode, result.body).toBe(200);

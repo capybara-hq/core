@@ -18,6 +18,7 @@ export interface UsageCounterRequest {
   orgId: string;
   /** The IANA zone used to construct the requested calendar days. */
   tz: string;
+  /** The requested calendar days, up to seven. */
   days: readonly UsageCounterDay[];
   /** The extension's effective deployment config for this organization. */
   config: unknown;
@@ -39,9 +40,10 @@ export interface UsageCounterObservation {
 }
 
 /**
- * A reporting provider opts in by implementing this method on its counter@1 registration.
- * It returns observed counts for the requested organization and days. These figures are
- * separate from model usage and billing.
+ * Usage reporting runs only for trusted providers in the server realm. The counter@1 extension
+ * point retains its server-realm forcing key. A provider opts in by implementing
+ * `readUsageCounters` on its counter@1 registration and returns observations for the requested
+ * organization and days. These figures are separate from model usage and billing.
  */
 export interface UsageCounterProvider {
   readUsageCounters(request: UsageCounterRequest): Promise<readonly UsageCounterObservation[]>;

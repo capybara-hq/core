@@ -83,18 +83,18 @@ export class UsageCountersService {
         registered.set(entry.plugin, entry);
       }
     }
-    const enabled = registered.size
+    const enabledRows = registered.size
       ? await db
           .selectFrom(enabledExtensionsQuery(db, orgId).as("enabled"))
           .select("enabled.plugin")
           .where("enabled.plugin", "in", [...registered.keys()])
-          .orderBy("enabled.plugin")
           .execute()
       : [];
-    const capped = enabled.slice(0, MAX_SOURCES).flatMap(({ plugin }) => {
-      const entry = registered.get(plugin);
-      return entry === undefined ? [] : [entry];
-    });
+    const enabledNames = new Set(enabledRows.map(({ plugin }) => plugin));
+    const enabled = [...registered.values()]
+      .filter(({ plugin }) => enabledNames.has(plugin))
+      .sort((a, b) => a.plugin.localeCompare(b.plugin, "en"));
+    const capped = enabled.slice(0, MAX_SOURCES);
     const sources: UsageCounterSource[] = [];
     for (let i = 0; i < capped.length; i += CONCURRENT_SOURCES) {
       const batch = capped.slice(i, i + CONCURRENT_SOURCES);
