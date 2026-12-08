@@ -65,7 +65,9 @@ export class CapacityOverrides {
     org: OrgOverride | null;
   }> {
     if (currentStore()) return this.readRows(plugin, orgId ?? null);
-    const generation = (await this.cacheService.get(generationKey(plugin))) ?? "0";
+    const generation = await this.cacheService.get(generationKey(plugin));
+    // A missing or unreadable token cannot identify the current cache entry.
+    if (generation === undefined) return this.readRows(plugin, orgId ?? null);
     return this.cachedRows(
       JSON.stringify([plugin, orgId ?? null, generation]),
       plugin,
@@ -87,6 +89,7 @@ export class CapacityOverrides {
     changes: Patch,
     actor: Actor,
   ): Promise<Override | null> {
+    // org-filter: deployment-wide super-admin write for the deployment or a selected org
     return asPlatform("capacity overrides", async () => {
       await this.adminLock.lockAndAuthorize(actor.accountId);
       if (orgId !== null) await this.assertOrg(orgId);
@@ -155,6 +158,7 @@ export class CapacityOverrides {
   }
 
   private async readRows(plugin: string, orgId: string | null) {
+    // org-filter: deployment-wide lookup combines the deployment row and the selected org row
     const rows = await asPlatform("capacity overrides", () =>
       this.kdb.db
         .selectFrom("extension_capacity_overrides")

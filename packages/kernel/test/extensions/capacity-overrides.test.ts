@@ -120,6 +120,28 @@ async function runOperation(id: string, input: unknown) {
   return inTestOperationScope(op, ctx, () => op.run(op.input.parse(input), ctx));
 }
 
+const generationKey = (name: string) => `cache:capacity-override-generation:${name}`;
+
+async function capacityWriteState() {
+  const [rows, audit, generation] = await Promise.all([
+    db
+      .selectFrom("extension_capacity_overrides")
+      .select(["org_id", "overrides"])
+      .where("plugin", "=", plugin)
+      .orderBy("org_id")
+      .execute(),
+    db
+      .selectFrom("audit_events")
+      .select("id")
+      .where("action", "=", "extension.capacity_updated")
+      .where("target", "=", plugin)
+      .orderBy("id")
+      .execute(),
+    peerRedis.get(generationKey(plugin)),
+  ]);
+  return { rows, audit, generation };
+}
+
 it("shares cache invalidation and audits PAT and Platform quota adjustments in either direction", async () => {
   expect(await peer.readFor(plugin, orgA)).toEqual({ extension: null, org: null });
   const orgPath = `${path}/orgs/${orgA}`;
@@ -194,29 +216,38 @@ it("shares cache invalidation and audits PAT and Platform quota adjustments in e
 
 it("requires browser step-up for pooling and compares a reset with its inherited mode", async () => {
   expect((await pat("PATCH", path, { mode: "dedicated" })).statusCode).toBe(200);
-  const clear = await pat("PATCH", path, { mode: null });
+  const dedicatedState = await capacityWriteState();
+  expect(dedicatedState.generation).not.toBeNull();
+  const clear = await pat("PATCH", path, { mode: null, maxLanesPerGroup: 12 });
   expect(clear.json()).toMatchObject({ error: { code: "auth.reauth_browser_required" } });
+  expect(await capacityWriteState()).toEqual(dedicatedState);
   const denied = await pat("PUT", `${path}/mode`, { mode: "pooled" });
   expect(denied.json()).toMatchObject({ error: { code: "auth.session_required" } });
+  expect(await capacityWriteState()).toEqual(dedicatedState);
 
   const orgPath = `${path}/orgs/${orgA}`;
   expect((await pat("PATCH", orgPath, { mode: "dedicated" })).statusCode).toBe(200);
   expect((await pat("PATCH", orgPath, { mode: null })).statusCode).toBe(200);
 
   await ageSessionAuthentication(db, adminId);
+  const staleState = await capacityWriteState();
   const stale = await admin({ method: "PUT", url: `${path}/mode`, payload: { mode: "pooled" } });
   expect(stale.json()).toMatchObject({ error: { code: "auth.reauth_required" } });
+  expect(await capacityWriteState()).toEqual(staleState);
   await reauthenticate(admin);
   const pooled = await admin({ method: "PUT", url: `${path}/mode`, payload: { mode: "pooled" } });
   expect(pooled.statusCode, pooled.body).toBe(200);
   expect((await pat("PATCH", orgPath, { mode: "dedicated" })).statusCode).toBe(200);
+  const orgDedicatedState = await capacityWriteState();
   await expect(
     runOperation("extensions.platform-set-org-capacity", {
       name: plugin,
       targetOrgId: orgA,
       mode: null,
+      weight: 11,
     }),
   ).rejects.toMatchObject({ code: "auth.reauth_browser_required" });
+  expect(await capacityWriteState()).toEqual(orgDedicatedState);
   const inherit = await admin({
     method: "PUT",
     url: `${orgPath}/mode`,
@@ -229,6 +260,7 @@ it("requires browser step-up for pooling and compares a reset with its inherited
 
 it("keeps the prior cache and audit state when an outer transaction rolls back", async () => {
   const before = await peer.readFor(plugin);
+  const beforeWrite = await capacityWriteState();
   const service = kernel.app.get(CapacityOverrides);
   const rollback = new Error("roll back capacity");
   await expect(
@@ -244,18 +276,42 @@ it("keeps the prior cache and audit state when an outer transaction rolls back",
   ).rejects.toBe(rollback);
   expect(await service.readFor(plugin)).toEqual(before);
   expect(await peer.readFor(plugin)).toEqual(before);
-  const leaked = await db
-    .selectFrom("audit_events")
-    .where("action", "=", "extension.capacity_updated")
-    .where(sql<boolean>`detail -> 'after' ->> 'maxLanesPerGroup' = '27'`)
-    .select("id")
-    .execute();
-  expect(leaked).toEqual([]);
+  expect(await capacityWriteState()).toEqual(beforeWrite);
 });
+
+it.each(["read error", "missing key"])(
+  "uses PostgreSQL without touching cached overrides on a generation %s",
+  async (fault) => {
+    const name = `capacity-generation-${fault.replace(" ", "-")}`;
+    const key = generationKey(name);
+    const service = kernel.app.get(CapacityOverrides);
+    // Keep a stale value in the slot previously used when the generation was unavailable.
+    await peerRedis.set(key, "0");
+    expect(await peer.readFor(name)).toEqual({ extension: null, org: null });
+    await service.patch(name, null, { maxLanesPerGroup: 8 }, { accountId: adminId });
+    if (fault === "missing key") expect(await peerRedis.del(key)).toBe(1);
+
+    const get = vi.spyOn(peerRedis, "get");
+    if (fault === "read error") get.mockRejectedValueOnce(new Error("generation GET failed"));
+    const set = vi.spyOn(peer.cacheService, "setJson");
+    try {
+      expect(await peer.readFor(name)).toEqual({
+        extension: { maxLanesPerGroup: 8 },
+        org: null,
+      });
+      expect(get.mock.calls).toEqual([[key]]);
+      expect(set).not.toHaveBeenCalled();
+    } finally {
+      get.mockRestore();
+      set.mockRestore();
+    }
+  },
+);
 
 it("keeps a read that finishes after commit from refilling the current cache entry", async () => {
   const name = "capacity-stale-read-fixture";
   const service = kernel.app.get(CapacityOverrides);
+  await service.patch(name, null, { maxLanesPerGroup: 3 }, { accountId: adminId });
   const cache = peer.cacheService;
   const setJson = cache.setJson.bind(cache);
   const reachedCache = gate();
@@ -279,7 +335,7 @@ it("keeps a read that finishes after commit from refilling the current cache ent
     await stale.finally(() => set.mockRestore());
   }
 
-  expect(await stale).toEqual({ extension: null, org: null });
+  expect(await stale).toEqual({ extension: { maxLanesPerGroup: 3 }, org: null });
   expect(await peer.readFor(name)).toEqual({ extension: { maxLanesPerGroup: 8 }, org: null });
   await service.patch(name, null, { maxLanesPerGroup: null }, { accountId: adminId });
   expect(await peer.readFor(name)).toEqual({ extension: null, org: null });
