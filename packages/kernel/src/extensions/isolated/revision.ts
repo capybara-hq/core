@@ -42,6 +42,7 @@ import { logContext } from "../../log-context.js";
 import { packagePath } from "../../packages/tgz.js";
 import { toolCallDeadlines } from "../../tools/call-deadline.js";
 import { callScopeOf } from "../../tools/call-scope.js";
+import { untilAborted } from "../../until-aborted.js";
 import {
   assertIsolatedSection,
   assertIsolatedToolSchema,
@@ -571,6 +572,33 @@ function serializable(value: Meta): Record<string, unknown> {
   return publicArgs;
 }
 
+const ORG_ADMISSION_POLICY_TIMEOUT_MS = 200;
+
+async function readBoundedAdmissionPolicy(
+  read: () => Promise<OrgAdmissionPolicy | undefined>,
+  signal: AbortSignal,
+  deadline: number | undefined,
+  observer: IsolationObserver | undefined,
+): Promise<OrgAdmissionPolicy | undefined> {
+  const remainingMs = deadline === undefined ? Infinity : Math.ceil(deadline - performance.now());
+  if (signal.aborted || remainingMs <= 0) return;
+  const timeout = new AbortController();
+  const timer = setTimeout(
+    () => timeout.abort(),
+    Math.min(remainingMs, ORG_ADMISSION_POLICY_TIMEOUT_MS),
+  );
+  timer.unref();
+  try {
+    return await untilAborted(read(), AbortSignal.any([signal, timeout.signal]));
+  } catch {
+    // Caller cancellation and expiry are handled by dispatch. Only storage fallbacks are counted.
+    if (!signal.aborted && (deadline === undefined || performance.now() < deadline))
+      observer?.capacityOverrideReadFailed(timeout.signal.aborted ? "timeout" : "error");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function bind(
   ctx: KernelExtensionContext,
   lanes: IsolatedLanes,
@@ -709,13 +737,19 @@ async function bind(
           config = resolved.config;
         }
         grant = await authorize(orgId);
-        if (grant && orgId !== undefined && !setupCheck && !grant.signal.aborted) {
-          // Keep the lookup in the bounded preflight. The scheduler only sees the resolved policy.
-          try {
-            orgAdmissionPolicy = await readOrgAdmissionPolicy?.(orgId);
-          } catch {
-            // An unavailable capacity store leaves the preset in effect for this call.
-          }
+        if (grant && orgId !== undefined && !setupCheck && readOrgAdmissionPolicy) {
+          // Capacity reads may call through to PostgreSQL when the cache is unavailable.
+          const signal = AbortSignal.any([
+            grant.signal,
+            ...(meta.signal ? [meta.signal] : []),
+            ...(codec ? [codec.signal] : []),
+          ]);
+          orgAdmissionPolicy = await readBoundedAdmissionPolicy(
+            () => readOrgAdmissionPolicy(orgId),
+            signal,
+            codec?.deadline ?? facts?.deadlineAt,
+            observer,
+          );
         }
       } finally {
         releaseAdmission();
