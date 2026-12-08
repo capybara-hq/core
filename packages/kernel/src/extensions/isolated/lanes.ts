@@ -447,11 +447,12 @@ interface ServingLane extends LaneProcess, LaneReservationState {
 }
 
 type ServingReservation = { slot: ServingLane; release(): void };
+type QueueDeadline = { at: number; caller: boolean };
 
 interface Admission {
   request: FairRequest;
   signal: AbortSignal;
-  deadline: number;
+  deadline: QueueDeadline;
   labels: CallLabels;
   removeFair(): void;
   principalDeferred: boolean;
@@ -643,10 +644,12 @@ export class IsolatedLanes {
         : this.servingLabels(scope.mode, scope.role ?? "none", scope.orgId);
     const work = scope.work ?? "unary";
     let release: (() => void) | undefined;
-    const deadline = Math.min(
-      performance.now() + this.limits.maxQueueWaitMs,
-      scope.deadlineAt ?? Infinity,
-    );
+    const queueUntil = performance.now() + this.limits.maxQueueWaitMs;
+    const callerUntil = scope.deadlineAt ?? Infinity;
+    const deadline: QueueDeadline = {
+      at: Math.min(queueUntil, callerUntil),
+      caller: callerUntil <= queueUntil,
+    };
 
     let serving: ServingLane | undefined;
     let lane: Lane | undefined;
@@ -680,7 +683,7 @@ export class IsolatedLanes {
         release = reserved.release;
         observer?.queued(labels, (performance.now() - queuedAt) / 1000);
         if (serving.stop.signal.aborted) throw new IsolatedRpcError("refused");
-        if (performance.now() >= deadline) throw this.reject(labels, "deadline");
+        if (performance.now() >= deadline.at) throw this.expired(labels, deadline);
         if (serving.lane) {
           lane = serving.lane;
         } else {
@@ -733,23 +736,36 @@ export class IsolatedLanes {
     );
   }
 
+  private expired(labels: CallLabels, deadline: QueueDeadline): IsolatedRpcError {
+    return deadline.caller ? new IsolatedRpcError("deadline") : this.reject(labels, "deadline");
+  }
+
   private async waitForServingLane(
     slot: ServingLane,
     labels: CallLabels,
-    deadline: number,
+    deadline: QueueDeadline,
     signal: AbortSignal,
   ): Promise<Lane> {
-    const remaining = deadline - performance.now();
-    if (remaining <= 0) throw this.reject(labels, "deadline");
+    const remaining = deadline.at - performance.now();
+    if (remaining <= 0) throw this.expired(labels, deadline);
     const expiry = new AbortController();
     const timer = setTimeout(() => expiry.abort(), Math.ceil(remaining));
     timer.unref();
     try {
       const lane = await waitForLane(slot.opening, AbortSignal.any([signal, expiry.signal]));
-      if (performance.now() >= deadline) throw this.reject(labels, "deadline");
+      if (!signal.aborted && (expiry.signal.aborted || performance.now() >= deadline.at)) {
+        throw this.expired(labels, deadline);
+      }
+      if (signal.aborted) throw new IsolatedRpcError("cancelled");
       return lane;
     } catch (error) {
-      if (expiry.signal.aborted && !signal.aborted) throw this.reject(labels, "deadline");
+      if (
+        error instanceof IsolatedRpcError &&
+        error.code === "cancelled" &&
+        (expiry.signal.aborted || performance.now() >= deadline.at)
+      ) {
+        throw this.expired(labels, deadline);
+      }
       throw error;
     } finally {
       clearTimeout(timer);
@@ -762,12 +778,12 @@ export class IsolatedLanes {
     role: ServingRole,
     work: WorkKind,
     signal: AbortSignal,
-    deadline: number,
+    deadline: QueueDeadline,
     scope: Invocation,
   ): Promise<ServingReservation> {
-    if (signal.aborted) return Promise.reject(new IsolatedRpcError("cancelled"));
     const labels = this.servingLabels(mode, role, orgId);
-    if (deadline <= performance.now()) return Promise.reject(this.reject(labels, "deadline"));
+    if (deadline.at <= performance.now()) return Promise.reject(this.expired(labels, deadline));
+    if (signal.aborted) return Promise.reject(new IsolatedRpcError("cancelled"));
     const key = JSON.stringify([this.options.revision, mode, orgId]);
     let group = this.groups.get(key);
     const fair = this.options.quota.admission;
@@ -799,7 +815,7 @@ export class IsolatedLanes {
     group: ServingGroup,
     signal: AbortSignal,
     labels: CallLabels,
-    deadline: number,
+    deadline: QueueDeadline,
     identity: Omit<FairRequest, "admit">,
   ): Promise<ServingReservation> {
     return new Promise((resolve, reject) => {
@@ -808,10 +824,12 @@ export class IsolatedLanes {
         reject(error);
         this.schedule();
       };
-      const abort = () => remove(new IsolatedRpcError("cancelled"));
+      const expire = () => this.expired(labels, deadline);
+      const abort = () =>
+        remove(performance.now() >= deadline.at ? expire() : new IsolatedRpcError("cancelled"));
       const timer = setTimeout(
-        () => remove(this.reject(labels, "deadline")),
-        Math.max(1, Math.ceil(deadline - performance.now())),
+        () => remove(expire()),
+        Math.max(1, Math.ceil(deadline.at - performance.now())),
       );
       timer.unref();
       const request: FairRequest = {
@@ -886,12 +904,13 @@ export class IsolatedLanes {
   }
 
   private tryAdmission(group: ServingGroup, admission: Admission): boolean {
-    if (admission.signal.aborted || performance.now() >= admission.deadline) {
+    const expired = performance.now() >= admission.deadline.at;
+    if (admission.signal.aborted || expired) {
       this.remove(group, admission);
       admission.reject(
-        admission.signal.aborted
-          ? new IsolatedRpcError("cancelled")
-          : this.reject(admission.labels, "deadline"),
+        expired
+          ? this.expired(admission.labels, admission.deadline)
+          : new IsolatedRpcError("cancelled"),
       );
       return false;
     }

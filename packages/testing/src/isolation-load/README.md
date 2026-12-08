@@ -128,7 +128,7 @@ warm call or an epoch that did not move is a broken harness (exit 1), not a miss
 
 Profiles are data (`profile.ts` validates them with zod), in `profiles/`:
 
-- **`ci`**: 2 replicas, one 1k-member org plus one heavy principal (concurrency 9 on one replica), 5 minutes
+- **`ci`**: 2 replicas, one 1k-member org plus one heavy principal (concurrency 12 on one replica), 5 minutes
   steady per arm, 40 cold bursts of 8 (today's limit is 8 preflights per org and extension).
   It runs on Linux runners with the isolation profile: the advisory `isolation-load` workflow
   (`.github/workflows/isolation-load.yml`, plan task 1.4g) runs it on ubuntu-24.04 with a dedicated

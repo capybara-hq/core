@@ -57,6 +57,30 @@ describe("isolated fair queue", () => {
     expect(queue.size).toBe(0);
   });
 
+  it("rotates an organization once its credit crosses zero", () => {
+    const queue = new FairQueue();
+    const admitted: string[] = [];
+    const add = (org: string, weight: number) =>
+      queue.add(
+        request(
+          org,
+          "member",
+          "thread",
+          () => {
+            admitted.push(org);
+            return true;
+          },
+          weight,
+        ),
+      );
+    add("a", 1.5);
+    add("a", 1.5);
+    add("a", 1.5);
+    add("b", 1);
+    while (queue.admitNext()) {}
+    expect(admitted).toEqual(["a", "a", "b", "a"]);
+  });
+
   it("bounds unidentified callers, counts independent work kinds and applies a contended share", () => {
     const queue = new FairQueue();
     const service = { ...fairnessKey("a"), work: "unary" as const, policy: undefined };
