@@ -67,6 +67,7 @@ export interface Arm {
   replicas: ArmReplica[];
   startHeavyCpu?(): () => HeavyPhaseCpu;
   childLoad?: IsolatedChildLoadDiagnostic[];
+  connectorLanes?: ReadonlySet<string>;
   /**
    * Invokes a workload's tool on one replica the way the tool pipeline does: the registered handler
    * under the org scope, with the call context and the caller's effective config.
@@ -152,6 +153,7 @@ export async function startArm(opts: {
   cleanup.push(async () => cpu.close());
   const serving = new Map<string, IsolatedServingDiagnostic | undefined>();
   const childLoad: IsolatedChildLoadDiagnostic[] = [];
+  const connectorLanes = new Set<string>();
   if (kind === "isolated") {
     const child = channel(ISOLATED_CHILD_LOAD_DIAGNOSTICS);
     const receiveChild = (event: unknown) => childLoad.push(event as IsolatedChildLoadDiagnostic);
@@ -160,7 +162,10 @@ export async function startArm(opts: {
     const diagnostics = channel(ISOLATED_SERVING_DIAGNOSTICS);
     const receive = (event: unknown) => {
       const sample = event as IsolatedServingDiagnostic;
-      if (serving.has(sample.callId)) serving.set(sample.callId, sample);
+      if (serving.has(sample.callId)) {
+        connectorLanes.add(sample.laneId);
+        serving.set(sample.callId, sample);
+      }
     };
     diagnostics.subscribe(receive);
     cleanup.push(async () => diagnostics.unsubscribe(receive));
@@ -267,6 +272,7 @@ export async function startArm(opts: {
       replicas,
       startHeavyCpu: () => cpu.start(),
       childLoad,
+      connectorLanes,
       async call(index, workload, input, accountId) {
         const replica = replicas[index];
         const run = replica && handler(replica, workload);

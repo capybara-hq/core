@@ -1,3 +1,7 @@
+import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import pg from "pg";
 import { now } from "./clock.js";
 import { engineGet } from "./environment.js";
@@ -23,6 +27,19 @@ export interface MonitorResult {
   /** Snapshots of the isolated host's metrics, one per tick and one at stop. */
   host: HostSnapshot[];
   laneCpu?: { at: number; laneId: string; cores: number; throttledFraction: number }[];
+  cfs?: {
+    samples: {
+      at: number;
+      laneId: string;
+      quota: string;
+      usageUsec: number;
+      nrPeriods: number;
+      nrThrottled: number;
+      throttledUsec: number;
+    }[];
+    errors: Record<string, string>;
+    updated: string[];
+  };
 }
 
 const SANDBOX_FILTER = encodeURIComponent(
@@ -44,6 +61,8 @@ export function startMonitor(opts: {
   /** Reads the isolated host's metrics (absent: none are sampled). */
   hostMetrics?: { collect(): Promise<MetricPoint[]> } | undefined;
   intervalMs?: number;
+  connectorLanes?: ReadonlySet<string> | undefined;
+  experimentalConnectorCpus?: 2 | undefined;
 }): { stop(): Promise<MonitorResult> } {
   const interval = opts.intervalMs ?? 1_000;
   const cpuStart = process.cpuUsage();
@@ -56,6 +75,70 @@ export function startMonitor(opts: {
   const cpu: number[] = [];
   const host: HostSnapshot[] = [];
   const laneCpu: NonNullable<MonitorResult["laneCpu"]> = [];
+  const cfs: NonNullable<MonitorResult["cfs"]> = { samples: [], errors: {}, updated: [] };
+  const cgroupPaths = new Map<string, string>();
+  const updated = new Set<string>();
+  const docker = promisify(execFile);
+
+  const sampleCfs = async (socket: string, id: string, laneId: string) => {
+    try {
+      if (opts.experimentalConnectorCpus === 2 && !updated.has(id)) {
+        await docker("docker", ["--host", `unix://${socket}`, "update", "--cpus", "2", id], {
+          timeout: 3_000,
+        });
+        updated.add(id);
+        cfs.updated.push(laneId);
+      }
+      let group = cgroupPaths.get(id);
+      if (group === undefined) {
+        const inspect = await engineGet(socket, `/containers/${id}/json`);
+        if (inspect.status !== 200) throw new Error(`Container inspect answered ${inspect.status}`);
+        const pid = (JSON.parse(inspect.body) as { State?: { Pid?: number } }).State?.Pid;
+        if (!pid || !Number.isSafeInteger(pid)) throw new Error("No running container PID");
+        const membership = await readFile(`/proc/${pid}/cgroup`, "utf8");
+        const path = membership
+          .split("\n")
+          .find((line) => line.startsWith("0::/"))
+          ?.slice(3);
+        if (!path) throw new Error("No unified cgroup path");
+        group = join("/sys/fs/cgroup", path);
+        cgroupPaths.set(id, group);
+      }
+      const [cpu, quota] = await Promise.all([
+        readFile(join(group, "cpu.stat"), "utf8"),
+        readFile(join(group, "cpu.max"), "utf8"),
+      ]);
+      const fields = Object.fromEntries(
+        cpu
+          .trim()
+          .split("\n")
+          .map((line) => {
+            const [key, raw] = line.trim().split(/\s+/);
+            return [key, Number(raw)];
+          }),
+      );
+      const { usage_usec, nr_periods, nr_throttled, throttled_usec } = fields;
+      if (
+        [usage_usec, nr_periods, nr_throttled, throttled_usec].some(
+          (value) => !Number.isFinite(value),
+        )
+      ) {
+        throw new Error("Incomplete cpu.stat");
+      }
+      cfs.samples.push({
+        at: now(),
+        laneId,
+        quota: quota.trim(),
+        usageUsec: usage_usec as number,
+        nrPeriods: nr_periods as number,
+        nrThrottled: nr_throttled as number,
+        throttledUsec: throttled_usec as number,
+      });
+      delete cfs.errors[laneId];
+    } catch (error) {
+      cfs.errors[laneId] = error instanceof Error ? error.message : String(error);
+    }
+  };
   const previousCpu = new Map<string, { at: number; usage: number; throttled: number }>();
   const client = new pg.Client({ connectionString: opts.adminUrl });
   const connected = client.connect().then(
@@ -75,6 +158,8 @@ export function startMonitor(opts: {
     let bytes = 0;
     let cores = 0;
     for (const { Id, Labels } of containers) {
+      const laneId = Labels?.["com.capybara.extension-sandbox.owner"];
+      if (laneId && opts.connectorLanes?.has(laneId)) await sampleCfs(socket, Id, laneId);
       const stats = await engineGet(socket, `/containers/${Id}/stats?stream=false&one-shot=true`);
       if (stats.status !== 200) continue;
       const parsed = JSON.parse(stats.body) as Stats;
@@ -88,7 +173,6 @@ export function startMonitor(opts: {
           const durationNs = (at - before.at) * 1e6;
           const used = (usage - before.usage) / durationNs;
           cores += used;
-          const laneId = Labels?.["com.capybara.extension-sandbox.owner"];
           if (laneId)
             laneCpu.push({
               at,
@@ -167,6 +251,7 @@ export function startMonitor(opts: {
         }),
         host,
         laneCpu,
+        cfs,
       };
     },
   };

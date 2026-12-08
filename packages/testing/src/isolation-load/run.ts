@@ -191,6 +191,9 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           database: arm.database,
           engineSocket: kind === "isolated" ? isolation?.engineSocket : undefined,
           hostMetrics: kind === "isolated" ? hostMetrics : undefined,
+          connectorLanes: arm.connectorLanes,
+          experimentalConnectorCpus:
+            process.env.CAPYBARA_TEST_CONNECTOR_CPU_CORES === "2" ? 2 : undefined,
         });
         log(`Driving the ${kind} arm for ${(profile.warmupMs + profile.durationMs) / 1000} s`);
         const driven = await drive({
@@ -211,6 +214,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
               end: driven.window.end,
               child: arm.childLoad,
               laneCpu: measured.laneCpu,
+              cfs: measured.cfs,
             }),
           );
         }
