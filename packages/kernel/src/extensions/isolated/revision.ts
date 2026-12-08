@@ -1305,7 +1305,12 @@ async function bind(
             if (binding.proxyUnsupported) throw new PushProxyUnsupportedError();
             throw error;
           });
-          return pushReply(registration, reply);
+          const results = pushReply(registration, reply);
+          // the provider read the response as a refused credential: derive a new one next time
+          if (results.some((r) => r.status === "failed" && r.kind === "auth")) {
+            binding.credentialRejected?.();
+          }
+          return results;
         },
       };
       ctx.provide(pushProviderCodec.point, point);
