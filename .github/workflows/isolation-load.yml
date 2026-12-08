@@ -148,6 +148,7 @@ jobs:
         id: harness
         env:
           CAPYBARA_ISOLATION_LOAD_UPSTREAM: ${{ endsWith(github.ref_name, '-split') && 'split' || 'shared' }}
+          CAPYBARA_ISOLATION_LOAD_PLACEMENT: ${{ endsWith(github.ref_name, '-balanced-split') && 'balanced' || 'baseline' }}
         if: success() || failure()
         run: pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT"
 

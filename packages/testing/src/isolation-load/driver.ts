@@ -39,6 +39,7 @@ export interface Sample {
   /** Why the call failed: the isolated RPC error code when there is one. */
   reason?: string;
   /** Issue to the fixture handler's first line: grant check, admission wait, lane start, transport. */
+  diagnosticCallId?: string;
   dispatchMs?: number;
   timing?: InvocationTiming;
   /** Issue to the first streamed delta (model workload). */
@@ -159,6 +160,7 @@ export async function drive(opts: {
       (answer) =>
         settle({
           ok: true,
+          ...(answer.diagnosticCallId && { diagnosticCallId: answer.diagnosticCallId }),
           dispatchMs: answer.startedAt - issuedAt,
           ...(answer.serving && {
             timing: invocationTiming(

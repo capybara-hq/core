@@ -495,6 +495,7 @@ interface ControlProcess extends LaneProcess {
 
 interface ServingLane extends LaneProcess, LaneReservationState {
   lane?: Lane;
+  principalUnary: Map<string, number>;
   lastUsed: number;
   /** `performance.now()` since when the lane has had calls (usage: busy lane time). */
   busySince?: number | undefined;
@@ -590,6 +591,7 @@ async function waitForLane<T>(opening: Promise<T>, signal: AbortSignal): Promise
 /** Owns only this revision's authenticated pipes, lanes and live invocation handles. */
 export class IsolatedLanes {
   private readonly shutdown = new AbortController();
+  private readonly balancedPlacement: boolean;
   private readonly lifetime: AbortSignal;
   private readonly groups = new Map<string, ServingGroup>();
   private readonly waitingControl: ControlAdmission[] = [];
@@ -602,6 +604,9 @@ export class IsolatedLanes {
   private closing: Promise<void> | undefined;
 
   constructor(private readonly options: IsolatedLaneOptions) {
+    this.balancedPlacement =
+      process.env.CAPYBARA_ISOLATION_LOAD_PLACEMENT === "balanced" &&
+      options.manifest.name === "isolation-load-connector";
     this.laneClass = laneClassOf(options.manifest, options.quota.limits().laneClass);
     this.lifetime = AbortSignal.any([options.signal, this.shutdown.signal]);
     if (!this.lifetime.aborted) {
@@ -783,7 +788,7 @@ export class IsolatedLanes {
       scope.codec?.bindLane(codecScope(lane.identity, bound));
       lane.invocations.set(invocation, bound);
       const laneId = lane.identity.lane;
-      return await this.sendInvoke(
+      const reply = await this.sendInvoke(
         lane,
         callback,
         invocation,
@@ -805,6 +810,13 @@ export class IsolatedLanes {
           }
         },
       );
+      if (diagnostic) {
+        channel("capybara.test.isolation-load.reply").publish({
+          callId: diagnostic.callId,
+          receivedAt: performance.timeOrigin + performance.now(),
+        });
+      }
+      return reply;
     } catch (error) {
       if (scope.deadline !== undefined) remainingCallMs(deadlineAt);
       throw error;
@@ -918,7 +930,7 @@ export class IsolatedLanes {
       work,
       policy: scope.orgAdmissionPolicy,
     };
-    const warm = group && this.availableSlot(group, work, true);
+    const warm = group && this.availableSlot(group, identity, true);
     if (warm && fair.size === 0 && !this.blocked(identity)) {
       const reservation = this.claim(warm, identity);
       this.schedule();
@@ -1057,7 +1069,7 @@ export class IsolatedLanes {
       }
       return false;
     }
-    let slot = this.availableSlot(group, admission.work, true);
+    let slot = this.availableSlot(group, admission.request, true);
     if (!slot) {
       const backoff = this.options.quota.backoffRemaining(this.options.revision);
       if (backoff > 0) {
@@ -1067,8 +1079,12 @@ export class IsolatedLanes {
       }
       // A pending lane can already reserve its slots. Only start a new one once those
       // slots are committed, even if the pending lane has taken a while to initialize.
-      slot = this.availableSlot(group, admission.work, false);
-      if (!slot && group.shouldGrow(this.limits, this.laneClass, performance.now())) {
+      slot = this.availableSlot(group, admission.request, false);
+      if (
+        !slot &&
+        (group.shouldGrow(this.limits, this.laneClass, performance.now()) ||
+          this.needsPlacementCapacity(group))
+      ) {
         slot = this.startServing(group);
         if (!slot && this.options.quota.atCapacity("serving")) this.makeRoomFor(group);
       }
@@ -1083,14 +1099,32 @@ export class IsolatedLanes {
 
   private availableSlot(
     group: ServingGroup,
-    work: WorkKind,
+    { work, principal }: Pick<FairRequest, "work" | "principal">,
     ready: boolean,
   ): ServingLane | undefined {
     const limit = laneSlots(this.limits, this.laneClass)[work];
+    const half = Math.max(1, Math.floor(limit / 2));
+    let leastBusy: ServingLane | undefined;
     for (const slot of group.slots) {
-      if (slot.ready === ready && !slot.closing && slot.calls[work] < limit) return slot;
+      if (slot.ready !== ready || slot.closing || slot.calls[work] >= limit) continue;
+      if (!this.balancedPlacement) return slot;
+      if (work === "unary" && (slot.principalUnary.get(principal) ?? 0) >= half) continue;
+      if (!leastBusy || this.callsOn(slot) < this.callsOn(leastBusy)) leastBusy = slot;
     }
-    return undefined;
+    return leastBusy;
+  }
+
+  /** The fixture hits its global cap at exactly half of one lane. Open another for the test. */
+  private needsPlacementCapacity(group: ServingGroup): boolean {
+    if (!this.balancedPlacement || this.limits.maxLanesPerGroup < 2 || group.slots.size !== 1)
+      return false;
+    const half = Math.max(1, Math.floor(laneSlots(this.limits, this.laneClass).unary / 2));
+    return [...group.slots].some(
+      (slot) =>
+        slot.ready &&
+        !slot.closing &&
+        [...slot.principalUnary.values()].some((count) => count >= half),
+    );
   }
 
   private callsOn(slot: ServingLane): number {
@@ -1107,6 +1141,12 @@ export class IsolatedLanes {
     const releaseFair = quota.admission.reserve(request);
     if (this.callsOn(slot) === 0) slot.busySince = performance.now();
     slot.calls[request.work]++;
+    if (this.balancedPlacement && request.work === "unary") {
+      slot.principalUnary.set(
+        request.principal,
+        (slot.principalUnary.get(request.principal) ?? 0) + 1,
+      );
+    }
     slot.lastUsed = ++this.sequence;
     return {
       slot,
@@ -1115,6 +1155,11 @@ export class IsolatedLanes {
         diagnostic: this.servingDiagnostic(slot, request),
       }),
       release: () => {
+        const count = slot.principalUnary.get(request.principal);
+        if (this.balancedPlacement && request.work === "unary" && count !== undefined) {
+          if (count === 1) slot.principalUnary.delete(request.principal);
+          else slot.principalUnary.set(request.principal, count - 1);
+        }
         releaseFair();
         releaseCall();
       },
@@ -1193,6 +1238,7 @@ export class IsolatedLanes {
       ready: false,
       closing: false,
       calls: { unary: 0, stream: 0 },
+      principalUnary: new Map(),
       idleSince: performance.now(),
       lastUsed: ++this.sequence,
     };
@@ -1227,6 +1273,7 @@ export class IsolatedLanes {
           this.forgetEmptyGroup(group);
         }
       }
+      if (!backingOff && this.needsPlacementCapacity(group)) this.startServing(group);
       if (!backingOff && group.shouldGrow(limits, this.laneClass, now)) {
         if (group.waiting.length === 0) this.startServing(group);
         if (!quota.atCapacity("serving")) next = Math.min(next, quota.nextStart("serving", now));
@@ -1511,6 +1558,17 @@ export class IsolatedLanes {
           }
           try {
             // Counted only once admitted, like the RPC layer's refusals.
+            if (
+              method === "broker.diagnostics.load" &&
+              this.options.manifest.name === "isolation-load-connector"
+            ) {
+              channel("capybara.test.isolation-load.broker-timing").publish({
+                callId: scope.diagnosticCallId,
+                laneId: nonce,
+                methods: frame.args[0],
+              });
+              return null;
+            }
             if (method === PG_ACQUIRE_METRIC) {
               const samples = frame.args;
               if (

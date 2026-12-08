@@ -51,6 +51,7 @@ export interface ArmReplica {
 
 /** The fixture's answer: its own timestamps and counters (see the fixtures). */
 export interface FixtureAnswer {
+  diagnosticCallId?: string;
   startedAt: number;
   finishedAt: number;
   serving?: Omit<IsolatedServingDiagnostic, "callId">;
@@ -187,6 +188,26 @@ export async function startArm(opts: {
     });
     const logDir = join(opts.workDir, "logs");
     if (kind === "isolated") {
+      const timings: unknown[] = [];
+      const replies: unknown[] = [];
+      const diagnosticChannels = [
+        [
+          channel("capybara.test.isolation-load.broker-timing"),
+          timings,
+          "isolated-broker-timing.json",
+        ],
+        [channel("capybara.test.isolation-load.reply"), replies, "isolated-reply.json"],
+      ] as const;
+      for (const [entry, samples, filename] of diagnosticChannels) {
+        const receive = (sample: unknown) => {
+          samples.push(sample);
+        };
+        entry.subscribe(receive);
+        cleanup.push(async () => {
+          entry.unsubscribe(receive);
+          await writeFile(join(logDir, filename), JSON.stringify(samples));
+        });
+      }
       const errors: unknown[] = [];
       const failure = channel("capybara.test.isolation-load.broker-error");
       const receive = (sample: unknown) => errors.push(sample);
@@ -316,7 +337,7 @@ export async function startArm(opts: {
             const { callId: _callId, ...timing } = diagnostic;
             answer.serving = timing;
           }
-          return answer;
+          return Object.assign(answer, { diagnosticCallId: callId });
         } finally {
           serving.delete(callId);
         }

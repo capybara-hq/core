@@ -54,7 +54,10 @@ import {
 } from "./pg-acquire-metrics.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 
+type BrokerTimings = Record<string, { calls: number; ms: number }>;
+
 type Invocation = {
+  timing?: BrokerTimings;
   id: string;
   active: boolean;
   config: unknown;
@@ -176,11 +179,21 @@ export function createChildSession(
     if (mode === "setupCheck" && !allowedDuringCheck.has(qualified)) return unsupported();
     while (args.length > 0 && args.at(-1) === undefined) args.pop();
     const payload = { invocation: state.id, args };
-    return (await send(
-      `broker.${qualified}`,
-      bytes === undefined ? payload : new RpcByteChunk(payload, bytes),
-      { signal: signal ? AbortSignal.any([state.signal, signal]) : state.signal },
-    )) as T;
+    const began = state.timing && performance.now();
+    try {
+      return (await send(
+        `broker.${qualified}`,
+        bytes === undefined ? payload : new RpcByteChunk(payload, bytes),
+        { signal: signal ? AbortSignal.any([state.signal, signal]) : state.signal },
+      )) as T;
+    } finally {
+      if (state.timing && began !== undefined) {
+        const entry = state.timing[qualified] ?? { calls: 0, ms: 0 };
+        state.timing[qualified] = entry;
+        entry.calls++;
+        entry.ms += performance.now() - began;
+      }
+    }
   };
 
   /** A gate token for one new connection, asked for by the invocation that opens it. */
@@ -548,8 +561,14 @@ export function createChildSession(
     const run = ledger.handler(call.callback);
     const signal = AbortSignal.any([lifecycle.signal, remoteSignal]);
     signal.throwIfAborted();
-    const state = {
+    const input = call.args[0] as { key?: unknown } | undefined;
+    const measure =
+      manifest?.name === "isolation-load-connector" &&
+      typeof input?.key === "string" &&
+      input.key.startsWith("key-");
+    const state: Invocation = {
       id: call.invocation,
+      ...(measure && { timing: {} }),
       config:
         call.configVersion === undefined ? {} : structuredClone(configs.get(call.configVersion)),
       active: true,
@@ -559,6 +578,13 @@ export function createChildSession(
       const execute = () => scope.run(state, () => run(call.args, signal, state.config));
       return await (orgId ? withOrgScope(orgId, execute) : execute());
     } finally {
+      if (state.timing) {
+        void send(
+          "broker.diagnostics.load",
+          { invocation: state.id, args: [state.timing] },
+          { signal: state.signal },
+        ).catch(() => {});
+      }
       reportPgAcquires(state);
       state.active = false;
     }
