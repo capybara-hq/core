@@ -47,7 +47,6 @@ import {
   startKernel,
   type TestKernel,
   waitFor,
-  waitForEvent,
   waitForTerminal,
 } from "../helpers/runs.js";
 
@@ -99,8 +98,9 @@ beforeAll(async () => {
   k = await startKernel(
     runConfig(
       { pg: pgc.url, redis: rd.url },
-      // 组织并发 1：验证等待中的运行不占配额
-      { extensions: [MODEL_FAKE, MEM_CONNECTOR], runtime: { orgConcurrency: 1, maxRunSeconds: 3 } },
+      // One slot lets the tests prove that a waiting run releases quota. Use the normal run
+      // budget so a loaded worker can reach the human wait before any artificial deadline.
+      { extensions: [MODEL_FAKE, MEM_CONNECTOR], runtime: { orgConcurrency: 1 } },
     ),
   );
   raw = createDb(pgc.url, 5);
@@ -174,14 +174,28 @@ async function runStatus(runId: string): Promise<string> {
   return r.status;
 }
 
-/** 发消息并等到运行进入 waiting，返回 runId 与等待事件。 */
+/** Posts a message and returns the waiting run and its persisted wait event. */
 async function startAndWait(
   convId: string,
   text: string,
   type: "approval_requested" | "question_asked",
 ): Promise<{ runId: string; event: ConversationEvent }> {
   await postMessage(req, orgId, convId, text);
-  const event = await waitForEvent(db, convId, (e) => e.type === type, 10_000, type);
+  const event = await waitFor(
+    async () => {
+      for (const event of await eventsOf(db, convId)) {
+        if (event.type === type) return event;
+        if (event.type === "run_finished") {
+          throw new Error(`Run finished with ${event.payload.reason} before writing ${type}`);
+        }
+        if (event.type === "run_failed" || event.type === "run_aborted") {
+          throw new Error(`Run recorded ${event.type} before writing ${type}`);
+        }
+      }
+    },
+    10_000,
+    type,
+  );
   const runId = event.runId as string;
   await waitFor(async () => (await runStatus(runId)) === "waiting", 10_000, "run waiting");
   // `waiting` is set at the start of suspend(); it then schedules the timeout and re-checks whether
@@ -194,9 +208,7 @@ async function startAndWait(
 
 /**
  * Puts a waiting run back to `running`, the moment a worker has paused but not yet set `waiting`.
- * The time it already waited is credited to `waited_ms` as a resume does: dropping it would count
- * that time against `maxRunSeconds` (3 s here), and a slow machine would fail the resumed run on
- * its deadline before the tool runs again.
+ * Credit time already spent waiting to `waited_ms`, as a resume would.
  */
 async function backToRunning(runId: string): Promise<void> {
   await sql`UPDATE capybara.runs SET status = 'running',
@@ -317,11 +329,18 @@ describe("审批等待", () => {
     expect(await runStatus(runId)).toBe("waiting");
   });
 
-  it("批准后从 checkpoint 续跑：写 tool_call_started 后执行，模型拿到结果；超过 maxRunSeconds 的等待不计入运行时长", async () => {
+  it("resumes from the checkpoint after approval and credits the time spent waiting", async () => {
     const convId = await createConv(req, orgId, agentId);
     const { runId, event } = await startAndWait(convId, ECHO, "approval_requested");
-    // maxRunSeconds = 3：等待 3.5s 后再批准，续跑不应按超时结束
-    await sleep(3_500);
+    // Model an approval that has been waiting for several seconds without sleeping.
+    await db
+      .updateTable("runs")
+      .set({
+        started_at: sql<Date>`started_at - interval '3500 milliseconds'`,
+        waiting_since: sql<Date>`waiting_since - interval '3500 milliseconds'`,
+      })
+      .where("id", "=", runId)
+      .execute();
     const res = await decide(approvalIdOf(event), "approve");
     expect(res.statusCode, res.body).toBe(200);
     await waitForTerminal(db, convId, 1);
@@ -345,10 +364,16 @@ describe("审批等待", () => {
     expect(fin.map((e) => e.payload.reason)).toEqual(["completed"]);
     const last = ofType(evs, "assistant_message").at(-1);
     expect(last?.payload.content).toEqual([{ type: "text", text: 'Tool result: {"text":"hi"}' }]);
-    // 同一个运行：只有一个 runs 行、一条 run_started
     expect(await runsOf(db, convId)).toEqual([{ id: runId, status: "completed" }]);
     expect(ofType(evs, "run_started")).toHaveLength(1);
-    // 终态事件写入后 worker 才删除 checkpoint
+    const { waited_ms, waiting_since } = await db
+      .selectFrom("runs")
+      .select(["waited_ms", "waiting_since"])
+      .where("id", "=", runId)
+      .executeTakeFirstOrThrow();
+    expect(Number(waited_ms)).toBeGreaterThanOrEqual(3_500);
+    expect(waiting_since).toBeNull();
+    // The worker deletes the checkpoint after writing the terminal event.
     await waitFor(async () => (await checkpointCount(runId)) === 0, 5_000, "checkpoint deleted");
   });
 

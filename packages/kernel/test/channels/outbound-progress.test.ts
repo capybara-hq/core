@@ -165,6 +165,7 @@ let textId: string;
 let noEditBriefId: string;
 let orgId: string;
 let channelQueue: Queue<{ conversationId?: string }>;
+let channelQueueRedis: Redis;
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -202,7 +203,8 @@ beforeAll(async () => {
   ).id;
   owner = await session(k, "owner");
   orgId = await createOrgWithProviders(k, owner);
-  channelQueue = new Queue(CHANNEL_QUEUE_NAME, { connection: new Redis(rd.url) });
+  channelQueueRedis = new Redis(rd.url);
+  channelQueue = new Queue(CHANNEL_QUEUE_NAME, { connection: channelQueueRedis });
   for (const plugin of [
     "chan-mini",
     "chan-noedit",
@@ -303,6 +305,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await channelQueue?.close();
+  // BullMQ leaves a supplied Redis client owned by the caller.
+  await channelQueueRedis?.quit();
   await k?.close();
   await im?.stop();
   await raw?.destroy();
