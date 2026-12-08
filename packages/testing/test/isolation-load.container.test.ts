@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   AccountsService,
+  asPlatform,
   closeKernelApp,
+  ExtensionAdminOps,
+  ExtensionHost,
+  ExtensionInstalls,
   ExtensionRegistry,
   KernelConfigSchema,
   kernelAppHttp,
@@ -21,6 +25,7 @@ import { runIsolationLoad } from "../src/isolation-load/run.js";
 import {
   createOrg,
   enableOrgExtension,
+  grantPackageRevision,
   login,
   TEST_PASSWORD,
   testKernelConfig,
@@ -112,7 +117,7 @@ describe.skipIf(isolationSkip !== null)(
           {
             db,
             roles: ["api"],
-            extensions: archives.map(({ file }) => file),
+            extensions: [],
             extensionHost: {
               dir: join(workDir, "cache"),
               isolation: {
@@ -126,6 +131,25 @@ describe.skipIf(isolationSkip !== null)(
         );
         const app = await startKernelApp(config, { env: {} }, { signals: new EventEmitter() });
         try {
+          // Configured archives require isolation. Stage ordinary installs to exercise tier selection.
+          const installs = app.get(ExtensionInstalls);
+          const ops = app.get(ExtensionAdminOps);
+          await asPlatform("stage the counter placement fixtures", async () => {
+            for (const [index, name] of names.entries()) {
+              const archive = archives[index];
+              if (!archive) throw new Error(`Missing archive for ${name}`);
+              const review = await installs.ingest(null, archive.bytes, {
+                source: "file",
+                ref: name,
+              });
+              await grantPackageRevision(app, archive.bytes, { host: "available" });
+              await ops.install(name, review.sha256, null);
+              await ops.enable(name, null);
+            }
+          });
+          const host = app.get(ExtensionHost);
+          await host.converge();
+          expect(host.isolationRecord().probe?.result).toMatchObject({ ok: true });
           const registry = app.get(ExtensionRegistry);
           expect(registry.current(extension)?.isolated).toBe(false);
           const legacyInstance = registry.current(legacy);
