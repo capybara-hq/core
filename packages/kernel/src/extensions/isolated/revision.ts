@@ -34,6 +34,7 @@ import type { RlsMode } from "../../infra/database/scoped-dialect.js";
 import { createRedactor } from "../../log.js";
 import { logContext } from "../../log-context.js";
 import { packagePath } from "../../packages/tgz.js";
+import { callScopeOf } from "../../tools/call-scope.js";
 import {
   assertIsolatedSection,
   assertIsolatedToolSchema,
@@ -436,6 +437,7 @@ async function bind(
     meta: Meta = {},
     setupCheck = false,
     toolCall?: ToolCallContext,
+    dispatchCall = toolCall,
   ): Promise<T> => {
     const ambient = currentScope();
     const orgId = meta.orgId ?? (ambient?.kind === "org" ? ambient.orgId : undefined);
@@ -493,7 +495,15 @@ async function bind(
     if (!grant) throw new IsolatedRpcError("refused");
     try {
       const signal = meta.signal ? AbortSignal.any([grant.signal, meta.signal]) : grant.signal;
+      // Use only the trusted tool dispatch context. Callback arguments and child
+      // frames cannot choose the account, root conversation or connection bucket.
+      const facts = dispatchCall && callScopeOf(dispatchCall)?.facts;
       const scope: Invocation = {
+        admission: dispatchCall && {
+          accountId: facts?.unattended ? dispatchCall.ownerAccountId : dispatchCall.accountId,
+          conversationId: dispatchCall.rootConversationId,
+        },
+        deadlineAt: facts?.deadlineAt,
         orgId,
         role,
         mode: setupCheck ? "setupCheck" : orgId === undefined ? "deployment" : "org",
@@ -515,7 +525,7 @@ async function bind(
         send(id, [input, serializable(meta)], meta, false, meta);
       const watchId = descriptor.watchId;
       const watch: ToolWatcher | undefined = watchId
-        ? (meta) => send(watchId, [serializable(meta)], meta)
+        ? (meta) => send(watchId, [serializable(meta)], meta, false, undefined, meta)
         : undefined;
       ctx.tools.register(descriptor.spec, handler, watch && { watch });
       break;

@@ -167,9 +167,12 @@ export async function startInfra(opts: {
           name: "lookup",
           description: "Look a key up.",
           inputSchema: { type: "object", properties: { key: { type: "string" } } },
-          handler: (info) => ({
-            content: [{ type: "text", text: `value-of-${String(info.args.key)}` }],
-          }),
+          handler: async (info) => {
+            const key = String(info.args.key);
+            // Keep heavy requests in flight long enough to overlap after staggered preflights.
+            if (key.startsWith("heavy-")) await new Promise((resolve) => setTimeout(resolve, 25));
+            return { content: [{ type: "text", text: `value-of-${key}` }] };
+          },
         },
       ],
     });

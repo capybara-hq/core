@@ -1,7 +1,12 @@
 import type { CapacityConfig, IsolatedCapacity } from "@capybara-hq/kernel";
 import type { ArmKind } from "./arm.js";
 import type { DriverResult, Sample } from "./driver.js";
-import { type BucketSummary, type HostMetricsReport, hostMetricsReport } from "./host-metrics.js";
+import {
+  type BucketSummary,
+  type HostMetricsReport,
+  hostMetricsReport,
+  principalDeferrals,
+} from "./host-metrics.js";
 import type { Workload } from "./infra.js";
 import type { OfferedLoad } from "./load-model.js";
 import type { MonitorResult } from "./monitor.js";
@@ -56,7 +61,12 @@ export interface ArmReport {
   model: { firstDelta: Summary; deltasPerSecond: Summary };
   heavy: { calls: number; failures: number; latency: Summary };
   /** Other members' warm connector p95 without and with the heavy principals running. */
-  fairness: { withoutHeavyP95: number | null; withHeavyP95: number | null; rise: number | null };
+  fairness: {
+    withoutHeavyP95: number | null;
+    withHeavyP95: number | null;
+    rise: number | null;
+    principalDeferrals?: number | null;
+  };
   /**
    * The isolated host's own §7 metrics over the steady window (queue time, saturation, lane
    * starts, cold waits, rejections by reason); absent for the in-process arm.
@@ -160,6 +170,14 @@ export function armReport(
   const withoutHeavyP95 = others("steady-a");
   const withHeavyP95 = others("steady-b");
   const host = kind === "isolated" ? hostMetricsReport(monitor.host, driven.window) : undefined;
+  const deferrals =
+    kind === "isolated" && driven.heavyStartedAt !== undefined
+      ? principalDeferrals(
+          monitor.host,
+          { start: driven.heavyStartedAt, end: driven.window.end },
+          "isolation-load-connector",
+        )
+      : null;
   const { host: _snapshots, ...resources } = monitor;
   return {
     kind,
@@ -198,6 +216,7 @@ export function armReport(
     fairness: {
       withoutHeavyP95,
       withHeavyP95,
+      principalDeferrals: deferrals,
       rise:
         withoutHeavyP95 === null || withHeavyP95 === null || withoutHeavyP95 === 0
           ? null
@@ -309,7 +328,10 @@ export function evaluateBudgets(input: {
       "Rise of other members' p95 while the heavy principal runs",
       budgets.heavyPrincipalP95Rise,
       "ratio",
-      isolated?.fairness.rise,
+      isolated?.fairness.principalDeferrals ? isolated.fairness.rise : null,
+      isolated && !isolated.fairness.principalDeferrals
+        ? "No observed connector deferral at the principal cap during the heavy phase"
+        : undefined,
     ),
   ];
   const revocation = input.revocation;
@@ -543,6 +565,10 @@ export function renderMarkdown(report: IsolationLoadReport): string {
         `Rejections (\`capybara.isolation.rejections\`): ${host.rejections.total}${host.rejections.total ? ` (${reasons(host.rejections.byReason)})` : ""}. Lane starts: ${host.laneStarts.total}${host.laneStarts.total ? ` (${reasons(host.laneStarts.byReason)})` : ""}. Cold-wait: ${host.coldWait.calls} of ${host.coldWait.total} admitted calls. Stream frames: ${host.streamFrames}.`,
         `Lane exits: ${reasons(host.laneExits) || "none"}. Failed lane starts: ${reasons(host.laneStartFailures) || "none"}.`,
       );
+    }
+    const deferrals = isolated.fairness.principalDeferrals;
+    if (deferrals !== null && deferrals !== undefined) {
+      lines.push(`Connector calls deferred by the principal cap during heavy load: ${deferrals}.`);
     }
     const failed = Object.entries(isolated.rejections.byReason);
     lines.push(

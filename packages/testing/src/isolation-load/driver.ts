@@ -53,6 +53,7 @@ export interface DriverResult {
   fences: FenceWindow[];
   /** Wall-clock bounds of the measured (steady) window. */
   window: { start: number; end: number };
+  heavyStartedAt?: number;
   offered: OfferedLoad & { heavyConcurrency: number };
 }
 
@@ -99,7 +100,7 @@ export async function drive(opts: {
   const outstanding = new Set<Promise<unknown>>();
   const nextReplica = () => rotation++ % replicas;
 
-  const inputs: Record<Workload, () => unknown> = {
+  const inputs: Record<Workload, (heavy: boolean) => unknown> = {
     model: () => ({
       url: `${infra.model.url}/stream`,
       deltas: profile.load.model.streamLength,
@@ -113,7 +114,10 @@ export async function drive(opts: {
       updates: profile.load.channel.updatesPerInbound,
       key: `inbound-${++sequence}`,
     }),
-    connector: () => ({ url: infra.mcp.url, key: `key-${Math.floor(random() * 500)}` }),
+    connector: (heavy: boolean) => ({
+      url: infra.mcp.url,
+      key: `${heavy ? "heavy" : "key"}-${Math.floor(random() * 500)}`,
+    }),
   };
 
   const issue = (
@@ -145,7 +149,7 @@ export async function drive(opts: {
       samples.push(sample);
       return sample;
     };
-    const call = arm.call(replica, workload, inputs[workload](), account).then(
+    const call = arm.call(replica, workload, inputs[workload](principal === "heavy"), account).then(
       (answer) =>
         settle({
           ok: true,
@@ -189,10 +193,11 @@ export async function drive(opts: {
     return () => clearTimeout(timer);
   };
 
-  // An automation: back-to-back connector calls at a fixed concurrency.
+  // Keep each heavy principal on one replica to exercise its local reservation cap.
+  // Member traffic still goes to replicas in round robin.
   const heavyWorker = async (principal: number) => {
     while (running && heavyOn) {
-      const sample = await issue("connector", "heavy", principal, nextReplica(), "warm");
+      const sample = await issue("connector", "heavy", principal, principal % replicas, "warm");
       if (!sample.ok && running) await pause(50);
     }
   };
@@ -227,10 +232,12 @@ export async function drive(opts: {
   }, probeEvery);
   await pause(half);
   phase = "steady-b";
+  const heavyStartedAt = now();
   heavyOn = true;
   for (let index = 0; index < opts.heavyPrincipals; index++) {
     for (let worker = 0; worker < profile.load.heavy.concurrency; worker++) {
-      heavy.push(heavyWorker(index));
+      // Spread the first preflights so the workers reach serving admission.
+      heavy.push(pause(worker * 2).then(() => heavyWorker(index)));
     }
   }
   await pause(profile.durationMs - half);
@@ -245,6 +252,7 @@ export async function drive(opts: {
     samples,
     fences,
     window: { start, end },
+    heavyStartedAt,
     offered: { ...offered, heavyConcurrency: profile.load.heavy.concurrency },
   };
 }

@@ -108,7 +108,8 @@ report says so under "How this was measured".
 
 Budgets (D3): warm p95 ≤ 5 ms and p99 ≤ 10 ms, cold p95 ≤ 20 ms and p99 ≤ 40 ms, zero rejections,
 the heavy principal raising other members' p95 by at most 20%, revocation on the sibling replica
-within 5 s. Also reported: cold-wait ≤ 0.1%, lane start p95 ≤ 1.5 s and p99 ≤ 3 s, model time to
+within 5 s. The fairness comparison requires an observed `capybara.isolation.principal_deferrals`
+count for the connector during the heavy phase. Also reported: cold-wait ≤ 0.1%, lane start p95 ≤ 1.5 s and p99 ≤ 3 s, model time to
 first delta ≤ 10 ms added and throughput loss ≤ 5%. Each gets PASS, MISS or SKIPPED with a note.
 
 ### Sibling-replica revocation
@@ -127,7 +128,7 @@ warm call or an epoch that did not move is a broken harness (exit 1), not a miss
 
 Profiles are data (`profile.ts` validates them with zod), in `profiles/`:
 
-- **`ci`**: 2 replicas, one 1k-member org plus one heavy principal (concurrency 8), 5 minutes
+- **`ci`**: 2 replicas, one 1k-member org plus one heavy principal (concurrency 9 on one replica), 5 minutes
   steady per arm, 40 cold bursts of 8 (today's limit is 8 preflights per org and extension).
   It runs on Linux runners with the isolation profile: the advisory `isolation-load` workflow
   (`.github/workflows/isolation-load.yml`, plan task 1.4g) runs it on ubuntu-24.04 with a dedicated
