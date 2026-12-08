@@ -8,6 +8,7 @@ import {
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { truncateTables } from "../helpers/db.js";
@@ -22,6 +23,7 @@ import {
   session,
   startKernel,
   type TestKernel,
+  waitFor,
 } from "../helpers/runs.js";
 
 /**
@@ -305,6 +307,16 @@ describe("extension tools over HTTP", () => {
     expect(before.extensions.find((e) => e.plugin === "fake-tools-ui")).toBeUndefined();
 
     await toggle(true);
+    const host = k.app.get(ExtensionHost);
+    // The org toggle can finish while the replica is still confirming the silent tool grant.
+    await waitFor(
+      async () => {
+        const policies = host.toolDefaultPolicies("fake-tools-ui");
+        return policies.write === "allow" && policies["web-only"] === "allow";
+      },
+      10_000,
+      "fake-tools-ui silent tool lease confirmation",
+    );
     const after = await list(member);
     const ext = after.extensions.find((e) => e.plugin === "fake-tools-ui");
     expect(ext).toEqual({
