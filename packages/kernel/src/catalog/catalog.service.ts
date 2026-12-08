@@ -6,6 +6,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import type { TranslationReport } from "../claude-code/report.js";
 import type { KernelSchemaDb, SourceFormat } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { ExtensionAdmin } from "../extensions/admin-view.js";
@@ -38,7 +39,6 @@ import {
   marketplaceLatest,
   versionUsable,
 } from "./catalog-items.js";
-import type { TranslationReport } from "./claude/report.js";
 import { retireCatalogDependencyEdges } from "./dependency-edges.js";
 import { EFFECT_CANDIDATES_LOCK, oweEffectWork } from "./effect-work.js";
 import {

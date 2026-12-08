@@ -4,7 +4,7 @@ import {
   PLUGIN_MANIFEST_LIMITS,
   parseConnectorTemplateFile,
 } from "@capybara-hq/plugin-sdk";
-import { credentialQueryParams } from "../../tools/endpoint.js";
+import { credentialQueryParams } from "../tools/endpoint.js";
 import { cut, isObj, showName } from "./manifest.js";
 import { item, type TranslationItem } from "./report.js";
 

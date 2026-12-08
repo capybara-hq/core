@@ -7,7 +7,7 @@ import {
   parseMarketplaceManifest,
   SEMVER_VERSION_RE,
 } from "@capybara-hq/plugin-sdk";
-import { expandGitUrl } from "../git-source.js";
+import { expandGitUrl } from "../catalog/git-source.js";
 import {
   CLAUDE_COMPONENT_KEYS,
   type ClaudeEntryOverlay,

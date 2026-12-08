@@ -9,11 +9,11 @@ import {
   type PluginManifest,
   parsePluginManifest,
 } from "@capybara-hq/plugin-sdk";
-import { isClaudePluginTree, translateClaudePlugin } from "../catalog/claude/translate.js";
 import { GitSourceError, normalGitPath, readGitTreeAndOids } from "../catalog/git-source.js";
 import { marketplaceNetPolicy, marketplaceUrlProblem } from "../catalog/marketplace-fetch.js";
 import { marketplaceForm } from "../catalog/marketplaces.service.js";
 import { PluginPackageError, withoutRemovedManifestFields } from "../catalog/plugin-package.js";
+import { isClaudePluginTree, translateClaudePlugin } from "../claude-code/translate.js";
 import type { KernelConfig } from "../config/schema.js";
 import { ApiError } from "../errors.js";
 import {

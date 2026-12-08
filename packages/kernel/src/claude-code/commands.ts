@@ -4,7 +4,7 @@ import {
   cleanInvocationKeys,
   type DroppedInvocationKey,
   INVOCATION_KEYS,
-} from "../../skills/invocation-keys.js";
+} from "../skills/invocation-keys.js";
 import { cut, decodeUtf8, isObj, showName } from "./manifest.js";
 import { item, type TranslationComponent, type TranslationItem } from "./report.js";
 

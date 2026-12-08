@@ -11,6 +11,7 @@ import type {
 import { pluginDescription } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import semver from "semver";
+import type { TranslationReport } from "../claude-code/report.js";
 import type { KernelConfig } from "../config/schema.js";
 import type { KernelSchemaDb, SourceFormat } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
@@ -26,7 +27,6 @@ import type {
   PermissionsMismatch,
   SourceDetail,
 } from "./catalog.service.js";
-import type { TranslationReport } from "./claude/report.js";
 import { gitLocationIdentity } from "./git-source.js";
 import {
   entryCompatible,

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isSafePackagePath, PLUGIN_MANIFEST_LIMITS } from "@capybara-hq/plugin-sdk";
-import { contentDigest, PluginPackageError } from "../plugin-package.js";
+import { contentDigest, PluginPackageError } from "../catalog/plugin-package.js";
 import { printable } from "./report.js";
 
 /**

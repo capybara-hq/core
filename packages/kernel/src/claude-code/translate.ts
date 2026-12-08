@@ -12,8 +12,8 @@ import {
   skillInvocation,
 } from "@capybara-hq/plugin-sdk";
 import semver from "semver";
-import { cleanInvocationKeys } from "../../skills/invocation-keys.js";
-import { PluginPackageError } from "../plugin-package.js";
+import { PluginPackageError } from "../catalog/plugin-package.js";
+import { cleanInvocationKeys } from "../skills/invocation-keys.js";
 import { translateClaudeAgents } from "./agents.js";
 import {
   CLAUDE_TRANSLATOR_REVISION,

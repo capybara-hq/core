@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { item } from "../../src/catalog/claude/report.js";
 import {
   type PluginReviewAgentConnector,
   pluginReviewHash,
 } from "../../src/catalog/plugin-import.js";
+import { item } from "../../src/claude-code/report.js";
 
 /**
  * The review digest covers the phase B fields on their own (review I1, M9): a change of only the
