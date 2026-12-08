@@ -336,6 +336,14 @@ the destination policy. The request rejects caller-supplied auth, cookie and aut
 even in manual mode. The host strips authentication, cookie and reflected credential headers.
 The vendor receives the credential and can disclose it in its own response content.
 
+For isolated directory and web search, declare `permissions.credentialPlacements`, then use
+`ctx.secrets.configReference(id)` with `ctx.net.fetch`. The host matches the operation, method
+and destination, and adds the reviewed Bearer, named-header or body-field placement. The
+`credentialPresent` flags report whether the declared config fields contain a value. The server
+checks where the secret and URL came from before placing the credential. A platform secret can
+use a reviewed fixed origin or a platform-only URL. An org-overridable URL needs an org-owned
+secret. Directory credential exchanges run in the host against a separate reviewed endpoint.
+
 Use `ctx.secrets.get(orgId, name)` only when the protocol needs plaintext. It requires a separate
 named raw-read permission in the verified org. Neither capability can list stored names. Secret
 writes use the extension's own namespace and do not grant any reads.

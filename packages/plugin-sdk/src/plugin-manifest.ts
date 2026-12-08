@@ -7,6 +7,7 @@ import {
   validateClientSection,
 } from "./client-section.js";
 import { CONFIG_UI_LIMITS, type JsonSchema } from "./config-ui.js";
+import { credentialPlacementsSchema } from "./credential-placement.js";
 import {
   defineExtension,
   EXTENSION_NAME_RE,
@@ -293,6 +294,7 @@ const staticExtensionManifest = z.strictObject({
   optional: z.array(inlineString),
   permissions: z.looseObject({
     silentTools: z.array(silentTool).optional(),
+    credentialPlacements: credentialPlacementsSchema.optional(),
     secretReferences: z
       .array(
         z.strictObject({

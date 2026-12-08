@@ -30,6 +30,7 @@ it("scrapes every isolation metric under its §7 name", async () => {
   observer.laneExited(call, "idle_reap");
   observer.laneStartFailed(call, "engine_capacity");
   observer.coldWait(call);
+  observer.credentialResponseRewrite(call);
   observer.rejected(call, "queue_full");
   observer.searchLogSuppressed(call);
   observer.searchLogSuppressed(call);
@@ -51,6 +52,7 @@ it("scrapes every isolation metric under its §7 name", async () => {
     expect([...names].filter((name) => name?.startsWith("capybara_isolation_")).sort()).toEqual([
       "capybara_isolation_call_overhead_seconds",
       "capybara_isolation_cold_wait_total",
+      "capybara_isolation_credential_response_rewrites_total",
       "capybara_isolation_grant_epoch_lag_seconds",
       "capybara_isolation_lane_exits_total",
       "capybara_isolation_lane_start_failures_total",

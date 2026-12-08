@@ -34,10 +34,7 @@ import {
   CodecRegistry,
   type CodecScope,
 } from "../../src/extensions/isolated/codecs/index.js";
-import {
-  projectProviderConfig,
-  publicProviderConfig,
-} from "../../src/extensions/isolated/codecs/provider-config.js";
+import { projectProviderConfig } from "../../src/extensions/isolated/codecs/provider-config.js";
 import {
   pushApps,
   pushAppsRequest,
@@ -507,7 +504,7 @@ describe("directory and web search codecs", () => {
     expect(directoryReply({ members: [] })).toEqual({ members: [] });
   });
 
-  it("projects public config and refuses credential-dependent work without a broker", () => {
+  it("projects public config and carries credential presence without credential values", () => {
     const schema = z.object({
       nested: z.object({ token: secret(z.string()), region: z.string() }),
     });
@@ -516,7 +513,6 @@ describe("directory and web search codecs", () => {
       config: { nested: { region: "region" } },
       credentialPresent: { "nested.token": true },
     });
-    expect(() => publicProviderConfig(schema, config)).toThrow(new IsolatedRpcError("refused"));
   });
 
   it("limits accepted search results after filtering and carries only the error kind", async () => {

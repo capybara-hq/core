@@ -5,16 +5,32 @@ import { createServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { secretReferenceKey } from "@capybara-hq/plugin-sdk";
+import {
+  type CredentialPlacementDeclaration,
+  credentialPlacementKey,
+  secret,
+  secretReferenceKey,
+} from "@capybara-hq/plugin-sdk";
+import { startTestPostgres } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { Agent, buildConnector } from "undici";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { z } from "zod";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import { createExtensionNet } from "../../src/ctx/net.js";
 import { createScopedSecrets } from "../../src/ctx/secrets.js";
+import { createDb } from "../../src/db/pool.js";
+import { GrantEpoch } from "../../src/extensions/grant-epoch.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import { CodecInvocation, type CodecScope } from "../../src/extensions/isolated/codecs/index.js";
+import {
+  ConfigCredentialBroker,
+  type CredentialConfig,
+} from "../../src/extensions/isolated/credential-broker.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
+import { leaseStateOf, RevisionLeases } from "../../src/extensions/revocation-leases.js";
 import { selfSigned } from "../net/self-signed.js";
 
 const plugin = "secret-fixture";
@@ -75,7 +91,7 @@ async function child(root: string, orgId: string, broker: ReturnType<typeof crea
       const { invocation, args } = payload as { invocation: string; args: unknown[] };
       const scope = active.get(invocation);
       if (!scope) throw new Error("Missing test invocation");
-      return broker(method, args, scope, signal);
+      return broker(method, args, scope, signal, scope.codec?.laneScope());
     },
   });
   const close = async () => {
@@ -99,17 +115,55 @@ async function child(root: string, orgId: string, broker: ReturnType<typeof crea
   let number = 0;
   return {
     close,
-    async invoke(input: Record<string, unknown>) {
+    async invoke(
+      input: Record<string, unknown>,
+      provider?: {
+        operation: CredentialConfig["operation"];
+        config: unknown;
+        source?: CredentialConfig["source"];
+        args: unknown;
+      },
+    ) {
       const invocation = String(++number);
       const lifetime = new AbortController();
       const cleanup: NonNullable<Invocation["cleanup"]> = new Set();
-      active.set(invocation, { mode: "org", orgId, signal: lifetime.signal, cleanup });
+      const scope: CodecScope = {
+        invocation,
+        orgId,
+        mode: "org",
+        role: "worker",
+        revision: "fixture-sha256",
+        lane: "fixture-lane",
+      };
+      const codec =
+        provider &&
+        new CodecInvocation<unknown, unknown>(scope, {
+          maxTimeoutMs: 10_000,
+          parentDeadline: performance.now() + 10_000,
+          maxReferences: 16,
+          signal: lifetime.signal,
+        });
+      active.set(invocation, {
+        mode: "org",
+        orgId,
+        signal: lifetime.signal,
+        cleanup,
+        ...(provider &&
+          codec && {
+            codec,
+            credentialConfig: {
+              operation: provider.operation,
+              config: provider.config,
+              source: provider.source ?? "copy",
+            },
+          }),
+      });
       try {
         return await rpc.call("invoke", {
           invocation,
-          configVersion: "fixture-config",
-          callback: "tool:vendor",
-          args: [input, {}],
+          ...(provider
+            ? { callback: provider.operation, args: [provider.args] }
+            : { configVersion: "fixture-config", callback: "tool:vendor", args: [input, {}] }),
         });
       } finally {
         lifetime.abort();
@@ -231,6 +285,323 @@ it("keeps Bearer credentials in the host and rejects replay between invocations 
     await Promise.all(children.map((lane) => lane.close()));
     vendor.closeAllConnections();
     await new Promise<void>((resolve) => vendor.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("evicts a cached directory token from the sibling through the grant epoch", async () => {
+  const postgres = await startTestPostgres();
+  const db = createDb(postgres.url, 3);
+  const root = await mkdtemp(join(tmpdir(), "capybara-credential-placement-"));
+  const lanes: Awaited<ReturnType<typeof child>>[] = [];
+  const epochs: GrantEpoch[] = [];
+  const life = new AbortController();
+  const requests: { url: string | undefined; auth: string | undefined; body: string }[] = [];
+  const tenantToken = "fixture-lark-derived-token";
+  const vendor = createServer({ cert, key }, async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    requests.push({
+      url: req.url,
+      auth: req.headers.authorization,
+      body: Buffer.concat(chunks).toString(),
+    });
+    if (req.url === "/exchange") {
+      res.end(JSON.stringify({ code: 0, tenant_access_token: tenantToken, expire: 3_600 }));
+    } else if (req.url === "/slack" || req.url === "/search") {
+      res.end("ok");
+    } else {
+      // The raw token is reflected deliberately and must not be visible in the child.
+      res.writeHead(200, { "x-echo": tenantToken });
+      res.write(tenantToken.slice(0, 10));
+      res.end(tenantToken.slice(10));
+    }
+  });
+  try {
+    await sql`create table credential_test_grant (epoch integer not null, allowed boolean not null)`.execute(
+      db,
+    );
+    await sql`insert into credential_test_grant values (1, true)`.execute(db);
+    const read = async () => {
+      const result = await sql<{
+        epoch: number;
+        allowed: boolean;
+      }>`select * from credential_test_grant`.execute(db);
+      const grant = result.rows[0];
+      if (!grant) throw new Error("Credential grant fixture is absent");
+      return grant;
+    };
+    await writeFile(
+      join(root, "index.mjs"),
+      `
+      export default {
+        name: "${plugin}", version: "1.0.0", sdk: "*", provides: ["directory@1", "web-search@1"],
+        setup(ctx) {
+          ctx.provide("directory@1", {
+            async listMembers({ orgId, config, credentialPresent, signal }) {
+              const slack = config.kind === "slack";
+              const secretField = slack ? "botToken" : "appSecret";
+              if (config[secretField] !== undefined || credentialPresent[secretField] !== true)
+                throw new Error("Unexpected configuration projection");
+              const ref = await ctx.secrets.configReference(slack ? "slack" : "tenant");
+              const res = await ctx.net.fetch(config.url + (slack ? "/slack" : "/members"), { signal }, { orgId, secretRef: ref });
+              return { members: [{
+                externalId: "member", tenantId: "tenant", active: true, emailVerified: false,
+                displayName: await res.text(),
+              }] };
+            },
+          });
+          ctx.provide("web-search@1", {
+            async search({ orgId, config, credentialPresent, signal }) {
+              if (config.apiKey !== undefined || credentialPresent.apiKey !== true)
+                throw new Error("Unexpected configuration projection");
+              const ref = await ctx.secrets.configReference("jina");
+              const res = await ctx.net.fetch(config.url + "/search", { signal }, { orgId, secretRef: ref });
+              return { results: [{ title: await res.text(), url: "https://result.example" }] };
+            },
+          });
+        },
+      };
+    `,
+    );
+    vendor.listen(0, "127.0.0.1");
+    await once(vendor, "listening");
+    const { port } = vendor.address() as AddressInfo;
+    const origin = `https://vendor.test:${port}`;
+    const declaration: CredentialPlacementDeclaration = {
+      id: "tenant",
+      operation: "directory.listMembers",
+      scheme: "credential-exchange",
+      destination: { kind: "origin", origin },
+      pathPrefix: "/members",
+      method: "GET",
+      placement: { kind: "bearer" },
+      purpose: { en: "Synchronize directory", zh: "Synchronize directory" },
+      exchange: {
+        destination: { kind: "origin", origin },
+        path: "/exchange",
+        fields: [
+          { name: "app_id", configField: "appId" },
+          { name: "app_secret", configField: "appSecret" },
+        ],
+        tokenPath: ["tenant_access_token"],
+        expiresInPath: ["expire"],
+        successCodePath: ["code"],
+      },
+    };
+    const slack: CredentialPlacementDeclaration = {
+      id: "slack",
+      operation: "directory.listMembers",
+      scheme: "bearer",
+      field: "botToken",
+      destination: { kind: "origin", origin },
+      pathPrefix: "/slack",
+      method: "GET",
+      placement: { kind: "bearer" },
+      purpose: { en: "Synchronize directory", zh: "Synchronize directory" },
+    };
+    const jina: CredentialPlacementDeclaration = {
+      id: "jina",
+      operation: "web-search.search",
+      scheme: "bearer",
+      field: "apiKey",
+      destination: { kind: "config-url", field: "url" },
+      pathPrefix: "/search",
+      method: "GET",
+      placement: { kind: "bearer" },
+      purpose: { en: "Search", zh: "Search" },
+    };
+    const declarations = [declaration, slack, jina];
+    const permission = credentialPlacementKey(declaration);
+    const keysAllowed = declarations.map(credentialPlacementKey);
+    const netConfig = KernelConfigSchema.parse({
+      db: { url: "postgresql://fixture@localhost/db" },
+      redis: { url: "redis://localhost" },
+      masterKey: Buffer.alloc(32, 7).toString("base64"),
+      marketplaces: { official: { enabled: false } },
+    });
+    const connect = buildConnector({ ca: cert });
+    const net = createExtensionNet({
+      config: { get: () => netConfig },
+      allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [] }) },
+      log: { warn() {} },
+      plugin,
+      signal: life.signal,
+      privateEndpointDeclared: () => false,
+      privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
+      seams: {
+        lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+        dispatcherFor: () =>
+          new Agent({ connect: (opts, cb) => connect({ ...opts, hostname: "127.0.0.1" }, cb) }),
+      },
+    });
+    const replica = () => {
+      const epoch = new GrantEpoch({
+        read: async () => String((await read()).epoch),
+        maxAgeMs: 3_000,
+        onChange: () => {
+          void leases.epochChanged();
+        },
+        onSettleDeadline: () => {
+          leases.fenceStale();
+        },
+        onExpired: () => {
+          leases.fenceAll();
+        },
+      });
+      const leases = new RevisionLeases({
+        epochs: epoch,
+        read: async (keys) => {
+          const { allowed, epoch } = await read();
+          const state = leaseStateOf({
+            generation: epoch,
+            keys: keysAllowed,
+            disabledKeys: allowed ? [] : [permission],
+            realms: {},
+            retiredForcing: {},
+            retiredKeys: [],
+            state: "approved",
+          });
+          return new Map(keys.map((id) => [id, state]));
+        },
+        onUnload() {},
+        onRestored() {},
+      });
+      epochs.push(epoch);
+      const lease = leases.open({ plugin, sha256: "f".repeat(64), inProcess: false });
+      if (!lease) throw new Error("Expected a revision lease");
+      const network = async () => true;
+      const credentials = new ConfigCredentialBroker({
+        revision: "fixture-sha256",
+        schema: z.object({
+          url: z.string(),
+          appId: z.string().optional(),
+          appSecret: secret(z.string()).optional(),
+          botToken: secret(z.string()).optional(),
+          apiKey: secret(z.string()).optional(),
+        }),
+        declarations,
+        network,
+        fetch: net.fetch,
+        retired: life.signal,
+        authorize: async (_org, key) => {
+          if (!(await lease.check(key))) throw new Error("Revoked");
+          const generation = lease.current()?.generation;
+          if (generation === undefined) throw new Error("No confirmed generation");
+          return { signal: lease.signal(key), generation };
+        },
+      });
+      return createIsolatedBroker({
+        credentials,
+        ctx: { net, log: { warn() {} } } as unknown as KernelExtensionContext,
+        plugin,
+        revision: "fixture-sha256",
+        network,
+        current: () => true,
+        effects() {
+          throw new Error("Unexpected effect");
+        },
+        keys() {
+          throw new Error("Unexpected keyring");
+        },
+      });
+    };
+    lanes.push(await child(root, "org-a", replica()));
+    const siblingBroker = replica();
+    lanes.push(await child(root, "org-a", siblingBroker));
+    lanes.push(await child(root, "org-b", siblingBroker));
+    const provider = {
+      operation: "directory.listMembers" as const,
+      config: { url: origin, appId: "application", appSecret: "fixture-lark-app-secret" },
+      args: {
+        orgId: "org-a",
+        config: { url: origin, appId: "application" },
+        credentialPresent: { appSecret: true },
+      },
+    };
+    const [first, sibling, otherOrg] = lanes;
+    if (!first || !sibling || !otherOrg) throw new Error("Expected two isolated replicas");
+    await expect(first.invoke({}, provider)).resolves.toMatchObject({
+      members: [{ displayName: "[REDACTED]" }],
+    });
+    await expect(sibling.invoke({}, provider)).resolves.toMatchObject({
+      members: [{ displayName: "[REDACTED]" }],
+    });
+    await expect(sibling.invoke({}, provider)).resolves.toBeDefined();
+    await expect(
+      otherOrg.invoke({}, { ...provider, args: { ...provider.args, orgId: "org-b" } }),
+    ).resolves.toBeDefined();
+    expect(requests.filter(({ url }) => url === "/exchange")).toHaveLength(3);
+    expect(requests.filter(({ url }) => url === "/members")).toHaveLength(4);
+    expect(requests[0]?.body).toBe(
+      '{"app_id":"application","app_secret":"fixture-lark-app-secret"}',
+    );
+    expect(requests[1]?.auth).toBe(`Bearer ${tenantToken}`);
+
+    const slackCall = {
+      operation: "directory.listMembers" as const,
+      config: { url: origin, kind: "slack", botToken: "xoxb-fixture" },
+      args: {
+        orgId: "org-a",
+        config: { url: origin, kind: "slack" },
+        credentialPresent: { botToken: true },
+      },
+    };
+    await expect(sibling.invoke({}, slackCall)).resolves.toMatchObject({
+      members: [{ displayName: "ok" }],
+    });
+    expect(requests.at(-1)?.auth).toBe("Bearer xoxb-fixture");
+    const jinaCall = {
+      operation: "web-search.search" as const,
+      config: { url: origin, apiKey: "jina-fixture" },
+      args: {
+        orgId: "org-a",
+        config: { url: origin },
+        credentialPresent: { apiKey: true },
+        query: "news",
+        maxResults: 1,
+      },
+    };
+    await expect(sibling.invoke({}, jinaCall)).resolves.toMatchObject({
+      results: [{ title: "ok" }],
+    });
+    expect(requests.at(-1)?.auth).toBe("Bearer jina-fixture");
+    const beforeBlocked = requests.length;
+    await expect(sibling.invoke({}, { ...jinaCall, source: "platform" })).rejects.toMatchObject({
+      code: "refused",
+    });
+    expect(requests).toHaveLength(beforeBlocked);
+
+    await sql`update credential_test_grant set epoch = epoch + 1, allowed = false`.execute(db);
+    const revoked = performance.now();
+    await vi.waitFor(
+      async () => {
+        await expect(sibling.invoke({}, provider)).rejects.toBeDefined();
+      },
+      { timeout: 5_000, interval: 50 },
+    );
+    expect(performance.now() - revoked).toBeLessThan(5_000);
+    const before = requests.length;
+    await expect(sibling.invoke({}, provider)).rejects.toBeDefined();
+    expect(requests).toHaveLength(before);
+    await expect(sibling.invoke({}, slackCall)).resolves.toBeDefined();
+
+    await sql`update credential_test_grant set epoch = epoch + 1, allowed = true`.execute(db);
+    await vi.waitFor(
+      async () => {
+        await expect(sibling.invoke({}, provider)).resolves.toBeDefined();
+      },
+      { timeout: 5_000, interval: 50 },
+    );
+    expect(requests.filter(({ url }) => url === "/exchange")).toHaveLength(4);
+  } finally {
+    life.abort();
+    for (const epoch of epochs) epoch.stop();
+    await Promise.all(lanes.map((lane) => lane.close()));
+    vendor.closeAllConnections();
+    await new Promise<void>((resolve) => vendor.close(() => resolve()));
+    await db.destroy();
+    await postgres.stop();
     await rm(root, { recursive: true, force: true });
   }
 });

@@ -99,6 +99,7 @@ interface Instruments {
   coldWait: Counter;
   rejections: Counter;
   searchLogsSuppressed: Counter;
+  credentialResponseRewrites: Counter;
   streams: UpDownCounter;
   streamFrames: Counter;
   lanes: ObservableGauge;
@@ -149,6 +150,13 @@ function create(meter: Meter): Instruments {
       unit: "{log}",
       description: "Plugin log calls suppressed during isolated web search",
     }),
+    credentialResponseRewrites: meter.createCounter(
+      "capybara.isolation.credential_response_rewrites",
+      {
+        unit: "{rewrite}",
+        description: "Reflected credentials removed from brokered responses",
+      },
+    ),
     streams: meter.createUpDownCounter("capybara.isolation.streams", {
       unit: "{stream}",
       description: "Open broker streams (net, storage, model result reads and uploads)",
@@ -408,6 +416,10 @@ export class IsolationObserver {
 
   searchLogSuppressed(call: CallLabels): void {
     instruments().searchLogsSuppressed.add(1, this.labels(call));
+  }
+
+  credentialResponseRewrite(call: CallLabels): void {
+    instruments().credentialResponseRewrites.add(1, this.labels(call));
   }
 
   streamOpened(call: CallLabels, kind: StreamKind): void {

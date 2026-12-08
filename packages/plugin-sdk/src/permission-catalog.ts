@@ -1,3 +1,4 @@
+import { credentialPlacementKey } from "./credential-placement.js";
 import { EXTENSION_POINTS } from "./extension-point.js";
 import type { ExtensionPermissions, PermissionPurpose } from "./permissions.js";
 import type { SecretReferenceUse } from "./secret-reference.js";
@@ -135,6 +136,7 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
   }
   for (const t of s.tables ?? []) keys.push(`table:${t}`);
   if (p.secrets) keys.push("permissions.secrets");
+  for (const item of p.credentialPlacements ?? []) keys.push(credentialPlacementKey(item));
   for (const item of p.secretReferences ?? []) keys.push(secretReferenceKey(item.name, item));
   for (const item of p.secretsRawRead ?? []) keys.push(`${SECRET_RAW_READ_KEY_PREFIX}${item.name}`);
   if (p.storage) keys.push("permissions.storage");
@@ -182,7 +184,7 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * provider contracts' forcing keys and the isolated points joined the catalog; 3: private
  * endpoint aliases; 4: silent tool invocation).
  */
-export const PERMISSION_CATALOG_VERSION = 5;
+export const PERMISSION_CATALOG_VERSION = 6;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -335,6 +337,16 @@ export const PERMISSION_CATALOG = {
     pattern: /^permissions\.network:(.+)$/,
     risk: "sensitive",
     reason: "Sends requests and data to this destination.",
+  },
+  "permissions.net.bearer": {
+    pattern: /^permissions\.net\.bearer:(.+)$/,
+    risk: "sensitive",
+    reason: "Places a reviewed configuration credential on an approved outbound request.",
+  },
+  "permissions.net.credential-exchange": {
+    pattern: /^permissions\.net\.credential-exchange:(.+)$/,
+    risk: "sensitive",
+    reason: "Places a reviewed configuration credential on an approved outbound request.",
   },
   "permissions.net.privateendpoints": {
     pattern: /^permissions\.net\.privateendpoints:(.+)$/,
@@ -489,6 +501,8 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     table: "isolated",
     "permissions.secrets": "isolated",
     "permissions.secrets.reference": "isolated",
+    "permissions.net.bearer": "isolated",
+    "permissions.net.credential-exchange": "isolated",
     "permissions.secrets.rawread": "isolated",
     "permissions.storage": "isolated",
     "permissions.kv": "isolated",
@@ -565,6 +579,9 @@ export function lintPermissionPurposes(
   if (raw) purposes.set(RAW_EGRESS_PERMISSION_KEY, raw.purpose);
   for (const e of input.permissions?.net?.privateEndpoints ?? []) {
     purposes.set(`${PRIVATE_ENDPOINT_KEY_PREFIX}${e.alias}`, e.purpose);
+  }
+  for (const item of input.permissions?.credentialPlacements ?? []) {
+    purposes.set(credentialPlacementKey(item), item.purpose);
   }
   for (const item of input.permissions?.secretReferences ?? []) {
     purposes.set(secretReferenceKey(item.name, item), item.purpose);

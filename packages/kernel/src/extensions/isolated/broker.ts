@@ -15,10 +15,12 @@ import {
   type ExtensionEffects,
 } from "../../ctx/durable-effects.service.js";
 import type { ExtensionEffectKeys } from "../../ctx/durable-keys.js";
-import type { KernelNetCredential } from "../../ctx/net.js";
+import { credentialResponseSignals, type KernelNetCredential } from "../../ctx/net.js";
 import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
 import { ISOLATED_MODEL_RESULT_BYTES } from "./child-protocol.js";
 import { pullPreview } from "./codecs/file-preview.js";
+import type { CodecScope } from "./codecs/index.js";
+import type { ConfigCredentialBroker } from "./credential-broker.js";
 import type { BrokerCall, Invocation } from "./lanes.js";
 import type { CallLabels, IsolationObserver, StreamKind } from "./metrics.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
@@ -73,6 +75,7 @@ const ACKNOWLEDGED_WRITES = new Set([
 ]);
 
 interface Reader {
+  lifetime?: AbortSignal | undefined;
   reader: ReadableStreamDefaultReader<Uint8Array>;
   remainder?: Uint8Array | undefined;
   reading: boolean;
@@ -161,7 +164,13 @@ function wireCause(event: TriggerEvent, scope: Invocation): TriggerEvent {
   };
 }
 
-type Dispatch = (args: unknown[], org: string, scope: Invocation, signal: AbortSignal) => unknown;
+type Dispatch = (
+  args: unknown[],
+  org: string,
+  scope: Invocation,
+  signal: AbortSignal,
+  requester?: CodecScope,
+) => unknown;
 type Send = (args: unknown[]) => unknown;
 
 function call<Action extends (...args: never[]) => unknown>(
@@ -221,6 +230,7 @@ export interface BrokerOptions {
   ctx: KernelExtensionContext;
   /** Exact package revision of this host broker. No reference operation without it. */
   revision?: string;
+  credentials?: ConfigCredentialBroker;
   /** A monotonic clock for testing expiry without sleeping. */
   secretClock?: () => number;
   plugin: string;
@@ -302,9 +312,15 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     scope: Invocation,
     body: ReadableStream<Uint8Array>,
     kind: "net" | "storage",
+    lifetime?: AbortSignal,
   ) => {
     const reader = body.getReader();
-    return readers.add<Reader>(scope, { reader, reading: false }, () => reader.cancel(), kind);
+    return readers.add<Reader>(
+      scope,
+      { reader, reading: false, lifetime },
+      () => reader.cancel(),
+      kind,
+    );
   };
   const modelResult = async (run: () => Promise<unknown>, scope: Invocation) => {
     if (modelRequests >= 2) throw new IsolatedRpcError("overloaded");
@@ -448,11 +464,34 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     signal: AbortSignal,
     scope: Invocation,
     secretRef?: string,
+    requester?: CodecScope,
   ) => {
     const url = new URL(string(urlValue));
     const init = requestInit.parse(initValue);
+    let loggedRewrite = false;
+    const placement =
+      secretRef !== undefined && requester && scope.codec
+        ? options.credentials?.claim(
+            secretRef,
+            url,
+            init.method,
+            scope.codec,
+            requester,
+            signal,
+            (value) => protect(scope, value),
+            () => {
+              observer?.credentialResponseRewrite(callLabels(scope));
+              if (!loggedRewrite) {
+                loggedRewrite = true;
+                ctx.log.warn("Broker removed a reflected credential from an outbound response");
+              }
+            },
+          )
+        : undefined;
     const credential =
-      secretRef === undefined ? undefined : claimSecret(secretRef, url.origin, org, scope, signal);
+      secretRef === undefined
+        ? undefined
+        : (placement ?? claimSecret(secretRef, url.origin, org, scope, signal));
     const authorize = async () => {
       if (!(await options.network(url, org)) || !isCurrent(signal)) return refuse();
     };
@@ -609,10 +648,10 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       const { store } = custody();
       return store.write(org, name, value).catch(() => refuse());
     },
-    "net.fetch": ([url, init, requested], org, scope, signal) => {
+    "net.fetch": ([url, init, requested], org, scope, signal, requester) => {
       const opts = netOptions.parse(requested ?? {});
       own(org, opts.orgId ?? org);
-      return fetch(url, init, org, signal, scope, opts.secretRef);
+      return fetch(url, init, org, signal, scope, opts.secretRef, requester);
     },
     "storage.get": async ([supplied, key, opts], org, scope, signal) => {
       own(org, supplied);
@@ -681,11 +720,12 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     (kind: "net" | "storage" | "models"): Dispatch =>
     async ([id], org, scope) => {
       const stream = readers.get<Reader>(scope, id);
-      if (stream.reading) return refuse();
+      if (stream.reading || stream.lifetime?.aborted) return refuse();
       stream.reading = true;
       try {
         if (stream.remainder === undefined) {
           const next = await stream.reader.read();
+          if (stream.lifetime?.aborted) return refuse();
           if (next.done) {
             await readers.close(scope, id);
             return { done: true };
@@ -717,6 +757,20 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     const name = method.slice("broker.".length);
     const run = async () => {
       if (!isCurrent(signal)) return refuse();
+      if (name === "secrets.configReference") {
+        if (
+          args.length !== 1 ||
+          org === undefined ||
+          scope.mode !== "org" ||
+          scope.providerProbe ||
+          !requester ||
+          !scope.codec ||
+          !scope.credentialConfig ||
+          !options.credentials
+        )
+          return refuse();
+        return options.credentials.issue(args[0], scope.credentialConfig, scope.codec, org, signal);
+      }
       if (name === "preview.read") {
         if (args.length !== 1 || scope.mode !== "org") return refuse();
         return pullPreview(args[0], scope.codec, requester, signal);
@@ -759,7 +813,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       }
       if (scope.mode !== "org" || org === undefined || !Object.hasOwn(dispatch, name))
         return refuse();
-      return dispatch[name]?.(args, org, scope, signal);
+      return dispatch[name]?.(args, org, scope, signal, requester);
     };
     const result = await (org === undefined
       ? asPlatform("Dispatch an isolated deployment callback", run)
@@ -776,7 +830,9 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         status: response.status,
         statusText: response.statusText,
         headers: [...response.headers],
-        ...(response.body && { stream: openReader(scope, response.body, "net") }),
+        ...(response.body && {
+          stream: openReader(scope, response.body, "net", credentialResponseSignals.get(response)),
+        }),
       };
     }
     // The scope was checked before dispatch. Reporting a completed write as refused can cause

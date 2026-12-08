@@ -66,11 +66,7 @@ import {
   previewSources,
 } from "./codecs/file-preview.js";
 import { CODEC_RPC_CEILING_MS, CodecInvocation, CodecRegistry } from "./codecs/index.js";
-import {
-  configuredReply,
-  projectProviderConfig,
-  publicProviderConfig,
-} from "./codecs/provider-config.js";
+import { configuredReply, projectProviderConfig } from "./codecs/provider-config.js";
 import {
   type PushCodecBroker,
   pushApps,
@@ -89,6 +85,7 @@ import {
   triggerVisible,
 } from "./codecs/trigger-source.js";
 import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.js";
+import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
 import { IsolatedDbCredential, refusalWarnings } from "./gate-credential.js";
 import {
   type Invocation,
@@ -373,7 +370,9 @@ interface RevisionOptions {
   /** Supplied by the push egress broker once scoped reference injection is available. */
   pushBroker?: PushCodecBroker;
   authorize: (orgId?: string) => Promise<IsolatedInvocationGrant | undefined>;
-  effective: (orgId: string) => Promise<{ ok: boolean; config?: unknown }>;
+  effective: (
+    orgId: string,
+  ) => Promise<{ ok: boolean; config?: unknown; source?: "platform" | "copy" }>;
 }
 
 async function verifyDatabase(options: RevisionOptions, socket: string): Promise<void> {
@@ -463,6 +462,21 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
           ...options.broker,
           revision: options.revision,
           ctx,
+          ...(config?.deployment &&
+            manifest.permissions?.credentialPlacements?.length && {
+              credentials: new ConfigCredentialBroker({
+                revision: options.revision,
+                schema: config.deployment,
+                declarations: manifest.permissions.credentialPlacements,
+                retired: AbortSignal.any([options.signal, ctx.signal]),
+                authorize: (org, key) => {
+                  if (!ctx.scopedSecrets) throw new IsolatedRpcError("refused");
+                  return ctx.scopedSecrets.checkConfigReference(org, key);
+                },
+                network: options.broker.network,
+                fetch: ctx.net.fetch.bind(ctx.net),
+              }),
+            }),
           observer: options.observer,
           redactLog(message, effectiveConfig) {
             const secrets = [
@@ -539,6 +553,7 @@ type CodecCall = {
   deployment?: boolean;
   providerProbe?: boolean;
   privateSearch?: boolean;
+  credentialOperation?: CredentialConfig["operation"];
 };
 
 type Meta = {
@@ -579,7 +594,12 @@ async function bind(
         : undefined;
   const send = async <T>(
     id: string,
-    args: readonly unknown[] | ((codec: CodecInvocation<unknown, unknown>) => readonly unknown[]),
+    args:
+      | readonly unknown[]
+      | ((
+          codec: CodecInvocation<unknown, unknown>,
+          effectiveConfig: unknown,
+        ) => readonly unknown[]),
     meta: Meta = {},
     {
       setupCheck = false,
@@ -629,7 +649,7 @@ async function bind(
               codecCall?.deadline ?? Infinity,
               receivedAt + CODEC_RPC_CEILING_MS,
             ),
-            maxReferences: 1,
+            maxReferences: codecCall?.credentialOperation ? 16 : 1,
             ...(meta.signal && { signal: meta.signal }),
           },
         )
@@ -651,9 +671,26 @@ async function bind(
         throw error;
       }
       let config = meta.config;
+      let credentialConfig: CredentialConfig | undefined;
       let grant: IsolatedInvocationGrant | undefined;
       try {
-        if (orgId !== undefined && !setupCheck && !Object.hasOwn(meta, "config")) {
+        if (codecCall?.credentialOperation && orgId !== undefined) {
+          const resolved = await withOrgScope(orgId, () => effective(orgId));
+          codec?.remainingMs();
+          if (
+            !resolved.ok ||
+            meta.signal?.aborted ||
+            (!resolved.source && manifest.permissions?.credentialPlacements?.length)
+          )
+            throw new IsolatedRpcError("refused");
+          config = resolved.config;
+          if (resolved.source)
+            credentialConfig = {
+              operation: codecCall.credentialOperation,
+              config,
+              source: resolved.source,
+            };
+        } else if (orgId !== undefined && !setupCheck && !Object.hasOwn(meta, "config")) {
           // A dispatcher with a resolved snapshot supplies it, even when it is undefined.
           if (!orgIngress) throw new IsolatedRpcError("refused");
           const resolved = await withOrgScope(orgId, () => effective(orgId));
@@ -673,7 +710,8 @@ async function bind(
           orgId,
           role,
           mode: setupCheck ? "setupCheck" : mode,
-          config,
+          config: codecCall?.credentialOperation ? {} : config,
+          ...(credentialConfig && { credentialConfig }),
           signal,
           toolCall,
           receivedAt,
@@ -684,7 +722,7 @@ async function bind(
         };
         if (typeof args === "function") {
           if (!codec) throw new IsolatedRpcError("refused");
-          return (await lanes.invoke(id, () => args(codec), scope)) as T;
+          return (await lanes.invoke(id, () => args(codec, config), scope)) as T;
         }
         return (await lanes.invoke(id, args, scope)) as T;
       } finally {
@@ -872,15 +910,15 @@ async function bind(
               ),
             ),
         }),
-        listMembers: async ({ orgId, config, cursor, signal }) =>
+        listMembers: async ({ orgId, cursor, signal }) =>
           directoryReply(
             await send(
               "directory.listMembers",
-              (codec) => [
+              (codec, config) => [
                 directoryRequest({
                   orgId: codec.laneScope().orgId,
                   cursor,
-                  config: publicProviderConfig(deploymentSchema, config),
+                  ...projectProviderConfig(deploymentSchema, config),
                 }),
               ],
               { orgId, config: {}, signal },
@@ -888,6 +926,7 @@ async function bind(
                 codecCall: {
                   point: directoryCodec.point,
                   method: "listMembers",
+                  credentialOperation: "directory.listMembers",
                   roles: ["worker"],
                 },
               },
@@ -917,15 +956,15 @@ async function bind(
               ),
             ),
         }),
-        search: async ({ orgId, config, signal, ...args }) =>
+        search: async ({ orgId, config: _config, signal, ...args }) =>
           searchReply(
             await send(
               "web-search.search",
-              (codec) => [
+              (codec, config) => [
                 searchRequest({
                   ...args,
                   orgId: codec.laneScope().orgId,
-                  config: publicProviderConfig(deploymentSchema, config),
+                  ...projectProviderConfig(deploymentSchema, config),
                 }),
               ],
               { orgId, config: {}, signal },
@@ -936,6 +975,7 @@ async function bind(
                   deadline: toolCallDeadlines.get(signal),
                   roles: ["api", "worker"],
                   privateSearch: true,
+                  credentialOperation: "web-search.search",
                 },
               },
             ),

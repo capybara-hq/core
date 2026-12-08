@@ -100,6 +100,7 @@ interface Manifest {
   secrets: boolean;
   secretsRawRead: Set<string>;
   secretReferences: Set<string>;
+  credentialPlacements: Set<string>;
   http: Set<string>;
   tools: Set<string>;
   silentTools: string[];
@@ -191,6 +192,7 @@ function readManifest(obj: Node, decls: Map<string, Node>): Manifest {
     secrets: false,
     secretsRawRead: new Set(),
     secretReferences: new Set(),
+    credentialPlacements: new Set(),
     http: new Set(),
     tools: new Set(),
     silentTools: [],
@@ -231,10 +233,10 @@ function readManifest(obj: Node, decls: Map<string, Node>): Manifest {
     };
     for (const name of REVOCABLE_CAPABILITIES) if (flag(name)) revocable.add(name);
     m.secrets = flag("secrets");
-    for (const list of ["secretsRawRead", "secretReferences"] as const) {
+    for (const list of ["secretsRawRead", "secretReferences", "credentialPlacements"] as const) {
       for (const row of declarations(prop(pe, list)?.value as Node | undefined, decls)) {
         if (row.type !== "ObjectExpression") continue;
-        const name = stringValue(prop(row, "name")?.value);
+        const name = stringValue(prop(row, list === "credentialPlacements" ? "id" : "name")?.value);
         if (name !== undefined) m[list].add(name);
       }
     }
@@ -483,9 +485,17 @@ function scanContext(
         if (obj.type !== "MemberExpression" || !isCtx(obj.object)) return;
         const area = memberName(obj);
         if (area !== undefined) onCall?.(area, method);
-        if (area === "secrets" && (method === "reference" || method === "get")) {
-          const field = method === "reference" ? "secretReferences" : "secretsRawRead";
-          const arg = args[method === "reference" ? 0 : 1];
+        if (
+          area === "secrets" &&
+          (method === "reference" || method === "get" || method === "configReference")
+        ) {
+          const field =
+            method === "configReference"
+              ? "credentialPlacements"
+              : method === "reference"
+                ? "secretReferences"
+                : "secretsRawRead";
+          const arg = args[method === "get" ? 1 : 0];
           const name = arg ? stringValue(resolve(arg, decls)) : undefined;
           if (m[field].size === 0 || (name !== undefined && !m[field].has(name))) {
             add(
@@ -588,12 +598,23 @@ function scanContext(
         if (name === undefined) return unconfirmed("perm-reserved", "a computed ctx member");
         if (name === "secrets") {
           const method = parent?.type === "MemberExpression" ? memberName(parent) : undefined;
-          if (method === "get" || method === "set" || method === "reference") return;
-          if (!m.secrets && m.secretsRawRead.size === 0 && m.secretReferences.size === 0) {
+          if (
+            method === "get" ||
+            method === "set" ||
+            method === "reference" ||
+            method === "configReference"
+          )
+            return;
+          if (
+            !m.secrets &&
+            m.secretsRawRead.size === 0 &&
+            m.secretReferences.size === 0 &&
+            m.credentialPlacements.size === 0
+          ) {
             add(
               n,
               "perm-secrets",
-              "ctx.secrets requires permissions.secrets, permissions.secretsRawRead or permissions.secretReferences",
+              "ctx.secrets requires permissions.secrets, permissions.secretsRawRead, permissions.secretReferences or permissions.credentialPlacements",
             );
           }
         } else if (name === "storage") {

@@ -660,7 +660,23 @@ it("dispatches isolated search with the caller's absolute deadline and suppresse
   transport.register.mockResolvedValue([
     { kind: "web-search", id: "web-search", configured: false },
   ]);
-  transport.invoke.mockResolvedValueOnce({ results: [] } as never);
+  transport.invoke.mockImplementationOnce(async (_id, args, scope) => {
+    const codec = scope.codec;
+    if (!codec) throw new Error("Search did not have a codec");
+    codec.bindLane({ ...codec.scope, lane: "test-lane" });
+    const build = args as unknown as () => unknown[];
+    expect(build()).toEqual([
+      {
+        query: "query canary",
+        maxResults: 1,
+        orgId: "org-a",
+        config: {},
+        credentialPresent: { token: true },
+      },
+    ]);
+    expect(scope.config).toEqual({});
+    return { results: [] } as never;
+  });
   const adapter = await fixture(["worker"]);
   try {
     await adapter.setup();

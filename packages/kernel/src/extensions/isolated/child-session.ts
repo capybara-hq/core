@@ -285,6 +285,7 @@ export function createChildSession(
         return noGroup();
       },
       secrets: {
+        configReference: (id) => broker("secrets", "configReference", [id]),
         reference: (name, use) => broker("secrets", "reference", [name, use]),
         get: (orgId, name) => broker("secrets", "get", [orgId, name]),
         set: (orgId, name, value) => broker("secrets", "set", [orgId, name, value]),

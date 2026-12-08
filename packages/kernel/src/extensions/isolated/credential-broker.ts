@@ -1,0 +1,393 @@
+import {
+  type CredentialPlacementDeclaration,
+  credentialPlacementKey,
+  isCanonicalSecretOrigin,
+} from "@capybara-hq/plugin-sdk";
+import type { z } from "zod";
+import { configFields, getPath } from "../../config/fields.js";
+import { bearerValue, jsonField } from "../../ctx/credential-placement.js";
+import type { KernelExtensionNet, KernelNetCredential } from "../../ctx/net.js";
+import { isolatedConfigFingerprint } from "../effective-config.js";
+import { fieldLevels } from "../org-levels.js";
+import type { CodecInvocation, CodecScope } from "./codecs/index.js";
+import { IsolatedRpcError } from "./rpc-frame.js";
+
+const MAX_EXCHANGE_BYTES = 32 * 1024;
+const MAX_CACHE_ENTRIES = 256;
+const TTL_MARGIN_MS = 30_000;
+export const CONFIG_REFERENCE_TTL_MS = 30_000;
+
+const refuse = (): never => {
+  throw new IsolatedRpcError("refused");
+};
+
+type Operation = CredentialPlacementDeclaration["operation"];
+type Target = CredentialPlacementDeclaration["destination"];
+
+export interface CredentialConfig {
+  operation: Operation;
+  config: unknown;
+  source: "platform" | "copy";
+}
+
+type Exchange = Extract<
+  CredentialPlacementDeclaration,
+  { scheme: "credential-exchange" }
+>["exchange"];
+
+interface BrokerOptions {
+  revision: string;
+  schema: z.ZodTypeAny;
+  declarations: readonly CredentialPlacementDeclaration[];
+  authorize(org: string, key: string): Promise<{ signal: AbortSignal; generation: number }>;
+  network(url: URL, org: string): Promise<boolean>;
+  fetch: KernelExtensionNet["fetch"];
+  retired: AbortSignal;
+  now?: () => number;
+}
+
+interface CacheEntry {
+  token: string;
+  expires: number;
+  fingerprint: string;
+  generation: number;
+  dispose(): void;
+  signal: AbortSignal;
+}
+
+class ConfigReference {
+  constructor(
+    readonly declaration: CredentialPlacementDeclaration,
+    readonly key: string,
+    readonly config: CredentialConfig,
+    readonly org: string,
+    readonly generation: number,
+    readonly origin: string,
+    readonly prefix: string,
+    readonly exchangeUrl: URL | undefined,
+    readonly expires: number,
+  ) {}
+}
+
+function containsPath(prefix: string, path: string): boolean {
+  return (
+    prefix === "/" ||
+    prefix === path ||
+    path.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`)
+  );
+}
+
+function checkedPath(url: URL): void {
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    /%2f|%5c|%2e|%25/i.test(url.pathname)
+  )
+    refuse();
+}
+
+async function responseJson(response: Response, signal: AbortSignal): Promise<unknown> {
+  if (!response.ok || !response.body) {
+    void response.body?.cancel().catch(() => {});
+    return refuse();
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_EXCHANGE_BYTES) return refuse();
+      chunks.push(value);
+    }
+    signal.throwIfAborted();
+    return JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size)),
+    );
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+export class ConfigCredentialBroker {
+  private readonly declarations = new Map<string, CredentialPlacementDeclaration>();
+  private readonly fields: ReadonlyMap<string, boolean>;
+  private readonly levels: ReturnType<typeof fieldLevels>;
+  private readonly cache = new Map<string, CacheEntry>();
+  private readonly now: () => number;
+
+  constructor(private readonly options: BrokerOptions) {
+    for (const declaration of options.declarations)
+      this.declarations.set(declaration.id, declaration);
+    this.fields = new Map(
+      configFields(options.schema).map((field) => [field.path, field.meta?.secret === true]),
+    );
+    this.levels = fieldLevels(options.schema);
+    this.now = options.now ?? (() => performance.now());
+    options.retired.addEventListener(
+      "abort",
+      () => {
+        for (const key of this.cache.keys()) this.remove(key);
+      },
+      { once: true },
+    );
+  }
+
+  private level(field: string) {
+    const level = this.levels.get(field.split(".")[0] ?? "");
+    if (level === undefined || !this.fields.has(field)) return refuse();
+    return level;
+  }
+
+  private destination(target: Target, config: CredentialConfig, fields: readonly string[]): URL {
+    if (target.kind === "origin") {
+      if (!isCanonicalSecretOrigin(target.origin)) return refuse();
+      return new URL(target.origin);
+    }
+    const level = this.level(target.field);
+    if (this.fields.get(target.field) !== false) return refuse();
+    if (
+      level === "override" &&
+      fields.some((field) => this.level(field) === "platform" || config.source === "platform")
+    )
+      return refuse();
+    const value = getPath(config.config, target.field);
+    if (typeof value !== "string") return refuse();
+    const url = new URL(value);
+    checkedPath(url);
+    if (url.search) return refuse();
+    return url;
+  }
+
+  async issue(
+    id: unknown,
+    config: CredentialConfig,
+    invocation: CodecInvocation<unknown, unknown>,
+    org: string,
+    signal: AbortSignal,
+  ) {
+    const declaration = typeof id === "string" ? this.declarations.get(id) : undefined;
+    if (
+      !declaration ||
+      declaration.operation !== config.operation ||
+      invocation.laneScope().orgId !== org
+    )
+      return refuse();
+    const key = credentialPlacementKey(declaration);
+    const lease = await this.options.authorize(org, key);
+    const active = AbortSignal.any([lease.signal, signal, invocation.signal, this.options.retired]);
+    active.throwIfAborted();
+    const fields =
+      declaration.scheme === "credential-exchange"
+        ? declaration.exchange.fields
+            .map(({ configField }) => configField)
+            .filter((field) => {
+              this.level(field);
+              return this.fields.get(field) === true;
+            })
+        : [declaration.field];
+    if (fields.length === 0 || fields.some((field) => this.fields.get(field) !== true))
+      return refuse();
+    const base = this.destination(declaration.destination, config, fields);
+    const prefix =
+      declaration.pathPrefix === "/"
+        ? base.pathname
+        : base.pathname.replace(/\/$/, "") + declaration.pathPrefix;
+    let exchangeUrl: URL | undefined;
+    if (declaration.scheme === "credential-exchange") {
+      const exchangeBase = this.destination(declaration.exchange.destination, config, fields);
+      exchangeUrl = new URL(exchangeBase.origin);
+      exchangeUrl.pathname = exchangeBase.pathname.replace(/\/$/, "") + declaration.exchange.path;
+      checkedPath(exchangeUrl);
+    }
+    const expires = Math.min(invocation.deadline, this.now() + CONFIG_REFERENCE_TTL_MS);
+    return invocation.issueHandle(
+      new ConfigReference(
+        declaration,
+        key,
+        config,
+        org,
+        lease.generation,
+        base.origin,
+        prefix,
+        exchangeUrl,
+        expires,
+      ),
+      expires,
+    );
+  }
+
+  claim(
+    id: string,
+    url: URL,
+    method: string,
+    invocation: CodecInvocation<unknown, unknown>,
+    requester: CodecScope,
+    signal: AbortSignal,
+    protect: (value: string) => void,
+    rewritten: () => void,
+  ): KernelNetCredential | undefined {
+    const ref = invocation.resolveHandle(id, requester);
+    if (!(ref instanceof ConfigReference)) return;
+    if (!invocation.releaseHandle(id, requester)) return refuse();
+    checkedPath(url);
+    if (
+      requester.revision !== this.options.revision ||
+      requester.orgId !== ref.org ||
+      ref.origin !== url.origin ||
+      method !== ref.declaration.method ||
+      !containsPath(ref.prefix, url.pathname)
+    )
+      return refuse();
+    const lifetime = AbortSignal.any([
+      signal,
+      invocation.signal,
+      this.options.retired,
+      AbortSignal.timeout(Math.max(0, Math.floor(ref.expires - this.now()))),
+    ]);
+    const guard = async () => {
+      invocation.remainingMs();
+      if (this.now() >= ref.expires) return refuse();
+      lifetime.throwIfAborted();
+      const lease = await this.options.authorize(ref.org, ref.key);
+      invocation.remainingMs();
+      if (this.now() >= ref.expires || ref.generation !== lease.generation) return refuse();
+      const live = AbortSignal.any([lifetime, lease.signal]);
+      live.throwIfAborted();
+      return { live, lease: lease.signal };
+    };
+    return {
+      origin: ref.origin,
+      placement: ref.declaration.placement,
+      rewritten,
+      resolve: async () => {
+        const { live, lease } = await guard();
+        let value: string;
+        let additional: string[] | undefined;
+        if (ref.declaration.scheme === "credential-exchange") {
+          const exchanged = await this.exchange(
+            ref,
+            ref.declaration.exchange,
+            live,
+            lease,
+            protect,
+          );
+          value = exchanged.token;
+          additional = exchanged.sources;
+        } else {
+          value = this.read(ref.config.config, ref.declaration.field);
+        }
+        const final = await guard();
+        protect(value);
+        return {
+          value,
+          signal: AbortSignal.any([live, final.live]),
+          ...(additional && { additional }),
+        };
+      },
+    };
+  }
+
+  private read(config: unknown, path: string): string {
+    this.level(path);
+    const value = getPath(config, path);
+    if (typeof value !== "string" || value.length === 0 || value.length > 4096) return refuse();
+    return value;
+  }
+
+  private remove(key: string) {
+    this.cache.get(key)?.dispose();
+    this.cache.delete(key);
+  }
+
+  private async exchange(
+    ref: ConfigReference,
+    exchange: Exchange,
+    signal: AbortSignal,
+    lease: AbortSignal,
+    protect: (value: string) => void,
+  ) {
+    const url = ref.exchangeUrl;
+    if (!url || !(await this.options.network(url, ref.org))) return refuse();
+    signal.throwIfAborted();
+    const payload: Record<string, string> = Object.create(null);
+    const sources: string[] = [];
+    for (const { name, configField } of exchange.fields) {
+      const value = this.read(ref.config.config, configField);
+      payload[name] = value;
+      if (this.fields.get(configField)) {
+        sources.push(value);
+        protect(value);
+      }
+    }
+    const fingerprint = isolatedConfigFingerprint(
+      ref.org,
+      JSON.stringify([ref.config.source, url.href, payload, ref.config.config]),
+    );
+    // Keep one config fingerprint per org, revision and reviewed operation.
+    const key = JSON.stringify([
+      ref.org,
+      this.options.revision,
+      ref.declaration.operation,
+      ref.key,
+    ]);
+    const cached = this.cache.get(key);
+    if (
+      cached &&
+      cached.fingerprint === fingerprint &&
+      cached.generation === ref.generation &&
+      cached.expires > this.now() &&
+      !cached.signal.aborted
+    )
+      return { token: cached.token, sources };
+    this.remove(key);
+    const response = await this.options.fetch(
+      url.href,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+        headers: { "content-type": "application/json" },
+        signal,
+      },
+      { orgId: ref.org },
+    );
+    const result = await responseJson(response, signal);
+    if (exchange.successCodePath && jsonField(result, exchange.successCodePath) !== 0)
+      return refuse();
+    const token = jsonField(result, exchange.tokenPath);
+    const seconds = jsonField(result, exchange.expiresInPath);
+    if (
+      typeof token !== "string" ||
+      typeof seconds !== "number" ||
+      !Number.isFinite(seconds) ||
+      seconds <= 0
+    )
+      return refuse();
+    bearerValue(token);
+    const ttl = Math.min(seconds * 1000, 24 * 60 * 60 * 1000) - TTL_MARGIN_MS;
+    signal.throwIfAborted();
+    if (ttl > 0) {
+      this.remove(key);
+      if (this.cache.size >= MAX_CACHE_ENTRIES) {
+        const oldest = this.cache.keys().next().value;
+        if (oldest !== undefined) this.remove(oldest);
+      }
+      const evict = () => this.remove(key);
+      lease.addEventListener("abort", evict, { once: true });
+      this.cache.set(key, {
+        token,
+        fingerprint,
+        generation: ref.generation,
+        expires: this.now() + ttl,
+        signal: lease,
+        dispose: () => lease.removeEventListener("abort", evict),
+      });
+    }
+    return { token, sources };
+  }
+}

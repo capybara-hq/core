@@ -659,6 +659,36 @@ describe("versioned permission catalog", () => {
       conversations: { subjects: true },
       people: { read: true },
       fullAccess: { rawEgress: { purpose } },
+      credentialPlacements: [
+        {
+          id: "configure-search",
+          scheme: "bearer",
+          operation: "web-search.search",
+          destination: { kind: "config-url", field: "url" },
+          method: "GET",
+          pathPrefix: "/",
+          placement: { kind: "bearer" },
+          field: "key",
+          purpose,
+        },
+        {
+          id: "directory-exchange",
+          scheme: "credential-exchange",
+          operation: "directory.listMembers",
+          destination: { kind: "config-url", field: "url" },
+          method: "GET",
+          pathPrefix: "/",
+          placement: { kind: "bearer" },
+          purpose,
+          exchange: {
+            destination: { kind: "config-url", field: "url" },
+            path: "/token",
+            fields: [{ name: "token", configField: "key" }],
+            tokenPath: ["token"],
+            expiresInPath: ["expires"],
+          },
+        },
+      ],
       net: { privateEndpoints: [{ alias: "object-store", purpose }] },
     } satisfies Required<NonNullable<ExtensionManifest["permissions"]>>;
     expect(Object.keys(permissions).sort()).toEqual([...PERMISSION_DECLARATION_KEYS].sort());

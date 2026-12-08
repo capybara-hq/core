@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import {
+  CREDENTIAL_PLACEMENT_KEY_PREFIXES,
+  type CredentialDestination,
+  credentialPlacementKey,
   type LocalizedName,
   lintPermissionPurposes,
   type PermissionPurpose,
@@ -289,6 +292,10 @@ function keyItem(key: string): { category: Category; item: string } | null {
   if (rawRead !== null) return { category: "secrets", item: `raw-read:${rawRead}` };
   const reference = after(SECRET_REFERENCE_KEY_PREFIX);
   if (reference !== null) return { category: "secrets", item: `reference:${reference}` };
+  for (const prefix of CREDENTIAL_PLACEMENT_KEY_PREFIXES) {
+    const placement = after(prefix);
+    if (placement !== null) return { category: "secrets", item: `placement:${placement}` };
+  }
   if (key === CLIENT_KEY) return { category: "client", item: CLIENT_ITEM };
   if (key === INBOX_KEY) return { category: "inbox", item: INBOX_ITEM };
   if (key === RAW_EGRESS_PERMISSION_KEY) return { category: "fullAccess", item: RAW_EGRESS_ITEM };
@@ -348,6 +355,9 @@ export function permissionKeyItems(keys: string[]): PermissionItem[] {
   });
 }
 
+const destinationLabel = (destination: CredentialDestination) =>
+  destination.kind === "origin" ? destination.origin : `config:${destination.field}`;
+
 /** Group declared permissions in display order, omitting empty groups. */
 export function permissionGroups(
   set: PermissionSet,
@@ -362,6 +372,17 @@ export function permissionGroups(
     .map((f) => `deployment:${f.path || "<root>"}`);
   const configFields = set.config.deployment.map((f) => `deployment:${f.path || "<root>"}`);
   const scopedSecretItems = new Map<string, { key: string; purpose: PermissionPurpose }>();
+  for (const item of p.credentialPlacements ?? []) {
+    const dest = `${item.method} ${destinationLabel(item.destination)}${item.pathPrefix}`;
+    const source =
+      item.scheme === "credential-exchange"
+        ? ` via POST ${destinationLabel(item.exchange.destination)}${item.exchange.path}`
+        : ` from config:${item.field}`;
+    scopedSecretItems.set(`placement:${item.id} (${item.placement.kind}): ${dest}${source}`, {
+      key: credentialPlacementKey(item),
+      purpose: item.purpose,
+    });
+  }
   for (const item of p.secretReferences ?? []) {
     const key = secretReferenceKey(item.name, item);
     scopedSecretItems.set(`reference:${key.slice(SECRET_REFERENCE_KEY_PREFIX.length)}`, {

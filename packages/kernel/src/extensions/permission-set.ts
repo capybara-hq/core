@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
 import {
+  type CredentialPlacementDeclaration,
   permissionKeys as catalogPermissionKeys,
   type ExtensionManifest,
   type ExtensionPermissions,
@@ -56,6 +57,7 @@ export interface PermissionSet {
   permissions: {
     secrets: boolean;
     secretReferences?: SecretReferenceDeclaration[];
+    credentialPlacements?: CredentialPlacementDeclaration[];
     secretsRawRead?: SecretRawReadDeclaration[];
     storage: boolean;
     kv?: true;
@@ -269,6 +271,9 @@ export function buildPermissionSet(input: {
     ...(input.purposes?.size && { purposes: Object.fromEntries(input.purposes) }),
     permissions: {
       secrets: p.secrets === true,
+      ...(p.credentialPlacements?.length && {
+        credentialPlacements: [...p.credentialPlacements].sort((a, b) => cmp(a.id, b.id)),
+      }),
       ...(p.secretReferences?.length && {
         secretReferences: [...p.secretReferences].sort((a, b) =>
           cmp(secretReferenceKey(a.name, a), secretReferenceKey(b.name, b)),
