@@ -147,7 +147,7 @@ jobs:
       - name: Run the isolation-load ci profile
         id: harness
         if: success() || failure()
-        run: pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT"
+        run: pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT" --capacity '{"callsPerLane":4}'
 
       - name: Require both arms
         if: steps.harness.outcome != 'skipped' && (success() || failure())
