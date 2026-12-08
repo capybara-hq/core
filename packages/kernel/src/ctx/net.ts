@@ -8,6 +8,7 @@ import {
 import type { Agent } from "undici";
 import type { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { currentScope } from "../infra/database/org-scope.js";
+import { type LinkedSignal, linkSignals } from "../linked-signal.js";
 import { PinnedClientPool } from "../net/pinned-client-pool.js";
 import { aliasConfigHint, BROKERED_ENDPOINT_PINS } from "../net/private-endpoint-preflight.js";
 import {
@@ -269,6 +270,12 @@ export function createExtensionNet(
   }
   return api;
 
+  /**
+   * A serving instance's `ctx.signal` and grants outlive the request: with a pool the request
+   * follows them through a linked signal, which the pool detaches when the request lets go of its
+   * body and which is detached here when the request fails first (linked-signal.ts). The CLI path,
+   * one dispatcher per request, keeps `AbortSignal.any`.
+   */
   async function fetch(
     url: string,
     init: RequestInit | undefined,
@@ -278,6 +285,38 @@ export function createExtensionNet(
     authoritySignal: AbortSignal | undefined,
     orgs: readonly [string | undefined, string | undefined],
     preflight?: AbortSignal,
+  ): Promise<Response> {
+    const link = pool
+      ? linkSignals([deps.signal, init?.signal, preflight, authoritySignal])
+      : undefined;
+    try {
+      return await send(
+        url,
+        init,
+        opts,
+        authorizeWithoutAlias,
+        credential,
+        authoritySignal,
+        orgs,
+        preflight,
+        link,
+      );
+    } catch (e) {
+      link?.dispose();
+      throw e;
+    }
+  }
+
+  async function send(
+    url: string,
+    init: RequestInit | undefined,
+    opts: Parameters<ExtensionNet["fetch"]>[2],
+    authorizeWithoutAlias: (() => Promise<void>) | undefined,
+    credential: KernelNetCredential | undefined,
+    authoritySignal: AbortSignal | undefined,
+    orgs: readonly [string | undefined, string | undefined],
+    preflight: AbortSignal | undefined,
+    link: LinkedSignal | undefined,
   ): Promise<Response> {
     if (opts?.secretRef !== undefined && credential === undefined) {
       throw new Error("The request secret reference is unavailable");
@@ -291,12 +330,18 @@ export function createExtensionNet(
       : { allowPrivateHosts: [], trustedOrigins: [] };
     let match: PrivateEndpointMatch | undefined;
     let privateEndpoint: NetPolicy["privateEndpoint"];
-    let signal = AbortSignal.any([
-      deps.signal,
-      ...(init?.signal ? [init.signal] : []),
-      ...(preflight ? [preflight] : []),
-      ...authorities,
-    ]);
+    let signal =
+      link?.signal ??
+      AbortSignal.any([
+        deps.signal,
+        ...(init?.signal ? [init.signal] : []),
+        ...(preflight ? [preflight] : []),
+        ...authorities,
+      ]);
+    const follow = (source: AbortSignal) => {
+      if (link) link.follow(source);
+      else signal = AbortSignal.any([signal, source]);
+    };
     // The caller's and the call's own signals stop the request here. The instance's retirement
     // (ctx.signal) does not: a request made after a revocation unloaded the instance is decided
     // by the grant first, so it gets the refusal rather than a bare abort.
@@ -323,7 +368,7 @@ export function createExtensionNet(
         match = candidate;
         if (grant.signal) {
           authorities.push(grant.signal);
-          signal = AbortSignal.any([signal, grant.signal]);
+          follow(grant.signal);
         }
         privateEndpoint = aliasNetPolicy(match, cfg.extensionHost?.isolation?.engineUrl);
         break;
@@ -384,6 +429,7 @@ export function createExtensionNet(
             [orgId, tenant, match?.alias, fingerprint],
             authorities,
             orgs,
+            link?.dispose,
           )
         : safeFetch(url, requestWithSignal, policy, options);
     };
@@ -405,7 +451,7 @@ export function createExtensionNet(
           credential.placement && prepareCredentialPlacement(credential.placement, init);
         signal.throwIfAborted();
         const resolved = await credential.resolve();
-        signal = AbortSignal.any([signal, resolved.signal]);
+        follow(resolved.signal);
         signal.throwIfAborted();
         const request = apply ? apply(resolved.value) : { ...init, headers };
         if (!apply) headers.set("authorization", `Bearer ${bearerValue(resolved.value)}`);

@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { expect, it, vi } from "vitest";
 import {
   GRANT_FULL_REVALIDATION_MS,
@@ -447,4 +448,27 @@ it("fences a grant whose check fails without retiring its lanes", async () => {
   expect(onRevoked).not.toHaveBeenCalled();
   await expect(grants.issue(scope, check, onRevoked, generation)).resolves.toBeUndefined();
   expect(onRevoked).toHaveBeenCalledOnce();
+});
+
+it("links each call to its grant only while the call runs, and a revocation still aborts it at once", async () => {
+  const grants = epochGrants().grants;
+  const check = vi.fn(async () => true);
+  const owner = instance().signal;
+  let authority: AbortSignal | undefined;
+  // Many calls on one long-lived grant leave nothing attached to it once released.
+  for (let i = 0; i < 500; i++) {
+    const grant = await grants.issue({ plugin: "first", orgId: "org-a" }, check, undefined, owner);
+    authority ??= grant?.authoritySignal;
+    expect(grant?.signal.aborted).toBe(false);
+    grant?.release();
+    expect(grant?.signal.aborted).toBe(true);
+  }
+  expect(authority && getEventListeners(authority, "abort")).toHaveLength(0);
+
+  const running = await grants.issue({ plugin: "first", orgId: "org-a" }, check, undefined, owner);
+  const aborted = vi.fn();
+  running?.signal.addEventListener("abort", aborted);
+  grants.revoke({ orgId: "org-a" });
+  expect(aborted).toHaveBeenCalledTimes(1);
+  running?.release();
 });

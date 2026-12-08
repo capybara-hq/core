@@ -1,4 +1,5 @@
 import type { KernelSchemaDb } from "../../db/kernel-schema.js";
+import { linkSignals } from "../../linked-signal.js";
 import { admittedApprovalCovers } from "../approved-permissions.js";
 import type { PermissionSet } from "../permission-set.js";
 
@@ -159,14 +160,17 @@ export class IsolatedInvocationGrants {
     } finally {
       entry.admitting -= 1;
     }
-    const call = new AbortController();
+    // The grant entry outlives the call: a linked signal, released with the call (linked-signal.ts).
+    const call = linkSignals([entry.abort.signal]);
+    let released = false;
     entry.calls += 1;
     return {
       checked,
       authoritySignal: entry.abort.signal,
-      signal: AbortSignal.any([entry.abort.signal, call.signal]),
+      signal: call.signal,
       release: () => {
-        if (call.signal.aborted) return;
+        if (released) return;
+        released = true;
         entry.calls -= 1;
         call.abort();
       },

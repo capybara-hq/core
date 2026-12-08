@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-presets.js";
+import { linkSignals } from "../../linked-signal.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
 import { untilAborted } from "../../until-aborted.js";
 import {
@@ -861,19 +862,16 @@ export class IsolatedLanes {
     let serving: ServingLane | undefined;
     let lane: Lane | undefined;
     const invocation = scope.codec?.scope.invocation ?? randomUUID();
-    const controller = new AbortController();
     const cleanup = new Set<() => Promise<unknown> | undefined>();
     let diagnostic: Omit<IsolatedServingDiagnostic, "sendingAt" | "laneId"> | undefined;
+    // The lanes, the codec and the grant outlive the call: a linked signal that the finally below
+    // aborts, which also detaches it from them (linked-signal.ts).
+    const call = linkSignals([this.lifetime, scope.codec?.signal, scope.signal]);
     try {
-      const callSignal = AbortSignal.any([
-        controller.signal,
-        this.lifetime,
-        ...(scope.codec ? [scope.codec.signal] : []),
-        ...(scope.codec && scope.codec.deadline <= deadlineAt
-          ? []
-          : [AbortSignal.timeout(remainingCallMs(deadlineAt))]),
-        ...(scope.signal ? [scope.signal] : []),
-      ]);
+      if (!scope.codec || scope.codec.deadline > deadlineAt) {
+        call.deadline(remainingCallMs(deadlineAt));
+      }
+      const callSignal = call.signal;
       let cold = scope.grantChecked === true;
       if (scope.mode === "setupCheck") {
         lane = await this.openControl(scope.mode, scope.orgId, callSignal);
@@ -961,7 +959,7 @@ export class IsolatedLanes {
       }
       throw error;
     } finally {
-      controller.abort();
+      call.abort();
       lane?.invocations.delete(invocation);
       for (const dispose of cleanup)
         void Promise.resolve()
@@ -1780,13 +1778,20 @@ export class IsolatedLanes {
               return null;
             }
             this.options.observer?.callback(scope.orgId, method);
-            return await this.options.broker(
-              method,
-              binary ? [...frame.args, binary.bytes] : frame.args,
-              scope,
-              AbortSignal.any([requestSignal, end, ...(scope.signal ? [scope.signal] : [])]),
-              scope.codec ? codecScope(identity, scope) : undefined,
-            );
+            // The lane and the grant outlive the callback. Handles it returns (net and storage
+            // readers) close with the invocation and follow the grant on their own.
+            const callback = linkSignals([requestSignal, end, scope.signal]);
+            try {
+              return await this.options.broker(
+                method,
+                binary ? [...frame.args, binary.bytes] : frame.args,
+                scope,
+                callback.signal,
+                scope.codec ? codecScope(identity, scope) : undefined,
+              );
+            } finally {
+              callback.dispose();
+            }
           } finally {
             releaseService();
           }

@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { PassThrough } from "node:stream";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { metrics } from "@opentelemetry/api";
@@ -423,6 +424,69 @@ it("binds invocation handles to their admitted organization and serving role", a
   await expect(
     first.peer.call("broker.scope", { invocation: firstHandle, args: [] }),
   ).rejects.toMatchObject({ code: "refused" });
+});
+
+describe("calls follow long-lived signals only while they run", () => {
+  const listeners = (signal: AbortSignal) => getEventListeners(signal, "abort").length;
+
+  function waitingBroker() {
+    const entered = gate();
+    let seen: AbortSignal | undefined;
+    const broker: BrokerCall = async (method, _args, invocation, signal) => {
+      if (method !== "broker.wait") return { org: invocation.orgId, role: invocation.role };
+      seen = signal;
+      entered.resolve();
+      await new Promise((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
+    };
+    handleInvocation = async (_method, payload) => {
+      const { invocation, args } = payload as Request;
+      const lane = created.at(-1);
+      if (!lane) throw new Error("Expected a serving lane");
+      return lane.peer.call(args[0] === "wait" ? "broker.wait" : "broker.scope", {
+        invocation,
+        args: [],
+      });
+    };
+    return { broker, entered, signal: () => seen };
+  }
+
+  it("aborts an in-flight callback at once when the grant is revoked, then lets the grant go", async () => {
+    const b = waitingBroker();
+    const lanes = supervisor(undefined, undefined, undefined, b.broker);
+    await lanes.register();
+    const grant = new AbortController();
+    await expect(lanes.invoke("run", ["scope"], org("a", "api", grant.signal))).resolves.toEqual({
+      org: "a",
+      role: "api",
+    });
+    expect(listeners(grant.signal)).toBe(0);
+
+    const call = lanes.invoke("run", ["wait"], org("a", "api", grant.signal));
+    const settled = call.catch((error: unknown) => error);
+    await b.entered.promise;
+    expect(listeners(grant.signal)).toBeGreaterThan(0);
+    grant.abort(new Error("revoked"));
+    expect(b.signal()?.aborted).toBe(true);
+    expect(await settled).toBeInstanceOf(Error);
+    expect(listeners(grant.signal)).toBe(0);
+  });
+
+  it("aborts an in-flight callback at once when the supervisor's lifetime ends", async () => {
+    const b = waitingBroker();
+    const life = new AbortController();
+    const lanes = supervisor(undefined, undefined, undefined, b.broker, undefined, {
+      signal: life.signal,
+    });
+    await lanes.register();
+    const call = lanes.invoke("run", ["wait"], org("a"));
+    const settled = call.catch((error: unknown) => error);
+    await b.entered.promise;
+    life.abort(new Error("retired"));
+    expect(b.signal()?.aborted).toBe(true);
+    expect(await settled).toBeInstanceOf(Error);
+  });
 });
 
 it("keeps a sibling callback and serving lane alive when a cancelled callback settles", async () => {

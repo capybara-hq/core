@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type { Agent } from "undici";
+import { linkSignals } from "../linked-signal.js";
 import { untilAborted } from "../until-aborted.js";
 import { proxyAgent } from "./proxy.js";
 import type { NetPolicy } from "./public-address.js";
@@ -128,18 +129,28 @@ export class PinnedClientPool {
     options: Omit<SafeFetchOptions, "acquireDispatcher" | "retry">,
     consume: (response: Response) => Promise<T>,
   ): Promise<T> {
-    const signal = AbortSignal.any([this.epoch.signal, init.signal]);
-    const response = await this.fetchResponse(url, { ...init, signal }, policy, options);
+    // The epoch outlives the request: a linked signal, detached when the request ends.
+    const link = linkSignals([this.epoch.signal, init.signal]);
+    const { signal } = link;
     try {
-      const result = await untilAborted(consume(response), signal);
-      signal.throwIfAborted();
-      return result;
+      const response = await this.fetchResponse(url, { ...init, signal }, policy, options);
+      try {
+        const result = await untilAborted(consume(response), signal);
+        signal.throwIfAborted();
+        return result;
+      } finally {
+        await response.body?.cancel().catch(() => {});
+      }
     } finally {
-      await response.body?.cancel().catch(() => {});
+      link.dispose();
     }
   }
 
-  /** Each request checks the route before leasing a dispatcher for the life of its body. */
+  /**
+   * Each request checks the route before leasing a dispatcher for the life of its body.
+   * `released` runs once when the request lets go of the dispatcher (its body finished, was
+   * cancelled or abandoned, or the request failed): callers detach their own linked signals there.
+   */
   async fetchResponse(
     url: string,
     init: RequestInit & { signal: AbortSignal },
@@ -148,14 +159,24 @@ export class PinnedClientPool {
     partition: readonly (string | undefined)[] = [],
     authorities: readonly AbortSignal[] = [],
     orgs: readonly [string | undefined, string | undefined] = [undefined, undefined],
+    released?: () => void,
   ): Promise<Response> {
-    const signal = AbortSignal.any([this.epoch.signal, init.signal, ...authorities]);
+    // The epoch, the authorities and the client outlive the request: one linked signal for the
+    // request and its body, detached by `release` (linked-signal.ts).
+    const link = linkSignals([this.epoch.signal, init.signal, ...authorities]);
+    const { signal } = link;
     const org = orgs[1] ?? orgs[0];
     const tenant = org === undefined ? "platform" : `org:${org}`;
     const key = JSON.stringify([tenant, ...partition, checkedOrigin(url)]);
     const before = this.entries.get(key);
     let checkout: Entry | undefined;
+    let detached = false;
     const release = () => {
+      if (!detached) {
+        detached = true;
+        link.dispose();
+        released?.();
+      }
       const entry = checkout;
       checkout = undefined;
       if (!entry || --entry.users !== 0) return;
@@ -165,9 +186,9 @@ export class PinnedClientPool {
         entry.idle.unref();
       }
     };
-    signal.throwIfAborted();
-    if (this.closed) throw new Error("Egress client retired");
     try {
+      signal.throwIfAborted();
+      if (this.closed) throw new Error("Egress client retired");
       const response = await safeFetch(url, { ...init, signal }, policy, {
         ...options,
         acquireDispatcher: ({ ips, proxyUrl }) => {
@@ -227,13 +248,14 @@ export class PinnedClientPool {
           return entry.agent;
         },
       });
-      const streamSignal = checkout ? AbortSignal.any([signal, checkout.stop.signal]) : signal;
+      // The body also ends when its client is destroyed.
+      if (checkout) link.follow(checkout.stop.signal);
       if (!response.body) {
-        streamSignal.throwIfAborted();
+        signal.throwIfAborted();
         release();
         return response;
       }
-      return trackBody(response, streamSignal, release, this.bodyProgressMs);
+      return trackBody(response, signal, release, this.bodyProgressMs);
     } catch (error) {
       // A failed address check retires the old route, unless a newer check replaced it or
       // only this caller was aborted.
