@@ -1,3 +1,4 @@
+import { kernelHeapProfile } from "./kernel-heap-profile.js";
 import { kernelPhaseProfile } from "./kernel-phase-profile.js";
 import { processMeter } from "./process-metrics.js";
 import {
@@ -21,7 +22,7 @@ async function start(config: WorkerStart) {
 }
 
 const meter = processMeter();
-let profile: ReturnType<typeof kernelPhaseProfile> | undefined;
+let profile: ReturnType<typeof kernelPhaseProfile | typeof kernelHeapProfile> | undefined;
 let running: ReturnType<typeof start> | undefined;
 let stopping: Promise<void> | undefined;
 
@@ -84,8 +85,9 @@ async function call(request: Request): Promise<unknown> {
 
 process.on("message", (message: Incoming) => {
   if ("config" in message) {
-    if (message.config.role === "replica" && message.config.profileDir) {
-      profile ??= kernelPhaseProfile(message.config.profileDir);
+    if (message.config.role === "replica" && message.config.profiling) {
+      const { directory, kind } = message.config.profiling;
+      profile ??= kind === "heap" ? kernelHeapProfile(directory) : kernelPhaseProfile(directory);
     }
     running ??= start(message.config);
     void running.then(

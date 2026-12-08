@@ -34,7 +34,7 @@ export type WorkerStart =
       role: "replica";
       kind: "control" | "isolated";
       config: KernelConfig;
-      profileDir?: string;
+      profiling?: { directory: string; kind: "cpu" | "heap" };
     };
 
 export type UpstreamUrls = { model: string; channel: string; mcp: string };

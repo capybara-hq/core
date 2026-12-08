@@ -208,6 +208,7 @@ const requestInit = z.strictObject({
     .optional(),
 });
 
+const kvTtl = z.strictObject({ ttlSeconds: z.number().int().min(1).max(604800) });
 const leaseInput = z.strictObject({ ttlMs: z.number().int().min(100).max(60_000) });
 const bytes = (value: unknown) => {
   const text = string(value);
@@ -220,10 +221,7 @@ const bytes = (value: unknown) => {
 };
 
 function incrementIsolatedKv(ctx: KernelExtensionContext, [key, opts]: unknown[], org: string) {
-  return ctx.kv.incr(
-    `${org}:${string(key)}`,
-    z.strictObject({ ttlSeconds: z.number().int().min(1).max(604800) }).parse(opts),
-  );
+  return ctx.kv.incr(`${org}:${string(key)}`, kvTtl.parse(opts));
 }
 
 export interface BrokerOptions {
@@ -516,11 +514,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
   const dispatch: Record<string, Dispatch> = {
     "kv.get": ([key], org) => ctx.kv.get(`${org}:${string(key)}`),
     "kv.set": ([key, value, opts], org) =>
-      ctx.kv.set(
-        `${org}:${string(key)}`,
-        string(value),
-        z.strictObject({ ttlSeconds: z.number().int().min(1).max(604800) }).parse(opts),
-      ),
+      ctx.kv.set(`${org}:${string(key)}`, string(value), kvTtl.parse(opts)),
     "kv.del": ([key], org) => ctx.kv.del(`${org}:${string(key)}`),
     "kv.incr": (args, org) => incrementIsolatedKv(ctx, args, org),
     "bus.publish": ([topic, payload], org) =>
