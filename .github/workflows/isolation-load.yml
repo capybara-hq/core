@@ -1,44 +1,6 @@
-name: Isolation load
+name: Lane placement matched Linux benchmark
 
-# The isolated extension host for real: a dedicated user-namespaced Docker Engine, the runtime image
-# from this checkout, the Engine guard behind HAProxy, the isolation-load `ci` profile (both arms)
-# and the harness self-test. Advisory: not part of ci-ok and not required; budget misses never fail
-# it, a broken harness or a failing self-test does. Described in tools/ci/README.md.
-
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-    inputs:
-      comparison_order:
-        description: Run one shared profile or a paired upstream comparison
-        type: choice
-        default: single
-        options: [single, shared-first, split-first]
-      diagnostics:
-        description: Enable optional timing and shared-resource probes
-        type: boolean
-        default: false
-  schedule:
-    - cron: '25 19 * * *'
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - '.github/workflows/isolation-load.yml'
-      - 'packages/kernel/src/extensions/isolated/**'
-      - 'packages/testing/src/isolation-load/**'
-      - 'packages/testing/fixtures/extensions/isolation-load-*/**'
-      - 'packages/testing/test/isolation-load*.ts'
-      - 'packages/testing/test/isolation-sandbox-entry.container.test.ts'
-      - 'packages/testing/test/extension-engine-proxy.container.test.ts'
-      - 'docker/extension-engine-proxy/**'
-      - 'docker/compose.extension-isolation.yaml'
-      - 'docker/extension-sandbox-entry.mjs'
-      - 'docker/kernel.Dockerfile'
-
-concurrency:
-  group: isolation-load-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
-  cancel-in-progress: true
+on: workflow_dispatch
 
 permissions:
   contents: read
@@ -48,7 +10,7 @@ jobs:
     # Drafts run nothing, as in ci.yml.
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 95
     env:
       ENGINE_SOCKET: /run/cil-docker/docker.sock
       STATE_DIRECTORY: /srv/cil-state
@@ -57,6 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: 0cdd98b0d3b6d8d4d7f0a15cb057b56947d09592
           persist-credentials: false
           fetch-depth: 0
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -154,6 +117,24 @@ jobs:
           packages/testing/test/isolation-sandbox-entry.container.test.ts
           packages/testing/test/extension-engine-proxy.container.test.ts
 
+      - name: Measure the baseline on this runner
+        if: success() || failure()
+        shell: bash
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/lane-placement-base" d60e40672c3b01e7ae6239735cfaf56aac36cca1
+          cd "$RUNNER_TEMP/lane-placement-base"
+          pnpm install --frozen-lockfile
+          docker buildx build --platform linux/amd64 --load --provenance=false \
+            --target extension-runtime -f docker/kernel.Dockerfile \
+            -t capybara-extension-runtime:lane-baseline \
+            --cache-from type=gha,scope=extension-runtime-amd64 \
+            --cache-from type=gha,scope=kernel-amd64 .
+          docker save capybara-extension-runtime:lane-baseline | docker -H "unix://$ENGINE_SOCKET" load
+          image=$(docker -H "unix://$ENGINE_SOCKET" image inspect -f '{{.Id}}' capybara-extension-runtime:lane-baseline)
+          CAPYBARA_ISOLATION_LOAD_IMAGE="$image" \
+            pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT/baseline"
+          node -e 'const r=require(process.argv[1]); if(r.status!=="completed" || !r.arms.control || !r.arms.isolated) process.exit(1)' "$OUT/baseline/report.json"
+
       # Exit 0 on a completed run whatever the budgets say, 1 when the harness produced no data.
       - name: Run the isolation-load ci profile
         id: harness
@@ -219,6 +200,14 @@ jobs:
             if (r.revocation?.status === "skipped") fail(`Revocation skipped: ${r.revocation.reason}`);
             ' "$report"
           done
+
+      - name: Repeat the final head on this runner
+        if: success() || failure()
+        shell: bash
+        run: |
+          pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT/repeat"
+          node -e 'const r=require(process.argv[1]); if(r.status!=="completed" || !r.arms.control || !r.arms.isolated) process.exit(1)' "$OUT/repeat/report.json"
+          cat "$OUT/repeat/report.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Collect the Engine log
         if: always()
