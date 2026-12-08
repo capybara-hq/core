@@ -12,10 +12,10 @@ import {
   type TestS3,
 } from "@capybara-hq/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { claudeContentDigest } from "../../src/catalog/claude/manifest.js";
-import type { TranslationReport } from "../../src/catalog/claude/report.js";
 import { MarketplacesService } from "../../src/catalog/marketplaces.service.js";
 import { contentDigest } from "../../src/catalog/plugin-package.js";
+import { claudeContentDigest } from "../../src/claude-code/manifest.js";
+import type { TranslationReport } from "../../src/claude-code/report.js";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";

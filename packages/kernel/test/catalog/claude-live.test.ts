@@ -10,7 +10,7 @@ import {
   type TestS3,
 } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { TranslationReport } from "../../src/catalog/claude/report.js";
+import type { TranslationReport } from "../../src/claude-code/report.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { accountsFor } from "../helpers/identity.js";

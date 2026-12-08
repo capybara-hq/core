@@ -5,16 +5,16 @@ import {
   SDK_VERSION,
 } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
-import { claudeContentDigest } from "../../src/catalog/claude/manifest.js";
-import { mcpServerTemplates } from "../../src/catalog/claude/mcp.js";
-import type { TranslationItem, TranslationReport } from "../../src/catalog/claude/report.js";
+import { PluginPackageError, readPluginFiles } from "../../src/catalog/plugin-package.js";
+import { claudeContentDigest } from "../../src/claude-code/manifest.js";
+import { mcpServerTemplates } from "../../src/claude-code/mcp.js";
+import type { TranslationItem, TranslationReport } from "../../src/claude-code/report.js";
 import {
   type ClaudeTranslateOptions,
   isClaudePluginTree,
   translateClaudePlugin,
-} from "../../src/catalog/claude/translate.js";
-import { PluginPackageError, readPluginFiles } from "../../src/catalog/plugin-package.js";
-import { loadFixture, withFiles } from "./claude-fixtures.js";
+} from "../../src/claude-code/translate.js";
+import { loadFixture, withFiles } from "../catalog/claude-fixtures.js";
 
 const OPTS: ClaudeTranslateOptions = {
   fallbackName: "entry-name",

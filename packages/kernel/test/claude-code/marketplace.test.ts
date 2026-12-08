@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   type ClaudeMarketplace,
   parseClaudeMarketplace,
-} from "../../src/catalog/claude/marketplace.js";
-import { loadFixture } from "./claude-fixtures.js";
+} from "../../src/claude-code/marketplace.js";
+import { loadFixture } from "../catalog/claude-fixtures.js";
 
 const SHA = "a".repeat(40);
 const parse = (json: unknown, allowInsecureLoopback = false): ClaudeMarketplace => {

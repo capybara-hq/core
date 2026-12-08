@@ -18,6 +18,12 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import semver from "semver";
+import { CLAUDE_PLUGIN_FILE, type ClaudeEntryOverlay } from "../claude-code/manifest.js";
+import {
+  CLAUDE_MARKETPLACE_FILE,
+  type MarketplaceSkipReason,
+  parseClaudeMarketplace,
+} from "../claude-code/marketplace.js";
 import { type KernelConfig, MARKETPLACE_MAX_MIRRORS } from "../config/schema.js";
 import { ConfigError } from "../config/types.js";
 import { createSecrets, type Keyring } from "../ctx/secrets.js";
@@ -33,12 +39,6 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, KEYRING } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { KERNEL_VERSION } from "../version.js";
-import { CLAUDE_PLUGIN_FILE, type ClaudeEntryOverlay } from "./claude/manifest.js";
-import {
-  CLAUDE_MARKETPLACE_FILE,
-  type MarketplaceSkipReason,
-  parseClaudeMarketplace,
-} from "./claude/marketplace.js";
 import {
   expandGitUrl,
   type GitOptions,

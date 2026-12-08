@@ -16,6 +16,19 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { type ExpressionBuilder, sql } from "kysely";
 import semver from "semver";
+import {
+  CLAUDE_PLUGIN_FILE,
+  type ClaudeEntryOverlay,
+  claudeContentDigest,
+} from "../claude-code/manifest.js";
+import { CLAUDE_MCP_CONNECTOR } from "../claude-code/mcp.js";
+import {
+  item as reportItem,
+  sortItems,
+  type TranslationItem,
+  type TranslationReport,
+} from "../claude-code/report.js";
+import { isClaudePluginTree, translateClaudePlugin } from "../claude-code/translate.js";
 import { type CheckedClientFile, checkClientFiles } from "../client/client-files.js";
 import { ConfiguredExtensionDbIdentity, type ExtensionDbIdentity } from "../db/extension-db.js";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
@@ -105,19 +118,6 @@ import {
   unappliedOwnVersion,
   writeCatalogVersion,
 } from "./catalog-items.js";
-import {
-  CLAUDE_PLUGIN_FILE,
-  type ClaudeEntryOverlay,
-  claudeContentDigest,
-} from "./claude/manifest.js";
-import { CLAUDE_MCP_CONNECTOR } from "./claude/mcp.js";
-import {
-  item as reportItem,
-  sortItems,
-  type TranslationItem,
-  type TranslationReport,
-} from "./claude/report.js";
-import { isClaudePluginTree, translateClaudePlugin } from "./claude/translate.js";
 import { refreshCatalogDependencyEdges } from "./dependency-edges.js";
 import { EFFECT_CANDIDATES_LOCK, oweEffectWork } from "./effect-work.js";
 import { CatalogItemLock } from "./locks.js";
