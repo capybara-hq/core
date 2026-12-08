@@ -43,6 +43,8 @@ const revision = (plugin: string): RevisionIdentity => ({
   sha512: createHash("sha512").update(plugin).digest("hex"),
 });
 
+const ROUTE_KEY = "permissions.http.member:GET /probe";
+
 const record = (
   rev: RevisionIdentity,
   realms: Partial<Record<ExecutionRealm, string[]>> = { server: [HOST_NO_ISOLATION_KEY] },
@@ -56,8 +58,8 @@ const record = (
         zh: "完全访问",
         en: "Full access",
       })),
-      ...((realms.server ?? []).includes("permissions.secrets")
-        ? [{ key: "permissions.secrets", zh: "保存令牌", en: "Keeps the token" }]
+      ...((realms.server ?? []).includes(ROUTE_KEY)
+        ? [{ key: ROUTE_KEY, zh: "提供探测路由", en: "Serves a probe route" }]
         : []),
     ],
     realms,
@@ -154,10 +156,10 @@ describe("HostReasonRetirement", () => {
   });
 
   it("keeps the reviewed exception when another forcing key still applies", async () => {
-    const rev = revision("secrets");
-    const granted = await record(rev, { server: ["permissions.secrets", HOST_NO_ISOLATION_KEY] });
+    const rev = revision("route");
+    const granted = await record(rev, { server: [ROUTE_KEY, HOST_NO_ISOLATION_KEY] });
     const out = await retirement.retire(rev, granted.generation);
-    expect(out).toMatchObject({ realmRetired: false, remaining: ["permissions.secrets"] });
+    expect(out).toMatchObject({ realmRetired: false, remaining: [ROUTE_KEY] });
     const after = await grants.live(rev);
     expect(after?.retiredKeys).toEqual([]);
     if (after) expect(leaseStateOf(after).realmsRevoked).toEqual([]);
@@ -195,7 +197,7 @@ describe("HostReasonRetirement", () => {
     const b = revision("all-b");
     const browser = revision("all-browser");
     await record(a);
-    await record(b, { server: ["permissions.secrets", HOST_NO_ISOLATION_KEY] });
+    await record(b, { server: [ROUTE_KEY, HOST_NO_ISOLATION_KEY] });
     await record(browser, { browser: ["permissions.client"] });
     const out = await retirement.retireAll();
     const names = out.map((r) => r.revision.plugin);
