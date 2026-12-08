@@ -188,7 +188,9 @@ describe("通讯录同步（双副本）", () => {
     expect(rows).toHaveLength(2);
 
     const statusPath = path.replace(/\/sync$/, "");
-    const previous = (await call("GET", statusPath, undefined, 1)).json;
+    const previous = await call("GET", statusPath, undefined, 1);
+    expect(previous.status).toBe(200);
+    expect(previous.json).toMatchObject({ availability: "ready", state: { people: 2 } });
     const policyPath = "/api/v1/admin/capability-availability/directory/dir-mini";
     let resumedStatus: number;
     await queue.pause();
@@ -203,7 +205,10 @@ describe("通讯录同步（双副本）", () => {
       await waitFor(() => completed(pending.json.jobId as string), 15_000, "queued sync settled");
 
       expect(book.starts()).toBe(2);
-      expect((await call("GET", statusPath, undefined, 1)).json).toEqual(previous);
+      const pausedStatus = await call("GET", statusPath, undefined, 1);
+      expect(pausedStatus.status).toBe(200);
+      expect(pausedStatus.json.availability).toBe("paused");
+      expect(pausedStatus.json.state).toEqual(previous.json.state);
       expect(await syncedRows()).toHaveLength(2);
       const manual = await call("POST", path, undefined, 1);
       expect(manual.status).toBe(409);
@@ -248,6 +253,7 @@ describe("通讯录同步（双副本）", () => {
       );
       expect(await members()).toEqual(existing);
       expect((await call("GET", statusPath, undefined, 1)).json).toMatchObject({
+        availability: "paused",
         state: { lastOutcome: "partial", lastErrorCode: "no_longer_eligible", people: 2 },
       });
       expect((await syncedRows()).at(-1)?.detail).toMatchObject({
@@ -267,6 +273,7 @@ describe("通讯录同步（双副本）", () => {
     await waitFor(() => completed(resumed.json.jobId as string), 15_000, "directory sync resumed");
     expect(await members()).toHaveLength(3);
     expect((await call("GET", statusPath, undefined, 1)).json).toMatchObject({
+      availability: "ready",
       state: { lastOutcome: "synced", people: 3 },
     });
   });

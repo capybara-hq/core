@@ -170,16 +170,18 @@ describe("Platform tool end to end, phase 2", () => {
       expect(r.content).not.toContain("apiKey");
     });
 
-    it("a member reads why and asks an org admin", async () => {
+    it("a member sees generic availability and is directed to an org admin", async () => {
       const conv = await conversation(env.mem, orgAgent);
       const evs = await conv.turn(call("plugins.get", { itemId }));
       expect(ofType(evs, "approval_requested")).toEqual([]);
       const r = lastResult(evs);
       expect(r.isError).toBe(false);
       const out = JSON.parse(r.content) as {
-        item: { state: string; reason: string; next: string };
+        item: { state: string; next: string };
       };
-      expect(out.item).toMatchObject({ state: "unavailable", reason: "needs_deployment_config" });
+      expect(out.item).toMatchObject({ state: "unavailable" });
+      expect(out.item).not.toHaveProperty("reason");
+      expect(r.content).not.toContain("needs_deployment_config");
       expect(out.item.next).toContain("org admin");
       expect(r.content).not.toContain("admin console");
       expect(r.content).not.toContain("apiKey");
