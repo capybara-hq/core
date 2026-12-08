@@ -2,7 +2,9 @@
 
 **Status:** Approved. Maintainer decisions of 2026-12-04 recorded under "Maintainer decisions".
 The four recommendations were accepted. D4 was amended on 2026-12-05: the step 4 gate is derived
-from hardware (single-node capacity, linear scaling, a sizing table), not a literal 100k run (§8). Companion to the
+from hardware (single-node capacity, linear scaling, a sizing table), not a literal 100k run (§8).
+On 2026-12-08 the `capacity` and `scale` profiles moved from C4 to the end of C2, with an advisory
+baseline run (§9). Companion to the
 [extension permission model](2026-12-04-extension-permission-model-design.md) (draft PR #1373),
 which makes the isolated tier the default execution realm for every plugin with an isolated
 contract. The [isolation design](2026-12-03-extension-isolation-design.md) keeps the process,
@@ -598,12 +600,21 @@ regressions afterwards.
 
 This slots into #1373's roadmap. Capacity work lands before or with step 4.
 
+**Ramp profiles moved to step 2 (2026-12-08).** The maintainer confirmed on 2026-12-08 that the
+architecture must serve high concurrency on multiple replicas. The ramp is the measurement that
+shows whether it does, so it runs as soon as C2 lands rather than after step 3: the `capacity` and
+`scale` profiles are built at the end of step 2 and run once on reference-class hardware against
+`main`. That baseline is advisory, not the D4 gate. A budget miss or a scaling ratio below 0.8 is
+fixed (or scheduled with an owner) before step 3 starts. Until the model and channel codecs land
+in step 4, the model- and channel-heavy mixes drive the harness's tool-shaped fixtures; the D4
+gate reruns every mix on the release candidate with the codecs, C3 and C4 in place.
+
 | Order | Capacity deliverable | #1373 step |
 | --- | --- | --- |
 | C1 | **Required:** the grant epoch in `authorization.ts`, replacing the 60 s TTL so revocation meets #1373's 5 s bound, with its dual-replica test. Also `extensionHost.capacity` config and presets, metrics, usage counters, and the `ci` harness profile with today's limits as its baseline | With step 1 |
-| C2 | Lane groups with role per invocation, lane classes, hierarchical fair queuing, scale up and down, prewarm and demand record, per-lane Unix socket transport, class-sized frame budgets, config by version | Before step 2 (codecs make more traffic isolated) |
+| C2 | Lane groups with role per invocation, lane classes, hierarchical fair queuing, scale up and down, prewarm and demand record, per-lane Unix socket transport, class-sized frame budgets, config by version. At the end of step 2: the `capacity` and `scale` harness profiles (ramp mode) and a first, advisory baseline run of both (moved from C4 on 2026-12-08) | Before step 2 (codecs make more traffic isolated); profiles and baseline at its end |
 | C3 | PostgreSQL multiplexer replacing per-lane gates, guard per node with configurable launches, sandboxes and node budget, Kubernetes DaemonSet and Compose docs | Before step 3 (connectors and HTTP surfaces) |
-| C4 | Stream coalescing and batched credit, pooled groups for eligible revisions (`auto`), the `capacity` and `scale` harness profiles, their passing runs and the sizing table | Gate for step 4 |
+| C4 | Stream coalescing and batched credit, pooled groups for eligible revisions (`auto`), the passing `capacity` and `scale` runs on the release candidate and the sizing table | Gate for step 4 |
 
 ## Future SaaS profile
 
