@@ -285,14 +285,14 @@ it("keeps a read that finishes after commit from refilling the current cache ent
   expect(await peer.readFor(name)).toEqual({ extension: null, org: null });
 });
 
-it("forces RLS and treats a malformed scope as inherited without discarding the other scope", async () => {
+it("forces RLS for deployment and per-org overrides", async () => {
   const name = "capacity-rls-fixture";
   await db
     .insertInto("extension_capacity_overrides")
     .values([
       { plugin: name, org_id: null, overrides: '{"maxLanesPerGroup":3}' },
       { plugin: name, org_id: orgA, overrides: '{"weight":2}' },
-      { plugin: name, org_id: orgB, overrides: '{"maxShare":7}' },
+      { plugin: name, org_id: orgB, overrides: '{"maxShare":0.7}' },
     ])
     .execute();
   const rows = () =>
@@ -321,6 +321,17 @@ it("forces RLS and treats a malformed scope as inherited without discarding the 
     FROM pg_class WHERE oid = 'capybara.extension_capacity_overrides'::regclass
   `.execute(raw);
   expect(policy.rows).toEqual([{ enabled: true, forced: true }]);
+});
+
+it("treats a malformed scope as inherited without discarding the other scope", async () => {
+  const name = "capacity-fallback-fixture";
+  await db
+    .insertInto("extension_capacity_overrides")
+    .values([
+      { plugin: name, org_id: null, overrides: '{"maxLanesPerGroup":3}' },
+      { plugin: name, org_id: orgB, overrides: '{"maxShare":7}' },
+    ])
+    .execute();
   expect(await peer.readFor(name, orgB)).toEqual({
     extension: { maxLanesPerGroup: 3 },
     org: null,
