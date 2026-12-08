@@ -54,6 +54,9 @@ export const identityAuthorizeRequest = (value: unknown) => codecValue(authorize
 export const identityCallbackRequest = (value: unknown) => codecValue(callback, value);
 export const identityCallbackReply = (value: unknown) => codecValue(proof, value);
 
+/** Longest public list field, and so allowed-tenant list, the broker reads (Google allows 50). */
+const MAX_PUBLIC_LIST = 64;
+
 /** The broker may read only explicit public scalar fields and the reviewed platform credential. */
 export function identityConfig(
   schema: z.core.$ZodType | undefined,
@@ -66,7 +69,7 @@ export function identityConfig(
   if (!secret?.meta?.secret || !secret.meta.platformOnly) return refuse();
   const projection: Record<string, unknown> = Object.create(null);
   const scalar = z.union([z.string().max(2048), z.number(), z.boolean(), z.null()]);
-  const publicValue = z.union([scalar, z.array(scalar).max(48)]);
+  const publicValue = z.union([scalar, z.array(scalar).max(MAX_PUBLIC_LIST)]);
   const requiredFields = new Set([
     policy.clientIdField,
     ...(policy.verification.kind === "profile" ? [policy.verification.expectedTenantField] : []),
@@ -269,7 +272,10 @@ function deriveIdentity(
       return refuse();
   }
   if (policy.allowedTenantsField) {
-    const allowed = codecValue(z.array(oauthId).max(48), projection[policy.allowedTenantsField]);
+    const allowed = codecValue(
+      z.array(oauthId).max(MAX_PUBLIC_LIST),
+      projection[policy.allowedTenantsField],
+    );
     if (allowed.length > 0 && !allowed.includes(tenantId)) return refuse();
   }
   // The reviewed tenant pattern labels tenant settings. Runtime identities use a bounded ID shape.

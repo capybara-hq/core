@@ -324,6 +324,52 @@ it("narrows email_verified by the reviewed Google-style rule and keeps it withou
   });
 });
 
+it("admits up to 64 allowed tenants and refuses a longer list", async () => {
+  const allowedSchema = schema.extend({
+    allowed: z.array(z.string()).meta(platformOnly),
+  });
+  const reviewed = identityPolicySchema.parse({ ...policy, allowedTenantsField: "allowed" });
+  const domains = (count: number, last = "org-a") => [
+    ...Array.from({ length: count - 1 }, (_, i) => `d${i}.example`),
+    last,
+  ];
+  const run = async (allowed: string[], tenant = "org-a") => {
+    const projected = identityConfig(allowedSchema, { ...config, allowed }, reviewed);
+    const exchange = identityExchange(
+      {
+        net: {
+          fetch: vi.fn<KernelExtensionContext["net"]["fetch"]>(async (url) => {
+            if (url === endpoint) {
+              return Response.json({
+                id_token: await sign({ hd: tenant }),
+                access_token: "never-return",
+              });
+            }
+            return Response.json({
+              keys: [{ ...(await exportJWK(signing.publicKey)), kid: "key" }],
+            });
+          }),
+        },
+        identityExchangeGrant: vi.fn(async () => new AbortController().signal),
+        log: { warn: vi.fn() } as unknown as KernelExtensionContext["log"],
+      },
+      "fixture",
+      reviewed,
+      projected,
+      oauth,
+      { network: async () => true, jwks: new IdentityJwks() },
+    );
+    return (await exchange.run(new AbortController().signal)).identity;
+  };
+  // Google allows up to 50 hosted domains.
+  expect(await run(domains(50))).toMatchObject({ tenantId: "org-a" });
+  expect(await run(domains(64))).toMatchObject({ tenantId: "org-a" });
+  await expect(run(domains(50, "org-b"))).rejects.toMatchObject({ code: "refused" });
+  expect(() =>
+    identityConfig(allowedSchema, { ...config, allowed: domains(65) }, reviewed),
+  ).toThrow();
+});
+
 it("caps the JWKS cache lifetime and respects origin cache directives and key rotation", async () => {
   const clock = vi.spyOn(performance, "now").mockReturnValue(1_000);
   const jwks = new IdentityJwks();
