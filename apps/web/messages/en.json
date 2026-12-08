@@ -4753,7 +4753,7 @@
       "groups": {
         "operations": "Operations",
         "access": "Access",
-        "capabilities": "Functions",
+        "functions": "Functions",
         "settings": "Settings"
       },
       "overview": "Overview",

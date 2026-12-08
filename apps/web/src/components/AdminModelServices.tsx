@@ -209,27 +209,29 @@ export function AdminModelServices({
     <Stack gap={16}>
       {providerSetup?.render(setOpen)}
       {notice !== undefined && <FormError message={notice.message} extra={notice.extra} />}
-      <FormSection
-        id="services"
-        layout="stacked"
-        title={t("setup.title")}
-        description={t("setup.description")}
-        flush
-      >
-        <ItemList
-          label={t("setup.title")}
-          inset="flush"
-          rows={[...deployed, ...installable]}
-          empty={{
-            text: t("noProviders"),
-            action: (
-              <LinkButton href="/admin/marketplace" variant="primary">
-                {t("toMarket")}
-              </LinkButton>
-            ),
-          }}
-        />
-      </FormSection>
+      {(providerSetup === undefined || deployed.length + installable.length > 0) && (
+        <FormSection
+          id="services"
+          layout="stacked"
+          title={t("setup.title")}
+          description={t("setup.description")}
+          flush
+        >
+          <ItemList
+            label={t("setup.title")}
+            inset="flush"
+            rows={[...deployed, ...installable]}
+            empty={{
+              text: t("noProviders"),
+              action: (
+                <LinkButton href="/admin/marketplace" variant="primary">
+                  {t("toMarket")}
+                </LinkButton>
+              ),
+            }}
+          />
+        </FormSection>
+      )}
       {current !== undefined && (
         <ModelServiceSheet
           key={current.name}

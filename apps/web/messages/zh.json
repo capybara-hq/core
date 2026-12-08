@@ -4741,7 +4741,7 @@
       "groups": {
         "operations": "运营",
         "access": "账号与组织",
-        "capabilities": "功能",
+        "functions": "功能",
         "settings": "设置"
       },
       "overview": "概览",

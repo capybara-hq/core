@@ -102,7 +102,11 @@ describe("capability routes", () => {
       "/capabilities/trigger-sources",
       "/marketplace?tab=discover",
       "/settings/members?tab=directory",
+      "/admin/capabilities",
+      "/admin/capabilities/models/example",
       "/admin/capabilities/login-methods",
+      "/admin/push",
+      "/admin/storage",
       "/admin/marketplace",
       "/admin/plugins/extensions",
     ]) {

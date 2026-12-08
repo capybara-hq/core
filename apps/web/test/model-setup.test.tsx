@@ -1052,6 +1052,7 @@ describe("/admin/capabilities/models: model services", () => {
     adminKernel([], [entry("lark", ["provides:channel@1"])]);
     await renderRouteWithCache("/admin/capabilities/models", lastStubRoutes());
     expect(await screen.findByText(en.models.admin.noProviders)).toBeTruthy();
+    expect(screen.queryByText(en.platformCapability.empty)).toBeNull();
     const links = screen.getAllByRole("link", { name: en.models.admin.toMarket });
     expect(links.map((l) => l.getAttribute("href"))).toEqual(["/admin/marketplace"]);
   });

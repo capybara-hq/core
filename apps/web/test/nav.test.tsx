@@ -247,11 +247,11 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
       ],
     ]);
     expect([zh.admin.nav.groups, en.admin.nav.groups]).toEqual([
-      { operations: "运营", access: "账号与组织", capabilities: "功能", settings: "设置" },
+      { operations: "运营", access: "账号与组织", functions: "功能", settings: "设置" },
       {
         operations: "Operations",
         access: "Access",
-        capabilities: "Functions",
+        functions: "Functions",
         settings: "Settings",
       },
     ]);
@@ -282,7 +282,7 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
       string,
       string[],
     ][];
-    expect(groups.find(([id]) => id === "capabilities")?.[1]).toEqual([
+    expect(groups.find(([id]) => id === "functions")?.[1]).toEqual([
       "市场",
       "插件",
       "扩展",
@@ -293,7 +293,7 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
       "看板 · acme",
       "看板 · beta",
     ]);
-    expect(groups.map(([id]) => id)).toEqual(["operations", "access", "capabilities", "settings"]);
+    expect(groups.map(([id]) => id)).toEqual(["operations", "access", "functions", "settings"]);
   });
 
   it("the instance links stay current on template tabs and detail pages", () => {

@@ -6,7 +6,7 @@ import { useLocale } from "next-intl";
 import { useState } from "react";
 import ContextView from "../../app/(app)/capabilities/context/view";
 import FilePreviewsView from "../../app/(app)/capabilities/file-previews/view";
-import OrgCapabilitiesModelsView from "../../app/(app)/capabilities/models/view";
+import OrgModelsView from "../../app/(app)/capabilities/models/view";
 import TriggerSourcesView from "../../app/(app)/capabilities/trigger-sources/view";
 import WebToolsView from "../../app/(app)/capabilities/web-tools/view";
 import EvalSetView from "../../app/(app)/evals/[setId]/view";
@@ -21,12 +21,11 @@ import AppearanceSettingsView from "../../app/(app)/settings/appearance/view";
 import AuditView from "../../app/(app)/settings/audit/view";
 import AutomationSettingsView from "../../app/(app)/settings/automations/view";
 import MembersView from "../../app/(app)/settings/members/view";
-import OrgModelsView from "../../app/(app)/settings/models/view";
 import SecuritySettingsView from "../../app/(app)/settings/security/view";
 import TokensView from "../../app/(app)/settings/tokens/view";
 import TrajectoriesView from "../../app/(app)/trajectories/view";
 import { pathLevel } from "../../components/shell/levels";
-import { useNav } from "../../components/shell/nav";
+import { activeNavOf, useNav } from "../../components/shell/nav";
 import { type Session, SessionContext } from "../../components/shell/session";
 import type { AuditEvent, AuditPage } from "../../lib/admin";
 import { AUDIT_BLANK } from "../../lib/audit-filters";
@@ -665,7 +664,7 @@ function Page({ page }: { page: AdminPage }) {
     case "extensions":
       return <OrgExtensionsView />;
     case "capability-models":
-      return <OrgCapabilitiesModelsView capability />;
+      return <OrgModelsView />;
     case "file-previews":
       return <FilePreviewsView />;
     case "web-tools":
@@ -712,12 +711,12 @@ function Page({ page }: { page: AdminPage }) {
 export function AdminPageCatalog({ page }: { page: AdminPage }) {
   const [client] = useState(() => seededAdmin(page));
   const zh = useLocale().startsWith("zh");
-  const { primary, more, inbox, commands } = useNav();
-  const localizeShell = page === "plugin-permissions" || page === "security";
-  const capability =
-    ROUTE[page].startsWith("/capabilities") || page === "marketplace" || page === "extensions";
+  const active = activeNavOf(ROUTE[page]);
+  const customize = active === "personalize";
+  const { primary, more, inbox, commands } = useNav(0, customize ? "admin" : "guest");
+  const localizeShell = customize || page === "plugin-permissions" || page === "security";
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
-    { active: capability ? "skills-connectors" : "settings", level: "guest" },
+    { active: customize ? active : "settings", level: "guest" },
     () => "#",
   );
   return (

@@ -62,7 +62,7 @@ function NavItems() {
     <pre data-testid="items">
       {JSON.stringify(
         groups
-          .find((g) => g.id === "capabilities")
+          .find((g) => g.id === "functions")
           ?.items.filter((i) => i.id.startsWith("ext:"))
           .map((i) => [i.label, i.href]),
       )}
@@ -85,7 +85,7 @@ describe("the admin nav", () => {
       expect(JSON.parse(screen.getByTestId("nav").textContent ?? "[]")).toEqual([
         [zh.admin.nav.groups.operations, 3],
         [zh.admin.nav.groups.access, 2],
-        [zh.admin.nav.groups.capabilities, 8],
+        [zh.admin.nav.groups.functions, 8],
         [zh.admin.nav.groups.settings, 5],
       ]),
     );
@@ -99,7 +99,7 @@ describe("the admin nav", () => {
       expect(JSON.parse(screen.getByTestId("nav").textContent ?? "[]")).toEqual([
         [zh.admin.nav.groups.operations, 3],
         [zh.admin.nav.groups.access, 2],
-        [zh.admin.nav.groups.capabilities, 7],
+        [zh.admin.nav.groups.functions, 7],
         [zh.admin.nav.groups.settings, 5],
       ]),
     );

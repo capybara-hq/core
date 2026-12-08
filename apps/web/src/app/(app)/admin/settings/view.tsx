@@ -184,6 +184,11 @@ function AdminSettingsRead() {
         }}
       >
         {section("org-creation", "orgCreation", RADIOS)}
+        <FormSection
+          id="login-methods"
+          title={t("loginMethodsMoved.title")}
+          loading={{ fields: [{}] }}
+        />
         {section("currency", "currency", [{ help: true }])}
         <FormSection
           id="model-budgets"

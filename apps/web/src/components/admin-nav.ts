@@ -28,7 +28,7 @@ export const ADMIN_GROUPS = [
     ],
   },
   {
-    id: "capabilities",
+    id: "functions",
     pages: [
       { id: "marketplace", href: "/admin/marketplace" },
       { id: "plugins", href: "/admin/plugins" },

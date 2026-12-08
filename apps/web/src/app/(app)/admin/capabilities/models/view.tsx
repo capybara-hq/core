@@ -5,22 +5,21 @@ import {
   Callout,
   EmptyState,
   FormSection,
-  ListPage,
   LoadingFormSection,
   type PageHeaderProps,
+  SettingsPage,
   Stack,
   Text,
   TextLink,
 } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import type { ComponentProps, ComponentType, ReactNode } from "react";
-import type { ExtensionList } from "../../../../components/AdminExtensionPanels";
-import { AdminModelServices } from "../../../../components/AdminModelServices";
-import { ErrorFrame } from "../../../../components/ErrorFrame";
-import { NoAccess } from "../../../../components/NoAccess";
-import { usePurposeDrafts } from "../../../../components/PurposeEditor";
-import { usePagePath, usePathWord } from "../../../../components/shell/path";
+import type { ComponentProps } from "react";
+import type { ExtensionList } from "../../../../../components/AdminExtensionPanels";
+import { AdminModelServices } from "../../../../../components/AdminModelServices";
+import { ErrorFrame } from "../../../../../components/ErrorFrame";
+import { NoAccess } from "../../../../../components/NoAccess";
+import { usePurposeDrafts } from "../../../../../components/PurposeEditor";
 import {
   type AdminProvider,
   type ModelsTab,
@@ -28,27 +27,27 @@ import {
   type PurposeView,
   parseModelsTab,
   putAdminPurpose,
-} from "../../../../lib/models";
+} from "../../../../../lib/models";
 import {
   adminExtensionsQuery,
   adminModelsQuery,
   adminPurposesQuery,
-} from "../../../../lib/query/admin";
-import { platformCapabilityQuery } from "../../../../lib/query/capability-admin";
-import { keys } from "../../../../lib/query/keys";
-import { useAppMutation } from "../../../../lib/query/mutation";
-import { usePageQuery } from "../../../../lib/query/page-query";
-import { useAdmin } from "../../../../lib/query/workspace";
-import type { Me } from "../../../../lib/session";
-import { useUrlTab } from "../../../../lib/url-tab";
-import NotFound from "../../not-found";
-import { ProvidersSection } from "../capabilities/ProviderControls";
+} from "../../../../../lib/query/admin";
+import { platformCapabilityQuery } from "../../../../../lib/query/capability-admin";
+import { keys } from "../../../../../lib/query/keys";
+import { useAppMutation } from "../../../../../lib/query/mutation";
+import { usePageQuery } from "../../../../../lib/query/page-query";
+import { useAdmin } from "../../../../../lib/query/workspace";
+import type { Me } from "../../../../../lib/session";
+import { useUrlTab } from "../../../../../lib/url-tab";
+import NotFound from "../../../not-found";
+import { useCapabilityFrame } from "../CapabilityFrame";
+import { ProvidersSection } from "../ProviderControls";
 
 /**
  * The purposes while they load, as PurposeEditor draws them: the kernel's ten (eval, title,
  * command review, web extraction, compaction, the three sub-agent tiers, image generation,
- * vision), each its own section (a title and its one line over the model select), so the count,
- * and with it the template's columns, does not change on load.
+ * vision). Each purpose has its own section beside the capability menu.
  */
 const LOADING_PURPOSES = [
   "eval",
@@ -67,42 +66,23 @@ const LOADING_PURPOSES = [
 const LOADING_SERVICES = [{ lines: 2 }, { lines: 2 }];
 
 /** The installed and available model services, and the platform's purpose defaults. */
-export default function AdminModelsView({
-  tab = "models",
-  capability = false,
-  frame: Frame = LegacyModelsFrame,
-}: {
-  tab?: ModelsTab;
-  capability?: boolean;
-  frame?: ComponentType<ModelsFrameProps>;
-}) {
+export default function AdminModelsView({ tab = "models" }: { tab?: ModelsTab }) {
   const gate = useAdmin();
   if (gate.kind === "pending") return null;
   if (gate.kind === "noAccess") return <NoAccess need={gate.need} />;
-  return <AdminModelsRead me={gate.me} initialTab={tab} capability={capability} frame={Frame} />;
+  return <AdminModelsRead me={gate.me} initialTab={tab} />;
 }
 
-function AdminModelsRead({
-  me,
-  initialTab,
-  capability,
-  frame: Frame,
-}: {
-  me: Me;
-  initialTab: ModelsTab;
-  capability: boolean;
-  frame: ComponentType<ModelsFrameProps>;
-}) {
-  const scope = usePagePath("admin");
-  const pw = usePathWord("admin");
+function AdminModelsRead({ me, initialTab }: { me: Me; initialTab: ModelsTab }) {
+  const { path, title, ...frame } = useCapabilityFrame("models");
   const t = useTranslations("models");
   const models = usePageQuery(adminModelsQuery());
   const purposes = usePageQuery(adminPurposesQuery());
   const extensions = usePageQuery(adminExtensionsQuery());
   const [tab, setTab] = useUrlTab(initialTab, parseModelsTab, "models");
   const header = {
-    path: [...scope, pw("models")],
-    title: t("admin.title"),
+    path,
+    title,
     tabs: (["models", "purposes"] as const).map((id) => ({
       id,
       label: t(`tabs.${id}`),
@@ -111,40 +91,37 @@ function AdminModelsRead({
     activeTab: tab,
     description: t("admin.pageDescription"),
   };
-  {
-    const reads = [models, purposes, extensions] as const;
-    if (reads.some((r) => r.kind === "notFound")) return <NotFound />;
-    for (const r of reads) if (r.kind === "error") return <ErrorFrame reset={r.retry} />;
-    if (reads.some((r) => r.kind === "loading")) {
-      return (
-        <Frame header={header} loading>
-          {tab === "models" ? (
-            <FormSection
-              id="services"
-              layout="stacked"
-              title={t("admin.setup.title")}
-              description={t("admin.setup.description")}
-              loading={{ items: LOADING_SERVICES }}
-            />
-          ) : (
-            LOADING_PURPOSES.map((key) => (
-              <LoadingFormSection key={key} fields={[{ control: "select" }]} />
-            ))
-          )}
-        </Frame>
-      );
-    }
+  const reads = [models, purposes, extensions] as const;
+  if (reads.some((r) => r.kind === "notFound")) return <NotFound />;
+  for (const r of reads) if (r.kind === "error") return <ErrorFrame reset={r.retry} />;
+  if (models.kind !== "ready" || purposes.kind !== "ready" || extensions.kind !== "ready") {
+    return (
+      <SettingsPage {...frame} header={header} loading={{}}>
+        {tab === "models" ? (
+          <FormSection
+            id="services"
+            layout="stacked"
+            title={t("admin.setup.title")}
+            description={t("admin.setup.description")}
+            loading={{ items: LOADING_SERVICES }}
+          />
+        ) : (
+          LOADING_PURPOSES.map((key) => (
+            <LoadingFormSection key={key} fields={[{ control: "select" }]} />
+          ))
+        )}
+      </SettingsPage>
+    );
   }
   return (
     <ModelsBody
       header={header}
       tab={tab}
-      providers={models.kind === "ready" ? models.data.providers : []}
-      purposes={purposes.kind === "ready" ? purposes.data.purposes : []}
-      extensions={extensions.kind === "ready" ? extensions.data : undefined}
+      providers={models.data.providers}
+      purposes={purposes.data.purposes}
+      extensions={extensions.data}
       orgId={me.currentOrgId}
-      capability={capability}
-      frame={Frame}
+      frame={frame}
     />
   );
 }
@@ -156,17 +133,15 @@ function ModelsBody({
   purposes,
   extensions,
   orgId,
-  capability,
-  frame: Frame,
+  frame,
 }: {
   header: PageHeaderProps;
   tab: ModelsTab;
   providers: AdminProvider[];
   purposes: PurposeView[];
-  extensions: ExtensionList | undefined;
+  extensions: ExtensionList;
   orgId: string | null;
-  capability: boolean;
-  frame: ComponentType<ModelsFrameProps>;
+  frame: Pick<ComponentProps<typeof SettingsPage>, "nav" | "activeNav">;
 }) {
   const t = useTranslations("models");
   const qc = useQueryClient();
@@ -199,52 +174,23 @@ function ModelsBody({
   });
 
   if (tab === "purposes") {
-    // The drafts live in this component: a switch to the models tab and back keeps them. One section per
-    // purpose, siblings, so the template counts them (three or more stand in columns).
+    // Keep purpose drafts when switching between the models and purposes tabs.
     return (
-      <Frame header={header} actionRow={actionRow}>
+      <SettingsPage {...frame} header={header} {...(actionRow === undefined ? {} : { actionRow })}>
         {sections.length > 0 ? sections : <EmptyState text={t("purpose.none")} />}
-      </Frame>
+      </SettingsPage>
     );
   }
 
   return (
-    <Frame header={header}>
-      {extensions === undefined ? null : capability ? (
-        <CapabilityModelServices
-          extensions={extensions.extensions}
-          drainSeconds={extensions.drainSeconds}
-          providers={providers}
-          orgId={orgId}
-        />
-      ) : (
-        <AdminModelServices
-          extensions={extensions.extensions}
-          providers={providers}
-          drainSeconds={extensions.drainSeconds}
-          orgId={orgId}
-        />
-      )}
-    </Frame>
-  );
-}
-
-export type ModelsFrameProps = {
-  header: PageHeaderProps;
-  loading?: boolean;
-  actionRow?: ComponentProps<typeof ListPage>["actionRow"];
-  children: ReactNode;
-};
-
-function LegacyModelsFrame({ header, loading, actionRow, children }: ModelsFrameProps) {
-  return (
-    <ListPage
-      header={header}
-      {...(loading ? { loading: { keep: true } } : {})}
-      {...(actionRow === undefined ? {} : { actionRow })}
-    >
-      {children}
-    </ListPage>
+    <SettingsPage {...frame} header={header}>
+      <CapabilityModelServices
+        extensions={extensions.extensions}
+        drainSeconds={extensions.drainSeconds}
+        providers={providers}
+        orgId={orgId}
+      />
+    </SettingsPage>
   );
 }
 
@@ -273,6 +219,8 @@ function CapabilityModelServices(props: ComponentProps<typeof AdminModelServices
       </FormSection>
     );
   }
+
+  if (read.data.providers.length === 0) return <AdminModelServices {...props} />;
 
   const modelOf = new Map(props.providers.map((provider) => [provider.plugin, provider]));
   const extensionOf = new Map(props.extensions.map((extension) => [extension.name, extension]));

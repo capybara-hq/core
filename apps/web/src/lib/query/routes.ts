@@ -1918,7 +1918,6 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
 export const DESKTOP_ONLY_PREFIXES = [
   "/plugins/[itemId]",
   "/plugins/extensions",
-  "/marketplace",
   "/capabilities/models",
   "/capabilities/web-tools",
   "/capabilities/context",

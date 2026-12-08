@@ -6,7 +6,6 @@ import { useState } from "react";
 import ExtensionPermissionConfirmView from "../../app/(app)/admin/plugins/extensions/[name]/permissions/view";
 import AdminOverviewView from "../../app/(app)/admin/view";
 import AppAuthorizeView from "../../app/(auth)/apps/authorize/view";
-import { ADMIN_PAGES } from "../../components/admin-nav";
 import type {
   AdminAttention,
   AdminHealth,
@@ -38,7 +37,7 @@ import { COMMANDS } from "./fixtures";
 import { PERMISSION_REVIEW_FIXTURE, PermissionReviewCatalog } from "./permission-review";
 import { RefHydrating } from "./ref-block";
 import type { PageRoute } from "./routes";
-import { sidebarProps } from "./shell-fixture";
+import { useAdminCatalogSidebar } from "./shell-fixture";
 
 // Real app pages drawn from a seeded query cache (no kernel), for the screenshot tests of pages
 // whose sections each read for themselves (apps/web/visual/admin-overview.spec.ts).
@@ -418,11 +417,7 @@ function AppReauthenticationCatalog() {
 
 function AdminOverviewCatalog({ state }: { state: AdminIsolationStatus["state"] }) {
   const [client] = useState(() => seeded(state));
-  const { onOpenCommands: _, ...sidebar } = sidebarProps(
-    { active: "overview", context: "admin", level: "superAdmin" },
-    // the console's real routes (the catalog has no kernel behind them); anything else goes nowhere
-    (id) => ADMIN_PAGES.find((p) => p.id === id)?.href ?? "#",
-  );
+  const sidebar = useAdminCatalogSidebar("/admin");
   return (
     <QueryClientProvider client={client}>
       <AppShell sidebar={sidebar} commands={COMMANDS}>
@@ -477,10 +472,7 @@ function PermissionRestoreCatalog() {
     });
     return qc;
   });
-  const { onOpenCommands: _, ...sidebar } = sidebarProps(
-    { active: "plugins", context: "admin", level: "superAdmin" },
-    (id) => ADMIN_PAGES.find((page) => page.id === id)?.href ?? "#",
-  );
+  const sidebar = useAdminCatalogSidebar(`/admin/plugins/extensions/${RESTORE_PLUGIN}/permissions`);
   return (
     <QueryClientProvider client={client}>
       <AppShell sidebar={sidebar} commands={COMMANDS}>

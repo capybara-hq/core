@@ -14,7 +14,7 @@ import {
   PlatformWebToolsView,
 } from "../../app/(app)/admin/capabilities/[section]/view";
 import AdminModelProviderView from "../../app/(app)/admin/capabilities/models/[plugin]/view";
-import AdminModelsView from "../../app/(app)/admin/capabilities/view";
+import AdminModelsView from "../../app/(app)/admin/capabilities/models/view";
 import SourcesView from "../../app/(app)/admin/marketplace/sources/view";
 import MarketplaceView from "../../app/(app)/admin/marketplace/view";
 import AdminOrgsView from "../../app/(app)/admin/orgs/view";
@@ -27,10 +27,8 @@ import AdminPluginsView from "../../app/(app)/admin/plugins/view";
 import PushView from "../../app/(app)/admin/push/view";
 import AdminSettingsView from "../../app/(app)/admin/settings/view";
 import PlatformStorageView from "../../app/(app)/admin/storage/view";
-import { ADMIN_PAGES as NAV } from "../../components/admin-nav";
 import { LoginMethodSheet } from "../../components/LoginMethodSheet";
 import { pathLevel } from "../../components/shell/levels";
-import { useAdminGroups } from "../../components/shell/nav";
 import { type Session, SessionContext } from "../../components/shell/session";
 import { ADMIN_ORG_BLANK, type AdminOrg, type DeploymentSettings } from "../../lib/admin";
 import type { AdminExtension, DeploymentConfigView } from "../../lib/admin-extensions";
@@ -90,7 +88,7 @@ import { browserKillReport, browserKillSummary } from "./browser-kill-fixture";
 import { COMMANDS, firstPage } from "./fixtures";
 import { ME, ORG, RECENT, seeded, T } from "./member-pages";
 import type { SuperAdminPage } from "./routes";
-import { sidebarProps } from "./shell-fixture";
+import { useAdminCatalogSidebar } from "./shell-fixture";
 import {
   SLACK,
   SLACK_CHANNEL_SUMMARY,
@@ -931,7 +929,7 @@ const ROUTE: Record<SuperAdminPage, string> = {
   "browser-kills": `/admin/plugins/extensions/${MODEL_EXT}`,
   "deployment-extension": `/admin/plugins/extensions/${DIRECTORY_EXT}`,
   "slack-extension": `/admin/plugins/extensions/${SLACK}`,
-  "slack-login-sheet": "/admin/settings",
+  "slack-login-sheet": "/admin/capabilities/login-methods",
   audit: "/admin/audit",
   orgs: "/admin/orgs",
   "extensions-list": "/admin/plugins/extensions",
@@ -976,10 +974,10 @@ function Page({ page }: { page: SuperAdminPage }) {
     case "slack-extension":
       return <AdminDeploymentExtensionView name={SLACK} />;
     case "slack-login-sheet":
-      // 部署设置 with Slack's 登录 Sheet open over it, as a click on 登录方式 opens it (english-comments-ok: zh UI label)
+      // The order list with Slack’s login sheet open.
       return (
         <>
-          <AdminSettingsView />
+          <PlatformLoginMethodsView />
           <LoginMethodSheet plugin={SLACK} onClose={() => {}} />
         </>
       );
@@ -1015,30 +1013,11 @@ function Page({ page }: { page: SuperAdminPage }) {
 /** A super admin page in the admin console's shell. */
 export function SuperAdminPageCatalog({ page }: { page: SuperAdminPage }) {
   const [client] = useState(() => seededSuper(page));
-  const adminGroups = useAdminGroups();
-  const { onOpenCommands: _, ...sidebar } = sidebarProps(
-    {
-      active:
-        page === "settings" || page === "slack-login-sheet"
-          ? "settings"
-          : page === "agent-templates" || page === "agent-template" || page === "agent"
-            ? "agents"
-            : page === "audit" || page === "orgs"
-              ? page
-              : "plugins",
-      context: "admin",
-      level: "superAdmin",
-    },
-    (id) => NAV.find((p) => p.id === id)?.href ?? "#",
-  );
-  const catalogSidebar =
-    (page === "browser-kills" || page === "plugin-permissions") && sidebar.context.kind === "admin"
-      ? { ...sidebar, context: { ...sidebar.context, groups: adminGroups } }
-      : sidebar;
+  const sidebar = useAdminCatalogSidebar(ROUTE[page]);
   return (
     <QueryClientProvider client={client}>
       <SessionContext.Provider value={SESSION}>
-        <AppShell sidebar={catalogSidebar} commands={COMMANDS}>
+        <AppShell sidebar={sidebar} commands={COMMANDS}>
           {/* the page's real route's navigation level, as the app frame sets it */}
           <PageLevelContext.Provider value={pathLevel(ROUTE[page])}>
             <Page page={page} />

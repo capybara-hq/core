@@ -16,7 +16,6 @@ vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
 const ORG = "/api/v1/orgs/o1";
 const MANAGEMENT_TOUCH_PATHS = [
-  "/marketplace",
   "/capabilities/models",
   "/capabilities/models/acme",
   "/capabilities/web-tools?tab=fetch",
@@ -92,6 +91,12 @@ describe("org capability touch routes", () => {
     const match = matchRoute(path);
     if (match === null) throw new Error(`No route for ${path}`);
     expect(desktopOnlyFor(match.entry, viewer("admin"))).toBe(true);
+  });
+
+  it("lets an org admin read the marketplace on touch", () => {
+    const match = matchRoute("/marketplace");
+    if (match === null) throw new Error("Missing marketplace route");
+    expect(desktopOnlyFor(match.entry, viewer("admin"))).toBe(false);
   });
 
   it("lets a member read file previews and use channels on touch", () => {
@@ -196,7 +201,7 @@ describe("org capability document loads", () => {
       needsConfig: false,
       displayName: { en: "Web Reader", zh: "Web Reader" },
       provides: ["web-fetch@1"],
-      sourceItemIds: ["reader-package"],
+      sourceItemIds: ["reader-package", "not-in-org-catalog"],
     };
     const routes = {
       [`GET ${ORG}/catalog`]: () =>
@@ -228,6 +233,7 @@ describe("org capability document loads", () => {
     expect(screen.getByRole("link", { name: "Reader package" }).getAttribute("href")).toBe(
       "/plugins/reader-package",
     );
+    expect(document.querySelector('a[href="/plugins/not-in-org-catalog"]')).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
     expect([...calls, ...browser].filter(adminRead).map(({ url }) => url)).toEqual([
       `${ORG}/extensions`,

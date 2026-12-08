@@ -416,7 +416,7 @@ export function useAdminGroups(
           ...(count !== undefined && count > 0 ? { count } : {}),
         };
       }),
-      ...(g.id === "capabilities"
+      ...(g.id === "functions"
         ? pages.map((p) => ({
             id: `ext:${p.id}`,
             label: p.label,

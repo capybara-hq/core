@@ -651,7 +651,10 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(screen.getByRole("heading", { name: en.modelBudgets.title })).toBeTruthy();
     const retention = screen.getByRole("heading", { name: en.retention.title }).closest("section");
     expect(retention?.querySelectorAll('[data-part="loading-field"]')).toHaveLength(4);
-    expect(document.querySelectorAll(".cb-form-section")).toHaveLength(16);
+    expect(
+      screen.getByRole("heading", { name: en.admin.settings.loginMethodsMoved.title }),
+    ).toBeTruthy();
+    expect(document.querySelectorAll(".cb-form-section")).toHaveLength(17);
     await release();
   });
 

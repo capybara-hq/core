@@ -91,19 +91,21 @@ function Extensions({ orgId, manage }: { orgId: string; manage: boolean }) {
     (catalog.kind === "ready" ? catalog.data.items : []).map((item) => [item.id, item]),
   );
   const packagesOf = (row: OrgExtensionRow) =>
-    packageIdsOf(row).map((id) => {
+    packageIdsOf(row).flatMap((id) => {
       const item = catalogItems.get(id);
-      return { id, name: item === undefined ? row.ext.plugin : displayNameOf(item, locale) };
+      return item === undefined ? [] : [{ id, name: displayNameOf(item, locale) }];
     });
   const capabilities = [...new Set(rows.flatMap(({ ext }) => ext.provides))].sort((a, b) =>
     labelOf(a).localeCompare(labelOf(b), locale),
   );
   const rank = (row: OrgExtensionRow) =>
-    row.ext.reason === "failed" || row.ext.reason === "isolation_unavailable"
+    row.problem !== undefined ||
+    row.ext.reason === "failed" ||
+    row.ext.reason === "isolation_unavailable"
       ? 0
       : row.needsConfig
         ? 1
-        : 2;
+        : row.rank + 1;
   const shown = rows
     .filter(
       (row) =>

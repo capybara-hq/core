@@ -4,9 +4,9 @@ import { Button, type Column, Field, Input, Stack, Text, useToast } from "@capyb
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
-import { FormError } from "../../../../components/form-error";
-import { type KindExtras, ModelCatalog } from "../../../../components/ModelCatalog";
-import type { ModelKind } from "../../../../lib/agents";
+import { FormError } from "../../../../../components/form-error";
+import { type KindExtras, ModelCatalog } from "../../../../../components/ModelCatalog";
+import type { ModelKind } from "../../../../../lib/agents";
 import {
   type AdminModelInfo,
   type AdminModels,
@@ -17,11 +17,11 @@ import {
   type ModelPrice,
   parsePrice,
   putModelPrice,
-} from "../../../../lib/models";
-import { adminModelsQuery } from "../../../../lib/query/admin";
-import { keys } from "../../../../lib/query/keys";
-import { useAppMutation } from "../../../../lib/query/mutation";
-import { useErrorMessage } from "../../../../lib/use-error-message";
+} from "../../../../../lib/models";
+import { adminModelsQuery } from "../../../../../lib/query/admin";
+import { keys } from "../../../../../lib/query/keys";
+import { useAppMutation } from "../../../../../lib/query/mutation";
+import { useErrorMessage } from "../../../../../lib/use-error-message";
 
 /**
  * A price change: the answer is the whole price table, which replaces the cached one (the
