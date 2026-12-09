@@ -201,7 +201,7 @@ export function useConversationPage(
   const agent = agents?.find((a) => a.id === conv.conversation?.agentId);
   const composer = useRef<ComposerControl>(null);
   const quickActions = agent?.profile.quickActions ?? [];
-  // The title bar path `<org slug> / <agent> /` before the title (spec §3.5).
+  // The title bar path `<org name> / <agent> /` before the title (spec §3.5).
   // A local agent's conversation (external, no agent) names its target instead.
   const isExternal = conv.conversation?.kind === "external";
   const external = conv.conversation?.external ?? null;

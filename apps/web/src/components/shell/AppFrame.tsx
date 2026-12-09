@@ -790,7 +790,7 @@ function ShellFrame({
             {home ? (
               <OverviewPage
                 header={{
-                  path: [{ label: currentOrg?.slug ?? "~" }, { label: t("chat.setup.title") }],
+                  path: [{ label: currentOrg?.name ?? "~" }, { label: t("chat.setup.title") }],
                   title: t("chat.setup.title"),
                   // the checklist's progress sits beside the title (no header band on the card)
                   count: t("home.setup.progress", {

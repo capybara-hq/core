@@ -141,6 +141,8 @@ const fill = (s: string, vars: Record<string, string | number>) =>
 const template = (name: string) => document.querySelector(`[data-template="${name}"]`);
 /** An accessible name that starts with `label` (optional fields append "(optional)"). */
 const startsWith = (label: string) => (name: string) => name.startsWith(label);
+/** The elements that are not in a page head's path (it starts with the org's name). */
+const outsidePath = (els: HTMLElement[]) => els.filter((el) => el.closest("nav") === null);
 
 const ORG = "/api/v1/orgs/o1";
 const ID = "11111111-1111-4111-8111-111111111111";
@@ -2958,7 +2960,8 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
     // the head: name, version, publisher and the description with its full text
     expect(screen.getAllByText("github")).toHaveLength(2);
     expect(screen.getByText("v1.0.0")).toBeTruthy();
-    expect(screen.getByText("Acme")).toBeTruthy();
+    // the publisher, apart from the org (also "Acme") the page path starts with
+    expect(outsidePath(screen.getAllByText("Acme"))).toHaveLength(1);
     expect(screen.getByRole("button", { name: r.fullDescription })).toBeTruthy();
     // skills and agent templates with their descriptions, from the org's components
     const [triage, ...otherSkills] = within(
@@ -5405,7 +5408,7 @@ describe("phase A1: the org plugin page and skill conflicts", () => {
     await renderItem();
     await screen.findByRole("region", { name: en.plugins.details.title });
     expect(screen.getAllByText(en.catalog.org.detail.fields.publisher)).toHaveLength(1);
-    expect(screen.getAllByText("Acme")).toHaveLength(1);
+    expect(outsidePath(screen.getAllByText("Acme"))).toHaveLength(1);
     expect(screen.getAllByText("Takes notes. Keeps them tidy.")).toHaveLength(1);
     cleanup();
     // Components: the contents leave the description and the facts to the overview

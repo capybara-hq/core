@@ -20,14 +20,14 @@ import { pluginTabs } from "../src/lib/admin-tabs";
 import { evalsTabs } from "../src/lib/evals-tabs";
 
 describe("buildPagePath", () => {
-  it("puts the org slug first and links it home (the new conversation)", () => {
+  it("puts the org's name first and links it home (the new conversation)", () => {
     expect(
-      buildPagePath("org", "capybara", [
+      buildPagePath("org", "Acme Corp", [
         { label: "agents", href: "/agents" },
         { label: "研究助手" },
       ]),
     ).toEqual([
-      { label: "capybara", href: "/" },
+      { label: "Acme Corp", href: "/" },
       { label: "agents", href: "/agents" },
       { label: "研究助手" },
     ]);

@@ -24,7 +24,7 @@ export function SetupHomeBody() {
   return (
     <OverviewPage
       header={{
-        path: [{ label: ORG_SWITCHER_FIXTURE.slug }, { label: "开始之前" }],
+        path: [{ label: ORG_SWITCHER_FIXTURE.name }, { label: "开始之前" }],
         title: "开始之前",
         count: "已完成 1 / 2",
         description: "还差几步才能开始对话。",
