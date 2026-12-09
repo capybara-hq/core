@@ -208,6 +208,13 @@ function gate() {
   return { promise, resolve };
 }
 
+/** A serving preflight that never waits: its deadline has already passed. */
+function preflight(quota: IsolatedExtensionQuota, orgId: string, principal: string): () => void {
+  const slot = quota.admitPreflight(orgId, "api", false, principal, undefined, performance.now());
+  if (slot instanceof Promise) throw new Error("Expected an immediate preflight");
+  return slot;
+}
+
 function org(orgId: string, role: ServingRole = "api", signal?: AbortSignal): Invocation {
   return { orgId, role, mode: "org", signal };
 }
@@ -471,6 +478,59 @@ it("publishes each traced callback's arrival, admission and settlement for diagn
   if (!event?.dispatchedAt) throw new Error("Expected an admitted callback");
   expect(event.arrivedAt).toBeLessThanOrEqual(event.dispatchedAt);
   expect(event.dispatchedAt).toBeLessThanOrEqual(event.settledAt);
+});
+
+it("serves a light principal's callbacks ahead of a saturating one and drops waiting ones on cancel", async () => {
+  let now = 0;
+  let timer: (() => void) | undefined;
+  const quota = new IsolatedExtensionQuota(undefined, {
+    now: () => now,
+    // The replica's event loop stays above the 60% target throughout.
+    utilization: () => 0.9,
+    setTimer: (run) => {
+      timer = run;
+      return run;
+    },
+    clearTimer: () => {
+      timer = undefined;
+    },
+  });
+  const lanes = supervisor(quota);
+  await lanes.register();
+  handleInvocation = async (_method, payload) => {
+    const { invocation, args } = payload as Request;
+    const lane = created.at(-1);
+    if (!lane) throw new Error("Expected a serving lane");
+    const count = Number(args[1]);
+    await Promise.all(
+      Array.from({ length: count }, () => lane.peer.call("broker.scope", { invocation, args: [] })),
+    );
+    return args[0];
+  };
+  const as = (accountId: string, signal?: AbortSignal): Invocation => ({
+    ...org("a", "api", signal),
+    admission: { accountId },
+  });
+  // One window of ten heavy callbacks, then the window closes above the target.
+  await expect(lanes.invoke("run", ["warm", 10], as("heavy"))).resolves.toBe("warm");
+  now += 250;
+  // 80% of 10 is 8 per window, all of it the heavy principal's share: four of twelve wait.
+  const heavy = lanes.invoke("run", ["heavy", 12], as("heavy"));
+  await vi.waitFor(() => expect(quota.waitingCallbacks).toBe(4));
+  // A member's callback is within its share and runs while the heavy ones wait.
+  await expect(lanes.invoke("run", ["member", 1], as("member"))).resolves.toBe("member");
+  expect(quota.waitingCallbacks).toBe(4);
+  now += 250;
+  timer?.();
+  await expect(heavy).resolves.toBe("heavy");
+  expect(quota.waitingCallbacks).toBe(0);
+  // A call that ends while its callbacks wait takes them out of the queue.
+  const controller = new AbortController();
+  const cancelled = lanes.invoke("run", ["cancelled", 12], as("heavy", controller.signal));
+  await vi.waitFor(() => expect(quota.waitingCallbacks).toBeGreaterThan(0));
+  controller.abort();
+  await expect(cancelled).rejects.toBeDefined();
+  await vi.waitFor(() => expect(quota.waitingCallbacks).toBe(0));
 });
 
 it("binds invocation handles to their admitted organization and serving role", async () => {
@@ -1248,10 +1308,10 @@ it("wakes fair admission when preflight releases a saturated serving quota", () 
     admit: () => false,
   });
 
-  quota.admitPreflight("a")();
+  preflight(quota, "a", "p0")();
   expect(wake).not.toHaveBeenCalled();
-  const first = quota.admitPreflight("a");
-  const second = quota.admitPreflight("a");
+  const first = preflight(quota, "a", "p1");
+  const second = preflight(quota, "a", "p2");
   first();
   second();
   expect(wake).toHaveBeenCalledTimes(1);
@@ -1269,15 +1329,15 @@ it("shares a bounded preflight budget across organizations and releases reservat
   }));
   const lanes = supervisor(quota);
   await lanes.register();
-  const held = Array.from({ length: 8 }, () => quota.admitPreflight("a"));
+  const held = Array.from({ length: 8 }, (_, index) => preflight(quota, "a", `p${index}`));
   try {
-    expect(() => quota.admitPreflight("a")).toThrow(
+    expect(() => preflight(quota, "a", "p8")).toThrow(
       expect.objectContaining({ code: "overloaded" }),
     );
     for (const name of ["b", "c", "d"]) {
-      held.push(...Array.from({ length: 8 }, () => quota.admitPreflight(name)));
+      held.push(...Array.from({ length: 8 }, (_, index) => preflight(quota, name, `p${index}`)));
     }
-    expect(() => quota.admitPreflight("e")).toThrow(
+    expect(() => preflight(quota, "e", "p0")).toThrow(
       expect.objectContaining({ code: "overloaded" }),
     );
     const callerDeadline = lanes.invoke("run", ["full"], {
@@ -1298,9 +1358,9 @@ it("shares a bounded preflight budget across organizations and releases reservat
 
     held[0]?.();
     held[0]?.();
-    const replacement = quota.admitPreflight("a");
+    const replacement = preflight(quota, "a", "p0");
     held.push(replacement);
-    expect(() => quota.admitPreflight("e")).toThrow(
+    expect(() => preflight(quota, "e", "p0")).toThrow(
       expect.objectContaining({ code: "overloaded" }),
     );
   } finally {

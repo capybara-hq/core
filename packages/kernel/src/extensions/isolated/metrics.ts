@@ -99,6 +99,7 @@ const SECONDS_BUCKETS = [
 
 interface Instruments {
   queue: Histogram;
+  callbackQueue: Histogram;
   pgAcquire: Histogram;
   principalDeferrals: Counter;
   capacityOverrideReadFailures: Counter;
@@ -125,6 +126,11 @@ function create(meter: Meter): Instruments {
     queue: meter.createHistogram("capybara.isolation.queue_seconds", {
       ...seconds,
       description: "Time an isolated call waited for a serving lane, by fairness level",
+    }),
+    callbackQueue: meter.createHistogram("capybara.isolation.callback_queue_seconds", {
+      ...seconds,
+      description:
+        "Time a brokered callback of an isolated call waited for dispatch while the replica's event loop was saturated",
     }),
     pgAcquire: meter.createHistogram("capybara.isolation.pg_acquire_seconds", {
       ...seconds,
@@ -472,8 +478,13 @@ export class IsolationObserver {
     instruments().coldWait.add(1, this.labels(call));
   }
 
-  rejected(call: CallLabels, reason: RejectionReason): void {
-    instruments().rejections.add(1, { ...this.labels(call), reason });
+  /** `limit` names the full share for a preflight refusal: the org's slots or the principal's. */
+  rejected(call: CallLabels, reason: RejectionReason, limit?: "org" | "principal"): void {
+    instruments().rejections.add(1, { ...this.labels(call), reason, ...(limit && { limit }) });
+  }
+
+  callbackQueued(call: CallLabels, seconds: number): void {
+    instruments().callbackQueue.record(seconds, this.labels(call));
   }
 
   searchLogSuppressed(call: CallLabels): void {

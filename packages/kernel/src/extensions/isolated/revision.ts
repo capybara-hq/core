@@ -103,7 +103,7 @@ import {
 import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
 import { publishPreflight, tracePreflight } from "./diagnostics.js";
-import type { OrgAdmissionPolicy } from "./fair-queue.js";
+import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import { IsolatedDbCredential, refusalWarnings } from "./gate-credential.js";
 import {
   type Invocation,
@@ -769,13 +769,27 @@ async function bind(
           },
         )
       : undefined;
+    // Scheduling identity comes only from trusted tool dispatch metadata.
+    const admission: AdmissionIdentity | undefined = dispatchCall && {
+      accountId: facts?.unattended ? dispatchCall.ownerAccountId : dispatchCall.accountId,
+      conversationId: dispatchCall.rootConversationId,
+    };
     const invoke = async (): Promise<T> => {
       // Reserve against the same callback quota before decrypted config or grant queries can queue.
       let releaseAdmission: () => void;
       // Diagnostics only: the preflight's hold time or refusal, for the load harness.
       const preflightTrace = setupCheck ? undefined : tracePreflight(dispatchCall?.callId);
       try {
-        releaseAdmission = quota.admitPreflight(orgId, role, setupCheck);
+        // A serving call may wait briefly for a slot, never past its own deadline (2.2h).
+        const slot = quota.admitPreflight(
+          orgId,
+          role,
+          setupCheck,
+          fairnessKey(orgId, admission).principal,
+          meta.signal,
+          codec?.deadline ?? facts?.deadlineAt,
+        );
+        releaseAdmission = slot instanceof Promise ? await slot : slot;
       } catch (error) {
         if (error instanceof IsolatedRejection && error.reason === "preflight_limit") {
           if (preflightTrace) publishPreflight(preflightTrace, "preflight_limit");
@@ -786,6 +800,7 @@ async function bind(
               ? { laneClass: "control", mode: "setupCheck", role: "none", orgId }
               : { laneClass: "standard", mode, role, orgId },
             error.reason,
+            error.limit,
           );
         }
         throw error;
@@ -848,10 +863,7 @@ async function bind(
         // Scheduling identity comes only from trusted tool dispatch metadata. Callback
         // arguments and child frames cannot choose the account or root conversation bucket.
         const scope: Invocation = {
-          admission: dispatchCall && {
-            accountId: facts?.unattended ? dispatchCall.ownerAccountId : dispatchCall.accountId,
-            conversationId: dispatchCall.rootConversationId,
-          },
+          admission,
           deadline: codec?.deadline ?? facts?.deadlineAt,
           diagnosticCallId: dispatchCall?.callId,
           orgAdmissionPolicy,

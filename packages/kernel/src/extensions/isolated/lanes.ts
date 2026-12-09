@@ -5,6 +5,11 @@ import { linkSignals } from "../../linked-signal.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
 import { untilAborted } from "../../until-aborted.js";
 import {
+  type CallbackAdmission,
+  CallbackScheduler,
+  type CallbackSchedulerOptions,
+} from "./callback-scheduler.js";
+import {
   CHILD_INGRESS_UPDATE,
   childIngressLimits,
   increasedChildIngress,
@@ -72,6 +77,7 @@ import {
   type PostgresGate,
   startPostgresGate,
 } from "./postgres-gate.js";
+import { PreflightSlots } from "./preflight-slots.js";
 import {
   createRpcBudget,
   IsolatedRpcError,
@@ -272,15 +278,21 @@ export class IsolatedRejection extends IsolatedRpcError {
 
   declare readonly retryAfterMs: number;
 
-  constructor(reason: RejectionReason, retryAfterMs = 100) {
+  /** For `preflight_limit`: whether the org's slots or the principal's share was full. */
+  declare readonly limit: "org" | "principal" | undefined;
+
+  constructor(reason: RejectionReason, retryAfterMs = 100, limit?: "org" | "principal") {
     super("overloaded");
     // Not enumerable: the error still compares equal to a plain `overloaded` error.
     Object.defineProperties(this, {
       reason: { value: reason },
       retryAfterMs: { value: Math.max(1, Math.min(60_000, Math.ceil(retryAfterMs))) },
+      limit: { value: limit },
     });
   }
 }
+
+export { preflightHeadroom } from "./preflight-slots.js";
 
 type StartBudget = {
   rate: number;
@@ -296,7 +308,8 @@ export class IsolatedExtensionQuota {
   readonly admission = new FairQueue();
   private readonly processes = { serving: 0, registration: 0, setupCheck: 0 };
   private readonly calls = { unary: 0, stream: 0 };
-  private servingCallbacks = 0;
+  private readonly callbacks: CallbackScheduler;
+  private readonly preflightSlots: PreflightSlots;
   private readonly preflights = new Map<string, number>();
   private readonly starts: Record<StartKind, StartBudget>;
   private readonly ingress = new SharedIngress(() => this.limits());
@@ -306,7 +319,23 @@ export class IsolatedExtensionQuota {
    * `limits` is read at every admission and lane start (the hot capacity fields apply at once).
    * Without it the quota uses the `standard` preset.
    */
-  constructor(readonly limits: () => IsolatedCapacity = () => STANDARD_CAPACITY) {
+  constructor(
+    readonly limits: () => IsolatedCapacity = () => STANDARD_CAPACITY,
+    /** Test seam: the callback scheduler's clock, utilization and timer. */
+    callbackTiming?: Pick<
+      CallbackSchedulerOptions,
+      "now" | "utilization" | "setTimer" | "clearTimer"
+    >,
+  ) {
+    this.preflightSlots = new PreflightSlots(
+      (limit) => new IsolatedRejection("preflight_limit", undefined, limit),
+      callbackTiming,
+    );
+    this.callbacks = new CallbackScheduler({
+      ...callbackTiming,
+      hardLimit: SERVING_CALLBACKS_PER_EXTENSION,
+      target: () => this.limits().callbackLoopTargetPercent / 100,
+    });
     const current = limits();
     this.starts = {
       serving: startBudget(current.startsPerSecond),
@@ -431,34 +460,75 @@ export class IsolatedExtensionQuota {
     };
   }
 
-  admitPreflight(orgId?: string, _role?: ServingRole, setupCheck = false): () => void {
-    const key = setupCheck ? "control" : JSON.stringify(["serving", orgId]);
+  /**
+   * Admits one preflight. A serving call names its kernel-derived fairness principal
+   * (`fairnessKey`): it may wait briefly for a slot, and one principal holds at most the org's
+   * limit minus {@link preflightHeadroom} ({@link PreflightSlots}). Setup checks keep their
+   * immediate refusal.
+   */
+  admitPreflight(
+    orgId?: string,
+    _role?: ServingRole,
+    setupCheck = false,
+    principal?: string,
+    signal?: AbortSignal,
+    deadlineAt?: number,
+  ): (() => void) | Promise<() => void> {
+    if (!setupCheck) {
+      const acquired = this.preflightSlots.acquire(
+        JSON.stringify(["serving", orgId]),
+        principal ?? "service",
+        () => this.limits().preflightsPerOrg,
+        signal,
+        deadlineAt,
+      );
+      return acquired instanceof Promise
+        ? acquired.then((slot) => this.withCallBudget(slot))
+        : this.withCallBudget(acquired);
+    }
+    const key = "control";
     const count = this.preflights.get(key) ?? 0;
     const limits = this.limits();
-    const limit = setupCheck
-      ? limits.controlWaiters + this.processLimit("setupCheck")
-      : limits.preflightsPerOrg;
-    if (count >= limit) throw new IsolatedRejection("preflight_limit");
-    const release = setupCheck ? undefined : this.call("unary", "standard", "preflight");
+    if (count >= limits.controlWaiters + this.processLimit("setupCheck"))
+      throw new IsolatedRejection("preflight_limit", undefined, "org");
     this.preflights.set(key, count + 1);
-    let held = true;
+    let holding = true;
     return () => {
-      if (!held) return;
-      held = false;
+      if (!holding) return;
+      holding = false;
       const remaining = (this.preflights.get(key) ?? 0) - 1;
-      if (remaining === 0) this.preflights.delete(key);
+      if (remaining <= 0) this.preflights.delete(key);
       else this.preflights.set(key, remaining);
-      release?.();
     };
   }
 
-  servingCallback(): () => void {
-    if (this.servingCallbacks >= SERVING_CALLBACKS_PER_EXTENSION)
-      throw new IsolatedRpcError("overloaded");
-    this.servingCallbacks++;
+  /** A serving preflight also holds a standard unary call budget while it runs. */
+  private withCallBudget(slot: () => void): () => void {
+    let release: () => void;
+    try {
+      release = this.call("unary", "standard", "preflight");
+    } catch (error) {
+      slot();
+      throw error;
+    }
     return () => {
-      this.servingCallbacks--;
+      release();
+      slot();
     };
+  }
+
+  /** Brokered callbacks waiting for dispatch on this replica. */
+  get waitingCallbacks(): number {
+    return this.callbacks.waiting;
+  }
+
+  /** Admits one brokered serving callback of `principal` (plan 2.2h, {@link CallbackScheduler}). */
+  servingCallback(
+    principal: string,
+    signals?: readonly (AbortSignal | undefined)[],
+    deadlineAt?: number,
+  ): CallbackAdmission | Promise<CallbackAdmission> {
+    return this.callbacks.admit(principal, signals, deadlineAt);
   }
 
   backoffRemaining(revision: string): number {
@@ -1783,7 +1853,20 @@ export class IsolatedLanes {
           let releaseService: () => void;
           try {
             if (kind === "serving") {
-              releaseService = this.options.quota.servingCallback();
+              const { org, principal } = fairnessKey(scope.orgId, scope.admission);
+              const pending = this.options.quota.servingCallback(
+                `${org ?? ""}\u0000${principal}`,
+                [requestSignal, end, scope.signal],
+                scope.deadline,
+              );
+              const admitted = pending instanceof Promise ? await pending : pending;
+              releaseService = admitted.release;
+              if (admitted.waitedMs > 0) {
+                this.options.observer?.callbackQueued(
+                  { ...labels, role: scope.role ?? "none" },
+                  admitted.waitedMs / 1_000,
+                );
+              }
             } else {
               // Setup checks keep their own small allowance when serving work is saturated.
               if (controlCallbacks >= CONTROL_SERVICES_PER_LANE)
@@ -1794,10 +1877,13 @@ export class IsolatedLanes {
               };
             }
           } catch (error) {
-            this.options.observer?.rejected(
-              { ...labels, role: scope.role ?? "none" },
-              "callback_limit",
-            );
+            // A callback cancelled while it waited is not a refusal.
+            if (!(error instanceof IsolatedRpcError && error.code === "cancelled")) {
+              this.options.observer?.rejected(
+                { ...labels, role: scope.role ?? "none" },
+                "callback_limit",
+              );
+            }
             if (traced) publishCallback(traced, false);
             throw error;
           }

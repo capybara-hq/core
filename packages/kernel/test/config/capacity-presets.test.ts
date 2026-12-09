@@ -42,6 +42,7 @@ describe("extensionHost.capacity presets", () => {
       maxUnaryPerPrincipalLanePercent: 50,
       maxStreamsPerPrincipal: 16,
       maxQueueWaitMs: 10_000,
+      callbackLoopTargetPercent: 60,
       preflightsPerOrg: 8,
       controlLanes: 2,
       controlWaiters: 4,
