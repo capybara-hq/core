@@ -1,5 +1,30 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.191
+
+### Patch Changes
+
+- ecbbf06: A channel's streaming draft and progress card count the edit interval from the completion of the
+  previous send or edit, so the platform receives consecutive edits at least the interval apart.
+- 02bc078: Update the official marketplace and bootstrap pins to the plugin releases for phase 2 of the
+  extension permission model: browser client realms, reviewed member fields and personal
+  credential use, brokered directory, web search and push credentials, and reviewed identity
+  policies for Google and Slack. Regenerate the Compose bootstrap review preseeds for both
+  isolation profiles.
+- fc338f1: The permission review shows an identity policy's `emailVerifiedRequireAny` rule under its identity
+  exchange entry: each condition (an identity field with a value, or the email's domains), so the
+  super admin sees the email authority rule they approve.
+- 9dcdf1f: A plugin tool allowed without asking no longer fails as "no longer available" when an unrelated
+  grant change lands during the call: the lease confirms again before dispatch, and a refusal says
+  whether the permission was revoked, could not be confirmed, or the tool was updated.
+- Updated dependencies [ecbbf06]
+- Updated dependencies [882f768]
+- Updated dependencies [2af6166]
+- Updated dependencies [c7d4d13]
+- Updated dependencies [fc338f1]
+- Updated dependencies [9dcdf1f]
+  - @capybara-hq/kernel@0.1.0-rc.163
+
 ## 0.1.0-rc.190
 
 ### Patch Changes

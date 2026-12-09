@@ -1,5 +1,28 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.163
+
+### Patch Changes
+
+- ecbbf06: A channel's streaming draft and progress card count the edit interval from the completion of the
+  previous send or edit, so the platform receives consecutive edits at least the interval apart.
+- 882f768: Add the `stoppedCrons` test seam to the dual-replica harness: each replica stops the named cron jobs after it starts (through the kernel's `stopCronJobs`) and lists them on its handle, for tests that run those jobs themselves.
+- 2af6166: Publish diagnostics-channel events for isolated callbacks and preflights (load harness only).
+- c7d4d13: A browser client entry now requires `client.realm` (`inPage` or `isolated`). `validateClientSection`
+  (and so `parsePluginManifest` and the kernel's import) refuses a section with an entry and no realm,
+  `capybara-plugin pack` and `check` refuse it as `client-realm` instead of warning, and the kernel no
+  longer defaults a missing realm to `inPage`. Every official plugin with a browser client declares
+  its realm in the pinned releases. Republish a third-party plugin with a browser client after adding
+  `"client": { "realm": "inPage" }` to its source `plugin.json`.
+- fc338f1: The permission review shows an identity policy's `emailVerifiedRequireAny` rule under its identity
+  exchange entry: each condition (an identity field with a value, or the email's domains), so the
+  super admin sees the email authority rule they approve.
+- 9dcdf1f: A plugin tool allowed without asking no longer fails as "no longer available" when an unrelated
+  grant change lands during the call: the lease confirms again before dispatch, and a refusal says
+  whether the permission was revoked, could not be confirmed, or the tool was updated.
+- Updated dependencies [c7d4d13]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.114
+
 ## 0.1.0-rc.162
 
 ### Patch Changes
