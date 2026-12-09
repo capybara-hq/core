@@ -21,13 +21,14 @@ import {
   warmLaneFloor,
 } from "./demand.js";
 import {
-  type IsolatedCallbackDiagnostic,
+  callbackDispatched,
   type IsolatedPgAcquireDiagnostic,
   type IsolatedServingDiagnostic,
   type IsolatedServingReservation,
-  isolationCallbackDiagnostics,
   isolationPgAcquireDiagnostics,
   isolationServingDiagnostics,
+  publishCallback,
+  traceCallback,
 } from "./diagnostics.js";
 import {
   type AdmissionIdentity,
@@ -1770,23 +1771,7 @@ export class IsolatedLanes {
             }
           }
           // Diagnostics only: the frame's arrival, admission and settlement for the load harness.
-          const traced =
-            isolationCallbackDiagnostics.hasSubscribers && scope.diagnosticCallId !== undefined
-              ? {
-                  callId: scope.diagnosticCallId,
-                  method,
-                  arrivedAt: performance.timeOrigin + performance.now(),
-                  dispatchedAt: null as number | null,
-                }
-              : undefined;
-          const settle = (ok: boolean) => {
-            if (!traced) return;
-            isolationCallbackDiagnostics.publish({
-              ...traced,
-              settledAt: performance.timeOrigin + performance.now(),
-              ok,
-            } satisfies IsolatedCallbackDiagnostic);
-          };
+          const traced = traceCallback(scope.diagnosticCallId, method);
           let releaseService: () => void;
           try {
             if (kind === "serving") {
@@ -1805,7 +1790,7 @@ export class IsolatedLanes {
               { ...labels, role: scope.role ?? "none" },
               "callback_limit",
             );
-            settle(false);
+            if (traced) publishCallback(traced, false);
             throw error;
           }
           try {
@@ -1840,7 +1825,7 @@ export class IsolatedLanes {
             // The lane and the grant outlive the callback. Handles it returns (net and storage
             // readers) close with the invocation and follow the grant on their own.
             const callback = linkSignals([requestSignal, end, scope.signal]);
-            if (traced) traced.dispatchedAt = performance.timeOrigin + performance.now();
+            if (traced) callbackDispatched(traced);
             let ok = false;
             try {
               const result = await this.options.broker(
@@ -1854,7 +1839,7 @@ export class IsolatedLanes {
               return result;
             } finally {
               callback.dispose();
-              settle(ok);
+              if (traced) publishCallback(traced, ok);
             }
           } finally {
             releaseService();
