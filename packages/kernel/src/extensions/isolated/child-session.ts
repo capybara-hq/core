@@ -25,6 +25,7 @@ import { extensionDbPool, pluginSchemaName } from "../../db/extension-db.js";
 import { pinSigningKey } from "../../infra/database/extension-effect-key-lock.js";
 import { appendEffect } from "../../infra/database/extension-handoff.js";
 import { withOrgScope } from "../../infra/database/org-scope.js";
+import { linkSignals } from "../../linked-signal.js";
 import {
   CHILD_INGRESS_UPDATE,
   type ChildIngressLimits,
@@ -187,11 +188,18 @@ export function createChildSession(
     if (mode === "setupCheck" && !allowedDuringCheck.has(qualified)) return unsupported();
     while (args.length > 0 && args.at(-1) === undefined) args.pop();
     const payload = { invocation: state.id, args };
-    return (await send(
-      `broker.${qualified}`,
-      bytes === undefined ? payload : new RpcByteChunk(payload, bytes),
-      { signal: signal ? AbortSignal.any([state.signal, signal]) : state.signal },
-    )) as T;
+    // The extension's signal may be its ctx.signal, which lives as long as the lane: a linked
+    // signal for this callback, detached when the reply arrives (linked-signal.ts).
+    const link = signal ? linkSignals([state.signal, signal]) : undefined;
+    try {
+      return (await send(
+        `broker.${qualified}`,
+        bytes === undefined ? payload : new RpcByteChunk(payload, bytes),
+        { signal: link?.signal ?? state.signal },
+      )) as T;
+    } finally {
+      link?.dispose();
+    }
   };
 
   function trackDatabaseCheckout(): () => void {
@@ -589,8 +597,14 @@ export function createChildSession(
     if ((mode === "setupCheck") !== call.callback.startsWith("setup.check:"))
       throw new Error("This callback is unavailable in the isolated lane");
     const run = ledger.handler(call.callback);
-    const signal = AbortSignal.any([lifecycle.signal, remoteSignal]);
-    signal.throwIfAborted();
+    // The lane's lifecycle outlives the invocation: a linked signal, detached when it ends. Its
+    // callbacks and streams compose over this per-invocation signal, not over the lifecycle.
+    const link = linkSignals([lifecycle.signal, remoteSignal]);
+    const signal = link.signal;
+    if (signal.aborted) {
+      link.dispose();
+      signal.throwIfAborted();
+    }
     const state = {
       id: call.invocation,
       config:
@@ -606,6 +620,7 @@ export function createChildSession(
     } finally {
       reportPgAcquires(state);
       state.active = false;
+      link.dispose();
     }
   }
 

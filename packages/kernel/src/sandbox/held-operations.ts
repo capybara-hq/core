@@ -10,6 +10,7 @@ import {
   SandboxScopeDeniedError,
 } from "@capybara-hq/plugin-sdk";
 import { assertManagedArtifactAdmitted } from "../background/launch.js";
+import { linkSignals } from "../linked-signal.js";
 import { isFullExecutionScope } from "./operation-authority-types.js";
 
 /** A callback can use native operations; it cannot obtain a new authority or change lifecycle. */
@@ -146,16 +147,19 @@ export function createHeldOperations(
     preflight?: (scope: SandboxOperationScope, signal: AbortSignal) => Promise<void>,
   ): Promise<T> => {
     if (h.id !== handle.id) throw new SandboxScopeDeniedError("Use the currently held instance");
-    // abort-any(short): roots are the tool call's run signals and this hold's lease signal (long
-    // runs: measured in 2.7a-4 PR B)
-    const combined = signal === heldSignal ? signal : AbortSignal.any([signal, heldSignal]);
+    // The run and the hold outlive the call (2.7a-4 measured 20 runs of 1,000 tool calls: about
+    // 1 s of cleanup after a major collection): a linked signal, detached when the call settles.
+    // A background start included: its signal aborts the start request only, the task itself is
+    // supervised through status, tail and stop (SandboxBackground in the SDK).
+    const link = signal === heldSignal ? undefined : linkSignals([signal, heldSignal]);
+    const combined = link?.signal ?? signal;
     combined.throwIfAborted();
-    // abort-any(short): roots are the run's signals, this hold's lease and the admitted call
+    const settled = () => link?.dispose();
     return dispatch(
       method,
       input,
       async (scope, admittedSignal) => {
-        // abort-any(short): roots are the run's signals, this hold's lease and the admitted call
+        // abort-any(short): roots are this call's linked signal and the admitted call's signal
         const sig =
           admittedSignal === combined ? combined : AbortSignal.any([combined, admittedSignal]);
         sig.throwIfAborted();
@@ -170,8 +174,9 @@ export function createHeldOperations(
         );
         return invoke(op, sig, scope);
       },
+      // abort-any(short): roots are this call's linked signal and the preflight's own signal
       preflight && ((scope, sig) => preflight(scope, AbortSignal.any([combined, sig]))),
-    );
+    ).finally(settled);
   };
   const native = (
     op: Awaited<ReturnType<NonNullable<DeviceProvider["operation"]>>> | null,

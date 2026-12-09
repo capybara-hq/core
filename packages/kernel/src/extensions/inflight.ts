@@ -55,8 +55,13 @@ export const registrationKeys = {
   provider: (point: string): string[] => [`provides:${point}`],
 };
 
-/** {@link InflightTracker.enter} 的返回：合并后的信号与离开函数（幂等）。 */
+/** What {@link InflightTracker.enter} returns: the call's signal and an idempotent leave. */
 export interface InflightEntry {
+  /**
+   * Aborts when the caller's signal, the instance or one of the keys aborts, while the call runs.
+   * It follows them only until {@link leave} (plan 2.7a-4): read first after `leave`, it reports
+   * their state at that moment (aborted if one already aborted) and never changes afterwards.
+   */
   signal: AbortSignal;
   leave(): void;
 }
@@ -281,6 +286,12 @@ const isPlainObject = (v: unknown): v is Record<string, unknown> =>
  * - when the instance is already being revoked (tracker closed) a new call throws
  *   {@link ExtensionUnloadedError} synchronously.
  * Non-function properties pass through. The same (tracker, impl) returns the same proxy.
+ *
+ * Contract for the wrapped methods: the argument signals follow the instance only until the call
+ * leaves (plan 2.7a-4). A method whose Promise resolves to something that keeps using the call's
+ * signal afterwards (a `{ body }` read later, a handle) loses the instance's abort when it settles.
+ * Such a long-lived result must be a session (listed in {@link TrackOptions.sessions}, it leaves on
+ * `close()`) or an AsyncIterable (it leaves when the iteration ends).
  */
 export function trackCalls<T extends object>(
   impl: T,

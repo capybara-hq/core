@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import {
   type CredentialPlacementDeclaration,
   type ExtensionContext,
@@ -694,8 +695,16 @@ it.each([
           () => {},
         );
       expect(claim({ ...scope, orgId: "org-b" })).toBeUndefined();
+      const listening = getEventListeners(auth.signal, "abort").length;
       const ref = claim(scope);
-      await expect(ref?.resolve()).resolves.toMatchObject({ value: "fixture-token" });
+      const resolved = await ref?.resolve();
+      expect(resolved).toMatchObject({ value: "fixture-token" });
+      // plan 2.7a-4: the request follows these bounds itself; nothing stays attached to them
+      expect(resolved?.sources).toEqual(
+        expect.arrayContaining([current.signal, call.signal, auth.signal]),
+      );
+      expect(resolved?.timeoutMs).toBeGreaterThan(0);
+      expect(getEventListeners(auth.signal, "abort")).toHaveLength(listening);
       expect(claim(scope)).toBeUndefined();
     } finally {
       call.close();

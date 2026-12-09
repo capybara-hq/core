@@ -349,6 +349,45 @@ it("ties a storage upload chunk to its invocation and upload handle", async () =
   ]);
 });
 
+it("lets go of the extension's ctx.signal after each callback and upload (plan 2.7a-4)", async () => {
+  const { handle } = await fixture(
+    `
+      import { getEventListeners } from "node:events";
+      export default {
+        name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
+        permissions: { tools: ["upload"] },
+        setup(ctx) {
+          ctx.tools.register({name: "upload", description: "Upload", inputSchema: {}},
+            async () => {
+              const before = getEventListeners(ctx.signal, "abort").length;
+              for (let i = 0; i < 5; i++) {
+                await ctx.storage.put("org", "key", new Uint8Array([i]), {
+                  contentType: "application/octet-stream",
+                  signal: ctx.signal,
+                });
+              }
+              return { before, after: getEventListeners(ctx.signal, "abort").length };
+            });
+        },
+      };
+    `,
+    async (method) => (method === "broker.storage.openPut" ? "upload-channel" : null),
+  );
+  await handle("initialize", initialize, signal);
+  await prepareFixtureConfig(handle);
+  const result = (await handle(
+    "invoke",
+    {
+      callback: "tool:upload",
+      invocation: "upload-listeners",
+      configVersion: fixtureConfigVersion,
+      args: [null, {}],
+    },
+    signal,
+  )) as { before: number; after: number };
+  expect(result.after).toBe(result.before);
+});
+
 it("propagates caller cancellation into an active broker operation", async () => {
   const caller = new AbortController();
   let entered!: () => void;

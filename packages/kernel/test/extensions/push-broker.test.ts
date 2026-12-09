@@ -1,4 +1,5 @@
 import { generateKeyPairSync, verify } from "node:crypto";
+import { getEventListeners } from "node:events";
 import {
   PUSH_TOKEN_PLACEHOLDER as marker,
   type PushDeliveryEndpoint,
@@ -151,6 +152,32 @@ it("uses the handle once, encodes the segment, and returns a sanitized response"
       f.broker.deliver(f.codec, f.requester, f.handle, template, f.codec.signal),
     ).rejects.toThrow("refused");
     expect(f.fetch).toHaveBeenCalledOnce();
+  } finally {
+    f.codec.close();
+    f.retired.abort();
+  }
+});
+
+it("follows the grant and the revision only until the codec ends (plan 2.7a-4)", async () => {
+  const f = fixture();
+  const listeners = (signal: AbortSignal) => getEventListeners(signal, "abort").length;
+  try {
+    const before = [listeners(f.retired.signal), listeners(f.lease.signal)];
+    const confirmed = new Promise<void>((resolve, reject) => {
+      f.fetch.mockImplementationOnce((_url: string, init: RequestInit) => {
+        // a grant revoked mid-delivery reaches the request at once
+        f.lease.abort(new Error("grant revoked"));
+        if (init.signal?.aborted) resolve();
+        else reject(new Error("the request did not follow the grant"));
+        return new Response("ok");
+      });
+    });
+    await f.broker
+      .deliver(f.codec, f.requester, f.handle, template, f.codec.signal)
+      .catch(() => {});
+    await confirmed;
+    f.codec.close();
+    expect([listeners(f.retired.signal), listeners(f.lease.signal)]).toEqual(before);
   } finally {
     f.codec.close();
     f.retired.abort();
