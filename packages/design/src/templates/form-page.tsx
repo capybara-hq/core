@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import { FIELDS } from "../controls/a11y";
+import { LoadingProviderList } from "../display/provider-list";
 import {
   SkeletonAnnouncement,
   SkeletonGroup,
@@ -143,13 +144,15 @@ export function FormSection({
   flush?: boolean;
   /**
    * The section's data is not here yet: `fields` field placeholders replace `children`, or, for a
-   * section that lists items, `items` item row placeholders in a flush card (spec §5.8).
+   * section that lists items, `items` item row placeholders in a flush card (spec §5.8), or, for
+   * a section of providers, `providers` provider rows in a flush card (spec §6.33a).
    */
-  loading?: { fields: number | FieldShape[] } | { items: ItemShape[] };
+  loading?: { fields: number | FieldShape[] } | { items: ItemShape[] } | { providers: number };
   children?: ReactNode;
 }) {
   const announces = useSkeletonAnnounces();
   const items = loading !== undefined && "items" in loading ? loading.items : undefined;
+  const providers = loading !== undefined && "providers" in loading ? loading.providers : undefined;
   return (
     <section
       id={id}
@@ -175,11 +178,13 @@ export function FormSection({
       <div
         className="cb-form-section-fields"
         data-part="form-card"
-        data-flush={flush || items !== undefined ? "true" : undefined}
+        data-flush={flush || items !== undefined || providers !== undefined ? "true" : undefined}
       >
         <BoxScope kind="form-card">
           {items !== undefined ? (
             <LoadingItemRows items={items} />
+          ) : providers !== undefined ? (
+            <LoadingProviderList rows={providers} />
           ) : loading && "fields" in loading ? (
             flush ? (
               <LoadingSwitchRows count={loadingCount(loading.fields)} />

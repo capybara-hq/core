@@ -5665,6 +5665,82 @@ textarea {
   gap: var(--cb-space-3);
   margin-top: var(--cb-space-3);
 }
+/* ProviderList (spec §6.33a): the flush plain row in a fixed slot order. */
+.r-item-list[data-inset="flush"] > .r-item-row:not([data-shape="item"]) {
+  padding: var(--cb-space-2) var(--cb-space-4);
+}
+.r-prov-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--cb-radius-sm);
+  background: var(--cb-selected);
+  color: var(--cb-ink);
+  font-size: var(--cb-type-small-size);
+  font-weight: 600;
+  line-height: 1;
+}
+.r-prov-row .r-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.r-prov-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.r-prov-state {
+  flex: none;
+  color: var(--cb-muted);
+  font-size: var(--cb-type-micro-size);
+  line-height: var(--cb-type-micro-line);
+  white-space: nowrap;
+}
+.r-prov-state[data-tone="warn"] {
+  color: var(--cb-warn);
+}
+.r-prov-state[data-tone="fail"],
+.r-prov-fail {
+  color: var(--cb-fail);
+}
+.r-prov-actions {
+  display: flex;
+  flex: none;
+  gap: var(--cb-space-2);
+}
+.r-prov-switch {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: var(--cb-space-7);
+}
+.r-prov-switch-skel {
+  display: block;
+  width: 32px;
+  height: 20px;
+  border-radius: var(--cb-radius-sm);
+  background: var(--cb-selected);
+}
+.r-prov-name-slot {
+  height: var(--cb-type-body-line);
+}
+.r-prov-meta-slot {
+  height: var(--cb-type-small-line);
+}
+[data-narrow] .r-prov-row {
+  border-top: 0;
+}
+[data-narrow] .r-prov-meta {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
 /* CodeBlock inside a box (spec §6.9): a panel-2 tint, no line. */
 .r-codeblock {
   margin: 0;

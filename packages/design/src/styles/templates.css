@@ -888,6 +888,61 @@ a.cb-item-list-title:hover {
   min-width: 0;
 }
 
+/*
+ * ProviderList (spec §6.33a): the flush ItemList's plain row in a fixed slot order (mark, name over
+ * one meta line, state word, dense actions, the switch column). A row without a switch keeps the
+ * column (space.7, the switch's width) when another row has one, so the switches line up.
+ */
+.cb-provider-meta > [data-tone="warn"],
+.cb-provider-state-line[data-tone="warn"] {
+  color: var(--cb-warn);
+}
+.cb-provider-meta > [data-tone="fail"],
+.cb-provider-state-line[data-tone="fail"] {
+  color: var(--cb-fail);
+}
+.cb-provider-state-line[data-tone="accent"] {
+  color: var(--cb-accent);
+}
+.cb-provider-switch {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: var(--cb-space-7);
+}
+.cb-provider-mark-slot {
+  display: flex;
+  flex: none;
+}
+.cb-provider-mark-slot > .cb-skeleton-box {
+  border-radius: var(--cb-radius-sm);
+}
+.cb-provider-meta-slot {
+  display: flex;
+  align-items: center;
+  height: var(--cb-type-small-line);
+}
+/* Wide: the state word stands before the actions; its copy on the meta line is the compact form. */
+@media (min-width: 600px) {
+  .cb-provider-state-line,
+  .cb-provider-state-sep {
+    display: none;
+  }
+}
+/* Compact (below 600): the state word leads the meta line, which wraps to two lines at most. */
+@media not all and (min-width: 600px) {
+  .cb-provider-state {
+    display: none;
+  }
+  .cb-provider-meta {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    white-space: normal;
+  }
+}
+
 /* Sections inside a page's own wrapper (not the form frame's direct children) keep space.6 apart;
    a Stack already spaces its children by its gap, so the margin would double it (#1725). */
 .cb-form-section + .cb-form-section {

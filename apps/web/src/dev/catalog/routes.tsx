@@ -287,6 +287,8 @@ export const REFERENCE_COMPONENTS = [
   "skeleton",
   // one box is enough (acceptance item AB): the groupings inside a box
   "item-list",
+  // the providers of a capability page (provider list design 2026-12-10, spec §6.33a)
+  "provider-list",
   "subsection",
   "callout",
   // what a change would do, in its confirmation Dialog (text-pile pass, 2026-11-07)
