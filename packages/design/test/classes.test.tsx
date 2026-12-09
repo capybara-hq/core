@@ -52,10 +52,13 @@ describe("template forms per size class", () => {
     const wide = "(min-width: 600px)";
     const nav = (prop: string, at: string) => decl("templates.css", ".cb-settings-nav", prop, at);
     expect(nav("position", wide)).toBe("sticky");
-    // the top cancels the scroller's space.1 top padding, as the margin cancels the nav's padding
+    // the top cancels the scroller's space.1 top padding; the column keeps its 200 (no padding),
+    // so its clipped items draw their focus rings inside
     expect(nav("top", wide)).toBe("calc(-1 * var(--cb-space-1))");
-    expect(nav("margin", wide)).toBe("calc(-1 * var(--cb-space-1))");
-    expect(nav("padding", wide)).toBe("var(--cb-space-1)");
+    expect(nav("padding", wide)).toBeUndefined();
+    expect(
+      decl("templates.css", ".cb-settings-nav-item:focus-visible", "outline-offset", wide),
+    ).toBe("-2px");
     expect(nav("max-height", wide)).toBe("var(--cb-settings-nav-room, none)");
     expect(nav("overflow-y", wide)).toBe("auto");
     // the scroller pads its top by space.1 on these templates: what the top above cancels

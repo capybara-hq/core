@@ -252,21 +252,22 @@
 /* From 600 up the sub-nav column stays in view while the content scrolls (#1772): it sticks to the
    top of the body's scroller, inside its grid area (the content's height, as the grid aligns to
    start), and scrolls on its own when it is taller than the scroller (`--cb-settings-nav-room`,
-   the scroller's height less its bottom padding, measured by SectionNav). The space.1 padding
-   keeps its items' focus rings clear of that overflow; the negative margin takes it back, and
-   `top` cancels the scroller's space.1 top padding (sticky counts from that padding edge), so the
-   nav rests and sticks where it stood. Where it stacks above the content it is a sticky row
+   the scroller's height less its bottom padding, measured by SectionNav). That overflow clips, so
+   its items draw their focus rings inside, keeping the column 200 wide; `top` cancels the
+   scroller's space.1 top padding (sticky counts from that padding edge), so the nav rests and
+   sticks where it stood. Where it stacks above the content it is a sticky row
    instead (below the item rules). */
 @media (min-width: 600px) {
   .cb-settings-nav {
     position: sticky;
     top: calc(-1 * var(--cb-space-1));
     max-height: var(--cb-settings-nav-room, none);
-    margin: calc(-1 * var(--cb-space-1));
-    padding: var(--cb-space-1);
     overflow-y: auto;
     overscroll-behavior-y: contain;
     scrollbar-width: thin;
+  }
+  .cb-settings-nav-item:focus-visible {
+    outline-offset: -2px;
   }
 }
 @media (max-width: 840px) {
@@ -361,8 +362,7 @@
     flex-direction: row;
     gap: var(--cb-space-1);
     max-height: none;
-    margin: 0;
-    padding: 0 0 var(--cb-space-1);
+    padding-bottom: var(--cb-space-1);
     overflow-x: auto;
     background: var(--cb-bg);
     border-bottom: 1px solid var(--cb-line-soft);
@@ -428,8 +428,7 @@
     flex-direction: row;
     gap: var(--cb-space-1);
     max-height: none;
-    margin: 0;
-    padding: 0 0 var(--cb-space-1);
+    padding-bottom: var(--cb-space-1);
     overflow-x: auto;
     background: var(--cb-bg);
     border-bottom: 1px solid var(--cb-line-soft);
