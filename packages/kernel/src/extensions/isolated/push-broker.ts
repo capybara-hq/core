@@ -22,8 +22,16 @@ type Grant = { signal: AbortSignal; generation: number };
 type Token = { value: string; reflected?: string[]; expires: number };
 type Flight = { task: Promise<Token>; abort: AbortController; waiters: number };
 
+/** A vendor's answer that the credential was refused (APNs ExpiredProviderToken is a 403). */
+const AUTH_REFUSED = new Set([401, 403]);
+
 export class PushDeliveryBinding {
   confirmResponse?: () => Promise<void>;
+  /**
+   * Drops the derived credential this delivery used (set once the broker derived one): the
+   * provider classified the response as an auth failure.
+   */
+  credentialRejected?: () => void;
   proxyUnsupported = false;
   constructor(readonly open: () => string) {}
 }
@@ -104,6 +112,12 @@ export class PushBroker {
   private readonly endpoints: ReadonlyMap<string, PushDeliveryEndpoint>;
   private readonly cache = new Map<string, Token>();
   private readonly flights = new Map<string, Flight>();
+  /**
+   * Per derived key, how often a delivery reported its credential refused: an exchange or a
+   * signature that started before a report does not refill the cache (it may produce the same
+   * refused bytes, e.g. an APNs token signed within the same second).
+   */
+  private readonly rejections = new Map<string, number>();
   private readonly watched = new Map<string, { grant: Grant; unwatch(): void }>();
   private readonly now: () => number;
   private fingerprint: string | undefined;
@@ -148,6 +162,7 @@ export class PushBroker {
     this.configuration.abort(new IsolatedRpcError("refused"));
     this.configuration = new AbortController();
     this.cache.clear();
+    this.rejections.clear();
     for (const { abort } of this.flights.values()) abort.abort(new IsolatedRpcError("refused"));
     this.flights.clear();
     this.options.resetConnections?.();
@@ -194,6 +209,17 @@ export class PushBroker {
     return { value, fingerprint };
   }
 
+  /**
+   * The vendor refused `token`, derived under `key`: the next delivery derives anew. A newer
+   * token another delivery already derived is not the one refused and stays.
+   */
+  private rejected(key: string, token: Token) {
+    const cached = this.cache.get(key);
+    if (cached !== undefined && cached !== token) return;
+    this.cache.delete(key);
+    this.rejections.set(key, (this.rejections.get(key) ?? 0) + 1);
+  }
+
   private async derived(
     key: string,
     signal: AbortSignal,
@@ -211,6 +237,7 @@ export class PushBroker {
       const abort = new AbortController();
       const shared = AbortSignal.any([abort.signal, stale]);
       const started = this.now();
+      const rejections = this.rejections.get(key) ?? 0;
       const created: Flight = {
         abort,
         waiters: 0,
@@ -219,7 +246,9 @@ export class PushBroker {
             const { ttlMs, ...token } = await derive(shared);
             shared.throwIfAborted();
             const entry = { ...token, expires: started + ttlMs };
-            if (entry.expires > this.now()) this.cache.set(key, entry);
+            if (entry.expires > this.now() && (this.rejections.get(key) ?? 0) === rejections) {
+              this.cache.set(key, entry);
+            }
             return entry;
           })
           .finally(() => {
@@ -293,20 +322,21 @@ export class PushBroker {
         this.options.fetch,
         this.options.wallClock ?? Date.now,
       );
+      // the endpoint's derived credential under this config and these grants
+      const derivedKey = JSON.stringify([
+        this.options.revision,
+        key,
+        fingerprint,
+        grants.map(({ generation }) => generation),
+      ]);
       const resolved =
         "value" in source
           ? { value: source.value, reflected: [] }
-          : await this.derived(
-              JSON.stringify([
-                this.options.revision,
-                key,
-                fingerprint,
-                grants.map(({ generation }) => generation),
-              ]),
-              signal,
-              live,
-              source.derive,
-            );
+          : await this.derived(derivedKey, signal, live, source.derive);
+      if (!("value" in source)) {
+        const token = resolved as Token;
+        binding.credentialRejected = () => this.rejected(derivedKey, token);
+      }
       const recheck = async () => {
         const checked = await Promise.all(keys.map((key) => this.lease(key)));
         active();
@@ -335,6 +365,7 @@ export class PushBroker {
           }
         });
       });
+      if (AUTH_REFUSED.has(response.status)) binding.credentialRejected?.();
       await recheck();
       binding.confirmResponse = async () => {
         live.throwIfAborted();

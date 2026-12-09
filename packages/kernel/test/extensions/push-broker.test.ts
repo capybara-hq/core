@@ -480,6 +480,171 @@ it("single-flights Google's exchange, pins the project and exchange URL, and dis
   }
 });
 
+/** A broker on Google's exchange whose exchanges and delivery statuses a test drives. */
+function googleBroker() {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const life = new AbortController();
+  const exchangeUrl = "https://oauth.example.com/token";
+  const fcm: PushDeliveryEndpoint = {
+    ...endpoint,
+    path: `/v1/projects/${projectMarker}/messages:send`,
+    token: { kind: "body-field", pointer: "/message/token" },
+    credential: {
+      scheme: "google-service-account",
+      accountField: "account",
+      exchange: { origin: new URL(exchangeUrl).origin, path: "/token", scope: "https://x/scope" },
+    },
+  };
+  const json = JSON.stringify({
+    type: "service_account",
+    project_id: "fixture-project",
+    client_email: "push@example.com",
+    private_key: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  });
+  const state = {
+    now: 0,
+    exchanges: 0,
+    /** The next delivery responses' statuses (200 when empty). */
+    statuses: [] as number[],
+    /** Set to hold the next exchange until released. */
+    hold: undefined as undefined | { started: () => void; release: Promise<void> },
+  };
+  const broker = new PushBroker({
+    revision: "revision",
+    schema: z.object({ account: z.string().meta({ secret: true, platformOnly: true }) }),
+    endpoints: [fcm],
+    config: () => ({ account: json }),
+    retired: life.signal,
+    authorize: async () => ({ signal: life.signal, generation: 1 }),
+    network: async () => true,
+    fetch: async (url, _init, consume) => {
+      if (url === exchangeUrl) {
+        state.exchanges++;
+        const hold = state.hold;
+        state.hold = undefined;
+        if (hold) {
+          hold.started();
+          await hold.release;
+        }
+        // the same access token each time: a late result is the rejected token itself
+        return consume(
+          Response.json({
+            access_token: "fixture-google-token",
+            expires_in: 3600,
+            token_type: "Bearer",
+          }),
+        );
+      }
+      return consume(new Response("", { status: state.statuses.shift() ?? 200 }));
+    },
+    rewritten: vi.fn(),
+    clock: () => state.now,
+  });
+  const sendTemplate = { ...template, path: fcm.path, body: { message: { token: marker } } };
+  const deliver = async (binding = new PushDeliveryBinding(() => "fixture-device")) => {
+    const call = deliveryInvocation(binding);
+    try {
+      return await broker.deliver(
+        call.codec,
+        call.requester,
+        call.handle,
+        sendTemplate,
+        call.codec.signal,
+      );
+    } finally {
+      call.codec.close();
+    }
+  };
+  return { state, deliver, life };
+}
+
+it.each([401, 403])(
+  "drops the derived token after a %s response, so the next delivery exchanges again",
+  async (status) => {
+    const { state, deliver, life } = googleBroker();
+    try {
+      await deliver();
+      await deliver();
+      expect(state.exchanges).toBe(1);
+      state.statuses.push(status);
+      await expect(deliver()).resolves.toMatchObject({ status });
+      expect(state.exchanges).toBe(1);
+      await deliver();
+      expect(state.exchanges).toBe(2);
+    } finally {
+      life.abort();
+    }
+  },
+);
+
+it("drops the derived token a delivery used when its provider classifies the response as auth", async () => {
+  const { state, deliver, life } = googleBroker();
+  try {
+    const binding = new PushDeliveryBinding(() => "fixture-device");
+    await deliver(binding);
+    await deliver();
+    expect(state.exchanges).toBe(1);
+    // the provider read the 200 response as an expired credential (e.g. a vendor error body)
+    binding.credentialRejected?.();
+    await deliver();
+    expect(state.exchanges).toBe(2);
+  } finally {
+    life.abort();
+  }
+});
+
+it("keeps a newer token when an earlier delivery's rejection arrives late", async () => {
+  const { state, deliver, life } = googleBroker();
+  try {
+    const earlier = new PushDeliveryBinding(() => "fixture-device");
+    await deliver(earlier);
+    state.statuses.push(401);
+    await deliver();
+    await deliver();
+    expect(state.exchanges).toBe(2);
+    // a report about the first token: the second one was not refused
+    earlier.credentialRejected?.();
+    await deliver();
+    expect(state.exchanges).toBe(2);
+  } finally {
+    life.abort();
+  }
+});
+
+it("keeps an exchange in flight when a rejection lands from refilling the cache", async () => {
+  const { state, deliver, life } = googleBroker();
+  try {
+    const earlier = new PushDeliveryBinding(() => "fixture-device");
+    await deliver(earlier);
+    expect(state.exchanges).toBe(1);
+    // the cached token expires; the next delivery starts an exchange and waits on it
+    state.now = 2 * 60 * 60_000;
+    let release = () => {};
+    let started = () => {};
+    const exchangeStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    state.hold = {
+      started,
+      release: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    };
+    const late = deliver();
+    await exchangeStarted;
+    // the earlier delivery's provider reports the credential rejected while the exchange runs
+    earlier.credentialRejected?.();
+    release();
+    await late;
+    expect(state.exchanges).toBe(2);
+    // the late result (the same token bytes) did not go back into the cache
+    await deliver();
+    expect(state.exchanges).toBe(3);
+  } finally {
+    life.abort();
+  }
+});
+
 it("enforces the header budget after the broker adds authorization", async () => {
   const f = fixture();
   const overhead = Buffer.byteLength(JSON.stringify([...template.headers, ["x-padding", ""]]));
