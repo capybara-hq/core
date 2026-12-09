@@ -139,6 +139,13 @@ const restoreAudits = (plugin: string) =>
       .orderBy("id")
       .execute(),
   );
+const installRevisions = () =>
+  db
+    .selectFrom("extension_installs")
+    .select(["name", "version", "approved_version", "candidate_version"])
+    .where("name", "in", ["rv-alpha", "rv-beta"])
+    .orderBy("name")
+    .execute();
 const gateLogs = (logs: Record<string, unknown>[]) =>
   logs.filter((l) => String(l.msg).startsWith("missing required approval"));
 
@@ -303,6 +310,63 @@ describe("bootstrap review and approve", () => {
     expect(await approvals()).toHaveLength(2);
     // ... and the start gate is clear
     expect((await service.gate(again.review)).missingRequired).toEqual([]);
+  });
+
+  it("makes an approved pin the install already runs its approved revision, with no candidate (#1728)", async () => {
+    const { k } = await boot();
+    // the start installed the pins while they waited for review: each runs its own candidate
+    expect(await installRevisions()).toEqual([
+      { name: "rv-alpha", version: "1.0.0", approved_version: null, candidate_version: "1.0.0" },
+      { name: "rv-beta", version: "1.0.0", approved_version: null, candidate_version: "1.0.0" },
+    ]);
+    const { service, inputs, review: r } = await review(k);
+    await asPlatform("test approves", () => service.approve(inputs, r.hash, "cli"));
+    // promoted as an approval in the admin console promotes: approved, and no longer pending
+    expect(await installRevisions()).toEqual([
+      { name: "rv-alpha", version: "1.0.0", approved_version: "1.0.0", candidate_version: null },
+      { name: "rv-beta", version: "1.0.0", approved_version: "1.0.0", candidate_version: null },
+    ]);
+    const inventory = await asPlatform("test reads the inventory", () =>
+      k.app.get(ExtensionPermissions).inventory(),
+    );
+    const pins = inventory.entries.filter((e) => e.plugin.startsWith("rv-"));
+    expect(pins.map((e) => [e.plugin, e.candidate])).toEqual([
+      ["rv-alpha", null],
+      ["rv-beta", null],
+    ]);
+  });
+
+  it("0256 promotes an install left running its granted candidate, never one whose grant is not live", async () => {
+    const { k } = await boot();
+    const { service, inputs, review: r } = await review(k);
+    await asPlatform("test approves", () => service.approve(inputs, r.hash, "cli"));
+    // what an approval before #1728 left: the running revision granted, still the candidate
+    await sql`UPDATE capybara.extension_installs AS i
+      SET approved_version = NULL, approved_sha512 = NULL, approved_generation = NULL,
+          candidate_version = i.version, candidate_sha512 = p.sha512
+      FROM capybara.extension_packages AS p
+      WHERE p.sha256 = i.sha256 AND i.name IN ('rv-alpha', 'rv-beta')`.execute(db);
+    // rv-beta's grant is revoked since: its candidate really waits for a new review
+    await db
+      .updateTable("extension_revision_grants")
+      .set({ state: "revoked" })
+      .where("plugin", "=", "rv-beta")
+      .execute();
+    const migration = await readFile(
+      join(KERNEL_MIGRATIONS_DIR, "0256_promote_granted_running_candidates.sql"),
+      "utf8",
+    );
+    for (let run = 0; run < 2; run++) {
+      // idempotent: a second run changes nothing
+      await db.transaction().execute(async (tx) => {
+        await sql`SET LOCAL search_path TO capybara, public`.execute(tx);
+        await sql.raw(migration).execute(tx);
+      });
+      expect(await installRevisions()).toEqual([
+        { name: "rv-alpha", version: "1.0.0", approved_version: "1.0.0", candidate_version: null },
+        { name: "rv-beta", version: "1.0.0", approved_version: null, candidate_version: "1.0.0" },
+      ]);
+    }
   });
 
   it("grants the published Todo silent tool only after its bootstrap review is approved", async () => {
