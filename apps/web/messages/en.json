@@ -93,11 +93,17 @@
   },
   "platformCapability": {
     "modelDetails": "Models and prices",
+    "modelDetailsLabel": "Models and prices of {name}",
     "providers": "Providers",
     "providerToggle": "Allow {name}",
     "available": "Available",
-    "paused": "Paused",
     "unavailable": "Unavailable",
+    "needsConfig": "Needs configuration",
+    "extensionStopped": "Extension stopped",
+    "devices": {
+      "selectable": "Offered for new devices",
+      "notSelectable": "Not offered for new devices"
+    },
     "empty": "No extension currently provides this capability.",
     "loadFailed": "Could not load provider status.",
     "builtinLogin": "Built-in login",
@@ -121,18 +127,21 @@
       "fetch": "Web reading",
       "clearDefault": "Clear default",
       "unavailableDefault": "The saved platform default, {name}, is unavailable. It will apply again when the provider is eligible.",
-      "default": "Platform default",
-      "effective": "Effective provider",
-      "setDefaultLabel": "Set {name} as default",
-      "setDefault": "Set as default"
+      "default": "Default",
+      "effective": "In effect",
+      "defaultTitle": "Default provider",
+      "noDefault": "No default (the only eligible provider is used)",
+      "noEffective": "No provider is in effect.",
+      "effectivePlatform": "In effect: {name} (platform default)",
+      "effectiveOnly": "In effect: {name} (the only eligible provider)"
     },
     "storage": {
       "unregistered": "No object storage provider is registered on the responding replica.",
       "registered": "Registered on the responding replica",
       "configuration": "Open configuration",
-      "extensionState": "Extension state",
-      "stateUnknown": "Unknown",
-      "backend": "Storage backend",
+      "extensionEnabled": "Extension enabled",
+      "extensionStatus": "Extension: {status}",
+      "extensionUnknown": "Extension state unknown",
       "backendUnchecked": "Connectivity has not been checked"
     },
     "market": {
@@ -4592,7 +4601,8 @@
       "platformPaused": "Paused by the platform",
       "modelCount": "{count, plural, one {# model} other {# models}}",
       "orgConfigured": "Orgs configure their own",
-      "connectionFailed": "Connection failed"
+      "connectionFailed": "Connection failed",
+      "listFailed": "Cannot list models"
     },
     "admin": {
       "title": "Models",

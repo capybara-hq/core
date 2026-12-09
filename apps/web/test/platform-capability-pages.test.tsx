@@ -17,6 +17,7 @@ import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { preloadRoute, renderRouteWithCache } from "./support/query";
 import { ME, testQueryClient } from "./support/render";
+import { pickOption } from "./support/select";
 import {
   SLACK_CHANNEL_SUMMARY,
   SLACK_CONFIG,
@@ -152,8 +153,20 @@ describe("platform capability pages", () => {
         }),
     });
     await open("/admin/capabilities/devices");
-    expect(await screen.findByText(copy.unavailable)).not.toBeNull();
-    expect(screen.getByText(copy.paused)).not.toBeNull();
+    // on but not serving: the state word says it; off: the switch alone says it (spec §6.33a)
+    const unavailable = await screen.findByText(copy.unavailable);
+    expect(unavailable.getAttribute("data-tone")).toBe("warn");
+    const rows = within(screen.getByRole("list", { name: copy.providers })).getAllByRole(
+      "listitem",
+    );
+    const paused = rows.find((row) => within(row).queryByRole("link", { name: "paused" }));
+    expect(paused?.querySelector('[data-part="provider-state"]')).toBeNull();
+    expect(paused?.querySelector('[data-part="provider-meta"]')?.textContent).toBe(
+      copy.devices.notSelectable,
+    );
+    expect(screen.getByRole("switch", { name: "Allow paused" }).getAttribute("aria-checked")).toBe(
+      "false",
+    );
     expect(screen.getByRole("switch", { name: "Allow Slack" }).getAttribute("aria-checked")).toBe(
       "true",
     );
@@ -297,7 +310,7 @@ describe("platform capability pages", () => {
       "GET /api/v1/admin/marketplaces/entries": () => json(200, { items: [] }),
     });
     const { calls: initial } = await open(MODEL_LIST);
-    const list = await screen.findByRole("list", { name: copy.providers });
+    const list = await screen.findByRole("list", { name: en.models.admin.setup.title });
     expect(
       within(list)
         .getAllByRole("switch")
@@ -307,11 +320,25 @@ describe("platform capability pages", () => {
       within(list).getByRole("switch", { name: "Allow model-paused" }).getAttribute("aria-checked"),
     ).toBe("false");
     expect(within(list).getByText(en.models.serviceStatus.connectionFailed)).not.toBeNull();
-    expect(within(list).queryByText(/private vendor text|model-off|model-rejected/)).toBeNull();
+    expect(within(list).queryByText(/private vendor text/)).toBeNull();
+    // the installed services that do not serve fold into the same list after the providers,
+    // without a switch (provider list design 2026-12-10, decision 2)
+    const names = within(list)
+      .getAllByRole("listitem")
+      .map((row) => row.querySelector('[data-part="provider-name"]')?.textContent);
+    expect(names.slice(3).sort()).toEqual(["model-off", "model-rejected"]);
+    for (const row of within(list).getAllByRole("listitem").slice(3)) {
+      expect(within(row).queryByRole("switch")).toBeNull();
+    }
     expect(within(list).getByRole("link", { name: "registered-only" }).getAttribute("href")).toBe(
       "/admin/plugins/extensions/registered-only",
     );
-    expect(within(list).queryByRole("button", { name: /enable/i })).toBeNull();
+    // only the installed service the super admin disabled offers Enable, never a provider row
+    expect(
+      within(list)
+        .getAllByRole("button", { name: /enable/i })
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(["Enable model-off"]);
     expect(
       [...initial, ...calls].some((call) =>
         call.url.startsWith("/api/v1/admin/marketplaces/entries"),
@@ -378,6 +405,103 @@ describe("platform capability pages", () => {
       screen.getByRole("link", { name: copy.storage.configuration }).getAttribute("href"),
     ).toBe(DETAIL);
     expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("draws the store as one provider row of facts with its state word and no switch", async () => {
+    stubApi({
+      [`GET ${API}`]: () => json(200, { extensions: [extension], drainSeconds: 30 }),
+      "GET /api/v1/admin/overview/storage": () =>
+        json(200, { extension: "slack", configurationHref: DETAIL }),
+    });
+    const { container } = await open(STORAGE);
+    const list = await screen.findByRole("list", { name: copy.providers });
+    const row = within(list).getByRole("listitem");
+    expect(row.querySelector('[data-part="provider-meta"]')?.textContent).toBe(
+      [copy.storage.extensionEnabled, copy.storage.registered, copy.storage.backendUnchecked].join(
+        " · ",
+      ),
+    );
+    expect(row.querySelector('[data-part="provider-state"]')?.textContent).toBe(copy.available);
+    expect(row.querySelector('[data-part="provider-switch"]')).toBeNull();
+    expect(findNestedBoxes(container)).toEqual([]);
+  });
+
+  it("platform web tools: a default provider select saves on change, the rows say 默认 and 当前生效", async () => {
+    const providers = [
+      { point: "web-search", extension: "slack", enabled: true, effective: true },
+      { point: "web-search", extension: "jina", enabled: true, effective: true },
+    ];
+    let saved: string | null = null;
+    const calls = stubApi({
+      [`GET ${API}`]: () =>
+        json(200, {
+          extensions: [
+            extension,
+            slackAdminExtension({ name: "jina", displayName: { en: "Jina", zh: "Jina" } }),
+          ],
+          drainSeconds: 30,
+        }),
+      [`GET ${AVAILABILITY}`]: () => json(200, { providers }),
+      [`GET ${DEFAULTS}`]: () =>
+        json(200, {
+          points: [
+            {
+              point: "web-search",
+              candidates: ["jina", "slack"],
+              default: saved,
+              effective: saved ?? "slack",
+            },
+          ],
+        }),
+      [`PUT ${DEFAULTS}/web-search/default`]: (req) => {
+        saved = (JSON.parse(String(req.body)) as { extension: string | null }).extension;
+        return new Response(null, { status: 204 });
+      },
+    });
+    const { container } = await open(WEB);
+    const select = await screen.findByRole("combobox", { name: copy.web.defaultTitle });
+    expect(screen.getByText(copy.web.effectiveOnly.replace("{name}", "Slack"))).not.toBeNull();
+    // set default and clear default left the rows: no row action
+    const list = screen.getByRole("list", { name: copy.providers });
+    expect(within(list).queryAllByRole("button")).toEqual([]);
+    await pickOption(select, "jina");
+    await waitFor(() =>
+      expect(bodyOf(calls.find((call) => call.method === "PUT"))).toEqual({ extension: "jina" }),
+    );
+    await waitFor(() => {
+      const jina = within(screen.getByRole("list", { name: copy.providers }))
+        .getAllByRole("listitem")
+        .find((row) => within(row).queryByRole("link", { name: "Jina" }));
+      expect(jina?.querySelector('[data-part="provider-meta"]')?.textContent).toBe(
+        `${copy.web.default} · ${copy.web.effective}`,
+      );
+    });
+    expect(findMixedSections(container)).toEqual([]);
+    expect(findNestedBoxes(container)).toEqual([]);
+  });
+
+  it("channels: a provider's meta is its version and its connection summary", async () => {
+    const path = "/api/v1/admin/capability-availability/channel";
+    stubApi({
+      [`GET ${API}`]: () => json(200, { extensions: [extension], drainSeconds: 30 }),
+      [`GET ${path}`]: () =>
+        json(200, {
+          providers: [{ point: "channel", extension: "slack", enabled: true, effective: true }],
+        }),
+      [`GET ${API}/slack/channel-connections/summary`]: () => json(200, SLACK_CHANNEL_SUMMARY),
+    });
+    await open("/admin/capabilities/channels");
+    const list = await screen.findByRole("list", { name: copy.providers });
+    await waitFor(() =>
+      expect(
+        within(list).getByRole("listitem").querySelector('[data-part="provider-meta"]')
+          ?.textContent,
+      ).toBe("v1.4.0 · 5 in 3 organizations"),
+    );
+    // on and serving: no state word
+    expect(
+      within(list).getByRole("listitem").querySelector('[data-part="provider-state"]'),
+    ).toBeNull();
   });
 
   it("offers extension remediation when the answering replica has no selected store", async () => {
