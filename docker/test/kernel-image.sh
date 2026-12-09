@@ -59,7 +59,7 @@ docker network create "$NET" >/dev/null
 docker run -d --name "$PG" --network "$NET" \
   -e POSTGRES_USER=capybara -e POSTGRES_PASSWORD=capybara -e POSTGRES_DB=capybara \
   postgres:17 >/dev/null
-docker run -d --name "$VALKEY" --network "$NET" valkey/valkey:8 >/dev/null
+docker run -d --name "$VALKEY" --network "$NET" valkey/valkey:8.1.13@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd >/dev/null
 # The object store of the bootstrap plugin object-store-s3: the bootstrap's second pass stores the
 # skills of the builtin entries (skills-core) there
 S3_CONFIG="{\"identities\":[{\"name\":\"capybara\",\"credentials\":[{\"accessKey\":\"$S3_KEY\",\"secretKey\":\"$S3_SECRET\"}],\"actions\":[\"Admin\",\"Read\",\"List\",\"Tagging\",\"Write\"]}]}"

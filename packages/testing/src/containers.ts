@@ -109,7 +109,11 @@ export async function withStartSlot<T>(
 }
 
 /** The PostgreSQL image tests run on: PostgreSQL 17 with pgvector, as in the compose files. */
-export const TEST_PG_IMAGE = "pgvector/pgvector:pg17";
+export const TEST_PG_IMAGE =
+  "pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061";
+/** The Valkey image tests run on, as in the compose files. */
+export const TEST_VALKEY_IMAGE =
+  "valkey/valkey:8.1.13@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd";
 
 const disposableDatabases = new Set<string>();
 
@@ -191,7 +195,7 @@ export async function startPostgresContainer(
 export async function startRedisContainer(
   opts: { databases?: number } = {},
 ): Promise<TestContainer> {
-  const image = new GenericContainer("valkey/valkey:8")
+  const image = new GenericContainer(TEST_VALKEY_IMAGE)
     .withExposedPorts(6379)
     .withWaitStrategy(Wait.forLogMessage("Ready to accept connections"));
   if (opts.databases !== undefined) {

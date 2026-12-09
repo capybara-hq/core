@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
-import { startPostgresContainer, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import {
+  startPostgresContainer,
+  startTestRedis,
+  TEST_PG_IMAGE,
+  type TestContainer,
+} from "@capybara-hq/testing";
 import { sql } from "kysely";
 import postgres from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -83,7 +88,7 @@ const keyring = createKeyring(Buffer.alloc(32, 7), []);
 // The login of a single-login deployment's extension data before the conversion.
 const legacyShared = "fixture_legacy_extensions";
 // Split roles need PostgreSQL 16 or newer (role-bootstrap.test.ts covers the refusal on 15).
-describe.each(["pgvector/pgvector:pg17"])("extension database on %s", (image) => {
+describe.each([TEST_PG_IMAGE])("extension database on %s", (image) => {
   let pg: TestContainer;
   let redis: TestContainer;
   let admin: ReturnType<typeof createDb>;

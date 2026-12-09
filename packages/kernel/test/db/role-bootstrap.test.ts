@@ -1,5 +1,10 @@
 import { readFile } from "node:fs/promises";
-import { createFreshDatabase, startPostgresContainer, startTestRedis } from "@capybara-hq/testing";
+import {
+  createFreshDatabase,
+  startPostgresContainer,
+  startTestRedis,
+  TEST_PG_IMAGE,
+} from "@capybara-hq/testing";
 import { sql } from "kysely";
 import postgres from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -49,8 +54,8 @@ function configure(admin: Database, legacyRole: string, provisioner = true) {
 describe.each([
   { image: "postgres:15", populated: false, vector: false, provisioned: false },
   { image: "postgres:15", populated: true, vector: false, provisioned: false },
-  { image: "pgvector/pgvector:pg17", populated: false, vector: true, provisioned: true },
-  { image: "pgvector/pgvector:pg17", populated: true, vector: true, provisioned: true },
+  { image: TEST_PG_IMAGE, populated: false, vector: true, provisioned: true },
+  { image: TEST_PG_IMAGE, populated: true, vector: true, provisioned: true },
 ])(
   "database roles on $image (populated: $populated)",
   ({ image, populated, vector, provisioned }) => {
