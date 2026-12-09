@@ -1,5 +1,35 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.190
+
+### Patch Changes
+
+- 8356979: A connector disabled during a tool call is a tool error even when the connector wraps the
+  refresh failure or an isolated connector's RPC drops the error's class.
+- e3ba62c: An identity policy can narrow `emailVerified` with `mapping.emailVerifiedRequireAny`: conditions on
+  a present claim (`claimPresent`) or the email's exact domain (`emailDomain`). The kernel reports a
+  verified email for an isolated identity source only when the provider's `emailVerified` claim is
+  `true` and one condition holds, so Google can keep `hd` or `gmail.com` as the authority. The rule
+  is part of the reviewed exchange key; a policy without it keeps its key and behavior.
+  
+  The isolated identity broker now reads public list fields, and so an allowed-tenant list, of up to
+  64 entries (was 48), so a Google source configured with its maximum of 50 hosted domains signs in.
+- 6db68f8: Place isolated calls using per-principal lane reservations and recent CPU pressure. During a staged
+  reload, revoke only the affected organization's lanes and keep other authorized organizations serving.
+- 2fc094d: Reuse checked connections for the kernel's own catalog, marketplace, npm, provenance, Git
+  source, bootstrap and CLI requests, each owned by its service or operation and closed with it.
+  A connector disabled during a tool call's credential read is now a tool error, not a failed run.
+- 5da1262: A push delivery answered 401 or 403, or classified as an auth failure, drops the derived provider
+  token it used, so the next delivery signs or exchanges a new one.
+- Updated dependencies [8356979]
+- Updated dependencies [e3ba62c]
+- Updated dependencies [6db68f8]
+- Updated dependencies [2fc094d]
+- Updated dependencies [4521fbc]
+- Updated dependencies [8e1a71c]
+- Updated dependencies [5da1262]
+  - @capybara-hq/kernel@0.1.0-rc.162
+
 ## 0.1.0-rc.189
 
 ### Patch Changes

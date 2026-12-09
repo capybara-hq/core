@@ -1,5 +1,32 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.162
+
+### Patch Changes
+
+- 8356979: A connector disabled during a tool call is a tool error even when the connector wraps the
+  refresh failure or an isolated connector's RPC drops the error's class.
+- e3ba62c: An identity policy can narrow `emailVerified` with `mapping.emailVerifiedRequireAny`: conditions on
+  a present claim (`claimPresent`) or the email's exact domain (`emailDomain`). The kernel reports a
+  verified email for an isolated identity source only when the provider's `emailVerified` claim is
+  `true` and one condition holds, so Google can keep `hd` or `gmail.com` as the authority. The rule
+  is part of the reviewed exchange key; a policy without it keeps its key and behavior.
+  
+  The isolated identity broker now reads public list fields, and so an allowed-tenant list, of up to
+  64 entries (was 48), so a Google source configured with its maximum of 50 hosted domains signs in.
+- 6db68f8: Place isolated calls using per-principal lane reservations and recent CPU pressure. During a staged
+  reload, revoke only the affected organization's lanes and keep other authorized organizations serving.
+- 2fc094d: Reuse checked connections for the kernel's own catalog, marketplace, npm, provenance, Git
+  source, bootstrap and CLI requests, each owned by its service or operation and closed with it.
+  A connector disabled during a tool call's credential read is now a tool error, not a failed run.
+- 4521fbc: Isolated calls, their broker callbacks and serving ctx.net requests follow long-lived grant, lane and pool signals through plain listeners that end with the call, instead of AbortSignal.any composites whose weak references and finalizers lengthened major collections and blocked the event loop after them.
+- 8e1a71c: The run orphan check's pass bounds are a named test seam; production keeps 500 x 10.
+- 5da1262: A push delivery answered 401 or 403, or classified as an auth failure, drops the derived provider
+  token it used, so the next delivery signs or exchanges a new one.
+- Updated dependencies [e3ba62c]
+- Updated dependencies [90f82aa]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.113
+
 ## 0.1.0-rc.161
 
 ### Patch Changes
