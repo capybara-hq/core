@@ -1,3 +1,4 @@
+import { findMixedSections, findNestedBoxes } from "@capybara-hq/design/reference";
 import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +10,14 @@ import {
   type EmbedBridgeOptions,
   type EmbedParentMessage,
 } from "../src/lib/embed-bridge";
-import { type OrgFilePreviewer, reorder } from "../src/lib/previewers";
+import {
+  acceptsOverlap,
+  builtinTakes,
+  formatGroups,
+  formatList,
+  type OrgFilePreviewer,
+  reorderInGroup,
+} from "../src/lib/previewers";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
@@ -151,14 +159,132 @@ const P = (id: string, position: number, disabled = false): OrgFilePreviewer => 
   disabled,
 });
 
-describe("reorder", () => {
-  it("swaps neighbours and ignores moves past the ends", () => {
-    const items = [P("a", 0), P("b", 1, true)];
-    expect(reorder(items, 1, -1)).toEqual([
-      { plugin: "docs", id: "b", disabled: true },
-      { plugin: "docs", id: "a", disabled: false },
+/** A previewer of `plugin` that takes `accepts`, in stored position `position`. */
+const Q = (
+  id: string,
+  accepts: OrgFilePreviewer["accepts"],
+  position = 0,
+  plugin = "docs",
+  disabled = false,
+): OrgFilePreviewer => ({
+  plugin,
+  id,
+  title: { zh: id, en: id },
+  kind: "view",
+  accepts,
+  maxBytes: 1024,
+  position,
+  disabled,
+});
+const ids = (groups: OrgFilePreviewer[][]) => groups.map((g) => g.map((p) => p.id));
+
+describe("formatGroups (provider list design §4.2)", () => {
+  it("previewers of different formats stand alone", () => {
+    const items = [
+      Q("code", { mimeTypes: ["text/plain"], extensions: [".ts"] }),
+      Q("zip", { extensions: ["zip", "jar"] }),
+      Q("pdf", { mimeTypes: ["application/pdf"], extensions: ["pdf"] }),
+    ];
+    expect(ids(formatGroups(items))).toEqual([["code"], ["zip"], ["pdf"]]);
+  });
+
+  it("a shared extension groups them, compared lower-case without the dot", () => {
+    const items = [
+      Q("a", { extensions: [".PDF"] }),
+      Q("x", { extensions: ["zip"] }),
+      Q("b", { extensions: ["pdf"] }),
+    ];
+    expect(ids(formatGroups(items))).toEqual([["a", "b"], ["x"]]);
+    expect(acceptsOverlap({ extensions: [".PDF"] }, { extensions: ["pdf"] })).toBe(true);
+  });
+
+  it("a shared MIME type groups them, and image/* overlaps every image type", () => {
+    expect(
+      ids(
+        formatGroups([
+          Q("a", { mimeTypes: ["application/pdf"] }),
+          Q("b", { mimeTypes: ["application/pdf; charset=binary"] }),
+          Q("c", { mimeTypes: ["image/*"] }),
+          Q("d", { mimeTypes: ["image/svg+xml"] }),
+          Q("e", { mimeTypes: ["text/csv"] }),
+        ]),
+      ),
+    ).toEqual([["a", "b"], ["c", "d"], ["e"]]);
+    expect(acceptsOverlap({ mimeTypes: ["image/png"] }, { mimeTypes: ["text/plain"] })).toBe(false);
+  });
+
+  it("closes transitively and keeps the stored order inside a group", () => {
+    const items = [
+      Q("a", { extensions: ["md"] }),
+      Q("b", { extensions: ["md", "txt"] }),
+      Q("x", { extensions: ["zip"] }),
+      Q("c", { extensions: ["txt"] }),
+    ];
+    expect(ids(formatGroups(items))).toEqual([["a", "b", "c"], ["x"]]);
+  });
+
+  it("keeps disabled previewers in their group", () => {
+    const items = [
+      Q("a", { extensions: ["pdf"] }),
+      Q("b", { extensions: ["pdf"] }, 1, "office", true),
+    ];
+    expect(ids(formatGroups(items))).toEqual([["a", "b"]]);
+  });
+
+  it("a previewer that declares only MIME types and one that declares only extensions are not seen as overlapping", () => {
+    const items = [Q("a", { mimeTypes: ["application/pdf"] }), Q("b", { extensions: ["pdf"] })];
+    expect(ids(formatGroups(items))).toEqual([["a"], ["b"]]);
+  });
+});
+
+describe("reorderInGroup", () => {
+  it("swaps a previewer with its group neighbour in the full list; other groups keep their order", () => {
+    const items = [
+      Q("pdf-1", { extensions: ["pdf"] }, 0),
+      Q("zip", { extensions: ["zip"] }, 1),
+      Q("svg", { extensions: ["svg"] }, 2),
+      Q("pdf-2", { extensions: ["pdf"] }, 3, "office", true),
+    ];
+    const group = formatGroups(items)[0] as OrgFilePreviewer[];
+    const body = reorderInGroup(items, group, 1, -1);
+    expect(body).toEqual([
+      { plugin: "office", id: "pdf-2", disabled: true },
+      { plugin: "docs", id: "zip", disabled: false },
+      { plugin: "docs", id: "svg", disabled: false },
+      { plugin: "docs", id: "pdf-1", disabled: false },
     ]);
-    expect(reorder(items, 0, -1).map((i) => i.id)).toEqual(["a", "b"]);
+    // a move past the group's ends changes nothing, and the PUT body is the full list
+    expect(reorderInGroup(items, group, 0, -1).map((p) => p.id)).toEqual([
+      "pdf-1",
+      "zip",
+      "svg",
+      "pdf-2",
+    ]);
+  });
+});
+
+describe("what switching a previewer off leaves", () => {
+  it("the built-in preview takes text, code, Markdown, CSV and bitmaps, not PDF, SVG or archives", () => {
+    expect(builtinTakes({ mimeTypes: ["text/x-python"], extensions: ["py"] })).toBe(true);
+    expect(builtinTakes({ extensions: ["csv"] })).toBe(true);
+    expect(builtinTakes({ mimeTypes: ["image/png"] })).toBe(true);
+    expect(builtinTakes({ mimeTypes: ["application/pdf"], extensions: ["pdf"] })).toBe(false);
+    expect(builtinTakes({ mimeTypes: ["image/svg+xml"], extensions: ["svg"] })).toBe(false);
+    expect(builtinTakes({ extensions: ["zip", "jar"] })).toBe(false);
+  });
+
+  it("names a previewer's formats, the first four and the full count", () => {
+    expect(formatList({ extensions: ["zip", ".jar"] })).toEqual({
+      list: ".zip .jar",
+      count: 2,
+      more: false,
+    });
+    expect(formatList({ extensions: ["ts", "tsx", "py", "json", "go"] })).toEqual({
+      list: ".ts .tsx .py .json",
+      count: 5,
+      more: true,
+    });
+    expect(formatList({ mimeTypes: ["application/pdf"] }).list).toBe("application/pdf");
   });
 });
 
@@ -183,64 +309,139 @@ const member = {
 };
 
 describe("org file previewers", () => {
-  it.each(["zh", "en"] as const)("moves and disables previewers with PUT (%s)", async (locale) => {
-    const m = (locale === "zh" ? zh : en).filePreviewers;
+  it.each(["zh", "en"] as const)(
+    "orders a format group in its Sheet and switches its previewers with PUT (%s)",
+    async (locale) => {
+      const m = (locale === "zh" ? zh : en).filePreviewers;
+      const pre = locale === "zh" ? "中" : "En";
+      const calls = stubApi({
+        ...previewRoutes([P("a", 0), P("b", 1)]),
+        [`PUT ${BASE}/file-previewers`]: (c) => {
+          const items = (bodyOf(c) as { items: { id: string; disabled: boolean }[] }).items;
+          return json(200, { items: items.map((i, n) => P(i.id, n, i.disabled)) });
+        },
+      });
+      await renderRouteWithCache(FILE_PREVIEWS, lastStubRoutes(), { locale });
+      const section = await screen.findByRole("region", { name: m.formats });
+      // both take .docx: one row for the group, its order behind the reorder action
+      const rows = within(section).getAllByRole("listitem");
+      expect(rows).toHaveLength(1);
+      const group = `${pre}-a / ${pre}-b`;
+      expect(within(rows[0] as HTMLElement).queryByRole("switch")).toBeNull();
+      const user = userEvent.setup();
+      await user.click(
+        within(section).getByRole("button", { name: m.reorderLabel.replace("{name}", group) }),
+      );
+      const sheet = await screen.findByRole("dialog", {
+        name: m.orderTitle.replace("{name}", group),
+      });
+      await user.click(
+        within(sheet).getByRole("button", { name: m.moveUp.replace("{name}", `${pre}-b`) }),
+      );
+      await vi.waitFor(() =>
+        expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
+          items: [
+            { plugin: "docs", id: "b", disabled: false },
+            { plugin: "docs", id: "a", disabled: false },
+          ],
+        }),
+      );
+      await user.click(
+        await within(sheet).findByRole("switch", {
+          name: m.enableLabel.replace("{name}", `${pre}-a`),
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(bodyOf(calls.filter((c) => c.method === "PUT")[1])).toEqual({
+          items: [
+            { plugin: "docs", id: "b", disabled: false },
+            { plugin: "docs", id: "a", disabled: true },
+          ],
+        }),
+      );
+      // .docx is not a built-in format: no "after: built-in preview" line
+      expect(within(sheet).queryByText(m.afterBuiltin)).toBeNull();
+    },
+  );
+
+  it("a previewer alone for its formats is its switch, with what switching it off leaves", async () => {
+    const stored = [
+      Q("code", { mimeTypes: ["text/plain"], extensions: ["ts", "tsx", "py", "json", "go"] }, 0),
+      Q("zip", { extensions: ["zip", "jar"] }, 1, "docs", true),
+    ];
     const calls = stubApi({
-      ...previewRoutes([P("a", 0), P("b", 1)]),
+      ...previewRoutes(stored),
       [`PUT ${BASE}/file-previewers`]: (c) => {
         const items = (bodyOf(c) as { items: { id: string; disabled: boolean }[] }).items;
-        return json(200, { items: items.map((i, n) => P(i.id, n, i.disabled)) });
+        return json(200, {
+          items: items.map((i, n) => ({
+            ...(stored.find((p) => p.id === i.id) as OrgFilePreviewer),
+            position: n,
+            disabled: i.disabled,
+          })),
+        });
       },
     });
-    await renderRouteWithCache(FILE_PREVIEWS, lastStubRoutes(), { locale });
-    const section = await screen.findByRole("region", { name: m.title });
-    const user = userEvent.setup();
-    await user.click(
-      within(section).getByRole("button", {
-        name: m.moveUp.replace("{name}", `${locale === "zh" ? "中" : "En"}-b`),
-      }),
+    const { container } = await renderRouteWithCache(FILE_PREVIEWS, lastStubRoutes(), {
+      locale: "en",
+    });
+    const m = en.filePreviewers;
+    const section = await screen.findByRole("region", { name: m.formats });
+    expect(within(section).getByText(m.description)).toBeTruthy();
+    const [code, zip] = within(section).getAllByRole("listitem") as [HTMLElement, HTMLElement];
+    expect(code.querySelector('[data-part="provider-meta"]')?.textContent).toBe(
+      [
+        m.source.replace("{plugin}", "Docs"),
+        ".ts .tsx .py .json and more (5 in all)",
+        m.offBuiltin,
+      ].join(" · "),
     );
+    expect(zip.querySelector('[data-part="provider-meta"]')?.textContent).toBe(
+      [m.source.replace("{plugin}", "Docs"), ".zip .jar", m.offDownload].join(" · "),
+    );
+    // no arrows on a row alone for its formats, and no state word beside the switch
+    expect(within(section).queryByRole("button", { name: /Move/ })).toBeNull();
+    expect(zip.querySelector('[data-part="provider-state"]')).toBeNull();
+    await userEvent.setup().click(within(zip).getByRole("switch", { name: "Use zip" }));
     await vi.waitFor(() =>
       expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
         items: [
-          { plugin: "docs", id: "b", disabled: false },
-          { plugin: "docs", id: "a", disabled: false },
+          { plugin: "docs", id: "code", disabled: false },
+          { plugin: "docs", id: "zip", disabled: false },
         ],
       }),
     );
-    const name = `${locale === "zh" ? "中" : "En"}-a`;
-    await user.click(
-      await within(section).findByRole("switch", { name: m.enableLabel.replace("{name}", name) }),
-    );
-    await vi.waitFor(() =>
-      expect(bodyOf(calls.filter((c) => c.method === "PUT")[1])).toEqual({
-        items: [
-          { plugin: "docs", id: "b", disabled: false },
-          { plugin: "docs", id: "a", disabled: true },
-        ],
-      }),
-    );
+    expect(findMixedSections(container)).toEqual([]);
+    expect(findNestedBoxes(container)).toEqual([]);
   });
 
-  it("a member reads the order and each state, without a switch or a move", async () => {
-    stubApi(previewRoutes([P("a", 0), P("b", 1, true)]));
+  it("a member reads each state and a group's order, without a switch or a move", async () => {
+    stubApi(previewRoutes([P("a", 0), P("b", 1, true), Q("csv", { extensions: ["csv"] }, 2)]));
     await renderRouteWithCache(FILE_PREVIEWS, lastStubRoutes(), {
       locale: "en",
       me: member,
     });
     const m = en.filePreviewers;
-    const section = await screen.findByRole("region", { name: m.title });
+    const section = await screen.findByRole("region", { name: m.formats });
     expect(within(section).getByText(m.descriptionReadonly)).toBeTruthy();
+    const rows = within(section).getAllByRole("listitem");
     expect(
-      within(section)
-        .getAllByText(/^En-/)
-        .map((n) => n.textContent),
-    ).toEqual(["En-a", "En-b"]);
-    expect(within(section).getByText(m.on)).toBeTruthy();
-    expect(within(section).getByText(m.off)).toBeTruthy();
-    expect(within(section).getAllByText(m.source.replace("{plugin}", "Docs"))).toHaveLength(2);
+      rows.map((row) => row.querySelector('[data-part="provider-name"]')?.textContent),
+    ).toEqual(["csv", "En-a / En-b"]);
+    expect(
+      rows.map((row) => row.querySelector('[data-part="provider-state"]')?.textContent),
+    ).toEqual([m.on, m.on]);
     expect(within(section).queryByRole("switch")).toBeNull();
-    expect(within(section).queryByRole("button")).toBeNull();
+    const user = userEvent.setup();
+    await user.click(
+      within(section).getByRole("button", {
+        name: m.viewOrderLabel.replace("{name}", "En-a / En-b"),
+      }),
+    );
+    const sheet = await screen.findByRole("dialog");
+    expect(within(sheet).getByText(m.off)).toBeTruthy();
+    expect(within(sheet).queryByRole("switch")).toBeNull();
+    expect(within(sheet).queryByRole("button", { name: /Move/ })).toBeNull();
   });
 
   it("explains when no enabled extension provides a previewer", async () => {
@@ -285,6 +486,6 @@ describe("org file previewers", () => {
     });
     await renderRouteWithCache("/plugins", lastStubRoutes(), { locale: "en" });
     await screen.findByText(en.plugins.empty);
-    expect(screen.queryByRole("region", { name: en.filePreviewers.title })).toBeNull();
+    expect(screen.queryByRole("region", { name: en.filePreviewers.formats })).toBeNull();
   });
 });

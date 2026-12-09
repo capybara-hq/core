@@ -1,4 +1,5 @@
 import { apiFetch } from "./api";
+import { isImageArtifact, isTextArtifact } from "./artifacts";
 import type { UiLocale, UiView } from "./ui";
 
 /**
@@ -106,18 +107,137 @@ export const putOrgFilePreviewers = (
     body: JSON.stringify({ items }),
   });
 
-/** Moves item `i` by `delta` (−1 up, +1 down); returns the PUT body for the new order. */
-export function reorder(
+/** A declared format, compared lower-case without a leading dot (`.PDF` = `pdf`). */
+const extensionKey = (e: string) => e.trim().replace(/^\./, "").toLowerCase();
+const mimeKey = (m: string) => (m.split(";")[0] ?? "").trim().toLowerCase();
+
+/** Whether two MIME types name a common file: equal, or one is `type/*` over the other's type. */
+function mimeOverlaps(a: string, b: string): boolean {
+  if (a === b) return true;
+  const [ta, sa] = a.split("/");
+  const [tb, sb] = b.split("/");
+  if (ta !== tb) return a === "*/*" || b === "*/*";
+  return sa === "*" || sb === "*";
+}
+
+/** Whether two previewers declare a common format (a shared extension or an overlapping MIME). */
+export function acceptsOverlap(
+  a: { mimeTypes?: string[]; extensions?: string[] },
+  b: { mimeTypes?: string[]; extensions?: string[] },
+): boolean {
+  const ea = new Set((a.extensions ?? []).map(extensionKey));
+  if ((b.extensions ?? []).some((e) => ea.has(extensionKey(e)))) return true;
+  const ma = (a.mimeTypes ?? []).map(mimeKey);
+  return (b.mimeTypes ?? []).map(mimeKey).some((m) => ma.some((n) => mimeOverlaps(m, n)));
+}
+
+/**
+ * The org's previewers grouped by format (provider list design 2026-12-10 §4.2): two previewers
+ * are in one group when their declared formats overlap, closed transitively. Each group keeps the
+ * stored order (the order only decides something between previewers that take the same file);
+ * groups come in the order of their first previewer.
+ */
+export function formatGroups<T extends Pick<OrgFilePreviewer, "accepts">>(items: T[]): T[][] {
+  const parent = items.map((_, i) => i);
+  const root = (i: number): number => {
+    let r = i;
+    while (parent[r] !== r) r = parent[r] as number;
+    return r;
+  };
+  for (let i = 0; i < items.length; i++) {
+    for (let j = i + 1; j < items.length; j++) {
+      if (acceptsOverlap((items[i] as T).accepts, (items[j] as T).accepts)) {
+        const a = root(i);
+        const b = root(j);
+        if (a !== b) parent[Math.max(a, b)] = Math.min(a, b);
+      }
+    }
+  }
+  const groups = new Map<number, T[]>();
+  items.forEach((item, i) => {
+    const r = root(i);
+    groups.set(r, [...(groups.get(r) ?? []), item]);
+  });
+  return [...groups.values()];
+}
+
+/**
+ * Moves previewer `i` of `group` by `delta` within its group: it swaps places in the full stored
+ * order with its neighbour in the group, so every other group's relative order stays as it is.
+ * Returns the PUT body (the full list).
+ */
+export function reorderInGroup(
   items: OrgFilePreviewer[],
+  group: Pick<OrgFilePreviewer, "plugin" | "id">[],
   i: number,
   delta: -1 | 1,
 ): { plugin: string; id: string; disabled: boolean }[] {
+  const at = (p: Pick<OrgFilePreviewer, "plugin" | "id"> | undefined) =>
+    p === undefined ? -1 : items.findIndex((x) => x.plugin === p.plugin && x.id === p.id);
+  const from = at(group[i]);
+  const to = at(group[i + delta]);
   const next = [...items];
-  const j = i + delta;
-  if (j >= 0 && j < next.length) {
-    const a = next[i] as OrgFilePreviewer;
-    next[i] = next[j] as OrgFilePreviewer;
-    next[j] = a;
+  if (from >= 0 && to >= 0) {
+    next[from] = items[to] as OrgFilePreviewer;
+    next[to] = items[from] as OrgFilePreviewer;
   }
   return next.map((p) => ({ plugin: p.plugin, id: p.id, disabled: p.disabled }));
+}
+
+/** Extensions of files the built-in previewer shows (bitmaps, text and code, Markdown, CSV / TSV, HTML). */
+const BUILTIN_EXTENSIONS = new Set([
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "txt",
+  "md",
+  "markdown",
+  "csv",
+  "tsv",
+  "json",
+  "xml",
+  "yaml",
+  "yml",
+  "sql",
+  "html",
+  "htm",
+  "log",
+]);
+
+/**
+ * Whether the built-in previewer also takes some of these formats (`builtinPreview` in
+ * `lib/files.ts`: bitmaps, text types, Markdown, CSV / TSV, HTML), so switching the extension
+ * previewers off still leaves a preview.
+ */
+export function builtinTakes(accepts: { mimeTypes?: string[]; extensions?: string[] }): boolean {
+  const mimes = (accepts.mimeTypes ?? []).map(mimeKey);
+  if (
+    mimes.some((m) => m === "text/*" || m === "image/*" || isTextArtifact(m) || isImageArtifact(m))
+  )
+    return true;
+  return (accepts.extensions ?? []).some((e) => BUILTIN_EXTENSIONS.has(extensionKey(e)));
+}
+
+/** How many formats a previewer row names before "and N more". */
+const FORMATS_SHOWN = 4;
+
+/**
+ * A previewer's formats for its row: its extensions with the dot (`.ts .tsx .py .json`), else its
+ * MIME types, the first four, and the full count when there are more.
+ */
+export function formatList(accepts: { mimeTypes?: string[]; extensions?: string[] }): {
+  list: string;
+  count: number;
+  more: boolean;
+} {
+  const extensions = [...new Set((accepts.extensions ?? []).map(extensionKey))].map((e) => `.${e}`);
+  const all =
+    extensions.length > 0 ? extensions : [...new Set((accepts.mimeTypes ?? []).map(mimeKey))];
+  return {
+    list: all.slice(0, FORMATS_SHOWN).join(" "),
+    count: all.length,
+    more: all.length > FORMATS_SHOWN,
+  };
 }

@@ -440,16 +440,59 @@ export const PLUGIN_CATALOG: OrgCatalogItem[] = (
   request: null,
 })) as OrgCatalogItem[];
 
-/** The org's file previewers (Org settings › Appearance › File previewers): a document and a page previewer. */
-const PREVIEWERS: OrgFilePreviewer[] = [
-  { id: "docx", title: { zh: "Word 文档", en: "Word document" }, disabled: false },
-  { id: "html-page", title: { zh: "网页", en: "Web page" }, disabled: true },
-].map((p, position) => ({
-  ...p,
+/**
+ * The org's file previewers (personalization › file previews), as the official file preview plugin declares them
+ * (code, archives, spreadsheets, documents, PDF, SVG) plus a second PDF previewer, so the page
+ * shows rows alone for their formats and one format group with its order.
+ */
+const PREVIEWERS: OrgFilePreviewer[] = (
+  [
+    {
+      id: "code",
+      title: { zh: "代码", en: "Code" },
+      accepts: {
+        mimeTypes: ["text/plain", "application/json"],
+        extensions: [".ts", ".tsx", ".py", ".json", ".go", ".rs", ".java"],
+      },
+    },
+    {
+      id: "archive",
+      title: { zh: "压缩包", en: "Archive" },
+      accepts: { extensions: [".zip", ".jar"] },
+    },
+    {
+      id: "sheet",
+      title: { zh: "表格", en: "Spreadsheet" },
+      accepts: { extensions: [".xlsx", ".xlsm"] },
+      disabled: true,
+    },
+    { id: "docx", title: { zh: "文档", en: "Document" }, accepts: { extensions: [".docx"] } },
+    {
+      id: "pdf",
+      title: { zh: "PDF", en: "PDF" },
+      accepts: { mimeTypes: ["application/pdf"], extensions: [".pdf"] },
+    },
+    {
+      id: "svg",
+      title: { zh: "SVG", en: "SVG" },
+      accepts: { mimeTypes: ["image/svg+xml"], extensions: [".svg"] },
+    },
+    {
+      id: "pdf-viewer",
+      plugin: "office-preview",
+      title: { zh: "文档查看器", en: "Document viewer" },
+      accepts: { mimeTypes: ["application/pdf"], extensions: [".pdf"] },
+    },
+  ] as (Pick<OrgFilePreviewer, "id" | "title" | "accepts"> & {
+    plugin?: string;
+    disabled?: boolean;
+  })[]
+).map((p, position) => ({
   plugin: "file-preview",
   kind: "view",
-  accepts: { extensions: [".docx", ".html"] },
   maxBytes: 10_000_000,
+  disabled: false,
+  ...p,
   position,
 }));
 

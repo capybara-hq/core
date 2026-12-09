@@ -169,6 +169,7 @@ describe("org capability document loads", () => {
               id: "markdown",
               plugin: "reader",
               title: { en: "Markdown", zh: "Markdown" },
+              accepts: { mimeTypes: ["text/markdown"], extensions: ["md"] },
               disabled: false,
             },
           ],
@@ -181,8 +182,9 @@ describe("org capability document loads", () => {
     const browser = stubApi(routes);
     const { calls } = await renderRouteWithCache(path, routes, { me: viewer("member") });
     expect(await screen.findByText("Markdown")).toBeTruthy();
-    // the source names the extension by its display name, not its id (#1725)
-    expect(screen.getByRole("link", { name: "From Reader" }).getAttribute("href")).toBe(
+    // the source names the extension by its display name, not its id (#1725); the name links to it
+    expect(screen.getByText("From Reader")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Markdown" }).getAttribute("href")).toBe(
       "/plugins/extensions/reader",
     );
     expect(screen.queryByRole("switch")).toBeNull();
