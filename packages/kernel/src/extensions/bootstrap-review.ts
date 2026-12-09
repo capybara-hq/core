@@ -792,12 +792,29 @@ export class BootstrapReviewService {
     return { ...base, status, display, reviewHash };
   }
 
-  /** The live grant of the install's approved revision when that is another revision. */
+  /**
+   * A granted revision the install already runs becomes its approved one and stops being its
+   * candidate, as an approval in the admin console does (#1728). A pin not installed yet is
+   * promoted when the start installs it (`promoteInstalled`). The caller holds the install row
+   * lock, then the grant's: the lock order every grant writer keeps.
+   */
+  private async promoteIfRunning(revision: RevisionIdentity): Promise<void> {
+    const running = await this.kdb.db
+      .selectFrom("extension_installs as i")
+      .innerJoin("extension_packages as p", "p.sha256", "i.sha256")
+      .select("i.name")
+      .where("i.name", "=", revision.plugin)
+      .where("i.version", "=", revision.version)
+      .where("p.sha512", "=", revision.sha512)
+      .executeTakeFirst();
+    if (running) await this.grants.promote(revision);
+  }
+
   /**
    * The previous approval a revision's display binds: the live grant of the install's approved
    * revision when that is another revision, else the newest live grant of another revision of the
-   * plugin. Bootstrap pins are granted without being promoted (and installs from before the grant
-   * store have no approved revision), so without the fallback an upgraded pin would review like a
+   * plugin. A bootstrap pin not installed yet is granted without being promoted (and installs from
+   * before the grant store have no approved revision), so without the fallback an upgraded pin would review like a
    * fresh one and match the release's fresh-deployment preseed (plan task 1.3f).
    */
   private async previous(revision: RevisionIdentity): Promise<RevisionGrant | undefined> {
@@ -947,6 +964,7 @@ export class BootstrapReviewService {
           },
         });
         granted.push({ name: e.name, version: e.version, generation: grant.generation });
+        await this.promoteIfRunning(revision);
       }
     }
     // an entry restored here is not also reported as left revoked
@@ -1091,6 +1109,7 @@ export class BootstrapReviewService {
         },
       });
       granted.push({ name: e.name, version: e.version, generation: grant.generation });
+      await this.promoteIfRunning(revision);
     }
     return { hash: review.hash, granted, skipped, reopened };
   }
