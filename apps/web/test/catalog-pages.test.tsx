@@ -119,7 +119,7 @@ type RenderOpts = Parameters<typeof renderRouteWithCache>[2];
 const renderPlugins = (opts: RenderOpts = {}) =>
   renderRouteWithCache("/plugins", lastStubRoutes(), opts);
 const renderDiscovery = (opts: RenderOpts = {}) =>
-  renderRouteWithCache("/marketplace?tab=discover", lastStubRoutes(), opts);
+  renderRouteWithCache("/marketplace", lastStubRoutes(), opts);
 /** `/plugins/<id>` as a first load: the layout prefetches from the latest `stubApi` routes. */
 const renderItem = (opts: RenderOpts = {}) =>
   renderRouteWithCache(`/plugins/${params.current.itemId ?? ""}`, lastStubRoutes(), opts);
@@ -236,6 +236,9 @@ const LONG =
 /** The plugin table's row of `name` (its Package cell's title). */
 const tableRow = (table: HTMLElement, name: string) =>
   within(table).getByText(name, { exact: true }).closest("tr") as HTMLElement;
+/** The card of `name` in a card list (its title). */
+const cardOf = (list: HTMLElement, name: string) =>
+  within(list).getByText(name, { exact: true }).closest("li") as HTMLElement;
 /** The detail's switch of the plugin itself (the Overview's BundleSection). */
 const bundleSwitch = (locale: "zh" | "en", name: string) =>
   screen.findByRole("switch", { name: fill(msgs[locale].plugins.bundle.switchLabel, { name }) });
@@ -259,8 +262,8 @@ const renderDetail = (opts: RenderOpts = {}, tab?: string) => {
 };
 const ON = { pluginInstallId: "i1", version: "1.0.0", upgradeAvailable: null };
 
-describe("/plugins: the org admin's table of plugins", () => {
-  it.each(LOCALES)("org admins: each row's availability and status (%s)", async (locale) => {
+describe("/plugins: the org's plugins as cards (#1766)", () => {
+  it.each(LOCALES)("org admins: each card's availability and status (%s)", async (locale) => {
     const p = msgs[locale].plugins;
     const items = [
       orgItem({ id: "a", name: "off" }),
@@ -283,75 +286,62 @@ describe("/plugins: the org admin's table of plugins", () => {
     stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items }) });
     await renderPlugins({ locale });
     expect(template("ListPage")).not.toBeNull();
-    const table = await screen.findByRole("table", { name: p.title });
+    const list = await screen.findByRole("list", { name: p.title });
     const has = (name: string, text: string) =>
-      expect(within(tableRow(table, name)).getByText(text)).toBeTruthy();
+      expect(cardOf(list, name).textContent).toContain(text);
     has("off", p.state.off);
     has("off", p.availability.choice);
-    // A builtin plugin: on in every org, its switch drawn disabled with why
-    has("builtin", p.availability.builtin);
+    // A builtin plugin: on in every org, always on (said once, by its state)
     has("builtin", p.status.locked);
-    const locked = within(tableRow(table, "builtin")).getByRole("switch", {
-      name: fill(p.status.lockedLabel, { name: "builtin" }),
-    });
-    expect(locked.getAttribute("aria-checked")).toBe("true");
-    expect((locked as HTMLButtonElement).disabled).toBe(true);
     has("everyone", p.availability.all);
     has("everyone", p.status.enabled);
     has("on", p.status.enabled);
     has("offered", p.state.not_offered);
     has("asked", p.state.requested);
-    // Needs configuration only once installed (not installed it is off); it links to the
+    // Needs configuration only once installed (not installed it is off); its Fix goes to the
     // plugin, where its extension page holds the configuration
     has("needs", p.state.off);
-    expect(
-      within(tableRow(table, "broken"))
-        .getByRole("link", { name: p.status.needsConfig })
-        .getAttribute("href"),
-    ).toBe("/plugins/h");
-    // A failed setup links to the detail, where the install shows the error
-    const failed = within(tableRow(table, "failed")).getByRole("link", {
-      name: p.status.setupFailed,
-    });
-    expect(failed.getAttribute("href")).toBe("/plugins/k");
+    has("broken", p.status.needsConfig);
+    const fix = (name: string) =>
+      within(cardOf(list, name)).getByRole("link", { name: p.action.fix }).getAttribute("href");
+    expect(fix("broken")).toBe("/plugins/h");
+    // A failed setup's Fix goes to the detail, where the install shows the error
+    has("failed", p.status.setupFailed);
+    expect(fix("failed")).toBe("/plugins/k");
     has("mine", p.availability.ownUpload);
-    // only the one switch of the builtin row: the actions live on the detail
-    expect(within(table).getAllByRole("switch")).toHaveLength(1);
-    expect(within(table).queryByRole("button", { name: p.action.enable })).toBeNull();
+    // Enable (the retired Imported tab's action) on a plugin offered to the org and still off
+    const enable = (name: string) =>
+      within(cardOf(list, name)).queryByRole("link", { name: p.action.enable });
+    expect(enable("off")?.getAttribute("href")).toBe("/plugins/a/enable");
+    expect(enable("on")).toBeNull();
+    expect(enable("asked")).toBeNull();
+    expect(within(list).queryAllByRole("switch")).toHaveLength(0);
   });
 
-  it("the table loads whole and pages on the client: 20 rows, Next shows the rest and writes the page", async () => {
-    resetNavigation("/plugins");
+  it("the list loads whole: every plugin is a card, with no pager", async () => {
     const items = Array.from({ length: 25 }, (_, i) =>
       orgItem({ id: `p${i + 1}`, name: `plugin-${String(i + 1).padStart(2, "0")}` }),
     );
-    const calls = stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items }) });
+    stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items }) });
     await renderPlugins();
-    const table = await screen.findByRole("table", { name: en.plugins.title });
-    expect(within(table).getByText("plugin-20")).toBeTruthy();
-    expect(within(table).queryByText("plugin-21")).toBeNull();
-    const reads = calls.length;
-    await userEvent.setup().click(screen.getByRole("button", { name: /next/i }));
-    expect(await within(table).findByText("plugin-25")).toBeTruthy();
-    expect(within(table).queryByText("plugin-01")).toBeNull();
-    expect(window.location.search).toBe("?page=2");
-    // no read: the rows were all there
-    expect(calls.length).toBe(reads);
-    window.history.replaceState(null, "", "/");
+    const list = await screen.findByRole("list", { name: en.plugins.title });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(25);
+    expect(screen.queryByRole("button", { name: /next/i })).toBeNull();
   });
 
-  it("a row opens the plugin's detail", async () => {
+  it("a card's name links to the plugin's detail", async () => {
     stubApi({
       [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem({ id: "a", name: "notes" })] }),
     });
     await renderPlugins();
-    const table = await screen.findByRole("table", { name: en.plugins.title });
-    await userEvent.setup().click(within(tableRow(table, "notes")).getByText("notes"));
-    expect(router.push).toHaveBeenCalledWith("/plugins/a");
+    const list = await screen.findByRole("list", { name: en.plugins.title });
+    expect(
+      within(cardOf(list, "notes")).getByRole("link", { name: "notes" }).getAttribute("href"),
+    ).toBe("/plugins/a");
   });
 
   it.each(LOCALES)(
-    "rows needing attention come first: needs configuration and an extension turned off link to the extension page (%s)",
+    "cards needing attention come first: needs configuration and an extension turned off fix on the extension page (%s)",
     async (locale) => {
       const p = msgs[locale].plugins;
       const own = (plugin: string, itemId: string, over: Record<string, unknown>) => ({
@@ -389,21 +379,18 @@ describe("/plugins: the org admin's table of plugins", () => {
           }),
       });
       await renderPlugins({ locale });
-      const table = await screen.findByRole("table", { name: p.title });
-      const rows = within(table).getAllByRole("row");
-      const at = (name: string) => rows.indexOf(tableRow(table, name));
+      const list = await screen.findByRole("list", { name: p.title });
+      const cards = within(list).getAllByRole("listitem");
+      const at = (name: string) => cards.indexOf(cardOf(list, name));
       expect(at("fine")).toBeGreaterThan(at("stopped"));
       expect(at("fine")).toBeGreaterThan(at("unset"));
-      const link = (row: string, name: string) =>
-        within(tableRow(table, row)).getByRole("link", { name }).getAttribute("href");
-      expect(link("stopped", p.status.extensionOff)).toBe("/plugins/extensions/stopped-ext");
-      expect(link("unset", p.status.needsConfig)).toBe("/plugins/extensions/unset-ext");
-      expect(within(tableRow(table, "fine")).getByText(p.status.enabled)).toBeTruthy();
-      // a status link goes to its own place, never through the row's open
-      await userEvent
-        .setup()
-        .click(within(tableRow(table, "unset")).getByText(p.status.needsConfig));
-      expect(router.push).not.toHaveBeenCalledWith("/plugins/c");
+      const fix = (name: string) =>
+        within(cardOf(list, name)).getByRole("link", { name: p.action.fix }).getAttribute("href");
+      expect(within(cardOf(list, "stopped")).getByText(p.status.extensionOff)).toBeTruthy();
+      expect(fix("stopped")).toBe("/plugins/extensions/stopped-ext");
+      expect(within(cardOf(list, "unset")).getByText(p.status.needsConfig)).toBeTruthy();
+      expect(fix("unset")).toBe("/plugins/extensions/unset-ext");
+      expect(within(cardOf(list, "fine")).getByText(p.status.enabled)).toBeTruthy();
     },
   );
 
@@ -411,7 +398,7 @@ describe("/plugins: the org admin's table of plugins", () => {
   it("the page carries no pointer to the organization's Appearance settings", async () => {
     stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem({ id: "a" })] }) });
     await renderPlugins();
-    await screen.findByRole("table", { name: en.plugins.title });
+    await screen.findByRole("list", { name: en.plugins.title });
     expect(
       screen
         .queryAllByRole("link")
@@ -419,7 +406,7 @@ describe("/plugins: the org admin's table of plugins", () => {
     ).toBe(false);
   });
 
-  it("the search filters the rows by name", async () => {
+  it("the search filters the cards by name, and a search with no match can be cleared", async () => {
     stubApi({
       [`GET ${ORG}/catalog`]: () =>
         json(200, {
@@ -427,14 +414,21 @@ describe("/plugins: the org admin's table of plugins", () => {
         }),
     });
     await renderPlugins();
-    const table = await screen.findByRole("table", { name: en.plugins.title });
-    await userEvent.setup().type(screen.getByRole("searchbox", { name: en.plugins.search }), "crm");
-    await waitFor(() => expect(within(table).queryByText("notes")).toBeNull());
-    expect(within(table).getByText("crm")).toBeTruthy();
+    const list = await screen.findByRole("list", { name: en.plugins.title });
+    const user = userEvent.setup();
+    const search = screen.getByRole("searchbox", { name: en.plugins.search });
+    await user.type(search, "crm");
+    await waitFor(() => expect(within(list).queryByText("notes")).toBeNull());
+    expect(within(list).getByText("crm")).toBeTruthy();
+    await user.type(search, "zzz");
+    await user.click(await screen.findByRole("button", { name: en.plugins.clearSearch }));
+    expect(
+      within(await screen.findByRole("list", { name: en.plugins.title })).getByText("notes"),
+    ).toBeTruthy();
   });
 
   it.each(LOCALES)(
-    "Extension inventory: each scoped extension opens its own page (%s)",
+    "Extension inventory: each scoped extension is a card linking to its own page (%s)",
     async (locale) => {
       const p = msgs[locale].orgCapability.extensions;
       const ext = (over: Record<string, unknown>) => ({
@@ -479,15 +473,16 @@ describe("/plugins: the org admin's table of plugins", () => {
           }),
       });
       await renderRouteWithCache("/plugins/extensions", lastStubRoutes(), { locale });
-      const table = await screen.findByRole("table", { name: p.title });
-      expect(within(table).getAllByRole("row")).toHaveLength(5);
+      const list = await screen.findByRole("list", { name: p.title });
+      expect(within(list).getAllByRole("listitem")).toHaveLength(4);
       expect(
-        within(tableRow(table, "vault")).getByText(msgs[locale].extensions.needsConfig),
+        within(cardOf(list, "vault")).getByText(msgs[locale].extensions.needsConfig),
       ).toBeTruthy();
-      expect(within(table).getByText("notes-ext")).toBeTruthy();
-      expect(within(table).getByText("store")).toBeTruthy();
-      await userEvent.setup().click(within(table).getByText("sso", { exact: true }));
-      expect(router.push).toHaveBeenCalledWith("/plugins/extensions/sso");
+      expect(within(list).getByText("notes-ext")).toBeTruthy();
+      expect(within(list).getByText("store")).toBeTruthy();
+      expect(
+        within(cardOf(list, "sso")).getByRole("link", { name: "sso" }).getAttribute("href"),
+      ).toBe("/plugins/extensions/sso");
     },
   );
 
@@ -519,7 +514,7 @@ describe("/plugins: the org admin's table of plugins", () => {
   });
 
   // Workspace nav decision 2026-12-05 (design §6.72): readable on touch, no admin configuration
-  it("on touch an org admin reads the table without upload, status links or the admin sections", async () => {
+  it("on touch an org admin reads the cards without upload, Fix or the admin sections", async () => {
     stubPointer(true);
     const ON = { version: "1.0.0", upgradeAvailable: null };
     stubApi({
@@ -529,14 +524,14 @@ describe("/plugins: the org admin's table of plugins", () => {
         }),
     });
     await renderPlugins();
-    const table = await screen.findByRole("table", { name: en.plugins.title });
-    expect(within(tableRow(table, "broken")).getByText(en.plugins.status.needsConfig)).toBeTruthy();
-    expect(within(table).queryByRole("link", { name: en.plugins.status.needsConfig })).toBeNull();
+    const list = await screen.findByRole("list", { name: en.plugins.title });
+    expect(within(cardOf(list, "broken")).getByText(en.plugins.status.needsConfig)).toBeTruthy();
+    expect(within(list).queryByRole("link", { name: en.plugins.action.fix })).toBeNull();
     expect(screen.queryByRole("button", { name: en.plugins.upload.action })).toBeNull();
     expect(screen.queryByText(en.filePreviewers.title)).toBeNull();
   });
 
-  it("with a fine pointer an org admin has the upload and the status links", async () => {
+  it("with a fine pointer an org admin has the upload and Fix", async () => {
     stubPointer(false);
     const ON = { version: "1.0.0", upgradeAvailable: null };
     stubApi({
@@ -546,15 +541,16 @@ describe("/plugins: the org admin's table of plugins", () => {
         }),
     });
     await renderPlugins();
-    const table = await screen.findByRole("table", { name: en.plugins.title });
-    expect(within(table).getByRole("link", { name: en.plugins.status.needsConfig })).toBeTruthy();
+    const list = await screen.findByRole("list", { name: en.plugins.title });
+    expect(within(list).getByRole("link", { name: en.plugins.action.fix })).toBeTruthy();
     expect(screen.getByRole("button", { name: en.plugins.upload.action })).toBeTruthy();
   });
 
-  it("a member reads the table without upload, the market tab, status links or the admin sections", async () => {
+  it("a member reads the cards without upload, the market tab, actions or the admin sections", async () => {
     const browser = stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem()] }) });
     const { calls } = await renderPlugins({ me: MEMBER });
-    expect(await screen.findByRole("table")).toBeTruthy();
+    const list = await screen.findByRole("list", { name: en.plugins.title });
+    expect(within(list).queryByRole("link", { name: en.plugins.action.enable })).toBeNull();
     expect(screen.queryByRole("tab")).toBeNull();
     expect(screen.queryByRole("button", { name: en.plugins.upload.action })).toBeNull();
     const nav = document.querySelector('[data-part="settings-nav"]') as HTMLElement;
@@ -568,14 +564,15 @@ describe("/plugins: the org admin's table of plugins", () => {
     expect([...calls, ...browser].filter(admin)).toEqual([]);
   });
 
-  it("a member's row opens the plugin's page, which members read (spec §1 \"Members\")", async () => {
+  it("a member's card links to the plugin's page, which members read (spec §1 \"Members\")", async () => {
     stubApi({
       [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem({ id: "a", name: "notes" })] }),
     });
     await renderPlugins({ me: MEMBER });
-    const table = await screen.findByRole("table", { name: en.plugins.title });
-    await userEvent.setup().click(within(tableRow(table, "notes")).getByText("notes"));
-    expect(router.push).toHaveBeenCalledWith("/plugins/a");
+    const list = await screen.findByRole("list", { name: en.plugins.title });
+    expect(
+      within(cardOf(list, "notes")).getByRole("link", { name: "notes" }).getAttribute("href"),
+    ).toBe("/plugins/a");
   });
 
   it.each([
@@ -6096,7 +6093,7 @@ describe("/plugins and /plugins/[itemId] render on the server (web-SSR spec §6)
   it("/plugins: a first render from the hydrated cache makes no browser read; it is a setup step", async () => {
     const browser = expectNoFirstPaintFetch();
     await renderRouteWithCache("/plugins", routes, { readiness: NOT_READY });
-    expect(within(screen.getByRole("table", { name: en.plugins.title })).getByText("pdf-tools"));
+    expect(within(screen.getByRole("list", { name: en.plugins.title })).getByText("pdf-tools"));
     await settle();
     expect(browser).toEqual([]);
     expect(router.replace).not.toHaveBeenCalled();
@@ -6945,8 +6942,8 @@ const cardName = (name: string) =>
     (e) => e.textContent === name,
   ) ?? null;
 
-describe("/plugins: rows without a configure action, market source filter", () => {
-  it("a plugin whose extension needs configuration has no configure button in its row, only its status linking to its extension page", async () => {
+describe("/plugins: cards without a configure action, market source filter", () => {
+  it("a plugin whose extension needs configuration has no configure button on its card, only Fix linking to its extension page", async () => {
     const p = en.plugins;
     const ext = (itemId: string, name: string) => ({
       plugin: name,
@@ -6996,14 +6993,19 @@ describe("/plugins: rows without a configure action, market source filter", () =
         json(200, { extensions: [ext("i", "cfg-on"), ext("g", "needs")] }),
     });
     await renderPlugins({ locale: "en" });
-    const table = await screen.findByRole("table", { name: p.title });
-    for (const name of ["cfg-on", "needs"] as const) {
-      const row = tableRow(table, name);
-      expect(within(row).queryAllByRole("button")).toEqual([]);
-      // the one link is the status: needs configuration, on the extension's page
-      const links = within(row).getAllByRole("link");
+    const list = await screen.findByRole("list", { name: p.title });
+    for (const [name, id] of [
+      ["cfg-on", "i"],
+      ["needs", "g"],
+    ] as const) {
+      const card = cardOf(list, name);
+      expect(within(card).queryAllByRole("button")).toEqual([]);
+      expect(within(card).getByText(p.status.needsConfig)).toBeTruthy();
+      // the name opens the plugin; the one action is Fix, on the extension's page
+      const links = within(card).getAllByRole("link");
       expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
-        [p.status.needsConfig, `/plugins/extensions/${name}`],
+        [name, `/plugins/${id}`],
+        [p.action.fix, `/plugins/extensions/${name}`],
       ]);
     }
   });

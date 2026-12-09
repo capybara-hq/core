@@ -126,7 +126,7 @@ The sidebar has workspace, admin and setup contexts. The workspace starts at 新
 
 | Frame | Template | Use |
 |---|---|---|
-| Object list | `ListPage` with `variant="objects"`: `ObjectRow` children inside one `ObjectList` (mark, name + chips, description, mono meta, state, one action, row menu) | Things a person picks and opens: agents, skills, connectors, evals, admin catalog, marketplace entries (the org and platform 插件 surfaces are record lists) |
+| Object list | `ListPage` with `variant="objects"`: `ObjectRow` children inside one `ObjectList` (mark, name + chips, description, mono meta, state, one action, row menu) | Things a person picks and opens: agents, skills, connectors, evals, admin catalog (the platform 插件 surface is a record list; the org 市场, 插件 and 扩展 are card lists, #1766) |
 | Card list | `ListPage` with `variant="cards"`: `ObjectCard` children in one `CardGrid` on the page ground (avatar or icon, name as the one stretched link, two-line description, meta line, one dense primary, ⋯; roving focus by row; spec §6.34) | Things a person picks by look and starts from: the workspace 智能体 page's 智能体 / 模板 tabs, the admin 智能体 / 模板 tab's template list (ruling P4-15), the org 渠道 page (maintainer decision 2026-11-08: plugin icon, name, platform, agent · unbound mode, state) and, with the same `ChannelCard`, the agent page's 渠道 section (a `CardGrid` under its own heading on the SettingsPage ground, no section card) |
 | Record list | `ListPage` with `variant="records"` (default): a `DataTable` | Tabular records: members, accounts, orgs, trajectories |
 | Detail / form | `DetailPage` (Content + Inspector, `PageTabs`) / `FormPage` / `WizardPage` | One object; create or edit; multi-step setup |

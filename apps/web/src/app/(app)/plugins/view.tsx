@@ -1,15 +1,6 @@
 "use client";
 
-import {
-  CellTitle,
-  type Column,
-  DataTable,
-  DesktopOnly,
-  initialOf,
-  ListPage,
-  Text,
-  versionLabel,
-} from "@capybara-hq/design";
+import { ListPage, ObjectCard, versionLabel } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
@@ -18,12 +9,11 @@ import { NoAccess } from "../../../components/NoAccess";
 import { OrgPluginUploadDialog } from "../../../components/OrgPluginUploadDialog";
 import { useOrgCapabilityNav } from "../../../components/org-capabilities/navigation";
 import { useComponentsLabel } from "../../../components/PluginsHead";
-import { PluginStatusText, usePluginStatus } from "../../../components/plugins/PluginStatus";
+import { usePluginStatus } from "../../../components/plugins/PluginStatus";
 import { navLevelOf } from "../../../components/shell/nav";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
 import { useRouter } from "../../../i18n/navigation";
-import { displayNameOf, type OrgCatalogItem, ownedBy } from "../../../lib/catalog";
-import { useClientPaging } from "../../../lib/client-paging";
+import { descriptionOf, displayNameOf, type OrgCatalogItem, ownedBy } from "../../../lib/catalog";
 import { matchesSearch } from "../../../lib/extension-capabilities";
 import type { OrgExtension } from "../../../lib/extensions";
 import { useHashItem } from "../../../lib/hash-item";
@@ -58,7 +48,6 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
   const eq = orgExtensionsQuery(orgId);
   const extensions = useQuery({ ...eq, retryOnMount: retryOnMountOf(eq.queryKey) });
   useExtensionHashRedirect(extensions.data?.extensions);
-  const columns = useColumnHeaders();
   if (list.kind === "notFound") return <NotFound />;
   if (list.kind === "error") return <ErrorFrame reset={list.retry} />;
   const items = list.kind === "ready" ? list.data.items : [];
@@ -83,13 +72,7 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
     search: { label: t("search"), value: search, onChange: setSearch },
   };
   if (list.kind === "loading")
-    return (
-      <ListPage
-        header={header}
-        sectionNav={sectionNav}
-        loading={{ table: { label: t("title"), columns } }}
-      />
-    );
+    return <ListPage header={header} sectionNav={sectionNav} variant="cards" loading />;
   const upload = manage && uploading && (
     <OrgPluginUploadDialog
       orgId={orgId}
@@ -113,16 +96,6 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
       {upload}
     </>
   );
-}
-
-/** The plugin table's column headers (the loading shape draws the same ones). */
-function useColumnHeaders(): Column<never>[] {
-  const t = useTranslations("plugins.columns");
-  return [
-    { key: "package", header: t("package"), width: 320, cell: () => null },
-    { key: "availability", header: t("availability"), cell: () => null },
-    { key: "status", header: t("status"), cell: () => null },
-  ];
 }
 
 /**
@@ -160,19 +133,15 @@ function PluginList({
   clearSearch(): void;
 }) {
   const t = useTranslations("plugins");
-  const tc = useTranslations("plugins.columns");
   const locale = useLocale();
-  const router = useRouter();
   const componentsLabel = useComponentsLabel();
   const query = search.trim();
   const availability = (i: OrgCatalogItem) =>
-    i.builtin
-      ? t("availability.builtin")
-      : ownedBy(i, orgId)
-        ? t("availability.ownUpload")
-        : i.scope === "all"
-          ? t("availability.all")
-          : t("availability.choice");
+    ownedBy(i, orgId)
+      ? t("availability.ownUpload")
+      : i.scope === "all"
+        ? t("availability.all")
+        : t("availability.choice");
   const statusOf = usePluginStatus();
   // The plugin's own extension (the one it ships as its canonical source), by item
   const own = new Map(
@@ -189,67 +158,67 @@ function PluginList({
     .map((i, at) => ({ i, at, rank: status(i).rank === 0 ? 0 : 1 }))
     .sort((a, b) => a.rank - b.rank || a.at - b.at)
     .map((r) => r.i);
-  // loads whole and pages on the client; a search goes back to page 1
-  const paged = useClientPaging(shown, { resetKey: query });
-  const columns: Column<OrgCatalogItem>[] = [
-    {
-      key: "package",
-      header: tc("package"),
-      width: 320,
-      cell: (i) => {
+  /**
+   * The card's one action for an org admin (#1766): where a status that needs them is fixed, else
+   * Enable for a plugin offered to the org and still off (the retired Imported tab's action).
+   */
+  const primaryOf = (i: OrgCatalogItem, href: string) => {
+    if (!manage) return undefined;
+    const s = status(i);
+    if (s.href !== undefined) return { label: t("action.fix"), href: s.href, desktopOnly: true };
+    return i.state === "off" && i.switchable && i.request === null
+      ? { label: t("action.enable"), href: `${href}/enable`, desktopOnly: true }
+      : undefined;
+  };
+  return (
+    <ListPage
+      header={header}
+      sectionNav={sectionNav}
+      variant="cards"
+      listLabel={t("title")}
+      {...(items.length === 0
+        ? { empty: { text: t("empty") } }
+        : shown.length === 0
+          ? {
+              empty: {
+                text: t("noResults", { query }),
+                action: { label: t("clearSearch"), variant: "default", onSelect: clearSearch },
+              },
+            }
+          : {})}
+    >
+      {shown.map((i) => {
         const name = displayNameOf(i, locale);
+        // a member opens it too: the plugin page is read-only for members (spec §1 "Members")
+        const href = `/plugins/${encodeURIComponent(i.id)}`;
         const upgrade = i.installed?.upgradeAvailable ?? null;
+        const s = status(i);
+        const primary = primaryOf(i, href);
         return (
-          <CellTitle
+          <ObjectCard
+            key={i.id}
             title={name}
-            initial={initialOf(name)}
-            image={i.icon ?? null}
-            description={[
+            href={href}
+            avatar={{ image: i.icon ?? null }}
+            description={descriptionOf(i, locale)}
+            meta={[
+              // a builtin plugin's state already reads built in
+              ...(i.builtin ? [] : [availability(i)]),
               componentsLabel(i.componentCounts),
-              ...(upgrade !== null ? [t("chips.upgrade", { version: versionLabel(upgrade) })] : []),
-            ].join(" · ")}
+              ...(upgrade !== null
+                ? [
+                    {
+                      label: t("chips.upgrade", { version: versionLabel(upgrade) }),
+                      tone: "warn" as const,
+                    },
+                  ]
+                : []),
+            ].filter((part) => part !== "")}
+            state={{ label: s.label, tone: s.tone }}
+            {...(primary !== undefined ? { primary } : {})}
           />
         );
-      },
-    },
-    { key: "availability", header: tc("availability"), cell: availability },
-    {
-      key: "status",
-      header: tc("status"),
-      // its links (setup failed, needs configuration, extension off) go to their own place
-      interactive: true,
-      cell: (i) => {
-        const s = status(i);
-        // a member reads the state; its links lead to the admins' pages (desktop only, design
-        // §6.72: a touch device reads the state as a member does)
-        const plain = <Text tone={s.tone}>{s.label}</Text>;
-        return manage ? (
-          <DesktopOnly fallback={plain}>
-            <PluginStatusText status={s} name={displayNameOf(i, locale)} />
-          </DesktopOnly>
-        ) : (
-          plain
-        );
-      },
-    },
-  ];
-  return (
-    <ListPage header={header} sectionNav={sectionNav}>
-      <DataTable<OrgCatalogItem>
-        label={t("title")}
-        columns={columns}
-        rows={paged.rows}
-        paging={paged.paging}
-        rowKey={(i) => i.id}
-        rowLabel={(i) => displayNameOf(i, locale)}
-        rowHeight="roomy"
-        // a member opens it too: the plugin page is read-only for members (spec §1 "Members")
-        onOpen={(i: OrgCatalogItem) => router.push(`/plugins/${encodeURIComponent(i.id)}`)}
-        empty={{ title: t("empty") }}
-        {...(query !== "" && items.length > 0
-          ? { noResults: { description: t("noResults", { query }), onClear: clearSearch } }
-          : {})}
-      />
+      })}
     </ListPage>
   );
 }

@@ -113,12 +113,14 @@ describe("plugin icons (maintainer decision 2026-11-08)", () => {
       locale: "en",
       me: as("admin", false),
     });
-    const row = await screen.findByRole("row", { name: /keyed-ai/ });
-    const img = row.querySelector('img[data-part="mark-image"]');
+    const card = (await screen.findByText("keyed-ai", { exact: true })).closest(
+      "li",
+    ) as HTMLElement;
+    const img = card.querySelector('img[data-part="mark-image"]');
     expect(img?.getAttribute("src")).toBe(icon);
     expect(img?.getAttribute("alt")).toBe("");
-    const plain = screen.getByRole("row", { name: /plain-ext/ });
-    expect(plain.querySelector(".cb-cell-initial")?.textContent).toBe("P");
+    const plain = screen.getByText("plain-ext", { exact: true }).closest("li") as HTMLElement;
+    expect(plain.querySelector('img[data-part="mark-image"]')).toBeNull();
   });
 
   it("the extension's page draws the icon on its nameplate", async () => {

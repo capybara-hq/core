@@ -1,5 +1,6 @@
-/* DataTable (spec §6.6): dense throughout; the table sits on the panel ground, square, no border;
-   row dividers in line-soft. Toolbar and pagination sit outside the panel on the page ground. */
+/* DataTable (spec §6.6): dense throughout; the table itself is square with no border, row
+   dividers in line-soft. On the page ground (framed) the table and its pager stand in one card
+   (the card-and-table form); the toolbar and bulk bar sit above it on the page ground. */
 .cb-table {
   --cb-table-ground: var(--cb-panel);
   display: flex;
@@ -66,6 +67,28 @@
 }
 .cb-table-bulk-spacer {
   flex: 1;
+}
+
+/* The table and its pager. Inside a box it is a plain column; framed, from 600 up, it is the
+   card: the panel ground, the line-card hairline and radius md (the Card's look, spec §2.5), the
+   table running to its edges and the pager inset by the cells' space.3 so it lines up with the
+   columns. Below 600 the rows draw their own grouped or stacked form. */
+.cb-table-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cb-space-3);
+  min-width: 0;
+}
+@media (min-width: 600px) {
+  .cb-table[data-framed="true"] > .cb-table-box {
+    overflow: clip;
+    border: 1px solid var(--cb-line-card);
+    border-radius: var(--cb-radius-md);
+    background: var(--cb-panel);
+  }
+  .cb-table[data-framed="true"] > .cb-table-box .cb-pagination {
+    padding: 0 var(--cb-space-3) var(--cb-space-3);
+  }
 }
 
 .cb-table-panel {

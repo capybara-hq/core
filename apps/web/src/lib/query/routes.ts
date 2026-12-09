@@ -37,7 +37,7 @@ import type { OrgExtension } from "../extensions";
 import { filesUrlOf, libraryFilterOf } from "../files-url";
 import type { InboxItem } from "../inbox";
 import { INVITES_PREFIX, MEMBER_BLANK, myRole, type OrgRole, roleAtLeast } from "../members";
-import { parseMembersTab, parseOrgMarketplaceTab } from "../org-capability-tabs";
+import { parseMembersTab } from "../org-capability-tabs";
 import { canEditAgent } from "../org-settings";
 import { NO_FILTERS, pagedArgsOf, pagedUrlOf } from "../paged-url";
 import { targetApprovalScope } from "../permission-review";
@@ -1506,12 +1506,8 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/marketplace",
-    queries: ({ orgId, me, search }) =>
-      !canReadOrgSurface(me, orgId, "admin")
-        ? []
-        : parseOrgMarketplaceTab(search.get("tab")) === "discover"
-          ? [q(orgMarketplaceEntriesQuery(orgId, "", ""))]
-          : [q(orgCatalogQuery(orgId))],
+    queries: ({ orgId, me }) =>
+      canReadOrgSurface(me, orgId, "admin") ? [q(orgMarketplaceEntriesQuery(orgId, "", ""))] : [],
   },
   {
     pattern: "/plugins",

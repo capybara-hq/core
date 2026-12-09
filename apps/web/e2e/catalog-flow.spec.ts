@@ -34,9 +34,9 @@ async function importEntry(page: Page, pkg: string): Promise<void> {
   await expect(page.locator('[data-template="WizardPage"]')).toBeVisible();
 }
 
-/** A row of the org's Plugins table (a DataTable; a row opens the plugin's detail). */
+/** A card of the org's Plugins list (an ObjectCard; its name links to the plugin's detail). */
 const pluginRow = (page: Page, name: string) =>
-  page.getByRole("table", { name: P.title, exact: true }).getByRole("row").filter({
+  page.getByRole("list", { name: P.title, exact: true }).getByRole("listitem").filter({
     hasText: name,
   });
 
@@ -164,7 +164,7 @@ test("catalog: refresh the official marketplace -> import a dependency plugin wi
     )
     .toBe(200);
 
-  // 6. The org's Plugins table: crm is off and brings a connector template; its detail's
+  // 6. The org's Plugins cards: crm is off and brings a connector template; its detail's
   //    Overview switch goes to its review page
   await page.goto("/plugins");
   const appRow = pluginRow(page, "CRM 套件");
@@ -316,8 +316,8 @@ test("git marketplace: add a repository in the admin console -> refresh -> insta
   // 2. Install notes 1.0.0 and turn it on in the org (a skills-only plugin: no input)
   await importNotes(page, "1.0.0", { latest: false });
   await page.goto("/plugins");
-  // The plugin's display name (plugin.json displayName) names the row, the switch and the toasts;
-  // a row opens the detail, whose Overview switch turns it on (no input: switched at once)
+  // The plugin's display name (plugin.json displayName) names the card, the switch and the toasts;
+  // the card opens the detail, whose Overview switch turns it on (no input: switched at once)
   const row = pluginRow(page, "笔记");
   await row.getByText("笔记", { exact: true }).click();
   await expect(page).toHaveURL(/\/plugins\/[0-9a-f-]{36}$/);

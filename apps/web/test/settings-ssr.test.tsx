@@ -519,7 +519,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       ...ROUTES,
       [`GET ${O}/extensions`]: () => json(200, { extensions: [EXTENSION] }),
     });
-    expect(screen.getByRole("row", { name: /Todo/ })).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Todo/ })).toBeTruthy();
     await settle();
     expect(browser).toEqual([]);
   });

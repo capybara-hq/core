@@ -614,74 +614,82 @@ export function DataTable<T>({
         </div>
       ) : null}
       {narrowBar}
-      <div
-        className="cb-table-panel"
-        data-part="table"
-        data-page-loading={pageLoading && kind === null ? "true" : undefined}
-        aria-busy={kind === "loading" || more.loadingMore === true || undefined}
-      >
-        {pageLoading && kind === null ? (
-          <span className="cb-table-loading-bar" data-part="table-loading-bar" aria-hidden="true" />
-        ) : null}
-        {kind ? (
-          <>
-            {/* The header only, drawn above every empty state (spec §6.6); hidden from
+      {/* The table and its pager are one box: framed (on the page ground), a card holding both
+          (spec §6.6 "Card and table"); unframed, a plain column in the box around it. */}
+      <div className="cb-table-box" data-part="table-box">
+        <div
+          className="cb-table-panel"
+          data-part="table"
+          data-page-loading={pageLoading && kind === null ? "true" : undefined}
+          aria-busy={kind === "loading" || more.loadingMore === true || undefined}
+        >
+          {pageLoading && kind === null ? (
+            <span
+              className="cb-table-loading-bar"
+              data-part="table-loading-bar"
+              aria-hidden="true"
+            />
+          ) : null}
+          {kind ? (
+            <>
+              {/* The header only, drawn above every empty state (spec §6.6); hidden from
                   assistive tech, the state below carries the meaning. */}
-            <table className="cb-table-el" aria-hidden="true">
-              {head}
-            </table>
-            <EmptyArea<T>
-              kind={kind}
-              error={
-                pageError && state !== "error"
-                  ? {
-                      code: pageError.code ?? "",
-                      ...(pageError.requestId ? { requestId: pageError.requestId } : {}),
-                      onRetry: pageError.retry,
-                    }
-                  : error
-              }
-              empty={empty}
-              noResults={noResults}
-            />
-          </>
-        ) : (
-          <>
-            {tableArea}
-            {mapped ? null : (
-              // The stacked rows below 600 keep the table's DOM: the end follows it in the panel.
-              <ListEnd
-                as="div"
-                more={more}
-                skeleton={
-                  <div className="cb-table-skel-row" data-end="skeleton" aria-hidden="true">
-                    <span className="cb-table-skel" data-part="skeleton-bar" data-width={52} />
-                  </div>
+              <table className="cb-table-el" aria-hidden="true">
+                {head}
+              </table>
+              <EmptyArea<T>
+                kind={kind}
+                error={
+                  pageError && state !== "error"
+                    ? {
+                        code: pageError.code ?? "",
+                        ...(pageError.requestId ? { requestId: pageError.requestId } : {}),
+                        onRetry: pageError.retry,
+                      }
+                    : error
                 }
+                empty={empty}
+                noResults={noResults}
               />
-            )}
-          </>
-        )}
+            </>
+          ) : (
+            <>
+              {tableArea}
+              {mapped ? null : (
+                // The stacked rows below 600 keep the table's DOM: the end follows it in the panel.
+                <ListEnd
+                  as="div"
+                  more={more}
+                  skeleton={
+                    <div className="cb-table-skel-row" data-end="skeleton" aria-hidden="true">
+                      <span className="cb-table-skel" data-part="skeleton-bar" data-width={52} />
+                    </div>
+                  }
+                />
+              )}
+            </>
+          )}
+        </div>
+        {pagination ? <Pagination {...pagination} /> : null}
+        {paging && (kind === null || pageError !== null) && pagingNeeded(paging) ? (
+          // From 600 the pages (under a failed page too, to step back); below 600 the end above.
+          <ClassForms
+            compact={null}
+            wide={
+              <Pagination
+                page={paging.page}
+                pageSize={paging.size}
+                total={paging.total}
+                totalCapped={paging.totalCapped}
+                hasNext={paging.hasNext}
+                pageSizes={paging.sizes ?? PAGE_SIZES}
+                onPage={paging.onPage}
+                onPageSize={paging.onSize}
+              />
+            }
+          />
+        ) : null}
       </div>
-      {pagination ? <Pagination {...pagination} /> : null}
-      {paging && (kind === null || pageError !== null) && pagingNeeded(paging) ? (
-        // From 600 the pages (under a failed page too, to step back); below 600 the end above.
-        <ClassForms
-          compact={null}
-          wide={
-            <Pagination
-              page={paging.page}
-              pageSize={paging.size}
-              total={paging.total}
-              totalCapped={paging.totalCapped}
-              hasNext={paging.hasNext}
-              pageSizes={paging.sizes ?? PAGE_SIZES}
-              onPage={paging.onPage}
-              onPageSize={paging.onSize}
-            />
-          }
-        />
-      ) : null}
       {rowMenu && (mappedCompact || sheetRow !== undefined) ? (
         // Mounted while its row is chosen, so leaving compact with a sheet up does not drop it.
         <ActionSheet

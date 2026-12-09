@@ -2,20 +2,8 @@
   "orgCapability": {
     "market": {
       "title": "Marketplace",
-      "description": "Browse packages the platform has imported and made available to this organization.",
-      "discoverDescription": "Find packages from external marketplaces and request that a super admin import them.",
-      "imported": "Imported packages",
-      "discover": "Discover",
-      "enable": "Enable",
-      "empty": "There are no imported packages available here.",
-      "discoveryUnavailable": "The platform has turned off external marketplace browsing.",
-      "state": {
-        "on": "On",
-        "off": "Off",
-        "needs_config": "Needs configuration",
-        "unavailable": "Unavailable",
-        "not_offered": "Outside your organization’s scope"
-      }
+      "description": "Find packages from external marketplaces and request that a super admin import them.",
+      "discoveryUnavailable": "The platform has turned off external marketplace browsing."
     },
     "extensions": {
       "title": "Extensions",
@@ -34,7 +22,8 @@
       "status": "Status",
       "search": "Search extensions",
       "empty": "No scoped extensions",
-      "noMatches": "No extensions match these filters."
+      "noMatches": "No extensions match these filters.",
+      "clearFilters": "Clear filters"
     },
     "webTools": {
       "description": "Choose the providers your organization uses for web search and reading.",
@@ -7440,7 +7429,8 @@
       "request": "Request",
       "requestEnable": "Ask to turn on",
       "requestImport": "Request install",
-      "delete": "Delete"
+      "delete": "Delete",
+      "fix": "Fix"
     },
     "chips": {
       "upgrade": "Update {version}",
@@ -7611,7 +7601,8 @@
       "required": "Required by the deployment: always on in every organization.",
       "stopped": "Stopped in this organization. The plugin stays installed and settings are kept.",
       "openPlugin": "Open the plugin to turn it on or request it"
-    }
+    },
+    "clearSearch": "Clear search"
   },
   "adminItems": {
     "tabs": {

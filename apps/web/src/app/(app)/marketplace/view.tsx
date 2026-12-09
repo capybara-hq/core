@@ -12,112 +12,55 @@ import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { useCatalogErrorLines } from "../../../components/CatalogParts";
-import { ErrorFrame } from "../../../components/ErrorFrame";
 import { NoAccess } from "../../../components/NoAccess";
 import { useOrgCapabilityNav } from "../../../components/org-capabilities/navigation";
 import { usePagePath } from "../../../components/shell/path";
 import { issueLines } from "../../../lib/api";
 import {
-  descriptionOf,
   displayNameOf,
   entryDeprecated,
   groupMarketplaceEntries,
   type MarketplaceEntry,
   type MarketplacePlugin,
-  ownedBy,
   requestMarketplaceEntry,
 } from "../../../lib/catalog";
-import { parseOrgMarketplaceTab } from "../../../lib/org-capability-tabs";
-import { orgCatalogQuery, orgMarketplaceEntriesQuery } from "../../../lib/query/catalog";
+import { orgMarketplaceEntriesQuery } from "../../../lib/query/catalog";
 import { retryOnMountOf } from "../../../lib/query/client";
 import { useAppMutation } from "../../../lib/query/mutation";
-import { usePageQuery } from "../../../lib/query/page-query";
 import { useWorkspace } from "../../../lib/query/workspace";
-import { useUrlTab } from "../../../lib/url-tab";
 import { useErrorMessage } from "../../../lib/use-error-message";
 
-type Tab = ReturnType<typeof parseOrgMarketplaceTab>;
 type Header = Parameters<typeof ListPage>[0]["header"];
 type Sections = NonNullable<Parameters<typeof ListPage>[0]["sectionNav"]>;
 
-export default function MarketplaceView({ initial }: { initial: Tab }) {
+/**
+ * The org marketplace (org admins): the marketplaces' plugins as cards, each with its state
+ * (installed, requested). The plugins the org already has are on the Plugins page; the former
+ * Imported tab repeated them (#1766).
+ */
+export default function MarketplaceView() {
   const ws = useWorkspace({ min: "admin" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <Marketplace orgId={ws.orgId} initial={initial} />;
+  return <Marketplace orgId={ws.orgId} />;
 }
 
-function Marketplace({ orgId, initial }: { orgId: string; initial: Tab }) {
+function Marketplace({ orgId }: { orgId: string }) {
   const t = useTranslations("orgCapability.market");
   const path = usePagePath("org");
   const nav = useOrgCapabilityNav();
-  const [tab, selectTab] = useUrlTab(initial, parseOrgMarketplaceTab, "imported");
   const header: Header = {
     title: t("title"),
     path: [...path, { label: t("title") }],
-    description: t(tab === "imported" ? "description" : "discoverDescription"),
-    tabs: (["imported", "discover"] as const).map((id) => ({
-      id,
-      label: t(id),
-      onSelect: () => selectTab(id),
-    })),
-    activeTab: tab,
+    description: t("description"),
   };
-  const sectionNav = { nav, active: "marketplace" };
-  return tab === "imported" ? (
-    <ImportedPackages key={orgId} orgId={orgId} header={header} sectionNav={sectionNav} />
-  ) : (
-    <DiscoverPackages key={orgId} orgId={orgId} header={header} sectionNav={sectionNav} />
-  );
-}
-
-function ImportedPackages({
-  orgId,
-  header,
-  sectionNav,
-}: {
-  orgId: string;
-  header: Header;
-  sectionNav: Sections;
-}) {
-  const t = useTranslations("orgCapability.market");
-  const locale = useLocale();
-  const read = usePageQuery(orgCatalogQuery(orgId));
-  if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
-  const items =
-    read.kind === "ready"
-      ? read.data.items.filter(
-          (item) => !item.builtin && !ownedBy(item, orgId) && item.state !== "not_offered",
-        )
-      : [];
   return (
-    <ListPage
+    <DiscoverPackages
+      key={orgId}
+      orgId={orgId}
       header={header}
-      sectionNav={sectionNav}
-      variant="cards"
-      listLabel={t("imported")}
-      {...(read.kind === "loading" ? { loading: true as const } : {})}
-      {...(read.kind !== "loading" && items.length === 0 ? { empty: { text: t("empty") } } : {})}
-    >
-      {items.map((item) => {
-        const href = `/plugins/${encodeURIComponent(item.id)}`;
-        return (
-          <ObjectCard
-            key={item.id}
-            title={displayNameOf(item, locale)}
-            href={href}
-            avatar={{ image: item.icon ?? null }}
-            description={descriptionOf(item, locale)}
-            state={{ label: t(`state.${item.state}`), tone: item.state === "on" ? "ok" : "muted" }}
-            {...(item.state === "off" && item.switchable
-              ? {
-                  primary: { label: t("enable"), href: `${href}/enable`, desktopOnly: true },
-                }
-              : {})}
-          />
-        );
-      })}
-    </ListPage>
+      sectionNav={{ nav, active: "marketplace" }}
+    />
   );
 }
 
