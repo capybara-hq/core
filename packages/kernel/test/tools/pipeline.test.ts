@@ -966,13 +966,17 @@ describe("ToolPipeline.runStep", () => {
     expect(resultsOf(evs)[2]?.content).toMatch(/not found or expired/);
   });
 
+  const RELOADED =
+    "Tool plugin__probe__echo was updated while this call was being prepared; call it again.";
+  const REVOKED =
+    "Tool plugin__probe__echo may no longer run without approval: the platform revoked that permission. Call it again to ask for approval.";
   it.each([
-    { phase: "the pre-execute hook", change: "replacement" },
-    { phase: "effective config read", change: "replacement" },
-    { phase: "effective config read", change: "revocation" },
+    { phase: "the pre-execute hook", change: "replacement", text: RELOADED },
+    { phase: "effective config read", change: "replacement", text: RELOADED },
+    { phase: "effective config read", change: "revocation", text: REVOKED },
   ])(
-    "returns unavailable on $change during $phase after a silent decision",
-    async ({ phase, change }) => {
+    "refuses a silent call on $change during $phase, saying why",
+    async ({ phase, change, text }) => {
       const spec = { ...pluginSpec("echo", ECHO_SCHEMA), defaultPolicy: "allow" as const };
       const oldHandler = vi.fn(async () => ({ content: [] }));
       const replacementHandler = vi.fn(async () => ({ content: [] }));
@@ -986,6 +990,7 @@ describe("ToolPipeline.runStep", () => {
         silent: () => granted,
         confirmSilent: async () => granted,
         isCurrent: (generation: number) => current.generation === generation,
+        silentRefusal: () => (granted ? ("unconfirmed" as const) : ("revoked" as const)),
       };
       const replacement = {
         ...oldRevision,
@@ -994,6 +999,7 @@ describe("ToolPipeline.runStep", () => {
         generation: 2,
         silent: () => false,
         confirmSilent: async () => false,
+        silentRefusal: () => "unconfirmed" as const,
       };
       let current = oldRevision;
       const registry = new ToolRegistry(
@@ -1026,6 +1032,7 @@ describe("ToolPipeline.runStep", () => {
         forAgent: registry.forAgent.bind(registry),
         findEnabledConnector: registry.findEnabledConnector.bind(registry),
         handler: registry.handler.bind(registry),
+        silentRefusal: registry.silentRefusal.bind(registry),
       }).runStep(ctx);
       const events = await eventsOf(db, seed.conversationId);
 
@@ -1037,7 +1044,7 @@ describe("ToolPipeline.runStep", () => {
         expect.objectContaining({
           callId: "c1",
           isError: true,
-          content: "Tool plugin__probe__echo is no longer available.",
+          content: text,
         }),
       ]);
       const { tools } = await registry.forAgent(seed.orgId, { ...agent, source: "web" });
@@ -1046,6 +1053,70 @@ describe("ToolPipeline.runStep", () => {
       ]);
     },
   );
+
+  it.each([
+    // the lease stays confirmed: dispatch takes the synchronous path, no second confirmation
+    { lease: "still confirmed", confirmedAtDispatch: true, reconfirms: true, runs: true },
+    // another grant change advanced the epoch after the decision: confirmed again, then run
+    { lease: "unconfirmed at dispatch", confirmedAtDispatch: false, reconfirms: true, runs: true },
+    // it cannot be confirmed now: refused, with a retry hint (fail closed)
+    { lease: "unconfirmable", confirmedAtDispatch: false, reconfirms: false, runs: false },
+  ])("a silent call whose lease is $lease", async ({ confirmedAtDispatch, reconfirms, runs }) => {
+    const spec = { ...pluginSpec("echo", ECHO_SCHEMA), defaultPolicy: "allow" as const };
+    const handler = vi.fn(async () => ({ content: [{ type: "text" as const, text: "ran" }] }));
+    let confirmed = true;
+    const confirmSilent = vi.fn(async () => {
+      // the policy decision confirms; a later confirmation succeeds only when it can
+      if (confirmSilent.mock.calls.length > 1) confirmed = reconfirms;
+      return confirmSilent.mock.calls.length === 1 || reconfirms;
+    });
+    const tool = {
+      plugin: "probe",
+      spec,
+      handler,
+      inflight: new InflightTracker("probe"),
+      generation: 1,
+      silent: () => confirmed,
+      confirmSilent,
+      isCurrent: () => true,
+      silentRefusal: () => "unconfirmed" as const,
+    };
+    const registry = new ToolRegistry(
+      noRowsDb(),
+      { tools: () => [tool], enabledPlugins: async () => new Set(["probe"]) },
+      { list: () => [] },
+      { list: () => [] },
+      { get: async () => ({ ok: true, config: {}, source: "platform" }) },
+      { offKeys: async () => new Set() },
+      { orgInputs: async () => new Map() },
+    );
+    // the epoch moves after the policy decision (its confirmation) and before dispatch
+    effective = {
+      get: async () => {
+        if (!confirmedAtDispatch) confirmed = false;
+        return { ok: true, config: {}, source: "platform" };
+      },
+    };
+    await assistant([{ id: "c1", name: "plugin__probe__echo", input: { text: "hi" } }]);
+    await pipeline(undefined, {
+      forAgent: registry.forAgent.bind(registry),
+      findEnabledConnector: registry.findEnabledConnector.bind(registry),
+      handler: registry.handler.bind(registry),
+      silentRefusal: registry.silentRefusal.bind(registry),
+    }).runStep(stepCtx({ conversationKind: "chat" }));
+    const [result] = resultsOf(await eventsOf(db, seed.conversationId));
+    expect(confirmSilent).toHaveBeenCalledTimes(confirmedAtDispatch ? 1 : 2);
+    expect(handler).toHaveBeenCalledTimes(runs ? 1 : 0);
+    expect(result).toMatchObject(
+      runs
+        ? { isError: false, content: "ran" }
+        : {
+            isError: true,
+            content:
+              "Tool plugin__probe__echo could not confirm its permission to run right now; retry the call in a few seconds.",
+          },
+    );
+  });
 
   it("rechecks organization policy at admission even without permission locks", async () => {
     const name = "plugin__probe__echo";

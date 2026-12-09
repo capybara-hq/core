@@ -405,6 +405,9 @@ export type LeaseRefusalListener = (keys: string[], state: LeaseState) => void;
  */
 export const SYNC_CONFIRMATION_MS = 5_000;
 
+/** The reads {@link PermissionLease.confirm} makes while the grant epoch keeps moving. */
+const CONFIRM_ATTEMPTS = 3;
+
 /** Restoring `key` needs a new setup: its refusal disposed what setup made. */
 function restoreNeedsSetup(key: string): boolean {
   return (
@@ -530,6 +533,20 @@ export class PermissionLease {
       return this.wouldAllow(key);
     }
     return this.revalidate().then(() => this.wouldAllow(key));
+  }
+
+  /**
+   * Whether `key` is allowed by a lease confirmed at the current grant epoch: {@link check}, then
+   * {@link confirmedAllows}. A grant epoch that advanced while the check read (any committed grant
+   * change, or a late poll) leaves a fresh read unconfirmed; it reads again, at most
+   * {@link CONFIRM_ATTEMPTS} times, and otherwise refuses (fail closed).
+   */
+  async confirm(key: string): Promise<boolean> {
+    for (let attempt = 0; attempt < CONFIRM_ATTEMPTS; attempt++) {
+      if (!(await this.check(key))) return false;
+      if (this.confirmedAllows(key)) return true;
+    }
+    return false;
   }
 
   /**

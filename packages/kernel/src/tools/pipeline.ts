@@ -548,6 +548,16 @@ export interface ToolPipelineHooks {
   decidePolicy?: DecidePolicy;
 }
 
+/** What the model reads when a call allowed without asking cannot run that way any more. */
+const SILENT_REFUSAL_TEXT: Record<"reloaded" | "revoked" | "unconfirmed", (key: string) => string> =
+  {
+    reloaded: (key) => `Tool ${key} was updated while this call was being prepared; call it again.`,
+    revoked: (key) =>
+      `Tool ${key} may no longer run without approval: the platform revoked that permission. Call it again to ask for approval.`,
+    unconfirmed: (key) =>
+      `Tool ${key} could not confirm its permission to run right now; retry the call in a few seconds.`,
+  };
+
 /** `tool_result.card`: an inline card under the call (display only). */
 type ToolCard = {
   plugin: string;
@@ -588,7 +598,8 @@ interface PipelineDeps {
   readonly registry: Pick<
     ToolRegistry,
     "forAgent" | "findEnabledConnector" | "handler" | "watcher"
-  >;
+  > &
+    Partial<Pick<ToolRegistry, "silentRefusal">>;
   readonly credentials: Pick<Credentials, "injection" | "onUnauthorized">;
   readonly breaker: Pick<Breaker, "check" | "failure" | "success">;
   readonly outputs: Pick<ToolOutputs, "save" | "load">;
@@ -1473,7 +1484,7 @@ export class ToolPipeline {
     @Inject(SubagentMessages) messages: Pick<SubagentMessages, "toChild" | "toParent"> | undefined,
     @Inject(ToolRegistry) registry: Pick<
       ToolRegistry,
-      "forAgent" | "findEnabledConnector" | "handler" | "watcher"
+      "forAgent" | "findEnabledConnector" | "handler" | "watcher" | "silentRefusal"
     >,
     @Inject(Credentials) credentials: Pick<Credentials, "injection" | "onUnauthorized">,
     @Inject(Breaker) breaker: Pick<Breaker, "check" | "failure" | "success">,
@@ -5105,7 +5116,24 @@ export class ToolPipeline {
           });
           // Resolve the handler after the last await. Its generation and confirmed grant are
           // checked in the same turn that enters the handler.
-          const handler = this.deps.registry.handler(tool.source, silentGeneration);
+          let handler = this.deps.registry.handler(tool.source, silentGeneration);
+          // A silent call whose lease is no longer confirmed at the current grant epoch (another
+          // grant change advanced it since the policy decision, or the poll lags) confirms once
+          // more; the handler is then resolved in the same turn as that confirmation, so it runs
+          // on the state just confirmed. A lease still confirmed takes the line above, no await.
+          if (!handler && silentGeneration !== undefined && tool.silentDefault !== undefined) {
+            if (await tool.silentDefault.confirm()) {
+              handler = this.deps.registry.handler(tool.source, silentGeneration);
+            }
+          }
+          if (!handler && silentGeneration !== undefined) {
+            const refusal = this.deps.registry.silentRefusal?.(tool.source, silentGeneration);
+            if (refusal !== undefined) {
+              throw new ToolError(SILENT_REFUSAL_TEXT[refusal](tool.key), {
+                kind: refusal === "unconfirmed" ? "unavailable" : "error",
+              });
+            }
+          }
           if (!handler) {
             const isolation =
               tool.source.kind === "plugin"

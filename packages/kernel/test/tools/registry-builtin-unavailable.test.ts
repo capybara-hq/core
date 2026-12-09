@@ -93,6 +93,7 @@ describe("extension tools of an isolated instance", () => {
       silent: () => false,
       confirmSilent: async () => false,
       isCurrent: () => true,
+      silentRefusal: () => "unconfirmed" as const,
       ...(isolated && { isolated: true as const }),
     });
     const registry = new ToolRegistry(
@@ -149,6 +150,7 @@ describe.each([false, true])("extension tool default policy with isolated=%s", (
               silent,
               confirmSilent: async () => granted,
               isCurrent: (expected: number) => expected === generation,
+              silentRefusal: () => "unconfirmed" as const,
               ...(isolated && { isolated: true as const }),
             },
           ],

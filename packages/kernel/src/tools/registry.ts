@@ -539,6 +539,23 @@ export class ToolRegistry {
    * a revoked `permissions.tools:<name>` key aborts only this tool's calls, with
    * `RegistrationWithdrawnError` (plan task 1.5c).
    */
+  /**
+   * Why {@link handler} refused a plugin tool's silent call of `silentGeneration`: its instance
+   * changed (`reloaded`), its grant no longer serves silent use (`revoked`), or the lease cannot be
+   * confirmed now (`unconfirmed`); undefined when the tool is not loaded on this replica.
+   */
+  silentRefusal(
+    source: ResolvedTool["source"],
+    silentGeneration: number,
+  ): "reloaded" | "revoked" | "unconfirmed" | undefined {
+    if (source.kind !== "plugin") return undefined;
+    const t = this.host
+      .tools()
+      .find((x) => x.plugin === source.plugin && x.spec.name === source.name);
+    if (!t) return undefined;
+    return t.generation !== silentGeneration ? "reloaded" : t.silentRefusal();
+  }
+
   handler(source: ResolvedTool["source"], silentGeneration?: number): BuiltinHandler | undefined {
     if (source.kind === "builtin") {
       return this.builtins.find((b) => b.spec.name === source.name)?.run;

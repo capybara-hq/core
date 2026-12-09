@@ -524,6 +524,41 @@ it("a closed lease refuses every key a revocation can withdraw", async () => {
   expect(await lease.check("permissions.network:api.example.com")).toBe(true);
 });
 
+it("confirms again when the grant epoch moved during the read, and fails closed if it keeps moving", async () => {
+  const { owner, state, read } = leases(leaseStateOf(grant()));
+  const lease = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: true });
+  if (!lease) throw new Error("A package opens a lease");
+  const bump = () => {
+    state.epoch = String(Number(state.epoch) + 1);
+  };
+  // one unrelated grant change commits while the lease reads: one more read, then confirmed
+  read.mockImplementationOnce(async (sha256s) => {
+    bump();
+    return new Map(sha256s.map((sha256) => [sha256, state.grant]));
+  });
+  expect(await lease.confirm("permissions.kv")).toBe(true);
+  expect(read).toHaveBeenCalledTimes(2);
+  // the epoch moves during every read: refused after a bounded number of reads
+  read.mockClear();
+  bump();
+  read.mockImplementation(async (sha256s) => {
+    bump();
+    return new Map(sha256s.map((sha256) => [sha256, state.grant]));
+  });
+  expect(await lease.confirm("permissions.kv")).toBe(false);
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
+it("confirm refuses a revoked key after one read", async () => {
+  const { owner, read } = leases(
+    leaseStateOf(grant({ state: "partially_revoked", disabledKeys: ["permissions.kv"] })),
+  );
+  const lease = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: true });
+  if (!lease) throw new Error("A package opens a lease");
+  expect(await lease.confirm("permissions.kv")).toBe(false);
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
 it("a closed lease still names a revocation its last confirmed state recorded", async () => {
   const { owner } = leases(
     leaseStateOf(grant({ state: "partially_revoked", disabledKeys: ["permissions.kv"] })),
