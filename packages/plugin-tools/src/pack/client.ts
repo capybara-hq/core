@@ -37,10 +37,6 @@ export class PackRuleError extends Error {
   }
 }
 
-/** TODO(PR-B): remove this warning when the SDK requires an explicit realm. */
-export const MISSING_CLIENT_REALM =
-  'a browser entry has no client.realm; it uses inPage and still needs browser full-access approval. Declare client.realm: "inPage" explicitly';
-
 /** Client sources of a plugin dir: `src/client.tsx` or `src/client.ts`, `client/styles/*.css`, `client/assets/**`. */
 export function clientEntrySource(dir: string): string | undefined {
   for (const f of ["src/client.tsx", "src/client.ts"]) {

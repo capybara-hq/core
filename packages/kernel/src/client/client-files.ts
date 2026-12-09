@@ -141,8 +141,8 @@ export function checkClientFiles(
   if (sectionIssues.length > 0) {
     throw invalid("plugin.json", sectionIssues[0] as string);
   }
-  // TODO(PR-B): remove the in-page default after the client packages and pins ship explicit realms.
-  const realm = section.entry === undefined ? undefined : (section.realm ?? "inPage");
+  // validateClientSection requires a realm exactly when there is a browser entry
+  const realm = section.realm;
   if (realm === "isolated" && !ISOLATED_CLIENT_REALM_AVAILABLE) {
     throw invalid("plugin.json", "the isolated browser realm needs the remote-rendering host");
   }
