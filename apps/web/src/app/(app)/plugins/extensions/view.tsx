@@ -1,17 +1,6 @@
 "use client";
 
-import {
-  CellTitle,
-  type Column,
-  DataTable,
-  initialOf,
-  ListPage,
-  Select,
-  Stack,
-  Text,
-  TextLink,
-  versionLabel,
-} from "@capybara-hq/design";
+import { ListPage, ObjectCard, Select, versionLabel } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { NoAccess } from "../../../../components/NoAccess";
@@ -21,10 +10,9 @@ import {
   type OrgExtensionRow,
   useOrgExtensionActions,
 } from "../../../../components/useOrgExtensionActions";
-import { useRouter, useSearchParams } from "../../../../i18n/navigation";
+import { useSearchParams } from "../../../../i18n/navigation";
 import { replaceAddress } from "../../../../lib/address";
-import { displayNameOf } from "../../../../lib/catalog";
-import { useClientPaging } from "../../../../lib/client-paging";
+import { descriptionOf, displayNameOf } from "../../../../lib/catalog";
 import { capabilityOfPoint, matchesSearch } from "../../../../lib/extension-capabilities";
 import { labelLocale } from "../../../../lib/extension-label";
 import { listedInOrg } from "../../../../lib/extensions";
@@ -71,7 +59,6 @@ function Extensions({ orgId, manage }: { orgId: string; manage: boolean }) {
   const t = useTranslations("orgCapability.extensions");
   const te = useTranslations("extensions.capability");
   const path = usePagePath("org");
-  const router = useRouter();
   const nav = useOrgCapabilityNav();
   const locale = labelLocale(useLocale());
   const params = useSearchParams();
@@ -107,7 +94,9 @@ function Extensions({ orgId, manage }: { orgId: string; manage: boolean }) {
   const packagesOf = (row: OrgExtensionRow) =>
     packageIdsOf(row).flatMap((id) => {
       const item = catalogItems.get(id);
-      return item === undefined ? [] : [{ id, name: displayNameOf(item, locale) }];
+      return item === undefined
+        ? []
+        : [{ id, name: displayNameOf(item, locale), description: descriptionOf(item, locale) }];
     });
   const capabilities = [...new Set(rows.flatMap(({ ext }) => ext.provides))].sort((a, b) =>
     labelOf(a).localeCompare(labelOf(b), locale),
@@ -140,53 +129,6 @@ function Extensions({ orgId, manage }: { orgId: string; manage: boolean }) {
         a.label.localeCompare(b.label) ||
         a.ext.plugin.localeCompare(b.ext.plugin),
     );
-  const paged = useClientPaging(shown, { resetKey: JSON.stringify([search, state, capability]) });
-  const columns: Column<OrgExtensionRow>[] = [
-    {
-      key: "extension",
-      header: t("title"),
-      compact: "title",
-      cell: ({ ext, label }) => (
-        <CellTitle
-          title={label}
-          initial={initialOf(label)}
-          image={ext.icon ?? null}
-          description={versionLabel(ext.version)}
-        />
-      ),
-    },
-    {
-      key: "capabilities",
-      header: t("capabilities"),
-      compact: "subtitle",
-      cell: shownOf,
-    },
-    {
-      key: "packages",
-      header: t("packages"),
-      compact: "meta",
-      cell: (row) => {
-        const packages = packagesOf(row);
-        return packages.length === 0 ? (
-          "—"
-        ) : (
-          <Stack gap={4}>
-            {packages.map(({ id, name }) => (
-              <TextLink key={id} href={`/plugins/${encodeURIComponent(id)}`}>
-                {name}
-              </TextLink>
-            ))}
-          </Stack>
-        );
-      },
-    },
-    {
-      key: "status",
-      header: t("status"),
-      compact: "trailing",
-      cell: ({ state }) => <Text tone={state.tone}>{state.label}</Text>,
-    },
-  ];
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
   return (
     <ListPage
@@ -220,28 +162,45 @@ function Extensions({ orgId, manage }: { orgId: string; manage: boolean }) {
           />
         </>
       }
-      {...(read.kind === "loading" ? { loading: { table: { label: t("title"), columns } } } : {})}
-    >
-      {read.kind !== "loading" && (
-        <DataTable
-          label={t("title")}
-          columns={columns}
-          rows={paged.rows}
-          paging={paged.paging}
-          rowKey={(row) => row.ext.plugin}
-          rowLabel={(row) => row.label}
-          onOpen={(row) => router.push(extensionHref(row.ext))}
-          empty={{ title: t("empty") }}
-          {...((search.trim() !== "" || state !== "" || capability !== "") && rows.length > 0
+      variant="cards"
+      listLabel={t("title")}
+      {...(read.kind === "loading"
+        ? { loading: true as const }
+        : rows.length === 0
+          ? { empty: { text: t("empty") } }
+          : shown.length === 0
             ? {
-                noResults: {
-                  description: t("noMatches"),
-                  onClear: () => changeFilters({ q: "", state: "", capability: "" }),
+                empty: {
+                  text: t("noMatches"),
+                  action: {
+                    label: t("clearFilters"),
+                    variant: "default",
+                    onSelect: () => changeFilters({ q: "", state: "", capability: "" }),
+                  },
                 },
               }
             : {})}
-        />
-      )}
+    >
+      {(read.kind === "loading" ? [] : shown).map((row) => {
+        const packages = packagesOf(row);
+        const capabilities = shownOf(row);
+        return (
+          <ObjectCard
+            key={row.ext.plugin}
+            title={row.label}
+            href={extensionHref(row.ext)}
+            avatar={{ image: row.ext.icon ?? null }}
+            // what the extension does: its package's description (an extension has none of its own)
+            description={packages[0]?.description ?? ""}
+            meta={[
+              ...(capabilities !== "—" ? [capabilities] : []),
+              versionLabel(row.ext.version),
+              ...packages.map(({ name }) => name),
+            ]}
+            state={row.state}
+          />
+        );
+      })}
     </ListPage>
   );
 }

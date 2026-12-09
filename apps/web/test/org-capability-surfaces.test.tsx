@@ -232,12 +232,14 @@ describe("org capability document loads", () => {
     };
     const browser = stubApi(routes);
     const { calls } = await renderRouteWithCache(path, routes, { me: viewer("member") });
-    expect(await screen.findByText("Web Reader")).toBeTruthy();
+    const card = (await screen.findByText("Web Reader")).closest("li");
     expect(screen.queryByText("unoffered")).toBeNull();
     expect(screen.queryByText("off-reader")).toBeNull();
     expect(screen.queryByText("search-only")).toBeNull();
-    expect(screen.getByRole("link", { name: "Reader package" }).getAttribute("href")).toBe(
-      "/plugins/reader-package",
+    // the card names its packages in the org's catalog; it links to the extension (#1766)
+    expect(card?.textContent).toContain("Reader package");
+    expect(screen.getByRole("link", { name: "Web Reader" }).getAttribute("href")).toBe(
+      "/plugins/extensions/web",
     );
     expect(document.querySelector('a[href="/plugins/not-in-org-catalog"]')).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
@@ -247,7 +249,7 @@ describe("org capability document loads", () => {
     ]);
   });
 
-  it("names what an extension without extension points contributes, else a dash (#1725)", async () => {
+  it("names what an extension without extension points contributes, else nothing (#1725)", async () => {
     const path = "/plugins/extensions";
     window.history.replaceState(null, "", path);
     resetNavigation(path);
@@ -284,11 +286,12 @@ describe("org capability document loads", () => {
     };
     stubApi(routes);
     await renderRouteWithCache(path, routes, { me: viewer("member"), locale: "en" });
-    const todo = (await screen.findByText("Todo")).closest("tr");
-    const quiet = screen.getByText("Quiet").closest("tr");
+    const todo = (await screen.findByText("Todo")).closest("li");
+    const quiet = screen.getByText("Quiet").closest("li");
     const capability = en.extensions.capability;
     expect(todo?.textContent).toContain(`${capability.tools} · ${capability.ui}`);
-    expect(quiet?.textContent).toContain("—");
+    expect(quiet?.textContent).not.toContain(capability.tools);
+    expect(quiet?.textContent).not.toContain("—");
   });
 
   it("keeps a direct member extension detail link and displays generic availability", async () => {
@@ -322,34 +325,39 @@ describe("org capability document loads", () => {
     ]);
   });
 
-  it("shows imported enrollment without querying external discovery", async () => {
+  it("the marketplace is one list of discovery entries, with no Imported tab (#1766)", async () => {
     const path = "/marketplace";
     resetNavigation(path);
-    const packageRow = {
-      id: "import",
-      name: "Imported",
-      state: "off",
-      switchable: true,
-      description: "A package",
-    };
     const routes = {
-      [`GET ${ORG}/catalog`]: () =>
+      [`GET ${ORG}/marketplaces/entries`]: () =>
         json(200, {
           items: [
-            packageRow,
-            { ...packageRow, id: "excluded", name: "Hidden package", state: "not_offered" },
+            {
+              sourceId: "official",
+              sourceName: "Official",
+              name: "jina",
+              version: "1.2.0",
+              summary: { en: "Web tools" },
+              minKernel: null,
+              homepage: null,
+              permissions: null,
+              source: { npm: { package: "@x/jina", version: "1.2.0", integrity: "sha512-x" } },
+              compatible: true,
+              importable: true,
+              adopted: null,
+              newerAvailable: false,
+              contentChanged: false,
+            },
           ],
         }),
     };
     const browser = stubApi(routes);
     const { calls } = await renderRouteWithCache(path, routes, { me: viewer("admin") });
-    expect(await screen.findByRole("link", { name: "Imported" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Enable" }).getAttribute("href")).toBe(
-      "/plugins/import/enable",
-    );
-    expect(screen.queryByText("Hidden package")).toBeNull();
+    expect(await screen.findByText("jina")).toBeTruthy();
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.getByText(en.orgCapability.market.description)).toBeTruthy();
     expect([...calls, ...browser].filter(adminRead).map(({ url }) => url)).toEqual([
-      `${ORG}/catalog`,
+      `${ORG}/marketplaces/entries`,
     ]);
   });
 

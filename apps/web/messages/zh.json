@@ -2,20 +2,8 @@
   "orgCapability": {
     "market": {
       "title": "市场",
-      "description": "浏览平台已导入并向本组织开放的插件。",
-      "discoverDescription": "在外部市场发现插件，向超级管理员申请导入。",
-      "imported": "已导入的插件",
-      "discover": "发现",
-      "enable": "启用",
-      "empty": "本组织暂无可用的已导入插件。",
-      "discoveryUnavailable": "平台已关闭外部市场浏览。",
-      "state": {
-        "on": "已开启",
-        "off": "已关闭",
-        "needs_config": "待配置",
-        "unavailable": "不可用",
-        "not_offered": "不在本组织范围内"
-      }
+      "description": "在外部市场发现插件，向超级管理员申请导入。",
+      "discoveryUnavailable": "平台已关闭外部市场浏览。"
     },
     "extensions": {
       "title": "扩展",
@@ -34,7 +22,8 @@
       "status": "状态",
       "search": "搜索扩展",
       "empty": "本组织暂无扩展",
-      "noMatches": "没有符合这些筛选条件的扩展。"
+      "noMatches": "没有符合这些筛选条件的扩展。",
+      "clearFilters": "清除筛选"
     },
     "webTools": {
       "description": "选择本组织用于网页搜索和读取的提供方。",
@@ -7428,7 +7417,8 @@
       "request": "申请",
       "requestEnable": "申请启用",
       "requestImport": "申请安装",
-      "delete": "删除"
+      "delete": "删除",
+      "fix": "前往处理"
     },
     "chips": {
       "upgrade": "可更新 {version}",
@@ -7599,7 +7589,8 @@
       "required": "部署必需：在所有组织中始终启用。",
       "stopped": "已在本组织停用。插件仍然安装，配置会保留。",
       "openPlugin": "打开插件以启用或申请"
-    }
+    },
+    "clearSearch": "清除搜索"
   },
   "adminItems": {
     "tabs": {

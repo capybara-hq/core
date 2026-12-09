@@ -660,7 +660,7 @@ function Page({ page }: { page: AdminPage }) {
     case "models":
       return <OrgModelsView />;
     case "marketplace":
-      return <MarketplaceView initial="imported" />;
+      return <MarketplaceView />;
     case "extensions":
       return <OrgExtensionsView />;
     case "capability-models":
