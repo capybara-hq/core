@@ -4,14 +4,14 @@
     {
       "name": "collab",
       "npm": "@capybara-hq/plugin-collab",
-      "version": "0.1.0-rc.17",
-      "integrity": "sha512-vnF58N1f4gpUTidOe+0St/X0yqm95ldIfgGHE1xY3oucptJ2kvEPkMA+1O/az74AKV1zjL5ShCCGCHZ9WTxbyg=="
+      "version": "0.1.0-rc.18",
+      "integrity": "sha512-LK3cW5OfxQNypKTd9LbDbupPsnOBX/iK1GG2hroNHxt1Ygm9HZY5TKv2vQztWmkMcSdR/jM98MBM7ZTzBpPdWA=="
     },
     {
       "name": "theme-cyberpunk",
       "npm": "@capybara-hq/plugin-theme-cyberpunk",
-      "version": "0.1.0-rc.22",
-      "integrity": "sha512-wICHAos+qCdwNJYK7IEEPYy/esarp05Ss4mQ/RMP6xVJ7/c2HbACygv+3FD8Gmlfw0L9krKhTyKVCCWDz2CwVA=="
+      "version": "0.1.0-rc.23",
+      "integrity": "sha512-nFXsl/T+/uHI7r4j7T/6v4x+b8b5whunO/ASKz3CwG7/FiwT1c3cXYcdagDjLVkeqISf5vytaQMZWlPNl006RA=="
     },
     {
       "name": "todo",
