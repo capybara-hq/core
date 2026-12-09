@@ -99,6 +99,25 @@ describe("双副本测试工具", { timeout: 60_000 }, () => {
     await expect(h.requestTo(2, "/healthz")).rejects.toThrow(/no replica 2/);
   });
 
+  it("stoppedCrons stops a named cron on the replicas that run it and refuses an unknown name", async () => {
+    // "directory-scan" is the kernel's hourly directory scan, a worker-role cron.
+    const h = await createDualReplicaHarness({
+      extensions: [fx("whoami")],
+      pgUrl: pgc.url,
+      roles: [["api", "worker"], ["api"]],
+      stoppedCrons: ["directory-scan"],
+    });
+    harnesses.push(h);
+    expect(h.replicas.map((r) => r.stoppedCrons)).toEqual([["directory-scan"], []]);
+    await expect(
+      createDualReplicaHarness({
+        extensions: [fx("whoami")],
+        pgUrl: pgc.url,
+        stoppedCrons: ["no-such-cron"],
+      }),
+    ).rejects.toThrow("stoppedCrons names no cron job of either replica: no-such-cron");
+  });
+
   it("startExtraReplica: index 2, api replicas join request(), kill() and stop() reach it", async () => {
     const h = await createDualReplicaHarness({
       extensions: [fx("whoami")],

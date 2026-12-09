@@ -80,6 +80,14 @@ export interface DualReplicaOptions {
    * their start.
    */
   beforeStart?: (dbUrl: string) => Promise<void>;
+  /**
+   * Test seam: the cron jobs (by their `@LockedCron` / `@Cron` name) each replica stops right after
+   * it starts, for tests that run the job themselves (in process, the same as
+   * `app.get(SchedulerRegistry).getCronJob(name).stop()`). A replica without the job (no
+   * `worker` role) skips it; a name that no base replica has fails the start. Each replica's handle
+   * lists what it stopped in `stoppedCrons`.
+   */
+  stoppedCrons?: string[];
 }
 
 /** 一个副本（独立子进程）的句柄。 */
@@ -92,6 +100,8 @@ export interface ReplicaHandle {
   port: number;
   /** 该副本子进程 pid。 */
   pid: number;
+  /** The cron jobs of `DualReplicaOptions.stoppedCrons` this replica stopped (it had them). */
+  stoppedCrons: string[];
 }
 
 /** A replica added with `Harness.startExtraReplica`; `kill()` SIGKILLs it like `Harness.kill(index)`. */
@@ -280,7 +290,7 @@ async function startReplica(
   config: Record<string, unknown>,
   index: number,
   typescript: boolean,
-): Promise<{ runner: Runner; port: number }> {
+): Promise<{ runner: Runner; port: number; stoppedCrons: string[] }> {
   const child = spawn(process.execPath, runnerArgv(runnerPath, typescript), {
     stdio: ["ignore", "pipe", "pipe", "ipc"],
     env: runnerEnv(runnerPath),
@@ -306,18 +316,23 @@ async function startReplica(
   );
   const exited = runner.exited;
 
+  let stoppedCrons: string[] = [];
   const port = await new Promise<number>((resolve, reject) => {
     const timer = setTimeout(() => fail("startup timed out"), START_TIMEOUT_MS);
     const fail = (why: string) => {
       clearTimeout(timer);
       reject(new Error(`replica failed to start (index ${index}): ${why}\n${tail}`));
     };
-    child.on("message", (m: { type: string; port?: number; error?: string }) => {
-      if (m.type === "ready" && typeof m.port === "number") {
-        clearTimeout(timer);
-        resolve(m.port);
-      } else if (m.type === "failed") fail(m.error ?? "unknown");
-    });
+    child.on(
+      "message",
+      (m: { type: string; port?: number; error?: string; stoppedCrons?: string[] }) => {
+        if (m.type === "ready" && typeof m.port === "number") {
+          clearTimeout(timer);
+          stoppedCrons = m.stoppedCrons ?? [];
+          resolve(m.port);
+        } else if (m.type === "failed") fail(m.error ?? "unknown");
+      },
+    );
     child.once("exit", (code) => fail(`runner exited with code ${code}`));
     child.once("error", (e) => fail(e.message));
     child.send({ type: "start", config: { ...config, replicaId: String(index) } });
@@ -326,7 +341,7 @@ async function startReplica(
     await exited;
     throw e;
   });
-  return { runner, port };
+  return { runner, port, stoppedCrons };
 }
 
 /**
@@ -444,6 +459,7 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
       resolveFrom: resolve(opts.resolveFrom ?? process.cwd()),
       extensionConfig: opts.extensionConfig ?? {},
       overrides: replicaDb ? { ...overrides, db: replicaDb } : overrides,
+      stoppedCrons: opts.stoppedCrons ?? [],
     };
     const roles: [string[], string[]] = opts.roles ?? [ALL_ROLES, ALL_ROLES];
     const typescript = needsTypeScript(opts.extensions);
@@ -458,9 +474,27 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
       (s) => (s as PromiseFulfilledResult<Awaited<ReturnType<typeof startReplica>>>).value,
     ) as [Awaited<ReturnType<typeof startReplica>>, Awaited<ReturnType<typeof startReplica>>];
     const replicas: [ReplicaHandle, ReplicaHandle] = [
-      { index: 0, roles: [...roles[0]], port: a.port, pid: a.runner.child.pid as number },
-      { index: 1, roles: [...roles[1]], port: b.port, pid: b.runner.child.pid as number },
+      {
+        index: 0,
+        roles: [...roles[0]],
+        port: a.port,
+        pid: a.runner.child.pid as number,
+        stoppedCrons: a.stoppedCrons,
+      },
+      {
+        index: 1,
+        roles: [...roles[1]],
+        port: b.port,
+        pid: b.runner.child.pid as number,
+        stoppedCrons: b.stoppedCrons,
+      },
     ];
+    const unknown = (opts.stoppedCrons ?? []).filter(
+      (name) => !a.stoppedCrons.includes(name) && !b.stoppedCrons.includes(name),
+    );
+    if (unknown.length > 0) {
+      throw new Error(`stoppedCrons names no cron job of either replica: ${unknown.join(", ")}`);
+    }
     // Index-aligned with `replicas`; extra replicas append to both.
     const handles: ReplicaHandle[] = [...replicas];
     const replicaRunners: Runner[] = [a.runner, b.runner];
@@ -523,6 +557,7 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
             roles: [...extraRoles],
             port: started.port,
             pid: started.runner.child.pid as number,
+            stoppedCrons: started.stoppedCrons,
           };
           handles.push(handle);
           replicaRunners.push(started.runner);

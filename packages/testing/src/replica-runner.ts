@@ -5,6 +5,7 @@ import {
   kernelAppPort,
   setUnscopedQueryCheck,
   startKernelApp,
+  stopCronJobs,
 } from "@capybara-hq/kernel";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
 import { unscopedQueryReporter } from "./unscoped-query-report.js";
@@ -29,6 +30,8 @@ interface RunnerConfig {
   replicaId: string;
   /** 调用方传入的额外配置，深合并在基础配置之上。 */
   overrides: Record<string, unknown>;
+  /** Cron jobs to stop once started (see `DualReplicaOptions.stoppedCrons`). */
+  stoppedCrons: string[];
 }
 
 type Incoming = { type: "start"; config: RunnerConfig } | { type: "stop" };
@@ -86,7 +89,9 @@ async function startKernel(c: RunnerConfig): Promise<void> {
     },
     { signals, exit: (code) => process.exit(code) },
   );
-  process.send?.({ type: "ready", port: kernelAppPort(app) });
+  // The test seam of `DualReplicaOptions.stoppedCrons`: the test runs these jobs itself.
+  const stoppedCrons = stopCronJobs(app, c.stoppedCrons);
+  process.send?.({ type: "ready", port: kernelAppPort(app), stoppedCrons });
 }
 
 let exiting = false;

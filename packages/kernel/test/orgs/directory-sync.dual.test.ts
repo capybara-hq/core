@@ -14,6 +14,7 @@ import { Redis } from "ioredis";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { DIRECTORY_SCAN_JOB } from "../../src/orgs/directory-sync.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -62,8 +63,15 @@ describe("通讯录同步（双副本）", () => {
       pgUrl: pgc.url,
       redisUrl: rdc.url,
       config: { auth: { cookieSecure: false } },
+      // The real hourly scan would add a scheduled sync of this org at the top of the hour,
+      // beside the syncs the test counts (see directory-sync.test.ts).
+      stoppedCrons: [DIRECTORY_SCAN_JOB],
     });
     const harness = h;
+    expect(harness.replicas.map((r) => r.stoppedCrons)).toEqual([
+      [DIRECTORY_SCAN_JOB],
+      [DIRECTORY_SCAN_JOB],
+    ]);
     raw = createDb(harness.dbUrl, 3);
     const db: KernelSchemaDb = kernelDb(raw);
     queueConn = new Redis(rdc.url, { maxRetriesPerRequest: null });
