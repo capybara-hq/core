@@ -148,6 +148,39 @@ describe("brokered callback scheduler", () => {
     expect(scheduler.waiting).toBe(0);
   });
 
+  it("never holds back a principal within its share and keeps half the starting rate", async () => {
+    const { scheduler, load, nextWindow } = harness();
+    // Utilization stays above the target whatever the callbacks do (other work on the loop).
+    load(0.9);
+    burst(scheduler, "heavy", 100);
+    let admitted = 100;
+    for (let window = 0; window < 8; window++) {
+      nextWindow();
+      admitted = 0;
+      for (;;) {
+        const next = scheduler.admit("heavy");
+        if (next instanceof Promise) {
+          void next.then((admission) => admission.release());
+          break;
+        }
+        next.release();
+        admitted++;
+      }
+      // The heavy principal has used up the window, yet members still go through at once.
+      for (const member of ["m1", "m2", "m3"]) {
+        for (let index = 0; index < 5; index++) {
+          const admission = immediate(scheduler.admit(member));
+          expect(admission.waitedMs).toBe(0);
+          admission.release();
+        }
+      }
+      // Its waiting callback goes first in the next window.
+      nextWindow();
+    }
+    // AIMD stopped at half of the 100 per window control started from.
+    expect(admitted).toBeGreaterThanOrEqual(49);
+  });
+
   it("refuses a callback past its deadline and drops a cancelled one", async () => {
     const { scheduler, load, nextWindow, advance, fire } = harness();
     load(0.9);

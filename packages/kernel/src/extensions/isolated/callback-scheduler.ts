@@ -29,6 +29,8 @@ const DECREASE = 0.8;
 const INCREASE = 0.1;
 /** Control stops once utilization falls below this fraction of the target. */
 const RELEASE_FRACTION = 0.6;
+/** AIMD never cuts below this fraction of the dispatch rate at which control started. */
+const MIN_RATE_FRACTION = 0.5;
 
 export interface CallbackSchedulerOptions {
   /** In-flight callbacks per extension and replica; above it a callback is refused at once. */
@@ -76,6 +78,8 @@ export class CallbackScheduler {
   private dispatchedTotal = 0;
   /** Undefined while the loop is below its target: no rate control. */
   private rate: number | undefined;
+  /** The lowest rate AIMD may reach in the current control period. */
+  private floor = 0;
   /** Max-min fair share per principal for the current window, with control on. */
   private share = Number.POSITIVE_INFINITY;
   private readonly queues = new Map<string, Waiter[]>();
@@ -148,10 +152,11 @@ export class CallbackScheduler {
   private allowed(principal: string): boolean {
     if (this.inFlight >= this.options.hardLimit) return false;
     if (this.rate === undefined) return true;
-    const own = this.dispatched.get(principal) ?? 0;
-    // Principals below the fair share may use the window's headroom on top of the rate.
-    const headroom = Math.max(2, Math.ceil(this.rate * INCREASE));
-    if (own < this.share) return this.dispatchedTotal < this.rate + headroom;
+    // A principal within its fair share is never held back: the window's rate only limits the
+    // principals asking more than their share.
+    // The share never exceeds the rate: when the last window's demand fit under it, no single
+    // principal may take more than the whole window.
+    if ((this.dispatched.get(principal) ?? 0) < Math.min(this.share, this.rate)) return true;
     return this.dispatchedTotal < this.rate;
   }
 
@@ -179,10 +184,13 @@ export class CallbackScheduler {
     const active = Math.max(1, this.demand.size);
     if (this.rate === undefined) {
       if (utilization > target) {
-        this.rate = Math.max(active, Math.floor(this.dispatchedTotal * DECREASE));
+        // Other work on the loop (streams, channels, GC) can keep utilization above the target
+        // whatever the callback rate is: never cut below half the rate control started from.
+        this.floor = Math.max(active, Math.floor(this.dispatchedTotal * MIN_RATE_FRACTION));
+        this.rate = Math.max(this.floor, Math.floor(this.dispatchedTotal * DECREASE));
       }
     } else if (utilization > target) {
-      this.rate = Math.max(active, Math.floor(this.rate * DECREASE));
+      this.rate = Math.max(this.floor, active, Math.floor(this.rate * DECREASE));
     } else if (utilization < target * RELEASE_FRACTION) {
       this.rate = undefined;
     } else {
