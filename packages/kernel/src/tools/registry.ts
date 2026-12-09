@@ -531,6 +531,23 @@ export class ToolRegistry {
   }
 
   /**
+   * Why {@link handler} refused a plugin tool's silent call of `silentGeneration`: its instance
+   * changed (`reloaded`), its grant no longer serves silent use (`revoked`), or the lease cannot be
+   * confirmed now (`unconfirmed`); undefined when the tool is not loaded on this replica.
+   */
+  silentRefusal(
+    source: ResolvedTool["source"],
+    silentGeneration: number,
+  ): "reloaded" | "revoked" | "unconfirmed" | undefined {
+    if (source.kind !== "plugin") return undefined;
+    const t = this.host
+      .tools()
+      .find((x) => x.plugin === source.plugin && x.spec.name === source.name);
+    if (!t) return undefined;
+    return t.generation !== silentGeneration ? "reloaded" : t.silentRefusal();
+  }
+
+  /**
    * The handler of a builtin / extension tool (for the execution pipeline); connector tools run
    * through the connector and return undefined. Also undefined when the extension was unloaded and so
    * on. Extension tools resolve the current instance live and call through the instance's in-flight

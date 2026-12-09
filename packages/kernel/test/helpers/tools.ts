@@ -165,7 +165,7 @@ export interface PipelineTestDeps {
   db: Kysely<any>;
   eventLog: EventLog;
   registry: Pick<ToolRegistry, "forAgent" | "findEnabledConnector" | "handler"> &
-    Partial<Pick<ToolRegistry, "watcher">>;
+    Partial<Pick<ToolRegistry, "watcher" | "silentRefusal">>;
   credentials: Pick<Credentials, "injection" | "onUnauthorized">;
   breaker: Pick<Breaker, "check" | "failure" | "success">;
   outputs: Pick<ToolOutputs, "save" | "load">;
@@ -261,7 +261,7 @@ export function pipelineFor(d: PipelineTestDeps): ToolPipeline {
     undefined,
     // no messages between agents: `SendMessage` / `SubagentHandback` calls are refused
     undefined,
-    { watcher: () => undefined, ...d.registry },
+    { watcher: () => undefined, silentRefusal: () => undefined, ...d.registry },
     d.credentials,
     d.breaker,
     d.outputs,

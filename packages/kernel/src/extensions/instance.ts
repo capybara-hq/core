@@ -234,12 +234,23 @@ export class ExtensionInstance {
     return !this.signal.aborted && this.permissionLease?.confirmedForCutover() === true;
   }
 
+  /**
+   * Why the named silent tool cannot run without asking now: its grant no longer serves it
+   * (`revoked`), or the lease cannot be confirmed at the current grant epoch (`unconfirmed`).
+   */
+  silentToolRefusal(name: string): "revoked" | "unconfirmed" {
+    const lease = this.permissionLease;
+    if (!lease || !this.declaresSilentTool(name)) return "unconfirmed";
+    return lease.refusalOf(`${SILENT_TOOL_KEY_PREFIX}${name}`) === "revoked"
+      ? "revoked"
+      : "unconfirmed";
+  }
+
   /** Refreshes the exact revision's lease before deciding one call. */
   async confirmSilentTool(name: string): Promise<boolean> {
     const lease = this.permissionLease;
     if (!lease || !this.declaresSilentTool(name)) return false;
-    const key = `${SILENT_TOOL_KEY_PREFIX}${name}`;
-    return (await lease.check(key)) && lease.confirmedAllows(key);
+    return lease.confirm(`${SILENT_TOOL_KEY_PREFIX}${name}`);
   }
 
   /** Personal credentials may only be handed to this exact serving revision. */
@@ -248,8 +259,7 @@ export class ExtensionInstance {
     return (
       this.manifest.permissions?.personalCredentials === true &&
       lease !== undefined &&
-      (await lease.check(PERSONAL_CREDENTIALS_KEY)) &&
-      lease.confirmedAllows(PERSONAL_CREDENTIALS_KEY)
+      (await lease.confirm(PERSONAL_CREDENTIALS_KEY))
     );
   }
 

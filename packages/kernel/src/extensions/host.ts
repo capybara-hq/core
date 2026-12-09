@@ -4786,6 +4786,8 @@ export class ExtensionHost {
     generation: number;
     silent(name: string): boolean;
     confirmSilent(): Promise<boolean>;
+    /** Why a silent call of this tool cannot run now (its instance changed, or its lease). */
+    silentRefusal(): "reloaded" | "revoked" | "unconfirmed";
     isCurrent(generation: number): boolean;
     /** Registered by an isolated instance: its input schema came from an untrusted child. */
     isolated?: true;
@@ -4805,6 +4807,10 @@ export class ExtensionHost {
           (await i.confirmSilentTool(t.spec.name)) &&
           this.isCurrentToolGeneration(i, i.generation),
         isCurrent: (generation: number) => this.isCurrentToolGeneration(i, generation),
+        silentRefusal: () =>
+          this.isCurrentToolGeneration(i, i.generation)
+            ? i.silentToolRefusal(t.spec.name)
+            : "reloaded",
       })),
     );
   }

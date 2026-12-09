@@ -7,15 +7,18 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { buildModelRequest } from "../../src/runtime/context/build.js";
 import { compactionPlan } from "../../src/runtime/context/compaction.js";
+import { TOOL_PIPELINE_HOOKS } from "../../src/tools/pipeline.js";
+import { createDecidePolicy } from "../../src/tools/policy.js";
 import type { UiProbeState } from "../fixtures/plugins/ui-probe/index.js";
 import { truncateTables } from "../helpers/db.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
@@ -57,6 +60,8 @@ let db: KernelSchemaDb;
 let redis: Redis;
 let k: TestKernel;
 const lines: string[] = [];
+/** Runs after a call's policy decision (its silent confirmation), before the call dispatches. */
+let afterDecision: (() => void) | undefined;
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -66,7 +71,22 @@ beforeAll(async () => {
   const base = runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api", "worker"] });
   k = await startKernel(
     { ...base, extensions: [...base.extensions, UI_PROBE, TOOLS_UI] },
-    { env: {}, logger: createLogger("warn", { write: (l) => lines.push(l) }) },
+    {
+      env: {},
+      logger: createLogger("warn", { write: (l) => lines.push(l) }),
+      overrides: [
+        {
+          provide: TOOL_PIPELINE_HOOKS,
+          useValue: {
+            decidePolicy: async (tool, def, c) => {
+              const decision = await createDecidePolicy(db)(tool, def, c);
+              afterDecision?.();
+              return decision;
+            },
+          },
+        },
+      ],
+    },
   );
 });
 afterAll(async () => {
@@ -729,6 +749,10 @@ describe("工具显示摘要", () => {
     convId = await createConv(owner, orgId, agentId);
   });
 
+  afterEach(() => {
+    afterDecision = undefined;
+  });
+
   const send = async (text: string, n: number) => {
     const r = await owner({
       method: "POST",
@@ -778,6 +802,20 @@ describe("工具显示摘要", () => {
     // 本次运行实际发出的第二次模型请求的回复里也看不到摘要（model-fake 回显它看到的工具结果）
     const assistant = events.filter((e) => e.type === "assistant_message");
     expect(JSON.stringify(assistant)).not.toContain("Updated items");
+  });
+
+  it("a silent plugin call still runs when its lease went unconfirmed after the decision", async () => {
+    // another grant change advanced the epoch between the policy's confirmation and dispatch: the
+    // lease of the serving revision is no longer confirmed, though nothing was revoked
+    afterDecision = () => {
+      const instance = k.app.get(ExtensionRegistry).current("fake-tools-ui") as unknown as {
+        permissionLease?: { invalidate(): void };
+      };
+      instance?.permissionLease?.invalidate();
+    };
+    await send(`tool:plugin__fake-tools-ui__write:${JSON.stringify({ items: [] })}`, 1);
+    const [r] = await results();
+    expect(r?.payload).toMatchObject({ toolKey: "plugin__fake-tools-ui__write", isError: false });
   });
 
   it("ToolResult.card is recorded on tool_result (display only, never in the model request); an unknown or non-inline view is dropped", async () => {
