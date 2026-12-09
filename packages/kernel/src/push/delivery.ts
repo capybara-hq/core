@@ -20,7 +20,7 @@ import type { HintPublisher } from "../invalidation/audiences.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import {
-  ISOLATED_PUSH_SEND,
+  BROKERED_PUSH_SEND,
   type KernelPushProvider,
   PushProxyUnsupportedError,
   type PushRegistrationIdentity,
@@ -212,8 +212,8 @@ export class PushDelivery {
     try {
       results = await Promise.race([
         Promise.resolve().then(() =>
-          provider[ISOLATED_PUSH_SEND]
-            ? provider[ISOLATED_PUSH_SEND]({
+          provider[BROKERED_PUSH_SEND]
+            ? provider[BROKERED_PUSH_SEND]({
                 registration: target,
                 openToken,
                 message,
