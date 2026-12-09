@@ -1278,7 +1278,9 @@ describe("ctx 按权限清单构造", () => {
       const sent = a.calls.length;
       const waiting = ctx.dialIn.request("d-1", { hold: true }, { timeoutMs: 1000 });
       await vi.waitFor(() => expect(a.calls).toHaveLength(sent + 1));
-      const held = (a.calls.at(-1)?.opts as { signal: AbortSignal }).signal;
+      const last = a.calls.at(-1);
+      if (!last) throw new Error("the request did not reach the relay");
+      const held = (last.opts as { signal: AbortSignal }).signal;
       expect(held.aborted).toBe(false);
       const ended = expect(waiting).rejects.toBeDefined();
       await ctx.close();
