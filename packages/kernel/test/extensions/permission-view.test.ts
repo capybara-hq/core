@@ -1,6 +1,7 @@
 import {
   type CredentialPlacementDeclaration,
   credentialPlacementKey,
+  identityPolicySchema,
 } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import type { PermissionSet } from "../../src/extensions/permission-set.js";
@@ -614,4 +615,52 @@ it("shows both exchange destinations and treats the exact operation key as sensi
       },
     }),
   ).not.toBe(key);
+});
+
+it("shows the reviewed emailVerified rule on the identity exchange entry", () => {
+  const purpose = { en: "Sign in with Example.", zh: "使用示例登录。" };
+  const policy = identityPolicySchema.parse({
+    label: purpose,
+    authorizeUrl: "https://identity.example/authorize",
+    tokenUrl: "https://identity.example/token",
+    body: "form",
+    clientIdField: "clientId",
+    clientSecretField: "clientSecret",
+    publicFields: [],
+    pkce: true,
+    purpose,
+    verification: {
+      kind: "oidc",
+      issuers: ["https://identity.example"],
+      jwksUrl: "https://identity.example/jwks",
+      algorithms: ["RS256"],
+      requiredClaims: [],
+    },
+    mapping: {
+      subject: "sub",
+      tenant: { kind: "claim", field: "hd", fallback: "consumer" },
+      email: "email",
+      emailVerified: "email_verified",
+    },
+  });
+  const rule = [{ claimPresent: "hd" }, { emailDomain: ["gmail.com"] }];
+  const entry = (identityPolicy: typeof policy) =>
+    permissionGroups({ ...base, permissions: { ...base.permissions, identityPolicy } }).find(
+      (g) => g.category === "secrets",
+    )?.entries[0];
+  expect(
+    entry(
+      identityPolicySchema.parse({
+        ...policy,
+        mapping: { ...policy.mapping, emailVerifiedRequireAny: rule },
+      }),
+    ),
+  ).toEqual({
+    value: "credential-exchange:https://identity.example/token",
+    sensitive: true,
+    reason: "secrets",
+    purpose,
+    emailVerifiedRequireAny: rule,
+  });
+  expect(entry(policy)).not.toHaveProperty("emailVerifiedRequireAny");
 });
