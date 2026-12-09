@@ -1,5 +1,23 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.113
+
+### Patch Changes
+
+- e3ba62c: An identity policy can narrow `emailVerified` with `mapping.emailVerifiedRequireAny`: conditions on
+  a present claim (`claimPresent`) or the email's exact domain (`emailDomain`). The kernel reports a
+  verified email for an isolated identity source only when the provider's `emailVerified` claim is
+  `true` and one condition holds, so Google can keep `hd` or `gmail.com` as the authority. The rule
+  is part of the reviewed exchange key; a policy without it keeps its key and behavior.
+  
+  The isolated identity broker now reads public list fields, and so an allowed-tenant list, of up to
+  64 entries (was 48), so a Google source configured with its maximum of 50 hosted domains signs in.
+- 90f82aa: Marketplace manifests accept permission keys whose category has hyphenated segments, such as the
+  push delivery keys `permissions.net.apns-provider-token:…` and
+  `permissions.net.google-service-account:…`. `capybara-plugin marketplace --write` refused them. A
+  category is now dot-separated segments of lowercase letters and hyphens, each starting and ending
+  with a letter, at most 63 characters; empty and hyphen-edged segments are refused.
+
 ## 0.1.0-rc.112
 
 ### Patch Changes

@@ -1,5 +1,24 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.68
+
+### Patch Changes
+
+- 2fc094d: The fake npm registry, marketplace and git servers count the TCP connections they accepted
+  (`sockets`).
+- 4521fbc: Add a fixed-rate heavy stream and a stall recorder with gap attribution to the isolation load harness.
+- Updated dependencies [8356979]
+- Updated dependencies [e3ba62c]
+- Updated dependencies [6db68f8]
+- Updated dependencies [2fc094d]
+- Updated dependencies [4521fbc]
+- Updated dependencies [90f82aa]
+- Updated dependencies [8e1a71c]
+- Updated dependencies [5da1262]
+  - @capybara-hq/kernel@0.1.0-rc.162
+  - @capybara-hq/plugin-sdk@0.1.0-rc.113
+  - @capybara-hq/plugin-tools@0.1.0-rc.42
+
 ## 0.1.0-rc.67
 
 ### Patch Changes

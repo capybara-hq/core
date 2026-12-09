@@ -1,5 +1,25 @@
 # @capybara-hq/plugin-tools
 
+## 0.1.0-rc.42
+
+### Patch Changes
+
+- 90f82aa: Marketplace manifests accept permission keys whose category has hyphenated segments, such as the
+  push delivery keys `permissions.net.apns-provider-token:…` and
+  `permissions.net.google-service-account:…`. `capybara-plugin marketplace --write` refused them. A
+  category is now dot-separated segments of lowercase letters and hyphens, each starting and ending
+  with a letter, at most 63 characters; empty and hyphen-edged segments are refused.
+- Updated dependencies [8356979]
+- Updated dependencies [e3ba62c]
+- Updated dependencies [6db68f8]
+- Updated dependencies [2fc094d]
+- Updated dependencies [4521fbc]
+- Updated dependencies [90f82aa]
+- Updated dependencies [8e1a71c]
+- Updated dependencies [5da1262]
+  - @capybara-hq/kernel@0.1.0-rc.162
+  - @capybara-hq/plugin-sdk@0.1.0-rc.113
+
 ## 0.1.0-rc.41
 
 ### Patch Changes
