@@ -581,9 +581,11 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             }),
         },
       );
+      // An identity source registers its one identity source and, beside it, only setup checks.
       if (
         manifest.provides.includes(identitySourceCodec.point) &&
-        (descriptors.length !== 1 || descriptors[0]?.kind !== "identity-source")
+        (descriptors.filter(({ kind }) => kind === "identity-source").length !== 1 ||
+          descriptors.some(({ kind }) => kind !== "identity-source" && kind !== "setup.check"))
       ) {
         throw new IsolatedRpcError("refused");
       }
@@ -925,13 +927,20 @@ async function bind(
       ctx.setup.check(descriptor.target, {
         place: descriptor.place,
         run: (meta: SetupCheckArgs) => {
-          const args = serializable(meta);
+          // An identity source's client secret stays with the kernel (2.3a): its setup checks get
+          // only the policy projection (client ID and reviewed public fields), never the raw config.
+          const policy = manifest.permissions?.identityPolicy;
+          const scoped =
+            policy === undefined
+              ? meta
+              : { ...meta, config: identityConfig(deploymentSchema, meta.config, policy).projection };
+          const args = serializable(scoped);
           if (meta.target.kind === "extension-deployment") {
             // The deployment target and the call use the same config snapshot.
             const { config: _, ...target } = meta.target;
             args.target = target;
           }
-          return send<SetupCheckResult>(id, [args], meta, { setupCheck: true });
+          return send<SetupCheckResult>(id, [args], scoped, { setupCheck: true });
         },
       });
       break;

@@ -248,6 +248,15 @@ export function deploymentConfigIsolatable(section: PluginExtensionSection): boo
   }
 }
 
+/** The permission declarations an isolated identity source may carry beside its policy. */
+// capybara:allow-module-state read-only constant
+const IDENTITY_SOURCE_PERMISSIONS: ReadonlySet<string> = new Set([
+  "identityPolicy",
+  "net",
+  "network",
+  "setupChecks",
+]);
+
 /** What the isolated server admission takes from a revision's grant. */
 export interface IsolatedSectionGrant {
   /**
@@ -276,16 +285,18 @@ export function assertIsolatedSection(
   const isolatedPoint = (point: string) =>
     ISOLATED_EXTENSION_POINTS.includes(point) ||
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource);
-  // This slice admits identity-only revisions so another callback cannot request raw config.
+  // This slice admits identity-only revisions so no callback can request raw config: besides the
+  // policy, only reviewed outbound hosts (each a sensitive `permissions.network:<host>` key) and
+  // setup checks, whose config the revision narrows to the policy projection (revision.ts).
   if (
     identitySource &&
     (!permissions?.identityPolicy ||
       manifest.provides.length !== 1 ||
       manifest.ui?.length ||
-      Object.keys(permissions).some((key) => key !== "identityPolicy" && key !== "net"))
+      Object.keys(permissions).some((key) => !IDENTITY_SOURCE_PERMISSIONS.has(key)))
   ) {
     throw new Error(
-      "Isolated identity sources require a reviewed policy and only network permissions",
+      "Isolated identity sources require a reviewed policy and only network permissions and setup checks",
     );
   }
   const inPage = grant.browserFullAccess === true;
