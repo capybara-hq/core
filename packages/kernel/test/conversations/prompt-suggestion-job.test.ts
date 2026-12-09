@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { getQueueToken } from "@nestjs/bullmq";
 import { Job, type Queue } from "bullmq";
@@ -61,6 +62,11 @@ let raw: ReturnType<typeof createDb>;
 let db: KernelSchemaDb;
 let redis: Redis;
 let k: TestKernel;
+const stopListeners = () =>
+  getEventListeners(
+    (k.app.get(PromptSuggestionQueue) as unknown as { stopping: AbortController }).stopping.signal,
+    "abort",
+  ).length;
 let owner: Req;
 let orgId: string;
 let agentId: string;
@@ -178,6 +184,8 @@ describe("prompt suggestion job", () => {
   });
 
   it("a completed web run enqueues suggest-<runId>, logs owed usage and stores the cleaned text", async () => {
+    // plan 2.7a-4: the suggestion call follows the queue's stop only while it runs
+    const listening = stopListeners();
     const adds = vi.spyOn(queue(), "add");
     const owe = vi.spyOn(k.app.get(UsageReportJobs), "oweEvents");
     const { id, runId, seq } = await completedRun("suggest:  Run the tests  ");
@@ -188,6 +196,7 @@ describe("prompt suggestion job", () => {
       "stored suggestion",
     );
     expect(stored).toMatchObject({ runId, afterSeq: seq, text: "Run the tests" });
+    await vi.waitFor(() => expect(stopListeners()).toBe(listening));
     expect(adds.mock.calls.map((c) => c[2]?.jobId)).toEqual([promptSuggestionJobId(runId)]);
     expect(adds.mock.calls[0]?.[1]).toEqual({
       conversationId: id,

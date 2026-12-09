@@ -29,6 +29,7 @@ import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import {
   type ConversationLeases,
   ConversationLock,
@@ -1486,16 +1487,21 @@ class Delivery {
     // cannot happen: the plan is `native` only when both exist (narrows the types)
     if (sendFile === undefined || files === undefined) return false;
     let read: Awaited<ReturnType<typeof readArtifactCapped>>;
+    // the replica's stop outlives the read: a linked signal with a cleared deadline
+    const bounded = linkSignals([this.stopping]);
+    bounded.deadline(FILE_CALL_TIMEOUT_MS);
     try {
       // the read stops with the replica: nothing has reached the platform yet
       read = await readArtifactCapped(
         (signal) => this.d.blobs.open(this.s.row.orgId, blob, { signal }),
         plan.cap,
-        AbortSignal.any([this.stopping, AbortSignal.timeout(FILE_CALL_TIMEOUT_MS)]),
+        bounded.signal,
       );
     } catch (err) {
       if (this.stopping.aborted) throw new DeliveryShutdownError();
       throw err;
+    } finally {
+      bounded.dispose();
     }
     if (this.stopping.aborted) throw new DeliveryShutdownError();
     if (read.kind !== "ok") {

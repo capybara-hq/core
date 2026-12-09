@@ -109,6 +109,7 @@ import type { InboxItemsService } from "../inbox/inbox-items.service.js";
 import { appendEffect } from "../infra/database/extension-handoff.js";
 import { currentScope, withOrgScope } from "../infra/database/org-scope.js";
 import type { LockService } from "../infra/lock/lock.service.js";
+import { type LinkedSignal, linkSignals } from "../linked-signal.js";
 import type { ModelEmbeddings } from "../models/embeddings.js";
 import type { ModelImages } from "../models/images.js";
 import { can, type OrgRole } from "../orgs/roles.js";
@@ -1073,6 +1074,15 @@ export function createExtensionContext(
       ownerKey,
     );
   };
+  /**
+   * A call's signal: the instance's, also aborted when `key` is revoked or the lease is fenced,
+   * and by `extra`. Linked (linked-signal.ts): the caller disposes it when the call ends. Without
+   * a lease or `extra` the call uses `ctx.signal` itself (undefined here).
+   */
+  const leaseLink = (key: string | undefined, extra?: AbortSignal): LinkedSignal | undefined =>
+    (key !== undefined && lease) || extra
+      ? linkSignals([lifecycle.signal, key === undefined ? undefined : lease?.signal(key), extra])
+      : undefined;
   /** The instance's signal, also aborted when `key` is revoked or the lease is fenced. */
   const leaseSignal = (key: string): AbortSignal =>
     lease ? AbortSignal.any([lifecycle.signal, lease.signal(key)]) : lifecycle.signal;
@@ -1161,25 +1171,35 @@ export function createExtensionContext(
             if (!deps.models) throw new Error(`plugin ${name}: ctx.models is not available`);
             const key = modelKey(req);
             if (key !== undefined) await revoked(key);
-            return deps.models.embeddings.embed(
-              name,
-              declaredModels,
-              req,
-              key === undefined ? lifecycle.signal : leaseSignal(key),
-              deps.hooks,
-            );
+            const call = leaseLink(key);
+            try {
+              return await deps.models.embeddings.embed(
+                name,
+                declaredModels,
+                req,
+                call?.signal ?? lifecycle.signal,
+                deps.hooks,
+              );
+            } finally {
+              call?.dispose();
+            }
           },
           generateImage: async (req) => {
             if (!deps.models) throw new Error(`plugin ${name}: ctx.models is not available`);
             const key = modelKey(req);
             if (key !== undefined) await revoked(key);
-            return deps.models.images.generateForExtension(
-              name,
-              declaredModels,
-              req,
-              key === undefined ? lifecycle.signal : leaseSignal(key),
-              deps.hooks,
-            );
+            const call = leaseLink(key);
+            try {
+              return await deps.models.images.generateForExtension(
+                name,
+                declaredModels,
+                req,
+                call?.signal ?? lifecycle.signal,
+                deps.hooks,
+              );
+            } finally {
+              call?.dispose();
+            }
           },
           // by the declared purpose's kind; an undeclared purpose has none, so its refusal
           // (model.purpose_unknown) names no kind
@@ -1237,15 +1257,17 @@ export function createExtensionContext(
         };
         return {
           request: (deviceId, frame, opts) =>
-            inServedOrg(deviceId, (dialIn) => {
-              const signal = opts?.signal
-                ? AbortSignal.any([leaseSignal(dialInKey), opts.signal])
-                : leaseSignal(dialInKey);
-              // Only the options an extension may pass, excluding the kernel's connection fences.
-              return dialIn.request(deviceId, frame, {
-                timeoutMs: Number(opts?.timeoutMs),
-                signal,
-              });
+            inServedOrg(deviceId, async (dialIn) => {
+              const call = leaseLink(dialInKey, opts?.signal);
+              try {
+                // Only the options an extension may pass, excluding the kernel's connection fences.
+                return await dialIn.request(deviceId, frame, {
+                  timeoutMs: Number(opts?.timeoutMs),
+                  signal: call?.signal ?? lifecycle.signal,
+                });
+              } finally {
+                call?.dispose();
+              }
             }),
           online: (deviceId) => inServedOrg(deviceId, (dialIn) => dialIn.online(deviceId)),
           capacity: (deviceId) => inServedOrg(deviceId, (dialIn) => dialIn.capacity(deviceId)),

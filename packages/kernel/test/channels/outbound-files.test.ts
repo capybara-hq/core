@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { getEventListeners } from "node:events";
 import { fileURLToPath } from "node:url";
 import {
   fakeDm as dm,
@@ -14,8 +15,13 @@ import {
 import { Queue, QueueEvents } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { CHANNEL_QUEUE_NAME, deliverJobId, idempotencyKey } from "../../src/channels/outbound.js";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  CHANNEL_QUEUE_NAME,
+  ChannelOutbound,
+  deliverJobId,
+  idempotencyKey,
+} from "../../src/channels/outbound.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -55,6 +61,13 @@ const BASE = "https://cap.example";
 let pgc: TestContainer;
 let rd: TestContainer;
 let k: TestKernel;
+
+/** Listeners on a processor's stop signal (plan 2.7a-4: a call follows it only while it runs). */
+const stopListeners = (cls: abstract new (...a: never[]) => unknown) =>
+  getEventListeners(
+    (k.app.get(cls) as unknown as { stopping: AbortController }).stopping.signal,
+    "abort",
+  ).length;
 let raw: ReturnType<typeof createDb>;
 let db: KernelSchemaDb;
 let im: FakeChannelServer;
@@ -349,6 +362,7 @@ const deliverArtifact = async (conv: string, name: string, bytes: Buffer, type: 
 
 describe("channel file delivery", () => {
   it("a GenerateImage image in a DM reaches the chat as an image before the final reply", async () => {
+    const listening = stopListeners(ChannelOutbound);
     im.push(miniId, dm("img-1", "u-owner", 'tool:GenerateImage:{"prompt":"a cat"}'));
     const conv = await convOf(miniId, "dm-u-owner");
     await caughtUp(conv);
@@ -369,6 +383,7 @@ describe("channel file delivery", () => {
     );
     expect(reply).toBeDefined();
     expect(f?.at).toBeLessThanOrEqual(reply?.at as number);
+    await vi.waitFor(() => expect(stopListeners(ChannelOutbound)).toBe(listening));
   });
 
   it("two artifacts of one append reach the group thread in log order", async () => {

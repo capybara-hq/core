@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { describe, expect, it } from "vitest";
 import {
   ExtensionUnloadedError,
@@ -251,5 +252,94 @@ describe("withdrawn registration keys (plan task 1.5c)", () => {
     const a = trackCalls(impl, t, { keys: ["provides:model-provider@1"] });
     expect(trackCalls(impl, t, { keys: ["provides:model-provider@1"] })).toBe(a);
     expect(trackCalls(impl, t, { keys: ["provides:model-provider@2"] })).not.toBe(a);
+  });
+});
+
+describe("linked call signals (plan 2.7a-4)", () => {
+  const listeners = (signal: AbortSignal) => getEventListeners(signal, "abort").length;
+
+  it("enter: the call's signal follows the caller, the instance and its keys only until it leaves", () => {
+    const t = new InflightTracker("p");
+    const scope = t.signalFor(["k"]);
+    const caller = new AbortController();
+    const entries = Array.from({ length: 200 }, () => t.enter(caller.signal, ["k"]));
+    for (const e of entries) expect(e.signal.aborted).toBe(false);
+    expect(listeners(scope)).toBe(200);
+    for (const e of entries) e.leave();
+    expect([listeners(scope), listeners(caller.signal)]).toEqual([0, 0]);
+
+    const running = t.enter(caller.signal, ["k"]);
+    const seen: unknown[] = [];
+    running.signal.addEventListener("abort", () => seen.push(running.signal.reason));
+    t.withdraw(["k"]);
+    // synchronously, with the withdrawal's reason
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toBeInstanceOf(RegistrationWithdrawnError);
+    running.leave();
+  });
+
+  it("enter: an instance abort and a caller abort still reach a running call at once", () => {
+    const t = new InflightTracker("p");
+    const caller = new AbortController();
+    const a = t.enter(caller.signal);
+    const b = t.enter(new AbortController().signal);
+    caller.abort(new Error("caller"));
+    expect(a.signal.reason).toMatchObject({ message: "caller" });
+    expect(b.signal.aborted).toBe(false);
+    t.abort();
+    expect(b.signal.reason).toBeInstanceOf(ExtensionUnloadedError);
+    a.leave();
+    b.leave();
+  });
+
+  it("trackCalls: an argument signal follows the instance while the call runs, then lets it go", async () => {
+    const t = new InflightTracker("p");
+    let release = () => {};
+    const seen: AbortSignal[] = [];
+    const impl = {
+      async call(signal: AbortSignal) {
+        seen.push(signal);
+        await new Promise<void>((r) => {
+          release = r;
+        });
+        return "done";
+      },
+      async options(o: { signal: AbortSignal }) {
+        seen.push(o.signal);
+        return "ok";
+      },
+    };
+    const w = trackCalls(impl, t);
+    const caller = new AbortController();
+    await expect(w.options({ signal: caller.signal })).resolves.toBe("ok");
+    const pending = w.call(caller.signal);
+    expect(listeners(t.signal)).toBeGreaterThan(0);
+    release();
+    await expect(pending).resolves.toBe("done");
+    expect([listeners(t.signal), listeners(caller.signal)]).toEqual([0, 0]);
+
+    // a revocation still reaches a call in flight at once
+    const inFlight = w.call(new AbortController().signal);
+    const result = expect(inFlight).rejects.toBeInstanceOf(ExtensionUnloadedError);
+    t.abort();
+    expect(seen.at(-1)?.reason).toBeInstanceOf(ExtensionUnloadedError);
+    await result;
+  });
+
+  it("trackCalls: a session's signal follows the instance until the session closes", async () => {
+    const t = new InflightTracker("p");
+    let held: AbortSignal | undefined;
+    const impl = {
+      async open(signal: AbortSignal) {
+        held = signal;
+        return { close: async () => {} };
+      },
+    };
+    const w = trackCalls(impl, t, { sessions: ["open"] });
+    const session = await w.open(new AbortController().signal);
+    expect(listeners(t.signal)).toBeGreaterThan(0);
+    await session.close();
+    expect(listeners(t.signal)).toBe(0);
+    expect(held?.aborted).toBe(false);
   });
 });

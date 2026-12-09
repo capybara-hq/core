@@ -8,6 +8,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
 import { StorageService } from "../storage/storage.service.js";
 import { blobObjectKey, deferred, oweBlobDelete } from "./blob-objects.js";
@@ -160,12 +161,20 @@ export class BlobsService {
     opts: { contentType: string; signal?: AbortSignal },
   ): Promise<BlobRow> {
     const intent = await this.writeIntent(orgId, bytes.byteLength);
-    const timeout = AbortSignal.timeout(PUT_TIMEOUT_MS);
-    const head = await this.storage.kernel(orgId).put(intent.objectKey, bytes, {
-      contentType: opts.contentType || "application/octet-stream",
-      size: bytes.byteLength,
-      signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
-    });
+    // a linked signal with a cleared deadline: neither the caller's signal nor a 10-minute timer
+    // keeps this put's signal alive after it ends
+    const bounded = linkSignals([opts.signal]);
+    bounded.deadline(PUT_TIMEOUT_MS);
+    let head: Awaited<ReturnType<ReturnType<typeof this.storage.kernel>["put"]>>;
+    try {
+      head = await this.storage.kernel(orgId).put(intent.objectKey, bytes, {
+        contentType: opts.contentType || "application/octet-stream",
+        size: bytes.byteLength,
+        signal: bounded.signal,
+      });
+    } finally {
+      bounded.dispose();
+    }
     return this.recordStored(orgId, intent.id, head.size, head.etag ?? null);
   }
 

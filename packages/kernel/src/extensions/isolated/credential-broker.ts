@@ -187,8 +187,10 @@ export class ConfigCredentialBroker {
       return refuse();
     const key = credentialPlacementKey(declaration);
     const lease = await this.options.authorize(org, key);
-    const active = AbortSignal.any([lease.signal, signal, invocation.signal, this.options.retired]);
-    active.throwIfAborted();
+    // Only a check: each source is read, no composite is built over these long-lived signals.
+    for (const source of [lease.signal, signal, invocation.signal, this.options.retired]) {
+      source.throwIfAborted();
+    }
     const fields =
       declaration.scheme === "credential-exchange"
         ? declaration.exchange.fields

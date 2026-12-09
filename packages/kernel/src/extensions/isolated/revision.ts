@@ -38,6 +38,7 @@ import type { ExtensionDbCredentials } from "../../db/extension-db-pool.js";
 import { assertSameMigrationDatabase } from "../../db/migrator.js";
 import { asPlatform, currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import type { RlsMode } from "../../infra/database/scoped-dialect.js";
+import { linkSignals } from "../../linked-signal.js";
 import { createRedactor } from "../../log.js";
 import { logContext } from "../../log-context.js";
 import { packagePath } from "../../packages/tgz.js";
@@ -658,14 +659,17 @@ async function readBoundedAdmissionPolicy(
     Math.min(remainingMs, ORG_ADMISSION_POLICY_TIMEOUT_MS),
   );
   timer.unref();
+  // The invocation's signal outlives this read: a linked signal, detached in the finally.
+  const bounded = linkSignals([signal, timeout.signal]);
   try {
-    return await untilAborted(read(), AbortSignal.any([signal, timeout.signal]));
+    return await untilAborted(read(), bounded.signal);
   } catch {
     // Caller cancellation and expiry are handled by dispatch. Only storage fallbacks are counted.
     if (!signal.aborted && (deadline === undefined || performance.now() < deadline))
       observer?.capacityOverrideReadFailed(timeout.signal.aborted ? "timeout" : "error");
   } finally {
     clearTimeout(timer);
+    bounded.dispose();
   }
 }
 
@@ -818,26 +822,29 @@ async function bind(
         grant = await authorize(orgId);
         if (grant && orgId !== undefined && !setupCheck && readOrgAdmissionPolicy) {
           // Capacity reads may call through to PostgreSQL when the cache is unavailable.
-          const signal = AbortSignal.any([
-            grant.signal,
-            ...(meta.signal ? [meta.signal] : []),
-            ...(codec ? [codec.signal] : []),
-          ]);
-          orgAdmissionPolicy = await readBoundedAdmissionPolicy(
-            () => readOrgAdmissionPolicy(orgId),
-            signal,
-            codec?.deadline ?? facts?.deadlineAt,
-            observer,
-          );
+          const read = linkSignals([grant.signal, meta.signal, codec?.signal]);
+          try {
+            orgAdmissionPolicy = await readBoundedAdmissionPolicy(
+              () => readOrgAdmissionPolicy(orgId),
+              read.signal,
+              codec?.deadline ?? facts?.deadlineAt,
+              observer,
+            );
+          } finally {
+            read.dispose();
+          }
         }
       } finally {
         releaseAdmission();
         if (preflightTrace) publishPreflight(preflightTrace, "admitted");
       }
       if (!grant) throw new IsolatedRpcError("refused");
+      // The caller's signal may follow long-lived sources: a linked signal for this invocation,
+      // detached when it ends. Handles it opened close with the invocation (lanes cleanup).
+      const caller = meta.signal ? linkSignals([grant.signal, meta.signal]) : undefined;
       try {
         codec?.remainingMs();
-        const signal = meta.signal ? AbortSignal.any([grant.signal, meta.signal]) : grant.signal;
+        const signal = caller?.signal ?? grant.signal;
         // Scheduling identity comes only from trusted tool dispatch metadata. Callback
         // arguments and child frames cannot choose the account or root conversation bucket.
         const scope: Invocation = {
@@ -873,6 +880,7 @@ async function bind(
         }
         return (await lanes.invoke(id, args, scope)) as T;
       } finally {
+        caller?.dispose();
         grant.release();
       }
     };

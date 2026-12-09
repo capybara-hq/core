@@ -1,5 +1,7 @@
 // The two layers of the kernel's locked jobs (the pattern locked-cron.decorator.ts packages),
 // shared by @LockedCron and @LockedInterval.
+
+import { linkSignals } from "../../linked-signal.js";
 import type { KernelLogger } from "../../log.js";
 import { withLogContext } from "../../log-context.js";
 import { asPlatform } from "../database/org-scope.js";
@@ -183,7 +185,13 @@ export async function runLockedTick(
             // the signal aborts on the stop and when the run lock is lost (another replica may take
             // the lock and start the next run); only jobs that read it stop, the others are
             // idempotent sweeps that run to completion
-            await o.run(signal ? AbortSignal.any([signal, handle.lost]) : handle.lost);
+            // the scheduler's signal outlives the run: a linked signal, detached when it ends
+            const run = signal ? linkSignals([signal, handle.lost]) : undefined;
+            try {
+              await o.run(run?.signal ?? handle.lost);
+            } finally {
+              run?.dispose();
+            }
           }
         } catch (err) {
           if (signal?.aborted) {

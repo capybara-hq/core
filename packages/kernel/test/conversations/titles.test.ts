@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { getEventListeners } from "node:events";
 import { fileURLToPath } from "node:url";
 import { ModelError } from "@capybara-hq/plugin-sdk";
 import {
@@ -70,6 +71,11 @@ let rd: TestContainer;
 let raw: ReturnType<typeof createDb>;
 let db: KernelSchemaDb;
 let k: TestKernel;
+const stopListeners = () =>
+  getEventListeners(
+    (k.app.get(TitleQueue) as unknown as { stopping: AbortController }).stopping.signal,
+    "abort",
+  ).length;
 let owner: { req: Req; cookie: () => string };
 let orgId: string;
 let agentId: string;
@@ -191,6 +197,8 @@ describe("title job (kernel, fake model)", () => {
   });
 
   it("after the first completed run: generated title, usage purpose title, SSE changed", async () => {
+    // plan 2.7a-4: the title call follows the queue's stop only while it runs
+    const listening = stopListeners();
     const conv = await createConv(owner.req, orgId, agentId);
     const sse = await openSse(
       `http://127.0.0.1:${k.port}/api/v1/orgs/${orgId}/conversations/${conv}/stream`,
@@ -211,6 +219,7 @@ describe("title job (kernel, fake model)", () => {
       expect(row.title_attempts).toBe(1);
       // the fake model answers "You said: <first line of the excerpt>"
       expect(row.title).toBe("You said: User message");
+      expect(stopListeners()).toBe(listening);
       const usage = await waitFor(async () => {
         const u = await titleUsage(conv);
         return u.length === 1 ? u : null;

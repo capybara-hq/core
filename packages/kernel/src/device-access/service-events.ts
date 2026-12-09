@@ -21,6 +21,7 @@ import { QueueModule } from "../infra/queue/queue.module.js";
 import { runJob } from "../infra/queue/run-job.js";
 import { LockedCron } from "../infra/schedule/locked-cron.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
 import { SERVICE_EVENTS_BACKEND } from "./token.js";
 
@@ -282,8 +283,10 @@ export class ServiceEvents {
     });
     // the holder delivers this job's event too, or owes the tail that does
     if (!lock) return;
+    // the processor's stop outlives this job: a linked signal, detached in the finally
+    const job = linkSignals([stop, lock.lost]);
     try {
-      const signal = AbortSignal.any([stop, lock.lost]);
+      const signal = job.signal;
       let cursor = await this.cursorOf(d);
       for (;;) {
         signal.throwIfAborted();
@@ -324,6 +327,7 @@ export class ServiceEvents {
         if (held) break;
       }
     } finally {
+      job.dispose();
       await lock.release();
     }
     await this.oweTailIfDeliverable(d);
@@ -582,7 +586,10 @@ const gapExpired = (createdAt: Date): boolean =>
 
 /** Runs `fn`, rejecting after {@link SERVICE_EVENT_HANDLER_TIMEOUT_MS} or when `signal` aborts. */
 async function callWithin(fn: () => Promise<void>, signal: AbortSignal): Promise<void> {
-  const limit = AbortSignal.any([signal, AbortSignal.timeout(SERVICE_EVENT_HANDLER_TIMEOUT_MS)]);
+  // a linked signal with a cleared deadline: nothing stays on `signal` (the instance's) after the call
+  const bounded = linkSignals([signal]);
+  bounded.deadline(SERVICE_EVENT_HANDLER_TIMEOUT_MS);
+  const limit = bounded.signal;
   limit.throwIfAborted();
   let onAbort: () => void = () => {};
   const aborted = new Promise<never>((_, reject) => {
@@ -594,6 +601,7 @@ async function callWithin(fn: () => Promise<void>, signal: AbortSignal): Promise
     await Promise.race([Promise.resolve().then(fn), aborted]);
   } finally {
     limit.removeEventListener("abort", onAbort);
+    bounded.dispose();
   }
 }
 

@@ -1,23 +1,8 @@
 {
-  "packages/kernel/src/channels/outbound.ts": 1,
-  "packages/kernel/src/conversations/external/external-conversations.service.ts": 2,
-  "packages/kernel/src/conversations/prompt-suggestions.ts": 1,
-  "packages/kernel/src/conversations/titles.ts": 1,
-  "packages/kernel/src/ctx/create-ctx.ts": 3,
-  "packages/kernel/src/ctx/durable-relay.ts": 1,
-  "packages/kernel/src/device-access/service-events.ts": 2,
-  "packages/kernel/src/extensions/inflight.ts": 3,
+  "packages/kernel/src/ctx/create-ctx.ts": 2,
   "packages/kernel/src/extensions/isolated/broker.ts": 1,
   "packages/kernel/src/extensions/isolated/child-session.ts": 2,
   "packages/kernel/src/extensions/isolated/child-streams.ts": 2,
-  "packages/kernel/src/extensions/isolated/credential-broker.ts": 4,
-  "packages/kernel/src/extensions/isolated/lanes.ts": 1,
-  "packages/kernel/src/extensions/isolated/push-broker.ts": 2,
-  "packages/kernel/src/extensions/isolated/revision.ts": 3,
-  "packages/kernel/src/files/blobs.service.ts": 1,
-  "packages/kernel/src/infra/schedule/locked-tick.ts": 1,
-  "packages/kernel/src/models/embeddings.ts": 2,
-  "packages/kernel/src/models/images.ts": 2,
-  "packages/kernel/src/sandbox/review/classifier.ts": 1,
-  "packages/kernel/src/tools/builtins/vision/read-image.ts": 1
+  "packages/kernel/src/extensions/isolated/credential-broker.ts": 3,
+  "packages/kernel/src/extensions/isolated/push-broker.ts": 2
 }
