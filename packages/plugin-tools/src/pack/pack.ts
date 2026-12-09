@@ -54,12 +54,7 @@ import { init as lexerInit, parse as lexerParse } from "es-module-lexer";
 import { type BuildOptions, build, type Plugin } from "esbuild";
 import { pack as tarPack } from "tar-stream";
 import { themePathsOf } from "../check/themes.js";
-import {
-  buildClient,
-  clientEntrySource,
-  hasClientSources,
-  PackRuleError,
-} from "./client.js";
+import { buildClient, clientEntrySource, hasClientSources, PackRuleError } from "./client.js";
 import { extensionConfigSchemas, formatConfigSchemaProblem } from "./config-schemas.js";
 
 /** The extension entry the packer writes (relative to the package root). */
