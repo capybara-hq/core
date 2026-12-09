@@ -43,7 +43,7 @@ import { createRedactor } from "../../log.js";
 import { logContext } from "../../log-context.js";
 import { packagePath } from "../../packages/tgz.js";
 import {
-  ISOLATED_PUSH_SEND,
+  BROKERED_PUSH_SEND,
   type KernelPushProvider,
   PushProxyUnsupportedError,
 } from "../../push/isolated-delivery.js";
@@ -1323,7 +1323,7 @@ async function bind(
         send: async () => {
           throw new IsolatedRpcError("refused");
         },
-        [ISOLATED_PUSH_SEND]: async ({ registration, openToken, message, signal }) => {
+        [BROKERED_PUSH_SEND]: async ({ registration, openToken, message, signal }) => {
           if (!pushBroker) throw new IsolatedRpcError("refused");
           const binding = new PushDeliveryBinding(openToken);
           const reply = await send(

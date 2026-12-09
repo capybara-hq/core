@@ -21,7 +21,7 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
 import { PUSH_SEND_TIMEOUT_MS } from "../../src/push/delivery.js";
-import { ISOLATED_PUSH_SEND, PushProxyUnsupportedError } from "../../src/push/isolated-delivery.js";
+import { BROKERED_PUSH_SEND, PushProxyUnsupportedError } from "../../src/push/isolated-delivery.js";
 import {
   conversationEventId,
   PUSH_DELIVER_JOB,
@@ -213,7 +213,7 @@ describe("push delivery", () => {
       Object.assign(
         { apps: provider.apps.bind(provider), send: provider.send.bind(provider) },
         {
-          [ISOLATED_PUSH_SEND]: dispatch,
+          [BROKERED_PUSH_SEND]: dispatch,
         },
       ),
     );

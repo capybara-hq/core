@@ -52,6 +52,7 @@ import {
   POLICY_HOOK_KEY_PREFIX,
   PRIVATE_ENDPOINT_KEY_PREFIX,
   PUSH_PROVIDER_EXTENSION_POINT,
+  type PushProvider,
   permissionKeys,
   type RouteCaller,
   resolveUiSlots,
@@ -96,6 +97,7 @@ import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.js";
 import { InflightTracker } from "../extensions/inflight.js";
+import { PushBroker } from "../extensions/isolated/push-broker.js";
 import { RegistrationLedger } from "../extensions/ledger.js";
 import { platformAllowsCapability } from "../extensions/platform-capability-policy.js";
 import type {
@@ -114,6 +116,7 @@ import type { ModelEmbeddings } from "../models/embeddings.js";
 import type { ModelImages } from "../models/images.js";
 import { can, type OrgRole } from "../orgs/roles.js";
 import type { PluginReadsService } from "../plugin-reads/plugin-reads.service.js";
+import { inProcessBrokeredPush } from "../push/in-process-brokered.js";
 import type { HookRunner } from "../runtime/hook-calls.js";
 import type { DeviceReports } from "../sandbox/device-reports.js";
 import type { ShareLiveness } from "../shares/liveness.js";
@@ -1905,19 +1908,63 @@ export function createExtensionContext(
     if (toolsSealed) withdraw(keys);
   });
 
+  /** A push delivery's grant: the lease signal of its reviewed key and the grant generation. */
+  const pushPermission = async (key: string) => {
+    if (!lease || currentScope()?.kind !== "platform") return deny(key);
+    await revoked(key);
+    const state = lease.current();
+    if (state?.generation === undefined) return deny(key);
+    return { signal: lease.signal(key), generation: state.generation };
+  };
+  /**
+   * An in-process revision with a brokered push implementation and reviewed push endpoints
+   * delivers through the kernel's push broker, as an isolated one does (`inProcessBrokeredPush`);
+   * the broker, its egress and its grant check stay off this extension's ctx. Any other provider
+   * is served as given.
+   */
+  const brokeredPush = (served: unknown): unknown => {
+    const brokered = (served as PushProvider | null | undefined)?.brokered;
+    const schema = manifest.config?.deployment;
+    const endpoints = perms.pushDelivery;
+    if (identity.inProcess === false || !brokered || !deps.net || !endpoints?.length || !schema) {
+      return served;
+    }
+    const declared = perms.network ?? [];
+    const egress = createPushEgress(deps.net, lifecycle.signal);
+    const broker = new PushBroker({
+      revision: identity.sha256 ?? `${name}@${manifest.version}`,
+      schema,
+      endpoints,
+      config: () => live.value,
+      retired: lifecycle.signal,
+      authorize: pushPermission,
+      // the isolated broker's deployment rule: only hosts the revision declares
+      network: async (url) => declared.some((v) => v === url.hostname || v === url.origin),
+      fetch: egress.fetch,
+      resetConnections: egress.reset,
+      rewritten: () => {},
+      logRewrite: () => {
+        deps.log.warn("Removed reflected push credentials from an upstream response", {
+          plugin: name,
+        });
+      },
+    });
+    return inProcessBrokeredPush({
+      revision: identity.sha256 ?? `${name}@${manifest.version}`,
+      schema,
+      config: () => live.value,
+      broker,
+      brokered,
+    });
+  };
+
   const ctx: Omit<KernelExtensionContext, GatedKey> = {
     ...(identity.inProcess === false && scopedSecrets !== undefined && { scopedSecrets }),
     ...(identity.inProcess === false &&
       deps.net !== undefined &&
       perms.pushDelivery?.length && {
         pushEgress: createPushEgress(deps.net, lifecycle.signal),
-        async checkPushPermission(key: string) {
-          if (!lease || currentScope()?.kind !== "platform") return deny(key);
-          await revoked(key);
-          const state = lease.current();
-          if (state?.generation === undefined) return deny(key);
-          return { signal: lease.signal(key), generation: state.generation };
-        },
+        checkPushPermission: pushPermission,
       }),
     ...(identity.inProcess === false &&
       perms.identityPolicy !== undefined && {
@@ -2324,7 +2371,8 @@ export function createExtensionContext(
             ? checkDeviceProvider(name, impl, manifest.permissions?.dialIn)
             : impl;
       // every call into the provider passes the gate of its provides key
-      const served = gateProvider(checked, extensionPoint);
+      const gated = gateProvider(checked, extensionPoint);
+      const served = extensionPoint === PUSH_PROVIDER_EXTENSION_POINT ? brokeredPush(gated) : gated;
       provided.set(extensionPoint, served);
       ledger.add({
         kind: "provide",
