@@ -792,6 +792,9 @@ a.cb-item-list-title:hover {
 .cb-item-list-row[data-shape="item"] {
   position: relative;
   display: block;
+  /* its padding and its head define its height: the plain row's row.roomy would add space under a
+     one-line row's head only (#1771) */
+  min-height: 0;
   padding: var(--cb-space-3) 0;
 }
 .cb-item-list > .cb-item-list-row[data-shape="item"]:first-child {

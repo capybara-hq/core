@@ -99,6 +99,15 @@ function itemListBlocks(): ReactNode {
           </ItemList>
         </FormSection>
       </RefBlock>
+      {/* One-line item rows (a title line and its actions): as much space under the head as
+          above it, the row's padding alone (#1771). */}
+      <RefBlock id="item-list-one-line" width={560} pad>
+        <Card title="快捷操作">
+          <ItemList label="快捷操作">
+            <ItemListItem title="总结本周" actions={<Button density="dense">编辑</Button>} />
+          </ItemList>
+        </Card>
+      </RefBlock>
       {/* A permission review inside a box: rows, a warn line, the code borderless. */}
       <RefBlock id="item-list-review" width={720} pad>
         <Card title="crm 1.2.0">

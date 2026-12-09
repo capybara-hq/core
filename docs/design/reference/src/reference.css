@@ -5599,6 +5599,7 @@ textarea {
 }
 .r-item-row[data-shape="item"] {
   display: block;
+  min-height: 0;
   padding: var(--cb-space-3) 0;
 }
 .r-item-list > .r-item-row[data-shape="item"]:first-child {
