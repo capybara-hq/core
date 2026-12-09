@@ -1878,7 +1878,9 @@ class Delivery {
       this.draftKey = cur.key;
     }
     this.draftText = cur.text;
-    this.lastDraftAt = now;
+    // counted from completion, not from the decision: the platform then receives consecutive
+    // edits at least the interval apart however long the previous one took to arrive
+    this.lastDraftAt = Date.now();
     this.dirty = false;
   }
 
@@ -2212,7 +2214,12 @@ class Delivery {
     const key = seq === undefined ? undefined : this.key(seq, "-progress");
     const rejected = this.progressId;
     try {
-      await this.s.update(this.target, rejected, message, key, this.locale);
+      try {
+        await this.s.update(this.target, rejected, message, key, this.locale);
+      } finally {
+        // the next edit's interval counts from this one's completion (see flushDraft)
+        this.lastProgressAt = Date.now();
+      }
       this.progressRetry = undefined;
       return true;
     } catch (err) {

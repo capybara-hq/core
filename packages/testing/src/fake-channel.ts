@@ -184,12 +184,13 @@ export interface FakeChannelServer {
    * Delay the response of the next `count` successful `/send` (or `/update`) requests by `delayMs`.
    * The message is recorded (visible in `sent` / `updated`) as soon as the request arrives; only the
    * response carrying its `messageId` is late (a slow platform API, or a sender that dies mid-call).
-   * `onlyCards`: count and delay only requests whose message carries cards.
+   * `onlyCards`: count and delay only requests whose message carries cards. `beforeRecord`: delay
+   * the request before it is recorded instead (it reaches the platform late; its `at` is later).
    */
   delayNext(
     path: "/send" | "/update" | "/send-file",
     delayMs: number,
-    opts?: { count?: number; onlyCards?: boolean },
+    opts?: { count?: number; onlyCards?: boolean; beforeRecord?: boolean },
   ): void;
   /**
    * Hold the response of the next `count` successful `/send` (or `/update`) requests until
@@ -269,6 +270,7 @@ export async function startFakeChannelServer(
     delayMs: number;
     left: number;
     onlyCards: boolean;
+    beforeRecord?: boolean;
     until?: Promise<void>;
   }[] = [];
   const holds: (() => void)[] = [];
@@ -361,7 +363,7 @@ export async function startFakeChannelServer(
         sentFiles.push(frec);
         if (fkey !== undefined && fseen === undefined) fileByKey.set(fkey, fid);
       }
-      const fd = delays.find((x) => x.path === path && x.left > 0);
+      const fd = delays.find((x) => x.path === path && x.left > 0 && x.beforeRecord !== true);
       if (fd) {
         fd.left--;
         await pause(fd);
@@ -375,6 +377,14 @@ export async function startFakeChannelServer(
     const key = b.idempotencyKey ? `${b.appId}\u0000${b.idempotencyKey}` : undefined;
     const seen = path === "/send" && key !== undefined ? byKey.get(key) : undefined;
     const messageId = b.messageId ?? seen ?? `om_${++seq}`;
+    const hasCards = (b.message?.cards?.length ?? 0) > 0;
+    const late = delays.find(
+      (x) => x.path === path && x.left > 0 && x.beforeRecord === true && (!x.onlyCards || hasCards),
+    );
+    if (late) {
+      late.left--;
+      await pause(late);
+    }
     const rec: FakeChannelSent = { ...b, messageId, pid: pidOf(req), at: Date.now() };
     if (path === "/update") updated.push(rec);
     else if (seen !== undefined && dedupe) duplicateSends.push(rec);
@@ -382,8 +392,9 @@ export async function startFakeChannelServer(
       sent.push(rec);
       if (key !== undefined && seen === undefined) byKey.set(key, messageId);
     }
-    const hasCards = (b.message?.cards?.length ?? 0) > 0;
-    const d = delays.find((x) => x.path === path && x.left > 0 && (!x.onlyCards || hasCards));
+    const d = delays.find(
+      (x) => x.path === path && x.left > 0 && x.beforeRecord !== true && (!x.onlyCards || hasCards),
+    );
     if (d) {
       d.left--;
       await pause(d);
@@ -550,7 +561,13 @@ export async function startFakeChannelServer(
       });
     },
     delayNext(path, delayMs, opts = {}) {
-      delays.push({ path, delayMs, left: opts.count ?? 1, onlyCards: opts.onlyCards ?? false });
+      delays.push({
+        path,
+        delayMs,
+        left: opts.count ?? 1,
+        onlyCards: opts.onlyCards ?? false,
+        ...(opts.beforeRecord === true && { beforeRecord: true }),
+      });
     },
     holdNext(path, opts = {}) {
       let release!: () => void;

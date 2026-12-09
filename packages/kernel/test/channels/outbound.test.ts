@@ -219,6 +219,18 @@ afterAll(async () => {
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
+/**
+ * The platform received each message of `edits` at least `interval` ms after the one before:
+ * the kernel counts the interval from the completion of the previous send or edit, so this holds
+ * whatever the latency (both clocks are this process's `Date.now`).
+ */
+function expectEditGaps(edits: readonly FakeChannelSent[], interval: number): void {
+  for (let i = 1; i < edits.length; i++) {
+    expect((edits[i]?.at as number) - (edits[i - 1]?.at as number)).toBeGreaterThanOrEqual(
+      interval,
+    );
+  }
+}
 const chatOf = (s: FakeChannelSent) => s.target.chatId;
 const sentTo = (app: string, chatId: string) =>
   im.sent.filter((s) => s.appId === app && chatOf(s) === chatId);
@@ -395,13 +407,26 @@ describe("出站投递：流式回复", () => {
     const ups = updatesOf(draft.messageId);
     expect(ups.length).toBeGreaterThanOrEqual(2);
     expect(ups.at(-1)?.message.text).toBe(LONG);
-    // 节流：除最后一次定稿外，相邻两次（含草稿）间隔 ≥ 1 秒
-    const times = [draft.at, ...ups.slice(0, -1).map((u) => u.at)];
-    for (let i = 1; i < times.length; i++) {
-      expect((times[i] as number) - (times[i - 1] as number)).toBeGreaterThanOrEqual(950);
-    }
+    // throttled: apart from the final edit, the platform receives consecutive edits (and the draft)
+    // at least 1 s apart; the interval counts from when the previous one completed
+    expectEditGaps([draft, ...ups.slice(0, -1)], 1000);
     for (const u of ups.slice(0, -1)) expect(LONG.startsWith(u.message.text)).toBe(true);
     expect((await delivery(conv))?.draft_message_id).toBeNull();
+  });
+
+  it("a draft that reaches the platform late still gets the full interval before the next edit", async () => {
+    const chat = "dm-u-owner";
+    // the draft arrives 400 ms after the kernel sent it (load, a slow link)
+    im.delayNext("/send", 400, { beforeRecord: true });
+    im.push(connId, dm("late1", "u-owner", `slow:60:${LONG}`));
+    const conv = await convOf(connId, chat);
+    await settled(conv);
+    const [draft] = sentTo("cli_out", chat);
+    if (!draft) throw new Error("Expected a draft");
+    const ups = updatesOf(draft.messageId);
+    expect(ups.at(-1)?.message.text).toBe(LONG);
+    expect(ups.length).toBeGreaterThanOrEqual(2);
+    expectEditGaps([draft, ...ups.slice(0, -1)], 1000);
   });
 
   it("Ruling A22：features.minEditIntervalMs 放慢草稿更新（间隔取 max(1000, minEditIntervalMs)）", async () => {
@@ -415,10 +440,7 @@ describe("出站投递：流式回复", () => {
     const ups = updatesOf(draft.messageId);
     expect(ups.at(-1)?.message.text).toBe(LONG);
     expect(ups.length).toBeGreaterThanOrEqual(2);
-    const times = [draft.at, ...ups.slice(0, -1).map((u) => u.at)];
-    for (let i = 1; i < times.length; i++) {
-      expect((times[i] as number) - (times[i - 1] as number)).toBeGreaterThanOrEqual(2450);
-    }
+    expectEditGaps([draft, ...ups.slice(0, -1)], 2500);
     // 组织语言（Ruling A22）随每次发送 / 更新交给插件
     expect(draft.locale).toBe("en");
     expect(ups.every((u) => u.locale === "en")).toBe(true);
