@@ -1083,6 +1083,7 @@ export function createExtensionContext(
     const authority = lease.signal(key);
     let signal = networkSignals.get(authority);
     if (!signal) {
+      // abort-any(cached): built once per authority signal and kept in networkSignals (a WeakMap)
       signal = AbortSignal.any([lifecycle.signal, authority]);
       networkSignals.set(authority, signal);
     }

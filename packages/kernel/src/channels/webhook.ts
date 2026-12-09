@@ -240,6 +240,7 @@ export class ChannelWebhooks {
     if (!UUID_RE.test(connectionId)) return notFound();
     // One deadline for the whole request (DB lookups, handle, onEvent); also aborts when the
     // platform hangs up
+    // abort-any(short): roots are this request's controller and a 10 s timeout
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(this.handleTimeoutMs)]);
     try {
       return await this.respondBefore(connectionId, request, deadline);

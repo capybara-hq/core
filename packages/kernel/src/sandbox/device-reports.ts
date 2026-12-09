@@ -250,6 +250,7 @@ export class DeviceReports {
     signal: AbortSignal,
     withSupport: boolean,
   ): Promise<Answer> {
+    // abort-any(rare): once per device report refresh at a lifecycle step
     const bounded = () => AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]);
     const s1 = bounded();
     // raced, not only signalled: a provider that ignores the signal never holds a lease past it

@@ -211,6 +211,7 @@ export class ProjectKnowledgeService {
     // the start's limit runs until the device runs; the read then has its own
     const start = new AbortController();
     const startTimer = setTimeout(() => start.abort(timeoutReason("start")), limits.startMs);
+    // abort-any(short): roots are the run's signals and a per-read controller
     const signal = AbortSignal.any([input.signal, start.signal]);
     let readSignal: AbortSignal | undefined;
     try {
@@ -253,6 +254,7 @@ export class ProjectKnowledgeService {
         },
         async (h, p, info, held) => {
           clearTimeout(startTimer);
+          // abort-any(short): roots are a per-hold lease signal and the read timeout
           const sig = AbortSignal.any([held, AbortSignal.timeout(limits.readMs)]);
           readSignal = sig;
           const target = { project: bound.project, root: bound.root, mode: scope.mode };

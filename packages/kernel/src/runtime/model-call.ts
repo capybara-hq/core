@@ -2915,6 +2915,7 @@ function baseWatcher(
   const kind = input.conversationKind;
   if (reader === undefined || (kind !== "chat" && kind !== "subagent")) return undefined;
   const { conversationId, runId, step, sink } = input;
+  // abort-any(short): roots are the run's signals and a per-attempt stop controller
   return writeBaseWatcher({
     reader,
     // the resolved tools carry their source (`ResolvedTool`): only the builtin Write reads

@@ -907,6 +907,7 @@ async function precheckOf(
 ): Promise<{ code: string; message: string; next?: OperationErrorNext } | null> {
   if (op.precheck === undefined) return null;
   const ac = new AbortController();
+  // abort-any(short): roots are a per-call controller and the run's signal
   const signal = ctx.signal === undefined ? ac.signal : AbortSignal.any([ac.signal, ctx.signal]);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<null>((resolve) => {

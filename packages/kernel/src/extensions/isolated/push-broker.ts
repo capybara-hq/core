@@ -235,6 +235,7 @@ export class PushBroker {
     if (!flight) {
       if (this.flights.size >= 32) throw new IsolatedRpcError("overloaded");
       const abort = new AbortController();
+      // abort-any(rare): once per derived push token cache miss
       const shared = AbortSignal.any([abort.signal, stale]);
       const started = this.now();
       const rejections = this.rejections.get(key) ?? 0;

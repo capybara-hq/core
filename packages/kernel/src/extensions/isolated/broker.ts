@@ -837,6 +837,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
           return refuse();
         }
         const operation = consumeIdentityExchange(scope.codec, args[0]);
+        // abort-any(rare): once per identity exchange (an SSO login)
         const result = await operation.run(AbortSignal.any([signal, scope.codec.signal]));
         if (!isCurrent(signal)) return refuse();
         return result;

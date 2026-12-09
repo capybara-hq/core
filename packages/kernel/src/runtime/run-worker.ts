@@ -1005,6 +1005,7 @@ export class RunWorker {
 
       let outcome: LoopOutcome;
       try {
+        // abort-any(short): both roots are controllers of this run and end with it
         outcome = await this.loop.run({
           orgId: conv.org_id,
           conversationId,

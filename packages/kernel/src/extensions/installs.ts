@@ -382,6 +382,7 @@ export class ExtensionInstalls implements OnModuleDestroy {
     const cfg = this.npmConfig();
     const timeout = AbortSignal.timeout(NPM_TIMEOUT_MS);
     try {
+      // abort-any(rare): once per npm fetch on install or review
       return await fetchNpmPackage(
         cfg,
         input.package,
@@ -428,6 +429,7 @@ export class ExtensionInstalls implements OnModuleDestroy {
   ): Promise<ProvenanceResult> {
     const cfg = this.npmConfig();
     const timeout = AbortSignal.timeout(PROVENANCE_TIMEOUT_MS);
+    // abort-any(rare): once per provenance fetch on install or review
     return fetchProvenance(
       cfg,
       input.package,
@@ -476,6 +478,7 @@ export class ExtensionInstalls implements OnModuleDestroy {
     const cfg = this.npmConfig();
     const timeout = AbortSignal.timeout(NPM_TIMEOUT_MS);
     try {
+      // abort-any(rare): once per npm fetch on install or review
       return await fetchNpmPackage(
         cfg,
         input.package,

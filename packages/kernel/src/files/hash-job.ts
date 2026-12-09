@@ -246,6 +246,7 @@ export class FileLibraryHashJob {
     const recorded = { size: Number(row.size), etag: row.etag };
     // a lost org lock or a stuck store ends the read (the blob is tried again on a later pass)
     const timeout = AbortSignal.timeout(HASH_READ_TIMEOUT_MS);
+    // abort-any(rare): once per blob in the hash backfill job
     const signal = stop ? AbortSignal.any([stop, timeout]) : timeout;
     const got = await this.storage.kernel(orgId).get(row.object_key, { signal });
     if (!got) return this.markGone(orgId, row.id);

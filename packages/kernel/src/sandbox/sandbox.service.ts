@@ -404,6 +404,7 @@ interface Entered {
 }
 
 /** The signal of one provider call in maintenance: aborted on timeout or when the lease is lost. */
+// abort-any(rare): once per sandbox maintenance or lifecycle operation
 const opSignal = (lease: SandboxLease): AbortSignal =>
   AbortSignal.any([lease.signal, AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS)]);
 
@@ -1055,6 +1056,7 @@ export class SandboxService {
     const recorded = readInstanceLimits(row.instance_limits).applied;
     let installed: unknown;
     try {
+      // abort-any(rare): once per exclusive sandbox lifecycle step
       const sig = AbortSignal.any([signal, AbortSignal.timeout(APPLIED_NETWORK_TIMEOUT_MS)]);
       installed = await read(handle, sig);
     } catch (err) {
@@ -1197,6 +1199,7 @@ export class SandboxService {
             const impl = tagged<TaggedProvider>(p.impl, lease.token, undefined, () =>
               this.register(env, lease.token),
             );
+            // abort-any(short): roots are the caller's signal and a per-hold lease signal
             const sig = AbortSignal.any([signal, lease.signal]);
             try {
               return { kind: "ran", value: await fn(impl, e.handle, sig, e) };
@@ -1293,6 +1296,7 @@ export class SandboxService {
           (err: unknown) => this.log.warn("cannot update sandbox last_used_at", { deviceId, err }),
         );
     await touch();
+    // abort-any(short): roots are the caller's signal and a per-hold lease signal
     const sig = AbortSignal.any([signal, lease.lost]);
     let released: Promise<void> | undefined;
     const onAbort = () => void release();
@@ -1410,6 +1414,7 @@ export class SandboxService {
         sig,
       );
     };
+    // abort-any(short): roots are the caller's signal and a per-hold lease signal
     return fn(
       {
         readFile: async (path, opts) =>
@@ -1455,6 +1460,7 @@ export class SandboxService {
           s: AbortSignal,
           invoke: (p: SandboxBrowse, s: AbortSignal) => Promise<R>,
         ): Promise<R> => {
+          // abort-any(short): roots are the caller's signal and a per-hold lease signal
           const combined = AbortSignal.any([sig, s]);
           const intent = await this.operationIntents.admitBrowse(
             ctx,
@@ -1587,6 +1593,7 @@ export class SandboxService {
     try {
       // the apply's own budget: the caller's signal bounded only the wait (an abort mid-update
       // would quarantine the instance, one mid-recreate would leave it `creating`)
+      // abort-any(rare): once per sandbox limits change
       const sig = AbortSignal.any([AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS), lease.signal]);
       // under the lease, as `ensure` checks: a device deleted while this waited gets nothing
       // recreated on it
@@ -1967,6 +1974,7 @@ export class SandboxService {
     route: UseRoute<T>,
     signal: AbortSignal,
   ): Promise<T> {
+    // abort-any(short): roots are the caller's signal and a per-hold lease signal
     const sig = AbortSignal.any([signal, e.lease.signal]);
     if (route.kind === "preparation")
       return route.run(e.handle, p.impl, { ...e.info, roots: rootsOf(e.handle) }, sig);
@@ -2375,6 +2383,7 @@ export class SandboxService {
             const e = await this.asShared(ctx, p, lease, ready, signal);
             if (e) {
               // B-15: cloud evidence gone stale while the instance ran (a provider upgrade)
+              // abort-any(short): roots are the caller's signal and a per-hold lease signal
               await this.refreshCloudSupport(
                 ctx,
                 p,
@@ -2440,6 +2449,7 @@ export class SandboxService {
     if (!read || p.version === undefined) return undefined;
     let failure: { message: string; err?: unknown };
     try {
+      // abort-any(rare): once per cloud support check
       const sig = AbortSignal.any([signal, AbortSignal.timeout(PERMISSION_SUPPORT_TIMEOUT_MS)]);
       const report = supportOf(await read(handle, sig));
       if (report) return { provider: p.plugin, version: p.version, report };
@@ -2624,6 +2634,7 @@ export class SandboxService {
     signal: AbortSignal,
   ): Promise<Entered> {
     const env = ctx.deviceId;
+    // abort-any(rare): once per sandbox revoke
     const sig = AbortSignal.any([signal, lease.signal]);
     try {
       const s = await this.ensure(ctx, p, lease, sig, gone);
@@ -2718,6 +2729,7 @@ export class SandboxService {
   ): Promise<void> {
     const dead = await this.oweDeadHolders(env);
     if (dead.length === 0 && !delivered) return;
+    // abort-any(rare): once per sandbox revoke
     const sig = AbortSignal.any([signal, lease.signal]);
     if (dead.length > 0) {
       try {
@@ -2827,6 +2839,7 @@ export class SandboxService {
     }
     for (const o of owed) {
       try {
+        // abort-any(rare): once per sandbox destroy
         await revoke(
           handle,
           { operationId: o.operationId, admitBeforeMs: o.deadline.getTime() },
@@ -3535,6 +3548,7 @@ export class SandboxService {
       )
       .execute();
     for (const intent of owed) {
+      // abort-any(rare): once per sandbox maintenance step
       const attempt = AbortSignal.any([signal, AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS)]);
       if (intent.execution_ref === null) {
         if (!p.impl.revokeOperation)
@@ -4070,6 +4084,7 @@ export class SandboxService {
         `cannot destroy device ${id}'s previous instance: provider ${provider} is not loaded`,
       );
     try {
+      // abort-any(rare): once per sandbox maintenance step
       await old.destroy(
         handle,
         AbortSignal.any([signal, AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS)]),

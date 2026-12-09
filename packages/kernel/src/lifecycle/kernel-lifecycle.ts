@@ -352,6 +352,7 @@ export class KernelLifecycle
     this.host.holdWorkers();
     // 配置声明 → 安装记录（C15 / C13）。安装记录的包在本副本同步到 extensionHost.dir 后导入，
     // 与运行中的 reconcile 走同一条路径；迁移由一个副本持锁执行（ensureMigrated，C16）
+    // abort-any(rare): once per extension migration at startup
     await this.host.load({
       config: config.extensions,
       installs: {

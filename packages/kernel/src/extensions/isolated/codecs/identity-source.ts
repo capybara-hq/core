@@ -373,6 +373,7 @@ export function identityExchange(
       const key = identityExchangeKey(policy);
       const grant = await ctx.identityExchangeGrant?.(key);
       if (!grant) return refuse();
+      // abort-any(rare): once per SSO token exchange
       const live = AbortSignal.any([signal, grant]);
       live.throwIfAborted();
       const fields = {

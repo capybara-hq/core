@@ -86,6 +86,7 @@ export class ExtensionSandboxUnconfirmedCleanupError extends ExtensionSandboxErr
 
 function deadline(signal?: AbortSignal): AbortSignal {
   const timeout = AbortSignal.timeout(ENGINE_TIMEOUT_MS);
+  // abort-any(rare): once per Engine API call while a sandbox starts
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 

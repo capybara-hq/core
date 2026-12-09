@@ -595,6 +595,7 @@ export class DirectorySync {
         }
         signal.throwIfAborted();
         pageTimeout = AbortSignal.timeout(DIRECTORY_PAGE_TIMEOUT_MS);
+        // abort-any(rare): once per directory page during a sync
         const r = await directory.listMembers({
           config,
           orgId,

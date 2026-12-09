@@ -354,6 +354,8 @@ export function createExtensionNet(
       : { allowPrivateHosts: [], trustedOrigins: [] };
     let match: PrivateEndpointMatch | undefined;
     let privateEndpoint: NetPolicy["privateEndpoint"];
+    // abort-any(rare): only without a client pool (no current caller): one composite per request on
+    // that path
     let signal =
       link?.signal ??
       AbortSignal.any([
@@ -366,6 +368,8 @@ export function createExtensionNet(
     const follow = (source: AbortSignal) => {
       followed.push(source);
       if (link) link.follow(source);
+      // abort-any(rare): only without a client pool (no current caller): one composite per request
+      // on that path
       else signal = AbortSignal.any([signal, source]);
     };
     // The caller's and the call's own signals stop the request here. The instance's retirement

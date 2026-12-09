@@ -459,6 +459,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       const ctx = base as KernelExtensionContext;
       const credential = new IsolatedDbCredential(identity.login, identity, options.credentials);
       gateCredential = credential;
+      // abort-any(cached): built once per revision setup; lives as long as the instance
       const retired = AbortSignal.any([options.signal, ctx.signal]);
       const pushEgress = ctx.pushEgress;
       const checkPushPermission = ctx.checkPushPermission;
@@ -493,6 +494,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             })
           : undefined;
       if (pushBroker) pushEgress?.onConfigChange(() => pushBroker.configChanged());
+      // abort-any(cached): built once per revision setup; lives as long as the instance
       const instance = new IsolatedLanes({
         sandbox,
         revision: options.revision,

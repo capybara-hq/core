@@ -114,6 +114,7 @@ export class MarketplacesOperations implements OnModuleInit {
   }
 
   onModuleInit(): void {
+    // abort-any(rare): once per admin marketplace refresh
     this.registry.register([
       defineOperation({
         id: "marketplaces.list",

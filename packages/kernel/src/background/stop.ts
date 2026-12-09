@@ -292,6 +292,7 @@ export class BackgroundTaskStopper {
       throw err;
     }
     const timeout = AbortSignal.timeout(this.attemptMs());
+    // abort-any(rare): once per background task stop attempt
     const attempt = AbortSignal.any([...(signal ? [signal] : []), timeout]);
     let r: IfRunningResult<{ to: BackgroundFinish | null; lastLines: string }>;
     try {

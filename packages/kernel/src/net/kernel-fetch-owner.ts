@@ -30,6 +30,7 @@ export class KernelFetchOwner {
   readonly fetch: KernelFetch = (url, init, policy, opts = {}) => {
     const { retry, acquireDispatcher: _owned, ...options } = opts;
     if (this.stop.signal.aborted) return Promise.reject(this.stop.signal.reason);
+    // abort-any(rare): once per kernel catalog, package or bootstrap download
     const signal = AbortSignal.any([init.signal, this.stop.signal]);
     return retryTransient(
       () =>

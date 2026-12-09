@@ -548,6 +548,7 @@ class DeviceConnection {
     serving: DialInServing,
     body: unknown,
   ): Promise<{ ok: true } | { ok: false; code: string; message: string }> {
+    // abort-any(short): roots are this connection's signal and a 10 s timeout
     const signal = AbortSignal.any([this.ended.signal, AbortSignal.timeout(HELLO_TIMEOUT_MS)]);
     let timer: NodeJS.Timeout | undefined;
     try {

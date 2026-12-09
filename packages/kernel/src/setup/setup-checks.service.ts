@@ -740,6 +740,7 @@ export class SetupChecksService {
     const timeout = AbortSignal.timeout(this.timeoutMs);
     let answer: { value: unknown } | { error: unknown } | "timeout" | "unloaded";
     if (check.source === "plugin") {
+      // abort-any(rare): once per setup check run (results are cached for 5 minutes)
       const signal = AbortSignal.any([timeout, check.signal]);
       // the org's language: a result is cached for every viewer of the org (the deployment's for
       // every super admin, in English; a result carries both languages when the plugin wrote them)

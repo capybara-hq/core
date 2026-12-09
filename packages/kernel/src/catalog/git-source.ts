@@ -195,6 +195,7 @@ interface Op {
 function startOp(loc: GitLocation, o: GitOptions): Op {
   const problem = marketplaceUrlProblem(loc.url, o.net.allowInsecureLoopback);
   if (problem !== null) throw failed(`invalid git URL: ${problem}`);
+  // abort-any(rare): once per marketplace git operation (refresh or import)
   const signal = AbortSignal.any([o.signal, AbortSignal.timeout(GIT_LIMITS.timeoutMs)]);
   // A ':' in the username would move the split of the Basic credential
   if (o.username !== undefined && o.username !== "" && !GIT_USERNAME_RE.test(o.username)) {

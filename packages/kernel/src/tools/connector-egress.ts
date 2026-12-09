@@ -104,6 +104,7 @@ export class ConnectorEgress implements OnModuleDestroy {
         const fingerprint = createHmac("sha256", this.key)
           .update(JSON.stringify([authorization, ...credential]))
           .digest("hex");
+        // abort-any(short): roots are a per-transfer signal and a per-operation stop controller
         return client.fetchResponse(
           url,
           { ...init, signal: AbortSignal.any([init.signal, stop.signal]) },

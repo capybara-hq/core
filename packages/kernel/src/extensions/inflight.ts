@@ -111,6 +111,7 @@ export class InflightTracker {
     const id = keys.join("\n");
     let combined = this.combined.get(id);
     if (combined === undefined) {
+      // abort-any(cached): built once per registration key set and kept in this tracker's map
       combined = AbortSignal.any([this.ac.signal, ...keys.map((k) => this.scope(k).signal)]);
       this.combined.set(id, combined);
     }

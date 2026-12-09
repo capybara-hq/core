@@ -49,6 +49,7 @@ export class CatalogJobs {
   )
   async refreshMarketplaces(stop?: AbortSignal): Promise<void> {
     const deadline = AbortSignal.timeout(MARKETPLACES_REFRESH_DEADLINE_MS);
+    // abort-any(rare): once per marketplace refresh tick
     await this.marketplaces.refreshAll(stop ? AbortSignal.any([deadline, stop]) : deadline);
   }
 

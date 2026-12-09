@@ -881,6 +881,7 @@ export async function withPathLease<T>(
   if (!deps.sandbox.pathLease) return fn(signal);
   const lease = await deps.sandbox.pathLease(s.deviceId, path, signal);
   try {
+    // abort-any(short): roots are the tool call's signal and a per-path lease
     return await fn(AbortSignal.any([signal, lease.signal]));
   } finally {
     await lease.release().catch(() => {});

@@ -71,6 +71,7 @@ export async function fetchMarketplaceIcon(
   const problem = marketplaceUrlProblem(url, o.net.allowInsecureLoopback);
   if (problem !== null) return `invalid icon URL: ${problem}`;
   const target = new URL(url);
+  // abort-any(rare): once per icon fetch on a marketplace refresh
   const signal = AbortSignal.any([o.signal, AbortSignal.timeout(MARKETPLACE_ICON_TIMEOUT_MS)]);
   try {
     const res = await (o.fetch ?? safeFetch)(target.href, { signal }, o.net, {

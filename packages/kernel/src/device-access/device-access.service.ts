@@ -534,6 +534,7 @@ export class DeviceAccessService {
         return "stale: the deployment enabled another package of the extension";
     }
     try {
+      // abort-any(rare): once per device service roll check
       const answer = await this.services.request(
         use,
         serviceId,

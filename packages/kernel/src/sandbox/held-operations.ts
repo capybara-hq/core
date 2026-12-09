@@ -146,12 +146,16 @@ export function createHeldOperations(
     preflight?: (scope: SandboxOperationScope, signal: AbortSignal) => Promise<void>,
   ): Promise<T> => {
     if (h.id !== handle.id) throw new SandboxScopeDeniedError("Use the currently held instance");
+    // abort-any(short): roots are the tool call's run signals and this hold's lease signal (long
+    // runs: measured in 2.7a-4 PR B)
     const combined = signal === heldSignal ? signal : AbortSignal.any([signal, heldSignal]);
     combined.throwIfAborted();
+    // abort-any(short): roots are the run's signals, this hold's lease and the admitted call
     return dispatch(
       method,
       input,
       async (scope, admittedSignal) => {
+        // abort-any(short): roots are the run's signals, this hold's lease and the admitted call
         const sig =
           admittedSignal === combined ? combined : AbortSignal.any([combined, admittedSignal]);
         sig.throwIfAborted();

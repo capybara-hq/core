@@ -608,6 +608,7 @@ export class BootstrapService {
     // An unbounded wait returns a handle or throws the abort reason
     if (!handle) throw new Error("bootstrap: the lock could not be taken");
     try {
+      // abort-any(rare): once at startup, under the bootstrap lock
       return await fn(signal ? AbortSignal.any([signal, handle.lost]) : handle.lost);
     } finally {
       await handle.release();

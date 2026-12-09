@@ -127,6 +127,7 @@ export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPo
     // a probe that errs (connection, timeout, another SQLSTATE) is no verdict on the password:
     // the next candidate is still tried, and only verdicts arm the full window
     let transient = false;
+    // abort-any(rare): once per database password recovery
     const signal = AbortSignal.any([
       AbortSignal.timeout(RECOVERY_DEADLINE_MS),
       this.closing.signal,

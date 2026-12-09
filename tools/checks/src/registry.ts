@@ -324,6 +324,16 @@ export const CHECKS: readonly CheckEntry[] = [
     inAll: true,
   },
   {
+    name: "abort-signal-any",
+    cli: "abort-signal-any",
+    ciMode: "full",
+    reason:
+      "cheap (one parse of the kernel files that mention AbortSignal, about a second, part of `pnpm check`) and whole-tree: a baseline entry above its file's count, an entry for a removed file and a stale marker are only seen by scanning every file",
+    description:
+      "Kernel AbortSignal.any references carry a reasoned `// abort-any(class):` marker or fit their file's shrinking baseline; long-lived sources use linkSignals().",
+    inAll: true,
+  },
+  {
     name: "sdk-api",
     cli: "sdk-api",
     ciMode: "full",

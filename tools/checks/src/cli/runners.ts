@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import type { NamedCheck } from "@capybara-hq/plugin-tools";
+import { checkAbortSignalAny } from "../abort-signal-any.js";
 import { checkAgentDocs } from "../agent-docs.js";
 import { checkAgentDocsBudget } from "../agent-docs-budget.js";
 import { BOOTSTRAP_COMPOSE_FILES, checkBootstrap } from "../bootstrap.js";
@@ -95,6 +96,7 @@ export const RUNNERS: Record<string, NamedCheck> = {
   "kernel-conventions": { name: "Kernel conventions", run: () => checkKernelConventions(root) },
   "outbox-registry": { name: "Outbox registry", run: () => checkOutboxRegistry(root) },
   "org-filter": { name: "Org filter", run: () => checkOrgFilter(root) },
+  "abort-signal-any": { name: "AbortSignal.any", run: () => checkAbortSignalAny(root) },
   "platform-ops": { name: "Platform operations", run: () => checkPlatformOps(root) },
   "web-api-parity": { name: "Web API parity", run: () => checkWebApiParityRepo(root) },
   "compose-haproxy": {

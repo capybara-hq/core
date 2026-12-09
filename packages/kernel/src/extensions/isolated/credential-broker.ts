@@ -373,6 +373,7 @@ export class ConfigCredentialBroker {
     if (!pending || pending.stop.signal.aborted) {
       if (this.pending.size >= MAX_CACHE_ENTRIES) throw new IsolatedRpcError("overloaded");
       const stop = new AbortController();
+      // abort-any(rare): once per token exchange cache miss
       const shared = AbortSignal.any([stop.signal, lease, this.options.retired]);
       const created: PendingExchange = {
         stop,
