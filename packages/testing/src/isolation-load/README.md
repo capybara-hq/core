@@ -68,6 +68,10 @@ To compare the modes on the same runner, dispatch the isolation-load workflow wi
 once and writes both profiles to separate artifact directories. A regular CI run uses the
 shared upstream.
 
+`comparison_order: repeat` runs the shared profile twice in one job, writing to `shared` and
+`repeat`. The two runs share a runner, so an acceptance that needs two passing runs on the same
+host (plan 2.2i) does not mix runner noise between them.
+
 `--diagnostics` adds fixture timing, MCP request observations and sparse service and CPU
 probes. Use the workflow's `diagnostics` input for a paired diagnostic comparison. Repeat
 the pair in opposite order and make a matched run from the same commit with diagnostics
