@@ -26,6 +26,7 @@ export {
   startTestS3,
   TEST_PG_IMAGE,
   TEST_S3_IMAGE,
+  TEST_VALKEY_IMAGE,
   type TestContainer,
   type TestS3,
 } from "./containers.js";

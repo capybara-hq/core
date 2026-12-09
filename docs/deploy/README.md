@@ -14,7 +14,7 @@ release runbook is in [release.md](release.md). Every configuration key is liste
 
 | Component | Version | Notes |
 |---|---|---|
-| PostgreSQL | **15 or newer** | `capybara migrate` refuses older servers (`PostgreSQL 15 or newer is required`): migration 0029 uses `UNIQUE NULLS NOT DISTINCT`. The compose files and the test containers use 17 with pgvector (`pgvector/pgvector:pg17`); the web e2e setup and the image smoke tests (`docker/test/kernel-image.sh`, `web-image.sh`) deliberately run plain `postgres:17` to cover the fallback without pgvector. |
+| PostgreSQL | **15 or newer** | `capybara migrate` refuses older servers (`PostgreSQL 15 or newer is required`): migration 0029 uses `UNIQUE NULLS NOT DISTINCT`. The compose files and the test containers use 17 with pgvector (`pgvector/pgvector:1.0.0-pg17`, pinned by digest); the web e2e setup and the image smoke tests (`docker/test/kernel-image.sh`, `web-image.sh`) deliberately run plain `postgres:17` to cover the fallback without pgvector. |
 | PostgreSQL for split extension logins | **16 or newer** (the Compose default) | Dedicated extension logins (`CAPYBARA_DB__MODE=split`, which Docker Compose runs by default) and the `capybara_provisioner` login need PostgreSQL 16: from 16 on, the provisioner's `CREATEROLE` reaches only the roles it administers. `capybara migrate`, `init` and serving startup refuse split mode on older servers (`Split database roles need PostgreSQL 16 or newer`), and `db-roles.sql` refuses the provisioner there. Split mode also needs every database of the cluster closed to PUBLIC `CONNECT` and one split-mode Capybara database per cluster ([the cluster rule](#prepare-separate-postgresql-logins)). Separate owner and runtime logins (with one login for extensions, `db.mode` single, also under `db.rls` enforce) keep the 15 floor. |
 | pgvector | recommended, not required | Migration 0123 runs `CREATE EXTENSION IF NOT EXISTS vector SCHEMA public` when the server offers the extension and none is installed yet. Without it (not offered, or CREATE EXTENSION refused because the migrating role may not create extensions or a managed server's allow-list refuses it: a notice, the migration still succeeds) plugins fall back: the memory plugin stores embeddings as `real[]` and computes similarity in the plugin instead of with `<=>`. On a managed PostgreSQL, enable pgvector before the first `capybara migrate`, or have a DBA run `CREATE EXTENSION vector SCHEMA public` later; an extension installed in another schema is not visible to plugin schemas and counts as absent. |
 | Valkey or Redis | 7 or newer | Queues (BullMQ), leases, rate limits, caches. Turn on persistence (AOF) so queued jobs survive a restart. The compose file uses Valkey 8 with `--appendonly yes`. |
@@ -143,18 +143,23 @@ serving containers down ([upgrade.md](upgrade.md#docker-compose)).
 
 | Service | Image | Role |
 |---|---|---|
-| `postgres` | `pgvector/pgvector:pg17` | Database: PostgreSQL 17 with pgvector (volume `pgdata`) |
-| `valkey` | `valkey/valkey:8` | Queues and coordination, AOF on (volume `valkeydata`) |
+| `postgres` | `pgvector/pgvector:1.0.0-pg17` | Database: PostgreSQL 17 with pgvector (volume `pgdata`) |
+| `valkey` | `valkey/valkey:8.1.13` | Queues and coordination, AOF on (volume `valkeydata`) |
 | `seaweedfs` | `chrislusf/seaweedfs` | SeaweedFS master, volume server and filer (volume `seaweedfsdata`) |
 | `seaweedfs-s3` | `chrislusf/seaweedfs` | The S3 gateway (signed requests only) |
 | `createbuckets` | `chrislusf/seaweedfs` | One-shot: creates the bucket `capybara` |
-| `db-roles` | `pgvector/pgvector:pg17` | One-shot on every `up`, before `init`: `db-roles.sql` as the bundled superuser (creates the database logins once, then validates them; closes the `postgres` database to PUBLIC) |
+| `db-roles` | `pgvector/pgvector:1.0.0-pg17` | One-shot on every `up`, before `init`: `db-roles.sql` as the bundled superuser (creates the database logins once, then validates them; closes the `postgres` database to PUBLIC) |
 | `init` | `capybara-api` | One-shot on every `up`: migrate as `capybara_owner` (converting a single-login database first), bootstrap (once per manifest; needs PostgreSQL and Redis), reconcile the extension logins, then create the admin if the password file is set |
 | `api` | `capybara-api` | HTTP API (`CAPYBARA_ROLES=api`) |
 | `worker` | `capybara-worker` | Agent runs, queues, maintenance jobs (`CAPYBARA_ROLES=worker`) |
 | `gateway` | `capybara-gateway` | IM long connections and channel webhooks (`CAPYBARA_ROLES=gateway`) |
 | `web` | `capybara-web` | The web app; proxies `/api/*` to `api`, object storage (see below) and connected machines' WebSocket (`/device/connect`) to `gateway` |
 
+- **Third-party images are pinned by version and digest** (`image: <name>:<version>@sha256:…`), so
+  `docker compose pull` never swaps the database, Valkey, SeaweedFS or HAProxy under a deployment.
+  Moving one is a reviewed change: `docker/compose.yaml`, `docker/compose.dev.yaml`, the test
+  images in `packages/testing/src/containers.ts` (`TEST_PG_IMAGE`, `TEST_VALKEY_IMAGE`,
+  `TEST_S3_IMAGE`) and the image smoke scripts in `docker/test/` change together.
 - **Only `web` publishes a port**: `${CAPYBARA_WEB_BIND:-0.0.0.0}:${CAPYBARA_WEB_PORT:-3000}:3000`.
   Never publish `api` or `worker`. `api` trusts exactly one proxy hop (`CAPYBARA_HTTP__TRUST_PROXY=1`),
   which is `web`. If clients could reach `api` directly, they could forge `X-Forwarded-For` and get

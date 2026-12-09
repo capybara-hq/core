@@ -127,7 +127,7 @@ x-kernel: &kernel
 
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
     restart: unless-stopped
     environment:
       POSTGRES_USER: capybara
@@ -153,7 +153,7 @@ services:
   # their owners close them (docs/deploy/README.md, the cluster rule; docs/deploy/upgrade.md,
   # External PostgreSQL and overrides).
   db-roles:
-    image: pgvector/pgvector:pg17
+    image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
     depends_on:
       postgres:
         condition: service_healthy
@@ -212,7 +212,7 @@ services:
     restart: "no"
 
   valkey:
-    image: valkey/valkey:8
+    image: valkey/valkey:8.1.13@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd
     restart: unless-stopped
     # Queued jobs (BullMQ) live here: keep an append-only file so a restart doesn't drop them.
     command: ["valkey-server", "--appendonly", "yes"]

@@ -514,10 +514,13 @@ export default async function globalSetup(): Promise<Cleanup> {
     const webBuilt = buildWeb(logs.webBuild, cleanups);
     // Settled here so a failure while the stack starts is not an unhandled rejection; awaited below.
     webBuilt.catch(() => {});
-    const { startTestS3 } = (await import(containersModule)) as { startTestS3: StartTestS3 };
+    const { startTestS3, TEST_VALKEY_IMAGE } = (await import(containersModule)) as {
+      startTestS3: StartTestS3;
+      TEST_VALKEY_IMAGE: string;
+    };
     const [pg, valkey, s3] = await Promise.all([
       new PostgreSqlContainer("postgres:17").start(),
-      new GenericContainer("valkey/valkey:8")
+      new GenericContainer(TEST_VALKEY_IMAGE)
         .withExposedPorts(6379)
         .withWaitStrategy(Wait.forLogMessage("Ready to accept connections"))
         .start(),
