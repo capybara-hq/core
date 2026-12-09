@@ -109,6 +109,9 @@ function ExtensionRecords() {
       key: "name",
       header: entry("extensions"),
       compact: "title",
+      // As wide as the longest name: beside the wrap columns an ellipsis column shrank to a few
+      // characters, cutting the display and package names (#1770).
+      fit: true,
       cell: (row) => (
         <TextLink href={adminExtensionHref(row)}>
           <CellTitle

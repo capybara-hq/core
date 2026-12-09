@@ -4820,6 +4820,23 @@ describe("permission inventory views", () => {
     expect(screen.getByText("permissions.tools:read_ticket")).toBeTruthy();
   });
 
+  it("opens a revision's details in a Sheet instead of inside its row (#1770)", async () => {
+    stubApi({});
+    renderPage(<SuperAdminPageCatalog page="permission-inventory" />, { locale: "en" });
+    const p = msgs.en.catalog.admin.permissionInventory;
+    const table = await screen.findByRole("table");
+    // The row draws only the button: no source line and no digest that would widen the columns
+    expect(within(table).queryByText("SHA-512")).toBeNull();
+    expect(within(table).queryByText(fill(p.source, { source: "npm" }))).toBeNull();
+    const row = within(table).getByText("team-reports").closest("tr") as HTMLElement;
+    await userEvent.setup().click(within(row).getByRole("button", { name: p.artifact }));
+    const sheet = await screen.findByRole("dialog");
+    expect(within(sheet).getByText(p.artifact)).toBeTruthy();
+    expect(within(sheet).getByText("team-reports · v1.2.0")).toBeTruthy();
+    expect(within(sheet).getByText(fill(p.source, { source: "npm" }))).toBeTruthy();
+    expect(within(sheet).getByText("a".repeat(128))).toBeTruthy();
+  });
+
   it("shows candidate revisions and excludes revisions that can serve in the pending queue", async () => {
     stubApi({});
     renderPage(<SuperAdminPageCatalog page="permission-pending" />, { locale: "en" });
