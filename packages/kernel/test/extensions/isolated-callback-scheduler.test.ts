@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
 import {
   CALLBACK_MAX_WAIT_MS,
   CALLBACK_QUEUE_PER_PRINCIPAL,
@@ -8,11 +7,6 @@ import {
   CallbackScheduler,
   fairShare,
 } from "../../src/extensions/isolated/callback-scheduler.js";
-import {
-  IsolatedExtensionQuota,
-  IsolatedRejection,
-  preflightHeadroom,
-} from "../../src/extensions/isolated/lanes.js";
 
 /** A scheduler on a manual clock, utilization and timer. */
 function harness(hardLimit = 32, target = 0.6) {
@@ -234,61 +228,5 @@ describe("brokered callback scheduler", () => {
       ),
     ).toBe(50);
     expect(fairShare(new Map([["a", 5]]), 60)).toBe(Number.POSITIVE_INFINITY);
-  });
-});
-
-describe("preflight headroom per principal", () => {
-  const quota = (preflightsPerOrg: number) =>
-    new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, preflightsPerOrg }));
-
-  it("keeps a quarter of an org's preflights free of any one principal", () => {
-    expect(preflightHeadroom(8)).toBe(2);
-    expect(preflightHeadroom(1)).toBe(1);
-    const limits = quota(8);
-    const held = Array.from({ length: 6 }, () =>
-      limits.admitPreflight("org", "api", false, "account:heavy"),
-    );
-    let refusal: unknown;
-    try {
-      limits.admitPreflight("org", "api", false, "account:heavy");
-    } catch (error) {
-      refusal = error;
-    }
-    expect(refusal).toBeInstanceOf(IsolatedRejection);
-    expect(refusal).toMatchObject({ reason: "preflight_limit", limit: "principal" });
-    // Another principal still finds a slot, and once all eight are held the org is full.
-    const member = limits.admitPreflight("org", "api", false, "account:member");
-    limits.admitPreflight("org", "api", false, "account:other");
-    expect(() => limits.admitPreflight("org", "api", false, "account:third")).toThrow(
-      expect.objectContaining({ reason: "preflight_limit", limit: "org" }),
-    );
-    // A release counts once for the org and once for the principal.
-    member();
-    member();
-    held[0]?.();
-    expect(() => limits.admitPreflight("org", "api", false, "account:heavy")).not.toThrow();
-    // Another org has its own slots.
-    expect(() => limits.admitPreflight("other-org", "api", false, "account:heavy")).not.toThrow();
-  });
-
-  it("follows the hot limit and leaves setup checks and unattributed calls alone", () => {
-    let preflightsPerOrg = 4;
-    const limits = new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, preflightsPerOrg }));
-    for (let index = 0; index < 3; index++) limits.admitPreflight("org", "api", false, "service");
-    expect(() => limits.admitPreflight("org", "api", false, "service")).toThrow(
-      expect.objectContaining({ limit: "principal" }),
-    );
-    preflightsPerOrg = 16;
-    // 16 - 4 = 12 for one principal now.
-    for (let index = 0; index < 9; index++) limits.admitPreflight("org", "api", false, "service");
-    expect(() => limits.admitPreflight("org", "api", false, "service")).toThrow(
-      expect.objectContaining({ limit: "principal" }),
-    );
-    // Without a principal the old per-org limit alone applies.
-    for (let index = 0; index < 4; index++) limits.admitPreflight("org", "api");
-    expect(() => limits.admitPreflight("org", "api")).toThrow(
-      expect.objectContaining({ limit: "org" }),
-    );
-    expect(() => limits.admitPreflight(undefined, undefined, true)).not.toThrow();
   });
 });

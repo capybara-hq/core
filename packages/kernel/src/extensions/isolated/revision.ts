@@ -776,12 +776,16 @@ async function bind(
       // Diagnostics only: the preflight's hold time or refusal, for the load harness.
       const preflightTrace = setupCheck ? undefined : tracePreflight(dispatchCall?.callId);
       try {
-        releaseAdmission = quota.admitPreflight(
+        // A serving call may wait briefly for a slot, never past its own deadline (2.2h).
+        const slot = quota.admitPreflight(
           orgId,
           role,
           setupCheck,
           fairnessKey(orgId, admission).principal,
+          meta.signal,
+          codec?.deadline ?? facts?.deadlineAt,
         );
+        releaseAdmission = slot instanceof Promise ? await slot : slot;
       } catch (error) {
         if (error instanceof IsolatedRejection && error.reason === "preflight_limit") {
           if (preflightTrace) publishPreflight(preflightTrace, "preflight_limit");

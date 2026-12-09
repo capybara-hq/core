@@ -77,6 +77,7 @@ import {
   type PostgresGate,
   startPostgresGate,
 } from "./postgres-gate.js";
+import { PreflightSlots } from "./preflight-slots.js";
 import {
   createRpcBudget,
   IsolatedRpcError,
@@ -291,14 +292,7 @@ export class IsolatedRejection extends IsolatedRpcError {
   }
 }
 
-/**
- * Preflight slots kept free of any single principal (plan 2.2h): one principal may hold at most
- * `limit - preflightHeadroom(limit)` of an org's preflights, alone or not, so another principal's
- * call always finds a slot unless several principals fill the org together.
- */
-export function preflightHeadroom(limit: number): number {
-  return Math.max(1, Math.ceil(limit / 4));
-}
+export { preflightHeadroom } from "./preflight-slots.js";
 
 type StartBudget = {
   rate: number;
@@ -315,6 +309,7 @@ export class IsolatedExtensionQuota {
   private readonly processes = { serving: 0, registration: 0, setupCheck: 0 };
   private readonly calls = { unary: 0, stream: 0 };
   private readonly callbacks: CallbackScheduler;
+  private readonly preflightSlots: PreflightSlots;
   private readonly preflights = new Map<string, number>();
   private readonly starts: Record<StartKind, StartBudget>;
   private readonly ingress = new SharedIngress(() => this.limits());
@@ -332,6 +327,10 @@ export class IsolatedExtensionQuota {
       "now" | "utilization" | "setTimer" | "clearTimer"
     >,
   ) {
+    this.preflightSlots = new PreflightSlots(
+      (limit) => new IsolatedRejection("preflight_limit", undefined, limit),
+      callbackTiming,
+    );
     this.callbacks = new CallbackScheduler({
       ...callbackTiming,
       hardLimit: SERVING_CALLBACKS_PER_EXTENSION,
@@ -462,39 +461,59 @@ export class IsolatedExtensionQuota {
   }
 
   /**
-   * `principal` is the kernel-derived fairness principal of a serving call (`fairnessKey`). With
-   * it, one principal holds at most the org's limit minus {@link preflightHeadroom}.
+   * Admits one preflight. A serving call names its kernel-derived fairness principal
+   * (`fairnessKey`): it may wait briefly for a slot, and one principal holds at most the org's
+   * limit minus {@link preflightHeadroom} ({@link PreflightSlots}). Setup checks keep their
+   * immediate refusal.
    */
   admitPreflight(
     orgId?: string,
     _role?: ServingRole,
     setupCheck = false,
     principal?: string,
-  ): () => void {
-    const key = setupCheck ? "control" : JSON.stringify(["serving", orgId]);
+    signal?: AbortSignal,
+    deadlineAt?: number,
+  ): (() => void) | Promise<() => void> {
+    if (!setupCheck) {
+      const acquired = this.preflightSlots.acquire(
+        JSON.stringify(["serving", orgId]),
+        principal ?? "service",
+        () => this.limits().preflightsPerOrg,
+        signal,
+        deadlineAt,
+      );
+      return acquired instanceof Promise
+        ? acquired.then((slot) => this.withCallBudget(slot))
+        : this.withCallBudget(acquired);
+    }
+    const key = "control";
     const count = this.preflights.get(key) ?? 0;
     const limits = this.limits();
-    const limit = setupCheck
-      ? limits.controlWaiters + this.processLimit("setupCheck")
-      : limits.preflightsPerOrg;
-    if (count >= limit) throw new IsolatedRejection("preflight_limit", undefined, "org");
-    const own = setupCheck || principal === undefined ? undefined : `${key}\u0000${principal}`;
-    const held = own === undefined ? 0 : (this.preflights.get(own) ?? 0);
-    if (own !== undefined && held >= Math.max(1, limit - preflightHeadroom(limit)))
-      throw new IsolatedRejection("preflight_limit", undefined, "principal");
-    const release = setupCheck ? undefined : this.call("unary", "standard", "preflight");
+    if (count >= limits.controlWaiters + this.processLimit("setupCheck"))
+      throw new IsolatedRejection("preflight_limit", undefined, "org");
     this.preflights.set(key, count + 1);
-    if (own !== undefined) this.preflights.set(own, held + 1);
     let holding = true;
     return () => {
       if (!holding) return;
       holding = false;
-      for (const counter of own === undefined ? [key] : [key, own]) {
-        const remaining = (this.preflights.get(counter) ?? 0) - 1;
-        if (remaining <= 0) this.preflights.delete(counter);
-        else this.preflights.set(counter, remaining);
-      }
-      release?.();
+      const remaining = (this.preflights.get(key) ?? 0) - 1;
+      if (remaining <= 0) this.preflights.delete(key);
+      else this.preflights.set(key, remaining);
+    };
+  }
+
+  /** A serving preflight also holds a standard unary call budget while it runs. */
+  private withCallBudget(slot: () => void): () => void {
+    let release: () => void;
+    try {
+      release = this.call("unary", "standard", "preflight");
+    } catch (error) {
+      slot();
+      throw error;
+    }
+    return () => {
+      release();
+      slot();
     };
   }
 

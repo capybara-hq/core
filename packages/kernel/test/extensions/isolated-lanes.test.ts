@@ -208,6 +208,13 @@ function gate() {
   return { promise, resolve };
 }
 
+/** A serving preflight that never waits: its deadline has already passed. */
+function preflight(quota: IsolatedExtensionQuota, orgId: string, principal: string): () => void {
+  const slot = quota.admitPreflight(orgId, "api", false, principal, undefined, performance.now());
+  if (slot instanceof Promise) throw new Error("Expected an immediate preflight");
+  return slot;
+}
+
 function org(orgId: string, role: ServingRole = "api", signal?: AbortSignal): Invocation {
   return { orgId, role, mode: "org", signal };
 }
@@ -1301,10 +1308,10 @@ it("wakes fair admission when preflight releases a saturated serving quota", () 
     admit: () => false,
   });
 
-  quota.admitPreflight("a")();
+  preflight(quota, "a", "p0")();
   expect(wake).not.toHaveBeenCalled();
-  const first = quota.admitPreflight("a");
-  const second = quota.admitPreflight("a");
+  const first = preflight(quota, "a", "p1");
+  const second = preflight(quota, "a", "p2");
   first();
   second();
   expect(wake).toHaveBeenCalledTimes(1);
@@ -1322,15 +1329,15 @@ it("shares a bounded preflight budget across organizations and releases reservat
   }));
   const lanes = supervisor(quota);
   await lanes.register();
-  const held = Array.from({ length: 8 }, () => quota.admitPreflight("a"));
+  const held = Array.from({ length: 8 }, (_, index) => preflight(quota, "a", `p${index}`));
   try {
-    expect(() => quota.admitPreflight("a")).toThrow(
+    expect(() => preflight(quota, "a", "p8")).toThrow(
       expect.objectContaining({ code: "overloaded" }),
     );
     for (const name of ["b", "c", "d"]) {
-      held.push(...Array.from({ length: 8 }, () => quota.admitPreflight(name)));
+      held.push(...Array.from({ length: 8 }, (_, index) => preflight(quota, name, `p${index}`)));
     }
-    expect(() => quota.admitPreflight("e")).toThrow(
+    expect(() => preflight(quota, "e", "p0")).toThrow(
       expect.objectContaining({ code: "overloaded" }),
     );
     const callerDeadline = lanes.invoke("run", ["full"], {
@@ -1351,9 +1358,9 @@ it("shares a bounded preflight budget across organizations and releases reservat
 
     held[0]?.();
     held[0]?.();
-    const replacement = quota.admitPreflight("a");
+    const replacement = preflight(quota, "a", "p0");
     held.push(replacement);
-    expect(() => quota.admitPreflight("e")).toThrow(
+    expect(() => preflight(quota, "e", "p0")).toThrow(
       expect.objectContaining({ code: "overloaded" }),
     );
   } finally {
