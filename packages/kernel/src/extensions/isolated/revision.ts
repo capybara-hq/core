@@ -933,7 +933,10 @@ async function bind(
           const scoped =
             policy === undefined
               ? meta
-              : { ...meta, config: identityConfig(deploymentSchema, meta.config, policy).projection };
+              : {
+                  ...meta,
+                  config: identityConfig(deploymentSchema, meta.config, policy).projection,
+                };
           const args = serializable(scoped);
           if (meta.target.kind === "extension-deployment") {
             // The deployment target and the call use the same config snapshot.
