@@ -132,13 +132,20 @@ describe("identityPolicySchema emailVerifiedRequireAny", () => {
     });
 
   it("accepts a Google-style rule and binds it to the exchange key", () => {
-    const parsed = withRule(google);
-    expect(parsed.success).toBe(true);
-    const withoutRule = identityExchangeKey(identityPolicySchema.parse(policy));
-    expect(identityExchangeKey(parsed.data!)).not.toBe(withoutRule);
+    expect(withRule(google).success).toBe(true);
+    const key = identityExchangeKey(identityPolicySchema.parse(withRule(google).data));
+    expect(key).not.toBe(identityExchangeKey(identityPolicySchema.parse(policy)));
     expect(
       identityExchangeKey(identityPolicySchema.parse(withRule([{ claimPresent: "hd" }]).data)),
-    ).not.toBe(identityExchangeKey(parsed.data!));
+    ).not.toBe(key);
+  });
+
+  it("keeps the exchange key of a policy without a rule as on main", () => {
+    // Computed on main before emailVerifiedRequireAny existed: a policy without the rule must keep
+    // the key its reviewed grants bind, so a schema change (e.g. a default) must not alter it.
+    expect(identityExchangeKey(identityPolicySchema.parse(policy))).toBe(
+      "permissions.net.credential-exchange:body-field:identity-source:https://identity.example/token:500bc778754daa1cb1b4b5e556219b81eda36007b8744f829c45a793a2532b75",
+    );
   });
 
   it.each([

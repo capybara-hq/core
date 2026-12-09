@@ -324,6 +324,21 @@ it("narrows email_verified by the reviewed Google-style rule and keeps it withou
   });
 });
 
+it("holds claimPresent only for a non-empty string claim", async () => {
+  const marked = identityPolicySchema.parse({
+    ...policy,
+    mapping: { ...policy.mapping, emailVerifiedRequireAny: [{ claimPresent: "org_marker" }] },
+  });
+  const verified = async (marker: unknown) => {
+    const { exchange } = await source(await sign({ org_marker: marker }), marked);
+    return (await exchange.run(new AbortController().signal)).identity.emailVerified;
+  };
+  expect(await verified("acme")).toBe(true);
+  for (const marker of ["", [], ["example.com"], 1, null, undefined, { value: "acme" }]) {
+    expect(await verified(marker)).toBe(false);
+  }
+});
+
 it("admits up to 64 allowed tenants and refuses a longer list", async () => {
   const allowedSchema = schema.extend({
     allowed: z.array(z.string()).meta(platformOnly),
