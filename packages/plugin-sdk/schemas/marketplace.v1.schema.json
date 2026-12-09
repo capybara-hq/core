@@ -106,7 +106,7 @@
                 "items": {
                   "type": "string",
                   "maxLength": 300,
-                  "pattern": "^(?:[a-z][a-z.]{0,62}|permissions\\.net\\.credential-exchange)(?::[^\\r\\n]{1,256})?$"
+                  "pattern": "^(?=[a-z.-]{1,63}(?::|$))[a-z](?:[a-z-]*[a-z])?(?:\\.[a-z](?:[a-z-]*[a-z])?)*(?::[^\\r\\n]{1,256})?$"
                 }
               },
               "sensitive": {
@@ -115,7 +115,7 @@
                 "items": {
                   "type": "string",
                   "maxLength": 300,
-                  "pattern": "^(?:[a-z][a-z.]{0,62}|permissions\\.net\\.credential-exchange)(?::[^\\r\\n]{1,256})?$"
+                  "pattern": "^(?=[a-z.-]{1,63}(?::|$))[a-z](?:[a-z-]*[a-z])?(?:\\.[a-z](?:[a-z-]*[a-z])?)*(?::[^\\r\\n]{1,256})?$"
                 }
               }
             },

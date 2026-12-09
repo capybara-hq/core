@@ -105,9 +105,13 @@ export interface MarketplaceParseOptions {
 
 const M = MARKETPLACE_LIMITS;
 const MAX_ERRORS = 50;
-/** Kernel permission key format: `<category>[:<value>]`, the category lowercase letters and dots. */
+/**
+ * Kernel permission key format: `<category>[:<value>]`. The category is at most 63 characters of
+ * dot-separated segments; a segment is lowercase letters and hyphens, starting and ending with a
+ * letter (so `permissions.net.apns-provider-token`, never an empty or hyphen-edged segment).
+ */
 const PERMISSION_KEY_RE =
-  /^(?:[a-z][a-z.]{0,62}|permissions\.net\.credential-exchange)(?::[^\r\n]{1,256})?$/;
+  /^(?=[a-z.-]{1,63}(?::|$))[a-z](?:[a-z-]*[a-z])?(?:\.[a-z](?:[a-z-]*[a-z])?)*(?::[^\r\n]{1,256})?$/;
 const SHA256_INTEGRITY_RE = /^sha256-[A-Za-z0-9+/]{43}=$/;
 const COMMIT_RE = /^[0-9a-f]{40}$/;
 const HTTPS_URL_RE = /^https:\/\/\S+$/;
