@@ -101,6 +101,7 @@ import {
 } from "./codecs/trigger-source.js";
 import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
+import { type IsolatedPreflightDiagnostic, isolationPreflightDiagnostics } from "./diagnostics.js";
 import type { OrgAdmissionPolicy } from "./fair-queue.js";
 import { IsolatedDbCredential, refusalWarnings } from "./gate-credential.js";
 import {
@@ -765,9 +766,27 @@ async function bind(
     const invoke = async (): Promise<T> => {
       // Reserve against the same callback quota before decrypted config or grant queries can queue.
       let releaseAdmission: () => void;
+      // Diagnostics only: the preflight's hold time or refusal, for the load harness.
+      const preflightCall =
+        isolationPreflightDiagnostics.hasSubscribers && !setupCheck
+          ? dispatchCall?.callId
+          : undefined;
+      const preflightAt = performance.timeOrigin + performance.now();
+      const tracePreflight = (outcome: IsolatedPreflightDiagnostic["outcome"]) => {
+        if (preflightCall === undefined) return;
+        isolationPreflightDiagnostics.publish({
+          callId: preflightCall,
+          startedAt: preflightAt,
+          endedAt: performance.timeOrigin + performance.now(),
+          outcome,
+        } satisfies IsolatedPreflightDiagnostic);
+      };
       try {
         releaseAdmission = quota.admitPreflight(orgId, role, setupCheck);
       } catch (error) {
+        if (error instanceof IsolatedRejection && error.reason === "preflight_limit") {
+          tracePreflight("preflight_limit");
+        }
         if (error instanceof IsolatedRejection) {
           observer?.rejected(
             setupCheck
@@ -824,6 +843,7 @@ async function bind(
         }
       } finally {
         releaseAdmission();
+        tracePreflight("admitted");
       }
       if (!grant) throw new IsolatedRpcError("refused");
       try {

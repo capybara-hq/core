@@ -1,5 +1,7 @@
 import type {
+  IsolatedCallbackDiagnostic,
   IsolatedPgAcquireDiagnostic,
+  IsolatedPreflightDiagnostic,
   IsolatedServingDiagnostic,
   KernelConfig,
 } from "@capybara-hq/kernel";
@@ -15,6 +17,13 @@ export interface FixtureObservation {
   firstDeltaAt?: number;
   deltas?: number;
   connectorTiming?: { kvMs: number; sqlMs: number; upstreamMs: number };
+  kernelTrace?: KernelTrace;
+}
+
+/** The kernel's own view of an isolated call: its brokered callbacks and its preflight. */
+export interface KernelTrace {
+  callbacks: Omit<IsolatedCallbackDiagnostic, "callId">[];
+  preflight?: Omit<IsolatedPreflightDiagnostic, "callId">;
 }
 
 /** Timing values are captured inside the replica even when the handler refuses the call. */
@@ -22,7 +31,10 @@ export type CallResult = {
   acceptedAt: number;
   completedAt: number;
   latencyMs: number;
-} & ({ ok: true; answer: FixtureObservation } | { ok: false; error: RemoteError });
+} & (
+  | { ok: true; answer: FixtureObservation }
+  | { ok: false; error: RemoteError; kernelTrace?: KernelTrace }
+);
 
 export interface RemoteError {
   message: string;

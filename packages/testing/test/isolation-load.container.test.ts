@@ -350,6 +350,14 @@ async function expectDiagnostics(
   });
   expect(member?.connectorTiming?.upstreamMs).toBeGreaterThan(0);
   expect(member?.diagnosticId).toMatch(new RegExp(`^load-${kind}-[0-9]+$`));
+  if (kind === "isolated") {
+    // The kernel traced the call's kv, SQL and net callbacks and its preflight (2.2h step 0).
+    expect(member?.kernel?.callbacks).toBeGreaterThanOrEqual(4);
+    expect(member?.kernel?.preflight).toBe("admitted");
+    expect(measured?.preflight?.length).toBeGreaterThan(0);
+  } else {
+    expect(member?.kernel).toBeUndefined();
+  }
   expect(member?.residuals).toMatchObject({
     handlerOutsideMcpMs: expect.any(Number),
     externalIpcResidualMs: expect.any(Number),

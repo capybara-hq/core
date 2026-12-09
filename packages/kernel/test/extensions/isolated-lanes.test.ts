@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import { getEventListeners } from "node:events";
 import { PassThrough } from "node:stream";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
@@ -14,6 +15,10 @@ import {
   childInvokeSchema,
 } from "../../src/extensions/isolated/child-protocol.js";
 import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
+import {
+  ISOLATED_CALLBACK_DIAGNOSTICS,
+  type IsolatedCallbackDiagnostic,
+} from "../../src/extensions/isolated/diagnostics.js";
 import { LaneGroup, laneClassOf, laneSlots } from "../../src/extensions/isolated/lane-groups.js";
 import {
   type BrokerCall,
@@ -437,6 +442,35 @@ it("waits for a serving lane while running setup in the reserved slot", async ()
   }
   await Promise.all(active);
   await result;
+});
+
+it("publishes each traced callback's arrival, admission and settlement for diagnostics", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  handleInvocation = async (_method, payload) => {
+    const { invocation } = payload as Request;
+    const lane = created.at(-1);
+    if (!lane) throw new Error("Expected a serving lane");
+    return lane.peer.call("broker.scope", { invocation, args: [] });
+  };
+  const events: IsolatedCallbackDiagnostic[] = [];
+  const diagnostics = channel(ISOLATED_CALLBACK_DIAGNOSTICS);
+  const observe = (event: unknown) => events.push(event as IsolatedCallbackDiagnostic);
+  diagnostics.subscribe(observe);
+  try {
+    await lanes.invoke("run", ["untraced"], org("a"));
+    expect(events).toEqual([]);
+    await lanes.invoke("run", ["traced"], { ...org("a"), diagnosticCallId: "call-1" });
+  } finally {
+    diagnostics.unsubscribe(observe);
+  }
+  expect(events).toEqual([
+    expect.objectContaining({ callId: "call-1", method: "broker.scope", ok: true }),
+  ]);
+  const [event] = events;
+  if (!event?.dispatchedAt) throw new Error("Expected an admitted callback");
+  expect(event.arrivedAt).toBeLessThanOrEqual(event.dispatchedAt);
+  expect(event.dispatchedAt).toBeLessThanOrEqual(event.settledAt);
 });
 
 it("binds invocation handles to their admitted organization and serving role", async () => {

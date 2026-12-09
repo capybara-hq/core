@@ -10,6 +10,7 @@ import {
   principalDeferrals,
 } from "./host-metrics.js";
 import type { Workload } from "./infra.js";
+import { renderPreflight, summarizePreflight } from "./kernel-trace.js";
 import { summarizeLaneCpu } from "./lane-cpu.js";
 import type { OfferedLoad } from "./load-model.js";
 import { STAGE_LABELS, summarizeMemberStages } from "./member-stages.js";
@@ -87,6 +88,8 @@ export interface ArmReport {
   })[];
   processes?: ProcessReport[];
   memberStages?: ReturnType<typeof summarizeMemberStages>;
+  /** Connector preflight outcomes from the kernel trace (diagnostics, isolated arm). */
+  preflight?: ReturnType<typeof summarizePreflight>;
   upstreamDropped?: number;
   /** The fixed-rate heavy stream of this arm (`--heavy-rate`), when one ran. */
   heavyRate?: HeavyRateStats;
@@ -286,6 +289,8 @@ export function armReport(
     ...(kind === "isolated" &&
       driven.heavyStartedAt !== undefined && { placement: checkPlacement(samples, lanes) }),
     memberStages: summarizeMemberStages(samples, replicas),
+    ...(kind === "isolated" &&
+      samples.some((sample) => sample.kernel) && { preflight: summarizePreflight(samples) }),
     resources,
   };
 }
@@ -958,6 +963,7 @@ export function renderMarkdown(report: IsolationLoadReport): string {
         }
       }
     }
+    if (arm.preflight) renderPreflight(lines, arm.preflight);
   }
   const revocation = report.revocation;
   lines.push(

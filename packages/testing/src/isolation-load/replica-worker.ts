@@ -6,9 +6,13 @@ import {
   createLogger,
   ExtensionHost,
   ExtensionRegistry,
+  ISOLATED_CALLBACK_DIAGNOSTICS,
   ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
+  ISOLATED_PREFLIGHT_DIAGNOSTICS,
   ISOLATED_SERVING_DIAGNOSTICS,
+  type IsolatedCallbackDiagnostic,
   type IsolatedPgAcquireDiagnostic,
+  type IsolatedPreflightDiagnostic,
   type IsolatedServingDiagnostic,
   KERNEL_FIXTURE_TRUST,
   kernelAppHttp,
@@ -25,6 +29,7 @@ import {
   type Argument,
   type CallResult,
   type FixtureObservation,
+  type KernelTrace,
   remoteError,
   type WorkerStart,
 } from "./process-protocol.js";
@@ -81,6 +86,25 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     servingChannel.subscribe(observeServing);
     pgChannel.subscribe(observePg);
   }
+  // With diagnostics, each isolated connector call also records the kernel's callback and
+  // preflight timings (2.2h step 0).
+  const traces = new Map<string, KernelTrace>();
+  const callbackChannel = channel(ISOLATED_CALLBACK_DIAGNOSTICS);
+  const preflightChannel = channel(ISOLATED_PREFLIGHT_DIAGNOSTICS);
+  const observeCallback = (event: unknown) => {
+    const { callId, ...callback } = event as IsolatedCallbackDiagnostic;
+    traces.get(callId)?.callbacks.push(callback);
+  };
+  const observePreflight = (event: unknown) => {
+    const { callId, ...preflight } = event as IsolatedPreflightDiagnostic;
+    const trace = traces.get(callId);
+    if (trace) trace.preflight = preflight;
+  };
+  const tracing = config.kind === "isolated" && config.diagnostics === true;
+  if (tracing) {
+    callbackChannel.subscribe(observeCallback);
+    preflightChannel.subscribe(observePreflight);
+  }
 
   const probes = config.diagnostics ? serviceProbes(config.config) : undefined;
   const loginOwner = (owner: string) => login({ http: kernelAppHttp(app) }, owner);
@@ -90,6 +114,10 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       if (config.kind === "isolated") {
         servingChannel.unsubscribe(observeServing);
         pgChannel.unsubscribe(observePg);
+      }
+      if (tracing) {
+        callbackChannel.unsubscribe(observeCallback);
+        preflightChannel.unsubscribe(observePreflight);
       }
       await closeKernelApp(app);
     },
@@ -134,6 +162,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         role: "member",
       };
       if (config.kind === "isolated" && workload === "connector") serving.set(callId, undefined);
+      if (tracing && workload === "connector") traces.set(callId, { callbacks: [] });
       try {
         const result = await withOrgScope(orgId, () => run(input, meta));
         const measured = timing();
@@ -145,11 +174,20 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
           const { callId: _callId, ...stages } = diagnostic;
           answer.serving = stages;
         }
+        const trace = traces.get(callId);
+        if (trace) answer.kernelTrace = trace;
         return { ok: true, answer, ...measured };
       } catch (error) {
-        return { ok: false, error: remoteError(error), ...timing() };
+        const trace = traces.get(callId);
+        return {
+          ok: false,
+          error: remoteError(error),
+          ...(trace && { kernelTrace: trace }),
+          ...timing(),
+        };
       } finally {
         serving.delete(callId);
+        traces.delete(callId);
       }
     },
     fence({ orgId }: Argument<"fence">) {

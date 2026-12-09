@@ -15,7 +15,7 @@ import {
 } from "./load-model.js";
 import { type CallResiduals, callResiduals } from "./member-stages.js";
 import type { Phase } from "./process-metrics.js";
-import type { FixtureObservation } from "./process-protocol.js";
+import type { FixtureObservation, KernelTrace } from "./process-protocol.js";
 import type { IsolationLoadProfile } from "./profile.js";
 
 export type { Phase };
@@ -58,6 +58,37 @@ export interface Sample {
   /** Replica acceptance to the first streamed delta (model workload). */
   firstDeltaMs?: number;
   deltas?: number;
+  /** The kernel's view of the call's callbacks and preflight (diagnostics, isolated arm). */
+  kernel?: KernelTiming;
+}
+
+export interface KernelTiming {
+  callbacks: number;
+  /** Frame arrival in the kernel to callback admission, summed over the call's callbacks. */
+  callbackAdmissionMs: number;
+  /** Callback admission to broker settlement, summed: the kernel's own handling. */
+  callbackHandlingMs: number;
+  preflightMs?: number;
+  preflight?: "admitted" | "preflight_limit";
+}
+
+export function kernelTiming(trace: KernelTrace): KernelTiming {
+  let callbackAdmissionMs = 0;
+  let callbackHandlingMs = 0;
+  for (const { arrivedAt, dispatchedAt, settledAt } of trace.callbacks) {
+    const dispatched = dispatchedAt ?? settledAt;
+    callbackAdmissionMs += Math.max(0, dispatched - arrivedAt);
+    callbackHandlingMs += Math.max(0, settledAt - dispatched);
+  }
+  return {
+    callbacks: trace.callbacks.length,
+    callbackAdmissionMs,
+    callbackHandlingMs,
+    ...(trace.preflight && {
+      preflightMs: Math.max(0, trace.preflight.endedAt - trace.preflight.startedAt),
+      preflight: trace.preflight.outcome,
+    }),
+  };
 }
 
 export interface FenceWindow {
@@ -242,7 +273,13 @@ export async function drive(opts: {
             replicaAcceptedAt: result.acceptedAt,
             replicaCompletedAt: result.completedAt,
           };
-          if (!result.ok) return settle({ ...timing, ok: false, reason: reasonOf(result.error) });
+          if (!result.ok)
+            return settle({
+              ...timing,
+              ok: false,
+              reason: reasonOf(result.error),
+              ...(result.kernelTrace && { kernel: kernelTiming(result.kernelTrace) }),
+            });
           const answer = result.answer;
           return settle({
             ...timing,
@@ -263,6 +300,7 @@ export async function drive(opts: {
               firstDeltaMs: answer.firstDeltaAt - result.acceptedAt,
             }),
             ...(answer.deltas !== undefined && { deltas: answer.deltas }),
+            ...(answer.kernelTrace && { kernel: kernelTiming(answer.kernelTrace) }),
           });
         },
         (error: unknown) => {

@@ -21,9 +21,11 @@ import {
   warmLaneFloor,
 } from "./demand.js";
 import {
+  type IsolatedCallbackDiagnostic,
   type IsolatedPgAcquireDiagnostic,
   type IsolatedServingDiagnostic,
   type IsolatedServingReservation,
+  isolationCallbackDiagnostics,
   isolationPgAcquireDiagnostics,
   isolationServingDiagnostics,
 } from "./diagnostics.js";
@@ -1767,6 +1769,24 @@ export class IsolatedLanes {
               );
             }
           }
+          // Diagnostics only: the frame's arrival, admission and settlement for the load harness.
+          const traced =
+            isolationCallbackDiagnostics.hasSubscribers && scope.diagnosticCallId !== undefined
+              ? {
+                  callId: scope.diagnosticCallId,
+                  method,
+                  arrivedAt: performance.timeOrigin + performance.now(),
+                  dispatchedAt: null as number | null,
+                }
+              : undefined;
+          const settle = (ok: boolean) => {
+            if (!traced) return;
+            isolationCallbackDiagnostics.publish({
+              ...traced,
+              settledAt: performance.timeOrigin + performance.now(),
+              ok,
+            } satisfies IsolatedCallbackDiagnostic);
+          };
           let releaseService: () => void;
           try {
             if (kind === "serving") {
@@ -1785,6 +1805,7 @@ export class IsolatedLanes {
               { ...labels, role: scope.role ?? "none" },
               "callback_limit",
             );
+            settle(false);
             throw error;
           }
           try {
@@ -1819,16 +1840,21 @@ export class IsolatedLanes {
             // The lane and the grant outlive the callback. Handles it returns (net and storage
             // readers) close with the invocation and follow the grant on their own.
             const callback = linkSignals([requestSignal, end, scope.signal]);
+            if (traced) traced.dispatchedAt = performance.timeOrigin + performance.now();
+            let ok = false;
             try {
-              return await this.options.broker(
+              const result = await this.options.broker(
                 method,
                 binary ? [...frame.args, binary.bytes] : frame.args,
                 scope,
                 callback.signal,
                 scope.codec ? codecScope(identity, scope) : undefined,
               );
+              ok = true;
+              return result;
             } finally {
               callback.dispose();
+              settle(ok);
             }
           } finally {
             releaseService();

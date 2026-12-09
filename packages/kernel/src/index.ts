@@ -265,9 +265,13 @@ export {
 } from "./extensions/isolated/admission.js";
 // Isolation load harness only. These diagnostics have no API stability guarantee.
 export {
+  ISOLATED_CALLBACK_DIAGNOSTICS,
   ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
+  ISOLATED_PREFLIGHT_DIAGNOSTICS,
   ISOLATED_SERVING_DIAGNOSTICS,
+  type IsolatedCallbackDiagnostic,
   type IsolatedPgAcquireDiagnostic,
+  type IsolatedPreflightDiagnostic,
   type IsolatedServingDiagnostic,
 } from "./extensions/isolated/diagnostics.js";
 export {

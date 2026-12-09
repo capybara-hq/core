@@ -30,3 +30,32 @@ export interface IsolatedPgAcquireDiagnostic {
 }
 
 export const isolationPgAcquireDiagnostics = channel(ISOLATED_PG_ACQUIRE_DIAGNOSTICS);
+
+export const ISOLATED_CALLBACK_DIAGNOSTICS = "capybara.isolation.callback";
+
+/**
+ * One brokered callback of a serving call, on the host wall clock: when its frame reached the
+ * kernel, when it passed callback admission and when the broker settled it.
+ */
+export interface IsolatedCallbackDiagnostic {
+  callId: string;
+  method: string;
+  arrivedAt: number;
+  dispatchedAt: number | null;
+  settledAt: number;
+  ok: boolean;
+}
+
+export const isolationCallbackDiagnostics = channel(ISOLATED_CALLBACK_DIAGNOSTICS);
+
+export const ISOLATED_PREFLIGHT_DIAGNOSTICS = "capybara.isolation.preflight";
+
+/** A call's preflight: how long it held its org slot, or the refusal that ended it. */
+export interface IsolatedPreflightDiagnostic {
+  callId: string;
+  startedAt: number;
+  endedAt: number;
+  outcome: "admitted" | "preflight_limit";
+}
+
+export const isolationPreflightDiagnostics = channel(ISOLATED_PREFLIGHT_DIAGNOSTICS);
