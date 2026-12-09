@@ -81,11 +81,9 @@ describe("checkClientFiles", () => {
     expect(r.total).toBe(js.byteLength + css.byteLength);
   });
 
-  it("continues checking the files of published browser entries without an explicit realm", () => {
+  it("refuses a browser entry without an explicit realm (no in-page default)", () => {
     const { realm: _realm, ...published } = section();
-    expect(checkClientFiles(published, files()).files.map(({ key }) => key)).toContain(
-      published.entry,
-    );
+    expect(refusal(published, files())[0]).toBe("client.invalid");
   });
 
   it("rejects isolated browser entries until the browser host is available", () => {

@@ -78,12 +78,11 @@ export function validateClientSection(s: unknown): string[] {
     if (o.entry !== CLIENT_ENTRY_PATH) errs.push(`client.entry must be ${CLIENT_ENTRY_PATH}`);
     else listed.push(o.entry);
   }
-  // TODO(PR-B): require a realm on browser entries after the official client pins are republished.
-  if (o.realm !== undefined) {
-    if (o.entry === undefined) errs.push("client.realm requires a browser entry");
-    else if (o.realm !== "isolated" && o.realm !== "inPage") {
-      errs.push("client.realm must be isolated or inPage");
-    }
+  if (o.realm === undefined) {
+    if (o.entry !== undefined) errs.push("client.realm is required with a browser entry");
+  } else if (o.entry === undefined) errs.push("client.realm requires a browser entry");
+  else if (o.realm !== "isolated" && o.realm !== "inPage") {
+    errs.push("client.realm must be isolated or inPage");
   }
   let styleCount = 0;
   if (o.styles !== undefined) {

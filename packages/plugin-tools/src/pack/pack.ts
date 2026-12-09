@@ -54,13 +54,7 @@ import { init as lexerInit, parse as lexerParse } from "es-module-lexer";
 import { type BuildOptions, build, type Plugin } from "esbuild";
 import { pack as tarPack } from "tar-stream";
 import { themePathsOf } from "../check/themes.js";
-import {
-  buildClient,
-  clientEntrySource,
-  hasClientSources,
-  MISSING_CLIENT_REALM,
-  PackRuleError,
-} from "./client.js";
+import { buildClient, clientEntrySource, hasClientSources, PackRuleError } from "./client.js";
 import { extensionConfigSchemas, formatConfigSchemaProblem } from "./config-schemas.js";
 
 /** The extension entry the packer writes (relative to the package root). */
@@ -813,6 +807,12 @@ export async function packPlugin(pluginDir: string, outDir: string): Promise<Pac
       `${label}: a browser entry needs src/index.ts and permissions.client`,
     );
   }
+  if (hasBrowserEntry && clientRealm === undefined) {
+    throw new PackRuleError(
+      "client-realm",
+      `${label}: a browser entry needs client.realm in ${PLUGIN_MANIFEST_FILE}: declare "inPage" (runs in the page under browser full-access review) or "isolated"`,
+    );
+  }
   if (!hasBrowserEntry && clientRealm !== undefined) {
     throw new PackRuleError(
       "client-realm",
@@ -851,7 +851,6 @@ export async function packPlugin(pluginDir: string, outDir: string): Promise<Pac
     );
   }
   const warnings = checkSetupGuides(label, source, content.files, ext?.extension.manifest);
-  if (hasBrowserEntry && clientRealm === undefined) warnings.push(MISSING_CLIENT_REALM);
 
   const files = new Map<string, Buffer>([...(ext?.files ?? []), ...clientFiles, ...content.files]);
   const extra = await extraFiles(dir, srcPkg.files);

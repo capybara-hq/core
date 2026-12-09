@@ -904,8 +904,11 @@ describe("client section and suggestedAppearance", () => {
     );
   });
 
-  it("accepts an omitted realm during the release train and validates declared realms", () => {
-    expect(errorsOf(withClient({}, {}, { ...clientSection, realm: undefined }))).toEqual([]);
+  it("requires a realm with a browser entry and validates declared realms", () => {
+    expect(errorsOf(withClient({}, {}, { ...clientSection, realm: undefined }))).toEqual([
+      "extension.client: client.realm is required with a browser entry",
+    ]);
+    expect(errorsOf(withClient({}, {}, { ...clientSection, realm: "inPage" }))).toEqual([]);
     expect(errorsOf(withClient({}, {}, { ...clientSection, realm: "isolated" }))).toEqual([]);
     expect(errorsOf(withClient({}, {}, { ...clientSection, realm: "unknown" }))).not.toEqual([]);
   });

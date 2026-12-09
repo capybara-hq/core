@@ -239,14 +239,14 @@ describe("pack builds client code", () => {
       }
     });
 
-    it("warns about an omitted executable realm while preserving the existing browser grant", async () => {
+    it("refuses a browser entry without an explicit realm", async () => {
       await gen();
       try {
         await removeSourceRealm();
-        const result = await packPlugin(dir, join(out, "missing-realm"));
-        expect(result.manifest.extension?.client?.realm).toBeUndefined();
-        expect(result.manifest.extension?.manifest.permissions.client).toBeDefined();
-        expect(result.warnings).toEqual([expect.stringContaining("browser full-access approval")]);
+        const err = await packPlugin(dir, join(out, "missing-realm")).catch((e) => e);
+        expect(err).toBeInstanceOf(PackRuleError);
+        expect(err.rule).toBe("client-realm");
+        expect(err.message).toContain('declare "inPage"');
       } finally {
         await rm2();
       }

@@ -35,7 +35,7 @@ describe("client findings of check", () => {
     expect(f[0]?.file).toMatch(new RegExp(`${name}[/\\\\]package\\.json$`));
   });
 
-  it("warns when an executable client has no explicit realm", async () => {
+  it("refuses an executable client without an explicit realm", async () => {
     const dir = await mkdtemp(join(tmpdir(), "check-client-realm-"));
     try {
       await cp(fixture("plugin-client-clean"), dir, { recursive: true });
@@ -45,10 +45,10 @@ describe("client findings of check", () => {
       expect(await checkPluginPack([dir])).toEqual([
         expect.objectContaining({
           rule: "client-realm",
-          severity: "warning",
-          message: expect.stringContaining("browser full-access approval"),
+          message: expect.stringContaining("a browser entry needs client.realm"),
         }),
       ]);
+      expect((await checkPluginPack([dir]))[0]?.severity).toBeUndefined();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
