@@ -1,5 +1,16 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.114
+
+### Patch Changes
+
+- c7d4d13: A browser client entry now requires `client.realm` (`inPage` or `isolated`). `validateClientSection`
+  (and so `parsePluginManifest` and the kernel's import) refuses a section with an entry and no realm,
+  `capybara-plugin pack` and `check` refuse it as `client-realm` instead of warning, and the kernel no
+  longer defaults a missing realm to `inPage`. Every official plugin with a browser client declares
+  its realm in the pinned releases. Republish a third-party plugin with a browser client after adding
+  `"client": { "realm": "inPage" }` to its source `plugin.json`.
+
 ## 0.1.0-rc.113
 
 ### Patch Changes

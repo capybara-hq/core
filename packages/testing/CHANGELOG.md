@@ -1,5 +1,22 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.69
+
+### Patch Changes
+
+- 882f768: Add the `stoppedCrons` test seam to the dual-replica harness: each replica stops the named cron jobs after it starts (through the kernel's `stopCronJobs`) and lists them on its handle, for tests that run those jobs themselves.
+- ecbbf06: The fake channel server's `delayNext` takes `beforeRecord` to delay a request before it is
+  recorded (it reaches the platform late).
+- Updated dependencies [ecbbf06]
+- Updated dependencies [882f768]
+- Updated dependencies [2af6166]
+- Updated dependencies [c7d4d13]
+- Updated dependencies [fc338f1]
+- Updated dependencies [9dcdf1f]
+  - @capybara-hq/kernel@0.1.0-rc.163
+  - @capybara-hq/plugin-sdk@0.1.0-rc.114
+  - @capybara-hq/plugin-tools@0.1.0-rc.43
+
 ## 0.1.0-rc.68
 
 ### Patch Changes
