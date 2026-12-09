@@ -57,21 +57,48 @@ const identityLabel = z.strictObject({
   en: z.string().trim().min(1).max(160),
   zh: z.string().trim().min(1).max(160),
 });
-const identityMap = z.strictObject({
-  subject: claim,
-  tenant: z.discriminatedUnion("kind", [
-    z.strictObject({
-      kind: z.literal("claim"),
-      field: claim,
-      fallback: z.string().min(1).max(160).optional(),
-    }),
-    z.strictObject({ kind: z.literal("fixed"), value: z.string().min(1).max(160) }),
-  ]),
-  email: claim.optional(),
-  emailVerified: claim.optional(),
-  displayName: claim.optional(),
-  avatarUrl: claim.optional(),
-});
+/** A lower-case DNS name with at least two labels and an alphabetic TLD, e.g. `gmail.com`. */
+const emailDomain = z
+  .string()
+  .max(253)
+  .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/);
+/**
+ * One condition of `emailVerifiedRequireAny`: `claimPresent` holds when the verified claims carry
+ * that claim as a non-empty string (Google's `hd`); `emailDomain` holds when the mapped email's
+ * domain, lower-cased, equals one of the listed domains exactly (no subdomains).
+ */
+const emailAuthority = z.union([
+  z.strictObject({ claimPresent: claim }),
+  z.strictObject({ emailDomain: z.array(emailDomain).min(1).max(24) }),
+]);
+const identityMap = z
+  .strictObject({
+    subject: claim,
+    tenant: z.discriminatedUnion("kind", [
+      z.strictObject({
+        kind: z.literal("claim"),
+        field: claim,
+        fallback: z.string().min(1).max(160).optional(),
+      }),
+      z.strictObject({ kind: z.literal("fixed"), value: z.string().min(1).max(160) }),
+    ]),
+    email: claim.optional(),
+    emailVerified: claim.optional(),
+    /**
+     * Only narrows `emailVerified`: the kernel reports a verified email only when the
+     * `emailVerified` claim is `true` and at least one condition holds; otherwise the identity
+     * signs in with `emailVerified: false`. Absent, the `emailVerified` claim alone decides.
+     */
+    emailVerifiedRequireAny: z.array(emailAuthority).min(1).max(8).optional(),
+    displayName: claim.optional(),
+    avatarUrl: claim.optional(),
+  })
+  .refine(
+    (m) =>
+      m.emailVerifiedRequireAny === undefined ||
+      (m.email !== undefined && m.emailVerified !== undefined),
+    { message: "emailVerifiedRequireAny needs the email and emailVerified claims" },
+  );
 const identityPolicy = z.strictObject({
   label: identityLabel,
   tenant: z

@@ -276,6 +276,115 @@ it("maps collision-resistant URI claim names from verified claims", async () => 
   });
 });
 
+it("narrows email_verified by the reviewed Google-style rule and keeps it without one", async () => {
+  const google = identityPolicySchema.parse({
+    ...policy,
+    mapping: {
+      ...policy.mapping,
+      tenant: { kind: "claim", field: "hd", fallback: "consumer" },
+      emailVerifiedRequireAny: [{ claimPresent: "hd" }, { emailDomain: ["gmail.com"] }],
+    },
+  });
+  const verified = async (claims: Record<string, unknown>, reviewed = google) => {
+    const { exchange } = await source(await sign(claims), reviewed);
+    const { identity } = await exchange.run(new AbortController().signal);
+    return identity;
+  };
+  // A hosted domain makes the verified email authoritative.
+  expect(await verified({})).toMatchObject({
+    email: "person@example.com",
+    emailVerified: true,
+    tenantId: "org-a",
+  });
+  // A consumer Gmail address is authoritative without a hosted domain, in any case.
+  expect(await verified({ hd: undefined, email: "Person@GMail.com" })).toMatchObject({
+    email: "Person@GMail.com",
+    emailVerified: true,
+    tenantId: "consumer",
+  });
+  // An external address on a consumer account signs in, but its email is not verified.
+  expect(await verified({ hd: undefined, email: "person@example.com" })).toMatchObject({
+    email: "person@example.com",
+    emailVerified: false,
+    tenantId: "consumer",
+  });
+  expect(await verified({ hd: undefined, email: "person@mail.gmail.com" })).toMatchObject({
+    emailVerified: false,
+  });
+  expect(await verified({ hd: undefined, email: "gmail.com@example.com" })).toMatchObject({
+    emailVerified: false,
+  });
+  // The rule only narrows: an unverified email stays unverified even with a hosted domain.
+  expect(await verified({ email_verified: false })).toMatchObject({ emailVerified: false });
+  expect(await verified({ email_verified: "true" })).toMatchObject({ emailVerified: false });
+  // Without a rule the provider's email_verified decides, as before.
+  const plain = { ...google, mapping: { ...google.mapping, emailVerifiedRequireAny: undefined } };
+  expect(await verified({ hd: undefined, email: "person@example.com" }, plain)).toMatchObject({
+    emailVerified: true,
+  });
+});
+
+it("holds claimPresent only for a non-empty string claim", async () => {
+  const marked = identityPolicySchema.parse({
+    ...policy,
+    mapping: { ...policy.mapping, emailVerifiedRequireAny: [{ claimPresent: "org_marker" }] },
+  });
+  const verified = async (marker: unknown) => {
+    const { exchange } = await source(await sign({ org_marker: marker }), marked);
+    return (await exchange.run(new AbortController().signal)).identity.emailVerified;
+  };
+  expect(await verified("acme")).toBe(true);
+  for (const marker of ["", [], ["example.com"], 1, null, undefined, { value: "acme" }]) {
+    expect(await verified(marker)).toBe(false);
+  }
+});
+
+it("admits up to 64 allowed tenants and refuses a longer list", async () => {
+  const allowedSchema = schema.extend({
+    allowed: z.array(z.string()).meta(platformOnly),
+  });
+  const reviewed = identityPolicySchema.parse({ ...policy, allowedTenantsField: "allowed" });
+  const domains = (count: number, last = "org-a") => [
+    ...Array.from({ length: count - 1 }, (_, i) => `d${i}.example`),
+    last,
+  ];
+  const run = async (allowed: string[], tenant = "org-a") => {
+    const projected = identityConfig(allowedSchema, { ...config, allowed }, reviewed);
+    const exchange = identityExchange(
+      {
+        net: {
+          fetch: vi.fn<KernelExtensionContext["net"]["fetch"]>(async (url) => {
+            if (url === endpoint) {
+              return Response.json({
+                id_token: await sign({ hd: tenant }),
+                access_token: "never-return",
+              });
+            }
+            return Response.json({
+              keys: [{ ...(await exportJWK(signing.publicKey)), kid: "key" }],
+            });
+          }),
+        },
+        identityExchangeGrant: vi.fn(async () => new AbortController().signal),
+        log: { warn: vi.fn() } as unknown as KernelExtensionContext["log"],
+      },
+      "fixture",
+      reviewed,
+      projected,
+      oauth,
+      { network: async () => true, jwks: new IdentityJwks() },
+    );
+    return (await exchange.run(new AbortController().signal)).identity;
+  };
+  // Google allows up to 50 hosted domains.
+  expect(await run(domains(50))).toMatchObject({ tenantId: "org-a" });
+  expect(await run(domains(64))).toMatchObject({ tenantId: "org-a" });
+  await expect(run(domains(50, "org-b"))).rejects.toMatchObject({ code: "refused" });
+  expect(() =>
+    identityConfig(allowedSchema, { ...config, allowed: domains(65) }, reviewed),
+  ).toThrow();
+});
+
 it("caps the JWKS cache lifetime and respects origin cache directives and key rotation", async () => {
   const clock = vi.spyOn(performance, "now").mockReturnValue(1_000);
   const jwks = new IdentityJwks();

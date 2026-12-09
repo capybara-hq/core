@@ -54,6 +54,9 @@ export const identityAuthorizeRequest = (value: unknown) => codecValue(authorize
 export const identityCallbackRequest = (value: unknown) => codecValue(callback, value);
 export const identityCallbackReply = (value: unknown) => codecValue(proof, value);
 
+/** Longest public list field, and so allowed-tenant list, the broker reads (Google allows 50). */
+const MAX_PUBLIC_LIST = 64;
+
 /** The broker may read only explicit public scalar fields and the reviewed platform credential. */
 export function identityConfig(
   schema: z.core.$ZodType | undefined,
@@ -66,7 +69,7 @@ export function identityConfig(
   if (!secret?.meta?.secret || !secret.meta.platformOnly) return refuse();
   const projection: Record<string, unknown> = Object.create(null);
   const scalar = z.union([z.string().max(2048), z.number(), z.boolean(), z.null()]);
-  const publicValue = z.union([scalar, z.array(scalar).max(48)]);
+  const publicValue = z.union([scalar, z.array(scalar).max(MAX_PUBLIC_LIST)]);
   const requiredFields = new Set([
     policy.clientIdField,
     ...(policy.verification.kind === "profile" ? [policy.verification.expectedTenantField] : []),
@@ -269,7 +272,10 @@ function deriveIdentity(
       return refuse();
   }
   if (policy.allowedTenantsField) {
-    const allowed = codecValue(z.array(oauthId).max(48), projection[policy.allowedTenantsField]);
+    const allowed = codecValue(
+      z.array(oauthId).max(MAX_PUBLIC_LIST),
+      projection[policy.allowedTenantsField],
+    );
     if (allowed.length > 0 && !allowed.includes(tenantId)) return refuse();
   }
   // The reviewed tenant pattern labels tenant settings. Runtime identities use a bounded ID shape.
@@ -277,13 +283,28 @@ function deriveIdentity(
   const email = read(mapping.email);
   const displayName = read(mapping.displayName);
   const avatarUrl = read(mapping.avatarUrl);
+  const hasEmail = typeof email === "string" && email.length <= 320;
+  // The reviewed rule only narrows the provider's verdict: every condition is checked on top of it.
+  const authoritative = (rule: NonNullable<typeof mapping.emailVerifiedRequireAny>) =>
+    rule.some((condition) => {
+      if ("claimPresent" in condition) {
+        const value = read(condition.claimPresent);
+        return typeof value === "string" && value.length > 0;
+      }
+      const at = typeof email === "string" ? email.lastIndexOf("@") : -1;
+      const domain = at > 0 ? (email as string).slice(at + 1).toLowerCase() : "";
+      return condition.emailDomain.includes(domain);
+    });
   return {
     source: `${plugin}:${tenantId}`,
     externalId,
     tenantId,
-    ...(typeof email === "string" && email.length <= 320 && { email }),
+    ...(hasEmail && { email }),
     emailVerified:
-      typeof email === "string" && email.length <= 320 && read(mapping.emailVerified) === true,
+      hasEmail &&
+      read(mapping.emailVerified) === true &&
+      (mapping.emailVerifiedRequireAny === undefined ||
+        authoritative(mapping.emailVerifiedRequireAny)),
     displayName: typeof displayName === "string" ? displayName.slice(0, 512) : externalId,
     ...(httpsAvatar(avatarUrl) && { avatarUrl }),
   };
