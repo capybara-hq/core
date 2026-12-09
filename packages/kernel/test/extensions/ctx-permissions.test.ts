@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { fileURLToPath } from "node:url";
 import {
   defineExtension,
@@ -1115,6 +1116,13 @@ describe("ctx 按权限清单构造", () => {
             plugin === "perm-dial-in" && deviceId === own ? "dial-in-org" : undefined,
           request: async (deviceId: string, body: unknown, opts: unknown) => {
             calls.push({ method: "request", deviceId, opts });
+            const { signal } = opts as { signal: AbortSignal };
+            if ((body as { hold?: true } | null)?.hold) {
+              // a wait that only the signal ends
+              await new Promise((_, reject) =>
+                signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+              );
+            }
             return { echoed: body };
           },
           online: async (deviceId: string) => {
@@ -1264,10 +1272,20 @@ describe("ctx 按权限清单构造", () => {
       ]);
       const opts = a.calls[0]?.opts as { timeoutMs: number; signal: AbortSignal };
       expect(Object.keys(opts).sort()).toEqual(["signal", "timeoutMs"]);
-      // the instance's signal joins the extension's: an unload aborts the wait
-      expect(opts.signal.aborted).toBe(false);
+      // a finished request lets go of the extension's signal (plan 2.7a-4)
+      expect(getEventListeners(own.signal, "abort")).toHaveLength(0);
+      // the instance's signal joins the extension's: an unload aborts a wait in flight
+      const sent = a.calls.length;
+      const waiting = ctx.dialIn.request("d-1", { hold: true }, { timeoutMs: 1000 });
+      await vi.waitFor(() => expect(a.calls).toHaveLength(sent + 1));
+      const last = a.calls.at(-1);
+      if (!last) throw new Error("the request did not reach the relay");
+      const held = (last.opts as { signal: AbortSignal }).signal;
+      expect(held.aborted).toBe(false);
+      const ended = expect(waiting).rejects.toBeDefined();
       await ctx.close();
-      expect(opts.signal.aborted).toBe(true);
+      expect(held.aborted).toBe(true);
+      await ended;
       // the extension's end closes its open streams
       expect(await stream.closed).toEqual({ reason: "extension stopped" });
       expect(await denials()).toEqual([]);

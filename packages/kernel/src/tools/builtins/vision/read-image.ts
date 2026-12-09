@@ -11,6 +11,7 @@ import {
 import type { AppendEvent, EventLog } from "../../../conversations/event-log.js";
 import { ApiError } from "../../../errors.js";
 import type { KernelConfigService } from "../../../infra/config/kernel-config.service.js";
+import { linkSignals } from "../../../linked-signal.js";
 import { ModelBudgetRefused } from "../../../models/budget-admission.js";
 import { type ModelPurposesService, PurposeAttemptError } from "../../../models/purposes.js";
 import {
@@ -137,7 +138,9 @@ export async function readImageWithVisionModel(
     };
   const { visionTimeoutMs, visionMaxOutputTokens } = deps.config.get().models;
   // the caller's abort, or the vision timeout; `chat` caps the output at the target's own limit
-  const signal = AbortSignal.any([img.signal, AbortSignal.timeout(visionTimeoutMs)]);
+  const bounded = linkSignals([img.signal]);
+  bounded.deadline(visionTimeoutMs);
+  const signal = bounded.signal;
   const prompt = img.prompt?.trim() ? img.prompt : VISION_DEFAULT_PROMPT;
   let sent: { provider: string; model: string; at: number } | undefined;
   let out: Awaited<ReturnType<ModelPurposesService["chat"]>>;
@@ -207,6 +210,8 @@ export async function readImageWithVisionModel(
       });
     }
     throw new ToolError(VISION_READ_FAILED_TEXT);
+  } finally {
+    bounded.dispose();
   }
   observe(deps, hookBase, sent, out, null, img.signal);
   await logUsage(deps, ctx, runId, step, out);

@@ -26,6 +26,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { type LinkedSignal, linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
 import { ModelBudgetRefused } from "../models/budget-admission.js";
 import { OrgSettingsModule, OrgSettingsService } from "../orgs/settings.service.js";
@@ -192,6 +193,8 @@ export class PromptSuggestionGenerator {
   ): Promise<void> {
     const skip = (reason: string) =>
       this.log.debug("prompt suggestion skipped", { conversationId, runId, reason });
+    // the worker's shutdown outlives the call: a linked signal with a cleared deadline
+    let bounded: LinkedSignal | undefined;
     try {
       if (suggestionStale(finishedAt, Date.now())) return skip("stale");
       if (shutdown.aborted) return skip("shutdown");
@@ -260,7 +263,9 @@ export class PromptSuggestionGenerator {
         conversationId,
         runId,
       };
-      const signal = AbortSignal.any([AbortSignal.timeout(this.timeoutMs()), shutdown]);
+      bounded = linkSignals([shutdown]);
+      bounded.deadline(this.timeoutMs());
+      const signal = bounded.signal;
       let stream: Awaited<ReturnType<typeof prepareModelStream>>;
       try {
         stream = await prepareModelStream(
@@ -348,6 +353,8 @@ export class PromptSuggestionGenerator {
       });
     } catch (err) {
       this.log.warn("prompt suggestion job failed", { conversationId, runId, err });
+    } finally {
+      bounded?.dispose();
     }
   }
 

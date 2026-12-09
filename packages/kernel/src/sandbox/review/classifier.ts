@@ -14,6 +14,7 @@ import type { ModelRef } from "../../agents/definition.js";
 import type { AppendEvent, EventLog } from "../../conversations/event-log.js";
 import type { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
+import { linkSignals } from "../../linked-signal.js";
 import { ModelBudgetRefused } from "../../models/budget-admission.js";
 import { type ModelPurposesService, PurposeAttemptError } from "../../models/purposes.js";
 import { estimateTokens } from "../../runtime/context/tokens.js";
@@ -703,11 +704,11 @@ export async function callReviewModel(
       provider: target.provider,
       model: target.model,
     };
-  // the timeout is the classifier's own bound; the caller's signal (run abort) also ends it
-  const signal = AbortSignal.any([
-    args.signal,
-    AbortSignal.timeout(deps.config.get().sandbox.review.timeoutMs),
-  ]);
+  // the timeout is the classifier's own bound; the caller's signal (run abort) also ends it. A
+  // linked signal with a cleared deadline: nothing stays on the run's signal after the review.
+  const bounded = linkSignals([args.signal]);
+  bounded.deadline(deps.config.get().sandbox.review.timeoutMs);
+  const signal = bounded.signal;
   let sent: { provider: string; model: string; at: number } | undefined;
   let out: Awaited<ReturnType<ModelPurposesService["chat"]>>;
   try {
@@ -766,6 +767,8 @@ export async function callReviewModel(
     const reason =
       err instanceof ReviewDenied ? `${outcomes.unavailablePrefix}${err.reason}` : outcomes.ask;
     return { decision: "ask", reason };
+  } finally {
+    bounded.dispose();
   }
   const parsed = parseReviewAnswer(textOf(out.content));
   const answer: ClassifierAnswer = parsed

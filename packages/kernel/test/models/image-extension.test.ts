@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { fileURLToPath } from "node:url";
 import type { ExtensionContext, UsageReportPayload } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
@@ -301,6 +302,24 @@ describe("ctx.models.generateImage: calls and usage", () => {
       15_000,
       "delivery",
     );
+  });
+
+  it("leaves no listener on ctx.signal or the request's signal once a call ends (plan 2.7a-4)", async () => {
+    await map(ART, FAKE_IMAGE);
+    const listeners = (signal: AbortSignal) => getEventListeners(signal, "abort").length;
+    const instance = ctx().signal;
+    const before = listeners(instance);
+    const ac = new AbortController();
+    for (let i = 0; i < 3; i++) {
+      await ctx().models.generateImage({
+        orgId,
+        purpose: ART,
+        prompt: PROMPT,
+        aspectRatio: "1:1",
+        signal: ac.signal,
+      });
+    }
+    expect([listeners(instance), listeners(ac.signal)]).toEqual([before, 0]);
   });
 
   it("usage.report delivers purpose image with outputImages", async () => {

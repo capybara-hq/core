@@ -20,6 +20,7 @@ import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import { embeddingDeniedAudit, type HookRunner } from "../runtime/hook-calls.js";
 import { modelDeniedText } from "../runtime/model-call.js";
 import {
@@ -136,7 +137,9 @@ export class ModelEmbeddings {
   ): Promise<EmbedResult> {
     const ms = this.config.get().models.embedTimeoutMs;
     const timer = new AbortController();
-    const both = AbortSignal.any([signal, timer.signal]);
+    // The caller's signal may outlive the batch: a linked signal, detached in the finally.
+    const link = linkSignals([signal, timer.signal]);
+    const both = link.signal;
     let handle: NodeJS.Timeout | undefined;
     let onAbort: (() => void) | undefined;
     const call = Promise.resolve().then(() => embed(batch, { signal: both }));
@@ -161,6 +164,7 @@ export class ModelEmbeddings {
       clearTimeout(handle);
       // ctx.signal lives as long as the instance: never leave a listener per batch on it
       if (onAbort) signal.removeEventListener("abort", onAbort);
+      link.dispose();
     }
   }
 
@@ -206,68 +210,74 @@ export class ModelEmbeddings {
     let answered = 0;
     const size = Math.max(1, t.info.maxBatch);
     // the instance's signal (revocation) and the caller's own (e.g. its tool call aborted)
-    const callSignal = req.signal ? AbortSignal.any([signal, req.signal]) : signal;
-    const payload = {
-      purpose: "embedding" as const,
-      orgId: req.orgId,
-      extension: plugin,
-      embeddingPurpose: req.purpose,
-      provider: model.provider,
-      model: model.id,
-      input: req.input,
-      ...(req.dimensions !== undefined && { dimensions: req.dimensions }),
-      ...(req.inputType !== undefined && { inputType: req.inputType }),
-    };
-    const embed = await prepareEmbedding(t.provider, payload, hooks, callSignal).catch(
-      async (err: unknown) => {
-        if (!(err instanceof ModelRequestDenied)) throw err;
-        const { verdict } = err;
-        await audit(this.kdb.db, embeddingDeniedAudit(payload, verdict));
-        this.log.warn("embed call blocked by a policy hook", {
-          plugin,
-          orgId: req.orgId,
-          hookPlugin: verdict.plugin,
-          cause: verdict.cause,
-        });
-        throw new ApiError("model.hook_denied", modelDeniedText(verdict.plugin, verdict.reason));
-      },
-    );
+    // The instance's signal outlives the call: a linked signal, detached when the call ends.
+    const link = req.signal ? linkSignals([signal, req.signal]) : undefined;
+    const callSignal = link?.signal ?? signal;
     try {
-      for (let i = 0; i < req.input.length; i += size) {
-        callSignal.throwIfAborted();
-        const batch: EmbedRequest = {
-          model: t.ref.model,
-          input: req.input.slice(i, i + size),
-          ...(req.dimensions !== undefined && { dimensions: req.dimensions }),
-          ...(req.inputType !== undefined && { inputType: req.inputType }),
-        };
-        const res = await this.callWithTimeout(embed, batch, callSignal, model);
-        answered++;
-        inputTokens += tokensOf(res);
-        const problem = checkResult(batch, t.info, res);
-        if (problem !== null) {
-          throw new ModelError(
-            "server",
-            `Model ${model.provider}/${model.id} returned an invalid embedding: ${problem}`,
-          );
-        }
-        for (const v of res.vectors) vectors.push(v);
-      }
-    } catch (err) {
-      // the batches already answered were billed by the provider: recorded, then the error
-      if (answered > 0) {
-        await this.record(plugin, req.orgId, req.purpose, model, inputTokens).catch((e) =>
-          this.log.warn("cannot record the usage of a failed embed call", {
+      const payload = {
+        purpose: "embedding" as const,
+        orgId: req.orgId,
+        extension: plugin,
+        embeddingPurpose: req.purpose,
+        provider: model.provider,
+        model: model.id,
+        input: req.input,
+        ...(req.dimensions !== undefined && { dimensions: req.dimensions }),
+        ...(req.inputType !== undefined && { inputType: req.inputType }),
+      };
+      const embed = await prepareEmbedding(t.provider, payload, hooks, callSignal).catch(
+        async (err: unknown) => {
+          if (!(err instanceof ModelRequestDenied)) throw err;
+          const { verdict } = err;
+          await audit(this.kdb.db, embeddingDeniedAudit(payload, verdict));
+          this.log.warn("embed call blocked by a policy hook", {
             plugin,
             orgId: req.orgId,
-            err: e,
-          }),
-        );
+            hookPlugin: verdict.plugin,
+            cause: verdict.cause,
+          });
+          throw new ApiError("model.hook_denied", modelDeniedText(verdict.plugin, verdict.reason));
+        },
+      );
+      try {
+        for (let i = 0; i < req.input.length; i += size) {
+          callSignal.throwIfAborted();
+          const batch: EmbedRequest = {
+            model: t.ref.model,
+            input: req.input.slice(i, i + size),
+            ...(req.dimensions !== undefined && { dimensions: req.dimensions }),
+            ...(req.inputType !== undefined && { inputType: req.inputType }),
+          };
+          const res = await this.callWithTimeout(embed, batch, callSignal, model);
+          answered++;
+          inputTokens += tokensOf(res);
+          const problem = checkResult(batch, t.info, res);
+          if (problem !== null) {
+            throw new ModelError(
+              "server",
+              `Model ${model.provider}/${model.id} returned an invalid embedding: ${problem}`,
+            );
+          }
+          for (const v of res.vectors) vectors.push(v);
+        }
+      } catch (err) {
+        // the batches already answered were billed by the provider: recorded, then the error
+        if (answered > 0) {
+          await this.record(plugin, req.orgId, req.purpose, model, inputTokens).catch((e) =>
+            this.log.warn("cannot record the usage of a failed embed call", {
+              plugin,
+              orgId: req.orgId,
+              err: e,
+            }),
+          );
+        }
+        throw err;
       }
-      throw err;
+      await this.record(plugin, req.orgId, req.purpose, model, inputTokens);
+      return { vectors, model, dimensions };
+    } finally {
+      link?.dispose();
     }
-    await this.record(plugin, req.orgId, req.purpose, model, inputTokens);
-    return { vectors, model, dimensions };
   }
 
   /** `ctx.models.describe` for `plugin`: null when the purpose maps to no model the org can use. */

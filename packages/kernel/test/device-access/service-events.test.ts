@@ -1,15 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { getEventListeners } from "node:events";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { getQueueToken } from "@nestjs/bullmq";
 import type { Queue } from "bullmq";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import {
   SERVICE_EVENTS_JOB,
   SERVICE_EVENTS_QUEUE,
+  ServiceEventProcessor,
   ServiceEventSweepJob,
   ServiceEvents,
   serviceEventsJobId,
@@ -61,6 +63,13 @@ let rd: TestContainer;
 let raw: ReturnType<typeof createDb>;
 let db: KernelSchemaDb;
 let k: TestKernel;
+
+/** Listeners on a processor's stop signal (plan 2.7a-4: a call follows it only while it runs). */
+const stopListeners = (cls: abstract new (...a: never[]) => unknown) =>
+  getEventListeners(
+    (k.app.get(cls) as unknown as { stopping: AbortController }).stopping.signal,
+    "abort",
+  ).length;
 let ownerId: string;
 let orgId: string;
 let bootstrap: Awaited<ReturnType<typeof bootstrapFixture>>;
@@ -184,6 +193,7 @@ async function release(): Promise<void> {
 }
 
 it("delivers events in seq order to the handler", async () => {
+  const listening = stopListeners(ServiceEventProcessor);
   const deviceId = await deviceWithHostService();
   holdDeliveries = true;
   // reported out of order (a resend after a reconnect): delivered by seq
@@ -219,6 +229,7 @@ it("delivers events in seq order to the handler", async () => {
     [2, orgId, true],
     [3, orgId, true],
   ]);
+  await vi.waitFor(() => expect(stopListeners(ServiceEventProcessor)).toBe(listening));
 });
 
 it("a duplicate seq is stored once", async () => {

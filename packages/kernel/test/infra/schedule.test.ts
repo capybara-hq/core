@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import type { INestApplicationContext } from "@nestjs/common";
 import { Global, Inject, Injectable, Module } from "@nestjs/common";
@@ -57,6 +58,8 @@ const shared = {
   lostJob: { aborted: false },
   /** What the stop tests' jobs saw: the signal they got and whether it was aborted at the end. */
   stopJob: { gotSignal: false, aborted: false, finished: false },
+  /** The signal the linked job's run got. */
+  linkedSignal: undefined as AbortSignal | undefined,
 };
 
 /**
@@ -197,6 +200,12 @@ class Jobs {
         resolve();
       });
     });
+  }
+
+  /** Records the signal of its run (plan 2.7a-4: linked to the scheduler only while it runs). */
+  @LockedCron("0 0 1 1 *", { name: "test-linked", lockKey: "test-cron-linked", ttl: 5000 })
+  async linked(signal?: AbortSignal) {
+    shared.linkedSignal = signal;
   }
 
   /** Ignores the signal: the stop waits for it (it is short). */
@@ -609,6 +618,16 @@ describe("ScheduledRuns: stop", () => {
       }
     });
   }
+
+  it("a finished run leaves nothing attached to the scheduler's signal (plan 2.7a-4)", async () => {
+    const a = await boot();
+    const runs = a.app.get(ScheduledRuns);
+    const before = getEventListeners(runs.signal, "abort").length;
+    await a.jobs.linked();
+    expect(shared.linkedSignal?.aborted).toBe(false);
+    expect(getEventListeners(runs.signal, "abort")).toHaveLength(before);
+    await a.app.close();
+  });
 
   it("the start runs of runOnStart jobs are tracked and waited for too", async () => {
     Object.assign(shared, { startRuns: 0, tx: [] });

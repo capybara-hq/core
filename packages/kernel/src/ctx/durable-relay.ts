@@ -27,6 +27,7 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxDispatcher } from "../infra/outbox/outbox.dispatcher.js";
 import { LockedInterval } from "../infra/schedule/locked-interval.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
 import { ExtensionEffects } from "./durable-effects.service.js";
 import {
@@ -130,7 +131,9 @@ export class ExtensionEffectRelay {
         ...(signal && { signal }),
       });
       if (!lease) continue;
-      const active = signal ? AbortSignal.any([lease.lost, signal]) : lease.lost;
+      // the relay's signal outlives this plugin's turn: a linked signal, detached in the finally
+      const link = signal ? linkSignals([lease.lost, signal]) : undefined;
+      const active = link?.signal ?? lease.lost;
       try {
         const {
           rows: [table],
@@ -189,6 +192,7 @@ export class ExtensionEffectRelay {
           this.log.warn("Extension handoff relay failed", { plugin, code: failure.code });
         }
       } finally {
+        link?.dispose();
         await lease.release();
       }
     }

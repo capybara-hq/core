@@ -37,6 +37,7 @@ import { LockService } from "../../infra/lock/lock.service.js";
 import { OutboxService } from "../../infra/outbox/outbox.service.js";
 import { QueueModule } from "../../infra/queue/queue.module.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../../infra/tokens.js";
+import { linkSignals } from "../../linked-signal.js";
 import type { KernelLogger } from "../../log.js";
 import { untilAborted } from "../../until-aborted.js";
 import { type ConversationView, toView, viewColumns } from "../conversations.service.js";
@@ -396,8 +397,10 @@ export class ExternalConversationsService {
     fn: (a: ConversationTargetCall) => Promise<T>,
     outer?: AbortSignal,
   ): Promise<T> {
-    const timeout = AbortSignal.timeout(this.config.get().tools.timeoutMs);
-    const signal = outer === undefined ? timeout : AbortSignal.any([outer, timeout]);
+    // a linked signal with a cleared deadline: nothing stays on `outer` after the call
+    const bounded = linkSignals([outer]);
+    bounded.deadline(this.config.get().tools.timeoutMs);
+    const signal = bounded.signal;
     const person = issuePersonHandle(who.orgId, who.accountId, who.deviceId);
     try {
       return await untilAborted(
@@ -414,6 +417,7 @@ export class ExternalConversationsService {
       );
     } finally {
       revokePersonHandle(person);
+      bounded.dispose();
     }
   }
 
@@ -833,9 +837,12 @@ export class ExternalConversationsService {
     });
     // another delivery of the conversation holds it: that one looks again once it releases it
     if (!lock) return;
+    // the processor's stop outlives this delivery: a linked signal, detached in the finally
+    const delivery = linkSignals([signal, lock.lost]);
     try {
-      await this.deliverOne(d, last, AbortSignal.any([signal, lock.lost]));
+      await this.deliverOne(d, last, delivery.signal);
     } finally {
+      delivery.dispose();
       await lock.release();
     }
     await this.oweTailIfDeliverable(d);

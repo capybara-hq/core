@@ -32,6 +32,7 @@ import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import {
   base64Bytes,
   fireObserve,
@@ -187,39 +188,49 @@ export class ModelImages {
     };
     await this.admit(plugin, declared, orgId, purpose);
     const prepared = await this.prepare(orgId, purpose, input);
-    const callSignal = request.signal ? AbortSignal.any([signal, request.signal]) : signal;
-    const who: ImageHookIdentity = { kind: "extension", extension: plugin, imagePurpose: purpose };
-    let res: ImageGenerateResult;
+    // The instance's signal outlives the call: a linked signal, detached when the call ends.
+    const link = request.signal ? linkSignals([signal, request.signal]) : undefined;
+    const callSignal = link?.signal ?? signal;
     try {
-      res = await this.run(orgId, prepared, who, callSignal, hooks);
-    } catch (err) {
-      if (!(err instanceof ModelRequestDenied)) throw err;
-      const call = {
-        orgId,
+      const who: ImageHookIdentity = {
+        kind: "extension",
         extension: plugin,
         imagePurpose: purpose,
-        provider: prepared.ref.provider,
-        model: prepared.ref.model,
       };
-      await audit(this.kdb.db, imageDeniedAudit(call, err.verdict));
-      this.log.warn("image generation call blocked by a policy hook", {
-        plugin,
-        orgId,
-        hookPlugin: err.verdict.plugin,
-        cause: err.verdict.cause,
-      });
-      throw new ApiError(
-        "model.hook_denied",
-        modelDeniedText(err.verdict.plugin, err.verdict.reason),
-      );
+      let res: ImageGenerateResult;
+      try {
+        res = await this.run(orgId, prepared, who, callSignal, hooks);
+      } catch (err) {
+        if (!(err instanceof ModelRequestDenied)) throw err;
+        const call = {
+          orgId,
+          extension: plugin,
+          imagePurpose: purpose,
+          provider: prepared.ref.provider,
+          model: prepared.ref.model,
+        };
+        await audit(this.kdb.db, imageDeniedAudit(call, err.verdict));
+        this.log.warn("image generation call blocked by a policy hook", {
+          plugin,
+          orgId,
+          hookPlugin: err.verdict.plugin,
+          cause: err.verdict.cause,
+        });
+        throw new ApiError(
+          "model.hook_denied",
+          modelDeniedText(err.verdict.plugin, err.verdict.reason),
+        );
+      }
+      await this.recordExtensionUsage(plugin, orgId, purpose, prepared.ref, res);
+      return {
+        images: res.images.map((i) => ({ mediaType: i.mediaType, data: i.data })),
+        ...(typeof res.revisedPrompt === "string" && { revisedPrompt: res.revisedPrompt }),
+        model: { provider: prepared.ref.provider, id: prepared.ref.model },
+        size: { width: prepared.request.size.width, height: prepared.request.size.height },
+      };
+    } finally {
+      link?.dispose();
     }
-    await this.recordExtensionUsage(plugin, orgId, purpose, prepared.ref, res);
-    return {
-      images: res.images.map((i) => ({ mediaType: i.mediaType, data: i.data })),
-      ...(typeof res.revisedPrompt === "string" && { revisedPrompt: res.revisedPrompt }),
-      model: { provider: prepared.ref.provider, id: prepared.ref.model },
-      size: { width: prepared.request.size.width, height: prepared.request.size.height },
-    };
   }
 
   /**
@@ -476,7 +487,9 @@ export class ModelImages {
   ): Promise<ImageGenerateResult> {
     const ms = this.config.get().models.imageTimeoutMs;
     const timer = new AbortController();
-    const both = AbortSignal.any([signal, timer.signal]);
+    // The caller's signal may outlive the call: a linked signal, detached in the finally.
+    const link = linkSignals([signal, timer.signal]);
+    const both = link.signal;
     let handle: NodeJS.Timeout | undefined;
     let onAbort: (() => void) | undefined;
     const call = Promise.resolve().then(() => generate(request, { signal: both }));
@@ -501,6 +514,7 @@ export class ModelImages {
       clearTimeout(handle);
       // the caller's signal may outlive the call (an extension's ctx.signal): drop the listener
       if (onAbort) signal.removeEventListener("abort", onAbort);
+      link.dispose();
     }
   }
 }

@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { fileURLToPath } from "node:url";
 import { type ExtensionContext, ModelError } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
@@ -334,6 +335,18 @@ describe("ctx.models.embed: time limits and aborts", () => {
     expect((e as Error).message).toBe("tool call aborted");
     expect(embedProbe().aborted).toBe(1);
     expect(embedProbe().calls).toHaveLength(1);
+  });
+
+  it("leaves no listener on ctx.signal or the request's signal once a call ends (plan 2.7a-4)", async () => {
+    await map(PROBE);
+    const listeners = (signal: AbortSignal) => getEventListeners(signal, "abort").length;
+    const instance = ctx().signal;
+    const before = listeners(instance);
+    const ac = new AbortController();
+    for (let i = 0; i < 5; i++) {
+      await ctx().models.embed({ orgId, purpose: PURPOSE, input: texts(3), signal: ac.signal });
+    }
+    expect([listeners(instance), listeners(ac.signal)]).toEqual([before, 0]);
   });
 
   it("an aborted request signal refuses the call before any batch", async () => {

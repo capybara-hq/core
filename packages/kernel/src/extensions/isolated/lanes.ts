@@ -1039,8 +1039,10 @@ export class IsolatedLanes {
     const expiry = new AbortController();
     const timer = setTimeout(() => expiry.abort(), Math.ceil(remaining));
     timer.unref();
+    // The invocation's signal outlives this wait: a linked signal, detached in the finally.
+    const wait = linkSignals([signal, expiry.signal]);
     try {
-      const lane = await waitForLane(slot.opening, AbortSignal.any([signal, expiry.signal]));
+      const lane = await waitForLane(slot.opening, wait.signal);
       if (!signal.aborted && (expiry.signal.aborted || performance.now() >= deadline.at)) {
         throw this.expired(labels, deadline);
       }
@@ -1057,6 +1059,7 @@ export class IsolatedLanes {
       throw error;
     } finally {
       clearTimeout(timer);
+      wait.dispose();
     }
   }
 

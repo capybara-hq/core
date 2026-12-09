@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -424,6 +425,48 @@ it("uses the admission defaults after a slow capacity read reaches its time limi
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("links an invocation to its grant and caller only while it runs (plan 2.7a-4)", async () => {
+  const listeners = (signal: AbortSignal) => getEventListeners(signal, "abort").length;
+  const grantAbort = new AbortController();
+  const adapter = await fixture(undefined, undefined, async () => ({
+    signal: grantAbort.signal,
+    release() {},
+  }));
+  await adapter.setup();
+  const caller = new AbortController();
+  let scope: Invocation | undefined;
+  let finish = () => {};
+  transport.invoke.mockImplementationOnce(async (_id, _args, invocation) => {
+    scope = invocation;
+    await new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    return { content: [] };
+  });
+  const running = adapter.tool({ ...call, signal: caller.signal });
+  await vi.waitFor(() => expect(scope).toBeDefined());
+  expect([listeners(grantAbort.signal), listeners(caller.signal)]).toEqual([1, 1]);
+  finish();
+  await running;
+  expect([listeners(grantAbort.signal), listeners(caller.signal)]).toEqual([0, 0]);
+
+  // a revocation of the grant reaches a running invocation at once
+  transport.invoke.mockImplementationOnce(async (_id, _args, invocation) => {
+    scope = invocation;
+    await new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    return { content: [] };
+  });
+  scope = undefined;
+  const second = adapter.tool({ ...call, signal: new AbortController().signal });
+  await vi.waitFor(() => expect(scope).toBeDefined());
+  grantAbort.abort(new Error("revoked"));
+  expect((scope as Invocation | undefined)?.signal?.reason).toMatchObject({ message: "revoked" });
+  finish();
+  await second;
 });
 
 it("refuses a synchronous org callback that has no resolved config", async () => {

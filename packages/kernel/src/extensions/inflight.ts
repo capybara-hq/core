@@ -1,4 +1,5 @@
 import { POLICY_HOOK_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
+import { type LinkedSignal, linkSignals } from "../linked-signal.js";
 
 /**
  * 模型看到的工具结果：调用进行中提供它的插件实例被撤销（停用 / 卸载 / 升级），排空时限到了仍未结束而被中止。
@@ -143,11 +144,20 @@ export class InflightTracker {
     }
     this.n += 1;
     let left = false;
+    // The instance and its keys outlive the call: a linked signal, made only when the caller reads
+    // it (the method proxy does not) and detached when the call leaves (linked-signal.ts).
+    let link: LinkedSignal | undefined;
+    const scope = this.signalFor(keys);
     return {
-      signal: AbortSignal.any([signal, this.signalFor(keys)]),
+      get signal() {
+        link ??= linkSignals([signal, scope]);
+        if (left) link.dispose();
+        return link.signal;
+      },
       leave: () => {
         if (left) return;
         left = true;
+        link?.dispose();
         this.n -= 1;
         if (this.n === 0) {
           const waiters = this.idle;
@@ -324,11 +334,28 @@ function wrapMethods<T extends object>(
       let w = fns.get(prop);
       if (!w) {
         w = (...args: unknown[]) => {
-          const entry = tracker.enter(NEVER, keys);
+          const entered = tracker.enter(NEVER, keys);
+          // The instance's abort outlives the call: each argument signal becomes a linked signal,
+          // detached when the call leaves (its promise settles, its stream ends, its session closes).
+          const links: LinkedSignal[] = [];
+          const linked = (s: AbortSignal) => {
+            const link = linkSignals([s, abort]);
+            links.push(link);
+            return link.signal;
+          };
+          const entry: InflightEntry = {
+            get signal() {
+              return entered.signal;
+            },
+            leave: () => {
+              for (const link of links) link.dispose();
+              entered.leave();
+            },
+          };
           const call = args.map((a) => {
-            if (a instanceof AbortSignal) return AbortSignal.any([a, abort]);
+            if (a instanceof AbortSignal) return linked(a);
             if (isPlainObject(a) && a.signal instanceof AbortSignal) {
-              return { ...a, signal: AbortSignal.any([a.signal, abort]) };
+              return { ...a, signal: linked(a.signal) };
             }
             return a;
           });

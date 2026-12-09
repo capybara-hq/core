@@ -20,6 +20,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import { ModelBudgetRefused } from "../models/budget-admission.js";
 import { ModelsModule } from "../models/models.module.js";
 import { ModelPurposesService, PurposeAttemptError } from "../models/purposes.js";
@@ -256,10 +257,10 @@ export async function runTitleJob(
   const agentId = agentIdOf(claimed);
   const started = await d.eventLog.latestOfType(conversationId, "run_started");
   const fallback: ModelRef | undefined = started?.payload.model;
-  const signal = AbortSignal.any([
-    AbortSignal.timeout(TITLE_TIMEOUT_MS),
-    ...(d.signal ? [d.signal] : []),
-  ]);
+  // the processor's stop outlives the call: a linked signal with a cleared deadline
+  const bounded = linkSignals([d.signal]);
+  bounded.deadline(TITLE_TIMEOUT_MS);
+  const signal = bounded.signal;
   const scope: HookScope = {
     orgId: claimed.org_id,
     accountId: claimed.account_id,
@@ -332,6 +333,8 @@ export async function runTitleJob(
       });
     }
     return;
+  } finally {
+    bounded.dispose();
   }
   if (sent && d.hooks) observeTitle(d, scope, sent, out, null, lifecycleOf(d));
   const title = cleanTitle(textOf(out.content));

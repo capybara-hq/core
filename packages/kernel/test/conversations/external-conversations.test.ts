@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { getEventListeners } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +27,10 @@ import {
   EXTERNAL_CALLS_QUEUE,
   TARGET_POINT,
 } from "../../src/conversations/external/external-calls.js";
-import { ExternalCallsSweepJob } from "../../src/conversations/external/external-calls.processor.js";
+import {
+  ExternalCallsProcessor,
+  ExternalCallsSweepJob,
+} from "../../src/conversations/external/external-calls.processor.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -68,6 +72,13 @@ let rd: TestContainer;
 let raw: ReturnType<typeof createDb>;
 let db: KernelSchemaDb;
 let k: TestKernel;
+
+/** Listeners on a processor's stop signal (plan 2.7a-4: a call follows it only while it runs). */
+const stopListeners = (cls: abstract new (...a: never[]) => unknown) =>
+  getEventListeners(
+    (k.app.get(cls) as unknown as { stopping: AbortController }).stopping.signal,
+    "abort",
+  ).length;
 let owner: Req;
 /** A member of `orgId` too, with an org of their own. */
 let other: Req;
@@ -279,6 +290,7 @@ describe("targets and the first message", () => {
   });
 
   it("creates an external conversation from the first message and the target echoes", async () => {
+    const listening = stopListeners(ExternalCallsProcessor);
     setFakeTargetDevices([
       {
         ...onDevice(device),
@@ -355,6 +367,7 @@ describe("targets and the first message", () => {
     });
     expect(unknownTarget.statusCode).toBe(409);
     expect(errCode(unknownTarget)).toBe("conversation.target_unavailable");
+    await vi.waitFor(() => expect(stopListeners(ExternalCallsProcessor)).toBe(listening));
   });
 
   it("start options must be ones the target offers on the conversation's device", async () => {
