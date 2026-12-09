@@ -1,6 +1,6 @@
 # One provider list for capability pages
 
-Date: 2026-12-10. Status: draft for maintainer review. Issue:
+Date: 2026-12-10. Status: accepted (maintainer, 2026-12-10). Issue:
 [#1771](https://github.com/capybara-hq/core/issues/1771). Builds on the
 [capability entry pages](2026-12-08-capability-entry-pages-design.md) (#1652), which put every
 extension point on a page of its own; this design changes only how those pages draw their
@@ -109,9 +109,9 @@ the default row (mark, name, link, state word, version, switch) and takes from t
 that list providers without a switch (web tools 提供方, context, trigger sources) use the same
 `ProviderList` without `toggle`.
 
-The alternative is to extend `ItemListRow` itself (a `toggle` slot, `meta` parts, data actions).
-It touches every plain-row user (the org chooser, `AdminModelServices`, the admin agent detail),
-so this design prefers the separate component; see open question 1.
+Extending `ItemListRow` itself (a `toggle` slot, `meta` parts, data actions) would touch every
+plain-row user (the org chooser, `AdminModelServices`, the admin agent detail), so the design adds
+the separate component and leaves `ItemListRow` unchanged (decision 1).
 
 ## 3. Page by page
 
@@ -121,8 +121,7 @@ One section 模型服务 with one provider list. Rows in two groups of the same 
 providers first (with the switch), then what is not serving yet: installed services that are not
 registered (启用 when the super admin disabled the extension, 配置) and marketplace candidates
 (未安装, 安装). Today's second section (`AdminModelServices` `services`) folds in, so the tab is one
-card. If the maintainer prefers the candidates apart, they stay a second section drawn with the same
-`ProviderList` rows (open question 2).
+card (decision 2).
 
 | Slot | Registered provider | Installed, not serving | Marketplace candidate |
 |---|---|---|---|
@@ -182,21 +181,20 @@ Two sections per tab, the same shape the org page already has:
 └──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Keeping 设为默认 on the rows instead (one dense action, the default row saying 默认 in its meta) is
-the alternative; see open question 3.
+The select section matches the org page; 设为默认 and 取消默认 do not stay on the rows (decision 3).
 
 ### 3.3 File previews (`/admin/capabilities/file-previews`)
 
-One provider list. Meta: the formats the extension's previewers take, by their titles (6 种格式：
-代码、压缩包、表格、文档、PDF、SVG; read from the provider's previewers, which the org list already
-carries as `title` per previewer; for the platform page a small read of the registered previewers
-per extension is needed if no existing admin read has them, see §8). No actions.
+One provider list. Meta: the extension's version, plus its state when it explains 不可用, as on the
+other platform pages (decision 4). Listing the formats the extension's previewers take (6 种格式：
+代码、压缩包、表格、文档、PDF、SVG) needs a field the admin read does not carry yet (§8); that is a later,
+separate change. No actions.
 
 ```
 提供方
 ┌──────────────────────────────────────────────────────────────────────────────────┐
 │ [文] 文件预览                                                                ( ●) │
-│     6 种格式：代码、压缩包、表格、文档、PDF、SVG                                     │
+│     v0.5.0                                                                       │
 └──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -292,7 +290,9 @@ The page has one section, 文件格式, and one row per group, drawn with `Provi
 
 - **A group of one previewer** (every row today): the previewer's title as the name, the mark of
   the plugin that brings it, meta 来自 <extension> · its formats (`.ts .py .json 等 47 种`), the
-  switch for admins, the state word 已开启 / 已关闭 for members. No arrows.
+  switch for admins, the state word 已开启 / 已关闭 for members. No arrows. The meta ends with
+  what switching it off does (decision 6): 关闭后使用内置预览 when the built-in takes these formats,
+  else 关闭后只能下载.
 - **A group of several**: the name is the titles joined (PDF / 文档查看器), meta 2 种预览方式 ·
   首选：<first enabled previewer's extension>, and one action: 调整顺序 (admins) or 查看顺序
   (members). It opens a `Sheet` with that group's previewers in order: rank, title, 来自 <extension>,
@@ -309,13 +309,13 @@ order semantics, the table and the Platform operation stay as they are.
 文件格式
 ┌──────────────────────────────────────────────────────────────────────────────────┐
 │ [文] 代码                                                                    ( ●) │
-│     来自 文件预览 · .ts .tsx .py .json 等 47 种                                    │
+│     来自 文件预览 · .ts .tsx .py .json 等 47 种 · 关闭后使用内置预览                 │
 ├──────────────────────────────────────────────────────────────────────────────────┤
 │ [文] 压缩包                                                                  ( ●) │
-│     来自 文件预览 · .zip .jar                                                      │
+│     来自 文件预览 · .zip .jar · 关闭后只能下载                                      │
 ├──────────────────────────────────────────────────────────────────────────────────┤
 │ [文] 表格                                                                    (○ ) │
-│     来自 文件预览 · .xlsx .xlsm                                                    │
+│     来自 文件预览 · .xlsx .xlsm · 关闭后只能下载                                    │
 ├──────────────────────────────────────────────────────────────────────────────────┤
 │ [P] PDF / 文档查看器                                              [调整顺序]       │
 │     2 种预览方式 · 首选：文件预览                                                   │
@@ -333,8 +333,9 @@ read-only variant. Rows sort by name. A group whose previewers are all disabled 
 
 **Limits of the grouping.** It compares what previewers declare. A previewer that declares only
 MIME types and another that declares only extensions for the same files (`application/pdf` vs
-`pdf`) are not seen as overlapping. The official previewer declares both; open question 5 asks
-whether `capybara-plugin check` should warn when a previewer declares only one kind.
+`pdf`) are not seen as overlapping. The official previewer declares both, and grouping by declared
+formats is enough for now: no `capybara-plugin check` warning, and the groups stay computed in the
+web, not the kernel (decision 5).
 
 ## 5. The padding fix
 
@@ -391,11 +392,11 @@ already run in them; the design's own test renders it at compact.
 ## 8. API reads
 
 No kernel change for the org page or the row form. One gap for §3.3: the platform file preview
-row's formats need the registered previewers per extension. If no admin read carries them
+row's formats would need the registered previewers per extension, and no admin read carries them
 (`GET /admin/capability-availability/file-preview` returns only `extension`, `enabled`,
-`effective`), the row shows the version instead, and adding a `previewers: { id, title }[]` field
-to that view is a separate small change through writing-kernel-api (open question 4). The model
-counts, channel summaries, defaults and storage facts are all read already.
+`effective`). The row shows the version (decision 4); adding a `previewers: { id, title }[]` field
+to that view is a later, separate change through writing-kernel-api. The model counts, channel
+summaries, defaults and storage facts are all read already.
 
 ## 9. Spec and design package changes
 
@@ -429,29 +430,23 @@ counts, channel summaries, defaults and storage facts are all read already.
   light, plus the new catalog states and the `item-list` fidelity rows. They are regenerated only by
   the `visual-update` workflow on the implementation PR; the PR attaches the diff images.
 
-## 11. Open questions for the maintainer
+## 11. Decisions (maintainer, 2026-12-10)
 
-1. **New component or a wider `ItemListRow`?** This design adds `ProviderList` (same markup and
-   sizes as the plain row, fixed slots, data actions). The alternative is to give `ItemListRow` a
-   `toggle` slot, toned `meta` parts and data actions, which changes its other users.
-2. **Models: one list or two sections?** Fold installed-but-not-serving services and marketplace
-   candidates into the one 模型服务 list (proposed), or keep a second section 可添加的模型服务 with
-   the same rows?
-3. **Platform web tool default: a select section or row actions?** Proposed: a 默认提供方 select
-   section, the same as the org page. Alternative: keep 设为默认 as a row action and 默认 in the meta.
-4. **Formats on the platform file preview row.** Add `previewers: { id, title }[]` to the platform
-   capability view of `file-preview` (a small kernel read change), or show only the version there?
-5. **Format grouping limits.** Is grouping by declared formats enough, or should
-   `capybara-plugin check` warn when a previewer declares MIME types without extensions (or the
-   reverse), so overlaps are visible? Should the kernel compute the groups instead (one rule for the
-   web and the Platform tool), at the cost of an API change?
-6. **The built-in previewer in the order.** It always comes after extension previewers (HTML
-   aside). Show it only as the 之后：内置预览 line in a group's sheet (proposed), and should a
-   single-previewer row say what happens when it is switched off (关闭后使用内置预览 / 关闭后只能下载)?
-7. **State word for enabled rows.** Proposed: none while the switch is on and serving (the switch
-   says it). Alternative: always 可用 / 已暂停 in `muted`, as the badge does today.
-8. **登录方式.** Move `LoginMethodsSection` to the same list in this change, or leave it to a
-   follow-up (proposed)?
+1. **New component.** A design component `ProviderList` (same markup and sizes as the plain row,
+   fixed slots, data actions); `ItemListRow` stays unchanged.
+2. **Models: one list.** Installed-but-not-serving services and marketplace candidates fold into
+   the one 模型服务 list; no second section.
+3. **Platform web tool default: a select section.** A 默认提供方 select section, the same as the org
+   page; 设为默认 and 取消默认 leave the rows.
+4. **Platform file preview row: version only.** The row shows the version for now; a
+   `previewers` field on the platform capability view is a later, separate change.
+5. **Format grouping.** Grouping by declared formats is enough. No `capybara-plugin check` warning
+   now; the groups stay computed in the web.
+6. **The built-in previewer.** Shown only as the 之后：内置预览 line in a group's sheet, and a
+   single-previewer row says what happens when it is switched off (关闭后使用内置预览 /
+   关闭后只能下载).
+7. **State word for enabled rows.** None while a switch row is on and serving (the switch says it).
+8. **登录方式.** `LoginMethodsSection` stays as is; moving it to the list is a follow-up.
 
 ## AGENTS.md rules touched
 
