@@ -1627,6 +1627,7 @@ export class MarketplacesService implements OnModuleDestroy {
         for (let e = queue.shift(); e !== undefined; e = queue.shift()) {
           if (signal.aborted) return;
           const git = e.source.git;
+          // abort-any(rare): once per git head resolve on a marketplace refresh
           const options: GitOptions = {
             net: marketplaceNetPolicy(config),
             maxBytes: config.packages.maxBytes,

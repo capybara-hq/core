@@ -102,6 +102,7 @@ export async function ensureMigrated(
       const timeout = d.timeoutMs === undefined ? undefined : AbortSignal.timeout(d.timeoutMs);
       const signals = [d.signal, timeout].filter((x): x is AbortSignal => x !== undefined);
       const extensionDb = await connectionOf(d.extensionDb);
+      // abort-any(rare): once per extension migration
       const run = (connection: ExtensionDbConnection | undefined) =>
         migrate(
           connection?.url ?? d.dbUrl,

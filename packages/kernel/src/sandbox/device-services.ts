@@ -117,6 +117,7 @@ export class DeviceServices {
       `loopback-set-${deviceId}-${name}`,
       { ttlMs: LOOPBACK_SET_LOCK_TTL_MS, waitMs: LOOPBACK_SET_LOCK_WAIT_MS, signal },
       async (held) => {
+        // abort-any(short): roots are the caller's signal and a per-operation lock
         const combined = AbortSignal.any([signal, held.lost]);
         const { pending } = await this.atServiceAdmission(orgId, deviceId, async () => {
           const ports = await this.loopback.livePorts(orgId, deviceId, name);

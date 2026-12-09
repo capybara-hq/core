@@ -5350,6 +5350,8 @@ export class ToolPipeline {
           const session = await opened;
           await this.txHost.run(async () => {});
           signal.throwIfAborted();
+          // abort-any(short): roots are the run's signals and a per-call suspend controller; they
+          // end with the run (long runs: measured in 2.7a-4 PR B)
           return source.resources
             ? runResourceTool(session, source.name, input)
             : // 交回已复核的定义（connector_tools.spec，含 connectorData）：连接器按它路由，远端变化须先经漂移复核
@@ -5438,9 +5440,13 @@ export class ToolPipeline {
     const timeout = new AbortController();
     // 本进程发起的调用自己的计时器，结束即清除
     const timer = setTimeout(() => timeout.abort(), timeoutMs);
+    // abort-any(short): roots are the run's signals and a per-call timer controller; they end with
+    // the run (long runs: measured in 2.7a-4 PR B)
     const signal = AbortSignal.any([runSignal, timeout.signal]);
     toolCallDeadlines.set(signal, deadline);
     let onAbort: () => void = () => {};
+    // abort-any(short): roots are the run's signals and per-call controllers; they end with the run
+    // (long runs: measured in 2.7a-4 PR B)
     const race = interrupt ? AbortSignal.any([signal, interrupt]) : signal;
     const stopped = new Promise<never>((_, reject) => {
       onAbort = () => reject(new Stopped());

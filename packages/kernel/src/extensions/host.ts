@@ -3236,6 +3236,7 @@ export class ExtensionHost {
     const migrating: Promise<unknown> = a.migrate
       ? a.migrate()
       : this.dbIdentity.resolve(name).then((identity) => {
+          // abort-any(rare): once per extension migration
           const signal = a.isolated
             ? AbortSignal.any([
                 this.abort.signal,
@@ -3366,6 +3367,7 @@ export class ExtensionHost {
   private async prewarmAtStartup(inst: ExtensionInstance): Promise<void> {
     const lanes = this.isolatedLanes.get(inst);
     if (!lanes || !this.laneDemand) return;
+    // abort-any(rare): once per startup prewarm
     const signal = AbortSignal.any([
       inst.signal,
       this.abort.signal,
@@ -3449,6 +3451,7 @@ export class ExtensionHost {
       cancelled: false,
     };
     this.isolatedCutovers.set(name, cutover);
+    // abort-any(rare): once per revision cutover
     const signal = AbortSignal.any([
       this.abort.signal,
       cutover.stop.signal,
@@ -3467,6 +3470,7 @@ export class ExtensionHost {
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), CUTOVER_LANE_WARMUP_MS);
     timer.unref();
+    // abort-any(rare): once per revision cutover
     const signal = AbortSignal.any([
       this.abort.signal,
       cutover.previous.signal,
@@ -3509,6 +3513,7 @@ export class ExtensionHost {
         if (cutover.cancelled)
           throw new StagedReloadInterrupted("The staged extension reload was cancelled");
         const checkNext = this.isolatedWarmChecks.get(next);
+        // abort-any(rare): once per revision cutover
         const signal = AbortSignal.any([
           this.abort.signal,
           next.signal,
@@ -3659,6 +3664,7 @@ export class ExtensionHost {
           cutover.stop.signal.aborted
         )
           continue;
+        // abort-any(rare): once per epoch recheck during a cutover
         const signal = AbortSignal.any([
           cutover.stop.signal,
           AbortSignal.timeout(STARTUP_LANE_WARMUP_MS),
@@ -4139,6 +4145,8 @@ export class ExtensionHost {
         };
         refreshFloor();
         const declared = spec.manifest.permissions?.network ?? [];
+        // abort-any(cached): built once when an isolated instance is set up; lives as long as the
+        // instance
         manifest = await isolatedRevision({
           manifest,
           revision,

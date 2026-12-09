@@ -111,6 +111,7 @@ export async function loadCliObjectStore(
     let store: ObjectStore | undefined;
     // this revision's ctx.net reuses connections until its setup is abandoned or the CLI closes
     const retired = new AbortController();
+    // abort-any(rare): CLI only: one object store per command
     const ctx = new Proxy(
       {
         config,

@@ -130,6 +130,7 @@ class PreviewRead {
     signal.addEventListener("abort", abortPull, { once: true });
     try {
       if (!this.reader) {
+        // abort-any(short): roots are this codec invocation's signal and the pull's signal
         const stream = await this.open(AbortSignal.any([this.lifetime, signal]));
         if (this.closed) {
           void stream.cancel().catch(() => {});

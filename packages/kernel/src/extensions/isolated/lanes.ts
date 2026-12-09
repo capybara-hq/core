@@ -643,6 +643,7 @@ export class IsolatedLanes {
 
   constructor(private readonly options: IsolatedLaneOptions) {
     this.laneClass = laneClassOf(options.manifest, options.quota.limits().laneClass);
+    // abort-any(cached): built once in the constructor; lives as long as this revision's lanes
     this.lifetime = AbortSignal.any([options.signal, this.shutdown.signal]);
     if (!this.lifetime.aborted) {
       const unwatch = options.quota.watch(() => this.schedule());
@@ -717,6 +718,7 @@ export class IsolatedLanes {
     reason: "prewarm" | "cutover",
   ): Promise<boolean> {
     if (targets.length === 0) return true;
+    // abort-any(rare): once per prewarm at startup or cutover
     const stopped = AbortSignal.any([signal, this.lifetime]);
     if (stopped.aborted) return false;
     const groups = targets
@@ -1355,6 +1357,7 @@ export class IsolatedLanes {
     const lease = this.options.quota.process("serving", this.laneClass);
     if (!lease) return;
     const stop = new AbortController();
+    // abort-any(cached): built once per lane process start; lives as long as the lane
     const end = AbortSignal.any([this.lifetime, stop.signal]);
     let lastPressure: { sample: LanePressure; at: number } | undefined;
     const reason: LaneStartReason =
@@ -1617,7 +1620,9 @@ export class IsolatedLanes {
     this.removeControl(admission);
     const { mode, orgId, signal } = admission;
     const stop = new AbortController();
+    // abort-any(rare): once per control process call (registration or setup check)
     const end = AbortSignal.any([this.lifetime, stop.signal]);
+    // abort-any(rare): once per control process call (registration or setup check)
     const opening = this.start(
       mode,
       orgId,

@@ -151,6 +151,7 @@ export class PluginContextService {
     input: PluginContextInput,
     tools: string[],
   ): Promise<Answer> {
+    // abort-any(short): roots are the run's signals and a 2 s timeout
     const signal = AbortSignal.any([input.signal, AbortSignal.timeout(CONTEXT_LIMITS.timeoutMs)]);
     let result: ContextResult;
     try {

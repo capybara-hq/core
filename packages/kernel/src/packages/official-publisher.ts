@@ -368,6 +368,7 @@ export async function fetchAttestationEvidence(
   signal?: AbortSignal,
 ): Promise<{ provenance: ProvenanceResult; attestation: PublisherAttestation }> {
   const timeout = AbortSignal.timeout(PROVENANCE_TIMEOUT_MS);
+  // abort-any(rare): once per attestation fetch on review or bootstrap
   const got = await fetchProvenanceWithBody(
     cfg,
     revision.name,
@@ -409,6 +410,7 @@ export async function fetchOfficialPublisher(
   signal?: AbortSignal,
 ): Promise<OfficialPublisherProof> {
   const backoffs = cfg.retryIncompleteAttestations ? [2_000, 4_000] : [];
+  // abort-any(rare): once per attestation fetch on review or bootstrap
   const retrySignal = AbortSignal.any([
     ...(signal ? [signal] : []),
     ...(cfg.retryIncompleteAttestations ? [AbortSignal.timeout(30_000)] : []),
@@ -417,6 +419,7 @@ export async function fetchOfficialPublisher(
     const timeout = AbortSignal.timeout(PROVENANCE_TIMEOUT_MS);
     let attestations: Awaited<ReturnType<typeof fetchNpmAttestations>>;
     try {
+      // abort-any(rare): once per attestation fetch on review or bootstrap
       attestations = await fetchNpmAttestations(
         cfg,
         revision.name,

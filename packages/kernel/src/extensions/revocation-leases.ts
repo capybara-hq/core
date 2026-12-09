@@ -629,6 +629,7 @@ export class PermissionLease {
     if (current?.fence === fence) return current.signal;
     const controller = current?.controller ?? new AbortController();
     if (this.state && !leaseAllows(this.state, key, this.inProcess)) controller.abort();
+    // abort-any(cached): built once per key and fence, kept in controllers until the next fence
     const signal = AbortSignal.any([controller.signal, fence]);
     this.controllers.set(key, { controller, fence, signal });
     return signal;

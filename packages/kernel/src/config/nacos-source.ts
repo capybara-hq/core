@@ -136,6 +136,7 @@ export function createNacosSource(opts: NacosSourceOptions): ConfigSource {
       tenant: opts.namespace,
     });
     const timeout = AbortSignal.timeout(timeoutMs);
+    // abort-any(rare): once per Nacos config load
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let res: Response;
     try {
@@ -181,6 +182,7 @@ export function createNacosSource(opts: NacosSourceOptions): ConfigSource {
     try {
       // The namespace in the body is not what Nacos authorizes; `tenant` is (see fetchText)
       const qs = new URLSearchParams({ tenant: opts.namespace });
+      // abort-any(rare): once per Nacos long-poll cycle
       res = await authedFetch(`${server}/nacos/v1/cs/configs/listener?${qs}`, {
         method: "POST",
         headers: {

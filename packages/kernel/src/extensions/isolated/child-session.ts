@@ -473,6 +473,7 @@ export function createChildSession(
   }
 
   async function start(value: unknown, remoteSignal: AbortSignal): Promise<ChildRegistration> {
+    // abort-any(rare): once per child initialization (in the sandbox child)
     const signal = AbortSignal.any([lifecycle.signal, remoteSignal]);
     signal.throwIfAborted();
     const init = childInitSchema.parse(value);
@@ -535,6 +536,7 @@ export function createChildSession(
     const kept = [...configs.keys()].filter((key) => !retired.has(key));
     if (kept.length >= ISOLATED_CONFIG_VERSIONS) throw new IsolatedRpcError("overloaded");
 
+    // abort-any(rare): once per config prepare (in the sandbox child)
     const signal = AbortSignal.any([lifecycle.signal, remoteSignal]);
     signal.throwIfAborted();
     preparingConfig = true;
@@ -569,6 +571,7 @@ export function createChildSession(
     const frame = childConfigRetireSchema.safeParse(value);
     if (!frame.success) throw new IsolatedRpcError("invalid");
     if (frame.data.orgId !== orgId) throw new IsolatedRpcError("refused");
+    // abort-any(rare): once per config retire (in the sandbox child)
     AbortSignal.any([lifecycle.signal, signal]).throwIfAborted();
     for (const version of frame.data.retire) configs.delete(version);
     return null;

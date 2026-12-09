@@ -185,6 +185,7 @@ export async function fetchMarketplaceManifest(
   if (o.token !== undefined && o.tokenOrigin === target.origin) {
     headers.authorization = `Bearer ${o.token}`;
   }
+  // abort-any(rare): once per manifest fetch on a marketplace refresh or import
   const signal = AbortSignal.any([o.signal, AbortSignal.timeout(o.timeoutMs)]);
   let res: Response;
   try {
@@ -278,6 +279,7 @@ export async function fetchMarketplaceArchive(
   const sri = parseSri(archive.integrity);
   if (!sri) throw failed("the archive integrity is not a sha512 or sha256 SRI");
   const timeout = AbortSignal.timeout(o.timeoutMs);
+  // abort-any(rare): once per archive fetch on a marketplace refresh or import
   const signal = o.signal ? AbortSignal.any([o.signal, timeout]) : timeout;
   let res: Response;
   try {

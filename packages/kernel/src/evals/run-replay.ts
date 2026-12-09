@@ -594,6 +594,7 @@ export async function replayRun(
 
   // 停止：取消 / 越限 / 熔断 / 失去认领 / 截止时间 → 中止 loop（进行中的请求立即停下，loop 以 aborted 返回）
   const stopper = new AbortController();
+  // abort-any(rare): once per eval run
   const loopSignal = AbortSignal.any([signal, stopper.signal]);
   /** 为什么停下（写进 `run_aborted.detail`，轨迹据此说明原因）。 */
   let stopped: StopDetail | undefined;
