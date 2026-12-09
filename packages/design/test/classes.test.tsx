@@ -48,6 +48,39 @@ describe("template forms per size class", () => {
     expect(decl("templates.css", ".cb-settings-nav", "overflow-x", compact)).toBe("auto");
   });
 
+  it("SettingsPage: the sub-nav stays in view from 600: a sticky column beside, a sticky row above (#1772)", () => {
+    const wide = "(min-width: 600px)";
+    const nav = (prop: string, at: string) => decl("templates.css", ".cb-settings-nav", prop, at);
+    expect(nav("position", wide)).toBe("sticky");
+    // the top cancels the scroller's space.1 top padding, as the margin cancels the nav's padding
+    expect(nav("top", wide)).toBe("calc(-1 * var(--cb-space-1))");
+    expect(nav("margin", wide)).toBe("calc(-1 * var(--cb-space-1))");
+    expect(nav("padding", wide)).toBe("var(--cb-space-1)");
+    expect(nav("max-height", wide)).toBe("var(--cb-settings-nav-room, none)");
+    expect(nav("overflow-y", wide)).toBe("auto");
+    // the scroller pads its top by space.1 on these templates: what the top above cancels
+    expect(
+      decl(
+        "templates.css",
+        '.cb-template:is([data-template="ListPage"], [data-template="SettingsPage"]) .cb-body-content:has(> .cb-body-frame[data-width="content"])',
+        "padding-block-start",
+        wide,
+      ),
+    ).toBe("var(--cb-space-1)");
+    // stacked above the content (medium, or a frame too narrow) it is a sticky sideways row on
+    // the page ground, as on phones but at the desktop sizes
+    for (const stacked of ["(max-width: 840px)", "cb-body (max-width: 751px)"]) {
+      expect(nav("position", stacked)).toBe("sticky");
+      expect(nav("top", stacked)).toBe("calc(-1 * var(--cb-space-1))");
+      expect(nav("flex-direction", stacked)).toBe("row");
+      expect(nav("overflow-x", stacked)).toBe("auto");
+      expect(nav("max-height", stacked)).toBe("none");
+      expect(nav("background", stacked)).toBe("var(--cb-bg)");
+      expect(decl("templates.css", ".cb-settings-nav-group", "display", stacked)).toBe("none");
+      expect(decl("templates.css", ".cb-settings-nav-item", "white-space", stacked)).toBe("nowrap");
+    }
+  });
+
   it("DetailPage: the tabs scroll sideways at every width, the band is a column", () => {
     expect(decl("display.css", ".cb-tabs", "overflow-x")).toBe("auto");
     expect(decl("templates.css", ".cb-detail-band", "flex-direction")).toBe("column");

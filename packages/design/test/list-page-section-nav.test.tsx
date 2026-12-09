@@ -6,7 +6,7 @@
 // the compact bar keeps the search and the tabs. Without `sectionNav` nothing changes.
 import { cleanup, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DataTable, ListPage, ObjectCard, type PageHeaderProps } from "../src/index";
 import { renderAtClass } from "./width";
 
@@ -14,6 +14,8 @@ const real = window.matchMedia;
 afterEach(() => {
   cleanup();
   window.matchMedia = real;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const nav = [
@@ -116,6 +118,40 @@ describe("ListPage with a section nav", () => {
     expect(within(bar).getByRole("tablist")).toBeTruthy();
     expect(container.querySelector('[data-part="settings-tabs"]')).toBeNull();
     expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+  });
+
+  it("gives the sticky nav the body scroller's height as its room, kept current (#1772)", () => {
+    const observed = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        cb: () => void;
+        constructor(cb: () => void) {
+          this.cb = cb;
+        }
+        observe(el: Element) {
+          observed.set(el, this.cb);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    let height = 600;
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.classList.contains("cb-body-content") ? height : 0;
+    });
+    const { container } = renderAtClass(1280, records());
+    const navEl = container.querySelector('[data-part="settings-nav"]') as HTMLElement;
+    const scroller = navEl.closest(".cb-body-content");
+    expect(scroller).not.toBeNull();
+    const resize = observed.get(scroller as Element);
+    expect(resize).toBeDefined();
+    expect(navEl.style.getPropertyValue("--cb-settings-nav-room")).toBe("600px");
+    height = 480;
+    resize?.();
+    expect(navEl.style.getPropertyValue("--cb-settings-nav-room")).toBe("480px");
   });
 
   it("cards and the callout render inside the content column", () => {

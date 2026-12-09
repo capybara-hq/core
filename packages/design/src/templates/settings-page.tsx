@@ -41,7 +41,9 @@ export type SettingsNavGroup = {
  * beside the section content; ActionRow on changes. The header's
  * `description` and `tabs` open the content column instead of the head (tabs first), so the head
  * has one height and the sub-nav sits at the same y on every settings page, its top aligned with
- * the content's. Below
+ * the content's. From 600 it stays in view while the content scrolls (sticky in the body's
+ * scroller): the column beside the content, a sideways row of its items where it stacks above
+ * the content (medium, or a frame too narrow). Below
  * 600 the sub-nav is a compact control: one horizontally scrolling row of its items (no group
  * labels, 40 px tap targets) above the content, the current item scrolled into view. A sub-nav
  * switch replaces the history entry (sibling views of one page add no back step).
