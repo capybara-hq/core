@@ -241,11 +241,20 @@ async function fixture(
     source: () => source,
     providers,
     identitySource: () => identitySource,
-    setupCheck: () =>
+    setupCheck: (
+      config: unknown = {},
+      target?: SetupCheckDefinition extends {
+        run(args: infer A): unknown;
+      }
+        ? A extends { target: infer T }
+          ? T
+          : never
+        : never,
+    ) =>
       setupCheck?.run({
         orgId: null,
-        config: {},
-        target: { kind: "extension-deployment", plugin: "isolated", config: {} },
+        config,
+        target: target ?? { kind: "extension-deployment", plugin: "isolated", config },
         mode: null,
         locale: "en",
         signal: call.signal,
@@ -573,6 +582,113 @@ it("keeps API and worker invocations of the same callback on distinct roles", as
     expect.any(Array),
     expect.objectContaining({ role: "worker", orgId: "org-a", config: { token: "config-sek" } }),
   );
+});
+
+async function identitySetupCheckFixture(place = "extension-deployment") {
+  const platform = { platformOnly: true, description: "Fixture" };
+  const schema = z.object({
+    clientId: z.string().meta(platform),
+    secret: secret(z.string()).meta({ ...platform, secret: true }),
+    // A secret the policy does not name is still kept from the child, by its secret metadata.
+    probeKey: secret(z.string()).meta({ ...platform, secret: true }),
+    allowed: z.array(z.string()).meta(platform),
+    unlisted: z.string().meta(platform),
+  });
+  const policy = identityPolicySchema.parse({
+    label: { en: "Identity", zh: "身份" },
+    authorizeUrl: "https://identity.example/authorize",
+    tokenUrl: "https://identity.example/token",
+    body: "form",
+    clientIdField: "clientId",
+    clientSecretField: "secret",
+    publicFields: [],
+    allowedTenantsField: "allowed",
+    pkce: true,
+    purpose: { en: "Verify sign-in.", zh: "验证登录。" },
+    verification: {
+      kind: "oidc",
+      issuers: ["https://identity.example"],
+      jwksUrl: "https://identity.example/keys",
+      algorithms: ["RS256"],
+      requiredClaims: [],
+    },
+    mapping: { subject: "sub", tenant: { kind: "claim", field: "hd" } },
+  });
+  const manifest = {
+    name: "isolated",
+    version: "1.0.0",
+    sdk: "*",
+    provides: ["identity-source@1" as const],
+    permissions: { identityPolicy: policy, network: ["identity.example"], setupChecks: ["check"] },
+    config: { deployment: schema },
+    setup() {},
+  };
+  transport.register.mockResolvedValue([
+    {
+      kind: "identity-source",
+      id: "identity-source.authorizeUrl",
+      callbackId: "identity-source.callback",
+    },
+    { kind: "setup.check", id: "setup:check", target: "check", place },
+  ]);
+  const adapter = await fixture(["api"], undefined, undefined, undefined, {
+    section: {
+      entry: "./index.mjs",
+      manifest: staticManifestOf(manifest),
+      configSchemas: { deployment: configJsonSchema(schema) },
+    },
+    context: { net: { fetch: vi.fn() }, identityExchangeGrant: vi.fn() },
+    network: async () => false,
+  });
+  return adapter;
+}
+
+it("gives an isolated identity source's setup checks the policy projection, never a secret", async () => {
+  const adapter = await identitySetupCheckFixture();
+  await adapter.setup();
+  await adapter.setupCheck({
+    clientId: "client",
+    secret: "host-client-secret",
+    probeKey: "host-probe-key",
+    allowed: ["team.example"],
+    unlisted: "raw-only",
+  });
+  const [callback, args, scope] = transport.invoke.mock.calls.at(-1) ?? [];
+  expect(callback).toBe("setup:check");
+  const projection = { clientId: "client", allowed: ["team.example"] };
+  // The child reads the config from the call's scope (`ctx.config` and the check's `config`).
+  expect(args).toEqual([
+    {
+      orgId: null,
+      locale: "en",
+      mode: null,
+      target: { kind: "extension-deployment", plugin: "isolated" },
+    },
+  ]);
+  expect(scope).toMatchObject({ mode: "setupCheck", config: projection });
+  const sent = JSON.stringify([args, { ...scope, signal: undefined, authoritySignal: undefined }]);
+  expect(sent).not.toContain("host-client-secret");
+  expect(sent).not.toContain("host-probe-key");
+  expect(sent).not.toContain("raw-only");
+});
+
+it("registers an isolated identity source's setup checks on the extension page only", async () => {
+  const adapter = await identitySetupCheckFixture("channel-connection");
+  await expect(adapter.setup()).rejects.toMatchObject({ code: "refused" });
+});
+
+it("never forwards a target's config for an isolated identity source, whatever its kind", async () => {
+  const adapter = await identitySetupCheckFixture();
+  await adapter.setup();
+  await adapter.setupCheck(
+    { clientId: "client", secret: "host-client-secret", probeKey: "k", allowed: [], unlisted: "u" },
+    { kind: "channel-connection", connectionId: "c1", config: { botToken: "host-bot-token" } },
+  );
+  const [, args] = transport.invoke.mock.calls.at(-1) ?? [];
+  expect(args).toEqual([
+    expect.objectContaining({ target: { kind: "channel-connection", connectionId: "c1" } }),
+  ]);
+  expect(JSON.stringify(args)).not.toContain("host-bot-token");
 });
 
 it("binds setup checks to the API role on a replica serving both roles", async () => {

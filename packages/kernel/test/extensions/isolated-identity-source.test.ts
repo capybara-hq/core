@@ -430,6 +430,21 @@ it("only admits reviewed identity and network permissions for an isolated identi
   const grant = { identitySourceFixture: true } as const;
   expect(() => assertIsolatedSection(section, grant)).not.toThrow();
   expect(() => assertIsolatedSection(section)).toThrow(/trusted execution/);
+  // The reviewed outbound hosts and read-only setup checks fit the slice: the hosts are each a
+  // sensitive review key, and a setup check receives only the policy projection (revision.ts).
+  const withChecks = {
+    ...section,
+    manifest: {
+      ...manifest,
+      permissions: {
+        ...manifest.permissions,
+        network: ["identity.example"],
+        setupChecks: ["identity-discovery"],
+      },
+    },
+  };
+  expect(() => assertIsolatedSection(withChecks, grant)).not.toThrow();
+  expect(() => assertIsolatedSection(withChecks)).toThrow(/trusted execution/);
   for (const extra of [{ storage: true }, { secrets: true }, { kv: true }, { queue: true }]) {
     expect(() =>
       assertIsolatedSection(

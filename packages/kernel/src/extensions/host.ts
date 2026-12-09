@@ -179,6 +179,7 @@ import {
   warningWindow,
 } from "./isolated/lanes.js";
 import { IsolationObserver, OrgLabels, observeGrantEpochLag } from "./isolated/metrics.js";
+import { isolatedDestinationAllowed } from "./isolated/network-allowance.js";
 import { isolatedRevision } from "./isolated/revision.js";
 import {
   probeExtensionSandboxChecks,
@@ -4253,15 +4254,10 @@ export class ExtensionHost {
               if (!modules) throw new Error("Extension effect keys are unavailable");
               return modules.get(ExtensionEffectKeys, { strict: false });
             },
-            network: async (url, orgId) => {
-              const approved = (value: string) => value === url.hostname || value === url.origin;
-              if (declared.some(approved)) return true;
-              if (orgId === undefined) return false;
-              const policy = await this.allowances.policyFor(orgId);
-              return (
-                policy.trustedOrigins.some(approved) || policy.allowPrivateHosts.some(approved)
-              );
-            },
+            network: (url, orgId) =>
+              isolatedDestinationAllowed(declared, url, orgId, (org) =>
+                this.allowances.policyFor(org),
+              ),
           },
         });
       }

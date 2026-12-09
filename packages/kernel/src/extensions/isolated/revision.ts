@@ -581,9 +581,16 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             }),
         },
       );
+      // An identity source registers its one identity source and, beside it, only setup checks of
+      // the platform's extension page: no other place hands a check a target with config.
       if (
         manifest.provides.includes(identitySourceCodec.point) &&
-        (descriptors.length !== 1 || descriptors[0]?.kind !== "identity-source")
+        (descriptors.filter(({ kind }) => kind === "identity-source").length !== 1 ||
+          descriptors.some(
+            (descriptor) =>
+              descriptor.kind !== "identity-source" &&
+              !(descriptor.kind === "setup.check" && descriptor.place === "extension-deployment"),
+          ))
       ) {
         throw new IsolatedRpcError("refused");
       }
@@ -937,13 +944,26 @@ async function bind(
       ctx.setup.check(descriptor.target, {
         place: descriptor.place,
         run: (meta: SetupCheckArgs) => {
-          const args = serializable(meta);
-          if (meta.target.kind === "extension-deployment") {
-            // The deployment target and the call use the same config snapshot.
-            const { config: _, ...target } = meta.target;
+          // An identity source's client secret stays with the kernel (2.3a): its setup checks get
+          // only the policy projection (client ID and reviewed public fields), never the raw config.
+          const policy = manifest.permissions?.identityPolicy;
+          const scoped =
+            policy === undefined
+              ? meta
+              : {
+                  ...meta,
+                  config: identityConfig(deploymentSchema, meta.config, policy).projection,
+                };
+          const args = serializable(scoped);
+          if (meta.target.kind === "extension-deployment" || policy !== undefined) {
+            // The deployment target and the call use the same config snapshot. An identity source's
+            // target never carries config, whatever its kind (defense in depth beside registration).
+            const { config: _, ...target } = meta.target as SetupCheckArgs["target"] & {
+              config?: unknown;
+            };
             args.target = target;
           }
-          return send<SetupCheckResult>(id, [args], meta, { setupCheck: true });
+          return send<SetupCheckResult>(id, [args], scoped, { setupCheck: true });
         },
       });
       break;
