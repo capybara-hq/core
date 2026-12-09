@@ -69,7 +69,11 @@ export type PageHeaderProps = {
   actions?: HeaderAction[];
   /** An inline control that stays in the actions row on compact screens. */
   controls?: ReactNode;
-  /** Between the title row and the tabs: a Callout naming what needs action (ListPage `callout`). */
+  /**
+   * Between the title row and the tabs: a Callout about the whole page, the same on every tab. A
+   * notice of one tab stands under the tab row instead (ListPage `callout`, or the top of the
+   * tab's panel), so the tab row does not move between tabs.
+   */
   notice?: ReactNode;
   /** Row 4 (optional): the page's views with counts; the search sits at the row's right end. */
   tabs?: {

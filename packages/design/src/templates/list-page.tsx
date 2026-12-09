@@ -109,8 +109,9 @@ function assertScope(scope: ListScope | undefined, filters: ReactNode): void {
  * T2 List: Rail + Content (Single without a rail), list width; StatCards from `metrics`.
  * `variant="objects"` wraps the children (ObjectRows) in one ObjectList panel; `cards` lays the
  * children (ObjectCards) out in one CardGrid on the page ground (spec §6.34); `records` (default)
- * leaves them to the caller (a DataTable). `callout` is drawn between the title row and the tabs;
- * `empty` is drawn instead of the children. `loading` draws the page's frame while the first answer
+ * leaves them to the caller (a DataTable). `callout` is the list's notice, drawn at the top of the
+ * content under the head's tab row (a notice about the whole page is the header's `notice`, above
+ * the tabs); `empty` is drawn instead of the children. `loading` draws the page's frame while the first answer
  * is on the way (spec §5.1): the header keeps its rows (an unknown title is a bar), its tabs show a
  * dash for their counts, stat slots stand in for unknown metrics, and the list is skeleton rows in the
  * loaded list's own container (objects: the ObjectList panel; cards: skeleton cards in the
@@ -244,8 +245,10 @@ export function ListPage({
       : {}),
   });
   const sectioned = sectionNav !== undefined;
-  const head =
-    callout && !sectioned ? { ...onePrimary, notice: <Callout {...callout} /> } : onePrimary;
+  // `callout` is the list's notice: it opens the content column under the tab row, never between
+  // the title and the tabs, so the tab row stands still from tab to tab (design spec §5.1 "Notices
+  // on a page with tabs"). A notice about the whole page is the header's `notice`, above the tabs.
+  const head = onePrimary;
   // From 600 the search is never in the head's tab row: it leads the filter row above the list,
   // left-aligned, before the scope and the field filters; the tabs stay alone on their row
   // (design spec §4.2, §5.1 "Filters"; maintainer decisions 2026-12-05, #47 and #54 option A).
@@ -410,7 +413,7 @@ export function ListPage({
           tabs={sectioned ? head.tabs : undefined}
           activeTab={head.activeTab}
           description={sectioned ? header.description : undefined}
-          callout={sectioned ? callout : undefined}
+          callout={callout}
         >
           <WithStats header={header}>
             <LoadingStats count={slots} />
@@ -463,7 +466,8 @@ export function ListPage({
 /**
  * A sectioned list's content column (`ListPage.sectionNav`): the section nav, then the head's tabs
  * alone on their row (from 600; below 600 the compact bar holds them), the description, the
- * callout and the list (whose filter row leads with the search). Without `sectionNav` the children as they are.
+ * callout and the list (whose filter row leads with the search). Without `sectionNav` the callout
+ * (under the head's tab row) and the children.
  */
 function SectionColumn({
   sectionNav,
@@ -481,7 +485,14 @@ function SectionColumn({
   children: ReactNode;
 }) {
   const t = useDesignT();
-  if (sectionNav === undefined) return <>{children}</>;
+  if (sectionNav === undefined) {
+    return (
+      <>
+        {callout ? <Callout {...callout} /> : null}
+        {children}
+      </>
+    );
+  }
   const items = tabs ?? [];
   return (
     <div className="cb-settings-grid">

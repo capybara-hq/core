@@ -5898,9 +5898,6 @@
           "confirm": "Clear config"
         }
       },
-      "callout": "{n, plural, one {# extension needs attention} other {# extensions need attention}}: {names}",
-      "calloutFix": "Fix now",
-      "calloutNoProvider": "{point} has no running provider.",
       "loadFailed": "Could not load extensions.",
       "retry": "Retry",
       "builtin": "Built-in",

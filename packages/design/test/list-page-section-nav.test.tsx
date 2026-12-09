@@ -147,3 +147,57 @@ describe("ListPage with a section nav", () => {
     expect(within(row).getByRole("searchbox", { name: "搜索插件" })).toBeTruthy();
   });
 });
+
+// Notices on a page with tabs (design spec §5.1, #1769): the list's `callout` stands under the tab
+// row, at the top of the content, so the tab row keeps its place from tab to tab; a notice about the
+// whole page is the header's `notice`, above the tabs.
+describe("ListPage notices on a page with tabs", () => {
+  const follows = (a: Element, b: Element) =>
+    (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+
+  it.each([1280, 390])("at %i the callout stands under the tab row, outside the head", (w) => {
+    const { container } = renderAtClass(
+      w,
+      <ListPage header={header()} callout={{ tone: "warn", children: "这台主机没有隔离守护进程" }}>
+        <div data-testid="body" />
+      </ListPage>,
+    );
+    const notice = screen.getByText("这台主机没有隔离守护进程");
+    expect(head(container).contains(notice)).toBe(false);
+    expect(notice.closest('[data-part="content"]')).not.toBeNull();
+    const tabs = screen.getByRole("tablist");
+    expect(follows(tabs, notice)).toBe(true);
+    expect(follows(notice, screen.getByTestId("body"))).toBe(true);
+  });
+
+  it("the tab row's place does not depend on the callout", () => {
+    const place = (callout: boolean) => {
+      const { container } = renderAtClass(
+        1280,
+        <ListPage
+          header={header()}
+          {...(callout ? { callout: { tone: "warn" as const, children: "注意" } } : {})}
+        >
+          <div />
+        </ListPage>,
+      );
+      const h = head(container);
+      const tabs = h.querySelector('[data-part="page-header-tabs"]') as HTMLElement;
+      const before = Array.from(h.querySelectorAll("*")).indexOf(tabs);
+      cleanup();
+      return before;
+    };
+    expect(place(true)).toBe(place(false));
+  });
+
+  it("a whole-page notice in the header stays above the tabs", () => {
+    const { container } = renderAtClass(
+      1280,
+      <ListPage header={header({ notice: <span>整个页面的提示</span> })}>
+        <div />
+      </ListPage>,
+    );
+    const notice = within(head(container)).getByText("整个页面的提示");
+    expect(follows(notice, within(head(container)).getByRole("tablist"))).toBe(true);
+  });
+});

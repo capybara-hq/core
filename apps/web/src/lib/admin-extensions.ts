@@ -347,7 +347,7 @@ export const listAdminExtensions = () =>
     dataKept?: DataKeptExtension[];
   }>(base);
 
-export const adminExtensionNeedsAttention = (p: AdminExtension): boolean =>
+const adminExtensionNeedsAttention = (p: AdminExtension): boolean =>
   p.status !== "enabled" && p.status !== "disabled";
 
 export function sortedAdminExtensions(all: AdminExtension[], locale: string): AdminExtension[] {
