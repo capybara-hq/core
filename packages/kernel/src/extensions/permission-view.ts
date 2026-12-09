@@ -4,6 +4,7 @@ import {
   type CredentialDestination,
   credentialPlacementKey,
   IDENTITY_EXCHANGE_KEY_PREFIX,
+  type IdentityPolicy,
   identityExchangeKey,
   type LocalizedName,
   lintPermissionPurposes,
@@ -182,7 +183,14 @@ export interface PermissionItem {
   purpose?: PermissionPurpose;
   /** Whether the exact revision has a serving grant for this silent tool (admin view). */
   granted?: boolean;
+  /**
+   * On the identity exchange entry: the reviewed conditions that narrow a verified email
+   * (`identityPolicy.mapping.emailVerifiedRequireAny`), shown so the reviewer sees what they approve.
+   */
+  emailVerifiedRequireAny?: EmailVerifiedRule;
 }
+
+type EmailVerifiedRule = NonNullable<IdentityPolicy["mapping"]["emailVerifiedRequireAny"]>;
 
 /**
  * Sensitive capabilities (D10 + planned extensions, F-AI): `device-provider@1` runs arbitrary commands in
@@ -396,7 +404,10 @@ export function permissionGroups(
     .filter((f) => f.secret)
     .map((f) => `deployment:${f.path || "<root>"}`);
   const configFields = set.config.deployment.map((f) => `deployment:${f.path || "<root>"}`);
-  const scopedSecretItems = new Map<string, { key: string; purpose: PermissionPurpose }>();
+  const scopedSecretItems = new Map<
+    string,
+    { key: string; purpose: PermissionPurpose; emailVerifiedRequireAny?: EmailVerifiedRule }
+  >();
   for (const item of p.pushDelivery ?? []) {
     scopedSecretItems.set(
       `push:${item.id} (${item.credential.scheme}): ${item.method} ${item.origin}${item.path}`,
@@ -439,6 +450,9 @@ export function permissionGroups(
     scopedSecretItems.set(`credential-exchange:${p.identityPolicy.tokenUrl}`, {
       key: identityExchangeKey(p.identityPolicy),
       purpose: p.identityPolicy.purpose,
+      ...(p.identityPolicy.mapping.emailVerifiedRequireAny && {
+        emailVerifiedRequireAny: p.identityPolicy.mapping.emailVerifiedRequireAny,
+      }),
     });
   }
   const secretItems = [
@@ -543,6 +557,9 @@ export function permissionGroups(
           return {
             ...item,
             purpose: scopedSecret.purpose,
+            ...(scopedSecret.emailVerifiedRequireAny && {
+              emailVerifiedRequireAny: scopedSecret.emailVerifiedRequireAny,
+            }),
             ...(servingGrantKeys && { granted: servingGrantKeys.has(scopedSecret.key) }),
           };
         }

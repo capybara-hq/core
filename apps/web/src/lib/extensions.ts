@@ -44,6 +44,8 @@ export interface PermissionItem {
   purpose?: { zh: string; en: string };
   /** Whether the reviewed revision has the permission. */
   granted?: boolean;
+  /** On the identity exchange entry: the conditions that narrow a verified email. */
+  emailVerifiedRequireAny?: ({ claimPresent: string } | { emailDomain: string[] })[];
 }
 
 /** 权限清单的一组（内核 `PermissionGroup`）：`sensitive` 为需要特别留意的类别，`entries` 与 `items` 一一对应。 */

@@ -118,3 +118,48 @@ describe("PermissionReview with raw egress", () => {
     });
   }
 });
+
+describe("PermissionReview with an identity policy's emailVerified rule", () => {
+  const groups: PermissionGroup[] = [
+    {
+      category: "secrets",
+      sensitive: true,
+      items: ["credential-exchange:https://oauth2.googleapis.com/token"],
+      entries: [
+        {
+          value: "credential-exchange:https://oauth2.googleapis.com/token",
+          sensitive: true,
+          reason: "secrets",
+          emailVerifiedRequireAny: [
+            { claimPresent: "hd" },
+            { emailDomain: ["gmail.com", "googlemail.com"] },
+          ],
+        },
+      ],
+    },
+  ];
+  for (const [locale, rule, claim, domain] of [
+    [
+      "zh",
+      "身份源报告邮箱已验证，并且满足以下任一条件时，邮箱才算已验证；否则可以登录，但邮箱不算已验证：",
+      "- 身份字段 hd 有值",
+      "- 邮箱域名是 gmail.com、googlemail.com",
+    ],
+    [
+      "en",
+      "The email counts as verified only when the identity source reports it verified and one of these holds; otherwise sign-in works but the email is not verified:",
+      "- the identity field hd has a value",
+      "- the email domain is gmail.com, googlemail.com",
+    ],
+  ] as const) {
+    it(`${locale}: lists each condition under the exchange entry`, () => {
+      renderPage(<PermissionReview plugin="google" groups={groups} />, { locale });
+      expect(
+        screen.getByText("· credential-exchange:https://oauth2.googleapis.com/token"),
+      ).toBeTruthy();
+      expect(screen.getByText(rule)).toBeTruthy();
+      expect(screen.getByText(claim)).toBeTruthy();
+      expect(screen.getByText(domain)).toBeTruthy();
+    });
+  }
+});

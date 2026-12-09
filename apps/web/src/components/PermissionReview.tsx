@@ -10,6 +10,7 @@ import {
   Text,
 } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
+import { Fragment } from "react";
 import type { PackageWarning } from "../lib/admin-extensions";
 import { labelLocale } from "../lib/extension-label";
 import type { PermissionGroup, PermissionItem } from "../lib/extensions";
@@ -113,9 +114,14 @@ export function PermissionReview({
                   {g.entries.length > 0 && (
                     <Stack gap={4}>
                       {g.entries.map((e) => (
-                        <Text key={e.value} variant="small" tone="muted">
-                          {`· ${itemText(e)}`}
-                        </Text>
+                        <Fragment key={e.value}>
+                          <Text variant="small" tone="muted">
+                            {`· ${itemText(e)}`}
+                          </Text>
+                          {e.emailVerifiedRequireAny && (
+                            <EmailRule rule={e.emailVerifiedRequireAny} />
+                          )}
+                        </Fragment>
                       ))}
                       {g.category === "client" && clientFiles !== undefined && (
                         <ClientFiles files={clientFiles} />
@@ -185,6 +191,33 @@ export function PermissionReview({
         )}
       </Stack>
     </section>
+  );
+}
+
+/**
+ * The reviewed conditions of an identity policy's `emailVerifiedRequireAny` (the kernel sends them
+ * on the identity exchange entry): the super admin approves this rule, so each condition is shown.
+ */
+function EmailRule({ rule }: { rule: NonNullable<PermissionItem["emailVerifiedRequireAny"]> }) {
+  const t = useTranslations("extensions.review");
+  const separator = useLocale().startsWith("zh") ? "、" : ", ";
+  return (
+    <>
+      <Text variant="small" tone="muted">
+        {t("emailRule")}
+      </Text>
+      {rule.map((condition) => {
+        const text =
+          "claimPresent" in condition
+            ? t("emailRuleClaim", { claim: condition.claimPresent })
+            : t("emailRuleDomain", { domains: condition.emailDomain.join(separator) });
+        return (
+          <Text key={text} variant="small" tone="muted">
+            {text}
+          </Text>
+        );
+      })}
+    </>
   );
 }
 
