@@ -3,13 +3,11 @@
 import {
   EmptyState,
   FormSection,
-  ItemList,
-  ItemListItem,
   LinkButton,
+  ProviderList,
   SettingsPage,
-  Switch,
-  Text,
   useToast,
+  versionLabel,
 } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
@@ -34,6 +32,7 @@ export default function ContextView() {
 
 function ContextProviders({ orgId }: { orgId: string }) {
   const t = useTranslations("orgCapability.context");
+  const platform = useTranslations("platformCapability");
   const locale = labelLocale(useLocale());
   const toast = useToast();
   const errorMessage = useErrorMessage();
@@ -55,7 +54,7 @@ function ContextProviders({ orgId }: { orgId: string }) {
       header={{ path: frame.path, title: frame.title, description: t("description") }}
     >
       {providers.kind === "loading" ? (
-        <FormSection id="providers" title={t("providers")} loading={{ items: [{ lines: 2 }] }} />
+        <FormSection id="providers" title={t("providers")} loading={{ providers: 2 }} />
       ) : rows.length === 0 ? (
         <EmptyState
           text={t("empty")}
@@ -63,8 +62,9 @@ function ContextProviders({ orgId }: { orgId: string }) {
         />
       ) : (
         <FormSection id="providers" title={t("providers")} flush>
-          <ItemList label={t("providers")} inset="flush">
-            {rows.map((provider) => {
+          <ProviderList
+            label={t("providers")}
+            rows={rows.map((provider) => {
               const extension =
                 extensions.kind === "ready"
                   ? extensions.data.extensions.find((item) => item.plugin === provider.extension)
@@ -73,36 +73,32 @@ function ContextProviders({ orgId }: { orgId: string }) {
                 { name: provider.extension, displayName: extension?.displayName },
                 locale,
               );
-              return (
-                <ItemListItem
-                  key={provider.extension}
-                  title={name}
-                  mark={{ text: name, image: extension?.icon ?? null }}
-                  href={extensionHref({ plugin: provider.extension })}
-                  meta={
-                    provider.enabled && !provider.effective ? (
-                      <Text variant="small" tone="muted">
-                        {t("paused")}
-                      </Text>
-                    ) : undefined
-                  }
-                  actions={
-                    <Switch
-                      label={t("switch", { name })}
-                      checked={provider.enabled}
-                      disabled={save.isPending}
-                      onChange={(enabled) =>
-                        save.mutate(
-                          { name: provider.extension, enabled },
-                          { onError: (error) => toast.error(errorMessage(error)) },
-                        )
-                      }
-                    />
-                  }
-                />
-              );
+              const paused = provider.enabled && !provider.effective;
+              return {
+                id: provider.extension,
+                mark: { text: name, image: extension?.icon ?? null },
+                title: name,
+                href: extensionHref({ plugin: provider.extension }),
+                meta: [
+                  ...(extension === undefined ? [] : [versionLabel(extension.version)]),
+                  ...(paused ? [{ text: t("paused"), tone: "warn" as const }] : []),
+                ],
+                ...(paused
+                  ? { state: { label: platform("unavailable"), tone: "warn" as const } }
+                  : {}),
+                toggle: {
+                  checked: provider.enabled,
+                  label: t("switch", { name }),
+                  disabled: save.isPending,
+                  onChange: (enabled: boolean) =>
+                    save.mutate(
+                      { name: provider.extension, enabled },
+                      { onError: (error) => toast.error(errorMessage(error)) },
+                    ),
+                },
+              };
             })}
-          </ItemList>
+          />
         </FormSection>
       )}
     </SettingsPage>

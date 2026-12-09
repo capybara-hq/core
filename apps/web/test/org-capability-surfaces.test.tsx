@@ -1,5 +1,5 @@
 import { findMixedSections, findNestedBoxes } from "@capybara-hq/design/reference";
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -571,6 +571,13 @@ describe("org capability document loads", () => {
     const browser = stubApi(routes);
     await renderRouteWithCache(path, routes, { me: viewer("admin") });
     expect(screen.getByText(en.orgCapability.triggers.paused)).toBeTruthy();
+    // on but paused by the platform: the state word says it (spec §6.33a)
+    expect(
+      screen
+        .getByRole("listitem")
+        .querySelector('[data-part="provider-state"]')
+        ?.getAttribute("data-tone"),
+    ).toBe("warn");
     expect(screen.queryByText("local-stopped")).toBeNull();
     await userEvent.setup().click(screen.getByRole("switch", { name: /Allow Trigger/ }));
     await waitFor(() => {
@@ -578,5 +585,50 @@ describe("org capability document loads", () => {
         automations: { eventSourcesOff: ["local-stopped", "fake-trigger"] },
       });
     });
+  });
+  it("lists the org context providers as provider rows with the org switch", async () => {
+    const path = "/capabilities/context";
+    resetNavigation(path);
+    const routes = {
+      [`GET ${ORG}/capability-availability/context`]: () =>
+        json(200, {
+          providers: [
+            { point: "context", extension: "notes", enabled: true, effective: false },
+            { point: "context", extension: "wiki", enabled: true, effective: true },
+          ],
+        }),
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, {
+          extensions: [
+            {
+              plugin: "wiki",
+              version: "0.3.1",
+              enabled: true,
+              configurable: false,
+              permissions: [],
+              provides: [],
+            },
+          ],
+        }),
+    };
+    stubApi(routes);
+    await renderRouteWithCache(path, routes, { me: viewer("admin"), locale: "en" });
+    const list = screen.getByRole("list", { name: en.orgCapability.context.providers });
+    const [notes, wiki] = within(list).getAllByRole("listitem") as [HTMLElement, HTMLElement];
+    expect(notes.querySelector('[data-part="provider-state"]')?.textContent).toBe(
+      en.platformCapability.unavailable,
+    );
+    expect(notes.querySelector('[data-part="provider-meta"]')?.textContent).toBe(
+      en.orgCapability.context.paused,
+    );
+    expect(wiki.querySelector('[data-part="provider-state"]')).toBeNull();
+    expect(wiki.querySelector('[data-part="provider-meta"]')?.textContent).toBe("v0.3.1");
+    expect(
+      within(wiki)
+        .getByRole("switch", { name: "Use context from wiki" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(findMixedSections(document.body)).toEqual([]);
+    expect(findNestedBoxes(document.body)).toEqual([]);
   });
 });

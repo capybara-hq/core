@@ -3,9 +3,8 @@
 import {
   Field,
   FormSection,
-  ItemList,
-  ItemListItem,
   LinkButton,
+  ProviderList,
   Select,
   SettingsPage,
   Text,
@@ -53,13 +52,12 @@ function WebTools({ orgId, initial }: { orgId: string; initial: Tab }) {
       keys.org(orgId).extensionPointsAvailable(),
     ],
   });
-  const labelOf = (plugin: string) => {
-    const extension =
-      extensions.kind === "ready"
-        ? extensions.data.extensions.find((item) => item.plugin === plugin)
-        : undefined;
-    return extensionLabel({ name: plugin, displayName: extension?.displayName }, locale);
-  };
+  const extensionOf = (plugin: string) =>
+    extensions.kind === "ready"
+      ? extensions.data.extensions.find((item) => item.plugin === plugin)
+      : undefined;
+  const labelOf = (plugin: string) =>
+    extensionLabel({ name: plugin, displayName: extensionOf(plugin)?.displayName }, locale);
   const header = {
     description: t("description"),
     activeTab: tab,
@@ -128,20 +126,31 @@ function WebTools({ orgId, initial }: { orgId: string; initial: Tab }) {
           </Field>
         )}
       </FormSection>
-      {points.kind !== "loading" && (
+      {points.kind === "loading" ? (
+        <FormSection id="providers" title={t("providers")} loading={{ providers: 2 }} />
+      ) : (
         <FormSection id="providers" title={t("providers")} flush>
-          <ItemList
+          <ProviderList
             label={t("providers")}
-            inset="flush"
+            rows={candidates.map((plugin) => {
+              const name = labelOf(plugin);
+              const meta = [
+                ...(saved === plugin ? [t("defaultMark")] : []),
+                ...(effective === plugin ? [t("effectiveMark")] : []),
+              ];
+              return {
+                id: plugin,
+                mark: { text: name, image: extensionOf(plugin)?.icon ?? null },
+                title: name,
+                href: extensionHref({ plugin }),
+                ...(meta.length > 0 ? { meta } : {}),
+              };
+            })}
             empty={{
               text: t("empty"),
               action: <LinkButton href="/plugins/extensions">{t("extensions")}</LinkButton>,
             }}
-          >
-            {candidates.map((plugin) => (
-              <ItemListItem key={plugin} title={labelOf(plugin)} href={extensionHref({ plugin })} />
-            ))}
-          </ItemList>
+          />
         </FormSection>
       )}
     </SettingsPage>

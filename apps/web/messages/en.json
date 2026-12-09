@@ -39,6 +39,8 @@
       "onlyCandidate": "Using the only eligible provider, {name}.",
       "providers": "Providers",
       "empty": "No providers are available for this web tool.",
+      "defaultMark": "Default",
+      "effectiveMark": "In effect",
       "extensions": "Open Extensions"
     },
     "context": {

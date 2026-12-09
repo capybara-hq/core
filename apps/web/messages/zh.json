@@ -39,6 +39,8 @@
       "onlyCandidate": "当前使用唯一可用的提供方 {name}。",
       "providers": "提供方",
       "empty": "此网页工具暂无可用的提供方。",
+      "defaultMark": "默认",
+      "effectiveMark": "当前生效",
       "extensions": "打开扩展"
     },
     "context": {
