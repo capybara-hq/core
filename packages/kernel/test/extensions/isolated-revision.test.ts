@@ -241,11 +241,20 @@ async function fixture(
     source: () => source,
     providers,
     identitySource: () => identitySource,
-    setupCheck: (config: unknown = {}) =>
+    setupCheck: (
+      config: unknown = {},
+      target?: SetupCheckDefinition extends {
+        run(args: infer A): unknown;
+      }
+        ? A extends { target: infer T }
+          ? T
+          : never
+        : never,
+    ) =>
       setupCheck?.run({
         orgId: null,
         config,
-        target: { kind: "extension-deployment", plugin: "isolated", config },
+        target: target ?? { kind: "extension-deployment", plugin: "isolated", config },
         mode: null,
         locale: "en",
         signal: call.signal,
@@ -575,7 +584,7 @@ it("keeps API and worker invocations of the same callback on distinct roles", as
   );
 });
 
-it("gives an isolated identity source's setup checks the policy projection, never a secret", async () => {
+async function identitySetupCheckFixture(place = "extension-deployment") {
   const platform = { platformOnly: true, description: "Fixture" };
   const schema = z.object({
     clientId: z.string().meta(platform),
@@ -620,7 +629,7 @@ it("gives an isolated identity source's setup checks the policy projection, neve
       id: "identity-source.authorizeUrl",
       callbackId: "identity-source.callback",
     },
-    { kind: "setup.check", id: "setup:check", target: "check", place: "extension-deployment" },
+    { kind: "setup.check", id: "setup:check", target: "check", place },
   ]);
   const adapter = await fixture(["api"], undefined, undefined, undefined, {
     section: {
@@ -631,6 +640,11 @@ it("gives an isolated identity source's setup checks the policy projection, neve
     context: { net: { fetch: vi.fn() }, identityExchangeGrant: vi.fn() },
     network: async () => false,
   });
+  return adapter;
+}
+
+it("gives an isolated identity source's setup checks the policy projection, never a secret", async () => {
+  const adapter = await identitySetupCheckFixture();
   await adapter.setup();
   await adapter.setupCheck({
     clientId: "client",
@@ -656,6 +670,25 @@ it("gives an isolated identity source's setup checks the policy projection, neve
   expect(sent).not.toContain("host-client-secret");
   expect(sent).not.toContain("host-probe-key");
   expect(sent).not.toContain("raw-only");
+});
+
+it("registers an isolated identity source's setup checks on the extension page only", async () => {
+  const adapter = await identitySetupCheckFixture("channel-connection");
+  await expect(adapter.setup()).rejects.toMatchObject({ code: "refused" });
+});
+
+it("never forwards a target's config for an isolated identity source, whatever its kind", async () => {
+  const adapter = await identitySetupCheckFixture();
+  await adapter.setup();
+  await adapter.setupCheck(
+    { clientId: "client", secret: "host-client-secret", probeKey: "k", allowed: [], unlisted: "u" },
+    { kind: "channel-connection", connectionId: "c1", config: { botToken: "host-bot-token" } },
+  );
+  const [, args] = transport.invoke.mock.calls.at(-1) ?? [];
+  expect(args).toEqual([
+    expect.objectContaining({ target: { kind: "channel-connection", connectionId: "c1" } }),
+  ]);
+  expect(JSON.stringify(args)).not.toContain("host-bot-token");
 });
 
 it("binds setup checks to the API role on a replica serving both roles", async () => {

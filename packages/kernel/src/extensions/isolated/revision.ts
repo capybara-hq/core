@@ -581,11 +581,16 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             }),
         },
       );
-      // An identity source registers its one identity source and, beside it, only setup checks.
+      // An identity source registers its one identity source and, beside it, only setup checks of
+      // the platform's extension page: no other place hands a check a target with config.
       if (
         manifest.provides.includes(identitySourceCodec.point) &&
         (descriptors.filter(({ kind }) => kind === "identity-source").length !== 1 ||
-          descriptors.some(({ kind }) => kind !== "identity-source" && kind !== "setup.check"))
+          descriptors.some(
+            (descriptor) =>
+              descriptor.kind !== "identity-source" &&
+              !(descriptor.kind === "setup.check" && descriptor.place === "extension-deployment"),
+          ))
       ) {
         throw new IsolatedRpcError("refused");
       }
@@ -938,9 +943,12 @@ async function bind(
                   config: identityConfig(deploymentSchema, meta.config, policy).projection,
                 };
           const args = serializable(scoped);
-          if (meta.target.kind === "extension-deployment") {
-            // The deployment target and the call use the same config snapshot.
-            const { config: _, ...target } = meta.target;
+          if (meta.target.kind === "extension-deployment" || policy !== undefined) {
+            // The deployment target and the call use the same config snapshot. An identity source's
+            // target never carries config, whatever its kind (defense in depth beside registration).
+            const { config: _, ...target } = meta.target as SetupCheckArgs["target"] & {
+              config?: unknown;
+            };
             args.target = target;
           }
           return send<SetupCheckResult>(id, [args], scoped, { setupCheck: true });
