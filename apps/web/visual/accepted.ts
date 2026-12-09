@@ -356,6 +356,8 @@ export const VARIABLE_HEIGHT: Record<string, string> = {
     "the page's own sections or rows: the loading card blocks and the fixture sections differ",
   thread: "the loaded turns' text length decides the height; the skeleton draws three fixed turns",
   table: "the loaded table has the fixture's rows; the loading DataTable draws its own row count",
+  "table-box":
+    "the card holding the table and its pager (#1766): as tall as the table, whose rows differ",
   card: "a loaded section card is as tall as its content; the loading card is the three-line shape",
   rail: "the inbox rail is as tall as its list: the fixture's items, or the loading list's own skeleton rows",
   // the inbox's list-detail region (spec §5.7, §6.47): as tall as its taller pane, the list or
