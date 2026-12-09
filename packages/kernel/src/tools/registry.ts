@@ -531,15 +531,6 @@ export class ToolRegistry {
   }
 
   /**
-   * The handler of a builtin / extension tool (for the execution pipeline); connector tools run
-   * through the connector and return undefined. Also undefined when the extension was unloaded and so
-   * on. Extension tools resolve the current instance live and call through the instance's in-flight
-   * tracker (C17): on revocation it drains first and aborts at the limit, ending with
-   * `ExtensionUnloadedError` (the pipeline turns it into an English error result for the model);
-   * a revoked `permissions.tools:<name>` key aborts only this tool's calls, with
-   * `RegistrationWithdrawnError` (plan task 1.5c).
-   */
-  /**
    * Why {@link handler} refused a plugin tool's silent call of `silentGeneration`: its instance
    * changed (`reloaded`), its grant no longer serves silent use (`revoked`), or the lease cannot be
    * confirmed now (`unconfirmed`); undefined when the tool is not loaded on this replica.
@@ -556,6 +547,15 @@ export class ToolRegistry {
     return t.generation !== silentGeneration ? "reloaded" : t.silentRefusal();
   }
 
+  /**
+   * The handler of a builtin / extension tool (for the execution pipeline); connector tools run
+   * through the connector and return undefined. Also undefined when the extension was unloaded and so
+   * on. Extension tools resolve the current instance live and call through the instance's in-flight
+   * tracker (C17): on revocation it drains first and aborts at the limit, ending with
+   * `ExtensionUnloadedError` (the pipeline turns it into an English error result for the model);
+   * a revoked `permissions.tools:<name>` key aborts only this tool's calls, with
+   * `RegistrationWithdrawnError` (plan task 1.5c).
+   */
   handler(source: ResolvedTool["source"], silentGeneration?: number): BuiltinHandler | undefined {
     if (source.kind === "builtin") {
       return this.builtins.find((b) => b.spec.name === source.name)?.run;
