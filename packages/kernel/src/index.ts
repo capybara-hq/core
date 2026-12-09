@@ -399,6 +399,7 @@ export {
   type ShutdownSignalHandle,
   type ShutdownSignalOptions,
 } from "./infra/lifecycle/shutdown-signals.js";
+export { stopCronJobs } from "./infra/schedule/stop-cron-jobs.js";
 export {
   declaredExtensionNames,
   KERNEL_MIGRATIONS_DIR,
