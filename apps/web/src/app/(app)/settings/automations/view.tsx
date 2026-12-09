@@ -6,11 +6,11 @@ import {
   Field,
   FormSection,
   Input,
-  LinkButton,
   RadioGroup,
   SettingsPage,
   Stack,
   SwitchField,
+  TextLink,
   useToast,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -302,7 +302,7 @@ function AutomationSettings({ orgId, initial }: { orgId: string; initial: PagedU
               description: t(`directed.${v}Hint`),
             }))}
           />
-          <LinkButton href="/capabilities/trigger-sources">{t("eventSources")}</LinkButton>
+          <TextLink href="/capabilities/trigger-sources">{t("eventSources")}</TextLink>
         </Stack>
       </FormSection>
       <AllTasks orgId={orgId} initial={initial} />

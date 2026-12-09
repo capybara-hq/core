@@ -109,6 +109,19 @@ describe("organization security controls", () => {
     expect(screen.getByText("生效范围：已批准的路径。平台上限：已批准的路径。")).toBeTruthy();
     expect(screen.getByDisplayValue("owner/repo")).toBeTruthy();
   });
+
+  it("leads to the device network settings with a text link, never a button (#1773)", async () => {
+    stubApi({ [`GET ${PATH}`]: () => json(200, response) });
+    show("en");
+    const reach = await screen.findByRole("region", { name: en.orgSecurity.reach });
+    const link = within(reach).getByRole("link", { name: en.orgSecurity.network });
+    expect(link.getAttribute("href")).toBe("/settings/sandbox");
+    expect(link.getAttribute("data-part")).toBe("text-link");
+    expect(link.classList.contains("cb-btn")).toBe(false);
+    // 跟随平台 resets the form's value: it stays a button
+    const profiles = screen.getByRole("region", { name: en.orgSecurity.profiles });
+    expect(within(profiles).getByRole("button", { name: en.orgSecurity.inherit })).toBeTruthy();
+  });
 });
 
 describe("organization security tools: pages by number (table pagination spec §2.3)", () => {

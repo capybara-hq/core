@@ -7222,7 +7222,6 @@
     "orgOwn": "This org"
   },
   "filePreviewers": {
-    "open": "Open File previews",
     "none": "No file previewers are available.",
     "title": "File previewers",
     "description": "Extensions that preview files in conversations, tried in this order. A person can switch previewer in the file panel.",

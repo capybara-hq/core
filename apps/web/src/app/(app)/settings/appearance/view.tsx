@@ -3,7 +3,6 @@
 import {
   FormSection,
   ItemList,
-  LinkButton,
   SettingsPage,
   Stack,
   SwitchField,
@@ -52,9 +51,9 @@ const FOLLOW = "platform";
  * 默认主题: 跟随平台 or a theme on in the org, and 允许成员自选 (off locks the personal picker).
  * Then the org's arrangement of extension UI (ui-slots spec §5, client extensions spec §6.3):
  * Replacements (sidebar brand / new conversation hero) and UI placement (hide and order per slot),
- * each saved at once; then File previewers, the org's order of file previewers (moved here from /plugins, workspace nav decision
- * 2026-12-05). Members read it all, without controls that act (roles everywhere). From the query cache: the
- * org's themes (the page), the theme components, the arrangement and the file previewers (sections).
+ * each saved at once. File previewers have their own page, `/capabilities/file-previews`. Members
+ * read it all, without controls that act (roles everywhere). From the query cache: the org's themes
+ * (the page), the theme components and the arrangement (sections).
  */
 export default function AppearanceSettingsView() {
   const ws = useWorkspace({ min: "member", setup: "step" });
@@ -129,7 +128,6 @@ function Appearance({
   data: OrgThemes;
   components: OrgComponent[] | undefined;
 }) {
-  const tf = useTranslations("filePreviewers");
   const t = useTranslations("appearance");
   const tc = useTranslations("common");
   const ts = useTranslations("orgSettings");
@@ -267,9 +265,6 @@ function Appearance({
       </FormSection>
       <UiReplacementsSection scope={{ kind: "org", orgId }} canEdit={admin} />
       <UiPlacementSection scope={{ kind: "org", orgId }} canEdit={admin} />
-      <FormSection id="file-previewers" title={tf("title")}>
-        <LinkButton href="/capabilities/file-previews">{tf("open")}</LinkButton>
-      </FormSection>
       {sw.dialog}
     </SettingsPage>
   );

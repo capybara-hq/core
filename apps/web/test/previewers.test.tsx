@@ -250,8 +250,8 @@ describe("org file previewers", () => {
     expect(screen.queryByRole("switch")).toBeNull();
   });
 
-  it("the previous Appearance anchor links to the canonical file preview controls", async () => {
-    const path = "/settings/appearance#file-previewers";
+  it("Appearance carries no file preview section and reads no previewers (#1773)", async () => {
+    const path = "/settings/appearance";
     resetNavigation(path);
     const routes = {
       [`GET ${BASE}/themes`]: () =>
@@ -262,13 +262,9 @@ describe("org file previewers", () => {
     };
     const browser = stubApi(routes);
     const { calls } = await renderRouteWithCache(path, routes, { me: member });
-    const anchor = document.getElementById("file-previewers");
-    expect(anchor).not.toBeNull();
-    expect(
-      within(anchor as HTMLElement)
-        .getByRole("link", { name: en.filePreviewers.open })
-        .getAttribute("href"),
-    ).toBe(FILE_PREVIEWS);
+    expect(document.getElementById("file-previewers")).toBeNull();
+    expect(screen.queryByRole("region", { name: en.filePreviewers.title })).toBeNull();
+    expect(screen.queryByRole("link", { name: /file preview/i })).toBeNull();
     expect([...calls, ...browser].some((call) => call.url.endsWith("/file-previewers"))).toBe(
       false,
     );

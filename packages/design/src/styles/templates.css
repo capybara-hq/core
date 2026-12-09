@@ -200,6 +200,15 @@
   gap: 0;
   padding: 0;
 }
+/* A button or link in a form card keeps its own width (spec §5.3): stretched across the card, a
+   button reads as the form's submit, which lives in the ActionRow. Column stacks in the card
+   follow the same rule unless they set their own alignment. */
+.cb-form-section-fields > :is(.cb-btn, .cb-text-link),
+.cb-form-section-fields
+  .cb-stack:not([data-direction="row"]):not([data-align])
+  > :is(.cb-btn, .cb-text-link) {
+  align-self: flex-start;
+}
 
 /* Settings: the head across the content width, then a 200px sub-nav beside the section content. */
 .cb-settings-grid {

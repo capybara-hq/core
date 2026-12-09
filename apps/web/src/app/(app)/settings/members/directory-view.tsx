@@ -1,6 +1,6 @@
 "use client";
 
-import { EmptyState, FormSection, LinkButton, SettingsPage } from "@capybara-hq/design";
+import { EmptyState, FormSection, SettingsPage, TextLink } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { useOrgDirectoryStatus } from "../../../../components/plugins/capability-panels";
@@ -84,7 +84,7 @@ function DirectorySection({
   });
   return (
     <FormSection id={`directory-${row.ext.plugin}`} title={row.label}>
-      <LinkButton href={extensionHref(row.ext)}>{t("extension")}</LinkButton>
+      <TextLink href={extensionHref(row.ext)}>{t("extension")}</TextLink>
       {status}
     </FormSection>
   );
