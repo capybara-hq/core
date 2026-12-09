@@ -473,6 +473,59 @@ it("publishes each traced callback's arrival, admission and settlement for diagn
   expect(event.dispatchedAt).toBeLessThanOrEqual(event.settledAt);
 });
 
+it("serves a light principal's callbacks ahead of a saturating one and drops waiting ones on cancel", async () => {
+  let now = 0;
+  let timer: (() => void) | undefined;
+  const quota = new IsolatedExtensionQuota(undefined, {
+    now: () => now,
+    // The replica's event loop stays above the 60% target throughout.
+    utilization: () => 0.9,
+    setTimer: (run) => {
+      timer = run;
+      return run;
+    },
+    clearTimer: () => {
+      timer = undefined;
+    },
+  });
+  const lanes = supervisor(quota);
+  await lanes.register();
+  handleInvocation = async (_method, payload) => {
+    const { invocation, args } = payload as Request;
+    const lane = created.at(-1);
+    if (!lane) throw new Error("Expected a serving lane");
+    const count = Number(args[1]);
+    await Promise.all(
+      Array.from({ length: count }, () => lane.peer.call("broker.scope", { invocation, args: [] })),
+    );
+    return args[0];
+  };
+  const as = (accountId: string, signal?: AbortSignal): Invocation => ({
+    ...org("a", "api", signal),
+    admission: { accountId },
+  });
+  // One window of ten heavy callbacks, then the window closes above the target.
+  await expect(lanes.invoke("run", ["warm", 10], as("heavy"))).resolves.toBe("warm");
+  now += 250;
+  // 80% of 10 is 8 per window, all of it the heavy principal's share: four of twelve wait.
+  const heavy = lanes.invoke("run", ["heavy", 12], as("heavy"));
+  await vi.waitFor(() => expect(quota.waitingCallbacks).toBe(4));
+  // A member's callback is within its share and runs while the heavy ones wait.
+  await expect(lanes.invoke("run", ["member", 1], as("member"))).resolves.toBe("member");
+  expect(quota.waitingCallbacks).toBe(4);
+  now += 250;
+  timer?.();
+  await expect(heavy).resolves.toBe("heavy");
+  expect(quota.waitingCallbacks).toBe(0);
+  // A call that ends while its callbacks wait takes them out of the queue.
+  const controller = new AbortController();
+  const cancelled = lanes.invoke("run", ["cancelled", 12], as("heavy", controller.signal));
+  await vi.waitFor(() => expect(quota.waitingCallbacks).toBeGreaterThan(0));
+  controller.abort();
+  await expect(cancelled).rejects.toBeDefined();
+  await vi.waitFor(() => expect(quota.waitingCallbacks).toBe(0));
+});
+
 it("binds invocation handles to their admitted organization and serving role", async () => {
   const lanes = supervisor();
   await lanes.register();

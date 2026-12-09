@@ -138,6 +138,14 @@ export const CAPACITY_FIELDS = {
       "Milliseconds a call waits for a serving lane before it is rejected as overloaded (also the lane initialize timeout)",
     presets: { dev: 10_000, standard: 10_000, large: 10_000 },
   },
+  callbackLoopTargetPercent: {
+    min: 1,
+    max: 100,
+    hot: true,
+    description:
+      "Event-loop utilization percentage above which a replica rate-limits brokered isolated callbacks and splits them fairly between principals",
+    presets: { dev: 60, standard: 60, large: 60 },
+  },
   preflightsPerOrg: {
     min: 1,
     max: 1_024,

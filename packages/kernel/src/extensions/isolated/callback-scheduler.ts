@@ -1,0 +1,284 @@
+import { performance } from "node:perf_hooks";
+import { IsolatedRpcError } from "./rpc.js";
+
+/**
+ * Brokered callback admission for one isolated extension on one replica (plan 2.2h).
+ *
+ * The kernel event loop is shared by every lane of the replica. One principal's callbacks can
+ * keep it busy enough that every other principal's callbacks queue behind them, while the
+ * callbacks in flight stay far below the hard limit. So fairness acts on the dispatch rate, and
+ * only while the loop is saturated:
+ *
+ * - Below the event-loop utilization target, a callback is dispatched at once, as before.
+ * - Above it, the dispatch rate per window follows AIMD on the measured utilization, and the
+ *   window's rate is split max-min between principals: a principal asking less than the fair
+ *   share is served at once, and the rest wait in per-principal queues drained round robin.
+ *
+ * All state is in process memory and bounded; utilization is sampled when a callback arrives
+ * or a queued one is due, and a timer runs only while callbacks wait.
+ */
+
+export const CALLBACK_WINDOW_MS = 250;
+/** Callbacks of one principal that may wait per extension and replica. */
+export const CALLBACK_QUEUE_PER_PRINCIPAL = 64;
+/** Callbacks that may wait per extension and replica. */
+export const CALLBACK_QUEUE_TOTAL = 256;
+/** Longest wait before a queued callback is refused as overloaded. */
+export const CALLBACK_MAX_WAIT_MS = 2_000;
+const DECREASE = 0.8;
+const INCREASE = 0.1;
+/** Control stops once utilization falls below this fraction of the target. */
+const RELEASE_FRACTION = 0.6;
+
+export interface CallbackSchedulerOptions {
+  /** In-flight callbacks per extension and replica; above it a callback is refused at once. */
+  hardLimit: number;
+  /** Event-loop utilization (0–1) above which the dispatch rate is controlled. */
+  target: () => number;
+  /** Event-loop utilization since the previous call (0–1). */
+  utilization?: () => number;
+  now?: () => number;
+  setTimer?: (run: () => void, ms: number) => unknown;
+  clearTimer?: (timer: unknown) => void;
+}
+
+export interface CallbackAdmission {
+  release: () => void;
+  /** Milliseconds the callback waited in the scheduler's queue (0 when dispatched at once). */
+  waitedMs: number;
+}
+
+interface Waiter {
+  principal: string;
+  queuedAt: number;
+  expiresAt: number;
+  resolve: (admission: CallbackAdmission) => void;
+  reject: (error: Error) => void;
+  detach: () => void;
+}
+
+function loopUtilization(): () => number {
+  let previous = performance.eventLoopUtilization();
+  return () => {
+    const current = performance.eventLoopUtilization();
+    const delta = performance.eventLoopUtilization(current, previous);
+    previous = current;
+    return delta.utilization;
+  };
+}
+
+export class CallbackScheduler {
+  private inFlight = 0;
+  private windowStart: number;
+  /** Dispatches and arrivals per principal in the current window. */
+  private dispatched = new Map<string, number>();
+  private demand = new Map<string, number>();
+  private dispatchedTotal = 0;
+  /** Undefined while the loop is below its target: no rate control. */
+  private rate: number | undefined;
+  /** Max-min fair share per principal for the current window, with control on. */
+  private share = Number.POSITIVE_INFINITY;
+  private readonly queues = new Map<string, Waiter[]>();
+  private queued = 0;
+  private timer: unknown;
+  private readonly now: () => number;
+  private readonly utilization: () => number;
+
+  constructor(private readonly options: CallbackSchedulerOptions) {
+    this.now = options.now ?? (() => performance.now());
+    this.utilization = options.utilization ?? loopUtilization();
+    this.windowStart = this.now();
+  }
+
+  /** Whether dispatch is rate controlled (for tests and metrics). */
+  get controlled(): boolean {
+    return this.rate !== undefined;
+  }
+
+  get waiting(): number {
+    return this.queued;
+  }
+
+  /**
+   * Admits one callback of `principal`. Resolves at once below saturation; otherwise it may
+   * wait until `deadlineAt` (performance.now() clock) or the scheduler's maximum wait.
+   */
+  admit(
+    principal: string,
+    signals: readonly (AbortSignal | undefined)[] = [],
+    deadlineAt?: number,
+  ): CallbackAdmission | Promise<CallbackAdmission> {
+    // The signals are only listened to while the callback waits: no allocation on the fast path.
+    if (signals.some((signal) => signal?.aborted)) throw new IsolatedRpcError("cancelled");
+    const now = this.now();
+    this.roll(now);
+    if (this.inFlight >= this.options.hardLimit) throw new IsolatedRpcError("overloaded");
+    this.count(this.demand, principal);
+    // Another principal's queue never holds up one that is within its own share.
+    if (!this.queues.has(principal) && this.allowed(principal)) return this.dispatch(principal, 0);
+    const own = this.queues.get(principal);
+    if ((own?.length ?? 0) >= CALLBACK_QUEUE_PER_PRINCIPAL || this.queued >= CALLBACK_QUEUE_TOTAL)
+      throw new IsolatedRpcError("overloaded");
+    return new Promise<CallbackAdmission>((resolve, reject) => {
+      const onAbort = () => {
+        if (this.remove(waiter)) reject(new IsolatedRpcError("cancelled"));
+      };
+      const waiter: Waiter = {
+        principal,
+        queuedAt: now,
+        expiresAt: Math.min(deadlineAt ?? Number.POSITIVE_INFINITY, now + CALLBACK_MAX_WAIT_MS),
+        resolve,
+        reject,
+        detach: () => {
+          for (const signal of signals) signal?.removeEventListener("abort", onAbort);
+        },
+      };
+      for (const signal of signals) signal?.addEventListener("abort", onAbort, { once: true });
+      if (own) own.push(waiter);
+      else this.queues.set(principal, [waiter]);
+      this.queued++;
+      this.arm();
+    });
+  }
+
+  private count(map: Map<string, number>, principal: string): void {
+    map.set(principal, (map.get(principal) ?? 0) + 1);
+  }
+
+  private allowed(principal: string): boolean {
+    if (this.inFlight >= this.options.hardLimit) return false;
+    if (this.rate === undefined) return true;
+    const own = this.dispatched.get(principal) ?? 0;
+    // Principals below the fair share may use the window's headroom on top of the rate.
+    const headroom = Math.max(2, Math.ceil(this.rate * INCREASE));
+    if (own < this.share) return this.dispatchedTotal < this.rate + headroom;
+    return this.dispatchedTotal < this.rate;
+  }
+
+  private dispatch(principal: string, waitedMs: number): CallbackAdmission {
+    this.inFlight++;
+    this.dispatchedTotal++;
+    this.count(this.dispatched, principal);
+    let held = true;
+    return {
+      waitedMs,
+      release: () => {
+        if (!held) return;
+        held = false;
+        this.inFlight--;
+        if (this.queued > 0) this.drain(this.now());
+      },
+    };
+  }
+
+  /** Closes the window once it has run its length and adjusts the rate (AIMD). */
+  private roll(now: number): void {
+    if (now - this.windowStart < CALLBACK_WINDOW_MS) return;
+    const utilization = this.utilization();
+    const target = this.options.target();
+    const active = Math.max(1, this.demand.size);
+    if (this.rate === undefined) {
+      if (utilization > target) {
+        this.rate = Math.max(active, Math.floor(this.dispatchedTotal * DECREASE));
+      }
+    } else if (utilization > target) {
+      this.rate = Math.max(active, Math.floor(this.rate * DECREASE));
+    } else if (utilization < target * RELEASE_FRACTION) {
+      this.rate = undefined;
+    } else {
+      this.rate += Math.max(1, Math.ceil(this.rate * INCREASE));
+    }
+    this.share =
+      this.rate === undefined ? Number.POSITIVE_INFINITY : fairShare(this.demand, this.rate);
+    this.windowStart = now;
+    this.dispatched = new Map();
+    this.demand = new Map();
+    this.dispatchedTotal = 0;
+    // Callbacks still queued remain demand in the new window.
+    for (const [principal, waiters] of this.queues) this.demand.set(principal, waiters.length);
+  }
+
+  /** Dispatches queued callbacks round robin by principal while the window allows. */
+  private drain(now: number): void {
+    this.roll(now);
+    let progress = true;
+    while (this.queued > 0 && progress) {
+      progress = false;
+      for (const principal of [...this.queues.keys()]) {
+        const waiter = this.queues.get(principal)?.[0];
+        if (!waiter) continue;
+        if (now >= waiter.expiresAt) {
+          this.remove(waiter);
+          waiter.reject(new IsolatedRpcError("overloaded"));
+          progress = true;
+          continue;
+        }
+        if (!this.allowed(principal)) continue;
+        this.remove(waiter);
+        // The served principal moves to the back, so the next turn starts with the one after it.
+        const rest = this.queues.get(principal);
+        if (rest) {
+          this.queues.delete(principal);
+          this.queues.set(principal, rest);
+        }
+        waiter.resolve(this.dispatch(principal, now - waiter.queuedAt));
+        progress = true;
+      }
+    }
+    this.arm();
+  }
+
+  private remove(waiter: Waiter): boolean {
+    const waiters = this.queues.get(waiter.principal);
+    const index = waiters?.indexOf(waiter) ?? -1;
+    if (!waiters || index === -1) return false;
+    waiters.splice(index, 1);
+    if (waiters.length === 0) this.queues.delete(waiter.principal);
+    this.queued--;
+    waiter.detach();
+    if (this.queued === 0) this.disarm();
+    return true;
+  }
+
+  /** A timer wakes the queue at the next window or the next expiry, only while callbacks wait. */
+  private arm(): void {
+    this.disarm();
+    if (this.queued === 0) return;
+    const now = this.now();
+    let next = this.windowStart + CALLBACK_WINDOW_MS;
+    for (const waiters of this.queues.values()) {
+      const first = waiters[0];
+      if (first) next = Math.min(next, first.expiresAt);
+    }
+    const set = this.options.setTimer ?? ((run, ms) => setTimeout(run, ms).unref());
+    this.timer = set(
+      () => {
+        this.timer = undefined;
+        this.drain(this.now());
+      },
+      Math.max(0, next - now),
+    );
+  }
+
+  private disarm(): void {
+    if (this.timer === undefined) return;
+    (this.options.clearTimer ?? ((timer) => clearTimeout(timer as NodeJS.Timeout)))(this.timer);
+    this.timer = undefined;
+  }
+}
+
+/**
+ * The max-min fair share of `rate` among the demands: principals asking less than the share
+ * get their demand, and the share is what each of the rest may use.
+ */
+export function fairShare(demand: ReadonlyMap<string, number>, rate: number): number {
+  const asks = [...demand.values()].sort((a, b) => a - b);
+  let remaining = rate;
+  for (let index = 0; index < asks.length; index++) {
+    const share = remaining / (asks.length - index);
+    const ask = asks[index] as number;
+    if (ask >= share) return Math.max(1, Math.floor(share));
+    remaining -= ask;
+  }
+  return Number.POSITIVE_INFINITY;
+}

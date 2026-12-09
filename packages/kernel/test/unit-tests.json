@@ -81,6 +81,7 @@
   "extensions/isolated-metrics-prometheus.test.ts",
   "extensions/isolated-lanes.test.ts",
   "extensions/isolated-demand.test.ts",
+  "extensions/isolated-callback-scheduler.test.ts",
   "extensions/isolated-fair-queue.test.ts",
   "extensions/isolated-revision.test.ts",
   "extensions/isolated-rpc.test.ts",
