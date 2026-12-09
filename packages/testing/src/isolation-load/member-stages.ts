@@ -78,6 +78,10 @@ export const STAGE_LABELS = {
   upstreamMs: "Upstream round trip",
   serverMs: "Completed MCP requests on server",
   upstreamResidualMs: "Upstream round trip minus server time",
+  kernelCallbackAdmissionMs: "Kernel callback arrival to admission (summed)",
+  kernelCallbackHandlingMs: "Kernel callback handling (summed)",
+  brokeredOutsideKernelMs: "Brokered spans outside kernel handling (IPC and event-loop queue)",
+  kernelPreflightMs: "Kernel preflight hold",
   responseTransportMs: "Child finish to replica completion",
   outboundMs: "Replica completion to driver",
   requests: "MCP requests per invocation",
@@ -110,6 +114,17 @@ function observation(sample: Sample): Record<Stage, number | undefined> {
       sample.mcp?.requests === 1 && sample.mcp.completed === 1
         ? elapsed(sample.connectorTiming?.upstreamMs, sample.mcp.serverMs)
         : undefined,
+    kernelCallbackAdmissionMs: sample.kernel?.callbackAdmissionMs,
+    kernelCallbackHandlingMs: sample.kernel?.callbackHandlingMs,
+    brokeredOutsideKernelMs:
+      sample.kernel && sample.connectorTiming
+        ? sample.connectorTiming.kvMs +
+          sample.connectorTiming.sqlMs +
+          sample.connectorTiming.upstreamMs -
+          sample.kernel.callbackAdmissionMs -
+          sample.kernel.callbackHandlingMs
+        : undefined,
+    kernelPreflightMs: sample.kernel?.preflightMs,
     responseTransportMs: responseTransport(sample),
     outboundMs: elapsed(sample.endedAt, sample.replicaCompletedAt),
     requests: sample.mcp?.requests,

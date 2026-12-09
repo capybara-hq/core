@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Sample } from "../src/isolation-load/driver.js";
+import { kernelTiming, type Sample } from "../src/isolation-load/driver.js";
+import { summarizePreflight } from "../src/isolation-load/kernel-trace.js";
 import { type LaneCpuSample, summarizeLaneCpu } from "../src/isolation-load/lane-cpu.js";
 import {
   callResiduals,
@@ -318,5 +319,81 @@ describe("isolation load lane placement acceptance", () => {
       [],
     );
     expect(unjudged.pass).toBeNull();
+  });
+});
+
+describe("isolation load kernel trace (plan 2.2h step 0)", () => {
+  const sample = (fields: Partial<Sample>): Sample => ({
+    arm: "isolated",
+    phase: "steady-b",
+    workload: "connector",
+    principal: "member",
+    member: 1,
+    replica: 0,
+    kind: "warm",
+    ok: true,
+    issuedAt: 0,
+    endedAt: 0,
+    latencyMs: 1,
+    ...fields,
+  });
+
+  it("splits the brokered spans into kernel admission, kernel handling and the rest", () => {
+    const kernel = kernelTiming({
+      callbacks: [
+        { method: "kv.get", arrivedAt: 10, dispatchedAt: 11, settledAt: 13, ok: true },
+        { method: "net.fetch", arrivedAt: 20, dispatchedAt: 20, settledAt: 26, ok: true },
+        // Refused at admission: it never dispatched, so all of it is admission time.
+        { method: "kv.set", arrivedAt: 30, dispatchedAt: null, settledAt: 31, ok: false },
+      ],
+      preflight: { startedAt: 1, endedAt: 4, outcome: "admitted" },
+    });
+    expect(kernel).toEqual({
+      callbacks: 3,
+      callbackAdmissionMs: 2,
+      callbackHandlingMs: 8,
+      preflightMs: 3,
+      preflight: "admitted",
+    });
+    const [stages] = summarizeMemberStages(
+      [sample({ kernel, handlerMs: 20, connectorTiming: { kvMs: 4, sqlMs: 2, upstreamMs: 9 } })],
+      1,
+    );
+    const phase = stages?.phases.find(({ phase }) => phase === "steady-b");
+    // 4 + 2 + 9 = 15 ms in the child, of which 2 + 8 = 10 ms were inside the kernel.
+    expect(phase?.stages.brokeredOutsideKernelMs?.p50).toBe(5);
+    expect(phase?.stages.kernelPreflightMs?.p50).toBe(3);
+  });
+
+  it("counts preflight refusals by replica, phase, principal and kind", () => {
+    const refused = kernelTiming({
+      callbacks: [],
+      preflight: { startedAt: 0, endedAt: 0, outcome: "preflight_limit" },
+    });
+    const admitted = kernelTiming({
+      callbacks: [],
+      preflight: { startedAt: 0, endedAt: 2, outcome: "admitted" },
+    });
+    const rows = summarizePreflight([
+      sample({ principal: "heavy", kernel: admitted }),
+      sample({ principal: "heavy", kernel: refused, ok: false }),
+      sample({ kernel: refused, ok: false, kind: "cold" }),
+      sample({ kernel: admitted, replica: 1 }),
+      sample({ workload: "model", kernel: refused }),
+    ]);
+    expect(
+      rows.map(({ replica, principal, kind, admitted, refused }) => [
+        replica,
+        principal,
+        kind,
+        admitted,
+        refused,
+      ]),
+    ).toEqual([
+      [0, "heavy", "warm", 1, 1],
+      [0, "member", "cold", 0, 1],
+      [1, "member", "warm", 1, 0],
+    ]);
+    expect(rows[0]?.heldMs.p95).toBe(2);
   });
 });

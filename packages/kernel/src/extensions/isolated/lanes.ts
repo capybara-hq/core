@@ -21,11 +21,14 @@ import {
   warmLaneFloor,
 } from "./demand.js";
 import {
+  callbackDispatched,
   type IsolatedPgAcquireDiagnostic,
   type IsolatedServingDiagnostic,
   type IsolatedServingReservation,
   isolationPgAcquireDiagnostics,
   isolationServingDiagnostics,
+  publishCallback,
+  traceCallback,
 } from "./diagnostics.js";
 import {
   type AdmissionIdentity,
@@ -1767,6 +1770,8 @@ export class IsolatedLanes {
               );
             }
           }
+          // Diagnostics only: the frame's arrival, admission and settlement for the load harness.
+          const traced = traceCallback(scope.diagnosticCallId, method);
           let releaseService: () => void;
           try {
             if (kind === "serving") {
@@ -1785,6 +1790,7 @@ export class IsolatedLanes {
               { ...labels, role: scope.role ?? "none" },
               "callback_limit",
             );
+            if (traced) publishCallback(traced, false);
             throw error;
           }
           try {
@@ -1819,16 +1825,21 @@ export class IsolatedLanes {
             // The lane and the grant outlive the callback. Handles it returns (net and storage
             // readers) close with the invocation and follow the grant on their own.
             const callback = linkSignals([requestSignal, end, scope.signal]);
+            if (traced) callbackDispatched(traced);
+            let ok = false;
             try {
-              return await this.options.broker(
+              const result = await this.options.broker(
                 method,
                 binary ? [...frame.args, binary.bytes] : frame.args,
                 scope,
                 callback.signal,
                 scope.codec ? codecScope(identity, scope) : undefined,
               );
+              ok = true;
+              return result;
             } finally {
               callback.dispose();
+              if (traced) publishCallback(traced, ok);
             }
           } finally {
             releaseService();
