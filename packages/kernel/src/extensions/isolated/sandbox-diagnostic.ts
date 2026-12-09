@@ -1,4 +1,5 @@
 import type { Readable } from "node:stream";
+import type { LanePressure } from "./lane-groups.js";
 
 const count = "(?:[0-9]{1,20}|max|unlimited|absent|invalid)";
 const hex = "(?:[0-9a-f]{1,16}|absent|invalid)";
@@ -26,30 +27,113 @@ type Check = keyof typeof observations;
 export type SandboxCheck = { name: Check; observed: string };
 const readFailure = /^read failed: (?:ENOENT|EACCES|EPERM|EIO|unavailable)$/;
 
-/** PID 1 writes one line before launching the worker. Reject any other stderr format. */
-export function readSandboxCheck(stream: Readable): () => SandboxCheck | undefined {
-  const maxBytes = 384;
-  let bytes = Buffer.alloc(0);
-  let discarded = false;
+type CpuCounters = {
+  stamp: number;
+  usage: number;
+  periods: number;
+  throttled: number;
+  quota: number;
+  period: number;
+};
+
+const cpuLine =
+  /^capybara-cpu-v1 (\d{1,16}) (\d{1,16}) (\d{1,16}) (\d{1,16}) (\d{1,16}) (\d{1,16})$/;
+
+function cpuCounters(line: string): CpuCounters | undefined {
+  const match = cpuLine.exec(line);
+  if (!match) return;
+  const [stamp = 0, usage = 0, periods = 0, throttled = 0, quota = 0, period = 0] = match
+    .slice(1)
+    .map(Number);
+  if (
+    ![stamp, usage, periods, throttled, quota, period].every(Number.isSafeInteger) ||
+    stamp <= 0 ||
+    quota <= 0 ||
+    period <= 0 ||
+    quota * 2 > period ||
+    throttled > periods
+  )
+    return;
+  return { stamp, usage, periods, throttled, quota, period };
+}
+
+function cpuPressure(previous: CpuCounters, current: CpuCounters): LanePressure | undefined {
+  const elapsed = current.stamp - previous.stamp;
+  const usage = current.usage - previous.usage;
+  const periods = current.periods - previous.periods;
+  const throttled = current.throttled - previous.throttled;
+  if (
+    elapsed < 500_000 ||
+    elapsed > 3_000_000 ||
+    usage < 0 ||
+    periods < 0 ||
+    throttled < 0 ||
+    throttled > periods ||
+    current.quota !== previous.quota ||
+    current.period !== previous.period
+  )
+    return;
+  const cpu = usage / ((elapsed * current.quota) / current.period);
+  // Quota periods can straddle a sample boundary. Ignore physically implausible reports.
+  if (cpu > 2) return;
+  return { cpu: Math.min(cpu, 1), throttled: periods === 0 ? 0 : throttled / periods };
+}
+
+function startupCheck(line: string): SandboxCheck | undefined {
+  const match =
+    /^The extension sandbox failed its mandatory Linux isolation check: ([a-z_]+) \(([^()\r\n]{1,240})\)\.$/.exec(
+      line,
+    );
+  if (!match?.[1] || !match[2] || !Object.hasOwn(observations, match[1])) return;
+  const name = match[1] as Check;
+  const observed = match[2];
+  if (observations[name].test(observed) || readFailure.test(observed)) return { name, observed };
+}
+
+/** Drain stderr with bounded memory. Both the failure line and CPU samples are advisory data. */
+export function readSandboxCheck(
+  stream: Readable,
+  onPressure?: (pressure: LanePressure, receivedAt: number) => void,
+  now: () => number = () => performance.now(),
+): () => SandboxCheck | undefined {
+  const maxLine = 384;
+  const maxChunk = maxLine * 4;
+  let partial = "";
+  let overflow = false;
+  let check: SandboxCheck | undefined;
+  let previous: CpuCounters | undefined;
+  let sampleAt = -Infinity;
+  const readLine = (line: string) => {
+    if (line.startsWith("capybara-cpu-v1 ")) {
+      const time = now();
+      if (!onPressure || time - sampleAt < 500) return;
+      const current = cpuCounters(line);
+      if (!current) return;
+      if (previous && current.stamp <= previous.stamp) return;
+      const pressure = previous && cpuPressure(previous, current);
+      previous = current;
+      sampleAt = time;
+      if (pressure) onPressure(pressure, time);
+    } else if (!check) {
+      check = startupCheck(line);
+    }
+  };
   stream.on("data", (chunk: Buffer) => {
-    if (discarded) return;
-    if (bytes.length + chunk.length > maxBytes) {
-      bytes = Buffer.alloc(0);
-      discarded = true;
+    if (chunk.length > maxChunk) {
+      partial = "";
+      overflow = chunk.at(-1) !== 10;
       return;
     }
-    bytes = Buffer.concat([bytes, chunk]);
+    const lines = chunk.toString("utf8").split("\n");
+    for (const [index, part] of lines.entries()) {
+      if (!overflow && partial.length + part.length <= maxLine) partial += part;
+      else overflow = true;
+      if (index === lines.length - 1) break;
+      if (!overflow) readLine(partial);
+      partial = "";
+      overflow = false;
+    }
   });
   stream.on("error", () => {});
-  return () => {
-    const match =
-      /^The extension sandbox failed its mandatory Linux isolation check: ([a-z_]+) \(([^()\r\n]{1,240})\)\.\n?$/.exec(
-        bytes.toString("utf8"),
-      );
-    if (!match?.[1] || !match[2] || !Object.hasOwn(observations, match[1])) return undefined;
-    const name = match[1] as Check;
-    const observed = match[2];
-    if (!(observations[name].test(observed) || readFailure.test(observed))) return undefined;
-    return { name, observed };
-  };
+  return () => check ?? (!overflow ? startupCheck(partial) : undefined);
 }

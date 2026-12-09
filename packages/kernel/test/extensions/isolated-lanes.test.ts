@@ -41,6 +41,7 @@ import {
   ExtensionSandboxUnconfirmedCleanupError,
   startExtensionSandbox,
 } from "../../src/extensions/isolated/sandbox.js";
+import { readSandboxCheck } from "../../src/extensions/isolated/sandbox-diagnostic.js";
 import { ExtensionUsageCounters } from "../../src/extensions/isolated/usage.js";
 import { createLogger } from "../../src/log.js";
 
@@ -125,6 +126,8 @@ type Request = {
 type FixtureLane = {
   org?: string;
   peer: IsolatedRpcPeer;
+  stderr: PassThrough;
+  invoked: unknown[];
   scope: string;
   init: Record<string, unknown>;
 };
@@ -141,6 +144,7 @@ beforeEach(() => {
     const input = new PassThrough();
     const output = new PassThrough();
     const stderr = new PassThrough();
+    const invoked: unknown[] = [];
     let finish!: () => void;
     const exited = new Promise<void>((resolve) => {
       finish = resolve;
@@ -156,6 +160,8 @@ beforeEach(() => {
           const init = payload as { nonce: string; mode: string; orgId?: string };
           created.push({
             peer,
+            stderr,
+            invoked,
             scope: init.mode,
             init: payload as Record<string, unknown>,
             ...(init.orgId !== undefined ? { org: init.orgId } : {}),
@@ -165,6 +171,7 @@ beforeEach(() => {
         }
         if (method === "config.prepare" || method === "config.retire")
           return handleConfig(method, payload, signal);
+        if (method === "invoke") invoked.push((payload as Request).args[0]);
         return handleInvocation(method, payload, signal);
       },
     });
@@ -229,6 +236,63 @@ it("prewarms an org group without dispatching work and stops sampling on revocat
   report.mockClear();
   await vi.advanceTimersByTimeAsync(60_001);
   expect(report).not.toHaveBeenCalled();
+});
+
+it("drops an org's pending warm authorization and waits for the other org", async () => {
+  const a = gate();
+  const b = gate();
+  const authorize = vi.fn(async ({ orgId }: { orgId?: string | undefined }) => {
+    await (orgId === "a" ? a.promise : b.promise);
+    return true;
+  });
+  const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
+    demand: { configuredFloor: () => 0, report() {}, forget() {}, authorize },
+  });
+  await lanes.register();
+  const warm = lanes.prewarm(
+    [
+      { mode: "org", orgId: "a", count: 1 },
+      { mode: "org", orgId: "b", count: 1 },
+    ],
+    new AbortController().signal,
+    "cutover",
+  );
+  let finished = false;
+  void warm.then(() => {
+    finished = true;
+  });
+  await vi.waitFor(() => expect(authorize).toHaveBeenCalledTimes(2));
+  lanes.revokeOrg("a");
+  a.resolve();
+  await Promise.resolve();
+  expect(finished).toBe(false);
+  b.resolve();
+  await expect(warm).resolves.toBe(true);
+  expect(created.filter((lane) => lane.org === "a")).toHaveLength(0);
+  expect(lanes.warmTargets()).toEqual([{ mode: "org", orgId: "b", count: 1 }]);
+});
+
+it("accepts bounded CPU counter deltas and keeps startup checks separate", () => {
+  const stream = new PassThrough();
+  const record = vi.fn();
+  let now = 0;
+  const check = readSandboxCheck(stream, record, () => now);
+  stream.write("capybara-cpu-v1 1000000 10000 ");
+  stream.write("10 1 50000 100000\n");
+  stream.write("capybara-cpu-v1 2000000 999999 20 20 50000 100000\n");
+  expect(record).not.toHaveBeenCalled();
+  now = 1000;
+  stream.write("x".repeat(10_000));
+  stream.write("\ncapybara-cpu-v1 2000000 260000 20 3 50000 100000\n");
+  expect(record).toHaveBeenCalledExactlyOnceWith({ cpu: 0.5, throttled: 0.2 }, 1000);
+  now = 2000;
+  stream.write("capybara-cpu-v1 3000000 270000 30 25 50000 100000\n");
+  stream.write("capybara-cpu-v1 3000000 9999999 40 3 50000 100000\n");
+  expect(record).toHaveBeenCalledTimes(1);
+  stream.write(
+    "The extension sandbox failed its mandatory Linux isolation check: cpu_limit (cpu.max=50000 100000).\n",
+  );
+  expect(check()).toEqual({ name: "cpu_limit", observed: "cpu.max=50000 100000" });
 });
 
 it("does not debit a new demand history when a revoked reservation finishes", async () => {
@@ -1590,9 +1654,244 @@ describe("lane groups and classes", () => {
 
     const group = new LaneGroup("group", "org", "a");
     group.waiting.push({ queuedAt: 0 });
-    group.slots.add({ ready: true, closing: false, calls: { unary: 1, stream: 0 }, idleSince: 0 });
+    group.slots.add({
+      ready: true,
+      closing: false,
+      calls: { unary: 1, stream: 0 },
+      idleSince: 0,
+      unaryByPrincipal: new Map(),
+    });
     expect(group.shouldGrow(STANDARD_CAPACITY, "standard", 49)).toBe(false);
     expect(group.shouldGrow(STANDARD_CAPACITY, "standard", 50)).toBe(true);
+  });
+
+  it("keeps a dominant principal together as members arrive, until its work drains", () => {
+    const group = new LaneGroup("group", "org", "a");
+    const limits = { ...STANDARD_CAPACITY, callsPerLane: 8 };
+    const lane = (cpu: number) => ({
+      ready: true,
+      closing: false,
+      calls: { unary: 0, stream: 0 },
+      idleSince: 0,
+      unaryByPrincipal: new Map<string, number>(),
+      pressure: () => ({ cpu, throttled: 0 }),
+    });
+    const first = lane(0.8);
+    const second = lane(0.1);
+    group.slots.add(first);
+    group.slots.add(second);
+    // The heavy burst initially has four calls on one lane. Its reservations then fall
+    // below the share while new members keep arriving.
+    for (let i = 0; i < 4; i++) group.changeReservation(first, "unary", "heavy", 1);
+    expect(group.pickSlot("unary", "heavy", true, limits, "standard", 0)).toBe(first);
+    for (let i = 0; i < 3; i++) group.changeReservation(first, "unary", "heavy", -1);
+    for (const member of ["member-a", "member-b", "member-c"]) {
+      group.changeWaiting(member, 1);
+      expect(group.pickSlot("unary", member, true, limits, "standard", 0)).toBe(second);
+      expect(group.pickSlot("unary", "heavy", true, limits, "standard", 0)).toBe(first);
+      for (let i = 0; i < 3; i++) group.changeReservation(first, "unary", "heavy", 1);
+      expect(group.pickSlot("unary", "heavy", true, limits, "standard", 0)).toBe(second);
+      for (let i = 0; i < 3; i++) group.changeReservation(first, "unary", "heavy", -1);
+      group.changeWaiting(member, -1);
+    }
+    group.changeReservation(first, "unary", "heavy", -1);
+    expect(group.pickSlot("unary", "heavy", true, limits, "standard", 0)).toBe(second);
+    group.changeReservation(first, "unary", "heavy", 1);
+    expect(group.pickSlot("unary", "heavy", true, limits, "standard", 0)).toBe(second);
+  });
+
+  it("keeps a burst on its home lane when its in-flight calls all finish while more wait", () => {
+    const group = new LaneGroup("group", "org", "a");
+    const limits = { ...STANDARD_CAPACITY, callsPerLane: 8 };
+    const lane = (cpu: number) => ({
+      ready: true,
+      closing: false,
+      calls: { unary: 0, stream: 0 },
+      idleSince: 0,
+      unaryByPrincipal: new Map<string, number>(),
+      pressure: () => ({ cpu, throttled: 0 }),
+    });
+    const home = lane(0.6);
+    const cool = lane(0.1);
+    const cooler = lane(0);
+    group.slots.add(home);
+    group.slots.add(cool);
+    group.slots.add(cooler);
+    const reserve = (principal: string) => {
+      const slot = group.pickSlot("unary", principal, true, limits, "standard", 0);
+      if (!slot) throw new Error(`No lane for ${principal}`);
+      group.changeReservation(slot, "unary", principal, 1);
+      return slot;
+    };
+    // Six heavy calls queue at once (above the 4-slot share) and the first claims the
+    // emptiest lane; the rest of its share follows there.
+    for (let i = 0; i < 6; i++) group.changeWaiting("heavy", 1);
+    const first = reserve("heavy");
+    expect(first).toBe(cooler);
+    group.changeWaiting("heavy", -1);
+    for (let i = 0; i < 3; i++) {
+      expect(reserve("heavy")).toBe(cooler);
+      group.changeWaiting("heavy", -1);
+    }
+    // All four finish together, e.g. after a kernel pause, while two heavy calls still wait.
+    for (let i = 0; i < 4; i++) group.changeReservation(cooler, "unary", "heavy", -1);
+    // A member arriving now avoids the idle home lane even though it is the coolest.
+    group.changeWaiting("member", 1);
+    expect(reserve("member")).toBe(cool);
+    group.changeWaiting("member", -1);
+    // The concurrency rises again: the burst returns to its home, not to a cooler lane.
+    expect(reserve("heavy")).toBe(cooler);
+    group.changeWaiting("heavy", -1);
+    expect(reserve("heavy")).toBe(cooler);
+    group.changeWaiting("heavy", -1);
+    for (let i = 0; i < 2; i++) group.changeReservation(cooler, "unary", "heavy", -1);
+    group.changeReservation(cool, "unary", "member", -1);
+    // Fully drained, the burst has no home: the next heavy call goes by load again.
+    home.pressure = () => ({ cpu: 0, throttled: 0 });
+    cooler.pressure = () => ({ cpu: 0.6, throttled: 0 });
+    for (let i = 0; i < 6; i++) group.changeWaiting("heavy", 1);
+    expect(reserve("heavy")).toBe(home);
+    // A home lane that leaves the group releases the burst to pick a new one.
+    group.slots.delete(home);
+    group.forgetSlot(home);
+    expect(reserve("heavy")).toBe(cool);
+    expect(reserve("heavy")).toBe(cool);
+  });
+
+  it("drops a burst's home when the call that picked it is refused before it queues", () => {
+    const group = new LaneGroup("group", "org", "a");
+    // One slot per lane makes the share one call, so a single call already counts as a burst.
+    const limits = { ...STANDARD_CAPACITY, callsPerLane: 1 };
+    const lane = (cpu: number) => ({
+      ready: true,
+      closing: false,
+      calls: { unary: 0, stream: 0 },
+      idleSince: 0,
+      unaryByPrincipal: new Map<string, number>(),
+      pressure: () => ({ cpu, throttled: 0 }),
+    });
+    const cool = lane(0);
+    const warm = lane(0.5);
+    group.slots.add(cool);
+    group.slots.add(warm);
+    expect(group.pickSlot("unary", "burst", true, limits, "standard", 0)).toBe(cool);
+    // While the burst keeps that home, other callers avoid it.
+    expect(group.pickSlot("unary", "member", true, limits, "standard", 0)).toBe(warm);
+    // The kernel refuses the burst's call with queue_full: it never queued or reserved.
+    group.forgetIfDrained("burst");
+    group.forgetIfDrained("member");
+    expect(group.pickSlot("unary", "member", true, limits, "standard", 0)).toBe(cool);
+  });
+
+  it.each([3, 4])(
+    "contains forged high and low pressure with %i serving lanes",
+    async (servingLanes) => {
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      const quota = new IsolatedExtensionQuota(() => ({
+        ...STANDARD_CAPACITY,
+        servingLanes,
+        maxLanesPerGroup: 2,
+        startsPerSecond: 2,
+      }));
+      const lanes = supervisor(quota);
+      await lanes.register();
+      await lanes.invoke("run", ["a"], org("a"));
+      await lanes.invoke("run", ["b"], org("b"));
+      const a = created.find((lane) => lane.org === "a");
+      const b = created.find((lane) => lane.org === "b");
+      if (!a || !b) throw new Error("Expected both org lanes");
+      const entered = gate();
+      const release = gate();
+      handleInvocation = async (_method, payload) => {
+        if ((payload as Request).args[0] === "heavy") {
+          entered.resolve();
+          await release.promise;
+        }
+      };
+      const busy = lanes.invoke("run", ["heavy"], org("a"));
+      const signalPressure = (
+        lane: FixtureLane,
+        stamp: number,
+        usage: number,
+        periods: number,
+        throttled: number,
+      ) => {
+        lane.stderr.write(
+          `capybara-cpu-v1 ${stamp} ${usage} ${periods} ${throttled} 50000 100000\n`,
+        );
+      };
+      try {
+        await entered.promise;
+        signalPressure(a, 1_000_000, 0, 0, 0);
+        signalPressure(b, 1_000_000, 0, 0, 0);
+        await vi.advanceTimersByTimeAsync(500);
+        // Consume the available start token, without retaining a process charge.
+        const start = quota.process("serving");
+        expect(start).toBeDefined();
+        start?.release();
+        signalPressure(a, 2_000_000, 45_000, 10, 1);
+        signalPressure(b, 2_000_000, 0, 0, 0);
+        await vi.advanceTimersByTimeAsync(499);
+        expect(created.filter((slot) => slot.org === "a")).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+        const second = created.filter((slot) => slot.org === "a")[1];
+        if (!second) throw new Error("Throttling should open a lane even below the CPU threshold");
+        signalPressure(second, 1_000_000, 0, 0, 0);
+        await vi.advanceTimersByTimeAsync(500);
+        signalPressure(a, 3_000_000, 90_000, 20, 2);
+        signalPressure(second, 2_000_000, 400_000, 10, 1);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(created.filter((slot) => slot.org === "a")).toHaveLength(2);
+        expect(created.filter((slot) => slot.org === "b")).toEqual([b]);
+        expect(live.has(b.peer)).toBe(true);
+        await lanes.invoke("run", ["member-a"], {
+          ...org("a"),
+          admission: { accountId: "member-a" },
+        });
+        expect(a.invoked.concat(second.invoked)).toContain("member-a");
+        expect(b.invoked).toEqual(["b"]);
+        // A forged low sample from A cannot pull B's calls out of its org lane.
+        signalPressure(a, 4_000_000, 90_000, 20, 2);
+        await lanes.invoke("run", ["member-b"], org("b"));
+        expect(b.invoked).toEqual(["b", "member-b"]);
+      } finally {
+        release.resolve();
+        await busy;
+      }
+    },
+  );
+
+  it("holds pressure-triggered growth behind the revision's crash backoff", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const quota = new IsolatedExtensionQuota();
+    const lanes = supervisor(quota);
+    await lanes.register();
+    await lanes.invoke("run", ["warm"], org("a"));
+    const lane = created.find((slot) => slot.org === "a");
+    if (!lane) throw new Error("Expected a warm lane");
+    const entered = gate();
+    const release = gate();
+    handleInvocation = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    const active = lanes.invoke("run", ["busy"], org("a"));
+    try {
+      await entered.promise;
+      const backoff = quota.crashed("revision-a");
+      lane.stderr.write("capybara-cpu-v1 1000000 0 0 0 50000 100000\n");
+      await vi.advanceTimersByTimeAsync(backoff / 2);
+      lane.stderr.write("capybara-cpu-v1 2000000 400000 10 0 50000 100000\n");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(created.filter((slot) => slot.org === "a")).toEqual([lane]);
+      await vi.advanceTimersByTimeAsync(backoff / 2);
+      lane.stderr.write("capybara-cpu-v1 3000000 800000 20 0 50000 100000\n");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(created.filter((slot) => slot.org === "a")).toHaveLength(2);
+    } finally {
+      release.resolve();
+      await active;
+    }
   });
 
   it("admits a stream with every unary slot busy", async () => {

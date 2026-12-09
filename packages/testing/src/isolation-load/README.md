@@ -234,3 +234,13 @@ queue wait and reservation to send) must stay within 1 ms or 20% of that stage's
 whichever is greater. The isolated end-to-end rise must exceed the in-process rise by at most
 20 percentage points on two runs of the same commit. The absolute 20% result is recorded on the
 2.7a reference host, with the hard gate at 4.3b.
+
+The 2.2g lane placement section (`placement.ts`) needs diagnostics. On the replica that carries
+the heavy principal, it checks the members' time inside their own lane, which is the child
+handler minus the brokered `ctx.kv`, `ctx.db` and `ctx.net` spans. The p95 of that time may rise
+by at most 20% or 1 ms, whichever is larger. Every lane that serves member calls in the heavy
+phase must stay at or below 5% throttled periods and 65% CPU of its quota. A lane is judged from
+its first sample after it was ready, which is the first handler start on that lane. A lane that
+starts during the phase is therefore not charged for its own start-up burst. The report also
+shows the whole-phase values for reference, and the loaded replica's handler p95 rise minus the
+unloaded replica's rise. The raw cgroup counters go to `lane-cpu-<arm>.jsonl` beside the samples.

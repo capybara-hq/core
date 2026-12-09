@@ -96,10 +96,25 @@ export function createLaneCpuSampler(socket: string, diagnostics = false) {
   };
 }
 
+export type LaneCpuPhase = {
+  quota: string;
+  periods: number;
+  throttledPeriods: number;
+  throttledFraction: number | null;
+  throttledUsec: number;
+  meanCores: number;
+};
+
+/**
+ * Per lane, its cgroup CPU before and during the heavy phase. `readyAt` (from `laneReadyTimes`)
+ * adds `heavyAfterReady`: the heavy phase from the lane's first sample at or after it was ready,
+ * so a lane started during the phase is not charged for its own start-up burst.
+ */
 export function summarizeLaneCpu(
   samples: readonly LaneCpuSample[],
   window: { start: number; end: number },
   heavyStartedAt: number,
+  readyAt: ReadonlyMap<string, number> = new Map(),
 ) {
   const byLane = new Map<string, LaneCpuSample[]>();
   for (const sample of samples) {
@@ -107,7 +122,11 @@ export function summarizeLaneCpu(
     if (lane) lane.push(sample);
     else byLane.set(sample.laneId, [sample]);
   }
-  function delta(samples: readonly LaneCpuSample[], start: number, end: number) {
+  function delta(
+    samples: readonly LaneCpuSample[],
+    start: number,
+    end: number,
+  ): LaneCpuPhase | null {
     const inside = samples.filter(({ at }) => at >= start && at < end);
     const first = inside[0];
     const last = inside.at(-1);
@@ -123,9 +142,16 @@ export function summarizeLaneCpu(
       meanCores: (last.usageUsec - first.usageUsec) / ((last.at - first.at) * 1_000),
     };
   }
-  return [...byLane].map(([laneId, lane]) => ({
-    laneId,
-    baseline: delta(lane, window.start, heavyStartedAt),
-    heavy: delta(lane, heavyStartedAt, window.end),
-  }));
+  return [...byLane].map(([laneId, lane]) => {
+    const ready = readyAt.get(laneId);
+    const heavy = delta(lane, heavyStartedAt, window.end);
+    return {
+      laneId,
+      readyAt: ready === undefined ? null : new Date(ready).toISOString(),
+      baseline: delta(lane, window.start, heavyStartedAt),
+      heavy,
+      heavyAfterReady:
+        ready === undefined || ready <= heavyStartedAt ? heavy : delta(lane, ready, window.end),
+    };
+  });
 }

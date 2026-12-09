@@ -285,6 +285,7 @@ interface IsolatedCutover {
   previous: ExtensionInstance;
   stop: AbortController;
   targets: WarmLaneTarget[];
+  withdrawnOrgs: Set<string>;
   cancelled: boolean;
   candidate?: ExtensionInstance;
 }
@@ -1235,6 +1236,9 @@ export class ExtensionHost {
           .catch((err: unknown) =>
             this.log.warn("isolated extension grant revalidation failed", { err }),
           );
+        void this.recheckCutoverOrgs().catch((err: unknown) =>
+          this.log.warn("isolated cutover organization revalidation failed", { err }),
+        );
         void this.revisionLeases
           .epochChanged()
           .then(() => this.fenceUnconfirmedCutovers())
@@ -3440,6 +3444,7 @@ export class ExtensionHost {
     const cutover: IsolatedCutover = {
       previous,
       targets,
+      withdrawnOrgs: new Set(),
       stop: new AbortController(),
       cancelled: false,
     };
@@ -3471,7 +3476,11 @@ export class ExtensionHost {
     ]);
     try {
       const eligible = await this.eligibleWarmTargets(next, cutover.targets, signal);
-      await lanes.prewarm(eligible, signal, "cutover");
+      await lanes.prewarm(
+        eligible.filter(({ orgId }) => orgId === undefined || !cutover.withdrawnOrgs.has(orgId)),
+        signal,
+        "cutover",
+      );
       if (!cutover.previous.confirmedForCutover() && !cutover.cancelled)
         this.stopUnsafeCutover(next.name);
       return timeout.signal.aborted && !cutover.stop.signal.aborted;
@@ -3603,8 +3612,11 @@ export class ExtensionHost {
 
   revokeIsolatedInvocations(scope: IsolatedRevocation): void {
     this.isolatedGrants.revoke(scope);
-    for (const plugin of this.isolatedCutovers.keys())
-      if (scope.plugin === undefined || scope.plugin === plugin) this.stopUnsafeCutover(plugin);
+    for (const [plugin, cutover] of this.isolatedCutovers) {
+      if (scope.plugin !== undefined && scope.plugin !== plugin) continue;
+      if (scope.orgId === undefined) this.stopUnsafeCutover(plugin);
+      else this.withdrawCutoverOrg(cutover, scope.orgId);
+    }
     for (const instance of this.registry.all()) {
       if (scope.plugin !== undefined && scope.plugin !== instance.name) continue;
       instance.fenceNetwork(scope.orgId);
@@ -3619,6 +3631,49 @@ export class ExtensionHost {
   fenceRevocation(plugin: string): Promise<void> {
     this.stopUnsafeCutover(plugin);
     return this.revisionLeases.fence(plugin);
+  }
+
+  private withdrawCutoverOrg(cutover: IsolatedCutover, orgId: string): void {
+    if (
+      !cutover.targets.some((target) => target.orgId === orgId) ||
+      cutover.withdrawnOrgs.has(orgId)
+    )
+      return;
+    cutover.withdrawnOrgs.add(orgId);
+    if (cutover.candidate) this.isolatedLanes.get(cutover.candidate)?.revokeOrg(orgId);
+  }
+
+  /** Staged lanes have no invocation lease yet, so check their org targets on epoch changes too. */
+  private async recheckCutoverOrgs(onlyOrg?: string): Promise<void> {
+    const epoch = this.grantEpoch.fresh();
+    if (epoch === undefined) return;
+    for (const [plugin, cutover] of this.isolatedCutovers) {
+      const checked = cutover.candidate ?? cutover.previous;
+      const check = this.isolatedWarmChecks.get(checked);
+      if (!check) continue;
+      for (const { orgId } of cutover.targets) {
+        if (
+          orgId === undefined ||
+          (onlyOrg !== undefined && onlyOrg !== orgId) ||
+          cutover.withdrawnOrgs.has(orgId) ||
+          cutover.stop.signal.aborted
+        )
+          continue;
+        const signal = AbortSignal.any([
+          cutover.stop.signal,
+          AbortSignal.timeout(STARTUP_LANE_WARMUP_MS),
+        ]);
+        const allowed = await untilAborted(check(orgId), signal).catch(() => undefined);
+        if (this.grantEpoch.fresh() !== epoch) return;
+        if (
+          allowed === false &&
+          !cutover.stop.signal.aborted &&
+          (this.isolatedCutovers.get(plugin) === cutover ||
+            (cutover.candidate === checked && this.registry.current(plugin) === checked))
+        )
+          this.revokeIsolatedInvocations({ plugin, orgId });
+      }
+    }
   }
 
   /** The revocation decisions this replica's leases computed for a plugin's instances. */
@@ -3638,7 +3693,10 @@ export class ExtensionHost {
   }
 
   refreshIsolatedOrgIntent(orgId?: string): Promise<void> {
-    return this.isolatedGrants.refreshOrgIntent(orgId);
+    return Promise.all([
+      this.isolatedGrants.refreshOrgIntent(orgId),
+      this.recheckCutoverOrgs(orgId),
+    ]).then(() => {});
   }
 
   revalidateIsolatedInvocations(): Promise<void> {
@@ -4053,7 +4111,12 @@ export class ExtensionHost {
           return this.isolatedGrants.issue(
             scope,
             async () => current() && (await checkGrant(orgId)) && current(),
-            () => lanes?.revokeOrg(orgId),
+            () => {
+              lanes?.revokeOrg(orgId);
+              const cutover = this.isolatedCutovers.get(name);
+              if (orgId !== undefined && cutover !== undefined && cutover.previous === active)
+                this.withdrawCutoverOrg(cutover, orgId);
+            },
             authority.signal,
           );
         };

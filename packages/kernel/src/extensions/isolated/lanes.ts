@@ -37,6 +37,7 @@ import {
 import { ISOLATED_CALL_TIMEOUT_MS, IsolatedLaneConfig, remainingCallMs } from "./lane-config.js";
 import {
   LaneGroup,
+  type LanePressure,
   type LaneReservationState,
   laneClassOf,
   laneSlots,
@@ -729,7 +730,13 @@ export class IsolatedLanes {
     let check: () => void = () => {};
     const ready = new Promise<boolean>((resolve) => {
       check = () => {
-        if (groups.some((group) => !this.warming.has(group))) resolve(false);
+        if (
+          groups.some((group) => {
+            const warm = this.warming.get(group);
+            return warm !== undefined && warm.signal !== stopped;
+          })
+        )
+          resolve(false);
         else if (groups.every((group) => this.readyLanes(group) >= group.stagingWarm))
           resolve(true);
       };
@@ -744,6 +751,7 @@ export class IsolatedLanes {
     } finally {
       this.warmWaiters.delete(check);
       for (const group of groups) {
+        if (this.warming.get(group)?.signal !== stopped) continue;
         this.warming.delete(group);
         this.checkingWarm.delete(group);
         group.stagingWarm = 0;
@@ -967,7 +975,6 @@ export class IsolatedLanes {
           .catch(() => {});
       release?.();
       if (serving) {
-        serving.calls[work]--;
         serving.lastUsed = ++this.sequence;
         if (this.callsOn(serving) === 0) {
           serving.idleSince = performance.now();
@@ -1068,7 +1075,7 @@ export class IsolatedLanes {
       work,
       policy: scope.orgAdmissionPolicy,
     };
-    const warm = group && this.availableSlot(group, work, true);
+    const warm = group && this.availableSlot(group, identity, true);
     if (group && warm && fair.size === 0 && !this.blocked(identity)) {
       const reservation = this.claim(group, warm, identity);
       this.schedule();
@@ -1076,6 +1083,8 @@ export class IsolatedLanes {
     }
     const limits = this.limits;
     if (fair.isFull(identity, limits) || (group?.waiting.length ?? 0) >= limits.maxQueuedPerLane) {
+      // Picking the warm lane above may have marked a burst that now never queues or reserves.
+      group?.forgetIfDrained(identity.principal);
       return Promise.reject(this.reject(labels, "queue_full"));
     }
     return this.enqueue(
@@ -1131,6 +1140,7 @@ export class IsolatedLanes {
         },
       };
       group.waiting.push(admission);
+      group.changeWaiting(request.principal, 1);
       admission.demand?.change(admission.work, 1, performance.now());
       // A warm arrival can run the next fair turn immediately. Older eligible
       // work still has its place, and a same-turn reservation needs no timer.
@@ -1148,6 +1158,7 @@ export class IsolatedLanes {
 
   private remove(group: ServingGroup, admission: Admission, admitted = false): void {
     if (!group.remove(admission)) return;
+    group.changeWaiting(admission.request.principal, -1);
     admission.demand?.change(admission.work, -1, performance.now());
     if (!admitted) admission.removeFair();
     admission.cleanup();
@@ -1222,7 +1233,7 @@ export class IsolatedLanes {
       }
       return false;
     }
-    let slot = this.availableSlot(group, admission.work, true);
+    let slot = this.availableSlot(group, admission.request, true);
     if (!slot) {
       const backoff = this.options.quota.backoffRemaining(this.options.revision);
       if (backoff > 0) {
@@ -1232,7 +1243,7 @@ export class IsolatedLanes {
       }
       // A pending lane can already reserve its slots. Only start a new one once those
       // slots are committed, even if the pending lane has taken a while to initialize.
-      slot = this.availableSlot(group, admission.work, false);
+      slot = this.availableSlot(group, admission.request, false);
       if (!slot && group.shouldGrow(this.limits, this.laneClass, performance.now())) {
         slot = this.startServing(group);
         if (!slot && this.options.quota.atCapacity("serving")) this.makeRoomFor(group);
@@ -1248,14 +1259,17 @@ export class IsolatedLanes {
 
   private availableSlot(
     group: ServingGroup,
-    work: WorkKind,
+    request: Pick<FairRequest, "work" | "principal">,
     ready: boolean,
   ): ServingLane | undefined {
-    const limit = laneSlots(this.limits, this.laneClass)[work];
-    for (const slot of group.slots) {
-      if (slot.ready === ready && !slot.closing && slot.calls[work] < limit) return slot;
-    }
-    return undefined;
+    return group.pickSlot(
+      request.work,
+      request.principal,
+      ready,
+      this.limits,
+      this.laneClass,
+      performance.now(),
+    );
   }
 
   private callsOn(slot: ServingLane): number {
@@ -1272,7 +1286,7 @@ export class IsolatedLanes {
     const releaseCall = quota.call(request.work, this.laneClass);
     const releaseFair = quota.admission.reserve(request);
     if (this.callsOn(slot) === 0) slot.busySince = performance.now();
-    slot.calls[request.work]++;
+    group.changeReservation(slot, request.work, request.principal, 1);
     this.startDemandHistory(group);
     // A revoked group may begin a new sample history before its old calls finish.
     const demand = group.demand;
@@ -1285,6 +1299,7 @@ export class IsolatedLanes {
         diagnostic: this.servingDiagnostic(slot, request),
       }),
       release: () => {
+        group.changeReservation(slot, request.work, request.principal, -1);
         demand?.change(request.work, -1, performance.now());
         releaseFair();
         releaseCall();
@@ -1332,12 +1347,13 @@ export class IsolatedLanes {
 
   private startServing(
     group: ServingGroup,
-    warmReason?: "prewarm" | "cutover",
+    warmReason?: "prewarm" | "cutover" | "pressure",
   ): ServingLane | undefined {
     const lease = this.options.quota.process("serving", this.laneClass);
     if (!lease) return;
     const stop = new AbortController();
     const end = AbortSignal.any([this.lifetime, stop.signal]);
+    let lastPressure: { sample: LanePressure; at: number } | undefined;
     const reason: LaneStartReason =
       warmReason ?? (group.crashedAt === undefined ? "demand" : "crash");
     group.crashedAt = undefined;
@@ -1347,6 +1363,11 @@ export class IsolatedLanes {
       {
         reason,
         role: "none",
+        onPressure: (sample, at) => {
+          if (!slot.ready || slot.closing) return;
+          lastPressure = { sample, at };
+          this.schedule();
+        },
         onUnexpectedExit: () => {
           group.crashedAt = performance.now();
         },
@@ -1356,6 +1377,7 @@ export class IsolatedLanes {
       () => this.retire(slot),
       () => {
         group.slots.delete(slot);
+        group.forgetSlot(slot);
         this.forgetEmptyGroup(group);
         this.schedule();
       },
@@ -1368,6 +1390,9 @@ export class IsolatedLanes {
       ready: false,
       closing: false,
       calls: { unary: 0, stream: 0 },
+      unaryByPrincipal: new Map(),
+      pressure: (now) =>
+        lastPressure && now - lastPressure.at <= 3_000 ? lastPressure.sample : undefined,
       idleSince: performance.now(),
       lastUsed: ++this.sequence,
     };
@@ -1420,6 +1445,14 @@ export class IsolatedLanes {
           group.crashedAt = undefined;
           this.forgetEmptyGroup(group);
         }
+      }
+      if (
+        !backingOff &&
+        !quota.atCapacity("serving") &&
+        group.shouldGrowForPressure(limits, this.laneClass, now)
+      ) {
+        this.startServing(group, "pressure");
+        next = Math.min(next, quota.nextStart("serving", now));
       }
       if (!backingOff && group.shouldGrow(limits, this.laneClass, now)) {
         if (group.waiting.length === 0) this.startServing(group);
@@ -1609,7 +1642,12 @@ export class IsolatedLanes {
   private async start(
     mode: InvocationMode | "registration",
     orgId: string | undefined,
-    measure: { reason: LaneStartReason; role: string; onUnexpectedExit?: () => void },
+    measure: {
+      reason: LaneStartReason;
+      role: string;
+      onUnexpectedExit?: () => void;
+      onPressure?: (pressure: LanePressure, receivedAt: number) => void;
+    },
     end: AbortSignal,
     admission: AbortSignal,
     retiring: () => void,
@@ -1821,7 +1859,7 @@ export class IsolatedLanes {
         return closing;
       };
       end.addEventListener("abort", tearDown, { once: true });
-      sandboxCheck = readSandboxCheck(sandbox.stderr);
+      sandboxCheck = readSandboxCheck(sandbox.stderr, measure.onPressure);
       void sandbox.exited.then(unexpectedExit, unexpectedExit);
       // Registration and setup use the standard receive envelope, like their kernel leases.
       const ingressClass = kind === "serving" ? this.laneClass : "standard";
