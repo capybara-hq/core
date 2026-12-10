@@ -1,14 +1,6 @@
 "use client";
 
-import {
-  Button,
-  FormSection,
-  ItemList,
-  type ItemListRow,
-  LinkButton,
-  Stack,
-  versionLabel,
-} from "@capybara-hq/design";
+import { type ProviderRow, versionLabel } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useState } from "react";
@@ -43,13 +35,19 @@ import { useModelServiceStatus } from "./model-service-status";
 const providesModels = (e: MarketplaceEntry): boolean =>
   e.permissions?.keys.some((k) => k.startsWith("provides:model-provider@")) ?? false;
 
-/** Installed model services and compatible marketplace candidates share one list. */
-export function AdminModelServices({
+/**
+ * The model services that do not serve yet, as provider rows after the registered providers in
+ * the one model services list (provider list design 2026-12-10, decision 2): installed services that are
+ * not registered (enable when the super admin disabled the extension, configure) and compatible
+ * marketplace candidates (not installed, install). It also holds the config Sheet a row's configure action opens and the
+ * notice of a failed enable or install.
+ */
+export function useAdminModelServices({
   extensions,
   providers,
   drainSeconds,
   orgId,
-  providerSetup,
+  registered,
 }: {
   /** The deployment's extensions (`adminExtensionsQuery`). */
   extensions: AdminExtension[];
@@ -57,11 +55,14 @@ export function AdminModelServices({
   drainSeconds: number;
   /** The super admin's current org, whose cached lists a config save changes. */
   orgId: string | null;
-  providerSetup?: {
-    registered: ReadonlySet<string>;
-    render(configure: (name: string) => void): ReactNode;
-  };
-}) {
+  /** The registered providers (drawn by the provider section itself). */
+  registered: ReadonlySet<string>;
+}): {
+  rows: ProviderRow[];
+  configure(name: string): void;
+  notice: ReactNode;
+  sheet: ReactNode;
+} {
   const t = useTranslations("models.admin");
   const providerStatus = useModelServiceStatus();
   const ts = useTranslations("admin.extensions.status");
@@ -130,18 +131,20 @@ export function AdminModelServices({
     }
   }
 
-  const deployed: ItemListRow[] = services
-    .filter((service) => !providerSetup?.registered.has(service.name))
+  const deployed: ProviderRow[] = services
+    .filter((service) => !registered.has(service.name))
     .map((p) => {
       const label = extensionLabel(p, lang);
       const provider = providersByPlugin.get(p.name);
-      const status: ItemListRow["status"] =
-        p.status === "enabled" && provider !== undefined
-          ? providerStatus(provider)
-          : {
-              label: ts(p.status),
-              ...(p.status !== "enabled" && p.status !== "disabled" ? { tone: "accent" } : {}),
-            };
+      const known =
+        p.status === "enabled" && provider !== undefined ? providerStatus(provider) : null;
+      const state: ProviderRow["state"] =
+        known !== null
+          ? {
+              label: known.label,
+              ...(known.tone === "default" || known.tone === undefined ? {} : { tone: known.tone }),
+            }
+          : { label: ts(p.status), ...(p.status === "enabled" ? {} : { tone: "warn" }) };
       // disabled on the deployment and not held off by another provider of a single-provider point
       const canEnable = p.desired?.state === "disabled" && p.enableBlocked === undefined;
       return {
@@ -149,90 +152,59 @@ export function AdminModelServices({
         mark: { text: label, image: p.icon ?? provider?.icon ?? null },
         title: label,
         href: `/admin/capabilities/models/${encodeURIComponent(p.name)}`,
-        meta: `${p.name} · ${versionLabel(p.version)}`,
-        status,
-        ...(p.configurable || canEnable
-          ? {
-              actions: (
-                <>
-                  {canEnable && (
-                    <Button
-                      density="dense"
-                      variant="secondary"
-                      loading={busy === p.name}
-                      disabled={busy !== undefined}
-                      aria-label={t("setup.enableLabel", { plugin: label })}
-                      onClick={() => void enableService(p.name)}
-                    >
-                      {t("setup.enable")}
-                    </Button>
-                  )}
-                  {p.configurable && (
-                    <Button
-                      density="dense"
-                      aria-label={t("setup.configureLabel", { plugin: label })}
-                      onClick={() => setOpen(p.name)}
-                    >
-                      {t("setup.configure")}
-                    </Button>
-                  )}
-                </>
-              ),
-            }
-          : {}),
+        meta: [p.name, versionLabel(p.version)],
+        state,
+        actions: [
+          ...(canEnable
+            ? [
+                {
+                  label: t("setup.enable"),
+                  ariaLabel: t("setup.enableLabel", { plugin: label }),
+                  loading: busy === p.name,
+                  disabled: busy !== undefined,
+                  onSelect: () => void enableService(p.name),
+                },
+              ]
+            : []),
+          ...(p.configurable
+            ? [
+                {
+                  label: t("setup.configure"),
+                  ariaLabel: t("setup.configureLabel", { plugin: label }),
+                  onSelect: () => setOpen(p.name),
+                },
+              ]
+            : []),
+        ],
       };
     });
-  const installable: ItemListRow[] = candidates.map((e) => {
+  const installable: ProviderRow[] = candidates.map((e) => {
     const label = displayNameOf(e, lang);
     return {
       id: `market:${e.sourceId}/${e.name}`,
       mark: { text: label, image: e.icon ?? null },
       title: label,
-      meta: e.version === null ? e.name : `${e.name} · ${versionLabel(e.version)}`,
-      status: { label: t("setup.notInstalled") },
-      actions: (
-        <Button
-          density="dense"
-          variant="secondary"
-          loading={busy === e.name}
-          disabled={busy !== undefined}
-          aria-label={t("setup.installLabel", { plugin: label })}
-          onClick={() => void install(e)}
-        >
-          {t("setup.install")}
-        </Button>
-      ),
+      meta: e.version === null ? [e.name] : [e.name, versionLabel(e.version)],
+      state: { label: t("setup.notInstalled") },
+      actions: [
+        {
+          label: t("setup.install"),
+          ariaLabel: t("setup.installLabel", { plugin: label }),
+          loading: busy === e.name,
+          disabled: busy !== undefined,
+          onSelect: () => void install(e),
+        },
+      ],
     };
   });
   const current = open === null ? undefined : services.find((p) => p.name === open);
-  return (
-    <Stack gap={16}>
-      {providerSetup?.render(setOpen)}
-      {notice !== undefined && <FormError message={notice.message} extra={notice.extra} />}
-      {(providerSetup === undefined || deployed.length + installable.length > 0) && (
-        <FormSection
-          id="services"
-          layout="stacked"
-          title={t("setup.title")}
-          description={t("setup.description")}
-          flush
-        >
-          <ItemList
-            label={t("setup.title")}
-            inset="flush"
-            rows={[...deployed, ...installable]}
-            empty={{
-              text: t("noProviders"),
-              action: (
-                <LinkButton href="/admin/marketplace" variant="primary">
-                  {t("toMarket")}
-                </LinkButton>
-              ),
-            }}
-          />
-        </FormSection>
-      )}
-      {current !== undefined && (
+  return {
+    rows: [...deployed, ...installable],
+    configure: setOpen,
+    notice:
+      notice === undefined ? null : <FormError message={notice.message} extra={notice.extra} />,
+    sheet:
+      current === undefined ? null : (
         <ModelServiceSheet
           key={current.name}
           plugin={current}
@@ -240,7 +212,6 @@ export function AdminModelServices({
           orgId={orgId}
           onClose={() => setOpen(null)}
         />
-      )}
-    </Stack>
-  );
+      ),
+  };
 }

@@ -997,7 +997,9 @@ describe("/admin/capabilities/models: model services", () => {
     expect(await within(sheet).findByRole("textbox", { name: /Base URL/ })).toBeTruthy();
     await user.keyboard("{Escape}");
 
-    const openaiRow = within(list).getByText("openai").closest("li") as HTMLElement;
+    const openaiRow = [...list.querySelectorAll("li")].find(
+      (li) => li.querySelector(".cb-item-list-title")?.textContent === "openai",
+    ) as HTMLElement;
     expect(within(openaiRow).getByText(en.models.admin.setup.notInstalled)).toBeTruthy();
     await user.click(
       within(openaiRow).getByRole("button", {

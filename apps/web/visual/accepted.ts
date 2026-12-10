@@ -161,6 +161,10 @@ export const ACCEPTED: string[] = [
   // reference PNGs and the side-by-side review wait for the reference-update and visual-update
   // workflows
   "item-list",
+  // the providers of a capability page (provider list design 2026-12-10, spec §6.33a): the item
+  // list's flush plain row in a fixed slot order; blocks and size table in place, the reference
+  // PNGs wait for the reference-update workflow
+  "provider-list",
   // the new state `divided` (the regions of an extension's Sheet, light polish 2026-11-07): the
   // reference PNGs and the side-by-side review wait for the reference-update and visual-update
   // workflows

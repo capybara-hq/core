@@ -1,4 +1,5 @@
-import { cleanup, screen } from "@testing-library/react";
+import { findMixedSections, findNestedBoxes } from "@capybara-hq/design/reference";
+import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -116,6 +117,27 @@ describe("org Web Tools default providers", () => {
       ]);
     },
   );
+
+  it("lists the providers in one provider list without a switch, 默认 and 当前生效 as meta", async () => {
+    stubApi(
+      routesFor([
+        searchPoint({ default: "fake-web", effective: "fake-web", effectiveSource: "org_default" }),
+      ]),
+    );
+    const { container } = await renderRouteWithCache(WEB_TOOLS, lastStubRoutes(), {
+      locale: "en",
+    });
+    const m = en.orgCapability.webTools;
+    const list = screen.getByRole("list", { name: m.providers });
+    const rows = within(list).getAllByRole("listitem");
+    expect(
+      rows.map((row) => row.querySelector('[data-part="provider-meta"]')?.textContent),
+    ).toEqual([`${m.defaultMark} · ${m.effectiveMark}`, undefined]);
+    expect(within(list).queryByRole("switch")).toBeNull();
+    expect(within(list).getByRole("link", { name: "fake-web-2" })).toBeTruthy();
+    expect(findMixedSections(container)).toEqual([]);
+    expect(findNestedBoxes(container)).toEqual([]);
+  });
 
   it("explains an ineligible stored default without offering it as a choice", async () => {
     const m = en.orgCapability.webTools;

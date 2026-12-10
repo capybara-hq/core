@@ -755,7 +755,9 @@ describe("one box is enough (acceptance item AB)", () => {
     ).toBeNull();
     const href = within(list).getByRole("link", { name: "alpha" }).getAttribute("href");
     expect(href).toBe("/admin/capabilities/models/alpha");
-    expect(within(rows[0] as HTMLElement).getByText("alpha · v1.0.0")).toBeTruthy();
+    expect((rows[0] as HTMLElement).querySelector('[data-part="provider-meta"]')?.textContent).toBe(
+      "alpha · v1.0.0",
+    );
     expect(document.querySelector('[data-columns="list-detail"]')).toBeNull();
 
     await navigate(href as string);

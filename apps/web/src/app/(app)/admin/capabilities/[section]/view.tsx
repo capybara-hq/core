@@ -1,19 +1,24 @@
 "use client";
 
 import {
-  Button,
   Callout,
+  Field,
   FormSection,
   KeyValue,
   type PageHeaderProps,
+  type ProviderMetaPart,
+  Select,
   SettingsPage,
-  Skeleton,
-  Stack,
   Text,
   useToast,
 } from "@capybara-hq/design";
+import { useQueries } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import type { ReactNode } from "react";
+import {
+  ProviderReadState,
+  ProviderSection,
+} from "../../../../../components/capabilities/ProviderSection";
 import { LoginMethodsSection } from "../../../../../components/LoginMethodsSection";
 import { NoAccess } from "../../../../../components/NoAccess";
 import { DirectoryOrgsSection } from "../../../../../components/plugins/DirectoryOrgs";
@@ -42,7 +47,6 @@ import { useUrlTab } from "../../../../../lib/url-tab";
 import { useErrorMessage } from "../../../../../lib/use-error-message";
 import { type PlatformSection, useCapabilityFrame } from "../CapabilityFrame";
 import PlatformHubView from "../models/view";
-import { ProvidersSection } from "../ProviderControls";
 
 export function PlatformProvidersView({ section }: { section: PlatformProviderSection }) {
   const gate = useAdmin();
@@ -62,26 +66,78 @@ export function PlatformProviderContents({
   section: PlatformProviderSection | "push";
   me: Me;
 }) {
+  const t = useTranslations("platformCapability");
+  const common = useTranslations("common");
+  const channel = useTranslations("extensionCapability.channel");
   const point = section === "push" ? "push-provider" : PLATFORM_PROVIDER_POINTS[section];
   const providers = usePageQuery(platformCapabilityQuery(point));
   const extensions = usePageQuery(adminExtensionsQuery());
   const locale = labelLocale(useLocale());
   const orgForMembers = canReadOrgSurface(me, me.currentOrgId, "admin") ? me.currentOrgId : null;
+  // A channel provider's meta is its connection summary (one read per provider).
+  const channelNames =
+    section === "channels" && providers.kind === "ready"
+      ? providers.data.providers.map(({ extension }) => extension)
+      : [];
+  const summaries = useQueries({ queries: channelNames.map((name) => channelSummaryQuery(name)) });
   if (providers.kind !== "ready" || extensions.kind !== "ready")
     return <ProviderReadState reads={[providers, extensions]} />;
   const extensionOf = new Map(
     extensions.data.extensions.map((extension) => [extension.name, extension]),
   );
+  const summaryOf = new Map(channelNames.map((name, i) => [name, summaries[i]]));
+  const failed = [...summaryOf.values()].filter((read) => read?.isError === true);
+  const meta =
+    section === "devices"
+      ? (
+          provider: { enabled: boolean },
+          ctx: { version: ProviderMetaPart[]; problem: ProviderMetaPart[] },
+        ): ProviderMetaPart[] => [
+          ...ctx.version,
+          t(provider.enabled ? "devices.selectable" : "devices.notSelectable"),
+          ...ctx.problem,
+        ]
+      : section === "channels"
+        ? (
+            provider: { extension: string },
+            ctx: { version: ProviderMetaPart[]; problem: ProviderMetaPart[] },
+          ): ProviderMetaPart[] => {
+            const read = summaryOf.get(provider.extension);
+            const summary: ProviderMetaPart[] =
+              read?.data !== undefined
+                ? [
+                    channel("connectionsValue", {
+                      connections: read.data.connections,
+                      orgs: read.data.orgs,
+                    }),
+                  ]
+                : read?.isError === true
+                  ? [{ text: channel("loadFailed"), tone: "fail" }]
+                  : [];
+            return [...ctx.version, ...summary, ...ctx.problem];
+          }
+        : undefined;
   return (
     <>
-      <ProvidersSection
+      {failed.length > 0 && (
+        <Callout
+          tone="fail"
+          action={{
+            label: common("retry"),
+            onSelect: () => {
+              for (const read of failed) void read?.refetch();
+            },
+          }}
+        >
+          {channel("loadFailed")}
+        </Callout>
+      )}
+      <ProviderSection
         point={point}
         providers={providers.data.providers}
         extensions={extensions.data.extensions}
         orgId={me.currentOrgId}
-        {...(section === "channels"
-          ? { details: (provider) => <ChannelConnections name={provider.extension} /> }
-          : {})}
+        {...(meta === undefined ? {} : { meta })}
       />
       {section === "directory" &&
         providers.data.providers.map((provider) => (
@@ -123,50 +179,6 @@ function SectionFrame({
     <SettingsPage {...frame} header={header}>
       {children}
     </SettingsPage>
-  );
-}
-
-function ProviderReadState({ reads }: { reads: readonly { kind: string; retry?: () => void }[] }) {
-  const t = useTranslations("platformCapability");
-  const common = useTranslations("common");
-  const problem = reads.find((read) => read.kind === "error" || read.kind === "notFound");
-  return problem === undefined ? (
-    <FormSection
-      id="providers"
-      title={t("providers")}
-      loading={{ items: [{ lines: 2 }, { lines: 2 }] }}
-    />
-  ) : (
-    <FormSection id="providers" title={t("providers")}>
-      <Callout
-        tone="fail"
-        {...(problem.retry === undefined
-          ? {}
-          : { action: { label: common("retry"), onSelect: problem.retry } })}
-      >
-        {t("loadFailed")}
-      </Callout>
-    </FormSection>
-  );
-}
-
-function ChannelConnections({ name }: { name: string }) {
-  const t = useTranslations("extensionCapability.channel");
-  const common = useTranslations("common");
-  const read = usePageQuery(channelSummaryQuery(name));
-  if (read.kind === "notFound") return null;
-  if (read.kind === "error") {
-    return (
-      <Callout tone="fail" action={{ label: common("retry"), onSelect: read.retry }}>
-        {t("loadFailed")}
-      </Callout>
-    );
-  }
-  if (read.kind === "loading") return <Skeleton rows={1} />;
-  return (
-    <Text variant="small" tone="muted">
-      {t("connectionsValue", { connections: read.data.connections, orgs: read.data.orgs })}
-    </Text>
   );
 }
 
@@ -223,15 +235,33 @@ function WebProviders({ point, orgId }: { point: PlatformWebPoint; orgId: string
     onError: (error) => toast.error(errorMessage(error)),
   });
   if (providers.kind !== "ready" || extensions.kind !== "ready" || allDefaults.kind !== "ready") {
-    return <ProviderReadState reads={[providers, extensions, allDefaults]} />;
+    const reads = [providers, extensions, allDefaults];
+    return reads.some((read) => read.kind === "error" || read.kind === "notFound") ? (
+      <ProviderReadState reads={reads} />
+    ) : (
+      <>
+        <FormSection
+          id="default-provider"
+          title={t("web.defaultTitle")}
+          loading={{ fields: [{ control: "select" }] }}
+        />
+        <ProviderReadState reads={reads} />
+      </>
+    );
   }
   const defaults = allDefaults.data.points.find((entry) => entry.point === point);
   const saved = defaults?.default ?? null;
   const effective = defaults?.effective ?? null;
-  const candidates = new Set(defaults?.candidates ?? []);
+  const candidates = defaults?.candidates ?? [];
+  const labelOf = (name: string) =>
+    extensionLabel(
+      extensions.data.extensions.find((extension) => extension.name === name) ?? { name },
+      locale,
+    );
+  const unavailable = saved !== null && !candidates.includes(saved);
   return (
     <>
-      {saved !== null && !candidates.has(saved) && (
+      {unavailable && (
         <Callout
           tone="warn"
           action={{
@@ -241,55 +271,44 @@ function WebProviders({ point, orgId }: { point: PlatformWebPoint; orgId: string
             },
           }}
         >
-          {t("web.unavailableDefault", {
-            name: extensionLabel(
-              extensions.data.extensions.find(({ name }) => name === saved) ?? { name: saved },
-              locale,
-            ),
-          })}
+          {t("web.unavailableDefault", { name: labelOf(saved) })}
         </Callout>
       )}
-      <ProvidersSection
+      <FormSection id="default-provider" title={t("web.defaultTitle")}>
+        <Text variant="prose" tone="muted">
+          {effective === null
+            ? t("web.noEffective")
+            : t(effective === saved ? "web.effectivePlatform" : "web.effectiveOnly", {
+                name: labelOf(effective),
+              })}
+        </Text>
+        <Field label={t("web.defaultTitle")}>
+          <Select
+            value={saved !== null && !unavailable ? saved : ""}
+            disabled={save.isPending}
+            options={[
+              { value: "", label: t("web.noDefault") },
+              ...candidates.map((name) => ({ value: name, label: labelOf(name) })),
+            ]}
+            onChange={(event) => {
+              const name = event.target.value;
+              if (name === "") save.mutate(null);
+              else if (candidates.includes(name)) save.mutate(name);
+            }}
+          />
+        </Field>
+      </FormSection>
+      <ProviderSection
         point={point}
         providers={providers.data.providers}
         extensions={extensions.data.extensions}
         orgId={orgId}
         disabled={save.isPending}
-        details={(provider, name) =>
-          // the state and its action share one line, the button at its own width (#1725)
-          saved === provider.extension && candidates.has(provider.extension) ? (
-            <Stack direction="row" gap={8} align="center">
-              <Text variant="small" tone="muted">
-                {t("web.default")}
-              </Text>
-              <Button
-                variant="ghost"
-                density="dense"
-                disabled={save.isPending}
-                onClick={() => save.mutate(null)}
-              >
-                {t("web.clearDefault")}
-              </Button>
-            </Stack>
-          ) : provider.effective && candidates.has(provider.extension) ? (
-            <Stack direction="row" gap={8} align="center">
-              {effective === provider.extension && (
-                <Text variant="small" tone="muted">
-                  {t("web.effective")}
-                </Text>
-              )}
-              <Button
-                variant="ghost"
-                density="dense"
-                disabled={save.isPending}
-                aria-label={t("web.setDefaultLabel", { name })}
-                onClick={() => save.mutate(provider.extension)}
-              >
-                {t("web.setDefault")}
-              </Button>
-            </Stack>
-          ) : null
-        }
+        meta={(provider, ctx) => [
+          ...(saved === provider.extension && !unavailable ? [t("web.default")] : []),
+          ...(effective === provider.extension ? [t("web.effective")] : []),
+          ...ctx.problem,
+        ]}
       />
     </>
   );

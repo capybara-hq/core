@@ -1,17 +1,7 @@
 "use client";
 
-import {
-  Callout,
-  DetailPage,
-  FormSection,
-  ItemList,
-  ItemListItem,
-  KeyValue,
-  LinkButton,
-  StatusMark,
-} from "@capybara-hq/design";
+import { Callout, DetailPage, FormSection, ProviderList } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
-import { ExtensionStatusMark } from "../../../../components/AdminExtensionParts";
 import { NoAccess } from "../../../../components/NoAccess";
 import { usePagePath } from "../../../../components/shell/path";
 import { extensionLabel, labelLocale } from "../../../../lib/extension-label";
@@ -31,6 +21,7 @@ function PlatformStorageRead() {
   const t = useTranslations("platformCapability");
   const entry = useTranslations("capabilityEntry");
   const common = useTranslations("common");
+  const status = useTranslations("admin.extensions.status");
   const locale = labelLocale(useLocale());
   const path = usePagePath("admin", { label: entry("storage") });
   const read = usePageQuery(platformStorageQuery());
@@ -39,7 +30,7 @@ function PlatformStorageRead() {
   if (read.kind === "loading")
     return (
       <DetailPage header={header}>
-        <FormSection id="store" title={t("providers")} loading={{ items: [{ lines: 2 }] }} />
+        <FormSection id="store" title={t("providers")} loading={{ providers: 1 }} />
       </DetailPage>
     );
   if (read.kind !== "ready") {
@@ -68,37 +59,45 @@ function PlatformStorageRead() {
       ? extensions.data.extensions.find((row) => row.name === extension)
       : undefined;
   const name = extensionLabel(state ?? { name: extension }, locale);
+  const enabled = state?.status === "enabled";
+  // One row of facts (provider list design 2026-12-10 §3.5): the extension's state, the
+  // registration on the answering replica, the backend's connectivity; no switch (the active
+  // store has no free toggle).
   return (
     <DetailPage header={header}>
-      <FormSection id="store" title={t("providers")}>
-        <ItemList label={t("providers")}>
-          <ItemListItem
-            title={name}
-            mark={{ text: name, image: state?.icon ?? null }}
-            href={configurationHref}
-            marks={<StatusMark status="success" label={t("storage.registered")} />}
-            actions={
-              <LinkButton density="dense" href={configurationHref}>
-                {t("storage.configuration")}
-              </LinkButton>
-            }
-          >
-            <KeyValue
-              rows={[
-                {
-                  k: t("storage.extensionState"),
-                  v:
-                    state === undefined ? (
-                      t("storage.stateUnknown")
-                    ) : (
-                      <ExtensionStatusMark status={state.status} />
-                    ),
-                },
-                { k: t("storage.backend"), v: t("storage.backendUnchecked") },
-              ]}
-            />
-          </ItemListItem>
-        </ItemList>
+      <FormSection id="store" title={t("providers")} flush>
+        <ProviderList
+          label={t("providers")}
+          rows={[
+            {
+              id: extension,
+              mark: { text: name, image: state?.icon ?? null },
+              title: name,
+              href: configurationHref,
+              meta: [
+                state === undefined
+                  ? t("storage.extensionUnknown")
+                  : enabled
+                    ? t("storage.extensionEnabled")
+                    : {
+                        text: t("storage.extensionStatus", { status: status(state.status) }),
+                        tone: "warn",
+                      },
+                t("storage.registered"),
+                t("storage.backendUnchecked"),
+              ],
+              // the extension's state not known (its read failed): no state word to claim
+              ...(state === undefined
+                ? {}
+                : {
+                    state: enabled
+                      ? { label: t("available") }
+                      : { label: t("unavailable"), tone: "warn" as const },
+                  }),
+              actions: [{ label: t("storage.configuration"), href: configurationHref }],
+            },
+          ]}
+        />
       </FormSection>
     </DetailPage>
   );

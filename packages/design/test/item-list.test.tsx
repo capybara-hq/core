@@ -453,3 +453,17 @@ describe("ItemList with more pages", () => {
     expect(rows[0]?.matches(".cb-item-list-row:has(+ .cb-list-end)")).toBe(false);
   });
 });
+
+describe("ItemList item row height (#1771)", () => {
+  const rules = parseCss(
+    readFileSync(resolve(import.meta.dirname, "../src/styles/templates.css"), "utf8"),
+  );
+  it("an item row drops the plain row's row.roomy minimum: its padding and head define it", () => {
+    const plain = rules.find((r) => r.at === null && r.selector === ".cb-item-list-row")?.decls;
+    const item = rules.find(
+      (r) => r.at === null && r.selector === '.cb-item-list-row[data-shape="item"]',
+    )?.decls;
+    expect(plain?.["min-height"]).toBe("var(--cb-row-roomy)");
+    expect(item?.["min-height"]).toBe("0");
+  });
+});

@@ -39,6 +39,8 @@
       "onlyCandidate": "当前使用唯一可用的提供方 {name}。",
       "providers": "提供方",
       "empty": "此网页工具暂无可用的提供方。",
+      "defaultMark": "默认",
+      "effectiveMark": "当前生效",
       "extensions": "打开扩展"
     },
     "context": {
@@ -93,11 +95,17 @@
   },
   "platformCapability": {
     "modelDetails": "模型与价格",
+    "modelDetailsLabel": "{name} 的模型与价格",
     "providers": "提供方",
     "providerToggle": "允许 {name}",
     "available": "可用",
-    "paused": "已暂停",
     "unavailable": "不可用",
+    "needsConfig": "待配置",
+    "extensionStopped": "扩展已停止",
+    "devices": {
+      "selectable": "新建设备时可选",
+      "notSelectable": "新建设备时不可选"
+    },
     "empty": "当前没有扩展提供此能力。",
     "loadFailed": "无法加载提供方状态。",
     "builtinLogin": "内置登录方式",
@@ -121,18 +129,21 @@
       "fetch": "网页读取",
       "clearDefault": "清除默认项",
       "unavailableDefault": "已保存的平台默认项 {name} 当前不可用。提供方恢复可用后将重新生效。",
-      "default": "平台默认",
+      "default": "默认",
       "effective": "当前生效",
-      "setDefaultLabel": "将 {name} 设为默认",
-      "setDefault": "设为默认"
+      "defaultTitle": "默认提供方",
+      "noDefault": "不设默认（仅一个可用时自动使用）",
+      "noEffective": "当前没有生效的提供方。",
+      "effectivePlatform": "当前生效：{name}（平台默认）",
+      "effectiveOnly": "当前生效：{name}（唯一可用）"
     },
     "storage": {
       "unregistered": "响应请求的副本未注册对象存储提供方。",
       "registered": "已在响应请求的副本上注册",
       "configuration": "打开配置",
-      "extensionState": "扩展状态",
-      "stateUnknown": "未知",
-      "backend": "存储后端",
+      "extensionEnabled": "扩展已启用",
+      "extensionStatus": "扩展状态：{status}",
+      "extensionUnknown": "扩展状态未知",
       "backendUnchecked": "尚未检查连通性"
     },
     "market": {
@@ -4580,7 +4591,8 @@
       "platformPaused": "已被平台停用",
       "modelCount": "{count, number} 个模型",
       "orgConfigured": "组织各自配置",
-      "connectionFailed": "连接失败"
+      "connectionFailed": "连接失败",
+      "listFailed": "无法列出模型"
     },
     "admin": {
       "title": "模型",
@@ -7209,14 +7221,27 @@
   "filePreviewers": {
     "none": "暂无可用的文件预览器。",
     "title": "文件预览",
-    "description": "在会话里预览文件的扩展，按此顺序选用。使用者可以在文件面板里切换预览方式。",
+    "formats": "文件格式",
+    "description": "每种格式由哪个扩展预览。关闭后该格式改用内置预览或只提供下载。同一格式有多个预览方式时，可以决定先用哪个。",
     "enableLabel": "启用 {name}",
     "moveUp": "上移 {name}",
     "moveDown": "下移 {name}",
     "source": "来自 {plugin}",
-    "descriptionReadonly": "在会话里预览文件的扩展，按此顺序选用。只有组织管理员可以修改。",
-    "on": "已启用",
-    "off": "已关闭"
+    "descriptionReadonly": "每种格式由哪个扩展预览。只有组织管理员可以修改。",
+    "on": "已开启",
+    "off": "已关闭",
+    "formatsMore": "{list} 等 {count} 种",
+    "offBuiltin": "关闭后使用内置预览",
+    "offDownload": "关闭后只能下载",
+    "ways": "{count} 种预览方式",
+    "preferred": "首选：{plugin}",
+    "reorder": "调整顺序",
+    "reorderLabel": "调整 {name} 的顺序",
+    "viewOrder": "查看顺序",
+    "viewOrderLabel": "查看 {name} 的顺序",
+    "orderTitle": "{name} 的预览顺序",
+    "afterBuiltin": "之后：内置预览",
+    "orderHint": "未开启的会跳过；都不可用时只提供下载。"
   },
   "subagents": {
     "open": "打开",

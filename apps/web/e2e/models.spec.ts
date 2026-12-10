@@ -52,14 +52,24 @@ const chatTable = (page: import("@playwright/test").Page) =>
 const evalRow = (page: import("@playwright/test").Page) =>
   page.getByRole("region", { name: "评测评委", exact: true });
 
+/** The admin model services: one provider list named by the tab's section title. */
 const platformProviders = (page: Page) =>
-  page.getByRole("list", { name: zh.platformCapability.providers });
+  page.getByRole("list", { name: M.admin.setup.title, exact: true });
 
+/** model-fake's "models and prices" action on its provider row (wide: a dense link). */
 const modelDetailsLink = (page: Page) =>
-  platformProviders(page)
-    .getByRole("listitem")
-    .filter({ has: page.getByRole("link", { name: MODEL_FAKE, exact: true }) })
-    .getByRole("link", { name: zh.platformCapability.modelDetails, exact: true });
+  platformProviders(page).getByRole("link", {
+    name: fill(zh.platformCapability.modelDetailsLabel, { name: MODEL_FAKE }),
+    exact: true,
+  });
+
+/** On compact the row's actions fold into its row menu, which opens an action sheet. */
+const compactModelDetailsLink = async (page: Page) => {
+  await platformProviders(page)
+    .getByRole("button", { name: `行操作：${MODEL_FAKE}`, exact: true })
+    .click();
+  return page.getByRole("link", { name: zh.platformCapability.modelDetails, exact: true });
+};
 
 test("admin model pricing and eval defaults carry into organization settings", async ({ page }) => {
   await signIn(page);
@@ -145,7 +155,8 @@ test("the compact model list opens the provider detail and missing providers sho
   await hydrated(page);
 
   const list = platformProviders(page);
-  const provider = modelDetailsLink(page);
+  await expect(list).toBeVisible();
+  const provider = await compactModelDetailsLink(page);
   await expect(provider).toBeVisible();
   await provider.click();
   await expect(page).toHaveURL(new RegExp(`${ADMIN_MODELS}$`));

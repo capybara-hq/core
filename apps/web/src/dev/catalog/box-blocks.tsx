@@ -16,6 +16,9 @@ import {
   ItemList,
   ItemListItem,
   KeyValue,
+  LoadingProviderList,
+  ProviderList,
+  type ProviderRow,
   Select,
   Stack,
   Subsection,
@@ -96,6 +99,15 @@ function itemListBlocks(): ReactNode {
           </ItemList>
         </FormSection>
       </RefBlock>
+      {/* One-line item rows (a title line and its actions): as much space under the head as
+          above it, the row's padding alone (#1771). */}
+      <RefBlock id="item-list-one-line" width={560} pad>
+        <Card title="快捷操作">
+          <ItemList label="快捷操作">
+            <ItemListItem title="总结本周" actions={<Button density="dense">编辑</Button>} />
+          </ItemList>
+        </Card>
+      </RefBlock>
       {/* A permission review inside a box: rows, a warn line, the code borderless. */}
       <RefBlock id="item-list-review" width={720} pad>
         <Card title="crm 1.2.0">
@@ -122,6 +134,86 @@ function itemListBlocks(): ReactNode {
             </ItemListItem>
           </ItemList>
         </Card>
+      </RefBlock>
+    </>
+  );
+}
+
+// The provider list (spec §6.33a): the same ids (and boxes) as the provider-list blocks in
+// docs/design/reference/src/item-list.html.
+const PROVIDERS: ProviderRow[] = [
+  {
+    id: "anthropic",
+    mark: { text: "Anthropic" },
+    title: "Anthropic",
+    href: "#p",
+    meta: ["8 个模型"],
+    actions: [
+      { label: "模型与价格", href: "#models" },
+      { label: "配置", ariaLabel: "配置 Anthropic", onSelect: noop },
+    ],
+    toggle: { checked: true, label: "启用 Anthropic", onChange: noop },
+  },
+  {
+    id: "deepseek",
+    mark: { text: "DeepSeek" },
+    title: "DeepSeek",
+    href: "#p",
+    meta: ["组织各自配置"],
+    actions: [
+      { label: "模型与价格", href: "#models" },
+      { label: "配置", ariaLabel: "配置 DeepSeek", onSelect: noop },
+    ],
+    toggle: { checked: true, label: "启用 DeepSeek", onChange: noop },
+  },
+  {
+    id: "openai",
+    mark: { text: "OpenAI" },
+    title: "OpenAI",
+    href: "#p",
+    meta: ["无法列出模型"],
+    state: { label: "连接失败", tone: "fail" },
+    actions: [
+      { label: "模型与价格", href: "#models" },
+      { label: "配置", ariaLabel: "配置 OpenAI", onSelect: noop },
+    ],
+    toggle: { checked: true, label: "启用 OpenAI", onChange: noop },
+  },
+  {
+    id: "bailian",
+    mark: { text: "百炼" },
+    title: "百炼",
+    href: "#p",
+    meta: ["bailian · v0.2.0"],
+    state: { label: "未安装" },
+    actions: [{ label: "安装", ariaLabel: "安装 百炼", onSelect: noop }],
+  },
+];
+
+function providerListBlocks(): ReactNode {
+  return (
+    <>
+      <RefBlock id="provider-list-providers" width={960} pad>
+        <FormSection id="providers" title="模型服务" layout="stacked" flush>
+          <ProviderList label="模型服务" rows={PROVIDERS} />
+        </FormSection>
+      </RefBlock>
+      <RefBlock id="provider-list-providers-loading" width={960} pad>
+        <FormSection id="providers-loading" title="模型服务" layout="stacked" flush>
+          <LoadingProviderList rows={3} />
+        </FormSection>
+      </RefBlock>
+      <RefBlock id="provider-list-compact-providers" width={390} pad>
+        <FormSection id="providers-compact" title="模型服务" layout="stacked" flush>
+          <ProviderList
+            label="模型服务"
+            rows={[
+              PROVIDERS[2] as ProviderRow,
+              PROVIDERS[1] as ProviderRow,
+              PROVIDERS[3] as ProviderRow,
+            ]}
+          />
+        </FormSection>
       </RefBlock>
     </>
   );
@@ -553,6 +645,7 @@ export const BOX_BLOCKS = {
   "check-list": checkListBlocks,
   "impact-preview": impactPreviewBlocks,
   "item-list": itemListBlocks,
+  "provider-list": providerListBlocks,
   subsection: subsectionBlocks,
   "tool-policy-list": toolPolicyListBlocks,
 } as const;

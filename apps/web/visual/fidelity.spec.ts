@@ -159,3 +159,26 @@ for (const theme of THEMES) {
     expect("error" in got ? got.error : got.actual).toBe("want" in got ? got.want : "");
   });
 }
+
+// A one-line item row (spec §6.33: a title line and its actions, nothing under it) is as tall as
+// its padding and its head: the plain row's row.roomy minimum once added space under the head only
+// (#1771), so its space above and below the head are compared here.
+for (const theme of THEMES) {
+  test(`item-list one-line row: equal space above and below its head (${theme})`, async ({
+    page,
+  }) => {
+    await openReference(page, "item-list", theme, ORIGIN);
+    const got = await page.evaluate(() => {
+      const row = document.querySelector(
+        '[data-ref-block="item-list-one-line"] [data-part="item-list-row"]',
+      );
+      const head = row?.querySelector('[data-part="item-list-head"]');
+      if (!row || !head) return { error: "no item-list-one-line row or head" };
+      const r = row.getBoundingClientRect();
+      const h = head.getBoundingClientRect();
+      return { above: h.top - r.top, below: r.bottom - h.bottom };
+    });
+    if ("error" in got) throw new Error(got.error);
+    expect(Math.abs(got.above - got.below)).toBeLessThanOrEqual(1);
+  });
+}

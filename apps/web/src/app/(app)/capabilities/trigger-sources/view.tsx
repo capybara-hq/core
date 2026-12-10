@@ -3,12 +3,9 @@
 import {
   EmptyState,
   FormSection,
-  ItemList,
-  ItemListItem,
   LinkButton,
+  ProviderList,
   SettingsPage,
-  Switch,
-  Text,
   useToast,
 } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
@@ -34,6 +31,7 @@ export default function TriggerSourcesView() {
 
 function TriggerSources({ orgId }: { orgId: string }) {
   const t = useTranslations("orgCapability.triggers");
+  const platform = useTranslations("platformCapability");
   const locale = labelLocale(useLocale());
   const toast = useToast();
   const errorMessage = useErrorMessage();
@@ -55,7 +53,7 @@ function TriggerSources({ orgId }: { orgId: string }) {
       header={{ path: frame.path, title: frame.title, description: t("description") }}
     >
       {read.kind === "loading" ? (
-        <FormSection id="trigger-sources" title={t("title")} loading={{ items: [{ lines: 2 }] }} />
+        <FormSection id="trigger-sources" title={t("title")} loading={{ providers: 2 }} />
       ) : settings === null || settings.items.length === 0 ? (
         <EmptyState
           text={t("empty")}
@@ -63,36 +61,36 @@ function TriggerSources({ orgId }: { orgId: string }) {
         />
       ) : (
         <FormSection id="trigger-sources" title={t("title")} flush>
-          <ItemList label={t("title")} inset="flush">
-            {settings.items.map((item) => (
-              <ItemListItem
-                key={item.source}
-                title={item.name[locale]}
-                mark={{ text: item.name[locale] }}
-                href={extensionHref({ plugin: item.source })}
-                meta={
-                  item.platformAllowed ? undefined : (
-                    <Text tone="muted" variant="small">
-                      {t("paused")}
-                    </Text>
-                  )
-                }
-                actions={
-                  <Switch
-                    label={t("switch", { name: item.name[locale] })}
-                    checked={item.enabled}
-                    disabled={save.isPending}
-                    onChange={(enabled) => {
-                      const off = settings.off.filter((source) => source !== item.source);
-                      save.mutate(enabled ? off : [...off, item.source], {
-                        onError: (error) => toast.error(errorMessage(error)),
-                      });
-                    }}
-                  />
-                }
-              />
-            ))}
-          </ItemList>
+          <ProviderList
+            label={t("title")}
+            rows={settings.items.map((item) => {
+              const name = item.name[locale];
+              const paused = item.enabled && !item.platformAllowed;
+              return {
+                id: item.source,
+                mark: { text: name },
+                title: name,
+                href: extensionHref({ plugin: item.source }),
+                ...(item.platformAllowed
+                  ? {}
+                  : { meta: [{ text: t("paused"), tone: "warn" as const }] }),
+                ...(paused
+                  ? { state: { label: platform("unavailable"), tone: "warn" as const } }
+                  : {}),
+                toggle: {
+                  checked: item.enabled,
+                  label: t("switch", { name }),
+                  disabled: save.isPending,
+                  onChange: (enabled: boolean) => {
+                    const off = settings.off.filter((source) => source !== item.source);
+                    save.mutate(enabled ? off : [...off, item.source], {
+                      onError: (error) => toast.error(errorMessage(error)),
+                    });
+                  },
+                },
+              };
+            })}
+          />
         </FormSection>
       )}
     </SettingsPage>

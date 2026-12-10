@@ -3,11 +3,13 @@ import {
   Card,
   CardGrid,
   EmptyState,
+  FormSection,
   Grid,
   ItemList,
   ObjectCard,
   ObjectList,
   ObjectRow,
+  ProviderList,
 } from "@capybara-hq/design";
 import { PLUGIN_ICON_FIXTURE } from "@capybara-hq/design/fixtures";
 import { Row, Section } from "../frame";
@@ -188,6 +190,42 @@ export function ObjectsSection() {
             action={{ label: "新会话", variant: "default", onSelect: noop }}
           />
           <EmptyState size="compact" text="没有匹配的结果。" />
+        </Grid>
+      </Row>
+      <Row label="ProviderList 提供方（§6.33a）：图标、名称与说明、状态词、操作、开关列；无开关的行留空列">
+        <Grid columns={1}>
+          <FormSection id="catalog-providers" title="提供方" flush>
+            <ProviderList
+              label="提供方"
+              rows={[
+                {
+                  id: "jina",
+                  mark: { text: "Jina", image: PLUGIN_ICON_FIXTURE },
+                  title: "Jina 网页搜索",
+                  href: "/dev/ui/components",
+                  meta: ["默认", "当前生效"],
+                  toggle: { checked: true, label: "启用 Jina 网页搜索", onChange: noop },
+                },
+                {
+                  id: "browser",
+                  mark: { text: "浏览器" },
+                  title: "浏览器",
+                  href: "/dev/ui/components",
+                  meta: [{ text: "扩展已停止", tone: "warn" }],
+                  state: { label: "不可用", tone: "warn" },
+                  toggle: { checked: true, label: "启用 浏览器", onChange: noop },
+                },
+                {
+                  id: "s3",
+                  mark: { text: "S3 对象存储" },
+                  title: "S3 对象存储",
+                  meta: ["扩展已启用", "尚未检查连通性"],
+                  state: { label: "可用" },
+                  actions: [{ label: "打开配置", href: "/dev/ui/components" }],
+                },
+              ]}
+            />
+          </FormSection>
         </Grid>
       </Row>
       {/* An empty region inside a box draws the panel style (spec §6.18 "Where"): an ItemList's

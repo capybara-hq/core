@@ -1,22 +1,23 @@
 "use client";
 
 import {
-  Button,
-  Callout,
   EmptyState,
   FormSection,
+  LinkButton,
   LoadingFormSection,
   type PageHeaderProps,
   SettingsPage,
-  Stack,
-  Text,
-  TextLink,
 } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import type { ComponentProps } from "react";
 import type { ExtensionList } from "../../../../../components/AdminExtensionPanels";
-import { AdminModelServices } from "../../../../../components/AdminModelServices";
+import { useAdminModelServices } from "../../../../../components/AdminModelServices";
+import {
+  LOADING_PROVIDERS,
+  ProviderReadState,
+  ProviderSection,
+} from "../../../../../components/capabilities/ProviderSection";
 import { ErrorFrame } from "../../../../../components/ErrorFrame";
 import { NoAccess } from "../../../../../components/NoAccess";
 import { usePurposeDrafts } from "../../../../../components/PurposeEditor";
@@ -42,7 +43,6 @@ import type { Me } from "../../../../../lib/session";
 import { useUrlTab } from "../../../../../lib/url-tab";
 import NotFound from "../../../not-found";
 import { useCapabilityFrame } from "../CapabilityFrame";
-import { ProvidersSection } from "../ProviderControls";
 
 /**
  * The purposes while they load, as PurposeEditor draws them: the kernel's ten (eval, title,
@@ -61,9 +61,6 @@ const LOADING_PURPOSES = [
   "image",
   "vision",
 ];
-
-/** The Model services rows while they load: a name over its id and version. */
-const LOADING_SERVICES = [{ lines: 2 }, { lines: 2 }];
 
 /** The installed and available model services, and the platform's purpose defaults. */
 export default function AdminModelsView({ tab = "models" }: { tab?: ModelsTab }) {
@@ -100,10 +97,9 @@ function AdminModelsRead({ me, initialTab }: { me: Me; initialTab: ModelsTab }) 
         {tab === "models" ? (
           <FormSection
             id="services"
-            layout="stacked"
             title={t("admin.setup.title")}
             description={t("admin.setup.description")}
-            loading={{ items: LOADING_SERVICES }}
+            loading={{ providers: LOADING_PROVIDERS }}
           />
         ) : (
           LOADING_PURPOSES.map((key) => (
@@ -194,36 +190,42 @@ function ModelsBody({
   );
 }
 
-function CapabilityModelServices(props: ComponentProps<typeof AdminModelServices>) {
+/**
+ * The model services tab: one provider list (provider list design 2026-12-10, decision 2):
+ * the registered providers with their switch (model count, models and prices, configure), then
+ * the installed services that do not serve yet and the marketplace candidates.
+ */
+function CapabilityModelServices({
+  extensions,
+  providers,
+  drainSeconds,
+  orgId,
+}: {
+  extensions: ExtensionList["extensions"];
+  providers: AdminProvider[];
+  drainSeconds: number;
+  orgId: string | null;
+}) {
   const t = useTranslations("platformCapability");
   const ta = useTranslations("models.admin");
   const status = useTranslations("models.serviceStatus");
-  const common = useTranslations("common");
   const read = usePageQuery(platformCapabilityQuery("model-provider"));
-  if (read.kind === "loading") {
-    return (
-      <FormSection id="providers" title={t("providers")} loading={{ items: LOADING_SERVICES }} />
-    );
-  }
+  const registered = new Set(
+    read.kind === "ready" ? read.data.providers.map(({ extension }) => extension) : [],
+  );
+  const services = useAdminModelServices({
+    extensions,
+    providers,
+    drainSeconds,
+    orgId,
+    registered,
+  });
   if (read.kind !== "ready") {
-    return (
-      <FormSection id="providers" title={t("providers")}>
-        <Callout
-          tone="fail"
-          {...(read.kind === "error"
-            ? { action: { label: common("retry"), onSelect: read.retry } }
-            : {})}
-        >
-          {t("loadFailed")}
-        </Callout>
-      </FormSection>
-    );
+    return <ProviderReadState reads={[read]} id="services" title={ta("setup.title")} />;
   }
 
-  if (read.data.providers.length === 0) return <AdminModelServices {...props} />;
-
-  const modelOf = new Map(props.providers.map((provider) => [provider.plugin, provider]));
-  const extensionOf = new Map(props.extensions.map((extension) => [extension.name, extension]));
+  const modelOf = new Map(providers.map((provider) => [provider.plugin, provider]));
+  const extensionOf = new Map(extensions.map((extension) => [extension.name, extension]));
   const labels = read.data.providers.map(({ extension }) => {
     const known = extensionOf.get(extension);
     const model = modelOf.get(extension);
@@ -231,57 +233,74 @@ function CapabilityModelServices(props: ComponentProps<typeof AdminModelServices
       name: extension,
       displayName: known?.displayName ?? model?.displayName ?? null,
       icon: known?.icon ?? model?.icon ?? null,
+      ...(known === undefined ? {} : { status: known.status }),
     };
   });
   return (
-    <AdminModelServices
-      {...props}
-      providerSetup={{
-        registered: new Set(read.data.providers.map(({ extension }) => extension)),
-        render: (configure) => (
-          <ProvidersSection
-            point="model-provider"
-            providers={read.data.providers}
-            extensions={labels}
-            orgId={props.orgId}
-            details={({ extension }, label) => {
-              const model = modelOf.get(extension);
-              const known = extensionOf.get(extension);
-              const state =
-                model?.status === "error"
-                  ? status("connectionFailed")
-                  : model?.status === "org_configured"
-                    ? status("orgConfigured")
-                    : model === undefined
-                      ? null
-                      : status("modelCount", { count: model.models.length });
-              return (
-                <Stack direction="row" gap={8} align="center">
-                  {state !== null && (
-                    <Text variant="small" tone={model?.status === "error" ? "fail" : "muted"}>
-                      {state}
-                    </Text>
-                  )}
-                  {known !== undefined && (
-                    <TextLink href={`/admin/capabilities/models/${encodeURIComponent(extension)}`}>
-                      {t("modelDetails")}
-                    </TextLink>
-                  )}
-                  {known?.configurable && (
-                    <Button
-                      density="dense"
-                      aria-label={ta("setup.configureLabel", { plugin: label })}
-                      onClick={() => configure(extension)}
-                    >
-                      {ta("setup.configure")}
-                    </Button>
-                  )}
-                </Stack>
-              );
-            }}
-          />
-        ),
-      }}
-    />
+    <>
+      {services.notice}
+      <ProviderSection
+        point="model-provider"
+        id="services"
+        title={ta("setup.title")}
+        description={ta("setup.description")}
+        providers={read.data.providers}
+        extensions={labels}
+        orgId={orgId}
+        meta={({ extension }, ctx) => {
+          const model = modelOf.get(extension);
+          return [
+            ...(model?.status === "error"
+              ? [status("listFailed")]
+              : model?.status === "org_configured"
+                ? [status("orgConfigured")]
+                : model === undefined
+                  ? []
+                  : [status("modelCount", { count: model.models.length })]),
+            ...ctx.problem,
+          ];
+        }}
+        state={(provider, ctx) =>
+          provider.enabled && modelOf.get(provider.extension)?.status === "error"
+            ? { label: status("connectionFailed"), tone: "fail" }
+            : !provider.enabled || provider.effective
+              ? undefined
+              : ctx.extension?.status === "pending_config"
+                ? { label: t("needsConfig"), tone: "warn" }
+                : { label: t("unavailable"), tone: "warn" }
+        }
+        actions={({ extension }, { label }) => {
+          const known = extensionOf.get(extension);
+          return [
+            ...(known === undefined
+              ? []
+              : [
+                  {
+                    label: t("modelDetails"),
+                    ariaLabel: t("modelDetailsLabel", { name: label }),
+                    href: `/admin/capabilities/models/${encodeURIComponent(extension)}`,
+                  },
+                ]),
+            ...(known?.configurable === true
+              ? [
+                  {
+                    label: ta("setup.configure"),
+                    ariaLabel: ta("setup.configureLabel", { plugin: label }),
+                    onSelect: () => services.configure(extension),
+                  },
+                ]
+              : []),
+          ];
+        }}
+        after={services.rows}
+        emptyText={ta("noProviders")}
+        emptyAction={
+          <LinkButton href="/admin/marketplace" variant="primary">
+            {ta("toMarket")}
+          </LinkButton>
+        }
+      />
+      {services.sheet}
+    </>
   );
 }

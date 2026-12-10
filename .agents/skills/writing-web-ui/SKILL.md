@@ -61,6 +61,7 @@ headings, hairlines and space, never a second `Card`, `FormSection`, `ObjectList
 | Inside a box you want | Use |
 |---|---|
 | A list of things, each with lines or fields (quick actions, inline sub-agents, permission groups) | `<FormSection flush>` + `<ItemList label inset="flush">` of `<ItemListItem title code? marks? actions? meta?>{fields}</ItemListItem>` (`inset="card"`, the default, inside a padded box) |
+| The providers of a capability (models, web tools, channels, devices, context, file previews) | `<FormSection flush>` + `<ProviderList label rows empty?>`: one line per provider (mark, name, meta facts, a state word only when the switch cannot say it, at most two actions, the switch), compact folds the actions into a menu; loading is `FormSection loading={{ providers: n }}` (spec §6.33a) |
 | A nested group of fields (a config object, an advanced group) | `<Subsection title description?>` (h3, help, fields under the 1px guide) |
 | Several tables in one card | `<FormSection flush>` + one `<Subsection variant="flush" title>` per table, each holding a `DataTable` (unframed by itself) |
 | A list beside the open item's fields | `<Grid columns="list-detail" divided>`, the open item's name as `<Text variant="h3">` over its fields, no Card |
