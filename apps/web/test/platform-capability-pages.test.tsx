@@ -234,6 +234,11 @@ describe("platform capability pages", () => {
     const { navigate } = await open(INVT);
     const href = (await screen.findByRole("link", { name: /Slack/ })).getAttribute("href");
     expect(href).toBe(DETAIL);
+    // The name column fits its content beside the wrap columns, so names stay whole (#1770)
+    const nameHeader = screen
+      .getAllByRole("columnheader")
+      .find((th) => th.textContent === en.capabilityEntry.extensions);
+    expect(nameHeader?.getAttribute("data-fit")).toBe("true");
     await navigate(DETAIL);
     expect(await screen.findByRole("heading", { name: "Slack", level: 1 })).not.toBeNull();
     expect(
