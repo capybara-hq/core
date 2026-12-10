@@ -118,7 +118,7 @@ describe("organization security controls", () => {
     expect(link.getAttribute("href")).toBe("/settings/sandbox");
     expect(link.getAttribute("data-part")).toBe("text-link");
     expect(link.classList.contains("cb-btn")).toBe(false);
-    // 跟随平台 resets the form's value: it stays a button
+    // "Follow platform" resets the form's value: it stays a button
     const profiles = screen.getByRole("region", { name: en.orgSecurity.profiles });
     expect(within(profiles).getByRole("button", { name: en.orgSecurity.inherit })).toBeTruthy();
   });
