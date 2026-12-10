@@ -1,18 +1,21 @@
 "use client";
 
 import {
+  Button,
   CodeBlock,
   type Column,
   DataTable,
   Disclosure,
   LinkButton,
   ListPage,
+  Sheet,
   Stack,
   Text,
   TextLink,
   versionLabel,
 } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
+import { useState } from "react";
 import { NoAccess } from "../../../../../components/NoAccess";
 import { usePluginsHead } from "../../../../../components/PluginsHead";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
@@ -47,6 +50,9 @@ function InventoryRead() {
     path: [...scope, word("plugins", "/admin/plugins"), { label: t("title") }],
   };
   const read = usePageQuery(permissionInventoryQuery());
+  // The revision details open in a Sheet: drawn inside the row, a full SHA-512 changed the
+  // columns' widths each time a row opened or closed (#1770).
+  const [details, setDetails] = useState<PermissionInventoryEntry | null>(null);
   // A host without an isolation supervisor is said once above the table, not under every replica
   const hostWide = read.kind === "ready" && hostWithoutSupervisor(read.data.entries);
   const columns: Column<PermissionInventoryEntry>[] = [
@@ -89,7 +95,9 @@ function InventoryRead() {
       key: "decision",
       header: t("admissionTitle"),
       wrap: true,
-      cell: (row) => <AdmissionDetail row={row} t={t} hostWide={hostWide} />,
+      cell: (row) => (
+        <AdmissionDetail row={row} t={t} hostWide={hostWide} onDetails={() => setDetails(row)} />
+      ),
     },
   ];
   if (read.kind === "loading") {
@@ -126,6 +134,26 @@ function InventoryRead() {
         rowKey={(row) => row.plugin}
         state="ready"
       />
+      <Sheet
+        open={details !== null}
+        onOpenChange={(open) => {
+          if (!open) setDetails(null);
+        }}
+        title={t("artifact")}
+        {...(details !== null && {
+          meta: `${details.plugin} · ${versionLabel(details.revision.version)}`,
+        })}
+        width={720}
+      >
+        {details !== null && (
+          <Stack gap={12}>
+            <Text tone="muted">{t("source", { source: details.source })}</Text>
+            {details.revision.sha512 !== null && (
+              <CodeBlock title="SHA-512" text={details.revision.sha512} />
+            )}
+          </Stack>
+        )}
+      </Sheet>
     </ListPage>
   );
 }
@@ -134,11 +162,14 @@ function AdmissionDetail({
   row,
   t,
   hostWide,
+  onDetails,
 }: {
   row: PermissionInventoryEntry;
   t: T;
   /** The table's callout already says no replica has an isolation supervisor. */
   hostWide: boolean;
+  /** Opens the revision details (source, SHA-512) in the page's Sheet. */
+  onDetails(): void;
 }) {
   const withdrawn = row.grant?.withdrawn ?? [];
   return (
@@ -185,10 +216,11 @@ function AdmissionDetail({
           ) : null}
         </Disclosure>
       )}
-      <Disclosure summary={t("artifact")}>
-        <Text tone="muted">{t("source", { source: row.source })}</Text>
-        {row.revision.sha512 !== null && <CodeBlock title="SHA-512" text={row.revision.sha512} />}
-      </Disclosure>
+      <Stack direction="row">
+        <Button density="dense" onClick={onDetails}>
+          {t("artifact")}
+        </Button>
+      </Stack>
     </Stack>
   );
 }
