@@ -178,8 +178,8 @@ export function ListPage({
   more?: ListMoreProps;
   /**
    * The page is one of several sibling pages under a section sub-nav (workspace nav spec §3, the
-   * Customize pages): the {@link SectionNav} beside the content from 841 up, above it from 600, a
-   * scrolling row below 600. The head keeps the path, the title and the actions; the head's
+   * Customize pages): the {@link SectionNav} beside the content from 841 up, a sideways row above
+   * it from 600 (both sticky while the content scrolls), a scrolling row below 600. The head keeps the path, the title and the actions; the head's
    * description, callout, tabs (alone on their row) and the filter row (the search, the scope and
    * the filters) open the content column beside the nav.
    */

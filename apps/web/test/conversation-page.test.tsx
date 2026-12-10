@@ -127,7 +127,7 @@ describe("the conversation page (ConversationPage)", () => {
     expect(avatar.getAttribute("data-size")).toBe("16");
     expect(avatar.textContent).toBe("E");
     avatar.remove();
-    expect(nav.textContent).toBe("acme/Echo agent/");
+    expect(nav.textContent).toBe("Acme/Echo agent/");
   });
 
   it("the composer's toolbar names no agent: the title bar's path does (issue U)", async () => {
