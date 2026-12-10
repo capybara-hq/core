@@ -8,7 +8,7 @@ import { HOME_PATH } from "../../lib/routes";
 
 /** (app) 内 `notFound()` 的页面：StatusPage 404（在 App Shell 内）。 */
 export default function NotFound() {
-  // The requested page's path (`<slug> / agents / <id>`), so the head says what was not found.
+  // The requested page's path (`<org name> / agents / <id>`), so the head says what was not found.
   const path = useRoutePath();
   const t = useTranslations("notFound");
   const router = useRouter();
