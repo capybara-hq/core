@@ -262,14 +262,14 @@
    top of the body's scroller, inside its grid area (the content's height, as the grid aligns to
    start), and scrolls on its own when it is taller than the scroller (`--cb-settings-nav-room`,
    the scroller's height less its bottom padding, measured by SectionNav). That overflow clips, so
-   its items draw their focus rings inside, keeping the column 200 wide; `top` cancels the
-   scroller's space.1 top padding (sticky counts from that padding edge), so the nav rests and
-   sticks where it stood. Where it stacks above the content it is a sticky row
-   instead (below the item rules). */
+   its items draw their focus rings inside, keeping the column 200 wide. It rests below the
+   scroller's space.1 top padding, and `top: 0` sticks it there too (sticky counts from the
+   scroller's padding edge), so it never moves before it sticks (#1785). Where it stacks above the
+   content it is a sticky row instead (below the item rules). */
 @media (min-width: 600px) {
   .cb-settings-nav {
     position: sticky;
-    top: calc(-1 * var(--cb-space-1));
+    top: 0;
     max-height: var(--cb-settings-nav-room, none);
     overflow-y: auto;
     overscroll-behavior-y: contain;
@@ -360,13 +360,15 @@
 /* Stacked above the content (medium, or a frame too narrow for the column) the sub-nav stays in
    view as the phones' row below, at the desktop sizes (#1772): one sideways-scrolling row of its
    items (no group labels, 30 px items, the scroll hint on a clipped edge) sticky at the top of the
-   body's scroller on the page ground with its hairline. `top` cancels the scroller's space.1 top
-   padding, so it rests and sticks at the scrollport's top; the row clips, so focus rings are drawn
-   inside the items. The phones' rules below take the same properties at the touch sizes. */
+   body's scroller on the page ground with its hairline. The negative margin pulls it over the
+   scroller's space.1 top padding and `top` sticks it at the same place, the scrollport's top, so
+   it never moves before it sticks (#1785); the row clips, so focus rings are drawn inside the
+   items. The phones' rules below take the same properties at the touch sizes. */
 @media (max-width: 840px) {
   .cb-settings-nav {
     position: sticky;
     top: calc(-1 * var(--cb-space-1));
+    margin-top: calc(-1 * var(--cb-space-1));
     z-index: 4;
     flex-direction: row;
     gap: var(--cb-space-1);
@@ -433,6 +435,7 @@
   .cb-settings-nav {
     position: sticky;
     top: calc(-1 * var(--cb-space-1));
+    margin-top: calc(-1 * var(--cb-space-1));
     z-index: 4;
     flex-direction: row;
     gap: var(--cb-space-1);
@@ -505,6 +508,7 @@
   .cb-settings-nav {
     position: sticky;
     top: 0;
+    margin-top: 0;
     z-index: 4;
     background: var(--cb-bg);
     flex-direction: row;

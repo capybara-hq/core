@@ -46,22 +46,25 @@ describe("template forms per size class", () => {
     expect(decl("templates.css", ".cb-settings-nav", "position", compact)).toBe("sticky");
     expect(decl("templates.css", ".cb-settings-nav", "flex-direction", compact)).toBe("row");
     expect(decl("templates.css", ".cb-settings-nav", "overflow-x", compact)).toBe("auto");
+    // the compact scroller has no space.1 top padding to pull over (#1785)
+    expect(decl("templates.css", ".cb-settings-nav", "margin-top", compact)).toBe("0");
   });
 
   it("SettingsPage: the sub-nav stays in view from 600: a sticky column beside, a sticky row above (#1772)", () => {
     const wide = "(min-width: 600px)";
     const nav = (prop: string, at: string) => decl("templates.css", ".cb-settings-nav", prop, at);
     expect(nav("position", wide)).toBe("sticky");
-    // the top cancels the scroller's space.1 top padding; the column keeps its 200 (no padding),
-    // so its clipped items draw their focus rings inside
-    expect(nav("top", wide)).toBe("calc(-1 * var(--cb-space-1))");
+    // the column rests below the scroller's space.1 top padding and sticks there too, so it
+    // never moves before it sticks (#1785); it keeps its 200 (no padding), so its clipped items
+    // draw their focus rings inside
+    expect(nav("top", wide)).toBe("0");
     expect(nav("padding", wide)).toBeUndefined();
     expect(
       decl("templates.css", ".cb-settings-nav-item:focus-visible", "outline-offset", wide),
     ).toBe("-2px");
     expect(nav("max-height", wide)).toBe("var(--cb-settings-nav-room, none)");
     expect(nav("overflow-y", wide)).toBe("auto");
-    // the scroller pads its top by space.1 on these templates: what the top above cancels
+    // the scroller pads its top by space.1 on these templates: what the stacked row pulls over
     expect(
       decl(
         "templates.css",
@@ -74,7 +77,9 @@ describe("template forms per size class", () => {
     // the page ground, as on phones but at the desktop sizes
     for (const stacked of ["(max-width: 840px)", "cb-body (max-width: 751px)"]) {
       expect(nav("position", stacked)).toBe("sticky");
+      // pulled over the scroller's space.1 top padding and stuck at the same place (#1785)
       expect(nav("top", stacked)).toBe("calc(-1 * var(--cb-space-1))");
+      expect(nav("margin-top", stacked)).toBe("calc(-1 * var(--cb-space-1))");
       expect(nav("flex-direction", stacked)).toBe("row");
       expect(nav("overflow-x", stacked)).toBe("auto");
       expect(nav("max-height", stacked)).toBe("none");
