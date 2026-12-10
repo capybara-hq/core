@@ -5886,9 +5886,6 @@
           "confirm": "清空配置"
         }
       },
-      "callout": "{n} 个扩展需要处理：{names}",
-      "calloutFix": "去处理",
-      "calloutNoProvider": "没有正在运行的{point}扩展。",
       "loadFailed": "扩展没有加载出来。",
       "retry": "重试",
       "builtin": "内置",

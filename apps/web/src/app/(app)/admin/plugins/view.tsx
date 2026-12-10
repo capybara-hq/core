@@ -17,7 +17,6 @@ import { useState } from "react";
 import { ExtensionStatusMark } from "../../../../components/AdminExtensionParts";
 import { useCatalogErrorLines, useSourceLabel } from "../../../../components/CatalogParts";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
-import { useCapabilityLabel } from "../../../../components/ExtensionTabs";
 import { NoAccess } from "../../../../components/NoAccess";
 import {
   useComponentsLabel,
@@ -33,7 +32,6 @@ import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useRouter } from "../../../../i18n/navigation";
 import {
   type AdminExtension,
-  adminExtensionNeedsAttention,
   displaySource,
   sortedAdminExtensions,
 } from "../../../../lib/admin-extensions";
@@ -49,7 +47,6 @@ import {
 import { useClientPaging } from "../../../../lib/client-paging";
 import {
   CAPABILITY_TABS,
-  capabilityOfPoint,
   type ExtensionTab,
   inTab,
   matchesSearch,
@@ -80,9 +77,9 @@ import NotFound from "../../not-found";
  * Permissions to confirm linking to the Pending tab; its extension waiting for approval or
  * configuration, failed or in conflict linking to the extension page; Off; Update available;
  * Running). The row menu holds Update to <version> (it stages the marketplace's newer version and
- * opens the one wizard; a refusal is the list's fail callout) and Confirm permissions. A warn
- * callout names the extensions that need attention (one: a link to it), and the capability filter
- * narrows both tables to the plugins whose extension provides it. Under the table, the Deployment
+ * opens the one wizard; a refusal is the list's fail callout) and Confirm permissions. An
+ * extension that needs attention says so in the Status column only (no callout repeats it), and
+ * the capability filter narrows both tables to the plugins whose extension provides it. Under the table, the Deployment
  * extensions (extensions without a single canonical plugin: declared in the startup config,
  * or shipped by several plugins), each opening its own page (`/admin/plugins/extensions/<name>`);
  * a locked one says why. The head (shared by the three tabs) holds Upload plugin package; the
@@ -140,7 +137,6 @@ function AdminPlugins({
   const td = useTranslations("catalog");
   const tc = useTranslations("plugins.columns");
   const te = useTranslations("extensions");
-  const tx = useTranslations("admin.extensions");
   const locale = useLocale();
   const lang = labelLocale(locale);
   const mq = marketplacesQuery();
@@ -151,7 +147,6 @@ function AdminPlugins({
   const sourceLabel = useSourceLabel(marketplaces ?? []);
   const scopeLabel = useScopeLabel();
   const componentsLabel = useComponentsLabel();
-  const capabilityLabel = useCapabilityLabel();
   const statusOf = usePlatformPluginStatus();
   const [q, setQ] = useState("");
   // the capability filter stays in the address (`?tab=<capability>`, none for all)
@@ -234,18 +229,8 @@ function AdminPlugins({
   // both tables load whole and page on the client; the filters send them back to page 1
   const resetKey = `${capability}|${needle}`;
   const paged = useClientPaging(rows, { resetKey });
-  // The extensions needing attention, said once above the tabs (one: a link to it)
-  const attention = sortedAdminExtensions(extensions ?? [], locale).filter(
-    adminExtensionNeedsAttention,
-  );
-  const unprovided = [
-    ...new Set(
-      attention.flatMap((p) =>
-        p.conflict?.unprovided === true ? [capabilityOfPoint(p.conflict.extensionPoint)] : [],
-      ),
-    ),
-  ];
-  const first = attention[0];
+  // A refused update is the list's fail callout; the extensions needing attention say so in the
+  // Status column, never again in a callout
   const callout =
     notice !== undefined
       ? {
@@ -261,21 +246,7 @@ function AdminPlugins({
             </Stack>
           ),
         }
-      : first !== undefined
-        ? {
-            tone: "warn" as const,
-            children: [
-              tx("callout", {
-                n: attention.length,
-                names: attention.map((p) => extensionLabel(p, lang)).join(", "),
-              }),
-              ...unprovided.map((c) => tx("calloutNoProvider", { point: capabilityLabel(c) })),
-            ].join(" "),
-            ...(attention.length === 1
-              ? { action: { label: tx("calloutFix"), href: adminExtensionHref(first) } }
-              : {}),
-          }
-        : undefined;
+      : undefined;
   // An org's upload: its owner, and whether its org shares it (rulings P3-1, P3-16)
   const availability = (i: CatalogItem) => {
     if (i.builtin) return t("chips.builtin");
