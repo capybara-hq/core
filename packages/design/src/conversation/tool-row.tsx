@@ -137,7 +137,24 @@ export type ToolRowData = {
      * opening `onOpenImage` with its index.
      */
     images?: ToolRowImage[];
+    /**
+     * A question row's answers (kind `question`, §6.16.9): its only detail, the questions and the
+     * answers in plain text. A question row never shows its input or output.
+     */
+    answers?: ToolAnswers;
   };
+};
+
+/**
+ * The questions of an ended question call and how they were answered (§6.16.9): each question,
+ * then its answer as the person gave it (the chosen option labels, the Other text), or the word for
+ * no answer: "Skipped" when a message was sent instead, else "Not answered".
+ */
+export type ToolAnswers = {
+  /** `skipped`: the person sent a message instead; `none`: expired, cancelled or ended. */
+  outcome: "answered" | "skipped" | "none";
+  /** Each question with its answer; `null`: this question has none (the outcome's word). */
+  pairs: { question: string; answer: string | null }[];
 };
 
 /** One image of a call's result on its row: a thumbnail source (http(s) or same-origin path). */
@@ -368,6 +385,13 @@ export function WaitingWord({
 
 export function hasDetail(row: ToolRowData): boolean {
   const d = row.detail;
+  // a question row (§6.16.9): its card is the question, so it has no detail while it waits; once
+  // ended, the answers (or a failed call's error)
+  if (row.kind === "question")
+    return (
+      d !== undefined &&
+      (d.answers !== undefined || (row.status === "failed" && d.errorText !== undefined))
+    );
   return (
     d !== undefined &&
     (d.input !== undefined ||
@@ -476,6 +500,27 @@ export function ToolDetail({
   const locale = useDesignLocale();
   const d = row.detail;
   if (!d) return null;
+  if (row.kind === "question") {
+    if (!hasDetail(row)) return null;
+    return (
+      <div
+        id={id}
+        className="cb-tool-detail cb-expand"
+        data-part="tool-detail"
+        data-animate={animate ? "true" : undefined}
+      >
+        {d.answers !== undefined ? (
+          <ToolAnswerList answers={d.answers} />
+        ) : (
+          <IoSection label={t("tool.out")} which="out">
+            <DetailViewport as="pre" className="cb-tool-output" part="tool-output">
+              {d.errorText}
+            </DetailViewport>
+          </IoSection>
+        )}
+      </div>
+    );
+  }
   const streaming = isStreaming(row);
   // A live diff stays in its live forms until the result's diff replaces it: with the caret while
   // the input streams, without it once the call is logged (pending or running); an ended call
@@ -607,6 +652,36 @@ export function ToolDetail({
           ) : null}
         </IoSection>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * A question row's answers (§6.16.9, part `tool-answers`): each question in `muted`, its answer
+ * under it in `ink`, or the word for no answer in `faint`.
+ */
+function ToolAnswerList({ answers }: { answers: ToolAnswers }): JSX.Element {
+  const t = useDesignT();
+  const none = t(answers.outcome === "skipped" ? "tool.answer.skipped" : "tool.answer.none");
+  return (
+    <div className="cb-tool-answers" data-part="tool-answers" data-outcome={answers.outcome}>
+      {answers.pairs.map((p, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: questions keep their order
+        <div key={i} className="cb-tool-answer" data-part="tool-answer">
+          <span className="cb-tool-question" data-part="tool-question">
+            {p.question}
+          </span>
+          {p.answer !== null ? (
+            <span className="cb-tool-answer-text" data-part="tool-answer-text">
+              {p.answer}
+            </span>
+          ) : (
+            <span className="cb-tool-answer-none" data-part="tool-answer-none">
+              {none}
+            </span>
+          )}
+        </div>
+      ))}
     </div>
   );
 }

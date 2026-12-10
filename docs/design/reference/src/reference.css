@@ -2103,6 +2103,27 @@ textarea {
   gap: var(--cb-space-2);
   padding: 0 var(--cb-space-3) var(--cb-space-3);
 }
+.r-tanswers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cb-space-2);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+}
+.r-tanswer {
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+.r-tquestion {
+  color: var(--cb-muted);
+}
+.r-tanswer-text {
+  color: var(--cb-ink);
+}
+.r-tanswer-none {
+  color: var(--cb-faint);
+}
 .r-tio {
   display: flex;
   gap: var(--cb-space-2);

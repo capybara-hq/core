@@ -515,6 +515,7 @@ export function toRow(
     ...(diff ? { diff } : {}),
     // result images: names only; an empty source draws the empty thumbnail (deterministic)
     ...(t.images ? { images: t.images.map((name) => ({ id: name, name, src: "" })) } : {}),
+    ...(t.answers ? { answers: t.answers } : {}),
   };
   return {
     id: t.id,
@@ -656,6 +657,7 @@ function toolRowBlocks(): ReactNode {
         open
       />
       <RowBlock id="tool-row-waiting" row={toRow(pick(T.waiting, 0))} />
+      <RowBlock id="tool-row-expanded-question" row={toRow(pick(T.answered, 0))} open />
       <RowBlock id="tool-row-linked" row={BACKGROUND_ROW} />
       <RowBlock id="tool-row-exit-code" row={toRow(pick(T.exitCode, 0))} />
       <RowBlock id="tool-row-auto-granted" row={toRow(pick(T.autoGranted, 0))} />

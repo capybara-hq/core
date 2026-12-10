@@ -308,6 +308,7 @@ export {
   isStreaming,
   StreamMark,
   StreamProgress,
+  type ToolAnswers,
   ToolBox,
   ToolDetail,
   ToolLabel,

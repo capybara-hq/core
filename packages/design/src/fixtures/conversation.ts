@@ -301,6 +301,11 @@ export type FixtureTool = {
   approvedBy?: "auto" | "review-model";
   /** Images the call's result carried (§6.16.9 result images): names only, drawn as empty thumbnails. */
   images?: string[];
+  /** An ended question's answers (§6.16.9 question tool): each question and its answer, or none. */
+  answers?: {
+    outcome: "answered" | "skipped" | "none";
+    pairs: { question: string; answer: string | null }[];
+  };
 };
 
 const cmd = (
@@ -328,6 +333,7 @@ export const TOOL_FIXTURES: Record<
   | "images"
   | "hookDenied"
   | "waiting"
+  | "answered"
   | "autoGranted"
   | "exitCode"
   | "autoApproved"
@@ -583,6 +589,24 @@ export const TOOL_FIXTURES: Record<
       keyArg: "对账口径",
       status: "running",
       waiting: "input",
+    },
+  ],
+  // The same question answered: its detail reads the questions and the answers in plain text.
+  answered: [
+    {
+      id: "t_answered_question",
+      kind: "question",
+      name: "AskUserQuestion",
+      keyArg: "对账口径",
+      status: "done",
+      answers: {
+        outcome: "answered",
+        pairs: [
+          { question: "按哪个日期对账？", answer: "按到账日" },
+          { question: "哪些渠道一起核对？", answer: "银行流水、支付宝" },
+          { question: "差异超过多少要提醒？", answer: null },
+        ],
+      },
     },
   ],
   // A long command Auto let run outside the sandbox: the status words are the row's meta,

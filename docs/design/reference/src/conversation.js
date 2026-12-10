@@ -145,6 +145,21 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   }
 
   function toolDetail(t, o = {}) {
+    // An ended question's detail is its answers (§6.16.9): question muted, answer ink, none faint.
+    if (t.answers) {
+      const none = t.answers.outcome === "skipped" ? "已跳过" : "未回答";
+      const items = t.answers.pairs
+        .map(
+          (p) =>
+            `<div class="r-tanswer" data-part="tool-answer"><span class="r-tquestion" data-part="tool-question">${esc(p.question)}</span>${
+              p.answer !== null
+                ? `<span class="r-tanswer-text" data-part="tool-answer-text">${esc(p.answer)}</span>`
+                : `<span class="r-tanswer-none" data-part="tool-answer-none">${none}</span>`
+            }</div>`,
+        )
+        .join("");
+      return `<div class="r-tdetail"${o.flush ? " data-flush" : ""}><div class="r-tanswers" data-part="tool-answers">${items}</div></div>`;
+    }
     const parts = [];
     const io = (label, body) =>
       `<div class="r-tio"><span class="r-tio-l">${label}</span><div class="r-tio-b">${body}</div></div>`;
@@ -197,7 +212,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   }
 
   function toolRow(t, o = {}) {
-    const expandable = Boolean(t.input || t.output || t.command || t.diff);
+    const expandable = Boolean(t.input || t.output || t.command || t.diff || t.answers);
     if (t.status === "streaming") {
       // Input still being written: the mark, an ink label, the progress where the timer stands.
       const end = `<span class="r-tend"><span class="r-stream-progress" data-part="stream-progress">${esc(streamProgress(t.progress))}</span>${expandable ? chev(o.open) : ""}</span>`;
@@ -1592,6 +1607,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
         "expanded-images": [T.images[0], { open: true }],
         "hook-denied": [T.hookDenied[0], { open: true }],
         waiting: [T.waiting[0], {}],
+        "expanded-question": [T.answered[0], { open: true }],
         "exit-code": [T.exitCode[0], {}],
         "auto-granted": [T.autoGranted[0], {}],
         "auto-approved": [T.autoApproved[0], {}],

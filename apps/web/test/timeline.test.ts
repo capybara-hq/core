@@ -1807,6 +1807,78 @@ describe("calls that wait for a person (design §6.16.9)", () => {
     expect(row([...answered, result(5, "q", "AskUserQuestion")])?.status).toBe("done");
   });
 
+  describe("the question row's detail (§6.16.9)", () => {
+    const FORM = {
+      title: "下一步 · 渠道",
+      fields: [
+        {
+          key: "q0",
+          label: "下一步做什么？",
+          schema: { type: "string", enum: ["自建技能", "接渠道"] },
+        },
+        {
+          key: "q1",
+          label: "接哪些渠道？",
+          schema: { type: "string", enum: ["飞书", "Slack"] },
+          multiSelect: true,
+        },
+      ],
+    };
+    const askedForm = (seq: number) =>
+      ev(seq, "question_asked", {
+        step: 0,
+        callId: "q",
+        questionId: "qs1",
+        form: FORM,
+        expiresAt: "x",
+      });
+    const pending = [ask(1, QUESTIONS), started(2, "q", "AskUserQuestion"), askedForm(3)];
+    const ended = (outcome: string, answer: Record<string, unknown> | null) => [
+      ...pending,
+      ev(4, "question_answered", {
+        questionId: "qs1",
+        callId: "q",
+        answer,
+        byAccountId: "a1",
+        outcome,
+      }),
+      result(5, "q", "AskUserQuestion", {
+        content: 'User answered: "下一步做什么？" = "自建技能"',
+      }),
+    ];
+
+    it("while it waits the row has no detail: never the raw input", () => {
+      const r = row(pending);
+      expect(r).toMatchObject({ kind: "question", keyArg: "数据库", waiting: "input" });
+      expect(r?.detail).toBeUndefined();
+    });
+
+    it("answered: each question and its answer in plain text, the Other text as typed", () => {
+      const r = row(ended("answered", { q0: "我自己写一个", q1: ["飞书", "Slack"] }));
+      expect(r?.status).toBe("done");
+      expect(r?.detail).toEqual({
+        answers: {
+          outcome: "answered",
+          pairs: [
+            { question: "下一步做什么？", answer: "我自己写一个" },
+            { question: "接哪些渠道？", answer: "飞书、Slack" },
+          ],
+        },
+      });
+    });
+
+    it("skipped or expired: the questions without answers, and the outcome", () => {
+      expect(row(ended("skipped", null))?.detail?.answers).toEqual({
+        outcome: "skipped",
+        pairs: [
+          { question: "下一步做什么？", answer: null },
+          { question: "接哪些渠道？", answer: null },
+        ],
+      });
+      expect(row(ended("expired", null))?.detail?.answers?.outcome).toBe("none");
+    });
+  });
+
   it("a pending approval marks its call waiting until the decision", () => {
     const pending = [
       calls(1, [{ id: "b", name: "Bash", input: { command: "rm x" } }]),

@@ -288,3 +288,107 @@ describe("ToolRow exit code (§6.16.9)", () => {
     expect(container.querySelector('[data-part="error-dot"]')).toBeNull();
   });
 });
+
+describe("ToolRow question (§6.16.9)", () => {
+  const question = (over: Partial<ToolRowData> = {}): ToolRowData => ({
+    id: "t_q",
+    kind: "question",
+    name: "AskUserQuestion",
+    keyArg: "下一步",
+    status: "running",
+    waiting: "input",
+    detail: { input: [["questions", '[{"header":"下一步"}]']] },
+    ...over,
+  });
+
+  it("while waiting reads the verb, the header and the waiting word, and never expands", () => {
+    const { container } = wrap(<ToolRow row={question()} />);
+    const r = container.querySelector('[data-part="tool-row"]');
+    expect(r?.tagName).toBe("DIV");
+    expect(r?.getAttribute("aria-expanded")).toBeNull();
+    expect(r?.textContent).toContain("已提问");
+    expect(r?.textContent).toContain("下一步");
+    expect(container.querySelector('[data-part="waiting-word"]')?.textContent).toBe("等待你回答");
+    expect(container.textContent).not.toContain("questions");
+  });
+
+  it("once answered expands to the questions and answers in plain text, never the raw input", () => {
+    const row = question({
+      status: "done",
+      detail: {
+        input: [["questions", '[{"header":"下一步"}]']],
+        output: 'User answered: "下一步做什么？" = "自建几个技能"',
+        answers: {
+          outcome: "answered",
+          pairs: [
+            { question: "下一步做什么？", answer: "自建几个技能" },
+            { question: "用哪些渠道？", answer: "飞书、Slack" },
+          ],
+        },
+      },
+    });
+    delete row.waiting;
+    const { container } = wrap(<ToolRow row={row} defaultOpen />);
+    const r = container.querySelector('[data-part="tool-row"]');
+    expect(r?.getAttribute("aria-expanded")).toBe("true");
+    const items = [...container.querySelectorAll('[data-part="tool-answer"]')];
+    expect(items.map((i) => i.querySelector('[data-part="tool-question"]')?.textContent)).toEqual([
+      "下一步做什么？",
+      "用哪些渠道？",
+    ]);
+    expect(
+      items.map((i) => i.querySelector('[data-part="tool-answer-text"]')?.textContent),
+    ).toEqual(["自建几个技能", "飞书、Slack"]);
+    expect(container.querySelector('[data-part="tool-io"]')).toBeNull();
+    expect(container.textContent).not.toContain("questions");
+    expect(container.textContent).not.toContain("User answered");
+  });
+
+  it("a skipped question reads Skipped, an expired one Not answered, in both languages", () => {
+    const ended = (outcome: "skipped" | "none"): ToolRowData => ({
+      id: `t_q_${outcome}`,
+      kind: "question",
+      name: "AskUserQuestion",
+      keyArg: "下一步",
+      status: "done",
+      detail: { answers: { outcome, pairs: [{ question: "下一步做什么？", answer: null }] } },
+    });
+    const none = (c: HTMLElement) => c.querySelector('[data-part="tool-answer-none"]')?.textContent;
+    expect(none(wrap(<ToolRow row={ended("skipped")} defaultOpen />).container)).toBe("已跳过");
+    cleanup();
+    expect(none(wrap(<ToolRow row={ended("skipped")} defaultOpen />, "en").container)).toBe(
+      "Skipped",
+    );
+    cleanup();
+    expect(none(wrap(<ToolRow row={ended("none")} defaultOpen />).container)).toBe("未回答");
+    cleanup();
+    expect(none(wrap(<ToolRow row={ended("none")} defaultOpen />, "en").container)).toBe(
+      "Not answered",
+    );
+  });
+
+  it("a streaming question has no detail; a failed one shows its error text only", () => {
+    const streaming = wrap(<ToolRow row={question({ status: "streaming" })} />);
+    expect(
+      streaming.container.querySelector('[data-part="tool-row"]')?.getAttribute("aria-expanded"),
+    ).toBeNull();
+    cleanup();
+    const failed = question({
+      status: "failed",
+      error: "Option labels must be unique",
+      detail: { input: [["questions", "[]"]], errorText: "Option labels must be unique" },
+    });
+    delete failed.waiting;
+    const { container } = wrap(<ToolRow row={failed} defaultOpen />);
+    expect(container.querySelector('[data-part="tool-output"]')?.textContent).toBe(
+      "Option labels must be unique",
+    );
+    expect(container.querySelector('[data-io="in"]')).toBeNull();
+  });
+
+  it("styles the answers from tokens", () => {
+    expect(css).toMatch(/\.cb-tool-question \{\s*color: var\(--cb-muted\);/);
+    expect(css).toMatch(/\.cb-tool-answer-text \{\s*color: var\(--cb-ink\);/);
+    expect(css).toMatch(/\.cb-tool-answer-none \{\s*color: var\(--cb-faint\);/);
+  });
+});
