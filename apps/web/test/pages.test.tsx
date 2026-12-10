@@ -214,9 +214,9 @@ describe("(app) 页面模板", () => {
     resetNavigation("/trajectories/9f60c1e6-1111-4222-8333-444455556666");
     renderPage(<NotFound />, { locale: "zh" });
     const nav = screen.getByRole("navigation", { name: "路径" });
-    expect(nav.textContent).toBe(`acme/${zh.path.org.trajectories}/9f60c1e6`);
+    expect(nav.textContent).toBe(`Acme/${zh.path.org.trajectories}/9f60c1e6`);
     // the org scope links home (the new conversation; there is no home page)
-    expect(within(nav).getByRole("link", { name: "acme" }).getAttribute("href")).toBe("/");
+    expect(within(nav).getByRole("link", { name: "Acme" }).getAttribute("href")).toBe("/");
     expect(
       within(nav).getByRole("link", { name: zh.path.org.trajectories }).getAttribute("href"),
     ).toBe("/trajectories");
@@ -246,7 +246,7 @@ describe("(app) 页面模板", () => {
 
   it.each([
     ["/account/notifications", `${zh.path.home.root}/${zh.connections.nav.notifications}`],
-    ["/trajectories/c1", `acme/${zh.path.org.trajectories}/c1`],
+    ["/trajectories/c1", `Acme/${zh.path.org.trajectories}/c1`],
     ["/admin/marketplace", `${zh.path.admin.root}/${zh.capabilityEntry.marketplace}`],
   ])("the app error shows the localized path for %s with one failure title", (route, crumb) => {
     resetNavigation(route);

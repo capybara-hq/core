@@ -117,7 +117,10 @@ describe("ObjectRow below 600", () => {
   });
 
   it("changes nothing above 600: the action group dissolves, a state-only meta line and the chevron are hidden", () => {
-    const wide = css("templates.css").replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, "");
+    const wide = css("templates.css").replace(
+      /@(?:media|container)[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g,
+      "",
+    );
     expect(decls(wide, ".cb-object-actions")).toContain("display: contents;");
     expect(decls(wide, '.cb-object-meta[data-empty="true"]')).toContain("display: none;");
     expect(decls(wide, ".cb-object-chevron")).toContain("display: none;");
@@ -148,8 +151,11 @@ describe("SettingsPage sub-nav below 640", () => {
     expect(nav).toContain("overflow-x: auto;");
   });
 
-  it("is sticky only on phones (the 200 px rail from 600 is not)", () => {
-    const wide = css("templates.css").replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, "");
+  it("is not sticky outside a size-class rule (each class says how it stays in view)", () => {
+    const wide = css("templates.css").replace(
+      /@(?:media|container)[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g,
+      "",
+    );
     expect(decls(wide, ".cb-settings-nav")).not.toContain("position: sticky;");
   });
 });
