@@ -1512,7 +1512,8 @@ organization or a trusted deployment. With gVisor installed and registered as th
 from the environment, so the admin console shows device-docker's runtime read-only; a value chosen
 there before is overridden.
 
-Set `CAPYBARA_DEVICE_DOCKER_ENDPOINT` in `.env` to override the default endpoint. To turn off
+Set `CAPYBARA_DEVICE_DOCKER_ENDPOINT` in `.env` to override the default endpoint (for devices on
+another machine, see [Docker devices on a separate host](#docker-devices-on-a-separate-host)). To turn off
 Docker sandboxes for this deployment, add both lines to `.env`, then run `docker compose up -d`:
 
 ```dotenv
@@ -1541,6 +1542,56 @@ GitHub), or `docker build -t capybara-sandbox:latest https://github.com/capybara
 and `.../egress-proxy` for `capybara-sandbox-egress:latest`. Set `CAPYBARA_SANDBOX__IMAGE` for the
 kernel roles in [a Compose override](#more-kernel-settings-composeoverrideyaml) and set the
 plugin's `egressProxyImage` on **Admin → Plugins → device-docker → Extension** to the respective tags.
+
+### Docker devices on a separate host
+
+Devices can run on another Docker host than the kernel, for example to keep agent workloads off
+the machine that holds the database. The kernel then talks to that host's Docker only through a
+socket proxy running there.
+
+1. On the Docker host (Docker Engine 25 or newer), run the proxy of `docker/sandbox-proxy`: the
+   HAProxy image `docker/compose.yaml` pins, as root, with that host's `/var/run/docker.sock` and
+   `docker/sandbox-proxy/haproxy.cfg` mounted. Publish port 2375 **only on the host's private
+   address**, never on a public address, `0.0.0.0` or `127.0.0.1`:
+
+   ```sh
+   docker run -d --name sandbox-proxy --restart unless-stopped --user root \
+     -p 10.0.0.5:2375:2375 \
+     -v /var/run/docker.sock:/var/run/docker.sock \
+     -v "$PWD/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" \
+     haproxy:3.2-alpine@sha256:<the digest compose.yaml pins>
+   ```
+
+2. Allow only the kernel's hosts to connect to that port (a cloud security group, or the
+   `DOCKER-USER` iptables chain: Docker's published ports bypass `ufw`). Every kernel role needs it:
+   `worker` for tool calls, `gateway` for live views and `api` for plugin UI routes. In Compose these
+   containers reach it over the `default` network; nothing else on the Docker host is needed.
+3. In `.env` on the kernel's side, point the plugin at the proxy and stop the bundled one, then run
+   `docker compose up -d`:
+
+   ```dotenv
+   CAPYBARA_DEVICE_DOCKER_ENDPOINT=tcp://10.0.0.5:2375
+   CAPYBARA_SANDBOX_PROXY_SCALE=0
+   ```
+
+4. On the Docker host, pre-pull `ghcr.io/capybara-hq/capybara-sandbox` and
+   `ghcr.io/capybara-hq/capybara-sandbox-egress` at the plugin's version, and install and register
+   gVisor there before setting `CAPYBARA_DEVICE_DOCKER_RUNTIME=runsc`: the images and the runtime
+   belong to the host that runs the containers.
+5. List the Docker host's public addresses in the plugin's `deniedCidrs` (**Admin → Plugins →
+   device-docker → Extension**). With a local endpoint the plugin denies the host's own addresses
+   from inside devices by itself; with a remote one it cannot know them.
+
+Use an address in a private range (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) or
+`100.64.0.0/10`: the devices' egress proxies always refuse those, so a device cannot reach the
+proxy either.
+
+Not supported: **the proxy has no TLS and no authentication** (`haproxy.cfg` binds plain HTTP on
+`:2375`, and the plugin's endpoint is `tcp://` or `unix://` only). Its only protection is that only
+the kernel can reach it. Across an untrusted network, put your own encrypted tunnel (WireGuard, an
+SSH tunnel, stunnel) between the kernel and the Docker host and point the endpoint at the tunnel. The plugin's setup guide on the extension page and its
+[README](https://github.com/capybara-hq/plugins/blob/main/plugins/device-docker/README.md#run-the-docker-host)
+cover the same steps.
 
 ## Row level security (`db.rls`)
 
