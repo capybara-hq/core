@@ -6,16 +6,18 @@ import type { SettingsNavGroup } from "./settings-page";
 /**
  * A page's section sub-nav (spec §5, T5 Settings; workspace nav spec §3): a 200 px column of
  * links in mono-labelled groups beside the content from 841 up (30 px items, the current one on
- * `sidebar-active`, mono counts; an item that cannot open yet is drawn disabled with its reason),
- * above the content from 600 to 840, and one horizontally scrolling row of its items below 600
- * (no group labels, 40 px tap targets), the current item scrolled into view. A switch replaces
+ * `sidebar-active`, mono counts; an item that cannot open yet is drawn disabled with its reason;
+ * sticky at the top of the body's scroller while the content scrolls, scrolling on its own when
+ * taller than it); where it stacks above the content (600 to 840, or a frame too narrow) one
+ * sticky row of its items that scrolls sideways (no group labels, 30 px items), and below 600 that
+ * row at the touch sizes (40 px tap targets); the current item scrolled into view in a row. A switch replaces
  * the history entry (sibling views of one page add no back step). `SettingsPage` and a
  * `ListPage` with `sectionNav` draw it.
  */
 export function SectionNav({ nav, activeNav }: { nav: SettingsNavGroup[]; activeNav: string }) {
   const Link = useDesignLink();
   const t = useDesignT();
-  // On phones the sub-nav is one scrolling row, sticky above the content: keep the current item
+  // Stacked above the content the sub-nav is one scrolling row, sticky: keep the current item
   // in view (on first paint and whenever the current item changes). The nav is sticky, so it is
   // its items' offset parent; measure with the client rects instead.
   const navRef = useRef<HTMLElement>(null);
@@ -32,6 +34,25 @@ export function SectionNav({ nav, activeNav }: { nav: SettingsNavGroup[]; active
       nav.scrollLeft += item.left + item.width / 2 - (box.left + box.width / 2);
     }
   }, [activeNav]);
+  // Beside the content the column is sticky in the body's scroller and scrolls on its own past
+  // the scroller's height (templates.css, #1772): give it that room, the scroller's height less
+  // its bottom padding, kept current as the window or the head changes (the row ignores it).
+  useEffect(() => {
+    const el = navRef.current;
+    const scroller = el?.closest<HTMLElement>(".cb-body-content");
+    if (!el || !scroller || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const bottom = Number.parseFloat(getComputedStyle(scroller).paddingBottom) || 0;
+      el.style.setProperty(
+        "--cb-settings-nav-room",
+        `${Math.max(0, scroller.clientHeight - bottom)}px`,
+      );
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(scroller);
+    return () => ro.disconnect();
+  }, []);
   const edges = useScrollEdges(navRef, nav.length);
   return (
     <nav

@@ -16,8 +16,7 @@ import { SessionContext } from "./session";
 export type PathSegment = { label: string; href?: string };
 
 /**
- * Where a page lives: a workspace page (the org slug), a personal page (`~`), or the admin
- * console.
+ * Where a page lives: a workspace page (the org's name), a personal page, or the admin console.
  */
 export type PathScope = "org" | "home" | "admin";
 
@@ -99,16 +98,17 @@ export function isPathWord(scope: PathScope, word: string): boolean {
 }
 
 /**
- * The path of a page head (spec §2.4): the scope first, then the page and the object. `rest` are the
- * segments after the scope, route words (from {@link usePathWord}) or object names; segments with
- * an `href` link. The scope links to its root (home, the new conversation, for an org; `/admin` for
- * the admin console; the personal settings' first page for a personal page), each scope named by
- * its `labels` (the admin console's, the personal settings' and the workspace fallback names, never
- * `/admin` or `~`).
+ * The path of a page head (spec §2.4): the scope first, then the page and the object. An org page
+ * starts with the org's display name (as the sidebar's org switcher shows it), never its slug.
+ * `rest` are the segments after the scope, route words (from {@link usePathWord}) or object names;
+ * segments with an `href` link. The scope links to its root (home, the new conversation, for an
+ * org; `/admin` for the admin console; the personal settings' first page for a personal page),
+ * each scope named by its `labels` (the admin console's, the personal settings' and the workspace
+ * fallback names, never `/admin` or `~`).
  */
 export function buildPagePath(
   scope: PathScope,
-  orgSlug: string | undefined,
+  orgName: string | undefined,
   rest: PathSegment[],
   labels: { admin: string; home: string; org: string } = {
     admin: "Admin console",
@@ -121,19 +121,19 @@ export function buildPagePath(
       ? { label: labels.home, href: ACCOUNT_HOME }
       : scope === "admin"
         ? { label: labels.admin, href: "/admin" }
-        : { label: orgSlug ?? labels.org, href: HOME_PATH };
+        : { label: orgName ?? labels.org, href: HOME_PATH };
   return [first, ...rest];
 }
 
 /**
- * {@link buildPagePath} for the signed-in account: the current org's slug from the session. Safe
+ * {@link buildPagePath} for the signed-in account: the current org's name from the session. Safe
  * outside a session (gates, error pages): the org scope then uses the workspace root label.
  */
 export function usePagePath(scope: PathScope, ...rest: PathSegment[]): PathSegment[] {
   const me = useContext(SessionContext)?.me;
   const t = useTranslations("path");
-  const slug = me?.memberships.find((m) => m.orgId === me.currentOrgId)?.slug;
-  return buildPagePath(scope, slug, rest, {
+  const name = me?.memberships.find((m) => m.orgId === me.currentOrgId)?.name;
+  return buildPagePath(scope, name, rest, {
     admin: t("admin.root"),
     home: t("home.root"),
     org: t("org.root"),
