@@ -280,22 +280,23 @@ extensions, see [.agents/skills/writing-device-providers](../../.agents/skills/w
 
 ## Docker
 
-The Docker implementation is `@capybara-hq/plugin-sandbox-docker`: one container per device (runc, or gVisor's runsc), its files on volumes, suspended when idle and destroyed after long disuse. The extension reaches Docker only through the socket proxy (`docker/sandbox-proxy`) and doesn't mount `docker.sock` itself. Locally:
+The Docker implementation is `@capybara-hq/plugin-device-docker` (preinstalled from the bootstrap pins): one container per device (runc, or gVisor's runsc), its files on volumes, suspended when idle and destroyed after long disuse. The extension reaches Docker only through the socket proxy (`docker/sandbox-proxy`) and doesn't mount `docker.sock` itself. Until its endpoint is set it stays pending configuration. Locally ([docs/development.md](../development.md#docker-devices)):
 
 ```bash
-docker compose -f docker/compose.dev.yaml --profile sandbox up -d   # builds the sandbox and egress proxy images from capybara-hq/plugins (git + GitHub), starts the socket proxy (127.0.0.1:2375)
-pnpm capybara extensions install npm:@capybara-hq/plugin-sandbox-docker --yes   # then approve and enable it
-export CAPYBARA_EXTENSION_CONFIG='{"sandbox-docker":{"endpoint":"tcp://127.0.0.1:2375"}}'
+docker compose -p capybara-dev -f docker/compose.dev.yaml --profile sandbox up -d sandbox-proxy   # the socket proxy on 127.0.0.1:2375 (local development only)
+# in .env, or in Admin → Plugins → device-docker → Extension:
+CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__ENDPOINT=tcp://127.0.0.1:2375
+CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__RUNTIME=runc   # Docker Desktop has no gVisor
 ```
 
 Production deployment:
 
-- **Images**: the sandbox image and the egress proxy image are published with each sandbox-docker version (`ghcr.io/capybara-hq/capybara-sandbox` and `ghcr.io/capybara-hq/capybara-sandbox-egress`, amd64 and arm64, tagged with the plugin's version). The kernel setting `sandbox.image` has no default: unset, each extension uses the image published with its own version, and pulls it when it is missing. **Pre-pull the images on every Docker node** (a pull on first use may run past that tool call's time limit). For a deployment without registry access, build them from `capybara-hq/plugins` (`plugins/sandbox-docker/image` and `plugins/sandbox-docker/egress-proxy`, at the commit `marketplace.commit` of `packages/kernel/bootstrap.json` names), push them to your own registry, and set `sandbox.image` and the extension's `egressProxyImage`. To use gVisor, first register `runsc` in the daemon and add `"runtime":"runsc"` to the extension config.
-- **Where the socket proxy lives**: anyone who can reach the proxy can almost fully control Docker. `127.0.0.1:2375` is for local development only; in production, **never publish it on any host address (including 127.0.0.1)**; put it only on an internal network the kernel is on (set `endpoint` to `tcp://sandbox-proxy:2375`), and don't attach sandboxes to that network.
+- **Images**: the sandbox image and the egress proxy image are published with each device-docker version (`ghcr.io/capybara-hq/capybara-sandbox` and `ghcr.io/capybara-hq/capybara-sandbox-egress`, amd64 and arm64, tagged with the plugin's version). The kernel setting `sandbox.image` has no default: unset, each extension uses the image published with its own version, and pulls it when it is missing. **Pre-pull the images on every Docker node** (a pull on first use may run past that tool call's time limit). For a deployment without registry access, build them from `capybara-hq/plugins` (`plugins/device-docker/image` and `plugins/device-docker/egress-proxy`, at the commit `marketplace.commit` of `packages/kernel/bootstrap.json` names), push them to your own registry, and set `sandbox.image` and the extension's `egressProxyImage`. To use gVisor, first register `runsc` in the daemon and add `"runtime":"runsc"` to the extension config.
+- **Where the socket proxy lives**: anyone who can reach the proxy can almost fully control Docker. `127.0.0.1:2375` is for local development only; in production, **never publish it on any host address (including 127.0.0.1)**; put it only on an internal network the kernel is on (set `endpoint` to `tcp://sandbox-proxy:2375`), and don't attach sandboxes to that network; for devices on another machine, see [Docker devices on a separate host](../deploy/README.md#docker-devices-on-a-separate-host).
 - **Network**: the container is the sandbox (`boundary: "instance"`), and its network is the device's sandbox network: the open public network or the allowlist, enforced by the extension's egress proxy, which refuses private, loopback, link-local and metadata addresses by resolved IP. The extension's own settings decide how the open network is served (through the proxy by default, or directly on the bridge for trusted deployments); a provider set to refuse it answers `sandbox.open_network_refused`. The extension must report permission support version 2 and be upgraded together with the kernel (see [Upgrading](../deploy/upgrade.md)).
 - **Long commands need a relaxed runtime limit**: a single command may run for at most `sandbox.limits.maxCommandSeconds` (default 7200 seconds), but a command is also stopped shortly before its run reaches `runtime.maxRunSeconds` (default 900 seconds) (the result tells the model it was due to the run time limit). When an agent needs to run long commands, raise `runtime.maxRunSeconds` to at least `maxCommandSeconds`; when this isn't satisfied, the kernel logs a warn at startup.
 
-For config options, the socket proxy and the image, see [the sandbox-docker README](https://github.com/capybara-hq/plugins/blob/main/plugins/sandbox-docker/README.md).
+For config options, the socket proxy and the image, see [the device-docker README](https://github.com/capybara-hq/plugins/blob/main/plugins/device-docker/README.md).
 
 ## E2B
 

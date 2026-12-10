@@ -101,6 +101,33 @@ Next you can invite members (`POST /api/v1/orgs/:orgId/invitations`) and manage 
 
 When you're done: `docker compose -f docker/compose.dev.yaml down` (add `-v` to also remove the data volumes).
 
+## Docker devices
+
+The dev kernel installs `device-docker` from the bootstrap pins, but it stays pending configuration
+(the admin console reports the missing Docker proxy endpoint) until it has an endpoint. Locally it reaches
+Docker Desktop or your Docker Engine through the socket proxy of `docker/compose.dev.yaml`, which
+publishes `127.0.0.1:2375` for local development only:
+
+```bash
+docker compose -p capybara-dev -f docker/compose.dev.yaml --profile sandbox up -d sandbox-proxy
+```
+
+Then give the plugin that endpoint and the `runc` runtime (Docker Desktop has no gVisor, the
+plugin's default `runsc`), either in **Admin → Plugins → device-docker → Extension** or in `.env`
+before `pnpm dev:kernel`, the same way Compose sets them:
+
+```dotenv
+CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__ENDPOINT=tcp://127.0.0.1:2375
+CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__RUNTIME=runc
+```
+
+Values from the environment show read-only in the admin console. An org admin then switches
+device-docker on for the org in **Plugins**. The plugin pulls the sandbox and egress images from
+ghcr.io on the first device; `--profile sandbox-build` builds them locally instead (then set
+`CAPYBARA_SANDBOX__IMAGE` and the plugin's `egressProxyImage`). The proxy restarts with Docker;
+stop it with `docker compose -p capybara-dev -f docker/compose.dev.yaml --profile sandbox stop
+sandbox-proxy`. More in [docs/guide/sandbox.md](guide/sandbox.md#docker).
+
 ## Checks
 
 ```bash
