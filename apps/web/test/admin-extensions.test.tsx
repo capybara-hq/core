@@ -322,9 +322,9 @@ const deploymentTable = (locale: "zh" | "en" = "en"): HTMLElement => {
   return tables[0] as HTMLElement;
 };
 
-describe("/admin/plugins: deployment extensions, the attention callout and the capability filter", () => {
+describe("/admin/plugins: deployment extensions, the attention states and the capability filter", () => {
   it.each(LOCALES)(
-    "the warn callout names what needs attention; the Deployment extensions sort attention first; locked rows say why (%s)",
+    "what needs attention is the Status column only, sorted first; locked rows say why (%s)",
     async (locale) => {
       const p = msgs[locale].admin.extensions;
       const d = msgs[locale].catalog.admin.deployment;
@@ -358,11 +358,9 @@ describe("/admin/plugins: deployment extensions, the attention callout and the c
       listRoutes([plugin(), diverged, S3, off, core, preview, cfg]);
       await renderRouteWithCache("/admin/plugins", lastStubRoutes(), { locale });
       expect(template("ListPage")).not.toBeNull();
-      // The callout names the two extensions that need attention, above the tabs
-      const callout = document.querySelector(".cb-callout") as HTMLElement;
-      expect(callout.textContent).toContain("split");
-      expect(callout.textContent).toContain("object-store-s3");
-      expect(callout.textContent).not.toContain("quiet");
+      // No callout repeats what the Status column says (#1769)
+      expect(document.querySelector(".cb-callout")).toBeNull();
+      expect(within(tableRow("split")).getByText(p.status.failed)).toBeTruthy();
       // Needs attention first, then enabled, then disabled; by name within each
       const table = deploymentTable(locale);
       expect(rowNames(table)).toEqual([
@@ -479,22 +477,21 @@ describe("/admin/plugins: deployment extensions, the attention callout and the c
       }),
     ).toHaveProperty("disabled", true);
     expect(within(base).getByText(en.plugins.status.locked)).toBeTruthy();
-    // its extension needs attention: the callout's one action opens the tab
-    expect(screen.getByRole("link", { name: p.calloutFix }).getAttribute("href")).toBe(
-      "/admin/plugins/extensions/crm-ext",
-    );
+    // its status link is the one way to the extension: no callout repeats it
+    expect(document.querySelector(".cb-callout")).toBeNull();
   });
 
-  it("one deployment extension needs attention: the callout's action opens its page", async () => {
+  it("one deployment extension needs attention: its row says so, no callout", async () => {
     listRoutes([plugin(), S3]);
     await renderRouteWithCache("/admin/plugins", lastStubRoutes(), { locale: "zh" });
     expect(
-      screen.getByRole("link", { name: zh.admin.extensions.calloutFix }).getAttribute("href"),
-    ).toBe("/admin/plugins/extensions/object-store-s3");
+      within(tableRow("object-store-s3")).getByText(zh.admin.extensions.status.pending_config),
+    ).toBeTruthy();
+    expect(document.querySelector(".cb-callout")).toBeNull();
   });
 
   it.each(LOCALES)(
-    "the elected provider is not running: the list callout and the page say the capability has no running provider (%s)",
+    "the elected provider is not running: the list row is in conflict and the page says the capability has no running provider (%s)",
     async (locale) => {
       const p = msgs[locale].admin.extensions;
       const e2b = plugin({
@@ -523,9 +520,9 @@ describe("/admin/plugins: deployment extensions, the attention callout and the c
       listRoutes([e2b]);
       await renderRouteWithCache("/admin/plugins", lastStubRoutes(), { locale });
       const store = msgs[locale].extensions.capability.objectStore;
-      const noProvider = fill(p.calloutNoProvider, { point: store });
-      if (locale === "zh") expect(noProvider).toBe("没有正在运行的对象存储扩展。");
-      expect(screen.getByText(noProvider, { exact: false })).toBeTruthy();
+      const oss = tableRow(locale === "zh" ? "OSS 存储" : "OSS storage");
+      expect(within(oss).getByText(p.status.conflict)).toBeTruthy();
+      expect(document.querySelector(".cb-callout")).toBeNull();
       cleanup();
       params.current = { name: "object-store-oss" };
       await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale });
