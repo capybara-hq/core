@@ -544,13 +544,11 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(browser).toEqual([]);
   });
 
-  it("/settings/appearance: links to file previewers without loading their settings", async () => {
+  it("/settings/appearance: reads no file previewers", async () => {
     resetNavigation("/settings/appearance");
     const browser = expectNoFirstPaintFetch();
     const { calls } = await renderRouteWithCache("/settings/appearance", APPEARANCE);
-    expect(screen.getByRole("link", { name: en.filePreviewers.open }).getAttribute("href")).toBe(
-      "/capabilities/file-previews",
-    );
+    expect(screen.getByRole("heading", { name: en.appearance.title, level: 1 })).toBeTruthy();
     expect([...calls, ...browser].some((call) => call.url === `${O}/file-previewers`)).toBe(false);
   });
 

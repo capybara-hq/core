@@ -138,7 +138,7 @@ describe("界面位置 on /settings/appearance (组织设置 › 外观)", () =>
     ).toEqual(["Move Alpha up", "Move Gamma down"]);
   });
 
-  it("keeps the theme and UI sections before the file preview handoff", async () => {
+  it("draws the theme sections, then the UI arrangement, and nothing after them", async () => {
     api("none", [
       {
         slot: "shell.brand",
@@ -158,11 +158,7 @@ describe("界面位置 on /settings/appearance (组织设置 › 外观)", () =>
       en.appearance.org.title,
       t.replaceTitle,
       t.title,
-      en.filePreviewers.title,
     ]);
-    expect(screen.getByRole("link", { name: en.filePreviewers.open }).getAttribute("href")).toBe(
-      "/capabilities/file-previews",
-    );
   });
 
   it("the arrangement change refreshes the contribution lists", async () => {

@@ -9,12 +9,12 @@ import {
   Dialog,
   Field,
   FormSection,
-  LinkButton,
   Select,
   SettingsPage,
   Stack,
   Text,
   Textarea,
+  TextLink,
   useToast,
 } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
@@ -336,7 +336,7 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
               }
             />
           </Field>
-          <LinkButton href="/settings/sandbox">{t("network")}</LinkButton>
+          <TextLink href="/settings/sandbox">{t("network")}</TextLink>
         </Stack>
       </FormSection>
       <FormSection id="org-security-git" title={t("git")} description={t("gitHelp")}>

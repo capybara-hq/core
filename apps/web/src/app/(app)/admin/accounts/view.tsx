@@ -8,12 +8,12 @@ import {
   Dialog,
   Field,
   Input,
-  LinkButton,
   ListPage,
   PersonName,
   Stack,
   StatusMark,
   Text,
+  TextLink,
   useToast,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -489,7 +489,7 @@ function ErasureStatus({ id, onClose }: { id: string; onClose(): void }) {
         )}
         {!query.error && data?.blockedReason && <Text variant="small">{data.blockedReason}</Text>}
         {!query.error && data?.blockedReason && isErasureDispositionBlocker(data.blockedReason) && (
-          <LinkButton href={erasureReceiptHref(id)}>{t("reviewEvidence")}</LinkButton>
+          <TextLink href={erasureReceiptHref(id)}>{t("reviewEvidence")}</TextLink>
         )}
         {data?.scopeBoundaries?.includes("third-party-conversation-content") && (
           <Text variant="prose">{t("thirdPartyContent")}</Text>

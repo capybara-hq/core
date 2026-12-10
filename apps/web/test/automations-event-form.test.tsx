@@ -577,9 +577,10 @@ describe("/settings/automations: event automations", () => {
     );
     expect(screen.getByRole("textbox", { name: S.maxEventDepth })).toHaveProperty("value", "8");
     expect(screen.getByRole("textbox", { name: S.coalesceSeconds })).toHaveProperty("value", "30");
-    expect(screen.getByRole("link", { name: S.eventSources }).getAttribute("href")).toBe(
-      "/capabilities/trigger-sources",
-    );
+    const sources = screen.getByRole("link", { name: S.eventSources });
+    expect(sources.getAttribute("href")).toBe("/capabilities/trigger-sources");
+    // a way to another page inside a form card is a text link, never a full-width button (#1773)
+    expect(sources.getAttribute("data-part")).toBe("text-link");
     const user = setupUser();
     const depth = screen.getByRole("textbox", { name: S.maxEventDepth });
     await user.clear(depth);

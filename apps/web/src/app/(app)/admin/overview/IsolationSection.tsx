@@ -4,11 +4,11 @@ import {
   CodeBlock,
   DateTime,
   ErrorDetail,
-  LinkButton,
   OverviewSection,
   Stack,
   Subsection,
   Text,
+  TextLink,
   versionLabel,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
@@ -74,9 +74,7 @@ export function IsolationSection({ poll }: { poll: boolean }) {
                 bundled: "--bundled-postgres",
               })}
             </Text>
-            <LinkButton href={ISOLATION_PREFLIGHT_DOCS} density="dense">
-              {t("preflight")}
-            </LinkButton>
+            <TextLink href={ISOLATION_PREFLIGHT_DOCS}>{t("preflight")}</TextLink>
           </>
         ) : (
           <>
