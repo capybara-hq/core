@@ -1109,6 +1109,31 @@ button.cb-tool-toggle:focus-visible {
   gap: var(--cb-space-2);
   min-width: 0;
 }
+/* A question row's answers (§6.16.9): each question in muted, its answer under it in ink, or the
+   word for no answer in faint; whole sentences that wrap, never cut. */
+.cb-tool-answers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cb-space-2);
+  min-width: 0;
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+}
+.cb-tool-answer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cb-tool-question {
+  color: var(--cb-muted);
+}
+.cb-tool-answer-text {
+  color: var(--cb-ink);
+}
+.cb-tool-answer-none {
+  color: var(--cb-faint);
+}
 /* The tool and approval argument grid (`data-part="kv"`); scoped so it never lays out the
    KeyValue component (`dl.cb-kv`, a column of rows) as label/value/label/value. */
 .cb-kv[data-part="kv"] {

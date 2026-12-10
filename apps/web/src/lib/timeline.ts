@@ -9,6 +9,7 @@ import {
   type SubagentWaitKind,
   subagentStatusOfFinish,
   subagentWaitKind,
+  type ToolAnswers,
   type ToolRowData,
 } from "@capybara-hq/design";
 import type {
@@ -19,6 +20,7 @@ import type {
   ContentBlock,
   ConversationEvent,
   ExternalRequestCloseReason,
+  FormAnswer,
   HandoffTarget,
   InlineEntry,
   InputForm,
@@ -36,6 +38,7 @@ import { type BudgetFailure, isBudgetError } from "./model-budgets";
 import { parsePartialJson } from "./partial-json";
 import type { PersonRef } from "./people";
 import { PersonWaits } from "./person-waits";
+import { formText } from "./questions";
 import { type DraftBase, type DraftTool, isSettledBase } from "./run-drafts";
 import { skillChipLabel } from "./skills";
 import { inputValue, loggedLiveView, streamingView } from "./streaming-tool-view";
@@ -712,6 +715,38 @@ function questionPreview(input: unknown, info: ToolInfo | undefined): string | u
   }
   return info?.title ?? undefined;
 }
+/**
+ * A question row's answers (§6.16.9): each field's label (the question) and its answer as read:
+ * a choice's label, the chosen option labels, the Other text; none when skipped or ended.
+ */
+function questionAnswers(
+  form: InputForm,
+  outcome: QuestionOutcome,
+  locale: "zh" | "en",
+): ToolAnswers {
+  const answer = outcome.outcome === "answered" ? (outcome.answer ?? {}) : {};
+  const separator = locale === "zh" ? "、" : ", ";
+  const read = (f: InputForm["fields"][number], v: FormAnswer[string] | undefined) => {
+    if (v === undefined) return null;
+    const choice = f.choices?.find((c) => c.value === v);
+    if (choice !== undefined) return formText(choice.label, locale);
+    if (Array.isArray(v)) return v.length === 0 ? null : v.join(separator);
+    return String(v);
+  };
+  return {
+    outcome:
+      outcome.outcome === "answered"
+        ? "answered"
+        : outcome.outcome === "skipped"
+          ? "skipped"
+          : "none",
+    pairs: form.fields.map((f) => ({
+      question: formText(f.label, locale),
+      answer: read(f, answer[f.key]),
+    })),
+  };
+}
+
 const stepKey = (runId: string, step: number) => `${runId}:${step}`;
 const callKey = (runId: string | null, callId: string) => `${runId ?? ""}\u0000${callId}`;
 /** A tool group's key: by its first call, so a streaming group and the logged one match (D8). */
@@ -1047,7 +1082,8 @@ function streamingTool(
     ...(view.description !== undefined ? { description: view.description } : {}),
     ...(view.added !== undefined ? { added: view.added } : {}),
     ...(view.removed !== undefined ? { removed: view.removed } : {}),
-    ...(view.detail !== undefined ? { detail: view.detail } : {}),
+    // a question row has no detail until it is answered (§6.16.9): its card is the question
+    ...(view.detail !== undefined && !question ? { detail: view.detail } : {}),
   };
   // the step too: a process block draws a step's calls as one rail step, as it will once logged
   const tool: TimelineTool = {
@@ -1338,6 +1374,8 @@ export function buildEventTimeline(
   const calls = new Map<string, CallState>();
   const approvals = new Map<string, number>();
   const questions = new Map<string, number>();
+  /** Question id → the key of the call that asked it (the question row). */
+  const questionCalls = new Map<string, string>();
   /** Approval / question id → the call it holds (its row waits for a person until decided). */
   const waitCalls = new Map<string, CallState>();
   const waitOn = (
@@ -1814,12 +1852,18 @@ export function buildEventTimeline(
             ...(typeof rec.description === "string" && rec.description !== ""
               ? { description: rec.description }
               : {}),
-            detail: {
-              input: Object.entries(rec)
-                .filter(([k]) => !(command && (k === "command" || k === "description")))
-                .map(([k, v]): [string, string] => [k, valueText(v)]),
-              ...(command ? { command: rec.command as string } : {}),
-            },
+            // a question row never shows its input: its card draws the question, and once
+            // answered the detail is the answers (§6.16.9)
+            ...(question
+              ? {}
+              : {
+                  detail: {
+                    input: Object.entries(rec)
+                      .filter(([k]) => !(command && (k === "command" || k === "description")))
+                      .map(([k, v]): [string, string] => [k, valueText(v)]),
+                    ...(command ? { command: rec.command as string } : {}),
+                  },
+                }),
           };
           const tool: TimelineTool = {
             row,
@@ -1949,11 +1993,14 @@ export function buildEventTimeline(
           row.extra = summary;
         if (p.media !== undefined && p.media.length > 0) c.tool.images = p.media;
         if (failed && row.blockedBy === undefined) row.error = firstLine(p.content);
-        row.detail = {
-          ...row.detail,
-          output: p.content,
-          ...(failed ? { errorText: p.content } : {}),
-        };
+        // a question row's detail is its answers, never the result text (a failure keeps its error)
+        if (row.kind !== "question")
+          row.detail = {
+            ...row.detail,
+            output: p.content,
+            ...(failed ? { errorText: p.content } : {}),
+          };
+        else if (failed) row.detail = { ...row.detail, errorText: p.content };
         c.tool.outputId = p.outputId ?? null;
         if (c.tool.background && !failed) {
           const taskId = unconfirmed ?? STARTED_TASK.exec(p.content)?.[1];
@@ -2345,6 +2392,7 @@ export function buildEventTimeline(
           waitOn(e.runId, e.payload.callId, "watch", e.payload.questionId);
         else waitOn(e.runId, e.payload.callId, "input", e.payload.questionId, starterOf(e.runId));
         questions.set(e.payload.questionId, out.length);
+        questionCalls.set(e.payload.questionId, callKey(e.runId, e.payload.callId));
         out.push({
           kind: "question",
           key,
@@ -2363,8 +2411,16 @@ export function buildEventTimeline(
         waitEnded(e.payload.questionId, "input", "watch");
         const i = questions.get(e.payload.questionId);
         const prev = i === undefined ? undefined : out[i];
-        if (i !== undefined && prev?.kind === "question")
+        if (i !== undefined && prev?.kind === "question") {
           out[i] = { ...prev, item: { ...prev.item, answered: e.payload } };
+          // the question row reads the answers in plain text (§6.16.9)
+          const c = calls.get(questionCalls.get(e.payload.questionId) ?? "");
+          if (c && c.tool.row.kind === "question")
+            c.tool.row.detail = {
+              ...c.tool.row.detail,
+              answers: questionAnswers(prev.item.form, e.payload, locale),
+            };
+        }
         break;
       }
       case "connection_required":
