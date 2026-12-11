@@ -473,7 +473,7 @@
       "scope_not_allowed": "This approval can only be allowed once.",
       "inputs_invalid": "Some entered values are invalid.",
       "input_leaked": "This value appeared in the conversation, so it counts as leaked. Create a new one at the provider and enter that.",
-      "loopback_unavailable": "This device cannot open a local port to the browser now.",
+      "loopback_unavailable": "This device cannot open a port on the device to the browser now.",
       "inputs_not_expected": "This approval does not take entered values."
     },
     "question": {
@@ -2657,9 +2657,9 @@
       "serviceNote": "Open network mode stops these asks",
       "serviceOtherApprover": "The agent's browser wants to reach {hosts}; waiting for the device owner.",
       "loopbackTitle": "Allow the browser to reach port {port} on this device?",
-      "loopbackDatabase": "This is a local database port.",
+      "loopbackDatabase": "This is a database port on the device.",
       "loopbackAllow": "Allow for this conversation",
-      "loopbackOtherApprover": "Only the device's owner can open local port {port}."
+      "loopbackOtherApprover": "Only the device's owner can open port {port} on the device."
     },
     "site": {
       "title": {
@@ -3789,7 +3789,7 @@
     "review": {
       "network": "Declared only; the platform does not enforce it",
       "clientItem": "Runs plugin code in the browser",
-      "loopbackItem": "Local ports on the device (loopback)",
+      "loopbackItem": "Ports on the device (loopback)",
       "siteAccessItem": "Website actions with approval",
       "hostServiceItem": "Run {service} on the owner's machine outside the sandbox",
       "rawEgressItem": "Raw network connections outside the platform's network gateway",
@@ -3821,7 +3821,7 @@
         "migration_warnings": "the migration warnings changed (see Migration warnings below); approve again",
         "push_provider": "delivers push notifications with the platform's credentials",
         "device_access": "runs its own long-lived services in conversations' devices",
-        "device_loopback_ports": "its device services may be granted local ports of the person's own device",
+        "device_loopback_ports": "its device services may be granted ports on the person's own device",
         "device_host_service": "its device services may run on the person's own machine outside the sandbox",
         "device_site_access": "its device services may ask to run scripts or read or change site data, subject to the conversation's permission profile",
         "raw_egress": "opens network connections itself, outside the platform's network rules (full access on the server)",

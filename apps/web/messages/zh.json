@@ -473,7 +473,7 @@
       "scope_not_allowed": "此审批只能允许本次。",
       "inputs_invalid": "填写的内容有误。",
       "input_leaked": "这个值在对话里出现过，视为已泄露。请到服务商那里新建一个再填写。",
-      "loopback_unavailable": "这台设备现在不能向浏览器开放本机端口。",
+      "loopback_unavailable": "这台设备现在不能向浏览器开放该设备上的端口。",
       "inputs_not_expected": "这项审批不需要填写内容。"
     },
     "question": {
@@ -2644,10 +2644,10 @@
       "serviceTitle": "智能体的浏览器想访问 {host}",
       "serviceNote": "开放网络模式下不会再询问",
       "serviceOtherApprover": "智能体的浏览器想访问 {hosts}，等待设备所有者处理。",
-      "loopbackTitle": "允许浏览器访问本机端口 {port}？",
-      "loopbackDatabase": "这是一个本地数据库端口。",
+      "loopbackTitle": "允许浏览器访问该设备上的端口 {port}？",
+      "loopbackDatabase": "这是该设备上的数据库端口。",
       "loopbackAllow": "允许本会话访问",
-      "loopbackOtherApprover": "只有设备所有者可以开放本机端口 {port}。"
+      "loopbackOtherApprover": "只有设备所有者可以开放该设备上的端口 {port}。"
     },
     "site": {
       "title": {
@@ -3777,7 +3777,7 @@
     "review": {
       "network": "声明，平台不拦截",
       "clientItem": "在浏览器中运行插件代码",
-      "loopbackItem": "设备上的本地端口（回环）",
+      "loopbackItem": "该设备上的端口（回环）",
       "siteAccessItem": "经批准的网站操作",
       "hostServiceItem": "在主人的电脑上以沙箱外方式运行 {service}",
       "rawEgressItem": "绕过平台网络网关的原始网络连接",
@@ -3809,7 +3809,7 @@
         "migration_warnings": "迁移警告变了（见下方迁移警告），须重新批准",
         "push_provider": "用平台的凭据发送推送通知",
         "device_access": "在会话的设备里运行自己的常驻服务",
-        "device_loopback_ports": "其设备服务可被授权访问本人设备上的本地端口",
+        "device_loopback_ports": "其设备服务可被授权访问本人设备上的端口",
         "device_host_service": "其设备服务可在本人的电脑上以沙箱外方式运行",
         "device_site_access": "其设备服务可请求运行脚本或读写网站数据，由对话的权限配置决定是否批准",
         "raw_egress": "自行建立网络连接，不经过平台的网络规则（服务端完全访问）",
@@ -4973,7 +4973,7 @@
         },
         "deviceParts": {
           "online": "在线",
-          "dialIn": "在机器上"
+          "dialIn": "机器接入"
         },
         "sandboxParts": {
           "running": "运行中",
@@ -6920,7 +6920,7 @@
           "setup_check": "配置检查",
           "permissions_dialin": "设备拨入",
           "permissions_deviceaccess": "设备访问",
-          "permissions_deviceaccess_loopbackports": "设备本机端口",
+          "permissions_deviceaccess_loopbackports": "设备上的端口",
           "permissions_deviceaccess_siteaccess": "设备站点访问",
           "permissions_deviceaccess_host": "设备上的主机服务",
           "permissions_triggers": "触发器",
