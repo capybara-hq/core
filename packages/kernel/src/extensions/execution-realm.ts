@@ -57,6 +57,14 @@ export interface ExecutionInput {
    * {@link CONFIG_SCHEMA_UNSUPPORTED_KEY}. Defaults to true (no config, or a supported schema).
    */
   configSchemaIsolatable?: boolean;
+  /**
+   * TESTS ONLY: extension points the isolated test harness treats as isolatable for this revision,
+   * sourced only from `KERNEL_ISOLATION_TEST_SEAMS` through `testIsolatedPointsFor` (never config,
+   * manifest, catalog, CLI or HTTP). A provided or consumed point listed here fits isolation like
+   * one of `ISOLATED_EXTENSION_POINTS`: it can only drop that point's forcing key, never add a
+   * realm or change any other key. Absent in production.
+   */
+  testIsolatedPoints?: readonly string[] | undefined;
 }
 
 export type RealmPlacement =
@@ -93,6 +101,7 @@ const sorted = (keys: Iterable<string>) => [...new Set(keys)].sort();
 /** The realm a key forces, or `undefined` when it fits isolation (or is the kernel's own). */
 function forcedRealm(
   key: string,
+  testIsolatedPoints: readonly string[] | undefined,
 ): { realm: ExecutionRealm; forcingKey: string } | "unknown" | undefined {
   const matches = permissionCatalogMatches(key);
   const [match] = matches;
@@ -109,6 +118,8 @@ function forcedRealm(
     case "point": {
       const point = match.declaration;
       if (ISOLATED_EXTENSION_POINTS.includes(point)) return undefined;
+      // tests only (the isolation test seam): a fixture point treated as isolatable
+      if (testIsolatedPoints?.includes(point)) return undefined;
       const provided = match.family === "provides" || match.family === "provides.standard";
       const contract = PROVIDER_CONTRACTS[point];
       return {
@@ -131,7 +142,7 @@ export function executionDecision(input: ExecutionInput): ExecutionDecision {
   // a schema outside the subset forces full access, whether or not it declares a field
   if (input.configSchemaIsolatable === false) forcing.server.push(CONFIG_SCHEMA_UNSUPPORTED_KEY);
   for (const key of input.keys) {
-    const forced = forcedRealm(key);
+    const forced = forcedRealm(key, input.testIsolatedPoints);
     if (forced === "unknown") {
       unknownKeys.push(key);
       forcing.server.push(key);

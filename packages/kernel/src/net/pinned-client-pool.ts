@@ -3,7 +3,7 @@ import type { Agent } from "undici";
 import { linkSignals } from "../linked-signal.js";
 import { untilAborted } from "../until-aborted.js";
 import { proxyAgent } from "./proxy.js";
-import type { NetPolicy } from "./public-address.js";
+import { type NetPolicy, normalizeHost } from "./public-address.js";
 import { pinnedAgent, type SafeFetchOptions, safeFetch } from "./safe-fetch.js";
 
 const MAX_CLIENTS = 64;
@@ -211,10 +211,16 @@ export class PinnedClientPool {
           if (!entry) {
             const pooled = this.canPool(tenant);
             const stop = new AbortController();
+            const testCa =
+              options.testResolution?.ca !== undefined &&
+              options.testResolution.hosts.has(normalizeHost(new URL(url).hostname))
+                ? options.testResolution.ca
+                : undefined;
             const transport = {
               allowH2: true,
               connections: pooled ? this.connections : 1,
               signal: stop.signal,
+              ...(testCa !== undefined && { ca: testCa }),
             };
             const agent =
               proxyUrl === undefined

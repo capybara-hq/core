@@ -23,7 +23,7 @@ import {
   type NetPolicy,
   normalizeHost,
 } from "../net/public-address.js";
-import { type SafeFetchOptions, safeFetch } from "../net/safe-fetch.js";
+import { type SafeFetchOptions, safeFetch, type TestResolution } from "../net/safe-fetch.js";
 import type { OrgNetworkAllowances } from "../orgs/network-allowances.service.js";
 import {
   bearerValue,
@@ -33,6 +33,8 @@ import {
 
 /** Tests only: `safeFetch`'s DNS and dispatcher seams for `ctx.net`. */
 export type ExtensionNetSeams = {
+  /** The isolation test harness's resolution (`KERNEL_ISOLATION_TEST_SEAMS`; never config). */
+  testResolution?: TestResolution;
   lookup?: LookupFn;
   dispatcherFor?: (ips: string[]) => Agent;
   proxyDispatcherFor?: (proxyUrl: string) => Agent;

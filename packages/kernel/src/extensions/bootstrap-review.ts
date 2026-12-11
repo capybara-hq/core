@@ -11,6 +11,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { KERNEL_APP_OPTIONS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { unpackPackageTgz } from "../packages/tgz.js";
 import { canonicalJson } from "../tools/canonical-json.js";
@@ -24,6 +25,7 @@ import { deploymentConfigIsolatable } from "./isolated/admission.js";
 import { readConfiguredExtensionPackage } from "./isolated/configured-package.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import { uncoveredForcing, unreviewedForcing } from "./isolated/tier.js";
+import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 import {
   type ExtensionPackage,
   ExtensionPackageError,
@@ -306,6 +308,8 @@ export function bootstrapRevisionDisplay(
     previous: RevisionGrant | undefined;
     /** The scope the grant records, when narrower than the entry's (a `named` grant). */
     approvalScope?: ApprovalScope;
+    /** TESTS ONLY: `ExecutionInput.testIsolatedPoints` (from `testIsolatedPointsFor`). */
+    testIsolatedPoints?: readonly string[] | undefined;
   },
 ): ReviewDisplay {
   const { section } = input.artifact.pkg;
@@ -316,6 +320,7 @@ export function bootstrapRevisionDisplay(
     server: true,
     client: section.client !== undefined ? {} : undefined,
     configSchemaIsolatable: deploymentConfigIsolatable(section),
+    ...(o.testIsolatedPoints !== undefined && { testIsolatedPoints: o.testIsolatedPoints }),
     approvalScope: o.approvalScope ?? scopeOf(input),
     authority: o.authority,
     // A pin is checked against its sha512 offline; a config archive has no publisher at all
@@ -517,6 +522,10 @@ export class BootstrapReviewService {
     @Optional()
     @Inject(IsolationStatusReader)
     private readonly isolation?: Pick<IsolationStatusReader, "reviewProfile">,
+    /** Only for the isolation test seam (`testIsolatedPointsFor`); a test passes it, never config. */
+    @Optional()
+    @Inject(KERNEL_APP_OPTIONS)
+    private readonly appOptions?: KernelIsolationTestSeams,
   ) {}
 
   /**
@@ -706,7 +715,12 @@ export class BootstrapReviewService {
     const revision = { plugin: input.name, version: input.version, sha512: input.sha512 };
     const display = bootstrapRevisionDisplay(
       { ...input, artifact },
-      { host, authority, previous: await this.previous(revision) },
+      {
+        host,
+        authority,
+        previous: await this.previous(revision),
+        testIsolatedPoints: testIsolatedPointsFor(this.appOptions, input.name),
+      },
     );
     const reviewHash = revisionReviewHash(display);
     const live = await this.grants.live(revision);
