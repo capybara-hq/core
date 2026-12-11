@@ -176,7 +176,7 @@ describe("fail closed", () => {
     const r = buildPermissionCandidate(write(`${HOME}/notes.txt`), facts(), [HOME], {
       gitRoots: new Map(),
     });
-    expect(r).toMatchObject({ kind: "unsupported", code: "protected-path" });
+    expect(r).toMatchObject({ kind: "unsupported", code: "home" });
     if (r.kind === "unsupported") expect(r.message).toContain("the home directory itself");
   });
 

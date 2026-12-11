@@ -92,9 +92,11 @@ export type PermissionCandidateResult =
       kind: "unsupported";
       /**
        * `protected-path`: its text already names the outside-sandbox escalation (no retry hint).
+       * `home`: the write is directly in the owner's home, which is never a write root (a directory
+       * beneath it can be approved); the same refusal as `machineWriteRootRefusal`'s `home`.
        * `rules-full`: a device with an owner whose rules already carry the most write roots.
        */
-      code: "unbounded-scope" | "escalation-unavailable" | "protected-path" | "rules-full";
+      code: "unbounded-scope" | "escalation-unavailable" | "protected-path" | "home" | "rules-full";
       message: string;
     };
 export type PermissionReviewSnapshot = Readonly<

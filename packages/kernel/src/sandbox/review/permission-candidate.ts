@@ -344,7 +344,14 @@ function ownerRefusedText(
   return `${target} is ${what}, so no directory approval covers it and this call did not run. Keep the change inside the project, or ask the user to make it.${protectedReach(escalationRefusal)}`;
 }
 /** A refusal of a protected location: never proposed, and its text already names the escalation. */
-class ProtectedPathError extends Error {}
+class ProtectedPathError extends Error {
+  constructor(
+    message: string,
+    readonly code: "protected-path" | "home" = "protected-path",
+  ) {
+    super(message);
+  }
+}
 /**
  * A background escalation's disclosure: it starts a process that keeps running outside the
  * sandbox until it exits or is stopped, at most the task's deadline (the requested timeout
@@ -496,7 +503,10 @@ export function buildPermissionCandidate(
   const refuseOwner = (target: string) => {
     const why = owner ? ownerWriteRefusal(target, homeRoots, opts.workspace) : null;
     if (why !== null)
-      throw new ProtectedPathError(ownerRefusedText(target, why, facts.escalationRefusal));
+      throw new ProtectedPathError(
+        ownerRefusedText(target, why, facts.escalationRefusal),
+        why === "home" ? "home" : "protected-path",
+      );
   };
   // what is proposed for a directory: on a device with an owner its nearest git root when that is
   // a root the device writes, else the directory itself
@@ -642,7 +652,7 @@ export function buildPermissionCandidate(
     };
   } catch (error) {
     if (error instanceof ProtectedPathError)
-      return { kind: "unsupported", code: "protected-path", message: error.message };
+      return { kind: "unsupported", code: error.code, message: error.message };
     return {
       kind: "unsupported",
       code: "unbounded-scope",
