@@ -394,7 +394,7 @@ export function extensionDbPool(
     maxLifetimeSeconds?: number | undefined;
     /** Holds the caller scope until a queued PostgreSQL checkout settles. */
     trackCheckout?: () => () => void;
-    /** Each new connection's password (the isolated child: a gate token); `identity.url` has none. */
+    /** Each new connection's password (an isolated lease token); `identity.url` has none. */
     password?: (() => Promise<string>) | undefined;
     acquired?: (seconds: number) => void;
   },

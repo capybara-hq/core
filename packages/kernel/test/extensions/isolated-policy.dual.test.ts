@@ -223,14 +223,16 @@ it("both replicas enforce an approved policy through startup, reclassification a
           login: "unused",
           url: "postgresql:///db",
           database: "db",
+          schema: "plugin_unused",
           source: {
             current: () => {
-              throw new Error("Deployment lanes open no database gate");
+              throw new Error("Deployment lanes open no database socket");
             },
             recover: async () => undefined,
           },
         },
         socketDir: root,
+        databaseTimeouts: { statementMs: 60_000, idleInTransactionMs: 30_000 },
         rls: "enforce",
         revision: digest,
         signal: new AbortController().signal,

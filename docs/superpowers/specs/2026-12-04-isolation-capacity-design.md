@@ -34,7 +34,7 @@ replica, and a replica can serve at most 32 concurrent isolated calls per extens
 | Fairness | round robin by org group only, one admission per turn | `lanes.ts:96-98`, `:482-492` |
 | RPC peer defaults | 256 KiB frame, 32 in flight, 60 s deadline | `rpc.ts:69-74` |
 | RPC transport | Docker attach stdio through the Engine proxy | `sandbox.ts:173-181`, `:350`, `:430` |
-| PostgreSQL gate | 2 sessions per org lane, 15 s idle, 60 s max age | `postgres-gate.ts:8-11` |
+| PostgreSQL gate (before 3.1a) | 2 sessions per org lane, 15 s idle, 60 s max age | `postgres-gate.ts:8-11` (removed by the multiplexer) |
 | Sandbox resources | 192 MiB, 0.5 CPU, 32 PIDs, 128 FDs | `engine-policy.ts:25-28` |
 | Engine guard | 2 concurrent launches, 256 vaults | `engine-proxy.ts:29`, `:386-388`; `engine-vaults.ts:12` |
 | Grant cache | 128 orgs per instance, 60 s TTL, revalidation batch 8 | `authorization.ts:79-81` |
@@ -415,32 +415,66 @@ replicas × minWarm`. That is the case `auto` covers, and the reason the hybrid 
 Lanes must not hold PostgreSQL sessions each. Today every org lane starts its own gate with up
 to 2 sessions (`postgres-gate.ts:8`), so 59 lanes would hold up to 118 extension sessions.
 
-**Per-replica multiplexer.** Replace the per-lane gate with one kernel-side multiplexer per
-replica and extension login, a transaction-mode pool in the style of PgBouncer:
+**Per-replica multiplexer** (shipped by plan task 3.1a). The per-lane gate is replaced by one
+kernel-side multiplexer per replica and extension login (in the kernel process, started with the
+revision's first org lane), a transaction-mode pool in the style of PgBouncer:
 
-- Each lane gets its own Unix socket from the multiplexer in the stage directory, exactly like
-  today's gate socket. The guard binds it into the container, and the multiplexer knows which
+- Each lane gets its own Unix socket from the multiplexer in the stage directory, with the gate
+  socket's name and binding. The guard binds it into the container, and the multiplexer knows which
   lane a client connection comes from.
-- A client connection authenticates with a short-lived lease token issued for one invocation
-  (dedicated lanes may hold a lane-lifetime lease with a fixed org). The multiplexer binds the
-  client connection to that invocation's org, principal and deadline and closes it when the
-  invocation ends.
-- Each client transaction borrows a backend from the login's pool. The multiplexer starts the
-  backend transaction with `set_config('capybara.org_id', $org, true)` (the existing `db.rls`
-  scope), or runs a single statement inside such a transaction, and returns the backend after
-  `ReadyForQuery` idle with `DISCARD ALL`.
-- The SDK's child-side Kysely driver uses unnamed statements only. The multiplexer refuses
-  named `Parse`, `LISTEN`, session-level `SET` and advisory session locks; locks go through
-  `ctx.lock`. That keeps transaction pooling sound.
-- The pool size per login per replica is `backendsPerLogin` (default 4, preset `large`: 8),
-  with idle close after 10 s. A transaction held beyond `statementTimeout` or idle in
-  transaction beyond `idleInTransactionMs` is cancelled by the multiplexer, which keeps the
-  watchdog outside the child as the isolation design requires.
+- A client connection authenticates with a single-use lease token issued for one invocation, bound
+  to its lane, org and signal. There is no lane-lifetime lease, dedicated lanes included: the
+  connection serves that invocation only and closes when it ends; a token from another lane, a spent
+  or expired one, or one whose invocation ended is refused.
+- Each client transaction borrows a backend from the login's pool. Before the client's first
+  message is forwarded, the multiplexer runs `DISCARD ALL` and sets the org scope
+  (`capybara.org_id`, `capybara.scope`, `capybara.rls`) and the plugin's search path at session
+  level, from the lease, in one pipelined round trip; a backend whose preparation fails is destroyed,
+  never returned. The backend goes back to the pool when it is idle (`ReadyForQuery` `I`, no Sync
+  outstanding). Setting the scope per borrow, reset by the next borrow's `DISCARD ALL`, is equivalent
+  to a transaction-local `set_config(..., true)` and also covers extended-protocol implicit
+  transactions, whose boundary a proxy cannot open.
+- The child's driver (`isolated/child-db.ts`, kernel code; no SDK change) uses unnamed statements
+  and per-invocation connections, and sets no session state. The multiplexer refuses, with an
+  SQLSTATE and an actionable message, named `Parse` and portals, the function call protocol,
+  `COPY`, `LISTEN`, session-level `SET` / `RESET` / `DISCARD` / SQL `PREPARE`, cursors `WITH HOLD`
+  and advisory session locks (locks go through `ctx.lock`); it also refuses writes to `capybara.*`,
+  a guard against mistakes and not a boundary (see the caveat below). That keeps transaction pooling
+  sound.
+- The pool size per login per replica is `backendsPerLogin` (presets dev 2, standard 4, large 8),
+  with idle close after `backendIdleMs` (10 s). The multiplexers of one login on a replica (a
+  draining revision's and its successor's) share that one budget, the successor first: a borrow it
+  cannot place closes an old idle backend, and an old backend returning while the successor waits
+  is closed, not pooled. A slot counts as free once its session ended. A transaction held beyond
+  the login's statement timeout or idle in transaction beyond its idle timeout is cancelled by the
+  multiplexer, which keeps the watchdog outside the child as the isolation design requires.
+- Client input held in the kernel is also bounded per lane (64 MiB) and per multiplexer
+  (256 MiB): past either, every connection of the lane (or the multiplexer) but the one with the
+  most input it can complete (its partial message and open batch) stops reading until the total
+  drains, so some message or batch always completes. A message must arrive whole within 30 s (or
+  the idle-in-transaction timeout, if shorter) of its first byte, so a slow leader holds the
+  others at most that long. That limit and the batch limit count only while the kernel reads the
+  connection: a connection the kernel pauses (budget or backpressure) cannot finish its message,
+  so its timers (message, batch and idle in transaction) freeze; its bytes stay within the budget,
+  the backend it holds stays bounded by the unfrozen statement timer, and its invocation's lease
+  still ends it. A later refinement may age the leader choice (a connection paused longer goes
+  first); the largest-first rule is kept for now because it guarantees progress.
+- What one child connection holds in the kernel is bounded: past 1 MiB or 256 unhandled messages
+  its socket pauses (backpressure) until half is handled; an extended-protocol batch past 1024
+  messages or 16 MiB before its Sync, a batch not completed by Sync or Flush within the
+  idle-in-transaction timeout, or a message over 32 MiB closes the connection with a FATAL error.
+  Borrows waiting for a backend are served one org at a time in turn, at most 128 per pool and 32
+  per org; past that a borrow is refused (`53300`) with an actionable message.
+- A cancelled backend goes to no other borrower until PostgreSQL closed the cancel connection
+  (the cancel landed); one whose cancel is not confirmed within a second is destroyed. A backend
+  left with extended-protocol messages after its last Sync (a Flush pipeline) is destroyed, never
+  rolled back and pooled.
 
 Connection budget for the reference large deployment, assuming 8 plugins with database access:
 13 replicas × 8 logins × 8 = 832 backends at the ceiling. Most logins idle to 0 to 2 backends,
 so the steady state is about 150. Set each login's `CONNECTION LIMIT` to
-`replicas × backendsPerLogin + 2` (migration and relay). The deployment's `max_connections` is
+`replicas × backendsPerLogin + 3` (migration, relay and a credential rotation's recovery probe,
+which ends before the new login but may still be counted while its backend exits). The deployment's `max_connections` is
 then sized as the kernel pools (`db.poolMax` 10 per replica at `schema.ts:475`, plus role pools)
 plus that sum. A PgBouncer in front of PostgreSQL stays optional and transparent. Model
 providers and channels usually declare no database access and consume no backends.

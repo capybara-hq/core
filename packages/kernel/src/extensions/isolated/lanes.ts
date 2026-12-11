@@ -15,7 +15,7 @@ import {
   increasedChildIngress,
   laneIngressFactor,
 } from "./child-ingress.js";
-import { ISOLATED_GATE_TOKEN, invocationUsesConfig } from "./child-protocol.js";
+import { ISOLATED_DB_LEASE, invocationUsesConfig } from "./child-protocol.js";
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
 import { IsolatedLaneColdStart, LANE_COLD_START_BUDGET_MS } from "./cold-start.js";
 import type { CredentialConfig } from "./credential-broker.js";
@@ -76,12 +76,12 @@ import {
   PG_ACQUIRE_SAMPLE_LIMIT,
 } from "./pg-acquire-metrics.js";
 import {
-  type GateCredentialSource,
-  type GateRefusal,
-  GateTokenLimitError,
-  type PostgresGate,
-  startPostgresGate,
-} from "./postgres-gate.js";
+  type PgLaneSocket,
+  PgLeaseLimitError,
+  type PgMultiplexer,
+  startPgMultiplexer,
+} from "./pg-multiplexer.js";
+import type { PgUpstreamCredentialSource, PgUpstreamRefusal } from "./pg-upstream.js";
 import { PreflightSlots } from "./preflight-slots.js";
 import { AdaptivePrincipalCap } from "./principal-cap.js";
 import {
@@ -157,11 +157,20 @@ export interface IsolatedLaneOptions {
   manifest: StaticExtensionManifest;
   configSchemas?: unknown;
   /**
-   * The child's database endpoint: its login, database and a URL without a password. The child
-   * authenticates to its lane's gate with {@link ISOLATED_GATE_TOKEN} tokens; the gate logs in
-   * upstream with the password `source` holds in the host.
+   * The child's database endpoint: its login, database and a URL without a password, and the
+   * extension's schema. The child authenticates to its lane's socket of the revision's PostgreSQL
+   * multiplexer with {@link ISOLATED_DB_LEASE} tokens, one per connection of one invocation; the
+   * multiplexer logs in upstream with the password `source` holds in the host.
    */
-  credential: { login: string; url: string; database: string; source: GateCredentialSource };
+  credential: {
+    login: string;
+    url: string;
+    database: string;
+    schema: string;
+    source: PgUpstreamCredentialSource;
+  };
+  /** The login's statement and idle-in-transaction timeouts, the multiplexer's watchdogs. */
+  databaseTimeouts: { statementMs: number; idleInTransactionMs: number };
   socketDir: string;
   rls: "off" | "scoped" | "enforce";
   signal: AbortSignal;
@@ -197,8 +206,8 @@ export interface IsolatedLaneOptions {
         isolationCheck?: SandboxCheck;
       }) => void)
     | undefined;
-  /** The lane's gate refused an upstream login (host warning log; the reason only). */
-  onGateRefusal?: ((reason: GateRefusal) => void) | undefined;
+  /** The multiplexer refused an upstream login (host warning log; the reason only). */
+  onPgUpstreamRefusal?: ((reason: PgUpstreamRefusal) => void) | undefined;
   /** Metrics and usage counters of this revision; absent in tests that do not measure. */
   observer?: IsolationObserver | undefined;
   /**
@@ -792,6 +801,8 @@ export class IsolatedLanes {
     ServingGroup,
     { reason: "prewarm" | "cutover"; signal: AbortSignal }
   >();
+  /** The revision's PostgreSQL multiplexer, started with its first org lane. */
+  private multiplexer: Promise<PgMultiplexer> | undefined;
 
   constructor(private readonly options: IsolatedLaneOptions) {
     this.laneClass = laneClassOf(options.manifest, options.quota.limits().laneClass);
@@ -822,6 +833,35 @@ export class IsolatedLanes {
 
   private get limits(): IsolatedCapacity {
     return this.options.quota.limits();
+  }
+
+  /** The multiplexer of this revision's login on this replica, started on first use. */
+  private pgMultiplexer(upstreamSocket: string): Promise<PgMultiplexer> {
+    if (this.multiplexer) return this.multiplexer;
+    const { credential, databaseTimeouts } = this.options;
+    const started = startPgMultiplexer({
+      directory: this.options.socketDir,
+      upstreamSocket,
+      login: credential.login,
+      database: credential.database,
+      schema: credential.schema,
+      credential: credential.source,
+      rls: this.options.rls,
+      limits: () => ({
+        backendsPerLogin: this.limits.backendsPerLogin,
+        backendIdleMs: this.limits.backendIdleMs,
+        statementTimeoutMs: databaseTimeouts.statementMs,
+        idleInTransactionMs: databaseTimeouts.idleInTransactionMs,
+      }),
+      ...(this.options.onPgUpstreamRefusal && { onRefusal: this.options.onPgUpstreamRefusal }),
+      signal: this.lifetime,
+    });
+    this.multiplexer = started;
+    // a failed start is tried again by the next org lane
+    started.catch(() => {
+      if (this.multiplexer === started) this.multiplexer = undefined;
+    });
+    return started;
   }
 
   private getGroup(mode: ServingMode, orgId: string | undefined): ServingGroup {
@@ -2037,7 +2077,7 @@ export class IsolatedLanes {
     const invocations = new Map<string, BoundInvocation>();
     let close: ((reason?: LaneExitReason) => Promise<void>) | undefined;
     let sandboxCheck: ReturnType<typeof readSandboxCheck> | undefined;
-    let gate: PostgresGate | undefined;
+    let pgLane: PgLaneSocket | undefined;
     let closing: Promise<void> | undefined;
     let exitReason: LaneExitReason | undefined;
     let crashed = false;
@@ -2070,22 +2110,16 @@ export class IsolatedLanes {
       const { postgresSocket, ...sandboxOptions } = this.options.sandbox;
       if (mode === "org") {
         if (!postgresSocket) throw new IsolatedRpcError("refused");
-        gate = await startPostgresGate({
-          directory: this.options.socketDir,
-          sandboxId: nonce,
-          upstreamSocket: postgresSocket,
-          login: this.options.credential.login,
-          database: this.options.credential.database,
-          credential: this.options.credential.source,
-          ...(this.options.onGateRefusal && { onRefusal: this.options.onGateRefusal }),
-          signal: end,
+        pgLane = await (await this.pgMultiplexer(postgresSocket)).openLane(nonce);
+        end.addEventListener("abort", () => void pgLane?.close().catch(() => {}), {
+          once: true,
         });
       }
       const sandbox = await startExtensionSandbox({
         ...sandboxOptions,
         stagingDir: this.options.socketDir,
         sandboxId: nonce,
-        ...(gate && { postgresSocket: gate.socket }),
+        ...(pgLane && { postgresSocket: pgLane.socket }),
         laneClass: labels.laneClass,
         priority: launchPriority(measure.reason),
         signal: admission,
@@ -2122,15 +2156,23 @@ export class IsolatedLanes {
           ) {
             throw new IsolatedRpcError("refused");
           }
-          if (method === ISOLATED_GATE_TOKEN) {
-            // Only an org lane has a gate; the token is good for one connection to it.
-            if (!gate || scope.providerProbe || frame.args.length !== 0)
+          if (method === ISOLATED_DB_LEASE) {
+            // Only an org lane has a database socket. The token is good for one connection that
+            // serves this invocation, in the lane's org, until the invocation ends.
+            if (
+              !pgLane ||
+              scope.providerProbe ||
+              frame.args.length !== 0 ||
+              orgId === undefined ||
+              (scope.orgId !== undefined && scope.orgId !== orgId) ||
+              !scope.signal
+            )
               throw new IsolatedRpcError("refused");
             try {
-              return gate.issueToken();
+              return pgLane.lease({ orgId, signal: scope.signal });
             } catch (error) {
               throw new IsolatedRpcError(
-                error instanceof GateTokenLimitError ? "overloaded" : "closed",
+                error instanceof PgLeaseLimitError ? "overloaded" : "closed",
               );
             }
           }
@@ -2232,7 +2274,7 @@ export class IsolatedLanes {
         retiring();
         end.removeEventListener("abort", tearDown);
         closing = Promise.resolve().then(async () => {
-          const closeGate = gate?.close().catch(() => this.options.cleanupFault());
+          const closeGate = pgLane?.close().catch(() => this.options.cleanupFault());
           try {
             await sandbox.close();
             await closeGate;
@@ -2350,7 +2392,7 @@ export class IsolatedLanes {
       }
       if (close) await close().catch(() => this.options.cleanupFault());
       else {
-        await gate?.close().catch(() => this.options.cleanupFault());
+        await pgLane?.close().catch(() => this.options.cleanupFault());
         if (error instanceof ExtensionSandboxUnconfirmedCleanupError) {
           this.options.cleanupFault();
           this.options.quota.retryRemoval(error.retryRemove, lease.release);
@@ -2424,8 +2466,10 @@ export class IsolatedLanes {
     this.shutdown.abort();
     this.closing = Promise.allSettled(
       openings.map(async (opening) => (await opening).close()),
-    ).then(() => {
+    ).then(async () => {
       this.groups.clear();
+      const multiplexer = await this.multiplexer?.catch(() => undefined);
+      await multiplexer?.close().catch(() => this.options.cleanupFault());
     });
     return this.closing;
   }

@@ -2191,6 +2191,37 @@ export class ExtensionHost {
     return tier.then((t) => (t === "refused" ? t : this.afterRevocation(revision, t)));
   }
 
+  /** {@link warnConnectionBudget} warned on this replica. */
+  private connectionBudgetWarned = false;
+
+  /**
+   * Warns once per replica when an extension login's connection limit cannot hold what this
+   * replica alone opens for it: the multiplexer's backends, the in-process pool and three more
+   * sessions: the migration, the relay and a credential rotation's recovery probe (it ends before
+   * the multiplexer's new login, but PostgreSQL may still count it while its backend exits;
+   * isolation capacity spec, "PostgreSQL"). The limit has to hold every
+   * replica's share: `replicas × backendsPerLogin` plus the rest. A revision draining during an
+   * upgrade shares its login's backends with its successor (one budget per login and replica),
+   * so an upgrade needs no more than that.
+   */
+  private warnConnectionBudget(): void {
+    if (this.connectionBudgetWarned) return;
+    const { db } = this.config.get();
+    const backends = this.capacity().backendsPerLogin;
+    const needed = backends + db.extensionPoolMax + 3;
+    if (needed <= db.extensionConnectionLimit) return;
+    this.connectionBudgetWarned = true;
+    this.log.warn(
+      "db.extensionConnectionLimit is below what one replica opens for an isolated extension login",
+      {
+        extensionConnectionLimit: db.extensionConnectionLimit,
+        backendsPerLogin: backends,
+        extensionPoolMax: db.extensionPoolMax,
+        needed,
+      },
+    );
+  }
+
   /**
    * The isolated test harness's admission for a config-declared archive (tests only:
    * `KERNEL_ISOLATION_TEST_SEAMS`, never config); undefined without the seam.
@@ -4230,6 +4261,7 @@ export class ExtensionHost {
         };
         refreshFloor();
         const declared = spec.manifest.permissions?.network ?? [];
+        this.warnConnectionBudget();
         // abort-any(cached): built once when an isolated instance is set up; lives as long as the
         // instance
         manifest = await isolatedRevision({
@@ -4309,8 +4341,8 @@ export class ExtensionHost {
               }),
             );
           },
-          onGateRefusal: (reason, suppressed) => {
-            this.log.warn("Isolated PostgreSQL gate refused an upstream login", {
+          onPgUpstreamRefusal: (reason, suppressed) => {
+            this.log.warn("Isolated PostgreSQL multiplexer refused an upstream login", {
               plugin: name,
               reason,
               suppressed,
@@ -4325,6 +4357,10 @@ export class ExtensionHost {
               .catch(() => {});
           },
           rls: this.config.get().db.rls,
+          databaseTimeouts: {
+            statementMs: this.config.get().db.extensionStatementTimeoutMs,
+            idleInTransactionMs: this.config.get().db.extensionIdleTransactionTimeoutMs,
+          },
           roles: this.config.get().roles,
           effective: (orgId) => this.effective.get(orgId, name),
           authorize,

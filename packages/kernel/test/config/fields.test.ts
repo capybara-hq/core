@@ -48,6 +48,8 @@ describe("configFields", () => {
       "extensionHost.capacity.ingressFramesPerSecond",
       "extensionHost.capacity.ingressBytesPerSecond",
       "extensionHost.capacity.idleReapMs",
+      "extensionHost.capacity.backendsPerLogin",
+      "extensionHost.capacity.backendIdleMs",
       "metrics.orgLabelMinMembers",
       "metrics.orgLabelMaxOrgs",
       "auth.stepUpMaxAgeSeconds",

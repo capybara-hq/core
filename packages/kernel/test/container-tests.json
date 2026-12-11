@@ -49,6 +49,7 @@
   "extensions/lifecycle.dual.test.ts",
   "extensions/m7-segment2.dual.test.ts",
   "extensions/permission-client.test.ts",
+  "extensions/pg-multiplexer.dual.test.ts",
   "extensions/revocation-enforcing.dual.test.ts",
   "extensions/revocation-read-failure.dual.test.ts",
   "extensions/withdraw-inflight.dual.test.ts",

@@ -247,6 +247,13 @@ export const KC_EXCEPTIONS: readonly KcException[] = [
   },
   {
     rule: "kc-lock",
+    path: "packages/kernel/src/extensions/isolated/pg-sql-guard.ts",
+    reason:
+      "the isolated PostgreSQL multiplexer's SQL guard names the session advisory lock " +
+      "functions to refuse them in an extension's SQL; it takes no lock",
+  },
+  {
+    rule: "kc-lock",
     path: "packages/kernel/src/db/migrator.ts",
     reason:
       "the migration runner's session advisory lock serialises migrations on the database " +

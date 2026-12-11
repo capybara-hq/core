@@ -17,7 +17,7 @@ import {
   dbLoginGate,
   type ExtensionDbLoginState,
 } from "../../src/extensions/db-login-state.js";
-import { IsolatedDbCredential } from "../../src/extensions/isolated/gate-credential.js";
+import { IsolatedDbCredential } from "../../src/extensions/isolated/pg-credential.js";
 import type { KernelLogger } from "../../src/log.js";
 
 /**

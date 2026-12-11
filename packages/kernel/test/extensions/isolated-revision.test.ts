@@ -215,6 +215,7 @@ async function fixture(
     quota: new IsolatedExtensionQuota(),
     cleanupFault() {},
     rls: "enforce",
+    databaseTimeouts: { statementMs: 60_000, idleInTransactionMs: 30_000 },
     roles,
     effective,
     readOrgAdmissionPolicy,

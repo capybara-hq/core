@@ -1,0 +1,555 @@
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { createConnection, type Socket } from "node:net";
+import { join } from "node:path";
+import pg from "pg";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import type { ExtensionDbConnection } from "../../src/db/extension-db.js";
+import { IsolatedDbCredential } from "../../src/extensions/isolated/pg-credential.js";
+import {
+  type PgLaneSocket,
+  type PgMultiplexer,
+  type PgMultiplexerLimits,
+  startPgMultiplexer,
+} from "../../src/extensions/isolated/pg-multiplexer.js";
+import {
+  type FakePgUpstream,
+  failure,
+  frame,
+  ok,
+  startFakePgUpstream,
+} from "../helpers/fake-pg-upstream.js";
+
+// The multiplexer's upstream half against a scripted PostgreSQL (plan task 3.1a): the borrow
+// preparation runs before the client's first message, and a backend whose preparation fails is
+// destroyed, never returned; the kernel's SCRAM checks and the credential's rotation recovery
+// (ported from the per-lane gate); and what a misbehaving child cannot do to the kernel: hold
+// unbounded bytes (backpressure, batch caps, the batch timer), get a backend a cancel may still
+// hit, or leave an unsynced pipeline on a pooled backend; borrows queue per org in turn.
+const LOGIN = "extension_alpha";
+const MIB = 1024 * 1024;
+const DB = "capybara";
+const FIRST = "first-dedicated-password";
+const SECOND = "second-dedicated-password";
+
+let root: string;
+let fake: FakePgUpstream;
+let mux: PgMultiplexer;
+let lane: PgLaneSocket;
+let childDir: string;
+let candidates: ExtensionDbConnection[];
+let refusals: string[];
+let limits: PgMultiplexerLimits;
+const clients: pg.Client[] = [];
+const raws: Socket[] = [];
+const leases: AbortController[] = [];
+
+const connection = (password: string, revision: number): ExtensionDbConnection => ({
+  login: LOGIN,
+  url: `postgresql://${LOGIN}:${password}@localhost/${DB}`,
+  separate: true,
+  dedicated: true,
+  revision,
+});
+
+beforeEach(async () => {
+  root = await mkdtemp("/tmp/cap-pg-mux-up-");
+  fake = await startFakePgUpstream(join(root, ".s.PGSQL.5432"), LOGIN);
+  fake.accepted.add(FIRST);
+  candidates = [connection(FIRST, 1)];
+  refusals = [];
+  limits = {
+    backendsPerLogin: 2,
+    backendIdleMs: 60_000,
+    statementTimeoutMs: 60_000,
+    idleInTransactionMs: 60_000,
+  };
+  mux = await startPgMultiplexer({
+    directory: root,
+    upstreamSocket: join(root, ".s.PGSQL.5432"),
+    login: LOGIN,
+    database: DB,
+    schema: "plugin_alpha",
+    credential: new IsolatedDbCredential(LOGIN, connection(FIRST, 1), {
+      candidates: async () => candidates,
+    }),
+    rls: "enforce",
+    limits: () => limits,
+    // small lane and multiplexer budgets, so a few connections reach them
+    bufferLimits: { lane: 4 * MIB, multiplexer: 6 * MIB },
+    onRefusal: (reason) => refusals.push(reason),
+  });
+  lane = await mux.openLane(randomUUID());
+  childDir = join(root, "child");
+  await mkdir(childDir);
+  await symlink(lane.socket, join(childDir, ".s.PGSQL.5432"));
+});
+
+afterEach(async () => {
+  for (const socket of raws.splice(0)) socket.destroy();
+  fake?.releaseCancels();
+  await Promise.allSettled(clients.splice(0).map((client) => client.end()));
+  for (const controller of leases.splice(0)) controller.abort();
+  await mux?.close();
+  await fake?.close();
+  await rm(root, { recursive: true, force: true });
+});
+
+function child(orgId = "org-a"): pg.Client {
+  const controller = new AbortController();
+  leases.push(controller);
+  const client = new pg.Client({
+    host: childDir,
+    port: 5432,
+    user: LOGIN,
+    database: DB,
+    password: async () => lane.lease({ orgId, signal: controller.signal }),
+  });
+  client.on("error", () => {});
+  clients.push(client);
+  return client;
+}
+
+/** A child speaking the wire protocol itself, authenticated on the lane, after its ReadyForQuery. */
+interface RawChild {
+  socket: Socket;
+  /** Messages from the multiplexer: type and body. */
+  received: { type: string; body: Buffer }[];
+  closed: Promise<void>;
+  send(bytes: Buffer): boolean;
+}
+
+async function rawChild(orgId = "org-a", on: PgLaneSocket = lane): Promise<RawChild> {
+  const controller = new AbortController();
+  leases.push(controller);
+  const socket = createConnection(on.socket);
+  raws.push(socket);
+  socket.on("error", () => {});
+  const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+  const received: { type: string; body: Buffer }[] = [];
+  let buffer = Buffer.alloc(0);
+  socket.on("data", (bytes: Buffer) => {
+    buffer = Buffer.concat([buffer, bytes]);
+    while (buffer.length >= 5 && buffer.length >= buffer.readUInt32BE(1) + 1) {
+      const end = buffer.readUInt32BE(1) + 1;
+      received.push({
+        type: String.fromCharCode(buffer[0] as number),
+        body: buffer.subarray(5, end),
+      });
+      buffer = buffer.subarray(end);
+    }
+  });
+  await once(socket, "connect");
+  const params = Buffer.from(`user\0${LOGIN}\0database\0${DB}\0\0`);
+  const startup = Buffer.alloc(8 + params.length);
+  startup.writeUInt32BE(startup.length);
+  startup.writeUInt32BE(196608, 4);
+  params.copy(startup, 8);
+  socket.write(startup);
+  await expect.poll(() => received.some((m) => m.type === "R")).toBe(true);
+  socket.write(frame("p", `${on.lease({ orgId, signal: controller.signal })}\0`));
+  await expect.poll(() => received.some((m) => m.type === "Z")).toBe(true);
+  return { socket, received, closed, send: (bytes) => socket.write(bytes) };
+}
+
+/** The SQLSTATE of each ErrorResponse a raw child got. */
+const errorCodes = (raw: RawChild) =>
+  raw.received
+    .filter((m) => m.type === "E")
+    .map((m) => /(?:^|\0)C([0-9A-Z]{5})\0/.exec(m.body.toString("latin1"))?.[1]);
+
+const parse = (sql: string) => frame("P", `\0${sql}\0\0\0`);
+const bind = () => frame("B", Buffer.from([0, 0, 0, 0, 0, 0, 0, 0]));
+const execute = () => frame("E", Buffer.from([0, 0, 0, 0, 0]));
+const begun = () => Buffer.concat([frame("C", "BEGIN\0"), frame("Z", "T")]);
+
+/** Sends a child's cancel request for `client`'s connection on the lane socket. */
+async function cancelRequest(client: pg.Client): Promise<void> {
+  const { processID, secretKey } = client as unknown as { processID: number; secretKey: number };
+  const request = Buffer.alloc(16);
+  request.writeUInt32BE(16);
+  request.writeUInt32BE(80877102, 4);
+  request.writeInt32BE(processID, 8);
+  request.writeInt32BE(secretKey, 12);
+  const cancel = createConnection(lane.socket);
+  cancel.on("error", () => {});
+  await once(cancel, "connect");
+  cancel.end(request);
+}
+
+/** The org of each borrow preparation the upstream ran, in order. */
+const preparedOrgs = () =>
+  fake.queries.flatMap((sql) => /set_config\('capybara\.org_id', '([^']*)'/.exec(sql)?.[1] ?? []);
+
+async function codeOf(promise: Promise<unknown>): Promise<string | undefined> {
+  try {
+    await promise;
+    return undefined;
+  } catch (error) {
+    return (error as { code?: string }).code ?? "no-code";
+  }
+}
+
+it("prepares each borrow with DISCARD ALL and the org scope before the client's first message", async () => {
+  const client = child("org-a");
+  await client.connect();
+  await client.query("select 1");
+  expect(fake.queries).toEqual([
+    "DISCARD ALL",
+    expect.stringMatching(/^SELECT pg_catalog\.set_config\('capybara\.org_id', 'org-a', false\)/),
+    "select 1",
+  ]);
+  expect(fake.queries[1]).toContain("set_config('capybara.rls', 'enforce', false)");
+  expect(fake.queries[1]).toContain(`set_config('search_path', '"plugin_alpha", public', false)`);
+});
+
+it("destroys a backend whose DISCARD ALL fails, never forwarding the client's message to it", async () => {
+  fake.answer = (sql) => (sql === "DISCARD ALL" ? failure() : ok());
+  const client = child();
+  await client.connect();
+  // both attempts' backends fail their preparation: the statement is refused, not run
+  expect(await codeOf(client.query("select 'secret' as payload"))).toBe("53300");
+  expect(fake.queries.filter((sql) => sql.includes("payload"))).toEqual([]);
+  expect(mux.stats().backends).toBe(0);
+  // a working preparation again: a fresh backend serves the client
+  fake.answer = () => ok();
+  await client.query("select 1");
+  expect(mux.stats().backends).toBe(1);
+});
+
+it("destroys a backend whose scope setting fails", async () => {
+  fake.answer = (sql) => (sql.startsWith("SELECT pg_catalog.set_config") ? failure() : ok());
+  const client = child();
+  await client.connect();
+  expect(await codeOf(client.query("select 'payload'"))).toBe("53300");
+  expect(fake.queries.filter((sql) => sql.includes("payload"))).toEqual([]);
+  expect(mux.stats().backends).toBe(0);
+});
+
+it("refuses an upstream that cannot prove it knows the verifier", async () => {
+  fake.mode = "bad-signature";
+  const client = child();
+  expect(await codeOf(client.connect())).toBe("08006");
+  expect(refusals).toContain("server_signature");
+  expect(mux.stats().backends).toBe(0);
+});
+
+it("refuses an upstream that offers no SCRAM", async () => {
+  fake.mode = "md5";
+  const client = child();
+  expect(await codeOf(client.connect())).toBe("08006");
+  expect(refusals).toContain("unsupported_method");
+});
+
+it("recovers a rotated password once, then serves with it", async () => {
+  fake.accepted = new Set([SECOND]);
+  candidates = [connection(SECOND, 2)];
+  // the recovery's probe session exits slowly: the pool's new login waits for it, so the pool
+  // never has more sessions than the one slot its login holds
+  fake.holdTerminated = true;
+  const client = child();
+  const connected = client.connect();
+  await expect.poll(() => fake.terminated.length).toBe(1);
+  expect(fake.logins.ok).toBe(1);
+  fake.releaseTerminated();
+  await connected;
+  await client.query("select 1");
+  expect(fake.peakSessions).toBe(1);
+  expect(fake.logins.refused).toBeGreaterThanOrEqual(1);
+  expect(fake.logins.ok).toBeGreaterThanOrEqual(1);
+});
+
+it("pauses a child that writes while it waits for a backend, holding a bounded amount", async () => {
+  limits.backendsPerLogin = 1;
+  fake.answer = (sql) => (sql === "begin" ? begun() : ok());
+  const holder = child("org-a");
+  await holder.connect();
+  await holder.query("begin");
+  const flood = await rawChild("org-b");
+  let peak = 0;
+  let sampling = true;
+  const sampler = (async () => {
+    while (sampling) {
+      peak = Math.max(peak, mux.stats().bufferedBytes);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  })();
+  const statement = `select '${"x".repeat(32 * 1024)}'`;
+  for (let i = 0; i < 128; i++) flood.send(frame("Q", `${statement}\0`));
+  // 4 MiB written: the multiplexer stops reading at its budget while the borrow waits
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThan(1024 * 1024);
+  expect(mux.stats().waiting).toBe(1);
+  expect(flood.socket.writableLength).toBeGreaterThan(0);
+  // the backend comes back: the child's messages flow again, all of them
+  await holder.query("commit");
+  await expect.poll(() => fake.queries.filter((sql) => sql === statement).length).toBe(128);
+  sampling = false;
+  await sampler;
+  expect(peak).toBeLessThan(1.25 * 1024 * 1024);
+  await expect.poll(() => mux.stats().bufferedBytes).toBe(0);
+});
+
+it("closes a child whose Parse is never followed by Sync, before borrowing", async () => {
+  limits.idleInTransactionMs = 200;
+  const raw = await rawChild();
+  raw.send(parse("select 1"));
+  await raw.closed;
+  expect(errorCodes(raw)).toEqual(["08P01"]);
+  // never borrowed: the only backend is the one the startup logged in, idle
+  expect(fake.queries).toEqual([]);
+  expect(mux.stats()).toMatchObject({ borrowed: 0, bufferedBytes: 0, clients: 0 });
+});
+
+it("closes a child whose batch passes the message cap before its Sync", async () => {
+  const raw = await rawChild();
+  raw.send(Buffer.concat(Array.from({ length: 1025 }, () => parse("select 1"))));
+  await raw.closed;
+  expect(errorCodes(raw)).toEqual(["54000"]);
+  expect(fake.queries).toEqual([]);
+  expect(mux.stats()).toMatchObject({ borrowed: 0, bufferedBytes: 0 });
+});
+
+it("closes a child that announces a message over 32 MiB, buffering none of it", async () => {
+  const raw = await rawChild();
+  const head = Buffer.alloc(5);
+  head.write("Q", 0, "latin1");
+  head.writeUInt32BE(64 * 1024 * 1024, 1);
+  raw.send(Buffer.concat([head, Buffer.alloc(16, 0x78)]));
+  await raw.closed;
+  expect(errorCodes(raw)).toEqual(["08P01"]);
+  expect(mux.stats()).toMatchObject({ bufferedBytes: 0, clients: 0 });
+});
+
+it("destroys a backend its child left mid-pipeline (Flush, no Sync), never pooling it", async () => {
+  const raw = await rawChild();
+  raw.send(Buffer.concat([parse("select 1"), bind(), execute(), frame("H", "")]));
+  await expect.poll(() => mux.stats().borrowed).toBe(1);
+  raw.socket.destroy();
+  await expect.poll(() => mux.stats().backends).toBe(0);
+  // the next borrower gets a fresh session
+  const next = child();
+  await next.connect();
+  await next.query("select 1");
+  expect(fake.logins.ok).toBe(2);
+});
+
+it("hands a cancelled backend to the next borrower only after PostgreSQL took the cancel", async () => {
+  limits.backendsPerLogin = 1;
+  fake.answer = (sql) => (sql === "select slow" ? undefined : ok());
+  fake.holdCancels = true;
+  const a = child("org-a");
+  await a.connect();
+  const slow = a.query("select slow");
+  await expect.poll(() => fake.held.length).toBe(1);
+  await cancelRequest(a);
+  await expect.poll(() => fake.cancelled.length).toBe(1);
+  const b = child("org-b");
+  await b.connect();
+  const next = b.query("select 2");
+  await expect.poll(() => mux.stats().waiting).toBe(1);
+  // the statement finishes before the cancel lands: the backend is idle, but not handed over
+  fake.held[0]?.reply(ok());
+  await slow;
+  expect(mux.stats().waiting).toBe(1);
+  expect(preparedOrgs()).toEqual(["org-a"]);
+  // PostgreSQL took the cancel: now b gets the same backend
+  fake.releaseCancels();
+  await next;
+  expect(preparedOrgs()).toEqual(["org-a", "org-b"]);
+  expect(fake.logins.ok).toBe(1);
+});
+
+it("destroys a backend whose cancel PostgreSQL never confirms", async () => {
+  limits.backendsPerLogin = 1;
+  fake.answer = (sql) => (sql === "select slow" ? undefined : ok());
+  fake.holdCancels = true;
+  const a = child("org-a");
+  await a.connect();
+  const slow = a.query("select slow");
+  await expect.poll(() => fake.held.length).toBe(1);
+  await cancelRequest(a);
+  await expect.poll(() => fake.cancelled.length).toBe(1);
+  fake.held[0]?.reply(ok());
+  await slow;
+  const b = child("org-b");
+  await b.connect();
+  // served by a new session once the unconfirmed cancel's backend is gone
+  await b.query("select 2");
+  expect(fake.logins.ok).toBe(2);
+  expect(mux.stats().backends).toBe(1);
+});
+
+it("serves waiting orgs in turn and refuses past an org's queue cap with an actionable error", async () => {
+  limits.backendsPerLogin = 1;
+  fake.answer = (sql) => (sql === "begin" ? begun() : ok());
+  const holder = child("org-a");
+  await holder.connect();
+  await holder.query("begin");
+  const waiting: Promise<unknown>[] = [];
+  for (const orgId of ["org-b", "org-b", "org-b", "org-c"]) {
+    const client = child(orgId);
+    await client.connect();
+    waiting.push(client.query("select 1"));
+    await expect.poll(() => mux.stats().waiting).toBe(waiting.length);
+  }
+  // fill org-b's queue to its cap; the next one is refused, the connection kept
+  for (let i = 3; i < 32; i++) {
+    const client = child("org-b");
+    await client.connect();
+    waiting.push(client.query("select 1"));
+  }
+  await expect.poll(() => mux.stats().waiting).toBe(33);
+  const refused = child("org-b");
+  await refused.connect();
+  const error = await refused.query("select 1").catch((e: unknown) => e);
+  expect(error).toMatchObject({
+    code: "53300",
+    message: "Too many transactions of this extension wait for a PostgreSQL backend",
+  });
+  expect((error as { hint?: string }).hint).toContain("backendsPerLogin");
+  await holder.query("commit");
+  await Promise.all(waiting);
+  // org-c is not starved behind org-b's queue: it comes second
+  expect(preparedOrgs().slice(0, 4)).toEqual(["org-a", "org-b", "org-c", "org-b"]);
+});
+
+it("keeps the client input of many connections within the lane and multiplexer budgets, starving none", async () => {
+  limits.backendsPerLogin = 1;
+  const second = await mux.openLane(randomUUID());
+  const children = [
+    ...(await Promise.all([0, 1, 2].map(() => rawChild("org-a")))),
+    ...(await Promise.all([0, 1, 2].map(() => rawChild("org-b", second)))),
+  ];
+  let peak = 0;
+  let sampling = true;
+  const sampler = (async () => {
+    while (sampling) {
+      peak = Math.max(peak, mux.stats().bufferedBytes);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  })();
+  // six 2 MiB statements at once: 12 MiB against a 6 MiB multiplexer budget
+  const statements = children.map((_, i) => `select '${String(i).repeat(2 * MIB)}'`);
+  for (const [i, raw] of children.entries()) raw.send(frame("Q", `${statements[i]}\0`));
+  // every statement reaches the upstream and every child gets its answer
+  for (const raw of children) {
+    await expect.poll(() => raw.received.filter((m) => m.type === "Z").length).toBe(2);
+  }
+  sampling = false;
+  await sampler;
+  expect(fake.queries.filter((sql) => statements.includes(sql))).toHaveLength(6);
+  // the budget plus the one message still being read past it, and a socket chunk
+  expect(peak).toBeLessThanOrEqual(6 * MIB + 2 * MIB + 256 * 1024);
+  await expect.poll(() => mux.stats().bufferedBytes).toBe(0);
+});
+
+it("closes a budget leader that leaves its message unfinished, and the others then complete", async () => {
+  limits.idleInTransactionMs = 1_500;
+  const stalled = await rawChild("org-a");
+  const head = Buffer.alloc(5);
+  head.write("Q", 0, "latin1");
+  head.writeUInt32BE(4 + 6 * MIB, 1);
+  // 5 of its 6 MiB, then nothing: over the 4 MiB lane budget, it is the lane's only reader
+  stalled.send(Buffer.concat([head, Buffer.alloc(5 * MIB, 0x78)]));
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThanOrEqual(5 * MIB);
+  // the others' messages start later and wait paused: their time limit is frozen meanwhile
+  const others = await Promise.all([0, 1].map(() => rawChild("org-a")));
+  const statements = others.map((_, i) => `select '${String(i).repeat(2 * MIB)}'`);
+  for (const [i, raw] of others.entries()) raw.send(frame("Q", `${statements[i]}\0`));
+  await stalled.closed;
+  expect(errorCodes(stalled)).toEqual(["08P01"]);
+  for (const raw of others) {
+    await expect.poll(() => raw.received.filter((m) => m.type === "Z").length).toBe(2);
+  }
+  expect(fake.queries.filter((sql) => statements.includes(sql))).toHaveLength(2);
+});
+
+it("over a budget made of batches, lets the connection with the largest batch reach its Sync", async () => {
+  const statement = (i: number) => parse(`select '${String(i).repeat(16 * 1024)}'`);
+  // the smaller batch's connection comes first (it wins ties), and its messages cross the budget
+  const smaller = await rawChild("org-a");
+  const larger = await rawChild("org-a");
+  // 3 MiB of Parse messages, no Sync: under the 4 MiB lane budget
+  larger.send(Buffer.concat(Array.from({ length: 192 }, () => statement(2))));
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThanOrEqual(3 * MIB);
+  // 1.5 MiB more from the other: over the budget, only the larger batch may keep reading
+  smaller.send(Buffer.concat(Array.from({ length: 96 }, () => statement(1))));
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThan(4 * MIB);
+  larger.send(frame("S", ""));
+  await expect.poll(() => larger.received.filter((m) => m.type === "Z").length).toBe(2);
+  // its batch went upstream: the lane is under budget and the other one finishes too
+  smaller.send(frame("S", ""));
+  await expect.poll(() => smaller.received.filter((m) => m.type === "Z").length).toBe(2);
+  await expect.poll(() => mux.stats().bufferedBytes).toBe(0);
+});
+
+/** A Query message's header announcing `bytes` of body, and its first `sent` body bytes. */
+function partialQuery(bytes: number, sent: number): Buffer {
+  const head = Buffer.alloc(5);
+  head.write("Q", 0, "latin1");
+  head.writeUInt32BE(4 + bytes, 1);
+  return Buffer.concat([head, Buffer.alloc(sent, 0x78)]);
+}
+
+it("freezes a paused connection's message time limit: a slow leader that started later goes first", async () => {
+  limits.idleInTransactionMs = 1_500;
+  const steady = await rawChild("org-a");
+  const body = `select '${"a".repeat(3 * MIB)}'\0`;
+  const message = frame("Q", body);
+  // the steady connection's message starts first: 1 MiB of its 3 MiB
+  steady.send(message.subarray(0, MIB));
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThanOrEqual(MIB);
+  // a slow one starts a larger message later and stalls: over the 4 MiB lane budget, it leads
+  const slow = await rawChild("org-a");
+  slow.send(partialQuery(6 * MIB, 4 * MIB));
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThan(4 * MIB);
+  // the rest of the steady message waits unread while its connection is paused
+  steady.send(message.subarray(MIB));
+  await slow.closed;
+  expect(errorCodes(slow)).toEqual(["08P01"]);
+  await expect.poll(() => steady.received.filter((m) => m.type === "Z").length).toBe(2);
+  expect(errorCodes(steady)).toEqual([]);
+  expect(fake.queries).toContain(body.slice(0, -1));
+});
+
+it("freezes a paused connection's batch time limit: a slow leader that started later goes first", async () => {
+  limits.idleInTransactionMs = 1_500;
+  const steady = await rawChild("org-a");
+  // the steady connection's batch starts first: 1 MiB of Parse messages, no Sync yet
+  steady.send(
+    Buffer.concat(Array.from({ length: 64 }, () => parse(`select '${"b".repeat(16 * 1024)}'`))),
+  );
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThanOrEqual(MIB);
+  const slow = await rawChild("org-a");
+  slow.send(partialQuery(6 * MIB, 4 * MIB));
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThan(4 * MIB);
+  // its Sync waits unread while the connection is paused
+  steady.send(frame("S", ""));
+  await slow.closed;
+  expect(errorCodes(slow)).toEqual(["08P01"]);
+  await expect.poll(() => steady.received.filter((m) => m.type === "Z").length).toBe(2);
+  expect(errorCodes(steady)).toEqual([]);
+});
+
+it("freezes a paused connection's idle-in-transaction limit: a slow leader that started later goes first", async () => {
+  limits.idleInTransactionMs = 1_500;
+  fake.answer = (sql) => (sql === "begin" ? begun() : ok());
+  const steady = await rawChild("org-a");
+  // in a transaction: its idle limit runs from the BEGIN's ReadyForQuery
+  steady.send(frame("Q", "begin\0"));
+  await expect.poll(() => steady.received.filter((m) => m.type === "Z").length).toBe(2);
+  const body = `select '${"c".repeat(3 * MIB)}'\0`;
+  const message = frame("Q", body);
+  steady.send(message.subarray(0, MIB));
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThanOrEqual(MIB);
+  const slow = await rawChild("org-a");
+  slow.send(partialQuery(6 * MIB, 4 * MIB));
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThan(4 * MIB);
+  steady.send(message.subarray(MIB));
+  await slow.closed;
+  expect(errorCodes(slow)).toEqual(["08P01"]);
+  await expect.poll(() => steady.received.filter((m) => m.type === "Z").length).toBe(3);
+  expect(errorCodes(steady)).toEqual([]);
+  expect(fake.queries).toContain(body.slice(0, -1));
+});

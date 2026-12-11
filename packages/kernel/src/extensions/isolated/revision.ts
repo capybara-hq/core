@@ -111,7 +111,6 @@ import { markIsolatedPoint } from "./cold-start.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
 import { publishPreflight, timeGrantCheck, tracePreflight } from "./diagnostics.js";
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
-import { IsolatedDbCredential, refusalWarnings } from "./gate-credential.js";
 import {
   type Invocation,
   type IsolatedExtensionQuota,
@@ -121,7 +120,8 @@ import {
   type ServingRole,
 } from "./lanes.js";
 import type { IsolationObserver } from "./metrics.js";
-import type { GateRefusal } from "./postgres-gate.js";
+import { IsolatedDbCredential, refusalWarnings } from "./pg-credential.js";
+import type { PgUpstreamRefusal } from "./pg-upstream.js";
 import { PushBroker, PushDeliveryBinding } from "./push-broker.js";
 import { IsolatedRpcError } from "./rpc.js";
 import { SANDBOX_POSTGRES_DIR } from "./sandbox.js";
@@ -411,7 +411,7 @@ interface RevisionOptions {
    * A lane's gate refused an upstream login (the reason only, never the secret). Rate-limited per
    * revision and reason; `suppressed` counts the refusals not reported since the last call.
    */
-  onGateRefusal?: ((reason: GateRefusal, suppressed: number) => void) | undefined;
+  onPgUpstreamRefusal?: ((reason: PgUpstreamRefusal, suppressed: number) => void) | undefined;
   onCrash?: ((retryAfterMs: number, cause: "exited" | "start_failed") => void) | undefined;
   onLanes?: ((lanes: IsolatedLanes) => void) | undefined;
   demand?: IsolatedLaneOptions["demand"];
@@ -419,6 +419,8 @@ interface RevisionOptions {
   /** Metrics and usage counters of this revision. */
   observer?: IsolationObserver | undefined;
   rls: RlsMode;
+  /** The login's statement and idle-in-transaction timeouts (`db.extension*TimeoutMs`). */
+  databaseTimeouts: { statementMs: number; idleInTransactionMs: number };
   roles: readonly ServingRole[];
   broker: Omit<BrokerOptions, "ctx" | "redactLog" | "revision">;
   authorize: (orgId?: string) => Promise<IsolatedInvocationGrant | undefined>;
@@ -475,7 +477,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
           deployment: isolatedDeploymentSchema(deployment),
         };
   // one limiter per revision, shared by its lanes' gates
-  const gateRefusal = options.onGateRefusal && refusalWarnings(options.onGateRefusal);
+  const gateRefusal = options.onPgUpstreamRefusal && refusalWarnings(options.onPgUpstreamRefusal);
   let lanes: IsolatedLanes | undefined;
   let gateCredential: IsolatedDbCredential | undefined;
   return {
@@ -534,8 +536,10 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
           login: identity.login,
           url: childUrl,
           database: decodeURIComponent(database.pathname.slice(1)),
+          schema: pluginSchemaName(manifest.name),
           source: credential,
         },
+        databaseTimeouts: options.databaseTimeouts,
         rls: options.rls,
         signal: AbortSignal.any([options.signal, ctx.signal]),
         quota: options.quota,
@@ -548,7 +552,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
           }),
         ...(options.onCrash && { onCrash: options.onCrash }),
         ...(options.onStartFailure && { onStartFailure: options.onStartFailure }),
-        ...(gateRefusal && { onGateRefusal: gateRefusal }),
+        ...(gateRefusal && { onPgUpstreamRefusal: gateRefusal }),
         observer: options.observer,
         nodeBudget: options.nodeBudget,
         broker: createIsolatedBroker({
