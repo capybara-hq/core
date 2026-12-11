@@ -157,6 +157,44 @@ describe("isolated extension RPC", () => {
     });
   });
 
+  it("counts waiting requests apart, so they never take the other requests' slots (#1859 L2)", async () => {
+    const release = gate();
+    const one = new PassThrough();
+    const two = new PassThrough();
+    // the child: plenty of outgoing room; the kernel: one ordinary request and two waits
+    const child = new IsolatedRpcPeer(one, two, { limits: { inFlight: 8 } });
+    const kernel = new IsolatedRpcPeer(two, one, {
+      limits: { inFlight: 1 },
+      waits: { methods: new Set(["broker.http.wait", "broker.http.ws.receive"]), inFlight: 2 },
+      handle: async (method) => {
+        if (method !== "broker.other") await release.done;
+        return method;
+      },
+    });
+    peers.push(child, kernel);
+    const waits = [
+      child.call("broker.http.wait", null),
+      child.call("broker.http.ws.receive", null),
+    ];
+    // both waits are held, and an ordinary request still gets its slot
+    await expect(child.call("broker.other", null)).resolves.toBe("broker.other");
+    // a third wait is over the wait slots
+    await expect(child.call("broker.http.wait", null)).rejects.toMatchObject({
+      code: "overloaded",
+    });
+    release.open();
+    await expect(Promise.all(waits)).resolves.toEqual([
+      "broker.http.wait",
+      "broker.http.ws.receive",
+    ]);
+    expect(
+      () =>
+        new IsolatedRpcPeer(new PassThrough(), new PassThrough(), {
+          waits: { methods: new Set(), inFlight: 2_049 },
+        }),
+    ).toThrow();
+  });
+
   it("carries one bounded binary chunk with JSON metadata in each direction", async () => {
     const original = new Uint8Array([0x00, 0xff, 0x1b, 0xfd]);
     const { caller } = pair((_method, payload) => {

@@ -2185,6 +2185,9 @@ export class IsolatedLanes {
         lease: "grant",
         ...(kind === "serving" && {
           limits: { inFlight: slots.unary + slots.stream },
+          // an HTTP route invocation (a stream slot) waits in at most two calls at a time: one
+          // for write credit, one for a socket message; counted apart from the other requests
+          waits: { methods: HTTP_WAIT_METHODS, inFlight: 2 * slots.stream },
         }),
         budget: lease.budget,
         requestBudget: lease.requestBudget,

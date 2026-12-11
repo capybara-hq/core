@@ -1083,6 +1083,7 @@ async function bind(
                 httpWrittenReply.parse(await invoke(caller, frame, http, settle.signal));
               } finally {
                 clearTimeout(grace);
+                http.finish();
                 closeByKernel(socket, ROUTE_SOCKET_CLOSE.goingAway, "handler ended");
               }
             },

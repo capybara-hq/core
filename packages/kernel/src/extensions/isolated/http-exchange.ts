@@ -183,22 +183,37 @@ export class HttpExchange {
 
   /** The chunk written last, until the kernel's consumer took it. */
   private taken: Promise<void> | undefined;
+  /**
+   * A child call waits for write credit (`http.write` or `http.wait`): at most one at a time, so
+   * an invocation holds at most one of the lane's wait slots for its writes (#1859 M1).
+   */
+  private awaitingCredit = false;
+
+  private creditWait(wait: () => Promise<unknown>): Promise<unknown> {
+    if (this.awaitingCredit) return refuse();
+    this.awaitingCredit = true;
+    return wait().finally(() => {
+      this.awaitingCredit = false;
+    });
+  }
 
   /**
    * `http.write`: one chunk, once the previous one was taken. Resolves when the kernel's consumer
    * took it (the credit), or `{ waiting: true }`: the child then calls `http.wait`.
    */
   write(chunk: unknown, signal: AbortSignal, waitMs: number): Promise<unknown> {
+    if (this.awaitingCredit) return refuse();
     const taken = this.put(chunk);
     this.taken = taken;
     taken.catch(() => {});
-    return bounded(taken, signal, waitMs);
+    return this.creditWait(() => bounded(taken, signal, waitMs));
   }
 
   /** `http.wait`: waits again for the last chunk to be taken. */
   wait(signal: AbortSignal, waitMs: number): Promise<unknown> {
-    if (!this.taken) return refuse();
-    return bounded(this.taken, signal, waitMs);
+    const taken = this.taken;
+    if (!taken) return refuse();
+    return this.creditWait(() => bounded(taken, signal, waitMs));
   }
 
   private put(chunk: unknown): Promise<void> {
@@ -224,8 +239,12 @@ export class HttpExchange {
     this.finish();
   }
 
-  /** The invocation ended: a written response still open ends with it. */
+  /**
+   * The invocation ended: a written response still open ends with it, and every later `http.*`
+   * call is refused (the lane also forgets the invocation; this is the exchange's own fence).
+   */
   finish(error?: unknown): void {
+    this.finished = true;
     if (this.ended) return;
     this.ended = true;
     this.puller?.();
@@ -295,12 +314,16 @@ export class HttpExchange {
   }
 
   /** Dispatches a `http.*` broker method of this invocation. */
+  /** The invocation ended ({@link finish}). */
+  private finished = false;
+
   dispatch(
     name: string,
     args: unknown[],
     signal: AbortSignal,
     waitMs = HTTP_EXCHANGE_WAIT_MS,
   ): unknown {
+    if (this.finished || signal.aborted) return refuse();
     switch (name) {
       case "http.read":
         if (args.length !== 0) return refuse();

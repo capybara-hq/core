@@ -20,6 +20,7 @@ import { createScopedSecrets } from "../../src/ctx/secrets.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { CodecInvocation, type CodecScope } from "../../src/extensions/isolated/codecs/index.js";
 import { ConfigCredentialBroker } from "../../src/extensions/isolated/credential-broker.js";
+import { HttpExchange } from "../../src/extensions/isolated/http-exchange.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
@@ -107,6 +108,28 @@ beforeEach(() => {
     keys: () => {
       throw new Error("No keyring in this fixture");
     },
+  });
+});
+
+it("refuses http calls outside a live HTTP route invocation (#1859 L1)", async () => {
+  const exchange = new HttpExchange(new Uint8Array(200_000));
+  const routed: Invocation = { mode: "deployment", http: exchange };
+  // an invocation that is no route invocation has no exchange
+  await expect(broker("broker.http.read", [], org, current.signal)).rejects.toMatchObject({
+    code: "refused",
+  });
+  // the route invocation, while live
+  await expect(broker("broker.http.read", [], routed, current.signal)).resolves.toBeDefined();
+  // revoked: the grant is no longer current
+  allow.mockReturnValue(false);
+  await expect(broker("broker.http.read", [], routed, current.signal)).rejects.toMatchObject({
+    code: "refused",
+  });
+  allow.mockReturnValue(true);
+  // ended
+  exchange.finish();
+  await expect(broker("broker.http.read", [], routed, current.signal)).rejects.toMatchObject({
+    code: "refused",
   });
 });
 

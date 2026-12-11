@@ -230,6 +230,64 @@ describe("bodies over the frame limit and written responses (plan task 3.2b)", (
     await expect(reply).rejects.toThrow();
   });
 
+  it("lets one call at a time wait for write credit: concurrent waits are refused (#1859 M1)", async () => {
+    const exchange = new HttpExchange();
+    const signal = new AbortController().signal;
+    exchange.dispatch("http.respond", [200, []], signal);
+    // nothing reads: the write waits, then answers waiting (5 ms here)
+    await expect(exchange.dispatch("http.write", [new Uint8Array(4)], signal, 5)).resolves.toEqual({
+      waiting: true,
+    });
+    const waits = Array.from({ length: 5 }, () =>
+      Promise.resolve()
+        .then(() => exchange.dispatch("http.wait", [], signal, 60_000))
+        .then(
+          () => "accepted",
+          (e: { code?: string }) => e.code,
+        ),
+    );
+    // a write while the wait holds the credit slot is refused as well
+    await expect(
+      Promise.resolve().then(() => exchange.dispatch("http.write", [new Uint8Array(1)], signal)),
+    ).rejects.toMatchObject({ code: "refused" });
+    // the reader takes the chunk: the one accepted wait resolves
+    const reader = exchange.body.getReader();
+    await reader.read();
+    const outcomes = await Promise.all(waits);
+    expect(outcomes.filter((o) => o === "accepted")).toHaveLength(1);
+    expect(outcomes.filter((o) => o === "refused")).toHaveLength(4);
+  });
+
+  it("refuses every late http call once the invocation ended or was aborted (#1859 L1)", async () => {
+    const live = new AbortController();
+    const calls: [string, unknown[]][] = [
+      ["http.read", []],
+      ["http.respond", [200, []]],
+      ["http.write", [new Uint8Array(1)]],
+      ["http.wait", []],
+      ["http.end", []],
+      ["http.ws.send", ["x"]],
+      ["http.ws.receive", []],
+      ["http.ws.close", [1000, ""]],
+    ];
+    const late = async (exchange: HttpExchange, signal: AbortSignal) => {
+      for (const [name, args] of calls) {
+        await expect(
+          Promise.resolve().then(() => exchange.dispatch(name, args, signal)),
+          name,
+        ).rejects.toMatchObject({ code: "refused" });
+      }
+    };
+    // ended (the reply settled, or the socket's invocation answered)
+    const ended = new HttpExchange(new Uint8Array(200_000));
+    ended.finish();
+    await late(ended, live.signal);
+    // aborted or revoked: the call's own signal is aborted (it links the grant and the lane)
+    const aborted = new AbortController();
+    aborted.abort();
+    await late(new HttpExchange(new Uint8Array(200_000)), aborted.signal);
+  });
+
   it("refuses a second head, a write before the head and a chunk over the credit", async () => {
     const exchange = new HttpExchange();
     const signal = new AbortController().signal;
