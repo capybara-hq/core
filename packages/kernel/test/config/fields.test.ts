@@ -39,6 +39,7 @@ describe("configFields", () => {
       "extensionHost.capacity.maxQueueWaitMs",
       "extensionHost.capacity.callbackLoopTargetPercent",
       "extensionHost.capacity.adaptiveCapLoopTargetPercent",
+      "extensionHost.capacity.adaptiveCapQueuedWeightPercent",
       "extensionHost.capacity.preflightsPerOrg",
       "extensionHost.capacity.controlLanes",
       "extensionHost.capacity.controlWaiters",
