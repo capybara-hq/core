@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,6 +44,12 @@ const GUARD_ENGINE_SOCKET = "/run/extension-engine/engine.sock";
 
 /** The guard's network alias on the internal network (compose's service name). */
 const GUARD_ALIAS = "extension-engine-guard";
+
+/**
+ * The guard refuses every request without this header carrying a 64-hex owner secret (kernel
+ * `EXTENSION_ENGINE_OWNER_HEADER`, `extensions/isolated/engine-policy.ts`); the kernel sends its own.
+ */
+const ENGINE_OWNER_HEADER = "x-capybara-extension-owner";
 
 /** The only host address the HAProxy port is published on. */
 export const ENGINE_PROXY_HOST = "127.0.0.1";
@@ -336,7 +342,10 @@ export async function startIsolationStack(opts: IsolationStackOptions): Promise<
     signal?.throwIfAborted();
     const proxy = await startEngineProxy({ guard: `${GUARD_ALIAS}:${GUARD_PORT}`, internal });
     stops.push(() => proxy.stop());
-    await waitForEngine(proxy.engineUrl, opts.readyTimeoutMs ?? 60_000, guardLog, signal);
+    const proxyLog = await tailLogs(proxy.container);
+    await waitForEngine(proxy.engineUrl, opts.readyTimeoutMs ?? 60_000, signal, () =>
+      [`guard log: ${tail(guardLog)}`, `HAProxy log: ${tail(proxyLog)}`].join("; "),
+    );
 
     let postgresSocket: string | undefined;
     let postgresAdminUrl: string | undefined;
@@ -369,34 +378,54 @@ export async function startIsolationStack(opts: IsolationStackOptions): Promise<
   }
 }
 
+/** Keeps the last 50 log chunks of a started container. */
+async function tailLogs(container: StartedTestContainer): Promise<string[]> {
+  const lines: string[] = [];
+  const stream = await container.logs();
+  stream.on("data", (line: Buffer | string) => {
+    lines.push(String(line));
+    if (lines.length > 50) lines.shift();
+  });
+  stream.on("error", () => {});
+  return lines;
+}
+
+const tail = (lines: string[]) => lines.join("").trim() || "(empty)";
+
 /**
  * Polls the Engine's `/info` through HAProxy and the guard until it answers 200: the whole chain
- * the kernel's probe walks (guard reachability, then the Engine).
+ * the kernel's probe walks (guard reachability, then the Engine). The guard refuses a request
+ * without an owner secret, so the probe sends a fresh one, as the kernel does.
  */
 async function waitForEngine(
   engineUrl: string,
   timeoutMs: number,
-  guardLog: string[],
   signal: AbortSignal | undefined,
+  diagnostics: () => string,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
+  const owner = randomBytes(32).toString("hex");
   let last = "no answer";
   for (;;) {
     signal?.throwIfAborted();
     try {
       const res = await fetch(`${engineUrl}${ENGINE_API}/info`, {
+        headers: { [ENGINE_OWNER_HEADER]: owner },
         signal: AbortSignal.timeout(5_000),
       });
-      await res.body?.cancel();
-      if (res.status === 200) return;
-      last = `HTTP ${res.status}`;
+      if (res.status === 200) {
+        await res.body?.cancel().catch(() => {});
+        return;
+      }
+      const body = (await res.text().catch(() => "")).trim().slice(0, 200);
+      last = `HTTP ${res.status}${body ? ` ${body}` : ""}`;
     } catch (error) {
       last = String(error);
     }
     if (Date.now() > deadline) {
       throw new Error(
         `The dedicated Engine did not answer through HAProxy and the guard within ${timeoutMs} ms ` +
-          `(${last}); guard log: ${guardLog.join("").trim() || "(empty)"}`,
+          `(${last}); ${diagnostics()}`,
       );
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
