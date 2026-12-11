@@ -2335,7 +2335,7 @@
         "groupNetwork": "Network",
         "groupPrograms": "Programs",
         "line": "{rule}: {value}",
-        "consent": "Its owner agreed to these rules on the computer when connecting it.",
+        "consent": "Its owner agreed to these rules on the computer, and allows host services there when each first starts.",
         "read": "Read files",
         "readValue": "The whole computer except the deny list (secrets, credentials and the device program's own state)",
         "writeProject": "Write files, with a project",
@@ -2343,7 +2343,7 @@
         "writeFree": "Write files, without a project",
         "writeFreeValue": "{dir}, the workspace and temp",
         "extraDir": "Another directory",
-        "extraDirValue": "Asked in the conversation, valid for that conversation only",
+        "extraDirValue": "Asked in the conversation, valid for that conversation only (up to 24 hours)",
         "protected": "Protected paths",
         "protectedValue": "Shell startup files, ~/.ssh, git hooks and config: never writable in the sandbox",
         "internet": "Public internet",
@@ -2355,7 +2355,7 @@
         "metadata": "Metadata addresses",
         "metadataValue": "Always closed",
         "outside": "Run outside the sandbox",
-        "outsideValue": "Asked per call in the conversation",
+        "outsideValue": "Off until the owner turns it on in the computer's first-use dialog; then asked per call in the conversation",
         "services": "Host services",
         "servicesValue": "Off unless the owner allows them on the computer"
       }

@@ -120,6 +120,10 @@ describe("the approvals of a device with an owner", () => {
     expect(within(about).getByText(E.overview.rules.title)).toBeTruthy();
     expect(about.textContent).toContain(E.overview.rules.metadataValue);
     expect(about.textContent).toContain("~/.capybara/workspace/e1");
+    // running outside the sandbox is off until the owner turns it on, on the computer
+    expect(about.textContent).toContain(E.overview.rules.outsideValue);
+    expect(E.overview.rules.outsideValue).toMatch(/^Off until/);
+    expect(E.overview.rules.extraDirValue).toContain("24 hours");
     expect(findNestedBoxes(document.body)).toEqual([]);
   });
 
