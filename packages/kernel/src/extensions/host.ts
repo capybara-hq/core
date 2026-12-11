@@ -1986,7 +1986,9 @@ export class ExtensionHost {
     const actual = (name: string): RevisionPlacement["placement"] | undefined => {
       const inst = this.registry.current(name);
       if (!inst) return undefined;
-      return this.executionTier.get(name) === "isolated" ? "isolated" : "in_process";
+      // The serving instance's own execution: an isolated archive declared in config runs
+      // isolated too, though only installs record an execution tier.
+      return inst.isolated ? "isolated" : "in_process";
     };
     for (const p of draft.placements) {
       const d = byName.get(p.plugin);

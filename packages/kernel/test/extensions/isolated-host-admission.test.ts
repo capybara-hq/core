@@ -417,6 +417,8 @@ it("admits a push provider archive to the isolated tier only through the isolati
     for (const plugin of [name, plain]) {
       expect(placementOf(plugin)).toMatchObject({
         decision: { server: { mode: "unavailable" }, fullAccess: {} },
+        // the admin view reports where the config-declared archive actually runs (#1519)
+        placement: "isolated",
       });
     }
     // the bootstrap review the start gate granted bound the same decision: no full-access realm
