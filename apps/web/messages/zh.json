@@ -1908,6 +1908,17 @@
       "expired": "已失效"
     },
     "toolLines": "第 {from}–{to} 行",
+    "askRow": {
+      "escalation": "请求在沙箱外运行一次",
+      "read": "请求在这次调用中读取 {path}",
+      "write": "请求在这次调用中写入 {path}",
+      "writeConversation": "请求在本次会话中写入 {path}",
+      "hosts": "请求在这次调用中访问 {hosts}",
+      "writeAndHosts": "请求在这次调用中写入 {path} 并访问 {hosts}",
+      "writeConversationAndHosts": "请求在本次会话中写入 {path}，并在这次调用中访问 {hosts}",
+      "rule": "审查规则 {rule} 请你确认",
+      "reviewModel": "审查模型请你确认"
+    },
     "pickModel": "切换模型",
     "pickDevice": "设备",
     "deviceNote": "发出第一条消息后不能更换",

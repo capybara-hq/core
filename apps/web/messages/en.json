@@ -1908,6 +1908,17 @@
       "expired": "Expired"
     },
     "toolLines": "lines {from}–{to}",
+    "askRow": {
+      "escalation": "Asks to run once outside the sandbox",
+      "read": "Asks to read {path} for this call",
+      "write": "Asks to write in {path} for this call",
+      "writeConversation": "Asks to write in {path} for this conversation",
+      "hosts": "Asks to reach {hosts} for this call",
+      "writeAndHosts": "Asks to write in {path} and reach {hosts} for this call",
+      "writeConversationAndHosts": "Asks to write in {path} for this conversation and reach {hosts} for this call",
+      "rule": "The review rule {rule} asks you to confirm",
+      "reviewModel": "The review model asks you to confirm"
+    },
     "pickModel": "Switch model",
     "pickDevice": "Device",
     "deviceNote": "Fixed once the first message is sent",

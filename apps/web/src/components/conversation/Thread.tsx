@@ -71,6 +71,7 @@ import { canViewTrajectory, configureModelsHref, runParts } from "../../lib/run-
 import type { CompactionProgress } from "../../lib/stream";
 import { shortTime } from "../../lib/time";
 import {
+  type CommandAskRow,
   type FailedRun,
   isCallKey,
   type TimelineEntry,
@@ -1127,6 +1128,12 @@ const imageSrcOf = (c: EntryContext, id: string) =>
 const toolImageSrcOf = (c: EntryContext, id: string) =>
   retryQuery(c, id, attachmentDownloadUrl(c.orgId, id));
 
+/** What a command ask on a row asks, in the page language (`chat.askRow.*`). */
+function askRowText(a: CommandAskRow, t: ReturnType<typeof useTranslations<"chat">>): string {
+  const { key, ...values } = a;
+  return t(`askRow.${key}`, values);
+}
+
 /** A tool row as the thread draws it: its line range or background label, images, output size. */
 function rowOf(
   r: TimelineTool,
@@ -1151,7 +1158,9 @@ function rowOf(
               }
             : {}),
         }
-      : r.row;
+      : r.ask !== undefined && r.row.extra === undefined
+        ? { ...r.row, extra: askRowText(r.ask, t) }
+        : r.row;
   // the images the call's result carried (shown to the agent): thumbnails on the row
   const withImages: ToolRowData =
     r.images !== undefined && r.images.length > 0
