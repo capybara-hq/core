@@ -60,6 +60,8 @@ const cloud = (over: Record<string, unknown> = {}) => ({
     network: { kind: "open-public", hosts: [] },
   },
   sandbox: sandbox(),
+  keepAwake: over.dialIn === true ? "while-busy" : null,
+  hostServices: over.dialIn === true ? { state: null, services: [] } : null,
   createdAt: T,
   ...over,
 });

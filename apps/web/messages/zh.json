@@ -2300,7 +2300,10 @@
       "revokeHint": "这台设备上的智能体将不能再访问 {host}，正在运行的命令会被停止。下次访问时会在会话里重新询问。",
       "revoked": "已撤销对 {host} 的访问。",
       "loadFailed": "批准加载失败。",
-      "retry": "重试"
+      "retry": "重试",
+      "services": "电脑允许的主机服务",
+      "servicesEmpty": "这台电脑没有允许任何主机服务。",
+      "servicesNote": "在这台电脑上用 capybara-device services revoke 撤销"
     },
     "keepAwake": {
       "title": "保持唤醒",
@@ -2345,7 +2348,10 @@
         "outside": "在沙箱外运行",
         "outsideValue": "默认关闭，所有者在电脑的首次使用对话框里打开后，每次调用在会话里询问",
         "services": "主机服务",
-        "servicesValue": "关闭，除非所有者在电脑上允许"
+        "servicesOn": "所有者已在电脑上允许",
+        "servicesOff": "每个服务第一次启动时，在电脑上询问所有者",
+        "servicesNever": "电脑上已拒绝，直到所有者运行 capybara-device services enable",
+        "servicesUnknown": "电脑还没有报告"
       }
     },
     "files": {

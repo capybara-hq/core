@@ -84,6 +84,7 @@ const dev = (over: Record<string, unknown> = {}) => {
     instance: null,
     limits: { cpu: 2, memoryMb: 2048, diskMb: 10240, network: { kind: "open-public", hosts: [] } },
     keepAwake: dialIn ? "while-busy" : null,
+    hostServices: dialIn ? { state: null, services: [] } : null,
     createdAt: T,
     ...over,
   };

@@ -74,7 +74,7 @@ export function DeviceOverviewSection({ orgId, device: e }: { orgId: string; dev
                 {deviceText(report.changeHint, lang)}
               </Text>
             )}
-            {owner && <OwnerRules deviceId={e.id} />}
+            {owner && <OwnerRules deviceId={e.id} services={e.hostServices?.state ?? null} />}
           </Stack>
         </FormSection>
       )}
@@ -105,17 +105,36 @@ const OWNER_RULES = {
   groupPrograms: ["outside", "services"],
 } as const;
 
+/** The host-services line for the computer's answer. */
+const SERVICES = {
+  on: "servicesOn",
+  off: "servicesOff",
+  never: "servicesNever",
+  unknown: "servicesUnknown",
+} as const;
+
 /**
  * What a device with an owner may do (device model simplification §5.2, the owner column): one row
  * per subject with a line per rule (lines wrap, so a phone reads them whole), and who agreed to
- * them. Free mode writes the device workspace `~/.capybara/workspace/<deviceId>`, which the machine
+ * them; the host-services line follows the computer's answer. Free mode writes the device workspace `~/.capybara/workspace/<deviceId>`, which the machine
  * creates.
  */
-function OwnerRules({ deviceId }: { deviceId: string }) {
+function OwnerRules({
+  deviceId,
+  services,
+}: {
+  deviceId: string;
+  /** The computer's host-services answer (null: none reported yet). */
+  services: "on" | "off" | "never" | null;
+}) {
   const t = useTranslations("devices.overview.rules");
   const dir = `~/.capybara/workspace/${deviceId}`;
   const value = (r: string) =>
-    r === "writeFree" ? t("writeFreeValue", { dir }) : t(`${r}Value` as "readValue");
+    r === "writeFree"
+      ? t("writeFreeValue", { dir })
+      : r === "services"
+        ? t(SERVICES[services ?? "unknown"])
+        : t(`${r}Value` as "readValue");
   return (
     <Subsection title={t("title")} description={t("consent")}>
       <ItemList label={t("title")}>

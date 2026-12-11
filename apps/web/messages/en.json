@@ -2312,7 +2312,10 @@
       "revokeHint": "Agents on this device can no longer reach {host}, and the commands running on it now are stopped. The next access asks again in the conversation.",
       "revoked": "Access to {host} is revoked.",
       "loadFailed": "The approvals could not be loaded.",
-      "retry": "Retry"
+      "retry": "Retry",
+      "services": "Host services the computer allows",
+      "servicesEmpty": "The computer allows no host service.",
+      "servicesNote": "Revoke on the computer with capybara-device services revoke"
     },
     "keepAwake": {
       "title": "Keep awake",
@@ -2357,7 +2360,10 @@
         "outside": "Run outside the sandbox",
         "outsideValue": "Off until the owner turns it on in the computer's first-use dialog; then asked per call in the conversation",
         "services": "Host services",
-        "servicesValue": "Off unless the owner allows them on the computer"
+        "servicesOn": "Allowed by the owner on the computer",
+        "servicesOff": "The computer asks its owner when each service first starts",
+        "servicesNever": "Refused on the computer until its owner runs capybara-device services enable",
+        "servicesUnknown": "Not reported by the computer yet"
       }
     },
     "files": {

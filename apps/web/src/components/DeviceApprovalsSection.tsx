@@ -7,6 +7,7 @@ import {
   formatDateTime,
   ItemList,
   Stack,
+  Subsection,
   Text,
   useTimeZone,
   useToast,
@@ -29,8 +30,8 @@ import { FormError } from "./form-error";
  * Revoke (typing the host; the kernel stops the device's running commands). A read the kernel
  * refuses draws nothing; another failure draws the error and Retry.
  *
- * The host services the machine reports as allowed belong here too (read only, revoked on the
- * computer), but the kernel's device view does not expose the machine's consent yet.
+ * Then the host services the computer allows (read only: they are revoked on the computer), each
+ * with its files' digest abbreviated.
  */
 export function DeviceApprovalsSection({ orgId, device }: { orgId: string; device: Device }) {
   const t = useTranslations("devices.approvals");
@@ -72,24 +73,30 @@ export function DeviceApprovalsSection({ orgId, device }: { orgId: string; devic
           </div>
         </Stack>
       ) : items === undefined ? null : (
-        <ItemList
-          label={t("label")}
-          rows={items.map((h) => ({
-            id: h.id,
-            title: h.host,
-            meta: t("approvedAt", { at: formatDateTime(h.createdAt, "full", zone) }),
-            actions: (
-              <Button
-                density="dense"
-                aria-label={t("revokeLabel", { host: h.host })}
-                onClick={() => setRevoking(h)}
-              >
-                {t("revoke")}
-              </Button>
-            ),
-          }))}
-          empty={t("empty")}
-        />
+        <Subsection title={t("label")}>
+          <ItemList
+            label={t("label")}
+            rows={items.map((h) => ({
+              id: h.id,
+              title: h.host,
+              meta: t("approvedAt", { at: formatDateTime(h.createdAt, "full", zone) }),
+              actions: (
+                <Button
+                  density="dense"
+                  aria-label={t("revokeLabel", { host: h.host })}
+                  onClick={() => setRevoking(h)}
+                >
+                  {t("revoke")}
+                </Button>
+              ),
+            }))}
+            empty={t("empty")}
+          />
+        </Subsection>
+      )}
+      {/* none reported yet (the rules say so): nothing to list or revoke */}
+      {device.hostServices !== null && device.hostServices.state !== null && (
+        <HostServices services={device.hostServices.services} />
       )}
       <DangerConfirm
         open={revoking !== null}
@@ -118,3 +125,29 @@ export function DeviceApprovalsSection({ orgId, device }: { orgId: string; devic
 
 const refused = (error: unknown): boolean =>
   error instanceof ApiClientError && (error.status === 404 || error.status === 403);
+
+/** `sha256:` and the first 12 hex digits of a service's files digest (enough to tell versions apart). */
+const shortDigest = (d: string): string => {
+  const [algo, hex] = d.includes(":") ? (d.split(":", 2) as [string, string]) : ["", d];
+  const head = hex.length > 12 ? `${hex.slice(0, 12)}…` : hex;
+  return algo === "" ? head : `${algo}:${head}`;
+};
+
+/** The host services the device's computer allows, read only, with how to revoke one there. */
+function HostServices({ services }: { services: { id: string; digest: string }[] }) {
+  const t = useTranslations("devices.approvals");
+  return (
+    <Subsection title={t("services")}>
+      <Stack gap={8}>
+        <ItemList
+          label={t("services")}
+          rows={services.map((s) => ({ id: s.id, title: s.id, code: shortDigest(s.digest) }))}
+          empty={t("servicesEmpty")}
+        />
+        <Text variant="prose" tone="muted">
+          {t("servicesNote")}
+        </Text>
+      </Stack>
+    </Subsection>
+  );
+}

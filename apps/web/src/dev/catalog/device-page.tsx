@@ -64,6 +64,13 @@ const DEVICE: Device = {
   instance: null,
   limits: { cpu: 0, memoryMb: 0, diskMb: 0, network: { kind: "open-public", hosts: [] } },
   keepAwake: "while-busy",
+  hostServices: {
+    state: "on",
+    services: [
+      { id: "browser", digest: `sha256:${"4f9c2b7e1a03".repeat(5)}d6e8` },
+      { id: "claude-code", digest: `sha256:${"0b1e8a6f3c52".repeat(5)}a9f1` },
+    ],
+  },
   createdAt: T,
 };
 

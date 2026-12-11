@@ -80,6 +80,8 @@ const env = (id: string, name: string | null, over: Record<string, unknown> = {}
   limits: LIMITS,
   report: REPORT,
   sandbox: SANDBOX,
+  keepAwake: over.dialIn === true ? "while-busy" : null,
+  hostServices: over.dialIn === true ? { state: null, services: [] } : null,
   createdAt: T,
   ...over,
 });
