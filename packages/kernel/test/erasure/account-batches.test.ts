@@ -185,6 +185,37 @@ it("erases nested audit attribution and exact connector credentials in a former 
     actor_account_id: "other",
   });
 });
+it("clears an erased account's decision on a directory of another person's conversation", async () => {
+  const db = kernelDb(pool);
+  await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES('dirs','dirs','Dirs');
+    INSERT INTO capybara.accounts(id,display_name,status,erasure_requested)
+      VALUES('dir-decider','Decider','disabled',true), ('dir-owner','Owner','active',false);
+    INSERT INTO capybara.devices (id, org_id, owner_kind, owner_account_id)
+      VALUES ('dir-dev','dirs','personal','dir-owner');
+    INSERT INTO capybara.conversations (id, org_id, account_id, kind, external)
+      VALUES ('dir-conv','dirs','dir-owner','external','{}');
+    INSERT INTO capybara.conversation_device_directories
+      (id, org_id, root_conversation_id, device_id, path, granted_by, expires_at)
+    VALUES ('dir-kept','dirs','dir-conv','dir-dev','/kept','dir-decider',now() + interval '1 day')`.execute(
+    db,
+  );
+  expect(await asPlatform("Verify account cleanup", () => accountResidual(db, "dir-decider"))).toBe(
+    "account-reference-conversation_device_directories",
+  );
+  const batch = () =>
+    withOrgScope("dirs", () =>
+      db.transaction().execute((tx) => accountErasureBatch(tx, "dir-decider", "dirs")),
+    );
+  expect(await batch()).toEqual({ removed: 1 });
+  expect(await batch()).toEqual({ removed: 0 });
+  expect(
+    await asPlatform("Verify account cleanup", () => accountResidual(db, "dir-decider")),
+  ).toBeUndefined();
+  expect(
+    await db.selectFrom("conversation_device_directories").select(["id", "granted_by"]).execute(),
+  ).toEqual([{ id: "dir-kept", granted_by: null }]);
+});
+
 it("transfers members-only agents only to an active owner on the access list", async () => {
   const db = kernelDb(pool);
   await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES('team','team','Team')`.execute(db);
