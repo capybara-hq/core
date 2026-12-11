@@ -968,9 +968,17 @@ export interface DeviceStream {
  * **Instance network.** Rules reach the provider with `create`, `resume`, `ensureService` and every
  * work call. The public network a provider applies to the whole instance (an egress proxy, a
  * creation-time allowlist such as E2B's `denyOut`) is the one from the most recent rules it
- * received. A narrower allowlist applies at once to what already runs, background commands and
- * device services included. A provider must never apply a public network wider than the latest
- * rules it received, and before it received any rules nothing public is reachable (fail closed).
+ * received; a provider must never apply a public network wider than that.
+ *
+ * - Timing: `create`, and a `resume` that re-creates the instance, apply `rules` before any process
+ *   in the instance (image entrypoints included) can open a connection. After a restart of the
+ *   provider's own process, until it receives new rules, it must not widen the network beyond the
+ *   last rules it received. Provider review and the provider's own tests prove the restart
+ *   behaviour; the conformance suite does not.
+ * - Narrowing cuts open connections: when the call carrying narrower rules returns, new
+ *   connections to destinations no longer allowed are refused, and established connections to such
+ *   destinations have been terminated within that same call. This holds for everything already
+ *   running in the instance, background commands and device services included.
  *
  * **File systems and instances.** `createFileSystem` makes a device's files; they live until
  * `destroyFileSystem` (the device is deleted). `create` makes an instance attached to an
