@@ -116,7 +116,7 @@ export function hostConsentText(
 ): string {
   if (details === undefined) return HOST_CONSENT_GENERIC_TEXT;
   if (details.prompt !== undefined)
-    return `The computer's owner can answer it with capybara-device prompts allow ${details.prompt}, on the computer or over ssh.`;
+    return `The question is waiting on the computer: its owner can answer it with capybara-device prompts allow ${details.prompt}, on the computer or over ssh.`;
   switch (details.reason) {
     case "never":
       return HOST_CONSENT_NEVER_TEXT;

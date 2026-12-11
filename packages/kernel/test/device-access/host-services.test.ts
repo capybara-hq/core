@@ -919,7 +919,7 @@ describe("host device services", () => {
       // a headless machine's queued question names its prompt id
       [
         { reason: "not-now", prompt: "0a1b2c3d" },
-        "The computer's owner can answer it with capybara-device prompts allow 0a1b2c3d, on the computer or over ssh.",
+        "The question is waiting on the computer: its owner can answer it with capybara-device prompts allow 0a1b2c3d, on the computer or over ssh.",
       ],
       // a prompt id of another shape is never repeated; the reason still says what to do
       [
