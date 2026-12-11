@@ -121,6 +121,15 @@ export interface Device {
    * a device without an owner.
    */
   keepAwake: DeviceKeepAwake | null;
+  /**
+   * A device with an owner: what its computer's owner allowed for host services, on the computer
+   * (read only): `state` its answer (null while none was reported) and the services allowed, each
+   * with the digest of its files (`sha256:<hex>`). Null for a device without an owner.
+   */
+  hostServices: {
+    state: "on" | "off" | "never" | null;
+    services: { id: string; digest: string }[];
+  } | null;
   createdAt: string;
 }
 

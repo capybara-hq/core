@@ -66,6 +66,7 @@ const dev = (owner: boolean, over: Record<string, unknown> = {}) => ({
   instance: null,
   limits: { cpu: 2, memoryMb: 2048, diskMb: 10240, network: { kind: "open-public", hosts: [] } },
   keepAwake: owner ? "while-busy" : null,
+  hostServices: owner ? { state: "on", services: [] } : null,
   createdAt: T,
   ...over,
 });
@@ -190,6 +191,46 @@ describe("the approvals of a device with an owner", () => {
     await user.type(within(dialog).getByRole("textbox"), "nas.lan");
     await user.click(within(dialog).getByRole("button", { name: Z.approvals.revoke }));
     expect(await within(dialog).findByText(zh.errors.device.private_host_not_found)).toBeTruthy();
+  });
+});
+
+const DIGEST = `sha256:${"ab12cd34ef56".repeat(5)}abcd`;
+
+describe("host services (device model simplification §6.8)", () => {
+  it("lists the services the computer allows, read only, with how to revoke them", async () => {
+    await render(
+      dev(true, { hostServices: { state: "on", services: [{ id: "browser", digest: DIGEST }] } }),
+    );
+    const section = await screen.findByRole("region", { name: E.approvals.title });
+    const list = within(section).getByRole("list", { name: E.approvals.services });
+    expect(within(list).getByText("browser")).toBeTruthy();
+    // the digest only abbreviated
+    expect(section.textContent).not.toContain(DIGEST);
+    expect(section.textContent).toContain("sha256:ab12cd34ef56…");
+    expect(within(list).queryByRole("button")).toBeNull();
+    expect(within(section).getByText(E.approvals.servicesNote)).toBeTruthy();
+  });
+
+  it("the rules' host-services line follows the computer's answer", async () => {
+    const R = E.overview.rules;
+    for (const [state, text] of [
+      ["on", R.servicesOn],
+      ["off", R.servicesOff],
+      ["never", R.servicesNever],
+      [null, R.servicesUnknown],
+    ] as const) {
+      await render(dev(true, { hostServices: { state, services: [] } }));
+      await screen.findByRole("region", { name: E.approvals.title });
+      expect(document.getElementById("about")?.textContent).toContain(text);
+      cleanup();
+    }
+    expect(R.servicesNever).toContain("capybara-device services enable");
+  });
+
+  it("a device without an owner lists no host services", async () => {
+    await render(dev(false));
+    await screen.findByRole("tab", { name: E.detail.tabOverview });
+    expect(screen.queryByRole("list", { name: E.approvals.services })).toBeNull();
   });
 });
 
