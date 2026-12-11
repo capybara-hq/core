@@ -243,8 +243,8 @@ describe("devices", () => {
     expect(rename.safeParse({ deviceId, name: "X", network: { mode: "none" } }).success).toBe(
       false,
     );
-    expect(op("devices.rename").omits).toEqual(["network"]);
-    expect(op("devices.set-network").omits).toEqual(["name"]);
+    expect(op("devices.rename").omits).toEqual(["network", "keepAwake"]);
+    expect(op("devices.set-network").omits).toEqual(["name", "keepAwake"]);
     const ctx = ctxOf(ownerId);
     const created = (await run("devices.create", { name: "Narrowed" }, ctx)) as {
       device: { id: string };
