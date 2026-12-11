@@ -92,8 +92,11 @@ export interface HookSource {
   readonly inflight: InflightTracker;
   readonly provided?: ReadonlyMap<ExtensionPointRef, unknown>;
   readonly permissions?: { permissions: { hooks: readonly string[] } };
-  /** The instance's platform deployment config (what lifecycle hooks are called with). */
-  readonly config?: unknown;
+  /**
+   * The instance's platform deployment config as the extension sees it (what lifecycle hooks are
+   * called with): without the push credentials an in-process push provider leaves to the broker.
+   */
+  readonly extensionConfig?: unknown;
 }
 
 /** A lifecycle mount: an observe-only notice that a member, an agent or an org was removed. */
@@ -378,7 +381,7 @@ export class HookRegistry {
         src.inflight.run(
           signal,
           async (s) => {
-            await hook.handler(payload, s, { config: src.config });
+            await hook.handler(payload, s, { config: src.extensionConfig });
           },
           registrationKeys.hook(hook.mount, hook.mode),
         ),
