@@ -34,7 +34,6 @@ import {
   CONNECTOR_PAGE_BYTES,
 } from "../../src/extensions/isolated/codecs/connector.js";
 import { IsolatedExtensionQuota, type IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
-import type { PostgresGateOptions } from "../../src/extensions/isolated/postgres-gate.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { IsolatedRpcPeer, MAX_ISOLATED_RPC_IN_FLIGHT } from "../../src/extensions/isolated/rpc.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
@@ -72,11 +71,16 @@ vi.mock(import("../../src/db/migrator.js"), async (original) => ({
   ...(await original()),
   assertSameMigrationDatabase: async () => {},
 }));
-vi.mock("../../src/extensions/isolated/postgres-gate.js", () => ({
-  GateTokenLimitError: class extends Error {},
-  startPostgresGate: async (_options: PostgresGateOptions) => ({
-    socket: "/gate/.s.PGSQL.5432",
-    issueToken: () => "gate-token",
+// The child here opens no database connection: a multiplexer that only hands out lane sockets.
+vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
+  PgLeaseLimitError: class extends Error {},
+  startPgMultiplexer: async () => ({
+    openLane: async () => ({
+      socket: "/gate/.s.PGSQL.5432",
+      lease: () => "lease-token",
+      close: async () => {},
+    }),
+    stats: () => ({}),
     close: async () => {},
   }),
 }));
@@ -284,6 +288,7 @@ async function revision(capacity = STANDARD_CAPACITY) {
     quota: new IsolatedExtensionQuota(() => capacity),
     cleanupFault() {},
     rls: "enforce",
+    databaseTimeouts: { statementMs: 60_000, idleInTransactionMs: 30_000 },
     roles: ["api", "worker"],
     effective: async () => ({ ok: true, config: {} }),
     authorize: async () => ({ signal: grant.signal, release() {} }),
