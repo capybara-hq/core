@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEVICE_DENIED_SECRET_PATHS } from "@capybara-hq/plugin-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   deviceSandboxHome,
@@ -23,7 +24,10 @@ import {
   TOOL_HOME_FILES,
   toolHomeEnv,
 } from "../src/exec/shared.js";
-import { deniedSecretPaths } from "../src/policy.js";
+
+/** The denied secret paths under `home` (the deny list's home part). */
+const deniedSecretPaths = (home: string) =>
+  DEVICE_DENIED_SECRET_PATHS.map((p) => join(home, p.slice(2)));
 
 /**
  * Version managers inside the OS sandbox (HOME is the device's sandbox home there): their data

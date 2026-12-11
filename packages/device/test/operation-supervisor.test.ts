@@ -424,15 +424,14 @@ it.runIf(process.platform === "darwin")(
     const sealUrl = new URL("./runtime-seal.ts", import.meta.url).href;
     const request = {
       kind: "exec",
-      scope: { ...scope, operationId: "disconnect", admitBeforeMs: Date.now() + 30000 },
-      grant: {
-        full: false,
-        readRoots: [project],
-        writeRoots: [],
-        hosts: [`127.0.0.1:${port}`],
-        deniedReadRoots: [stateDir],
-        revision: "fixture",
+      scope: {
+        ...scope,
+        operationId: "disconnect",
+        admitBeforeMs: Date.now() + 30000,
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
       },
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      fixed: { denyRead: [stateDir], protectedWrite: [stateDir], home: root, stateDir },
       args: {
         command: `/usr/bin/curl --fail --silent --show-error --max-time 10 --noproxy '' http://127.0.0.1:${port}/owned`,
         cwd: project,
@@ -441,8 +440,6 @@ it.runIf(process.platform === "darwin")(
       },
       stateDir,
       runtimeHash: workspace.runtimeHash,
-      // the fixture listens on loopback, which only the trusted test seam reopens
-      allowPrivateProxyTargets: true,
     };
     await writeFile(
       script,
@@ -1324,10 +1321,7 @@ it("prunes settled entries past retention, keeps owed ones, and a restart accept
   ]);
   // the last commit on disk is a successor that dropped entries of its predecessor
   const restarted = new MacOperationSupervisor(options);
-  expect(await restarted.execute(stat("after", now + 30_000), "h-after", signal)).toEqual({
-    size: 1,
-    isDir: false,
-  });
+  expect(await restarted.execute(stat("after", now + 30_000), "h-after", signal)).toEqual(result);
   // a duplicate delivery of a pruned operation carries its long-past deadline: never run again
   await expect(restarted.execute(stat("settled", 100), "h", signal)).rejects.toThrow(/expired/);
   // a pruned revocation too: its request arriving late is expired, never run

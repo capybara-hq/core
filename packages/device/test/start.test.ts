@@ -16,21 +16,14 @@ import { RunningOperations } from "../src/activity.js";
 import type { Connection } from "../src/client.js";
 import { CommandLog } from "../src/command-log.js";
 import { drain, drainAndWait } from "../src/commands/drain.js";
-import { MISSING_POLICY_NOTICE, start } from "../src/commands/start.js";
+import { start } from "../src/commands/start.js";
 import { stop } from "../src/commands/stop.js";
 import { connectionDir } from "../src/connections.js";
 import { queryControl } from "../src/control/client.js";
 import { controlSocketPath } from "../src/control/protocol.js";
 import { type ProcessLookup, pidPath, readRunning, removePid, writePid } from "../src/pid.js";
-import type { PolicyStore } from "../src/policy-store.js";
 import type { StagedDevice } from "../src/staged-device.js";
-import {
-  DEFAULT_POLICY,
-  MISSING_POLICY_OWNER_CEILING,
-  readPolicy,
-  writeCredential,
-  writePolicy,
-} from "../src/state.js";
+import { LOG_IN_AGAIN_MESSAGE, writeCredential } from "../src/state.js";
 import { WakeDetector } from "../src/wake.js";
 
 /** `ps` for a test: every pid is a capybara-device that started long ago. */
@@ -75,107 +68,31 @@ const stagedParts = (calls: string[] = []) =>
     },
   }) as unknown as StagedDevice;
 
-describe("start: docker mode needs a pinned image platform, never the host python3", () => {
-  const attempt = async (mode: "os" | "docker", arch = "x64") => {
-    writeCredential(dir, { ...cred, mode });
-    const err: string[] = [];
-    const created: string[] = [];
-    const code = await start({
-      stateDir: dir,
-      out: () => {},
-      err: (l) => err.push(l),
-      proc: Object.assign(new EventEmitter(), { pid: 4260 }) as never,
-      hostProbes: { arch },
-      createStaged: () => {
-        created.push("staged");
-        return stagedParts();
-      },
-      connectStaged: () => ({ done: Promise.resolve(0), drain: () => {}, stop: () => {} }),
-    });
-    return { code, err, created };
-  };
-
-  it("refuses an architecture the pinned sandbox image has no platform for", async () => {
-    const r = await attempt("docker", "s390x");
-    expect(r.code).toBe(1);
-    expect(r.err.join("\n")).toContain("not available on this architecture (s390x)");
-    expect(r.err.join("\n")).toContain("keeps failing");
-    expect(r.created).toEqual([]);
-    expect(existsSync(pidPath(dir))).toBe(false);
-    expect((await attempt("os", "s390x")).code).toBe(0);
-  });
-
-  it("starts on a pinned architecture, with no python3 check at all", async () => {
-    const r = await attempt("docker");
-    expect(r.code).toBe(0);
-    expect(r.err.join("\n")).not.toContain("python3");
-  });
-});
-
-describe("start: the policy file", () => {
-  const run = async () => {
-    const proc = Object.assign(new EventEmitter(), { pid: 4250 });
-    const out: string[] = [];
-    const conn: Connection = { done: Promise.resolve(0), drain: () => {}, stop: () => {} };
-    expect(
-      await start({
+describe("start: the credential", () => {
+  it("a credential of protocol 6 or older is refused, reading nothing of the old format", async () => {
+    const { protocol: _p, ...old } = cred;
+    for (const credential of [old, { ...cred, protocol: 6 }]) {
+      writeCredential(dir, credential as typeof cred);
+      // an old-format policy file is never read
+      writeFileSync(join(dir, "policy.json"), "{broken");
+      const err: string[] = [];
+      const code = await start({
         stateDir: dir,
-        out: (l) => out.push(l),
-        err: () => {},
-        proc: proc as never,
-        createStaged: () => stagedParts(),
-        connectStaged: () => conn,
-      }),
-    ).toBe(0);
-    return out;
-  };
-
-  it("refuses a policy.json in another version, naming the file and how to rewrite it", async () => {
-    writeCredential(dir, cred);
-    // an intentionally old-format fixture (version 3, the removed restrictedProjectReach key)
-    const old = JSON.stringify({
-      version: 3,
-      ownerCeiling: { outsideSandbox: true, network: "open", restrictedProjectReach: "os-user" },
-    });
-    writeFileSync(join(dir, "policy.json"), old);
-    const err: string[] = [];
-    const code = await start({
-      stateDir: dir,
-      out: () => {},
-      err: (l) => err.push(l),
-      proc: Object.assign(new EventEmitter(), { pid: 4251 }) as never,
-      createStaged: () => stagedParts(),
-      connectStaged: () => {
-        throw new Error("must not connect");
-      },
-    });
-    expect(code).toBe(1);
-    expect(err[0]).toContain(join(dir, "policy.json"));
-    expect(err[0]).toContain("capybara-device ceiling set");
-    expect(readFileSync(join(dir, "policy.json"), "utf8")).toBe(old);
-  });
-
-  it("a device without policy.json (set up before rc.58) gets the closed allowlist, never open", async () => {
-    writeCredential(dir, cred);
-    const out = await run();
-    expect(out).toContain(MISSING_POLICY_NOTICE);
-    expect(MISSING_POLICY_NOTICE).toContain("capybara-device ceiling set --network open");
-    // written once: no host, no running outside the sandbox, the workspace reach
-    expect(JSON.parse(readFileSync(join(dir, "policy.json"), "utf8"))).toMatchObject({
-      version: 4,
-      allowedDomains: [],
-      ownerCeiling: { outsideSandbox: false, network: "allowlist" },
-    });
-    expect(readPolicy(dir).ownerCeiling).toEqual(MISSING_POLICY_OWNER_CEILING);
-    // the next start finds the file and says nothing
-    expect((await run()).some((l) => l === MISSING_POLICY_NOTICE)).toBe(false);
-  });
-
-  it("says nothing for a current policy", async () => {
-    writeCredential(dir, cred);
-    writePolicy(dir, DEFAULT_POLICY);
-    const out = await run();
-    expect(out).not.toContain(MISSING_POLICY_NOTICE);
+        out: () => {},
+        err: (l) => err.push(l),
+        proc: Object.assign(new EventEmitter(), { pid: 4260 }) as never,
+        createStaged: () => {
+          throw new Error("must not build");
+        },
+        connectStaged: () => {
+          throw new Error("must not connect");
+        },
+      });
+      expect(code).toBe(1);
+      expect(err).toEqual([LOG_IN_AGAIN_MESSAGE]);
+      expect(LOG_IN_AGAIN_MESSAGE).toBe("Log in again: capybara-device login");
+      expect(existsSync(pidPath(dir))).toBe(false);
+    }
   });
 });
 
@@ -257,58 +174,6 @@ describe("start, stop, drain", () => {
       });
       expect(code).toBe(exit);
     }
-  });
-
-  it("an invalid policy.json stops start with a non-zero exit naming the file", async () => {
-    writeCredential(dir, cred);
-    writeFileSync(
-      join(dir, "policy.json"),
-      JSON.stringify({
-        version: 4,
-        ownerCeiling: { outsideSandbox: false, network: "open", projectReach: "machine" },
-        cpu: "lots",
-      }),
-    );
-    const err: string[] = [];
-    const code = await start({
-      stateDir: dir,
-      out: () => {},
-      err: (l) => err.push(l),
-      proc: Object.assign(new EventEmitter(), { pid: 4400 }) as never,
-      createStaged: () => stagedParts(),
-      connectStaged: () => {
-        throw new Error("must not connect");
-      },
-    });
-    expect(code).toBe(1);
-    expect(err[0]).toMatch(/policy\.json is invalid: cpu must/);
-  });
-
-  it("the staged parts get a policy store that follows policy.json while serving", async () => {
-    writeCredential(dir, cred);
-    writePolicy(dir, { ...DEFAULT_POLICY, allowedDomains: ["a.com"] });
-    let store: PolicyStore | undefined;
-    let served: PolicyStore | undefined;
-    const code = await start({
-      stateDir: dir,
-      out: () => {},
-      err: () => {},
-      proc: Object.assign(new EventEmitter(), { pid: 4500 }) as never,
-      createStaged: (_cred, s) => {
-        store = s;
-        return { ...stagedParts(), policy: s } as unknown as StagedDevice;
-      },
-      connectStaged: (device) => {
-        served = (device as unknown as { policy: PolicyStore }).policy;
-        return { done: Promise.resolve(0), drain: () => {}, stop: () => {} };
-      },
-    });
-    expect(code).toBe(0);
-    // The policy op and the hello work on the store the staged parts were built with.
-    expect(served).toBe(store);
-    expect(store?.current().allowedDomains).toEqual(["a.com"]);
-    writePolicy(dir, { ...DEFAULT_POLICY, allowedDomains: ["b.com"] });
-    expect(store?.current().allowedDomains).toEqual(["b.com"]);
   });
 
   it("stop and drain signal the running pid, and fail when none runs", () => {
@@ -513,15 +378,13 @@ describe("start: the staged protocol (W3-M)", () => {
         finish(0);
       },
     };
-    let store: PolicyStore | undefined;
     const p = start({
       stateDir: dir,
       out: () => {},
       err: () => {},
       proc: proc as never,
-      createStaged: (c, policy) => {
+      createStaged: (c) => {
         expect(c.deviceId).toBe("e1");
-        store = policy;
         calls.push("staged");
         return fakeStaged(calls);
       },
@@ -533,7 +396,6 @@ describe("start: the staged protocol (W3-M)", () => {
       },
     });
     await vi.waitFor(() => expect(calls).toContain("connectStaged"));
-    expect(store?.current().ownerCeiling).toBeDefined();
     proc.emit("SIGUSR2");
     proc.emit("SIGTERM");
     expect(await p).toBe(0);
@@ -605,7 +467,6 @@ describe("start: the control socket", () => {
       deviceId: "e1",
       orgId: "o",
       url: "http://x.test",
-      protocol: 7,
       connection: "starting",
     });
     onState?.({ connection: "offline", reason: "Cannot reach x.test." });
@@ -649,7 +510,6 @@ describe("start: the control socket", () => {
 describe("start: keep-awake in the live status", () => {
   it("status shows keepAwake and lastWakeAt", async () => {
     writeCredential(dir, cred);
-    writePolicy(dir, DEFAULT_POLICY);
     const proc = Object.assign(new EventEmitter(), { pid: 4280 });
     const running = new RunningOperations();
     const spawned: { args: string[]; killed: boolean }[] = [];
@@ -677,9 +537,10 @@ describe("start: keep-awake in the live status", () => {
       drain: () => {},
       stop: () => finish(0),
     };
+    let applySettings: ((s: { keepAwake: "off" | "while-busy" | "connected" }) => void) | undefined;
     const staged = {
       ...stagedParts(calls),
-      owner: { running, store: undefined, log: new CommandLog(dir) },
+      owner: { running, log: new CommandLog(dir) },
     } as unknown as StagedDevice;
     const p = start({
       stateDir: dir,
@@ -688,8 +549,9 @@ describe("start: keep-awake in the live status", () => {
       proc: proc as never,
       service: { home: dir, platform: "darwin" },
       createStaged: () => staged,
-      connectStaged: () => {
+      connectStaged: (_device, opts) => {
         calls.push("connectStaged");
+        applySettings = opts?.onSettings;
         return conn;
       },
       keepAwakeSpawn: spawn,
@@ -717,6 +579,9 @@ describe("start: keep-awake in the live status", () => {
     const live = (await queryControl(dir, "status")) as { lastWakeAt: string };
     expect(live.lastWakeAt).toBe(new Date(wall).toISOString());
     expect(readFileSync(join(dir, "commands.log"), "utf8")).toContain('"op":"wake"');
+    // the deployment's settings frame: keep awake while connected applies at once
+    applySettings?.({ keepAwake: "off" });
+    expect(await queryControl(dir, "status")).toMatchObject({ keepAwake: { mode: "off" } });
     expect(await queryControl(dir, "stop")).toBeNull();
     expect(await p).toBe(0);
   });
@@ -728,7 +593,6 @@ describe("start: two connections on one machine", () => {
     const runners = Object.entries(dirs).map(([key, d], i) => {
       mkdirSync(d, { recursive: true, mode: 0o700 });
       writeCredential(d, { ...cred, deviceId: `dev-${key}` });
-      writePolicy(d, DEFAULT_POLICY);
       const running = new RunningOperations();
       const spawned: string[][] = [];
       const spawn = ((_c: string, args: string[]) => {
@@ -754,7 +618,7 @@ describe("start: two connections on one machine", () => {
         createStaged: () =>
           ({
             ...stagedParts(calls),
-            owner: { running, store: undefined, log: new CommandLog(d) },
+            owner: { running, log: new CommandLog(d) },
           }) as unknown as StagedDevice,
         connectStaged: () => {
           calls.push("connectStaged");

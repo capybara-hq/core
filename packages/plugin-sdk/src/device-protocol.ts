@@ -584,12 +584,6 @@ export interface DeviceSettings {
   keepAwake: DeviceKeepAwake;
 }
 /**
- * The WebSocket close code the kernel ends a machine connection with when the provider serving it
- * was turned off (for the organization or the deployment). The machine treats it as a terminal
- * end: it stops every host service and does not reconnect.
- */
-export const DEVICE_CLOSE_PROVIDER_OFF = 4005;
-/**
  * The hello body (the envelope's `hello` carries the program facts: protocol, program version,
  * os, arch, boot and run identities, frame capacity). `consent` is the machine owner's consent for
  * this connection, read by the provider serving the device.
