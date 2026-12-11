@@ -1354,8 +1354,10 @@ export interface DeviceAccessCtx {
 export class DeviceAccessError extends Error {
     constructor(code: DeviceAccessErrorCode, message: string, opts?: {
         cause?: unknown;
+        details?: DeviceConsentRefusalDetails;
     });
     readonly code: DeviceAccessErrorCode;
+    readonly details?: DeviceConsentRefusalDetails;
 }
 
 // @public
@@ -1391,6 +1393,15 @@ export type DeviceAccessScope = {
     conversationId: string;
     accountId: string;
 };
+
+// @public
+export interface DeviceConsentRefusalDetails {
+    prompt?: string;
+    reason: DeviceConsentRefusalReason;
+}
+
+// @public
+export type DeviceConsentRefusalReason = "never" | "not-now" | "timeout" | "declined" | "changed" | "revoked" | "full";
 
 // @public
 export interface DeviceFence {
