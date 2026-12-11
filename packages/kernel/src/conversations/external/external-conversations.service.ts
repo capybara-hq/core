@@ -109,9 +109,18 @@ export const START_FAILED_TEXT = "The local agent could not start this conversat
 
 /**
  * How old a conversation's next undelivered message may get before the stall sweep owes its
- * delivery again (a lost job, or one whose retries ran out before its cursor moved).
+ * delivery again (a lost job, or one whose retries ran out before its cursor moved): well past
+ * one call's budget ({@link EXTERNAL_CALL_TIMEOUT_MS}), so a call still running is not owed twice.
  */
-export const EXTERNAL_STALL_MS = 2 * 60_000;
+export const EXTERNAL_STALL_MS = 5 * 60_000;
+
+/**
+ * The least budget of a delivered call (`start`, `send`, `answer`, `deleted`): the provider may
+ * start a host service on the person's machine, whose owner may take up to 90 s to answer the
+ * dialog there. The call's budget is the larger of this and `tools.timeoutMs`; `targets()` and
+ * `stop` keep `tools.timeoutMs`.
+ */
+export const EXTERNAL_CALL_TIMEOUT_MS = 130_000;
 
 /** Stalled conversations owed again per sweep (the next sweep takes the rest). */
 const STALL_BATCH = 1_000;
@@ -388,18 +397,20 @@ export class ExternalConversationsService {
   }
 
   /**
-   * One call to a provider within `tools.timeoutMs`, with a person handle for `who` (bound to
-   * `who.deviceId` when given; null binds it to no device) that is revoked once the call settles.
+   * One call to a provider within `timeoutMs` (`tools.timeoutMs` unless given), with a person
+   * handle for `who` (bound to `who.deviceId` when given; null binds it to no device) that is
+   * revoked once the call settles.
    */
   private async call<T>(
     provider: PointProvider<ConversationTarget>,
     who: { orgId: string; accountId: string; deviceId?: string | null },
     fn: (a: ConversationTargetCall) => Promise<T>,
     outer?: AbortSignal,
+    timeoutMs: number = this.config.get().tools.timeoutMs,
   ): Promise<T> {
     // a linked signal with a cleared deadline: nothing stays on `outer` after the call
     const bounded = linkSignals([outer]);
-    bounded.deadline(this.config.get().tools.timeoutMs);
+    bounded.deadline(timeoutMs);
     const signal = bounded.signal;
     const person = issuePersonHandle(who.orgId, who.accountId, who.deviceId);
     try {
@@ -1023,6 +1034,9 @@ export class ExternalConversationsService {
           }
         },
         signal,
+        d.call === "stop"
+          ? this.config.get().tools.timeoutMs
+          : Math.max(EXTERNAL_CALL_TIMEOUT_MS, this.config.get().tools.timeoutMs),
       );
     } catch (err) {
       if (!last) throw err;
