@@ -1529,9 +1529,9 @@ export interface DevicePrivateHostsTable {
   granted_by: string;
   created_at: Ts;
   revoked_at: TsNullable;
-  /** 0258: the exec tags a revoke owes the kill of (null: not revoked). */
+  /** 0259: the exec tags a revoke owes the kill of (null: not revoked). */
   kill_tags: ColumnType<string[] | null, string[] | null | undefined, string[] | null>;
-  /** 0258: when the device's provider acknowledged that kill (null while owed). */
+  /** 0259: when the device's provider acknowledged that kill (null while owed). */
   kill_acked_at: TsNullable;
 }
 
