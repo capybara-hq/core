@@ -1,5 +1,24 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.72
+
+### Patch Changes
+
+- 0c96950: The fake model, channel and MCP servers take a `host` to listen on (default 127.0.0.1). The
+  isolation load harness runs its fakes on the isolation Engine's bridge gateway, since an isolated
+  extension never reaches loopback.
+- 113c058: `dropHints` on an isolated replica also swallows a sibling's grant revocation hint
+  (`fenceRevocation`), so only the grant epoch can make that replica stop serving a revoked revision,
+  and records every swallowed hint call (`droppedHints()` on the replica handle).
+  `expectStopsServing` takes `since`, a start time such as the moment the revocation request was sent.
+- Updated dependencies [a6be841]
+- Updated dependencies [fb2fc49]
+- Updated dependencies [0c96950]
+- Updated dependencies [d91493f]
+- Updated dependencies [d91493f]
+  - @capybara-hq/kernel@0.1.0-rc.166
+  - @capybara-hq/plugin-tools@0.1.0-rc.43
+
 ## 0.1.0-rc.71
 
 ### Minor Changes

@@ -1,5 +1,24 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.166
+
+### Patch Changes
+
+- a6be841: An isolated identity source whose deployment config is marked `platformOnly` on its root object (the
+  SDK's documented form, e.g. Sign in with Google) is no longer refused at sign-in start and setup
+  probes: the identity policy's client, secret and public fields count as platform only by their own
+  mark or by their top-level key's level, as org levels read it.
+- fb2fc49: `marketplaces.allowInsecureLoopback` and `tools.oauthAllowInsecureLoopback` are refused in the
+  official images and with NODE_ENV=production, like `net.allowInsecureLoopback`. The private
+  endpoint diagnosis counts `net.allowInsecureLoopback` only for an extension known to run
+  in-process, so it never reports ok what an isolated extension is refused.
+- 0c96950: `net.allowInsecureLoopback` is refused (the configuration does not load) in the official images and
+  with NODE_ENV=production, like `extensionPermissions.autoApprove`: it is for local development and
+  tests only. Wherever it loads it never applies to an isolated extension: an isolated extension's
+  `ctx.net` and push egress never reach loopback addresses over plain http.
+- d91493f: New hot, platform-only `extensionHost.capacity.adaptiveCapLoopTargetPercent` (default 40): the event-loop utilization above which the dominant principal's in-flight cap is lowered.
+- d91493f: Isolated extensions: while a replica's event loop is saturated, the principal holding most of an extension's in-flight calls gets a lower in-flight cap, so other principals' calls are not slowed by its call-level kernel work.
+
 ## 0.1.0-rc.165
 
 ### Minor Changes
