@@ -86,8 +86,10 @@ No, the first request shows one system dialog combining that question and the se
 Not now, Don't ask again); after Don't ask again requests are refused without a dialog until
 `services enable`. Each service's first start shows a dialog naming the plugin, the service and
 the program, and the approval is bound to the digest of its files (an upgrade that changes them
-asks again, worded "updated"; so does another entry). After Not now or no answer, the same
-question is refused without a dialog for five minutes. The dialog is `osascript` on macOS and `zenity` or `kdialog` on
+asks again, worded "updated"; so does another entry). After Not now or no answer, that service
+is refused without a dialog for five minutes, and a plugin gets at most three dialogs per ten
+minutes. kdialog offers only Not now (the default) and Allow. A host service's file and entry
+paths use only letters, digits and `. _ - / @ +` (at most 200 characters). The dialog is `osascript` on macOS and `zenity` or `kdialog` on
 Linux with a display; a machine without one queues the question for `prompts list` and
 `prompts allow|deny <id>`. Consent is per connection (device registration): it lives in the
 connection directory (`consent.json`, 0600), and the `services` and `prompts` commands take `-c`

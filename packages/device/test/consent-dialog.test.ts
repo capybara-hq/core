@@ -22,8 +22,8 @@ const service = {
   id: "evil-plugin.svc",
   plugin: "evil-plugin",
   name: "svc",
-  program: '/x/svc-files/evil-plugin.svc/main.js" & do shell script "touch /tmp/pwned',
-  entry: 'main.js" & do shell script "touch /tmp/pwned',
+  program: "/x/svc-files/evil-plugin.svc/main.js",
+  entry: "main.js",
   digest: DIGEST,
 };
 const hostQ: DialogQuestion = { kind: "host-services", service };
@@ -78,7 +78,6 @@ describe("pickDialog", () => {
     expect(script).toEqual([...OSASCRIPT_LINES]);
     // the script holds no value: the plugin name and the program are argv entries of their own
     expect(script.join("\n")).not.toContain("evil-plugin");
-    expect(script.join("\n")).not.toContain("pwned");
     const argv = (call?.args ?? []).slice(OSASCRIPT_LINES.length * 2);
     expect(argv).toEqual([
       dialogMessage(hostQ, "en"),
@@ -126,8 +125,8 @@ describe("pickDialog", () => {
     expect(calls[0]?.args).toContain("--no-markup");
     expect(calls[0]?.args).toContain(`--text=${dialogMessage(hostQ, "en")}`);
     // kdialog when zenity is missing, also under Wayland; its message escaped as rich text
-    // kdialog's No button is Allow (exit 1): its default Yes (Enter) is Not now
-    const k = fakeSpawn({ code: 1 });
+    // kdialog: a menu of Not now (the default) and Allow, the chosen tag on stdout
+    const k = fakeSpawn({ code: 0, stdout: "allow\n" });
     const kd = pickDialog({
       queue: new PromptsQueue(dir),
       platform: "linux",
@@ -140,26 +139,26 @@ describe("pickDialog", () => {
       await kd.ask({ kind: "service", service: { ...service, name: "<b>x</b>" }, updated: false }),
     ).toEqual({ answer: "allow" });
     expect(k.calls[0]?.command).toBe("kdialog");
-    expect(k.calls[0]?.args).toEqual(
-      expect.arrayContaining([
-        "--yes-label=Not now",
-        "--no-label=Allow",
-        "--cancel-label=Don't ask again",
-      ]),
-    );
-    expect(k.calls[0]?.args.at(-1)).toContain("&lt;b&gt;x&lt;/b&gt;");
+    expect(k.calls[0]?.args.slice(0, 3)).toEqual([
+      "--title=Capybara",
+      "--default=Not now",
+      "--menu",
+    ]);
+    expect(k.calls[0]?.args.slice(-4)).toEqual(["not-now", "Not now", "allow", "Allow"]);
+    expect(k.calls[0]?.args[3]).toContain("&lt;b&gt;x&lt;/b&gt;");
     // no display session: the queue
     expect(
       pickDialog({ queue: new PromptsQueue(dir), platform: "linux", env: {}, which, spawn }),
     ).toBeInstanceOf(HeadlessDialog);
   });
 
-  it("kdialog: Enter (its default Yes) means Not now, Escape (Cancel) never allows", async () => {
-    for (const [code, answer] of [
-      [0, "not-now"],
-      [2, "never"],
+  it("kdialog: Enter (the default Not now) and Escape never allow, nor set never", async () => {
+    for (const [code, stdout, answer] of [
+      [0, "not-now\n", "not-now"],
+      [1, "", "not-now"],
+      [0, "allow\n", "allow"],
     ] as const) {
-      const { spawn } = fakeSpawn({ code });
+      const { spawn } = fakeSpawn({ code, stdout });
       const dialog = pickDialog({
         queue: new PromptsQueue(dir),
         platform: "linux",
@@ -227,16 +226,16 @@ describe("texts", () => {
     );
     const s = { ...service, plugin: "agents", name: "claude", program: "/p/main.js" };
     expect(dialogMessage({ kind: "host-services", service: s }, "en")).toBe(
-      "Allow trusted platform plugins to run programs on this computer as you? agents wants to start claude (/p/main.js).",
+      'Allow trusted platform plugins to run programs on this computer as you? agents wants to start claude ("/p/main.js").',
     );
     expect(dialogMessage({ kind: "host-services", service: s }, "zh")).toBe(
-      "允许平台信任的插件以你的身份在这台电脑上运行程序？agents 想启动 claude（/p/main.js）。",
+      '允许平台信任的插件以你的身份在这台电脑上运行程序？agents 想启动 claude（"/p/main.js"）。',
     );
     expect(dialogMessage({ kind: "service", service: s, updated: false }, "en")).toBe(
-      "agents wants to start claude on this computer as you: /p/main.js",
+      'agents wants to start claude on this computer as you: "/p/main.js"',
     );
     expect(dialogMessage({ kind: "service", service: s, updated: true }, "zh")).toBe(
-      "agents 已更新，想启动新版的 claude：/p/main.js",
+      'agents 已更新，想启动新版的 claude："/p/main.js"',
     );
   });
 });

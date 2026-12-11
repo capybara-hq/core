@@ -45,12 +45,8 @@ export async function promptsCommand(
       const lang = deps.lang ?? consentLanguage();
       for (const p of prompts) {
         out(`${p.id}  asked ${p.createdAt}`);
-        // the program JSON-quoted: whatever it holds reads as one quoted value
-        const shown =
-          p.kind === "outside-sandbox"
-            ? p
-            : { ...p, service: { ...p.service, program: JSON.stringify(p.service.program) } };
-        out(`  ${dialogMessage(shown, lang)}`);
+        // the program JSON-quoted, as in the dialog
+        out(`  ${dialogMessage(p, lang)}`);
         if (p.kind !== "outside-sandbox") out(`  files ${p.service.digest}`);
       }
       out("Answer with: capybara-device prompts allow <id> | prompts deny <id>");

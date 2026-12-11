@@ -7,10 +7,15 @@ import type { DialogQuestion, DialogService } from "../consent/texts.js";
 export { SERVICE_DIGEST_RE as HOST_DIGEST_RE } from "../consent/consent-store.js";
 
 /**
- * How long a Not now or an unanswered dialog for one service, files and entry is remembered: a
- * start asking the same again meanwhile is refused (`declined`) without another dialog.
+ * How long a Not now or an unanswered dialog for one service is remembered: a start of that
+ * service meanwhile is refused (`declined`) without another dialog, whatever files or entry it
+ * names (the owner declined "plugin X wants to start Y"; the files are the deployment's to vary).
  */
 export const HOST_CONSENT_DECLINED_MS = 5 * 60_000;
+
+/** At most this many dialogs per plugin per {@link HOST_CONSENT_PLUGIN_WINDOW_MS}. */
+export const HOST_CONSENT_PLUGIN_DIALOGS = 3;
+export const HOST_CONSENT_PLUGIN_WINDOW_MS = 10 * 60_000;
 
 /** Why a host start is refused for consent (`consent_needed`'s `reason`). */
 export type HostConsentReason =
@@ -76,10 +81,12 @@ export class HostConsent {
   /** One dialog at a time: a second request waits, then reads what the first one's answer set. */
   private dialogs: Promise<unknown> = Promise.resolve();
   /**
-   * The refusals remembered per service, digest and entry ({@link HOST_CONSENT_DECLINED_MS}):
-   * this program's own memory, so a restart may ask once more.
+   * The refusals remembered per service id ({@link HOST_CONSENT_DECLINED_MS}), and the times of
+   * the dialogs shown per plugin ({@link HOST_CONSENT_PLUGIN_DIALOGS}): this program's own
+   * memory, so a restart may ask once more.
    */
   private readonly declined = new Map<string, { until: number; prompt?: string }>();
+  private readonly shown = new Map<string, number[]>();
   private readonly now: () => number;
 
   constructor(
@@ -103,8 +110,10 @@ export class HostConsent {
    * `hostServices` never refuses without a dialog; off shows the combined dialog; then the
    * per-service approval of exactly this digest and entry, asked again (worded "updated") for
    * other ones; a headless machine refuses naming the queued prompt. Allow writes the consent,
-   * Don't ask again sets `hostServices` to never, Not now and no answer refuse, and the same
-   * question is then refused without a dialog for {@link HOST_CONSENT_DECLINED_MS}.
+   * Don't ask again sets `hostServices` to never, Not now and no answer refuse, and the service is
+   * then refused without a dialog for {@link HOST_CONSENT_DECLINED_MS}, whatever files or entry
+   * it names; a plugin gets at most {@link HOST_CONSENT_PLUGIN_DIALOGS} dialogs per
+   * {@link HOST_CONSENT_PLUGIN_WINDOW_MS}.
    * Throws {@link HostConsentNeededError}, or `SandboxScopeDeniedError` on a consent file it
    * cannot trust.
    */
@@ -121,11 +130,13 @@ export class HostConsent {
     if (c.hostServices === "never")
       throw new HostConsentNeededError(service.id, service.digest, "never");
     if (c.hostServices === "on" && c.services.some((s) => sameApproval(s, service))) return true;
-    const key = JSON.stringify([service.id, service.digest, service.entry]);
-    const refused = this.declined.get(key);
-    if (refused && refused.until > this.now())
+    const refused = this.declined.get(service.id);
+    // a headless refusal stands only while its prompt waits (an answered one asks afresh)
+    if (refused?.prompt !== undefined && this.promptGone(refused.prompt))
+      this.declined.delete(service.id);
+    else if (refused && refused.until > this.now())
       throw new HostConsentNeededError(service.id, service.digest, "declined", refused.prompt);
-    if (refused) this.declined.delete(key);
+    if (refused) this.declined.delete(service.id);
     return false;
   }
 
@@ -143,6 +154,14 @@ export class HostConsent {
           };
     const dialog = this.o.dialog?.();
     if (!dialog) throw new HostConsentNeededError(service.id, service.digest, "not-now");
+    // a plugin gets a few dialogs at a time, whichever services it names
+    const now = this.now();
+    const recent = (this.shown.get(service.plugin) ?? []).filter(
+      (t) => t > now - HOST_CONSENT_PLUGIN_WINDOW_MS,
+    );
+    if (recent.length >= HOST_CONSENT_PLUGIN_DIALOGS)
+      throw new HostConsentNeededError(service.id, service.digest, "declined");
+    this.shown.set(service.plugin, [...recent, now]);
     const { answer, prompt } = await dialog.ask(q);
     if (answer === "allow") {
       // the approval first: past the limit it writes nothing and the switch stays as it was
@@ -154,13 +173,14 @@ export class HostConsent {
         throw error;
       }
       if (q.kind === "host-services") this.store.set("hostServices", "on");
+      this.declined.delete(service.id);
       return;
     }
     if (answer === "never") {
       this.store.set("hostServices", "never");
       throw new HostConsentNeededError(service.id, service.digest, "never");
     }
-    this.declined.set(JSON.stringify([service.id, service.digest, service.entry]), {
+    this.declined.set(service.id, {
       until: this.now() + HOST_CONSENT_DECLINED_MS,
       ...(prompt !== undefined && { prompt }),
     });
@@ -173,10 +193,21 @@ export class HostConsent {
     );
   }
 
-  /** Drops expired refusals, so the memory stays bounded by what was asked recently. */
+  /** Whether the queued prompt `id` was answered (false when the queue cannot be read). */
+  private promptGone(id: string): boolean {
+    try {
+      return this.o.queue !== undefined && this.o.queue.find(id) === undefined;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Drops expired refusals and dialog times, so the memory stays bounded by recent asks. */
   private pruneDeclined(): void {
     const now = this.now();
     for (const [key, v] of this.declined) if (v.until <= now) this.declined.delete(key);
+    for (const [plugin, times] of this.shown)
+      if (times.every((t) => t <= now - HOST_CONSENT_PLUGIN_WINDOW_MS)) this.shown.delete(plugin);
   }
 
   /**

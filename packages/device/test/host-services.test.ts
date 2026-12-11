@@ -456,34 +456,90 @@ it("a digest-only start without stored files answers files_needed before asking"
   expect(asked).toEqual([]);
 });
 
-it("Not now is remembered for five minutes per service, files and entry", async () => {
+it("Not now is remembered per service for five minutes, whatever files or entry it names", async () => {
   let now = 1_000_000;
-  const { supervisor, asked } = await fixture({ now: () => now, answers: ["not-now", "timeout"] });
+  const { supervisor, asked } = await fixture({ now: () => now });
   expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
     ok: false,
     error: { kind: "consent_needed", reason: "not-now" },
   });
-  // the same question again: refused without a dialog
-  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
-    ok: false,
+  // the same service with one byte of other files, or another entry: no fresh dialog
+  expect(await serveServiceOp(supervisor, hostEnsure(files("// v2")), signal())).toMatchObject({
     error: { kind: "consent_needed", reason: "declined" },
   });
+  expect(
+    await serveServiceOp(supervisor, hostEnsure({ "other.js": "// x" }), signal()),
+  ).toMatchObject({ error: { reason: "declined" } });
   expect(asked).toHaveLength(1);
-  // other files are another question (and an unanswered one is remembered too)
-  const v2 = files("// agents v2");
-  expect(await serveServiceOp(supervisor, hostEnsure(v2), signal())).toMatchObject({
-    error: { reason: "timeout" },
-  });
-  expect(await serveServiceOp(supervisor, hostEnsure(v2), signal())).toMatchObject({
-    error: { reason: "declined" },
-  });
-  expect(asked).toHaveLength(2);
   // five minutes later the owner is asked again
   now += 5 * 60_000;
   expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
     error: { reason: "not-now" },
   });
+  expect(asked).toHaveLength(2);
+});
+
+it("a plugin gets at most three dialogs per ten minutes", async () => {
+  let now = 1_000_000;
+  const { supervisor, asked } = await fixture({ now: () => now });
+  const named = (name: string) => ({ ...hostEnsure(), spec: { ...hostEnsure().spec, name } });
+  for (const name of ["ext.a", "ext.b", "ext.c"])
+    expect(await serveServiceOp(supervisor, named(name), signal())).toMatchObject({
+      error: { reason: "not-now" },
+    });
+  // a fourth distinct service of the same plugin: refused without a dialog
+  expect(await serveServiceOp(supervisor, named("ext.d"), signal())).toMatchObject({
+    ok: false,
+    error: { kind: "consent_needed", key: "ext.d", reason: "declined" },
+  });
   expect(asked).toHaveLength(3);
+  // another plugin is asked; ten minutes later this one is too
+  await serveServiceOp(supervisor, named("other.a"), signal());
+  expect(asked).toHaveLength(4);
+  now += 10 * 60_000;
+  await serveServiceOp(supervisor, named("ext.d"), signal());
+  expect(asked).toHaveLength(5);
+});
+
+it("a digest-only start refuses an entry that is not among the stored files", async () => {
+  const { supervisor, consent, asked, host } = await fixture();
+  allow(consent);
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  await supervisor.stop(KEY, signal());
+  const digestOnly = (entry: string) => ({
+    op: "service.ensure",
+    host: true,
+    spec: { name: KEY, entry, args: [] },
+    filesDigest: digestOf(files()),
+  });
+  expect(await serveServiceOp(supervisor, digestOnly("missing.js"), signal())).toMatchObject({
+    ok: false,
+    error: { kind: "invalid", message: expect.stringContaining("not one of its stored files") },
+  });
+  expect(asked).toEqual([]);
+  expect(await serveServiceOp(supervisor, digestOnly("main.js"), signal())).toMatchObject({
+    ok: true,
+    result: { state: "running" },
+  });
+  expect(host.calls).toHaveLength(2);
+});
+
+it("host paths keep to letters, digits and . _ - / @ +, at most 200", async () => {
+  const { supervisor, asked } = await fixture({ answers: ["allow"] });
+  for (const f of [
+    { "main file.js": "// x" },
+    { "main.js": "// x", "lib/a b.js": "// y" },
+    { "m$.js": "// x" },
+    { [`${"a".repeat(198)}.js`]: "// x" },
+  ])
+    expect(await serveServiceOp(supervisor, hostEnsure(f), signal())).toMatchObject({
+      ok: false,
+      error: { kind: "invalid" },
+    });
+  expect(asked).toEqual([]);
+  expect(
+    await serveServiceOp(supervisor, hostEnsure({ "lib/@scope/a+b_c-1.js": "// x" }), signal()),
+  ).toMatchObject({ ok: true, result: { state: "running" } });
 });
 
 it("a different entry with the same digest asks again", async () => {

@@ -53,13 +53,17 @@ export type DialogQuestion =
   | { kind: "host-services"; service: DialogService }
   | { kind: "service"; service: DialogService; updated: boolean };
 
-/** The question of a dialog, in `lang`. */
+/**
+ * The question of a dialog, in `lang`. The program is shown JSON-quoted, so whatever its path
+ * holds reads as one quoted value.
+ */
 export function dialogMessage(q: DialogQuestion, lang: ConsentLanguage): string {
   if (q.kind === "outside-sandbox")
     return lang === "zh"
       ? "允许 Capybara 在这台电脑的沙箱外运行你在会话中批准的命令？"
       : "Allow Capybara to run commands you approve in conversations outside the sandbox on this computer?";
-  const { plugin, name, program } = q.service;
+  const { plugin, name } = q.service;
+  const program = JSON.stringify(q.service.program);
   if (q.kind === "host-services")
     return lang === "zh"
       ? `允许平台信任的插件以你的身份在这台电脑上运行程序？${plugin} 想启动 ${name}（${program}）。`

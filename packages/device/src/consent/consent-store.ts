@@ -63,18 +63,24 @@ export class ConsentFullError extends Error {
   }
 }
 
-/** A service entry as an approval stores it: a plain relative path, shown to the owner as is. */
-export function validServiceEntry(entry: unknown): entry is string {
+/**
+ * The characters a host service's file and entry paths may use (they are shown to the owner in
+ * the consent dialog): letters, digits and `. _ - / @ +`, no spaces, at most 200.
+ */
+export const HOST_PATH_RE = /^[A-Za-z0-9._\-/@+]{1,200}$/;
+
+/** A host service path: {@link HOST_PATH_RE}, relative, without empty, `.` or `..` segments. */
+export function validHostPath(path: unknown): path is string {
   return (
-    typeof entry === "string" &&
-    entry.length > 0 &&
-    entry.length <= 512 &&
-    isSafeText(entry) &&
-    !entry.startsWith("/") &&
-    !entry.includes("\\") &&
-    entry.split("/").every((s) => s !== "" && s !== "." && s !== "..")
+    typeof path === "string" &&
+    HOST_PATH_RE.test(path) &&
+    isSafeText(path) &&
+    path.split("/").every((s) => s !== "" && s !== "." && s !== "..")
   );
 }
+
+/** A service entry as an approval stores it ({@link validHostPath}). */
+export const validServiceEntry = validHostPath;
 
 const STATES: readonly string[] = ["on", "off", "never"];
 const isIso = (v: unknown): v is string => typeof v === "string" && !Number.isNaN(Date.parse(v));
