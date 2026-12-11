@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "marketplace": {
     "url": "https://github.com/capybara-hq/plugins.git",
-    "commit": "d8adf9614a5cc4c51c54f4071e3c233d802c3123"
+    "commit": "d66ac5a3fa2420fc2bcfc5d73b82080e34343023"
   },
   "plugins": [
     {
@@ -124,8 +124,8 @@
       "name": "file-preview",
       "source": "npm",
       "npm": "@capybara-hq/plugin-file-preview",
-      "version": "0.1.0-rc.8",
-      "integrity": "sha512-QJTD3UkG1lTXetupixxhEbi7enSNI3anGosMGZLYTgZOC++rUeTfbfbydgDAExNsvGHjY/ux+lecvGolJ3CaMg==",
+      "version": "0.1.0-rc.9",
+      "integrity": "sha512-CLFAaPSguFbdht8+uac03BKz7zBSMAO4mOjlGv+p+QWFZOkYOs43bJUMTo+lGYRFedMRHuWtTkrvRBdsgOr43Q==",
       "required": false,
       "builtin": true
     }
