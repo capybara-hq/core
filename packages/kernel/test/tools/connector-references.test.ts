@@ -191,10 +191,11 @@ describe("connectorAuth", () => {
         fields: { plugin: "connector-mcp", orgId: "org-a" },
       },
     ]);
-    // a 200 for a claimed reference is no 401 either
+    // a 200 for a claimed reference is no 401 either; the warning is not repeated in one operation
     claim((await auth()).secretRef as string).observe?.(200);
-    await auth.onUnauthorized();
+    for (let i = 0; i < 20; i++) await auth.onUnauthorized();
     expect(refreshes).toBe(0);
+    expect(warnings).toHaveLength(1);
     // a 401 for a claimed reference: one refresh
     claim((await auth()).secretRef as string).observe?.(401);
     await auth.onUnauthorized();

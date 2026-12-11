@@ -312,9 +312,13 @@ export function connectorAuth(args: {
     issued.add(secretRef);
     return { secretRef };
   };
+  let warned = false;
   const onUnauthorized = async (): Promise<void> => {
     if (refreshed) return;
     if (!unauthorized) {
+      // once per operation: a child calling it in a loop does not flood the log
+      if (warned) return;
+      warned = true;
       args.log?.warn("connector onUnauthorized without a 401 for its credential", {
         plugin: args.plugin,
         orgId: args.orgId,
