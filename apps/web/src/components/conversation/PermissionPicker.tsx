@@ -105,31 +105,46 @@ export function unavailableReasons(
 
 /**
  * The one line at the top of the mode menu when the device's device tools cannot run (the profiles
- * stay selectable): the sandbox plugin that needs an update, the device program that must be
- * updated to keep work within the project reach limit, or the runtime that cannot enforce its
- * sandbox. Built from the kernel's cause, never from provider-written text.
+ * stay selectable): the sandbox plugin that needs an update, or the runtime that cannot enforce
+ * its sandbox. Built from the kernel's cause, never from provider-written text.
  */
 export function pickerNotice(
   preview: PermissionPreview | undefined,
-  t: (
-    key: "notice.providerOutdated" | "notice.deviceUpdate" | "notice.runtime",
-    values?: Record<string, string>,
-  ) => string,
+  t: (key: "notice.providerOutdated" | "notice.runtime", values?: Record<string, string>) => string,
 ): string | undefined {
   const a = preview?.availability;
   if (a === undefined || a.state !== "unsupported") return undefined;
   if (a.cause.kind === "provider-outdated")
     return t("notice.providerOutdated", { plugin: a.cause.plugin, version: a.cause.version });
-  if (a.cause.kind === "device-update") return t("notice.deviceUpdate");
   return t("notice.runtime");
 }
 
 /**
  * Whether the Auto confirmation names running outside the sandbox: exactly when the consent the
- * kernel records for this scope covers it (`consentReach`), whatever the runtime's state now.
+ * kernel records for this scope covers it (`consentReach`), whatever the runtime's state now. On a
+ * device with an owner that reach is its owner's rules (the machine's consent), never a platform
+ * or org ceiling: `outsideSandboxCeiling` is not read.
  */
 export function fullAccessReachesOutside(p: PermissionPreview): boolean {
   return p.consentReach.outsideSandbox;
+}
+
+/**
+ * The Auto confirmation's main sentence for a device. On a device with an owner it names what
+ * its rules let Full access approve, and that running outside the sandbox stays a per-call
+ * approval; elsewhere it names the crossings the consent reach covers.
+ */
+function fullAccessBody(
+  p: PermissionPreview,
+  t: (
+    key: "full.body" | "full.bodyOwner" | "full.outside" | "full.outsideOwner",
+    values?: Record<string, string>,
+  ) => string,
+): string {
+  const outside = fullAccessReachesOutside(p);
+  return p.owner === true
+    ? t("full.bodyOwner", { outside: outside ? t("full.outsideOwner") : "" })
+    : t("full.body", { outside: outside ? t("full.outside") : "" });
 }
 
 /**
@@ -464,11 +479,7 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     >
       <Stack gap={8}>
         <Text variant="prose">
-          {askedPreview === null
-            ? t("full.bodyNoDevice")
-            : t("full.body", {
-                outside: fullAccessReachesOutside(askedPreview) ? t("full.outside") : "",
-              })}
+          {askedPreview === null ? t("full.bodyNoDevice") : fullAccessBody(askedPreview, t)}
         </Text>
         <Text variant="prose" tone="muted">
           {t("full.limits")}
@@ -648,6 +659,7 @@ export function useConversationPermission(o: {
               scopeRevision: view.scopeRevision,
               availability: view.availability,
               outsideSandboxCeiling: view.outsideSandboxCeiling,
+              ...(view.owner !== undefined ? { owner: view.owner } : {}),
               consentReach: view.consentReach,
             }
           : undefined,

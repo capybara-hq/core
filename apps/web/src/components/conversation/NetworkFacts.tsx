@@ -18,7 +18,7 @@ import { useState } from "react";
 import { requestNetworkHosts } from "../../lib/catalog";
 import { canUpdateOrg } from "../../lib/org-settings";
 import { retryOnMountOf } from "../../lib/query/client";
-import { conversationQuery } from "../../lib/query/conversation";
+import { conversationDeviceQuery, conversationQuery } from "../../lib/query/conversation";
 import { useAppMutation } from "../../lib/query/mutation";
 import { orgSettingsQuery } from "../../lib/query/settings";
 import { ApiErrorDetail } from "../ApiErrorDetail";
@@ -33,6 +33,10 @@ const NOTE_MAX = 500;
  * note), an org admin's 「去组织设置添加」 (the org's sandbox settings with the hosts prefilled), or,
  * when the platform turned sandbox network off, the sentence saying only a super admin can turn it
  * on (no action). Never a one-click widening of the org's list (§13 Q4).
+ *
+ * A device with an owner has no org layer (device model simplification §5.2: no platform or org
+ * writer reaches its rules): its org-layer hosts are not drawn and the org settings are not read.
+ * The org layer waits for the conversation's device read (a failed read is a device without one).
  */
 export function NetworkFacts({
   orgId,
@@ -46,7 +50,17 @@ export function NetworkFacts({
   const t = useTranslations("networkAsk");
   const { me } = useSession();
   const admin = canUpdateOrg(me);
-  const orgHosts = hosts.filter((h) => h.layer === "org").map((h) => h.host);
+  const anyOrg = hosts.some((h) => h.layer === "org");
+  const deviceQ = conversationDeviceQuery(orgId, conversationId);
+  const device = useQuery({
+    ...deviceQ,
+    enabled: anyOrg,
+    retryOnMount: retryOnMountOf(deviceQ.queryKey),
+  });
+  // phase 1: a device with an owner is one its provider serves over dial-in (`deviceHasOwner`)
+  const orgLayer = anyOrg && (device.isError || (device.isSuccess && device.data?.dialIn !== true));
+  const shown = orgLayer ? hosts : hosts.filter((h) => h.layer !== "org");
+  const orgHosts = orgLayer ? hosts.filter((h) => h.layer === "org").map((h) => h.host) : [];
   const settingsQ = orgSettingsQuery(orgId);
   const settings = useQuery({
     ...settingsQ,
@@ -67,7 +81,7 @@ export function NetworkFacts({
         : { label: t("ask"), onSelect: () => setAsking(true) };
   return (
     <Stack gap={4}>
-      <NetworkBlockedFacts hosts={hosts} {...(action ? { action } : {})} />
+      <NetworkBlockedFacts hosts={shown} {...(action ? { action } : {})} />
       {orgHosts.length > 0 && platformOff && (
         <Text variant="small" tone="muted">
           {t("platformOff")}

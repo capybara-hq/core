@@ -467,6 +467,20 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     return `<div class="r-card" data-pending role="group" aria-label="智能体想运行这条命令，允许吗？">${head}${reason}${lead}${facts}${root}${cmd}${actions}${hint}${notes}</div>`;
   }
 
+  // A directory for this conversation (a device with an owner): the lead asks to write there for
+  // the conversation, the directory is the read-write fact, the button and hint say so.
+  function directoryApproval() {
+    const X = H.command;
+    const D = X.directory;
+    const head = `<div class="r-card-head"><span class="r-dot" aria-hidden="true"></span><strong class="r-strong">智能体想写入这个文件，允许吗？</strong><span class="r-muted r-small">Write</span>${toolKey("Write")}</div>`;
+    const lead = `<div class="r-small" data-part="command-reason">${esc(D.lead)}</div>`;
+    const facts = `<dl class="r-facts" data-part="facts"><div class="r-fact"><dt class="r-fact-k" data-part="fact-label">${esc(X.facts[0].label)}</dt><dd class="r-fact-v" data-part="fact-value">${esc(D.path)}</dd></div></dl>`;
+    const cmd = `<figure class="r-codeblock" data-framed="false" data-part="code-block"><figcaption class="r-codeblock-lang">路径</figcaption><pre>${esc(D.file)}</pre></figure>`;
+    const actions = `<div class="r-card-actions">${btn(D.allow, "primary")}${btn("拒绝", "default")}</div>`;
+    const hint = `<div class="r-muted r-small" data-part="scope-hint">${esc(D.hint)}</div>`;
+    return `<div class="r-card" data-pending role="group" aria-label="智能体想写入这个文件，允许吗？">${head}${lead}${facts}${cmd}${actions}${hint}</div>`;
+  }
+
   // The secure input request (§6.16.11): the head names the target, the note, the secret fields,
   // Submit (primary, disabled while a field is empty) and Cancel; decided, one line.
   function secureInput(o) {
@@ -491,6 +505,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   function approval(o) {
     if (String(o.state).startsWith("network")) return networkApproval(o);
     if (String(o.state).startsWith("command")) return commandApproval(o);
+    if (o.state === "directory-conversation") return directoryApproval();
     const A = H.approval;
     const W = H.decided;
     if (o.state === "approved")
@@ -524,6 +539,13 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   function networkApproval(o) {
     const N = H.network;
     const W = H.decided;
+    if (o.state === "network-private") {
+      const title = `允许在这台设备上访问内网地址 <code class="r-code">${esc(N.privateHost)}</code>？`;
+      const host = `<div class="r-net-hosts"><span class="r-net-host"><code class="r-code">${esc(N.privateHost)}</code></span></div>`;
+      const allow = `<span class="r-choice">${btn("在这台设备上允许", "primary")}<span class="r-muted r-small" data-part="scope-hint">从下一条命令起生效</span></span>`;
+      const actions = `<div class="r-card-actions" data-hints>${allow}${btn("拒绝", "default")}</div>`;
+      return `<div class="r-card" data-pending data-variant="private" role="group"><div class="r-card-head"><span class="r-dot" aria-hidden="true"></span><strong>${title}</strong></div><div>这条命令要访问内网地址，需要你允许。</div><pre class="r-net-cmd">${esc(N.privateCommand)}</pre>${host}${actions}</div>`;
+    }
     const decided = {
       "network-allowed": ["check", "已允许（这次）", W.who, "", W.approved.at],
       "network-added": ["check", "已加入此设备的列表", W.who, "", W.approved.at],

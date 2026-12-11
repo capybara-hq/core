@@ -859,6 +859,28 @@ function commandApprovalBlocks(): ReactNode {
           onDeny={noop}
         />
       </Block>
+      {/* a directory on a device with an owner: writable for the conversation once allowed */}
+      <Block id="approval-block-directory-conversation">
+        <ApprovalBlock
+          tool="Write"
+          toolKey="Write"
+          input={{}}
+          scopes={["once"]}
+          command={{
+            kind: "write",
+            command: "Write",
+            path: X.directory.file,
+            reason: X.directory.lead,
+            lead: X.directory.lead,
+          }}
+          facts={[{ label: X.facts[0]?.label ?? "", values: [X.directory.path] }]}
+          scopeLabels={{ once: X.directory.allow }}
+          scopeHints={{ once: X.directory.hint }}
+          state={{ kind: "pending" }}
+          onApprove={noop}
+          onDeny={noop}
+        />
+      </Block>
       <Block id="approval-block-command-allowed">
         <ApprovalBlock
           tool="Bash"
@@ -956,6 +978,24 @@ function networkApprovalBlocks(): ReactNode {
           input={{}}
           scopes={["always"]}
           network={{ ...one, appliesAt: "next-use" }}
+          state={{ kind: "pending" }}
+          onApprove={noop}
+          onDeny={noop}
+        />
+      </Block>
+      {/* a private address of a device with an owner: allow on this device, or deny */}
+      <Block id="approval-block-network-private">
+        <ApprovalBlock
+          tool="Bash"
+          toolKey="Bash"
+          input={{}}
+          scopes={["always"]}
+          network={{
+            hosts: [N.privateHost],
+            command: N.privateCommand,
+            appliesAt: "next-command",
+            variant: "private",
+          }}
           state={{ kind: "pending" }}
           onApprove={noop}
           onDeny={noop}

@@ -271,6 +271,76 @@ describe("ApprovalBlock, network variant (network ask spec §6.5)", () => {
   });
 });
 
+describe("ApprovalBlock, private network variant (device model simplification §5.2)", () => {
+  const priv = (over: Partial<ApprovalBlockProps> = {}) =>
+    ask({
+      scopes: ["once", "always"],
+      network: {
+        hosts: ["db.internal:5432", "10.0.0.7"],
+        command: "psql -h db.internal",
+        appliesAt: "next-command",
+        variant: "private",
+      },
+      ...over,
+    });
+
+  it("asks to allow on this device: only that and Deny, no checkboxes, the decision covers all", async () => {
+    const onApprove = vi.fn();
+    const { container } = wrap(<ApprovalBlock {...priv({ onApprove })} />);
+    const group = screen.getByRole("group", { name: "允许在这台设备上访问 2 个内网地址？" });
+    expect(group.getAttribute("data-variant")).toBe("private");
+    expect(screen.getByText("这条命令要访问内网地址，需要你允许。")).toBeTruthy();
+    // the addresses as requested, no registrable domain set apart, no checkboxes
+    expect(
+      [...container.querySelectorAll('[data-part="network-host"]')].map((e) => e.textContent),
+    ).toEqual(["db.internal:5432", "10.0.0.7"]);
+    expect(container.querySelector('[data-part="registrable"]')).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    // a run grant is never offered, even when the page lists one
+    expect(screen.queryByRole("button", { name: "这次允许" })).toBeNull();
+    expect(
+      within(group)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["在这台设备上允许", "拒绝"]);
+    expect(screen.getByText("从下一条命令起生效")).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: "在这台设备上允许" }));
+    expect(onApprove).toHaveBeenCalledWith("always", ["db.internal:5432", "10.0.0.7"]);
+  });
+
+  it("one address in English; decided on the device reads Allowed on this device", () => {
+    const one = {
+      hosts: ["10.0.0.7"],
+      command: "curl 10.0.0.7",
+      description: "Read the dashboard",
+      variant: "private" as const,
+    };
+    wrap(<ApprovalBlock {...priv({ network: one })} />, "en");
+    expect(
+      screen.getByRole("group", {
+        name: "Allow reaching the private address 10.0.0.7 on this device?",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "This command reached a private network address, which needs your approval: Read the dashboard",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Allow on this device" })).toBeTruthy();
+    cleanup();
+    const { container } = wrap(
+      <ApprovalBlock
+        {...priv({
+          network: one,
+          state: { kind: "decided", decision: "approved", who: "Ann", when: "", scope: "always" },
+        })}
+      />,
+      "en",
+    );
+    expect(container.textContent).toContain("Allowed on this device 10.0.0.7 · Ann");
+  });
+});
+
 describe("NetworkBlockedFacts", () => {
   it("states the org and address layers as text, no box inside a box, nothing for none", () => {
     const { container, rerender } = wrap(
