@@ -1,6 +1,12 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
+import { Agent, buildConnector } from "undici";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { KernelConfigSchema } from "../../src/config/schema.js";
+import { createExtensionNet } from "../../src/ctx/net.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
@@ -66,6 +72,8 @@ function replica() {
   const cache = new NetworkPolicyCache(read, () => epoch.fresh());
   return {
     read,
+    epoch,
+    cache,
     allowed: (orgId: string) =>
       isolatedDestinationAllowed([], internal, orgId, (org) => cache.get(org)),
   };
@@ -142,4 +150,73 @@ it("reads PostgreSQL on every call while a replica's epoch is stale, refusing no
   // And a removal is seen on the very next call.
   await disallow("org-b", "internal.example.com");
   expect(await r.allowed("org-b")).toBe(false);
+});
+
+it("serves the kernel's ctx.net from the same cache: once per epoch, a removal within the bound, every call without an epoch", async () => {
+  // A private upstream: internal.example.com resolves to a private address, reached on loopback.
+  const upstream = createServer((_req, res) => res.end("ok"));
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const port = (upstream.address() as AddressInfo).port;
+  const origin = `http://internal.example.com:${port}`;
+  const connect = buildConnector({});
+  const life = new AbortController();
+  try {
+    await allow("org-a", origin);
+    const r = replica();
+    await vi.waitFor(() => expect(r.epoch.fresh()).toBeDefined());
+    const net = createExtensionNet({
+      config: {
+        get: () =>
+          KernelConfigSchema.parse({
+            db: { url: "postgresql://fixture@localhost/db" },
+            redis: { url: "redis://localhost" },
+            masterKey: Buffer.alloc(32, 7).toString("base64"),
+            marketplaces: { official: { enabled: false } },
+          }),
+      },
+      // as the extension host wires it (plan task 2.7c, B2)
+      allowances: { policyFor: (org) => r.cache.get(org) },
+      log: { warn() {} },
+      plugin: "net-fixture",
+      signal: life.signal,
+      privateEndpointDeclared: () => false,
+      privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
+      seams: {
+        lookup: async () => [{ address: "10.20.30.40", family: 4 }],
+        dispatcherFor: () =>
+          new Agent({ connect: (opts, cb) => connect({ ...opts, hostname: "127.0.0.1" }, cb) }),
+      },
+    });
+    const fetchA = () => net.fetch(`${origin}/x`, {}, { orgId: "org-a" });
+    const readsOfA = () => r.read.mock.calls.filter(([org]) => org === "org-a").length;
+    expect(await (await fetchA()).text()).toBe("ok");
+    expect(await (await fetchA()).text()).toBe("ok");
+    // One read for both requests at the same fresh epoch.
+    expect(readsOfA()).toBe(1);
+
+    // The allowance is removed: ctx.net refuses within the revocation bound.
+    await disallow("org-a", origin);
+    await within(async () => {
+      try {
+        await fetchA();
+        return false;
+      } catch (error) {
+        return (error as Error).name === "NetDeniedError";
+      }
+    });
+
+    // Without a fresh epoch (no grant epoch running or readable), every request reads PostgreSQL,
+    // as before the cache: an allowance added back applies to the very next request.
+    r.epoch.stop();
+    await vi.waitFor(() => expect(r.epoch.fresh()).toBeUndefined(), { timeout: 5_000 });
+    await allow("org-a", origin);
+    const before = readsOfA();
+    expect(await (await fetchA()).text()).toBe("ok");
+    expect(await (await fetchA()).text()).toBe("ok");
+    expect(readsOfA() - before).toBe(2);
+  } finally {
+    life.abort();
+    upstream.close();
+  }
 });

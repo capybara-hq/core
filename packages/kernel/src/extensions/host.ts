@@ -1386,7 +1386,9 @@ export class ExtensionHost {
       shares,
       net: {
         config,
-        allowances,
+        // the org policy per grant epoch, as for isolated destinations (plan task 2.7c, B2): a
+        // change reaches every replica within the 5 s revocation bound
+        allowances: { policyFor: (org) => this.networkPolicies.get(org) },
         ...(seams !== undefined && { seams }),
         // one replica-wide set of upgrade caps for every instance this host loads
         upgrades: new UpgradeLimiter(),
