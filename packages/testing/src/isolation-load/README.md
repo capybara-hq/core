@@ -490,8 +490,14 @@ pnpm install --frozen-lockfile
 # Built on the test dockerd with its default builder, then loaded into the harness Engine.
 docker context show                     # must print "default"
 docker buildx ls                        # the selected (*) builder must be "default"
-docker build --builder default --target extension-runtime -f docker/kernel.Dockerfile \
-  -t capybara-extension-runtime:load .
+# Docker 26's built-in BuildKit resolves images without the daemon's proxy: pull the frontend and
+# the base image through the daemon first, so the build finds them locally.
+docker pull docker/dockerfile:1
+docker pull "$(sed -n 's/^ARG NODE_IMAGE=//p' docker/kernel.Dockerfile)"
+# The build's RUN steps fetch packages, and the test dockerd gives containers no NAT: only the build
+# shares the host's network; the daemons and the firewall stay as they are.
+docker build --builder default --network host --target extension-runtime \
+  -f docker/kernel.Dockerfile -t capybara-extension-runtime:load .
 docker save capybara-extension-runtime:load \
   | docker --host unix:///run/capybara-load-engine/engine.sock load
 SH
