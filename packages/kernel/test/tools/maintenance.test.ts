@@ -18,8 +18,8 @@ import { MaintenanceModule, MaintenanceProcessor } from "../../src/runtime/maint
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
 import { SANDBOX_SUSPEND_JOB } from "../../src/sandbox/jobs.js";
-import { PRIVATE_HOST_REVOKE_JOB } from "../../src/sandbox/private-hosts.js";
 import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
+import { PRIVATE_HOST_REVOKE_JOB } from "../../src/sandbox/private-hosts.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { OUTPUT_CLEANUP_JOB } from "../../src/tools/job-ids.js";
 import { ToolJobs } from "../../src/tools/jobs.js";
