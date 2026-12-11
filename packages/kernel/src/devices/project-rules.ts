@@ -12,6 +12,11 @@ export interface DeviceProjectScope {
    */
   home: string | null;
   supported: boolean;
+  /**
+   * A device with an owner (`deviceHasOwner`): a project there becomes a write root, so a
+   * directory its machine refuses to write is no project ({@link machineRefusal}).
+   */
+  owner?: true;
 }
 
 type Scope = DeviceProjectScope;
@@ -49,6 +54,35 @@ export const tooBroad = (name?: string): ApiError =>
     "device.project_path_too_broad",
     `${name === undefined ? "This directory" : `The project "${clipped(name)}"`} holds the owner's home directory (or other people's): pick the project's own directory, the home or below it`,
   );
+
+const MACHINE_REFUSAL_TEXT: Record<string, { en: string; zh: string }> = {
+  root: { en: "the whole disk", zh: "整个磁盘" },
+  system: { en: "a system directory", zh: "系统目录" },
+  "home-ancestor": { en: "a directory that holds the home", zh: "包含用户主目录的目录" },
+  denied: {
+    en: "a place for secrets, credentials or capybara-device's own state",
+    zh: "存放密钥、凭据或 capybara-device 自身状态的位置",
+  },
+  protected: {
+    en: "a protected path (shell startup files, ~/.ssh, Git hooks and the like)",
+    zh: "受保护的路径（shell 启动文件、~/.ssh、Git 钩子等）",
+  },
+  invalid: { en: "not a path the computer can hold", zh: "电脑无法使用的路径" },
+};
+
+/**
+ * A directory a device with an owner never writes (`machineWriteRootRefusal`, `refusal` its kind)
+ * offered as a project: `device.project_refused` with a reason naming the refusal (en + zh),
+ * never stored, so the kernel never proposes a root the machine refuses.
+ */
+export const machineRefusal = (path: string, refusal: string): ApiError => {
+  const what = MACHINE_REFUSAL_TEXT[refusal] ?? MACHINE_REFUSAL_TEXT.invalid;
+  const reason = {
+    en: `This computer never lets the agent write in ${clipped(path)}: it is ${what?.en}. Pick the project's own directory.`,
+    zh: `这台电脑从不允许智能体写入 ${clipped(path)}：它是${what?.zh}。请选择项目自己的目录。`,
+  };
+  return new ApiError("device.project_refused", reason.en, [{ reason }]);
+};
 
 /** A device-supplied or person-supplied string inside a message, bounded. */
 export function clipped(s: string, max = 200): string {

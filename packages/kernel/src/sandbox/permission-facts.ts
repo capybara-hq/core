@@ -522,13 +522,15 @@ export class PermissionFacts {
     ]);
     const home =
       sandbox.projectReach === "workspace" ? null : (storedReport(row.report)?.home ?? null);
-    const impl = this.providers.forDevice(row.provider)?.impl;
+    const entry = this.providers.forDevice(row.provider);
+    const impl = entry?.impl;
     const handle = row.handle as SandboxHandle | null;
     return {
       mode,
       workspace: handle === null ? DEFAULT_SANDBOX_ROOTS.workspace : rootsOf(handle).workspace,
       home,
       supported: typeof impl?.list === "function",
+      ...(deviceHasOwner(entry) && { owner: true as const }),
       ...(sandbox.projectReach !== undefined && { projectReach: sandbox.projectReach }),
     };
   }
@@ -727,6 +729,8 @@ export class PermissionFacts {
           cause: { kind: "runtime" as const },
         },
         outsideSandboxCeiling: preview?.outsideSandboxCeiling ?? false,
+        /** A device with an owner (`deviceHasOwner`); false when no device was read. */
+        owner: preview?.owner ?? false,
         /** What an Auto consent confirmed now records (the confirmation names exactly this). */
         consentReach: preview?.consentReach ?? null,
         sandbox: preview?.sandbox ?? null,
@@ -920,6 +924,11 @@ export interface StoredConsent {
   identity?: string;
   /** The crossing ceilings it covered. */
   reach?: ConsentReach;
+  /**
+   * Given on a device with an owner: bound to the device alone, so a platform or org widening
+   * never resets it (`PermissionCeilingWrites`).
+   */
+  owner?: true;
 }
 
 /**

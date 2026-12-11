@@ -35,7 +35,10 @@ import {
   OPERATION_REVOKE,
   type ResumeStopProof,
 } from "./operation-revoke.js";
-import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
+import {
+  authorityVectorFor,
+  PermissionAuthorityEpochStore,
+} from "./permission-authority-epochs.js";
 import { type AuthoritySubject, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { permissionScopeHash } from "./permission-facts.js";
 import { DeviceRequestNotSentError } from "./request-not-sent.js";
@@ -291,11 +294,15 @@ export class SandboxOperationIntents {
       tag: id,
       admitBeforeMs: deadline,
     });
-    const vector = await this.epochs.readLocked({
-      orgId: ctx.orgId,
-      deviceId: ctx.deviceId,
-      rootConversationId: scope.rootConversationId,
-    });
+    // a device with an owner (its scope carries rules) binds no platform or org epoch
+    const vector = authorityVectorFor(
+      await this.epochs.readLocked({
+        orgId: ctx.orgId,
+        deviceId: ctx.deviceId,
+        rootConversationId: scope.rootConversationId,
+      }),
+      scope.rules !== undefined,
+    );
     await this.db
       .insertInto("sandbox_operation_intents")
       .values({
@@ -481,11 +488,15 @@ export class SandboxOperationIntents {
     await this.assertKernelReadRun(ctx, read);
     const described = describeOperationPayload(input);
     const payload = payloadReference("input", described);
-    const vector = await this.epochs.readLocked({
-      orgId: ctx.orgId,
-      deviceId: ctx.deviceId,
-      rootConversationId: scope.rootConversationId,
-    });
+    // a device with an owner (its scope carries rules) binds no platform or org epoch
+    const vector = authorityVectorFor(
+      await this.epochs.readLocked({
+        orgId: ctx.orgId,
+        deviceId: ctx.deviceId,
+        rootConversationId: scope.rootConversationId,
+      }),
+      scope.rules !== undefined,
+    );
     const row = await this.db
       .insertInto("sandbox_operation_intents")
       .values({
@@ -686,7 +697,10 @@ export class SandboxOperationIntents {
     }
     if (r.state !== "pending") return r;
     if (r.deadline.getTime() <= Date.now()) denied("Operation admission deadline elapsed");
-    const current = await this.epochs.readLocked(subjectOf(r));
+    const current = authorityVectorFor(
+      await this.epochs.readLocked(subjectOf(r)),
+      (r.scope as { rules?: unknown }).rules !== undefined,
+    );
     if (permissionScopeHash(current) !== permissionScopeHash(r.epochs))
       throw new PermissionAdmissionStale(
         "Authority changed before admission; refresh this pending method only",

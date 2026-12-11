@@ -130,6 +130,8 @@ export class PermissionProfilesService {
       scopeRevision: preview.scopeRevision,
       identity: preview.consentIdentity,
       reach: preview.consentReach,
+      // a device with an owner: no platform or org widening resets this consent
+      ...(preview.owner && { owner: true as const }),
     };
   }
   async set(
