@@ -167,14 +167,19 @@ export function resolveConfig(
       );
     }
   }
-  // the same rule: local development and tests only
-  if (result.data.net.allowInsecureLoopback) {
-    const refused = insecureLoopbackRefusal({
-      nodeEnv: env.NODE_ENV ?? process.env.NODE_ENV,
-      officialImage: isOfficialImage(),
-    });
+  // the same rule for the plain-http loopback switches: local development and tests only
+  for (const [setting, on] of [
+    ["net.allowInsecureLoopback", result.data.net.allowInsecureLoopback],
+    ["marketplaces.allowInsecureLoopback", result.data.marketplaces.allowInsecureLoopback],
+    ["tools.oauthAllowInsecureLoopback", result.data.tools.oauthAllowInsecureLoopback],
+  ] as const) {
+    if (!on) continue;
+    const refused = insecureLoopbackRefusal(
+      { nodeEnv: env.NODE_ENV ?? process.env.NODE_ENV, officialImage: isOfficialImage() },
+      setting,
+    );
     if (refused !== undefined) {
-      throw new ConfigError(`invalid configuration:\n  - net.allowInsecureLoopback: ${refused}`);
+      throw new ConfigError(`invalid configuration:\n  - ${setting}: ${refused}`);
     }
   }
   return result.data;

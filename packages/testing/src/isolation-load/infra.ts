@@ -62,13 +62,19 @@ export interface ArmUpstreams {
 
 /**
  * The fakes' URLs for an arm: the isolated arm's on the host address an isolated extension
- * reaches (never loopback), the control arm's on loopback.
+ * reaches (never loopback: throws when there are none), the control arm's on loopback.
  */
 export function upstreamUrls(infra: Infra, kind: "control" | "isolated"): ArmUpstreams {
-  const isolated = kind === "isolated" ? infra.upstream.ready.isolated : undefined;
   const heavy = infra.heavyUpstream?.ready;
-  if (isolated) {
+  if (kind === "isolated") {
+    const isolated = infra.upstream.ready.isolated;
     const heavyMcp = heavy?.isolatedMcp;
+    // never loopback for the isolated arm: its lanes would be refused, not measured
+    if (!isolated || (heavy !== undefined && heavyMcp === undefined)) {
+      throw new Error(
+        "The isolated arm has no fake upstream URLs on a host address: start the infrastructure with an isolation profile",
+      );
+    }
     return { ...isolated, ...(heavyMcp !== undefined && { heavyMcp }) };
   }
   return {

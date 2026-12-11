@@ -14,6 +14,7 @@ import { SERVICE_EVENTS_QUEUE } from "../device-access/service-events.js";
 import { EVAL_QUEUE_NAME } from "../evals/jobs.js";
 import { EXTENSION_DB_RECONCILE_QUEUE } from "../extensions/db-login-jobs.js";
 import { LIFECYCLE_QUEUE } from "../extensions/lifecycle-hooks.js";
+import { ExtensionRegistry } from "../extensions/registry.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
@@ -217,6 +218,8 @@ export class AdminHealthService {
     @Inject(getQueueToken(EXTERNAL_CALLS_QUEUE)) externalCalls: Queue,
     @Inject(getQueueToken(EXTENSION_DB_RECONCILE_QUEUE)) extensionDbReconcile: Queue,
     @Inject(getQueueToken(CLIENT_KILL_EXPOSURE_QUEUE)) clientKillExposure: Queue,
+    /** Whether an extension runs in-process here (the private endpoint diagnosis). */
+    @Inject(ExtensionRegistry) private readonly registry: Pick<ExtensionRegistry, "current">,
   ) {
     // the order of KERNEL_QUEUE_NAMES
     this.queues = [
@@ -390,7 +393,11 @@ export class AdminHealthService {
   private async readPrivateEndpointGaps(): Promise<
     NonNullable<AdminHealth["privateEndpointGaps"]>
   > {
-    const gaps = await readDeploymentPrivateEndpointGaps(this.db.db, this.config.get());
+    const gaps = await readDeploymentPrivateEndpointGaps(
+      this.db.db,
+      this.config.get(),
+      (plugin) => this.registry.current(plugin)?.isolated === false,
+    );
     return gaps.map(({ plugin, kind, origin, alias, ctxNet, field, blocking, message, env }) => ({
       plugin,
       kind,

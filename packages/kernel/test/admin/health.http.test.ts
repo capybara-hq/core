@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { KERNEL_QUEUE_NAMES } from "../../src/admin/health.service.js";
+import { AdminHealthService, KERNEL_QUEUE_NAMES } from "../../src/admin/health.service.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
@@ -131,6 +131,11 @@ describe("GET /api/v1/admin/overview/health", () => {
     });
     expect(svc.statusCode).toBe(403);
   });
+});
+
+it("resolves the extension registry the private endpoint diagnosis reads (a required provider)", () => {
+  const health = k.app.get(AdminHealthService) as unknown as { registry: unknown };
+  expect(health.registry).toBe(k.app.get(ExtensionRegistry));
 });
 
 it("returns the local object store registration and configuration link to a super admin", async () => {

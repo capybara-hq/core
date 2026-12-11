@@ -777,8 +777,10 @@ describe("the private endpoint preflight", () => {
     version?: string;
     privateEndpoints?: Record<string, PrivateEndpoint>;
     allowInsecureLoopback?: boolean;
+    inProcess?: boolean;
   }) =>
     privateEndpointGaps({
+      ...(o.inProcess !== undefined && { inProcess: () => o.inProcess === true }),
       config: {
         net: {
           allowInsecureLoopback: o.allowInsecureLoopback ?? false,
@@ -958,14 +960,27 @@ describe("the private endpoint preflight", () => {
       privateEndpoints: { "object-store": ep({ origin: "http://meta.internal:8333" }) },
     });
     expect(meta).toMatchObject({ kind: "address", env: "" });
-    // net.allowInsecureLoopback (tests and dev) admits a loopback host at runtime: no gap
+    // net.allowInsecureLoopback (tests and dev) admits a loopback host at runtime for an
+    // in-process plugin: no gap
     expect(
       await gaps({
         endpoint: "http://127.0.0.1:8333",
         version: "1.2.0",
         allowInsecureLoopback: true,
+        inProcess: true,
       }),
     ).toEqual([]);
+    // never for an isolated one, nor one not known to run in-process (it refuses at runtime)
+    for (const inProcess of [false, undefined]) {
+      expect(
+        await gaps({
+          endpoint: "http://127.0.0.1:8333",
+          version: "1.2.0",
+          allowInsecureLoopback: true,
+          ...(inProcess !== undefined && { inProcess }),
+        }),
+      ).toHaveLength(1);
+    }
   });
 
   it("requires the pinned alias to admit every method of the brokered version", async () => {
@@ -1099,6 +1114,27 @@ describe("the generic platform URL check (warnings only)", () => {
     expect(gaps[1]?.message).toContain("uses plain http");
     expect(gaps[0]?.env).toBe(aliasEnvLines("gateway", "https://gw.internal", "gateway"));
     expect(gaps[0]?.message).toContain("platform setting endpoints[0].baseUrl");
+  });
+
+  it("lets net.allowInsecureLoopback pass a loopback URL only for an extension known to run in-process", async () => {
+    const gaps = (inProcess?: (plugin: string) => boolean) =>
+      platformUrlGaps({
+        config: {
+          net: { allowInsecureLoopback: true, privateEndpoints: {} } as never,
+          extensionConfig: { gateway: { baseUrl: "http://127.0.0.1:4000" } },
+        },
+        extensions: [{ name: "gateway", version: "1.0.0", schema, stored: undefined }],
+        lookup,
+        ...(inProcess && { inProcess }),
+      });
+    // in-process with the setting on: the runtime admits it
+    expect(await gaps(() => true)).toEqual([]);
+    // isolated, or not known to run in-process: never ok (an isolated lane refuses it)
+    for (const inProcess of [() => false, undefined]) {
+      expect((await gaps(inProcess)).map((g) => [g.field, g.kind])).toEqual([
+        ["baseUrl", "missing"],
+      ]);
+    }
   });
 
   it("passes a URL an alias admits, reads PG under the file value, skips brokered pins", async () => {

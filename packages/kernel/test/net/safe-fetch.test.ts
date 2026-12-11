@@ -1026,6 +1026,50 @@ describe("net.allowInsecureLoopback by lane", () => {
     expect(seen).toHaveLength(0);
   });
 
+  it("an isolated extension is refused a name resolving to 127.0.0.2, [::1] and a redirect to loopback", async () => {
+    const origin = `http://gw.example:${port}`;
+    const isolatedNet = createExtensionNet({
+      config: {
+        get: () => ({ net: { allowInsecureLoopback: true, noProxy: [] } }),
+      } as unknown as Pick<KernelConfigService, "get">,
+      // the org allows the redirector's exact origin (a private address)
+      allowances: {
+        policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [origin] }),
+      },
+      seams: {
+        lookup: async (host: string) =>
+          host === "loop2.example"
+            ? [{ address: "127.0.0.2", family: 4 }]
+            : [{ address: "10.1.2.3", family: 4 }],
+        // every connection reaches the local server, whatever address was checked
+        dispatcherFor: () =>
+          new Agent({
+            connect: (opts, cb) =>
+              buildConnector({})({ ...opts, hostname: "127.0.0.1", port: String(port) }, cb),
+          }),
+      },
+      log: { warn: () => {} },
+      plugin: "loopback-test",
+      privateEndpointDeclared: () => false,
+      privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
+      signal: new AbortController().signal,
+      isolated: true,
+    });
+    const refused = (p: Promise<unknown>) =>
+      expect(p).rejects.toMatchObject({ name: "NetDeniedError" });
+    await refused(isolatedNet.fetch(`http://loop2.example:${port}/x`, {}, { orgId: "o" }));
+    await refused(isolatedNet.fetch(`http://[::1]:${port}/x`, {}, { orgId: "o" }));
+    expect(seen).toHaveLength(0);
+    // an allowed origin that redirects to loopback: the redirect is never followed
+    handler = (_req, res) => {
+      res.writeHead(302, { location: `http://127.0.0.1:${port}/inside` }).end();
+    };
+    await expect(isolatedNet.fetch(`${origin}/redirect`, {}, { orgId: "o" })).rejects.toMatchObject(
+      { name: "NetDeniedError", code: "net.redirect" },
+    );
+    expect(seen.map((s) => s.url)).toEqual(["/redirect"]);
+  });
+
   it("isolated push egress refuses loopback; in-process push egress follows the setting", async () => {
     const life = new AbortController();
     try {

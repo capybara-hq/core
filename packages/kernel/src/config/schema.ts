@@ -966,7 +966,7 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             description:
-              "Testing only: allow plain http for marketplace and tarball URLs on loopback addresses",
+              "Local development and tests only: allow plain http for marketplace, archive, package, git and icon URLs on loopback addresses. Refused (the configuration does not load) in the official images and with NODE_ENV=production",
           }),
         ),
       allowedHosts: z
@@ -989,6 +989,16 @@ export const KernelConfigSchema = z.strictObject({
               "Hosts that marketplace entries may download git and archive sources from: hostnames or IP addresses (IPv6 without brackets), without scheme or port, compared case-insensitively with the URL's hostname. Empty means unrestricted; an entry on another host is listed as not importable and its import is refused",
           }),
         ),
+    })
+    // local development and tests only, also for a config built without resolveConfig
+    .superRefine((v, ctx) => {
+      if (!v.allowInsecureLoopback) return;
+      const refused = insecureLoopbackRefusal(
+        { nodeEnv: process.env.NODE_ENV, officialImage: isOfficialImage() },
+        "marketplaces.allowInsecureLoopback",
+      );
+      if (refused !== undefined)
+        ctx.addIssue({ code: "custom", path: ["allowInsecureLoopback"], message: refused });
     })
     .prefault({} as never),
   net: z
@@ -1697,7 +1707,7 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             description:
-              "Allow OAuth discovery, registration and token endpoints over plain http on loopback hosts (development and tests only; production requires https)",
+              "Local development and tests only: allow OAuth discovery, registration and token endpoints over plain http on loopback hosts. Refused (the configuration does not load) in the official images and with NODE_ENV=production",
           }),
         ),
       git: z
@@ -1770,6 +1780,16 @@ export const KernelConfigSchema = z.strictObject({
             ),
         })
         .prefault({} as never),
+    })
+    // local development and tests only, also for a config built without resolveConfig
+    .superRefine((v, ctx) => {
+      if (!v.oauthAllowInsecureLoopback) return;
+      const refused = insecureLoopbackRefusal(
+        { nodeEnv: process.env.NODE_ENV, officialImage: isOfficialImage() },
+        "tools.oauthAllowInsecureLoopback",
+      );
+      if (refused !== undefined)
+        ctx.addIssue({ code: "custom", path: ["oauthAllowInsecureLoopback"], message: refused });
     })
     .default({
       timeoutMs: 60000,
