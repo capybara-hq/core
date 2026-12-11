@@ -158,5 +158,7 @@ describe("declared route responses (plan task 3.2a)", () => {
       "/plugins/p/x",
     );
     expect(stream.body).toBeInstanceOf(ReadableStream);
+    // a proxy in front of the kernel must not buffer it (plan task 3.2b)
+    expect(stream.headers).toContainEqual(["x-accel-buffering", "no"]);
   });
 });
