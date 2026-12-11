@@ -14,7 +14,8 @@ isolated sign-in slice (a reviewed identity policy, network access and setup che
 nothing else forces into the server realm (for example one that also declares kv, storage or ui, or
 has no identity policy) gets the kernel's forcing key `execution.identity.unsupported` and stays in
 process under a server full-access grant. **Such a revision approved before catalog 11 goes back to
-review after the upgrade: a super admin approves the new key.** A channel that also signs people in
+review after the upgrade, and so does one on a host that turns isolation on later (as for host
+services): a super admin approves the new key.** A channel that also signs people in
 and syncs the directory (Lark, Slack) is unaffected: its channel key already forces the server, its
 existing grant still covers it, and the retirement removes only the identity and directory keys. In
 process nothing changes. The
