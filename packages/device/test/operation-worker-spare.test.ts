@@ -13,7 +13,14 @@ import { fixedRules } from "../src/rules/fixed.js";
 // or holds a command, an abort is not held by it, and a discard is final.
 
 /** How the next forked worker behaves. */
-type Behaviour = "normal" | "exit-on-init" | "hang-on-load";
+type Behaviour =
+  | "normal"
+  | "exit-on-init"
+  | "hang-on-load"
+  // ends as soon as a command takes it, before that command sends its init
+  | "exit-on-take"
+  // has already ended when it is handed out
+  | "dead-at-fork";
 
 const forks: FakeWorker[] = [];
 const behaviours: Behaviour[] = [];
@@ -27,8 +34,18 @@ class FakeWorker extends EventEmitter {
   readonly channel = { ref() {}, unref() {} };
   constructor(readonly behaviour: Behaviour) {
     super();
+    if (behaviour === "dead-at-fork") {
+      this.connected = false;
+      this.exitCode = 1;
+    }
   }
-  ref() {}
+  ref() {
+    if (this.behaviour !== "exit-on-take" || this.exitCode !== null) return;
+    // its exit is already over when the command reaches the init
+    this.connected = false;
+    this.exitCode = 1;
+    this.emit("exit", 1, null);
+  }
   unref() {}
   private reply(value: Record<string, unknown>) {
     setImmediate(() => {
@@ -46,9 +63,13 @@ class FakeWorker extends EventEmitter {
     this.end(signal);
     return true;
   }
-  send(m: Record<string, unknown>, cb?: () => void) {
+  send(m: Record<string, unknown>, cb?: (e: Error | null) => void) {
+    if (!this.connected) {
+      setImmediate(() => cb?.(new Error("Channel closed")));
+      return false;
+    }
     this.received.push(m);
-    cb?.();
+    cb?.(null);
     if (m.type === "load") {
       if (this.behaviour !== "hang-on-load") this.reply({ event: "loaded" });
     } else if (m.type === "init") {
@@ -184,6 +205,22 @@ describe("the spare operation worker (Linux)", () => {
     expect(r.exitCode).toBe(0);
     expect(execTimingsOf(r)?.reused).toBeUndefined();
     expect((forks[2] as FakeWorker).received.map((m) => m.type)).toContain("execute");
+  });
+
+  it("a spare that ended before the init was sent: the command forks its own and runs", async () => {
+    behaviours.push("normal", "exit-on-take");
+    await run();
+    await spareForked();
+    const r = await run();
+    expect(r.exitCode).toBe(0);
+    expect(execTimingsOf(r)?.reused).toBeUndefined();
+    expect((forks[1] as FakeWorker).received.map((m) => m.type)).toEqual(["load"]);
+    expect((forks[2] as FakeWorker).received.map((m) => m.type)).toContain("execute");
+  });
+
+  it("a fresh worker that is already gone fails the command at once, never hangs it", async () => {
+    behaviours.push("dead-at-fork");
+    await expect(run({ spareWorker: () => false })).rejects.toThrow(/exited|closed/i);
   });
 
   it("a spare that is not ready in time is ended, and the command forks its own", async () => {

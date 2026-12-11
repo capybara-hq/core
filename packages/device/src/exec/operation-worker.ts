@@ -358,6 +358,15 @@ function mergeFields(r: OverlayReport | undefined): Partial<ExecResult> {
 
 function message(child: ChildProcess, event: string): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
+    // a worker that already exited never answers, and its `exit` will not fire again
+    if (child.exitCode !== null || child.signalCode !== null) {
+      reject(
+        new SandboxPermissionUnsupportedError(
+          "Immutable worker exited before private IPC readiness",
+        ),
+      );
+      return;
+    }
     const cleanup = () => {
       child.off("message", receive);
       child.off("exit", exit);
@@ -827,26 +836,37 @@ export async function startMacOperationWorker(
         askAll: askAllFor(request.rules),
         privateHosts: privateHostSpec(request.rules.privateHosts),
       };
+      // a failed send (a closed channel) fails the init at once instead of waiting for an answer
       const initialize = (worker: ChildProcess) => {
         const ready = message(worker, "ready");
-        worker.send(init, () => {});
-        return ready;
+        const sent = new Promise<never>((_, reject) =>
+          worker.send(init, (e) => {
+            if (e) reject(e);
+          }),
+        );
+        void ready.catch(() => {});
+        void sent.catch(() => {});
+        return Promise.race([ready, sent]);
       };
+      // a spare that ended after its take (before or during this command's init): the command
+      // forks its own; nothing of it ran there (a spare that is alive and refused the init fails
+      // the command)
+      const replaceDeadSpare = () => {
+        controller.signal.throwIfAborted();
+        reused = undefined;
+        delete clock.timings.reused;
+        const fresh = forkWorker(source, cwd);
+        fresh.on("error", (e) => request.onDiagnostic?.(`Operation worker channel: ${e.message}`));
+        runtime = fresh;
+        return fresh;
+      };
+      if (reused && !workerAlive(runtime)) replaceDeadSpare();
       let initializedInfo: Record<string, unknown>;
       try {
         initializedInfo = await initialize(runtime);
       } catch (error) {
-        // a spare that ended between its take and this command's init: the command forks its own
-        // (nothing of it ran; a spare that is alive and refused the init fails the command)
         if (!reused || workerAlive(runtime)) throw error;
-        controller.signal.throwIfAborted();
-        reused = undefined;
-        delete clock.timings.reused;
-        runtime = forkWorker(source, cwd);
-        runtime.on("error", (e) =>
-          request.onDiagnostic?.(`Operation worker channel: ${e.message}`),
-        );
-        initializedInfo = await initialize(runtime);
+        initializedInfo = await initialize(replaceDeadSpare());
       }
       // only a worker that initialized leaves a spare behind (no churn on failing launches)
       if (!full) spareFor = { cwd };
