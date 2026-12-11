@@ -1430,6 +1430,8 @@ export class IsolatedLanes {
         scope.config,
         call.signal,
         deadlineAt,
+        // a session call is unary (at most the call ceiling): never a leased call (3.2b)
+        false,
         () => this.options.observer?.invoked(scope.orgId),
       );
     } catch (error) {
