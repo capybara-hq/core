@@ -1,5 +1,96 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.116
+
+### Minor Changes
+
+- 4a43f45: `DEVICE_CLOSE_PROVIDER_OFF` (4004): the WebSocket close code the kernel sends a connected machine
+  when its device's provider is switched off for the device's organization or the deployment. Not a
+  network drop: the program must stop every host service it runs and keep reconnecting with backoff
+  (not exit), so it can confirm the owed stops once the provider is on again.
+- c45890e: `DeviceAccessError` takes `details` (`DeviceConsentRefusalDetails`: the machine's
+  `DeviceConsentRefusalReason` and, on a machine without a display, the queued prompt id) for a
+  `host_consent_missing` refusal. A device provider passes the machine's reason through; the kernel
+  reads only these fields, never the provider's message, and writes its own text.
+- 50e2464: `machineWriteRootRefusal` returns the new `MachineWriteRootRefusal` value `home` for the home directory itself: a directory beneath it may be a write root, the home never is. The exec result parser drops a malformed `dropped` or `conflicts` path instead of failing the result, keeps the counts as reported (never below the paths listed), clips `mergeError` to 4096 characters and treats an empty one as absent.
+- 95983e5: Device protocol 7 and the rules of a device with an owner. New `OperationRules` (`parseOperationRules`): the write roots, private hosts, public network and per-call outside-sandbox flag the kernel sends with every operation; an operation scope carries either `rules` or, for a device without an owner, `filesystem` and `network`. New `ExecNetworkReport` (`asks`, `privateAccess`, at most `EXEC_NETWORK_REPORT_MAX` each), `MachineConsent` and `ConsentState` (`parseMachineConsent`), `machineWriteRootRefusal` (the fixed write refusals shared by the machine and the kernel), `validatePrivateHost`, and `DEVICE_METADATA_CIDRS` / `DEVICE_PRIVATE_CIDRS` derived from the address-class table. `DEVICE_PROTOCOL_VERSION` is 7: the hello carries `consent` instead of `ownerCeiling`, `policy` and `mode`; a `consent` event replaces the `policy` event; scope-bearing operations require `rules`, and exec takes no `limits` or `grants`. Removed: the project reach and owner ceiling (`ProjectReachAuthority`, `matchesProjectReachAck`, `narrowerProjectReach`, `SandboxProjectReachSupport`, `projectReachNeedsUpdate`, `negotiateDeviceProjectReach`, `DeviceOwnerCeiling`, `parseOwnerCeilingReport`, `DeviceProjectReach`), `limitedBy` in the permission support, the `loopbackPorts` and `projectReach` hello features, `ensureService`'s `projectReach` option, the `host_gate_closed` device access error, and `PersonalDeviceView.outsideSandbox` (`hostServices` is now the machine's `ConsentState`). A machine on protocol 6 must log in again. New `ExecResult.dropped` / `droppedCount`: the paths of a command's writes a Linux machine did not copy from the command's overlay (what the macOS write rules refuse: new git metadata, gitdir internals, protected names), `conflicts` / `conflictCount` for paths changed on the machine meanwhile (the command's version kept beside each), and `mergeError` when the merge failed closed.
+- 57b1b88: Device protocol 7 additions: a `settings` request (`DeviceSettings`, `DeviceKeepAwake`, `DEVICE_KEEP_AWAKE_MODES`) the kernel sends after the hello and on change; the exec result parser reads `dropped` / `droppedCount` / `conflicts` / `conflictCount` / `mergeError` (`EXEC_DROPPED_MAX`). `DEVICE_DEFAULT_STATE_PATH` is now `~/.capybara/device`, with `DEVICE_WORKSPACES_PATH` (`~/.capybara/workspace`) beside it; `machineWriteRootRefusal` takes `opts.ownFreeRoot` and refuses everything else under `~/.capybara`. Removed: the `outside-reach` project refusal.
+- 74bcdf3: `MachineConsent` carries `epoch` (1 to 64 characters of `A-Z a-z 0-9 _ -`, random for each newly
+  created consent file; `MACHINE_CONSENT_EPOCH_RE`), and `parseMachineConsent` refuses a revision
+  above `MACHINE_CONSENT_MAX_REVISION` (2^31 − 1). `DeviceConsentRefusalReason` adds `rate_limited`
+  (the machine shows no more dialogs for now); `declined` means only that the owner refused a moment
+  ago.
+
+### Patch Changes
+
+- 0c381da: `counter@1` has one registration type, `CounterProvider`: at least one of `readUsageCounters` and
+  `report`, and an optional `configured`; `COUNTER_PROVIDER_METHODS` lists them. The provider object
+  may carry only these functions, its prototype chain included (helpers live outside the object): on
+  the isolated tier any other function is refused when the counter registers.
+- ee33362: The permission catalog marks `context@1` isolatable (catalog 10): a context provider runs on the
+  isolated tier with no full-access grant. A context provider approved before keeps serving, now
+  isolated, and its server full access is retired once every live replica runs catalog 10. The
+  testing package adds the `isolation-context` fixture for the isolated plugin harness.
+- 0c381da: Permission catalog 11 marks `counter@1` isolatable: a usage counter runs on the isolated tier with
+  no full-access grant. A counter approved before keeps serving, now isolated, and its server full
+  access is retired once every live replica runs catalog 11. **A counter provider that offers a
+  custom method (any function other than `readUsageCounters`, `report` and `configured` on the
+  provider object, its prototype chain included) fails to load with `contract_refused` on a host with
+  isolation, and once catalog 11's retirement has run it cannot go back in process**: publish a
+  revision that offers only the SDK methods. The bootstrap review hashes are regenerated for
+  catalog 11. The testing package adds the `isolation-counter` fixture.
+- ee33362: The permission catalog marks `directory@1` isolatable (catalog 10): a directory provider runs on
+  the isolated tier with no full-access grant, its vendor credentials placed by the kernel's
+  credential broker. A directory provider approved before keeps serving, now isolated, and the forcing
+  key it alone carried is retired once every live replica runs catalog 10. The testing package adds the
+  `isolation-directory` fixture.
+- ee33362: The permission catalog marks `file-preview@1` isolatable (catalog 10): a file previewer runs on the
+  isolated tier with no full-access grant, reading the file only through the kernel's read grant. A
+  previewer approved before keeps serving, now isolated, and the forcing key it alone carried is
+  retired once every live replica runs catalog 10. The testing package adds the
+  `isolation-file-preview` fixture.
+- 0c381da: Permission catalog 11 also marks `identity-source@1` isolatable: a sign-in provider runs on the
+  isolated tier through the kernel's identity broker, with no full-access grant. A sign-in provider
+  approved before, including an extra-manifest pin admitted in process under its full-access grant,
+  keeps serving: its provider forcing key, and with it the server full access, is retired once every
+  live replica runs catalog 11, and the pin then runs isolated. An identity source outside the
+  isolated sign-in slice (a reviewed identity policy, network access and setup checks only) that
+  nothing else forces into the server realm (for example one that also declares kv, storage or ui, or
+  has no identity policy) gets the kernel's forcing key `execution.identity.unsupported` and stays in
+  process under a server full-access grant. **Such a revision approved before catalog 11 goes back to
+  review after the upgrade, and so does one on a host that turns isolation on later (as for host
+  services): a super admin approves the new key.** A channel that also signs people in
+  and syncs the directory (Lark, Slack) is unaffected: its channel key already forces the server, its
+  existing grant still covers it, and the retirement removes only the identity and directory keys. In
+  process nothing changes. The
+  isolated test harness no longer needs `identitySourceFixture` (still accepted, it changes nothing).
+- ee33362: When the permission catalog marks an extension point isolatable, the kernel now retires that
+  point's forcing keys (the provider's `execution.provider.unsupported:<point>`, a consumer's
+  declaration key) from live revision grants, with the server full access whose last forcing key
+  they were, audited as `extension.full_access_retired`. It waits until every live replica reports a
+  catalog version at least the one that marked the point (`ISOLATED_SINCE` in the SDK; each replica
+  reports its version in `extension_replica_isolation.catalog_version`): a live replica without a
+  reported version, or a failed read, retires nothing, so a rolling upgrade never sends a revision
+  back to review on a replica still on an older catalog. A version counts only when the replica's
+  last row write reported it (`catalog_reported_at` equal to the heartbeat), so an older image that
+  reuses a replica id does not inherit the newer version. A limit of that window: an older replica whose heartbeat has lapsed
+  for longer (stalled, not stopped) counts as gone, and the keys may retire before it is replaced.
+- ee33362: Permission catalog 10 marks `push-provider@1` isolatable: a push provider runs on the isolated tier
+  with no full-access grant, its sends going through the kernel's push broker. A push provider
+  approved before keeps serving, now isolated, and its server full access is retired once every live
+  replica runs catalog 10. The bootstrap review hashes are regenerated for catalog 10. The isolated
+  test harness no longer needs `pushProviderFixture` (still accepted, it changes nothing).
+- 91106f4: The kernel's log of an isolated sign-in refusal names who refused with a closed field
+  (`by: "allowed_tenants" | "plugin"`), never the plugin's message. `IdentitySourceRefused`'s
+  documentation states that in an isolated revision its message stays in the child and the kernel logs
+  no part of it.
+- ee33362: The permission catalog marks `web-search@1` isolatable (catalog 10): a web search provider runs on
+  the isolated tier with no full-access grant, its credentials placed by the kernel's credential
+  broker. A search provider approved before keeps serving, now isolated, and the forcing key it alone
+  carried is retired once every live replica runs catalog 10. A provider that also offers
+  `web-fetch@1` keeps that point's full access. The testing package adds the `isolation-web-search`
+  fixture.
+
 ## 0.1.0-rc.115
 
 ### Patch Changes

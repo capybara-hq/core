@@ -1,5 +1,137 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.168
+
+### Minor Changes
+
+- 50e2464: Devices with an owner follow the owner rules (device model simplification, phase 1). Every operation on a device whose provider serves dial-in carries the rules of one rule function: the working root and the device workspace, the conversation's approved directories and the device's remembered private hosts, with the internet open. Platform, org and device ceilings (network, project reach, outside-sandbox switches, the kill switch) no longer apply to such a device, never revoke its work and never reset a Full access consent given on it; a network PATCH on it is refused with `device.network_not_allowed`. A command stopped at a private address asks the device's owner instead of a public-host ask: Allow remembers the host on the device (table `device_private_hosts`, audited; its revoke kills the device's running commands and stays owed until the device acknowledges the kill; revoked rows are purged 30 days later), while Approve for me and Full access decide the ask automatically as a run grant. A write outside the write roots proposes the nearest git root (else the directory) for the conversation tree for 24 hours (table `conversation_device_directories`); the home itself, system directories, secrets and protected paths are never proposed, approved or bound as a project. At 256 remembered private hosts or 64 write roots the ask is refused with what to do instead. New routes `GET /devices/:id/private-hosts` and `DELETE /devices/:id/private-hosts/:hostId` with their Platform operations, the error code `device.private_host_not_found`, and the `device_rules_changed` DriftReason for the rules the model sees.
+- 3d03cc0: Switching a device provider off (in an org, on the deployment, by uninstall or rollback, or when its
+  revision grant stops serving) owes, in the same transaction, the stop of every host service on its
+  devices, and every gateway replica closes the machines of those devices with 4004
+  (`DEVICE_CLOSE_PROVIDER_OFF`): the program must stop every host service on it and keep
+  reconnecting with backoff (not exit), so it can confirm the owed stops later. A machine that connects while its provider is off is closed with 4004 instead of
+  answered 403; the connection's own checks (an event, the periodic credential check) close a machine
+  whose switch-off notice was lost. Once the provider is on again, the machine's next connect gets
+  the owed stops.
+- cc024ad: The host gate follows the machine's consent (device model simplification, phase 1). The kernel
+  records the consent a machine reports in its hello and in `consent` events (a higher revision, or
+  any revision of a new consent file, audited `device.consent_reported`), refuses host services at
+  once when the owner set them to never, and maps the machine's consent refusals to fixed texts. Platform and org ceilings, project reach and
+  outside-sandbox settings no longer close the gate or stop host services. A host service's stop is
+  now also owed when the machine's consent withdraws it and when the extension's revision grant stops
+  covering it (revoked whole, its `permissions.deviceaccess.host:*` key revoked, or any other change
+  out of a live grant, or a promotion to a revision whose grant drops it), only for a revision the
+  plugin may be running. A delivered external conversation call (`start`, `send`, `answer`,
+  `deleted`) gets at least 130 s (`EXTERNAL_CALL_TIMEOUT_MS`), and the stall sweep waits 5 minutes.
+  `@capybara-hq/testing`: `setFakeHostRefusal` sets the reason a fake machine refuses a host start
+  with; the fake conversation target's `setFakeTargetHold` holds a call.
+- a99eb13: `PATCH /devices/:id` takes `keepAwake` (`off`, `while-busy`, `connected`) for a device with an owner: stored in `devices.keep_awake` (migration 0259), shown as `DeviceView.keepAwake` and sent to the connected machine as a `settings` request after each hello and on change. A device without an owner refuses it with `device.setting_not_allowed`.
+
+### Patch Changes
+
+- e24380c: An isolated extension call no longer spends its method limit waiting for its lane to start (after
+  a deploy or an idle reap): the wait has its own 10 s budget, and the limit (for example the 2 s of
+  `context@1` `provide`) starts once the lane is ready. Kernel callers with a short timeout add the
+  same budget for an isolated provider only: run start's context providers, sign-in's `authorizeUrl`
+  and `callback`, a device registration's push coverage check, push delivery, the overview's usage
+  counter sources (`configured` and `readUsageCounters`), directory sync's member pages and file
+  previews. The public `GET /api/v1/meta`
+  keeps its 2 s per push provider: on a cold lane it lists no coverage for that provider this time,
+  and the lane start it triggered continues, so the next request lists it. A lane that did not start
+  in time is logged as `lane_cold_start`, apart from the provider's own timeout.
+  
+  The cost of not losing plugin context: on a cold lane, an org's run start may wait up to about
+  12 s (the 2 s limit plus the 10 s lane start budget) for an isolated context provider, typically
+  the first run of each org after a deploy or an idle reap. Prewarming those lanes is noted in plan
+  row 2.2f.
+- ee33362: The permission catalog marks `context@1` isolatable (catalog 10): a context provider runs on the
+  isolated tier with no full-access grant. A context provider approved before keeps serving, now
+  isolated, and its server full access is retired once every live replica runs catalog 10. The
+  testing package adds the `isolation-context` fixture for the isolated plugin harness.
+- 0c381da: An isolated `counter@1` provider now serves the admin overview's usage counters: the isolated codec
+  bridges `readUsageCounters` (org lane, the overview's per-source deadline, at most 128
+  observations) and `configured` (a probe that sees secret fields only as presence flags), beside
+  `report`. A custom method on an isolated counter is refused at registration with the closed code
+  `contract_refused`. A source whose reply is invalid or whose call fails is left out of the overview
+  and logged (the error's class and code only), never failing the report.
+- 0c381da: Permission catalog 11 marks `counter@1` isolatable: a usage counter runs on the isolated tier with
+  no full-access grant. A counter approved before keeps serving, now isolated, and its server full
+  access is retired once every live replica runs catalog 11. **A counter provider that offers a
+  custom method (any function other than `readUsageCounters`, `report` and `configured` on the
+  provider object, its prototype chain included) fails to load with `contract_refused` on a host with
+  isolation, and once catalog 11's retirement has run it cannot go back in process**: publish a
+  revision that offers only the SDK methods. The bootstrap review hashes are regenerated for
+  catalog 11. The testing package adds the `isolation-counter` fixture.
+- ee33362: The permission catalog marks `directory@1` isolatable (catalog 10): a directory provider runs on
+  the isolated tier with no full-access grant, its vendor credentials placed by the kernel's
+  credential broker. A directory provider approved before keeps serving, now isolated, and the forcing
+  key it alone carried is retired once every live replica runs catalog 10. The testing package adds the
+  `isolation-directory` fixture.
+- ee33362: The permission catalog marks `file-preview@1` isolatable (catalog 10): a file previewer runs on the
+  isolated tier with no full-access grant, reading the file only through the kernel's read grant. A
+  previewer approved before keeps serving, now isolated, and the forcing key it alone carried is
+  retired once every live replica runs catalog 10. The testing package adds the
+  `isolation-file-preview` fixture.
+- 0c381da: Permission catalog 11 also marks `identity-source@1` isolatable: a sign-in provider runs on the
+  isolated tier through the kernel's identity broker, with no full-access grant. A sign-in provider
+  approved before, including an extra-manifest pin admitted in process under its full-access grant,
+  keeps serving: its provider forcing key, and with it the server full access, is retired once every
+  live replica runs catalog 11, and the pin then runs isolated. An identity source outside the
+  isolated sign-in slice (a reviewed identity policy, network access and setup checks only) that
+  nothing else forces into the server realm (for example one that also declares kv, storage or ui, or
+  has no identity policy) gets the kernel's forcing key `execution.identity.unsupported` and stays in
+  process under a server full-access grant. **Such a revision approved before catalog 11 goes back to
+  review after the upgrade, and so does one on a host that turns isolation on later (as for host
+  services): a super admin approves the new key.** A channel that also signs people in
+  and syncs the directory (Lark, Slack) is unaffected: its channel key already forces the server, its
+  existing grant still covers it, and the retirement removes only the identity and directory keys. In
+  process nothing changes. The
+  isolated test harness no longer needs `identitySourceFixture` (still accepted, it changes nothing).
+- ee33362: When the permission catalog marks an extension point isolatable, the kernel now retires that
+  point's forcing keys (the provider's `execution.provider.unsupported:<point>`, a consumer's
+  declaration key) from live revision grants, with the server full access whose last forcing key
+  they were, audited as `extension.full_access_retired`. It waits until every live replica reports a
+  catalog version at least the one that marked the point (`ISOLATED_SINCE` in the SDK; each replica
+  reports its version in `extension_replica_isolation.catalog_version`): a live replica without a
+  reported version, or a failed read, retires nothing, so a rolling upgrade never sends a revision
+  back to review on a replica still on an older catalog. A version counts only when the replica's
+  last row write reported it (`catalog_reported_at` equal to the heartbeat), so an older image that
+  reuses a replica id does not inherit the newer version. A limit of that window: an older replica whose heartbeat has lapsed
+  for longer (stalled, not stopped) counts as gone, and the keys may retire before it is replaced.
+- ee33362: Permission catalog 10 marks `push-provider@1` isolatable: a push provider runs on the isolated tier
+  with no full-access grant, its sends going through the kernel's push broker. A push provider
+  approved before keeps serving, now isolated, and its server full access is retired once every live
+  replica runs catalog 10. The bootstrap review hashes are regenerated for catalog 10. The isolated
+  test harness no longer needs `pushProviderFixture` (still accepted, it changes nothing).
+- 91106f4: The kernel's log of an isolated sign-in refusal names who refused with a closed field
+  (`by: "allowed_tenants" | "plugin"`), never the plugin's message. `IdentitySourceRefused`'s
+  documentation states that in an isolated revision its message stays in the child and the kernel logs
+  no part of it.
+- ee33362: The permission catalog marks `web-search@1` isolatable (catalog 10): a web search provider runs on
+  the isolated tier with no full-access grant, its credentials placed by the kernel's credential
+  broker. A search provider approved before keeps serving, now isolated, and the forcing key it alone
+  carried is retired once every live replica runs catalog 10. A provider that also offers
+  `web-fetch@1` keeps that point's full access. The testing package adds the `isolation-web-search`
+  fixture.
+- ee132bd: isolation-load gains the `capacity` ramp profile (plan 2.7a) and drops the declared `full` profile; the kernel's preflight diagnostics report the time spent in the grant check.
+- Updated dependencies [0c381da]
+- Updated dependencies [4a43f45]
+- Updated dependencies [c45890e]
+- Updated dependencies [50e2464]
+- Updated dependencies [95983e5]
+- Updated dependencies [57b1b88]
+- Updated dependencies [ee33362]
+- Updated dependencies [0c381da]
+- Updated dependencies [ee33362]
+- Updated dependencies [ee33362]
+- Updated dependencies [0c381da]
+- Updated dependencies [ee33362]
+- Updated dependencies [ee33362]
+- Updated dependencies [91106f4]
+- Updated dependencies [ee33362]
+- Updated dependencies [74bcdf3]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.116
+
 ## 0.1.0-rc.167
 
 ### Patch Changes
