@@ -93,7 +93,9 @@ export async function runFetch(
   try {
     fetched = await run();
   } catch (error) {
-    if (error instanceof IsolatedRpcError) throw error;
+    // a request the broker refused (a closed address, the request bound) failed the page, not the
+    // call; the call's own end (closed, deadline, cancelled) still ends it
+    if (error instanceof IsolatedRpcError && error.code !== "refused") throw error;
     const allowed = kind.safeParse(error instanceof WebProviderError ? error.kind : undefined);
     return { error: allowed.success ? allowed.data : "unavailable" };
   }
@@ -115,6 +117,13 @@ export async function runFetch(
   };
 }
 
+/** The tool error of a fetch that needed more than {@link WEB_FETCH_NET_LIMIT} requests. */
+export function netLimitError(): ToolError {
+  return new ToolError(
+    `The page needed more than ${WEB_FETCH_NET_LIMIT} network requests (redirects included); fetch the final URL directly or use another source.`,
+  );
+}
+
 /**
  * Kernel side: the page of a reply and the markdown the sink holds. The markdown must be exactly
  * `chars` characters of valid UTF-8, at most the `maxChars` asked for; a provider error becomes its
@@ -128,11 +137,7 @@ export function fetchReply(
   maxChars: number,
 ): WebFetchPage {
   const bytes = sink?.take() ?? Buffer.alloc(0);
-  if (net.exceeded) {
-    throw new ToolError(
-      `The page needed more than ${WEB_FETCH_NET_LIMIT} network requests (redirects included); fetch the final URL directly or use another source.`,
-    );
-  }
+  if (net.exceeded) throw netLimitError();
   const reply = codecValue(z.union([page, z.strictObject({ error: kind })]), value);
   if ("error" in reply)
     throw new WebProviderError("Isolated fetch provider failed", { kind: reply.error });

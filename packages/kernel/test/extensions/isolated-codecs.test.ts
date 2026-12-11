@@ -1011,6 +1011,19 @@ describe("web fetch codec (3.2e)", () => {
     ).toThrow(IsolatedRpcError);
   });
 
+  it("turns a request the broker refused into unavailable, and passes the call's end on", async () => {
+    const failing = (code: "refused" | "closed") =>
+      runFetch(
+        call,
+        async () => {
+          throw new IsolatedRpcError(code);
+        },
+        async () => {},
+      );
+    await expect(failing("refused")).resolves.toEqual({ error: "unavailable" });
+    await expect(failing("closed")).rejects.toEqual(new IsolatedRpcError("closed"));
+  });
+
   it("carries only the provider's error kind", async () => {
     const error = await runFetch(
       call,

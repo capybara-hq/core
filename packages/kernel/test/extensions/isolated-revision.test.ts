@@ -52,7 +52,7 @@ import type {
 } from "../../src/extensions/isolated/lanes.js";
 import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
-import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
+import { IsolatedRpcError, RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { ExternalIdentities } from "../../src/identity/external.js";
 import { LoginSourcesService } from "../../src/identity/login-sources.js";
 import type { SessionStepUp } from "../../src/identity/session-step-up.js";
@@ -1403,32 +1403,44 @@ describe("isolated web fetch (3.2e)", () => {
     }
   });
 
-  it("reports a fetch past its request bound as an actionable tool error", async () => {
-    transport.register.mockResolvedValue([
-      { kind: "web-fetch", id: "web-fetch", configured: false },
-    ]);
-    transport.invoke.mockImplementationOnce(async (_id, _args, scope) => {
-      const codec = scope.codec;
-      if (!codec) throw new Error("Fetch did not have a codec");
-      for (let hop = 0; hop < 11; hop++) codec.takeNetFetch();
-      return { error: "unavailable" } as never;
-    });
-    const adapter = await fixture(["worker"]);
-    try {
-      await adapter.setup();
-      const provider = adapter.providers.get("web-fetch@1") as WebFetchProvider;
-      const fetching = provider.fetch({
-        url: "https://example.test/loop",
-        orgId: "org-a",
-        config: {},
-        signal: new AbortController().signal,
+  it.each([
+    { child: "answers unavailable", outcome: () => ({ error: "unavailable" }) },
+    {
+      // the real tier: a provider that does not catch the refused request fails the invocation
+      child: "fails with the broker's refusal",
+      outcome: () => {
+        throw new IsolatedRpcError("refused");
+      },
+    },
+  ])(
+    "reports a fetch past its request bound as an actionable tool error when the child $child",
+    async ({ outcome }) => {
+      transport.register.mockResolvedValue([
+        { kind: "web-fetch", id: "web-fetch", configured: false },
+      ]);
+      transport.invoke.mockImplementationOnce(async (_id, _args, scope) => {
+        const codec = scope.codec;
+        if (!codec) throw new Error("Fetch did not have a codec");
+        for (let hop = 0; hop < 11; hop++) codec.takeNetFetch();
+        return outcome() as never;
       });
-      await expect(fetching).rejects.toBeInstanceOf(ToolError);
-      await expect(fetching).rejects.toThrow(/more than 10 network requests/);
-    } finally {
-      await adapter.dispose();
-    }
-  });
+      const adapter = await fixture(["worker"]);
+      try {
+        await adapter.setup();
+        const provider = adapter.providers.get("web-fetch@1") as WebFetchProvider;
+        const fetching = provider.fetch({
+          url: "https://example.test/loop",
+          orgId: "org-a",
+          config: {},
+          signal: new AbortController().signal,
+        });
+        await expect(fetching).rejects.toBeInstanceOf(ToolError);
+        await expect(fetching).rejects.toThrow(/more than 10 network requests/);
+      } finally {
+        await adapter.dispose();
+      }
+    },
+  );
 });
 
 const authorizeVariants = {

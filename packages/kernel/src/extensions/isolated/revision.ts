@@ -131,6 +131,7 @@ import {
 import {
   fetchReply,
   fetchRequest,
+  netLimitError,
   WEB_FETCH_DEFAULT_CHARS,
   WEB_FETCH_NET_LIMIT,
   webFetchChars,
@@ -871,6 +872,7 @@ async function bind(
       orgIngress = false,
       codecCall,
       finish,
+      failed,
       exchange,
       pin,
       connectorCall,
@@ -882,6 +884,11 @@ async function bind(
       codecCall?: CodecCall;
       /** Maps the reply to the result, with the codec invocation (its sink and counts) at hand. */
       finish?: (value: unknown, codec: CodecInvocation<unknown, unknown>) => T | Promise<T>;
+      /**
+       * Maps a failed call to the error the caller sees, from the codec invocation's own state (its
+       * counts and sink), whatever the child answered or threw.
+       */
+      failed?: (error: unknown, codec: CodecInvocation<unknown, unknown>) => unknown;
       /** An HTTP route invocation's exchange, and a lease for a stream or socket (3.2b). */
       exchange?: Pick<Invocation, "http" | "lease" | "work">;
       /** A connector session call: on its lease, or on a new one (plan task 3.2d). */
@@ -1111,7 +1118,12 @@ async function bind(
     if (!codec) return invoke();
     try {
       const value = await codec.run(async () => {
-        const reply = await invoke();
+        let reply: T;
+        try {
+          reply = await invoke();
+        } catch (error) {
+          throw failed ? failed(error, codec) : error;
+        }
         return finish ? finish(reply, codec) : reply;
       });
       codec.complete();
@@ -1576,6 +1588,9 @@ async function bind(
               },
               finish: (value, codec) =>
                 fetchReply(value, codec.sink, codec.netFetchCount, maxChars),
+              // the child may fail outright once a request is refused (a provider that does not
+              // catch it): the kernel's own count still decides the error
+              failed: (error, codec) => (codec.netFetchCount.exceeded ? netLimitError() : error),
             },
           );
         },
