@@ -111,6 +111,7 @@ export async function buildKernelApp(
           replicaId:
             config.http.replicaId === undefined ? undefined : String(config.http.replicaId),
           packageMaxBytes: config.packages.maxBytes,
+          routeMessageBytes: config.extensionHost.routes.messageBytes,
         },
         app,
       ),

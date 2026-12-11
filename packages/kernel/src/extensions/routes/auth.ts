@@ -1,33 +1,24 @@
-import type { RouteCaller } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable, Module, Optional } from "@nestjs/common";
+import { type RouteCaller, routeKey } from "@capybara-hq/plugin-sdk";
+import { Inject, Injectable, Module } from "@nestjs/common";
 import { getStorageToken, type ThrottlerStorage } from "@nestjs/throttler";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { currentOrgRole, type Route } from "../../ctx/create-ctx.js";
 import type { KernelSchemaDb } from "../../db/kernel-schema.js";
 import { ApiError } from "../../errors.js";
-import type { RouteAccessResolver } from "../../http/plugin-dispatch.js";
+import type { RouteAccessResolver, StreamLimits } from "../../http/plugin-dispatch.js";
 import { AccountsService } from "../../identity/accounts.js";
 import { ApiTokenService } from "../../identity/api-tokens.js";
 import { authenticatePersonalToken } from "../../identity/auth.guard.js";
 import { IdentityModule } from "../../identity/identity.module.js";
+import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { withOrgScope } from "../../infra/database/org-scope.js";
-import { NAMED_THROTTLERS, throttlerKey } from "../../infra/throttler/named-throttlers.js";
+import { recordRouteRejection } from "../../infra/metrics/kernel-metrics.js";
 import { type OrgRole, roleAtLeast } from "../../orgs/roles.js";
 import { EffectiveConfigs, NEEDS_CONFIG_REASON } from "../effective-config.js";
 import { ExtensionStateModule } from "../state.module.js";
+import { effectiveRouteLimits, rateIdentity, routeRateKey, takeRouteRate } from "./rate-limits.js";
 
-/** Optional provider: the public write limit instead of the `plugin-public-write` throttler's (tests). */
-export const PLUGIN_PUBLIC_WRITE_LIMIT = Symbol("PLUGIN_PUBLIC_WRITE_LIMIT");
-
-/** The named throttler of unsafe methods on `public` extension routes (per extension and client IP). */
-const PUBLIC_WRITE = (() => {
-  const t = NAMED_THROTTLERS.find((x) => x.name === "plugin-public-write");
-  if (!t) throw new Error('named throttler "plugin-public-write" is missing');
-  return t;
-})();
-
-const SAFE_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"]);
 const BEARER_RE = /^Bearer\s+(\S+)$/i;
 
 /**
@@ -48,9 +39,11 @@ const authRequired = () => new ApiError("auth.required", "Authentication require
 
 /**
  * The kernel's access check for extension routes (spec 2026-11-15-extension-route-auth):
- * - `public`: anyone; POST / PUT / DELETE count against `plugin-public-write` per extension and
- *   client IP (Redis, fail-open like every plain per-route limit), over it 429 `rate_limited`
- *   with `retry-after`.
+ * - `public`: anyone.
+ * - every access: after the caller is known, the request counts against its route limit (plan
+ *   task 3.2b, `rate-limits.ts`): per plugin, route and rate identity (the account, else the
+ *   kernel's verified client IP); over it 429 `rate_limited` with `retry-after`. A storage failure
+ *   lets the request through, except on an isolated route reached without an account (503).
  * - `embed`: an embed token of this extension as `Authorization: Bearer` (not a `cap_` kernel
  *   token) or `?token=`, verified by the route's own `verifyEmbed` (signature, TTL, scope, live
  *   membership, slot role, extension enabled; a share token: a `file.preview` contribution of a
@@ -71,9 +64,7 @@ export class PluginRouteAccess implements RouteAccessResolver {
     @Inject(ApiTokenService) private readonly tokens: ApiTokenService,
     @Inject(EffectiveConfigs) private readonly effective: Pick<EffectiveConfigs, "get">,
     @Inject(getStorageToken()) private readonly throttle: ThrottlerStorage,
-    @Optional()
-    @Inject(PLUGIN_PUBLIC_WRITE_LIMIT)
-    private readonly publicWriteLimit: number = PUBLIC_WRITE.limit,
+    @Inject(KernelConfigService) private readonly kernelConfig: Pick<KernelConfigService, "get">,
   ) {}
 
   async resolve(
@@ -82,35 +73,70 @@ export class PluginRouteAccess implements RouteAccessResolver {
     reply: FastifyReply,
     params: Record<string, string>,
   ): Promise<RouteCaller> {
+    let caller: RouteCaller;
     switch (route.access) {
       case "public":
-        await this.throttlePublicWrite(route, req, reply);
-        return { access: "public" };
+        caller = { access: "public" };
+        break;
       case "embed":
-        return this.embed(route, req);
+        caller = await this.embed(route, req);
+        break;
       case "member":
       case "admin":
-        return this.member(route, req, params);
+        caller = await this.member(route, req, params);
+        break;
     }
+    await this.limit(route, req, reply, caller);
+    return caller;
   }
 
-  private async throttlePublicWrite(
+  streamLimits(route: Route, caller: RouteCaller, ip: string): StreamLimits {
+    const identity = rateIdentity(caller, ip);
+    const limits = effectiveRouteLimits(
+      route.declaration,
+      this.kernelConfig.get().extensionHost.routes,
+      identity,
+    );
+    return {
+      key: routeRateKey(route.plugin, routeKey(route.declaration), identity),
+      concurrent: limits.concurrent,
+      streamSeconds: limits.streamSeconds,
+      messageBytes: limits.messageBytes,
+      messagesPerSecond: limits.messagesPerSecond,
+    };
+  }
+
+  /** Counts the request against its route limit (429 with `retry-after` over it). */
+  private async limit(
     route: Route,
     req: FastifyRequest,
     reply: FastifyReply,
+    caller: RouteCaller,
   ): Promise<void> {
-    if (SAFE_METHODS.has(req.method.toUpperCase())) return;
-    const tracker = `${route.plugin}:${req.ip}`;
-    const r = await this.throttle.increment(
-      throttlerKey(PUBLIC_WRITE.name, tracker),
-      PUBLIC_WRITE.ttl,
-      this.publicWriteLimit,
-      0,
-      PUBLIC_WRITE.name,
+    // the verified client IP: Fastify's request.ip under http.trustProxy, never a raw header
+    const identity = rateIdentity(caller, req.ip);
+    const limits = effectiveRouteLimits(
+      route.declaration,
+      this.kernelConfig.get().extensionHost.routes,
+      identity,
     );
-    if (!r.isBlocked) return;
-    reply.header("retry-after", String(r.timeToBlockExpire));
-    throw new ApiError(PUBLIC_WRITE.code ?? "rate_limited", PUBLIC_WRITE.message);
+    const key = routeKey(route.declaration);
+    let wait: number | undefined;
+    try {
+      wait = await takeRouteRate(
+        this.throttle,
+        routeRateKey(route.plugin, key, identity),
+        limits.perMinute,
+        route.isolated === true && identity.kind === "ip",
+      );
+    } catch (err) {
+      recordRouteRejection(route.plugin, key, "unavailable");
+      throw err;
+    }
+    if (wait === undefined) return;
+    recordRouteRejection(route.plugin, key, "rate");
+    reply.header("retry-after", String(wait));
+    throw new ApiError("rate_limited", "Too many requests to this route; try again later");
   }
 
   private async embed(route: Route, req: FastifyRequest): Promise<RouteCaller> {

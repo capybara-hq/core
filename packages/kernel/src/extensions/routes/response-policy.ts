@@ -102,7 +102,11 @@ export async function policeResponse(
   }
   headers.push(...kernelResponseHeaders(declaration.path, res.headers.get("content-type")));
   if (res.body === null) return { status: res.status, headers, body: null };
-  if (declaration.response === "stream") return { status: res.status, headers, body: res.body };
+  if (declaration.response === "stream") {
+    // a proxy in front of the kernel must not buffer a stream (nginx honours this header)
+    headers.push(["x-accel-buffering", "no"]);
+    return { status: res.status, headers, body: res.body };
+  }
   const limit = declaration.limits?.responseBytes ?? HTTP_RESPONSE_BYTES_MAX;
   const chunks: Uint8Array[] = [];
   let size = 0;

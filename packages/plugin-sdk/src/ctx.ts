@@ -11,7 +11,7 @@ import type { DevicesCtx, DialInChannel } from "./dial-in.js";
 import type { ExtensionOutbox } from "./durable-effects.js";
 import type { ExtensionPointRef } from "./extension-point.js";
 import type { AvailableHook, HookHandler, HookOptions } from "./hooks.js";
-import type { RouteHandler } from "./http-access.js";
+import type { RouteHandler, RouteSocketHandler } from "./http-access.js";
 import type { InboxCtx } from "./inbox.js";
 import type {
   ImageAspectRatio,
@@ -554,9 +554,10 @@ export interface ExtensionContext {
      * declared routes: it enforces the access, validates the declared schema and limits, and
      * passes the verified caller and the validated input; trust only those. May be called more
      * than once during `setup`; an undeclared or repeated key throws. A declared route left
-     * unbound answers 501 `extension.route_unbound`.
+     * unbound answers 501 `extension.route_unbound`. A `response: "websocket"` route binds
+     * `{ websocket: handler }` (a `SocketHandler`); every other route a function.
      */
-    registerRouter(handlers: Readonly<Record<string, RouteHandler>>): void;
+    registerRouter(handlers: Readonly<Record<string, RouteHandler | RouteSocketHandler>>): void;
   };
   tools: {
     /**

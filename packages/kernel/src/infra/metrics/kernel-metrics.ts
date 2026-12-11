@@ -37,6 +37,10 @@ function instruments(meter: Meter) {
         "Bytes in-process extensions moved through ctx.net (fetch bodies and upgraded connections) by plugin and direction",
       unit: "By",
     }),
+    routeRejections: meter.createCounter("capybara.extension.route.rejections", {
+      description: "Extension route requests refused by their rate, concurrency or availability",
+      unit: "{request}",
+    }),
   };
 }
 
@@ -87,6 +91,18 @@ export function recordModelTokens(
       counters().tokens.add(count, { kind, purpose, token_class });
     }
   }
+}
+
+/**
+ * An extension route refused a request (plan task 3.2b): `route` is the declared `METHOD path`,
+ * so the label set is bounded by the reviewed declarations.
+ */
+export function recordRouteRejection(
+  plugin: string,
+  route: string,
+  reason: "rate" | "concurrency" | "unavailable",
+): void {
+  counters().routeRejections.add(1, { plugin, route, reason });
 }
 
 export function recordThrottle(

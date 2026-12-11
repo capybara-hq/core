@@ -2117,7 +2117,7 @@ export interface ExtensionContext {
         on<K extends AvailableHook>(mount: K, handler: HookHandler<K>, opts: HookOptions): void;
     };
     http: {
-        registerRouter(handlers: Readonly<Record<string, RouteHandler>>): void;
+        registerRouter(handlers: Readonly<Record<string, RouteHandler | RouteSocketHandler>>): void;
     };
     inbox: InboxCtx;
     kv: {
@@ -2944,7 +2944,7 @@ export const HTTP_REQUEST_BYTES_MAX: number;
 export const HTTP_RESPONSE_BYTES_MAX: number;
 
 // @public
-export const HTTP_RESPONSE_MODES: readonly ["unary", "stream"];
+export const HTTP_RESPONSE_MODES: readonly ["unary", "stream", "websocket"];
 
 // @public
 export type HttpAccess = (typeof HTTP_ACCESS)[number];
@@ -2963,6 +2963,11 @@ export interface HttpPermission {
     limits?: {
         requestBytes?: number;
         responseBytes?: number;
+        perMinute?: number;
+        concurrent?: number;
+        streamSeconds?: number;
+        messageBytes?: number;
+        messagesPerSecond?: number;
     };
     method: HttpMethod;
     path: string;
@@ -5375,6 +5380,23 @@ export interface RouteInput {
 export function routeKey(route: Pick<HttpPermission, "method" | "path">): string;
 
 // @public
+export interface RouteSocket {
+    close(code?: number, reason?: string): void;
+    onClose(listener: (code: number, reason: string) => void): void;
+    onMessage(listener: (message: RouteSocketMessage) => void): void;
+    send(message: RouteSocketMessage): void;
+    readonly signal: AbortSignal;
+}
+
+// @public
+export interface RouteSocketHandler {
+    websocket: SocketHandler;
+}
+
+// @public
+export type RouteSocketMessage = string | Uint8Array;
+
+// @public
 export type RunLifecycleDeclineReason = "declined" | "off" | "paused" | "expired" | "undelivered";
 
 // @public
@@ -6146,6 +6168,9 @@ export function skillSandboxDir(name: string, digest: string, root?: string): st
 
 // @public
 export function skillSandboxPath(name: string, digest: string, path: string, root?: string): string;
+
+// @public
+export type SocketHandler = (socket: RouteSocket, req: Request, caller: RouteCaller, input: RouteInput) => void | Promise<void>;
 
 // @public
 export type StagedEffectOptions = DurableEffectOptions & {

@@ -1,21 +1,31 @@
-import type { ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import { type Logger, type RouteCaller, type RouteInput, routeKey } from "@capybara-hq/plugin-sdk";
+import {
+  HTTP_REQUEST_BYTES_MAX,
+  type Logger,
+  type RouteCaller,
+  type RouteInput,
+  routeKey,
+} from "@capybara-hq/plugin-sdk";
+import type { WebSocket } from "@fastify/websocket";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Route } from "../ctx/create-ctx.js";
 import { ApiError, ERROR_CODES, errorBody } from "../errors.js";
+import { RouteSlots } from "../extensions/routes/rate-limits.js";
 import { forwardedRequestHeaders, pathEscapes, routeInput } from "../extensions/routes/request.js";
 import {
   type PolicedResponse,
   policeResponse,
   ResponsePolicyError,
 } from "../extensions/routes/response-policy.js";
+import { createRouteSocket, ROUTE_SOCKET_CLOSE } from "../extensions/routes/socket.js";
 import { createPluginRouter, type PluginRouter } from "../extensions/routes/table.js";
 import { ISOLATION_UNAVAILABLE_MESSAGE } from "../extensions/sources.js";
 import { ACCESS_COOKIE, REFRESH_COOKIE } from "../identity/cookies.js";
 import { bindRequestScope } from "../infra/database/org-scope.js";
+import { recordRouteRejection } from "../infra/metrics/kernel-metrics.js";
 import { codeForStatus, redactPath } from "./error.filter.js";
+import { isWebSocketUpgrade } from "./upgrades.js";
 
 /**
  * The origin of the `Request` a route's handler gets, in both tiers (the isolated child uses the
@@ -25,6 +35,19 @@ export const ROUTE_REQUEST_ORIGIN = "https://extension.invalid";
 
 /** Every extension route lives under this prefix (`ctx.http.route` adds `/plugins/<name>`). */
 export const PLUGIN_PREFIX = "/plugins/";
+/** The one Fastify route every extension request is dispatched through. */
+export const PLUGIN_DISPATCH_ROUTE = "/plugins/*";
+
+/** The limits of one streamed response or socket (`RouteAccessResolver.streamLimits`). */
+export interface StreamLimits {
+  /** Its slot: route and caller. */
+  key: string;
+  concurrent: number;
+  streamSeconds: number;
+  /** A socket's largest message and messages per second, each way. */
+  messageBytes: number;
+  messagesPerSecond: number;
+}
 
 /**
  * Resolves the caller of an extension route from its declared access (`PluginRouteAccess`), run
@@ -32,6 +55,11 @@ export const PLUGIN_PREFIX = "/plugins/";
  * `reply` only takes headers (a 429's `retry-after`).
  */
 export interface RouteAccessResolver {
+  /**
+   * The limits of a streamed response or socket for a verified caller (plan task 3.2b): its slot
+   * key and concurrency (per replica), and its longest life. Absent: streams are unbounded (tests).
+   */
+  streamLimits?(route: Route, caller: RouteCaller, ip: string): StreamLimits;
   resolve(
     route: Route,
     req: FastifyRequest,
@@ -140,6 +168,8 @@ export async function registerPluginDispatch(
    * routes no longer served when an extension's routes change).
    */
   const inFlight = new Map<AbortController, Flight>();
+  /** Open streamed responses per route and caller on this replica (plan task 3.2b). */
+  const slots = new RouteSlots();
   let stopping = false;
   // the route table, cached per route source revision (rebuilt when an extension is revoked / replaced)
   let cached:
@@ -162,8 +192,65 @@ export async function registerPluginDispatch(
   /** What `onRequest` established for a request the handler stage may serve. */
   const resolved = new WeakMap<
     FastifyRequest,
-    { route: Route; caller: RouteCaller; params: Record<string, string> }
+    {
+      route: Route;
+      caller: RouteCaller;
+      params: Record<string, string>;
+      /** A WebSocket upgrade's validated input and slot, taken before the upgrade. */
+      upgrade?: { input: RouteInput; held: Held | undefined };
+    }
   >();
+
+  /**
+   * Takes a slot of the route and caller on this replica for a stream or socket: "full" over the
+   * limit, undefined without limits (tests). Its life is the shorter of the route's longest life
+   * and an embed token's expiry.
+   */
+  const hold = (route: Route, caller: RouteCaller, ip: string): Held | "full" | undefined => {
+    const limits = access.streamLimits?.(route, caller, ip);
+    if (!limits) return undefined;
+    const release = slots.acquire(limits.key, limits.concurrent);
+    if (!release) return "full";
+    const expiry = "exp" in caller && typeof caller.exp === "number" ? caller.exp * 1000 : Infinity;
+    const lifeMs = Math.max(0, Math.min(limits.streamSeconds * 1000, expiry - Date.now()));
+    return { release, lifeMs, limits };
+  };
+  const tooManyStreams = (reply: FastifyReply, route: Route) => {
+    recordRouteRejection(route.plugin, routeKey(route.declaration), "concurrency");
+    return reply
+      .code(429)
+      .send(errorBody("rate_limited", "Too many open streams on this route; try again later"));
+  };
+  /** Runs `fn` after `ms`; an unbounded life sets no timer (setTimeout treats Infinity as 1). */
+  const deadline = (ms: number, fn: () => void) =>
+    Number.isFinite(ms) ? setTimeout(fn, ms) : undefined;
+
+  /** The org scope of everything a handler runs (RLS spec §5.1). */
+  const bindCaller = (caller: RouteCaller) => {
+    // its caller's org, platform for a super admin's embed, none for a public route until the
+    // extension acts for an org
+    if ("orgId" in caller && caller.orgId) bindRequestScope({ kind: "org", orgId: caller.orgId });
+    else if (caller.access === "embed" && caller.scope === "platform") {
+      bindRequestScope({ kind: "platform", reason: "super admin embed route" });
+    }
+  };
+
+  /** The validated input of a request (an `ApiError` on a validation failure). */
+  const inputOf = (req: FastifyRequest, route: Route, params: Record<string, string>) => {
+    const search = req.url.includes("?") ? req.url.slice(req.url.indexOf("?")) : "";
+    // the org mount's `:orgId` is the kernel's, not the route's: handlers trust `caller.orgId`
+    const { orgId: _mount, ...own } = params;
+    const routeParams = route.access === "member" || route.access === "admin" ? own : params;
+    const body = Buffer.isBuffer(req.body) ? req.body : undefined;
+    return routeInput(
+      routeKey(route.declaration),
+      route.declaration,
+      req.method,
+      routeParams,
+      search,
+      body,
+    );
+  };
 
   const unavailable = async (reply: FastifyReply, plugin: string, fallback: string) => {
     const isolation = await getTable()
@@ -198,6 +285,27 @@ export async function registerPluginDispatch(
     if (!match || catchesOrgMount(match.route, decoded)) {
       return reply.code(404).send(errorBody("not_found", `Route ${req.method} ${path} not found`));
     }
+    // a `websocket` route takes only WebSocket upgrades, and only it takes them
+    const upgrade = isWebSocketUpgrade(req);
+    if (upgrade && stopping) {
+      return reply
+        .code(503)
+        .send(errorBody("extension.unavailable", "This replica is shutting down; reconnect"));
+    }
+    if (upgrade !== (match.route.declaration.response === "websocket")) {
+      return upgrade
+        ? reply
+            .code(404)
+            .send(errorBody("not_found", "This path does not accept a protocol upgrade"))
+        : reply
+            .code(426)
+            .send(
+              errorBody(
+                "extension.upgrade_required",
+                `Route ${req.method} ${path} takes only WebSocket upgrades`,
+              ),
+            );
+    }
     let caller: RouteCaller;
     try {
       caller = await access.resolve(match.route, req, reply, match.params);
@@ -208,7 +316,41 @@ export async function registerPluginDispatch(
       log.error("plugin route access failed", { method: req.method, path: redactPath(path), err });
       return reply.code(500).send(errorBody("internal", "Internal error"));
     }
-    resolved.set(req, { route: match.route, caller, params: match.params });
+    if (!upgrade) {
+      resolved.set(req, { route: match.route, caller, params: match.params });
+      return;
+    }
+    // a WebSocket upgrade: everything a client can be refused for is answered over HTTP, before
+    // the upgrade (bound, valid input, a free slot)
+    if (!match.route.socket) {
+      return reply
+        .code(501)
+        .send(
+          errorBody(
+            "extension.route_unbound",
+            `Route ${req.method} ${path} is declared but not served by the extension`,
+          ),
+        );
+    }
+    let input: RouteInput;
+    try {
+      input = inputOf(req, match.route, match.params);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        return reply.code(err.status).send(errorBody(err.code, err.message));
+      }
+      throw err;
+    }
+    const held = hold(match.route, caller, req.ip);
+    if (held === "full") return tooManyStreams(reply, match.route);
+    // released when the socket closes, also when the upgrade never completes
+    if (held) req.raw.socket?.once("close", held.release);
+    resolved.set(req, {
+      route: match.route,
+      caller,
+      params: match.params,
+      upgrade: { input, held },
+    });
   };
 
   const handler = async (req: FastifyRequest, reply: FastifyReply) => {
@@ -221,17 +363,12 @@ export async function registerPluginDispatch(
     if (!servesNow(route)) {
       return unavailable(reply, route.plugin, `Route ${req.method} ${path} is not available now`);
     }
-    // the org scope of everything the handler runs (RLS spec §5.1): its caller's org, platform
-    // for a super admin's embed, none for a public route until the extension acts for an org
-    if ("orgId" in caller && caller.orgId) bindRequestScope({ kind: "org", orgId: caller.orgId });
-    else if (caller.access === "embed" && caller.scope === "platform") {
-      bindRequestScope({ kind: "platform", reason: "super admin embed route" });
-    }
+    bindCaller(caller);
     // Abort `req.signal` only when the connection closes before the response is written (the
     // client disconnected): long-lived handlers (SSE) unsubscribe on it. A close after a finished
     // response does not abort (writableFinished is true).
     const ac = new AbortController();
-    const flight: Flight = { route, withdrawn: false, res: reply.raw };
+    const flight: Flight = { route, withdrawn: false, end: () => reply.raw.destroy() };
     inFlight.set(ac, flight);
     if (stopping) ac.abort();
     reply.raw.once("close", () => {
@@ -249,15 +386,25 @@ export async function registerPluginDispatch(
           ),
         );
     }
-    const key = routeKey(route.declaration);
-    const body = Buffer.isBuffer(req.body) ? req.body : undefined;
+    // A streamed response holds a slot of its route and caller on this replica while it is open,
+    // and ends at its longest life (or an embed token's expiry), whatever the handler does
+    if (route.declaration.response === "stream") {
+      const held = hold(route, caller, req.ip);
+      if (held === "full") return tooManyStreams(reply, route);
+      if (held) {
+        const timer = deadline(held.lifeMs, () => {
+          ac.abort();
+          reply.raw.destroy();
+        });
+        reply.raw.once("close", () => {
+          clearTimeout(timer);
+          held.release();
+        });
+      }
+    }
     let input: RouteInput;
     try {
-      const search = req.url.includes("?") ? req.url.slice(req.url.indexOf("?")) : "";
-      // the org mount's `:orgId` is the kernel's, not the route's: handlers trust `caller.orgId`
-      const { orgId: _mount, ...own } = params;
-      const routeParams = route.access === "member" || route.access === "admin" ? own : params;
-      input = routeInput(key, route.declaration, req.method, routeParams, search, body);
+      input = inputOf(req, route, params);
     } catch (err) {
       if (err instanceof ApiError) {
         return reply.code(err.status).send(errorBody(err.code, err.message));
@@ -323,6 +470,63 @@ export async function registerPluginDispatch(
     return reply.send(Readable.fromWeb(out.body as NodeReadableStream<Uint8Array>));
   };
 
+  /** An accepted WebSocket upgrade of a `websocket` route (`onRequest` resolved it). */
+  const socketHandler = async (ws: WebSocket, req: FastifyRequest) => {
+    const entry = resolved.get(req);
+    const bound = entry?.route.socket;
+    if (!entry?.upgrade || !bound) {
+      ws.close(ROUTE_SOCKET_CLOSE.internal, "internal error");
+      return;
+    }
+    const { route, caller, upgrade } = entry;
+    const { held, input } = upgrade;
+    const { socket, end } = createRouteSocket(
+      ws,
+      held?.limits ?? { messageBytes: HTTP_REQUEST_BYTES_MAX, messagesPerSecond: Infinity },
+    );
+    const ac = new AbortController();
+    const flight: Flight = {
+      route,
+      withdrawn: false,
+      end: () => end(ROUTE_SOCKET_CLOSE.policy, "route no longer served"),
+    };
+    inFlight.set(ac, flight);
+    // shutdown is 1001; a route no longer served (revoked, replaced, withdrawn) is 1008
+    ac.signal.addEventListener("abort", () =>
+      stopping
+        ? end(ROUTE_SOCKET_CLOSE.goingAway, "going away")
+        : end(ROUTE_SOCKET_CLOSE.policy, "route no longer served"),
+    );
+    const timer = deadline(held?.lifeMs ?? Infinity, () =>
+      end(ROUTE_SOCKET_CLOSE.goingAway, "stream life over"),
+    );
+    socket.signal.addEventListener("abort", () => {
+      inFlight.delete(ac);
+      clearTimeout(timer);
+      held?.release();
+    });
+    // the route stopped being served during the upgrade, or the kernel is stopping
+    if (stopping || !servesNow(route)) {
+      ac.abort();
+      return;
+    }
+    bindCaller(caller);
+    const path = req.url.split("?")[0] as string;
+    let webReq: Request;
+    try {
+      webReq = toWebRequest(req, route, socket.signal);
+    } catch {
+      end(ROUTE_SOCKET_CLOSE.policy, "malformed request");
+      return;
+    }
+    try {
+      await bound(socket, webReq, caller, input);
+    } catch (err) {
+      log.error("plugin socket handler failed", { path: redactPath(path), err });
+      end(ROUTE_SOCKET_CLOSE.internal, "handler failed");
+    }
+  };
+
   await fastify.register(async (scope) => {
     scope.removeAllContentTypeParsers();
     scope.addContentTypeParser("*", { parseAs: "buffer" }, (_req, body, done) => done(null, body));
@@ -336,7 +540,14 @@ export async function registerPluginDispatch(
     });
     // the gate, the match and the access check run before the body is read
     scope.addHook("onRequest", authorize);
-    scope.all(`${PLUGIN_PREFIX}*`, handler);
+    // GET also takes WebSocket upgrades (the parent is the server's WebSocket scope); HEAD comes
+    // with GET
+    scope.route({
+      method: scope.supportedMethods.filter((m) => m !== "GET" && m !== "HEAD"),
+      url: PLUGIN_DISPATCH_ROUTE,
+      handler,
+    });
+    scope.route({ method: "GET", url: PLUGIN_DISPATCH_ROUTE, handler, wsHandler: socketHandler });
   });
   return {
     abortAll() {
@@ -347,21 +558,33 @@ export async function registerPluginDispatch(
       for (const [ac, f] of [...inFlight]) {
         if (f.route.plugin !== plugin || servesNow(f.route)) continue;
         ac.abort();
-        if (change !== "registrations") continue;
-        // a withdrawn route (the instance stays): the request ends here, its connection closed
-        // even if the handler ignores the signal, and a late result is not passed on
+        // a revoked or replaced instance: a unary request ends with its handler, but a stream or
+        // socket is ended now, whatever its handler does with the signal (#1852 L5)
+        const response = f.route.declaration.response;
+        if (change !== "registrations" && response !== "stream" && response !== "websocket") {
+          continue;
+        }
+        // the request ends here, its connection closed even if the handler ignores the signal,
+        // and a late result is not passed on
         f.withdrawn = true;
-        f.res.destroy();
+        f.end();
       }
     },
   };
 }
 
+/** A slot a stream or socket holds while open, its longest life and its limits. */
+interface Held {
+  release(): void;
+  lifeMs: number;
+  limits: StreamLimits;
+}
+
 /** An in-progress extension request as the dispatcher tracks it. */
 interface Flight {
   route: Route;
-  /** The raw response (destroyed when its route is withdrawn). */
-  res: ServerResponse;
+  /** Ends it at once when its route is withdrawn (destroys the response, closes the socket). */
+  end(): void;
   /** Its route was withdrawn (`refresh` with `registrations`): a late result is not passed on. */
   withdrawn: boolean;
 }

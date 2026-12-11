@@ -1,5 +1,5 @@
-import websocket, { type WebSocket } from "@fastify/websocket";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { WebSocket } from "ws";
 import {
   DEVICE_STREAM_HOP_ROUTE,
   DEVICE_STREAM_ROUTE,
@@ -7,6 +7,7 @@ import {
   registerDeviceStreamRoutes,
 } from "../device-access/viewer-routes.js";
 import { errorBody } from "../errors.js";
+import { UpgradeServer, upgradeHandler } from "../http/upgrades.js";
 import type { DialInAdmission } from "./gateway.js";
 
 /** The device connection route (environments spec §13.4). */
@@ -39,35 +40,11 @@ export interface DeviceRoutesOptions {
 }
 
 /** The routes of the gateway role that accept a WebSocket upgrade. */
-const UPGRADE_ROUTES: ReadonlySet<string> = new Set([
+export const DEVICE_UPGRADE_ROUTES: ReadonlySet<string> = new Set([
   DEVICE_CONNECT_ROUTE,
   DEVICE_STREAM_ROUTE,
   DEVICE_STREAM_HOP_ROUTE,
 ]);
-
-/** The comma-separated tokens of a header, lowercased. */
-function tokens(v: string | string[] | undefined): string[] {
-  return [v ?? []]
-    .flat()
-    .flatMap((x) => x.split(","))
-    .map((t) => t.trim().toLowerCase());
-}
-
-/**
- * A WebSocket upgrade: `Upgrade` lists `websocket` and `Connection` lists `upgrade` (both
- * case-insensitive). Other upgrades (`h2c`, …) are ordinary requests here.
- */
-export function isWebSocketUpgrade(req: FastifyRequest): boolean {
-  return viaUpgrade(req) && tokens(req.headers.upgrade).includes("websocket");
-}
-
-/**
- * A request Node handed to the server's `upgrade` listeners (`Connection: upgrade` and an
- * `Upgrade` header, any protocol): its socket belongs to no HTTP connection any more.
- */
-function viaUpgrade(req: FastifyRequest): boolean {
-  return req.headers.upgrade !== undefined && tokens(req.headers.connection).includes("upgrade");
-}
 
 /** The `Bearer` credential of the request, or "". */
 function bearer(req: FastifyRequest): string {
@@ -103,101 +80,85 @@ export function protocolMismatchMessage(plugin: string, expected: string, spoken
 
 /**
  * Registers `GET /device/connect` (the gateway role only), and with `opts.streams` the device
- * stream viewer routes (`device-access/viewer-routes.ts`), in its own encapsulated scope with
- * `@fastify/websocket`: a raw Fastify route outside Nest, so neither the API's `AuthGuard` nor its
- * CSRF check applies. Before the upgrade the route checks the machine credential (401
- * `device.credential_invalid`), then the device's provider: switched off (in the org or on the
- * deployment) is upgraded and closed at once with 4004 (`DEVICE_CLOSE.providerOff`), not loaded
- * or not a dial-in provider is 403 `device.provider_unavailable`; then the protocol header, which must
- * equal the provider's `permissions.dialIn.protocol` (426 `device.program_outdated`, naming the
- * provider's protocol).
- * Must be called before Nest `app.init()`, on the root instance.
- *
- * `@fastify/websocket` sends every upgrade request of the server through the Fastify router; the
- * root hooks below keep that from reaching any other route: a WebSocket upgrade to a path not in
- * {@link UPGRADE_ROUTES}
- * is answered 404 and its socket closed once answered (Node would have dropped it without a
- * listener). Other upgrades (`h2c`) reach their route as ordinary requests; their socket, which
- * no HTTP connection owns any more, is closed once answered as well (the upgrade is declined).
+ * stream viewer routes (`device-access/viewer-routes.ts`), in `scope`, outside the extension
+ * routes' WebSocket scope: they upgrade on a `ws` server of their own whose `maxPayload` is
+ * `opts.maxFrameBytes` (a larger frame closes the socket with 1009 before it is buffered), and
+ * the root hooks of `http/upgrades.ts` refuse upgrades to any route outside
+ * {@link DEVICE_UPGRADE_ROUTES} and the extension routes. Raw Fastify routes outside Nest, so
+ * neither the API's `AuthGuard` nor its CSRF check applies. Before the upgrade the route checks
+ * the machine credential (401 `device.credential_invalid`), then the device's provider: switched
+ * off (in the org or on the deployment) is upgraded and closed at once with 4004
+ * (`DEVICE_CLOSE.providerOff`), not loaded or not a dial-in provider is 403
+ * `device.provider_unavailable`; then the protocol header, which must equal the provider's
+ * `permissions.dialIn.protocol` (426 `device.program_outdated`, naming the provider's protocol).
+ * The gateway also bounds each frame by the negotiated capacity itself.
  */
 export async function registerDeviceConnectRoute(
-  fastify: FastifyInstance,
+  scope: FastifyInstance,
   opts: DeviceRoutesOptions,
 ): Promise<void> {
-  fastify.addHook("onRequest", async (req, reply) => {
-    if (!isWebSocketUpgrade(req) || UPGRADE_ROUTES.has(req.routeOptions.url ?? "")) return;
-    return reply
-      .code(404)
-      .send(errorBody("not_found", "This path does not accept a protocol upgrade"));
-  });
-  fastify.addHook("onResponse", async (req) => {
-    if (viaUpgrade(req)) req.raw.socket?.destroy();
-  });
-  await fastify.register(async (scope) => {
-    await scope.register(websocket, { options: { maxPayload: opts.maxFrameBytes } });
-    const admitted = new WeakMap<FastifyRequest, { credential: string; protocol: string }>();
-    scope.get(
-      DEVICE_CONNECT_ROUTE,
-      {
-        websocket: true,
-        preValidation: async (req, reply) => {
-          const cred = bearer(req);
-          const admission = cred === "" ? null : await opts.gateway.admit(cred);
-          if (admission === null) {
-            return reply
-              .code(401)
-              .send(
-                errorBody(
-                  "device.credential_invalid",
-                  "The machine credential is unknown or revoked. Run capybara-device logout, then capybara-device login.",
-                ),
-              );
-          }
-          // switched off (in the org or on the deployment): the upgrade goes ahead and the
-          // gateway closes the socket with the terminal 4004 (DialInGateway.accept), so the
-          // program stops its host services instead of retrying as after a network drop
-          if ("unavailable" in admission && admission.unavailable === "off") {
-            const spoken = req.headers[DEVICE_PROTOCOL_HEADER];
-            admitted.set(req, {
-              credential: cred,
-              protocol: typeof spoken === "string" ? spoken : "",
-            });
-            return;
-          }
-          if ("unavailable" in admission) {
-            return reply
-              .code(403)
-              .send(
-                errorBody(
-                  "device.provider_unavailable",
-                  "The provider serving this device cannot accept machine connections now; ask the platform's super admin to check it.",
-                ),
-              );
-          }
-          const { serving } = admission;
+  const admitted = new WeakMap<FastifyRequest, { credential: string; protocol: string }>();
+  const server = new UpgradeServer(scope, opts.maxFrameBytes);
+  scope.get(
+    DEVICE_CONNECT_ROUTE,
+    {
+      preValidation: async (req, reply) => {
+        const cred = bearer(req);
+        const admission = cred === "" ? null : await opts.gateway.admit(cred);
+        if (admission === null) {
+          return reply
+            .code(401)
+            .send(
+              errorBody(
+                "device.credential_invalid",
+                "The machine credential is unknown or revoked. Run capybara-device logout, then capybara-device login.",
+              ),
+            );
+        }
+        // switched off (in the org or on the deployment): the upgrade goes ahead and the
+        // gateway closes the socket with the terminal 4004 (DialInGateway.accept), so the
+        // program stops its host services instead of retrying as after a network drop
+        if ("unavailable" in admission && admission.unavailable === "off") {
           const spoken = req.headers[DEVICE_PROTOCOL_HEADER];
-          if (spoken !== serving.protocol) {
-            return reply
-              .code(426)
-              .send(
-                errorBody(
-                  "device.program_outdated",
-                  protocolMismatchMessage(serving.plugin, serving.protocol, spoken),
-                ),
-              );
-          }
-          admitted.set(req, { credential: cred, protocol: serving.protocol });
-        },
-      },
-      (socket, req) => {
-        const a = admitted.get(req);
-        if (a === undefined) {
-          socket.close(4400, "not authenticated");
+          admitted.set(req, {
+            credential: cred,
+            protocol: typeof spoken === "string" ? spoken : "",
+          });
           return;
         }
-        void opts.gateway.accept(socket, a.credential, a.protocol, req.socket.localPort);
+        if ("unavailable" in admission) {
+          return reply
+            .code(403)
+            .send(
+              errorBody(
+                "device.provider_unavailable",
+                "The provider serving this device cannot accept machine connections now; ask the platform's super admin to check it.",
+              ),
+            );
+        }
+        const { serving } = admission;
+        const spoken = req.headers[DEVICE_PROTOCOL_HEADER];
+        if (spoken !== serving.protocol) {
+          return reply
+            .code(426)
+            .send(
+              errorBody(
+                "device.program_outdated",
+                protocolMismatchMessage(serving.plugin, serving.protocol, spoken),
+              ),
+            );
+        }
+        admitted.set(req, { credential: cred, protocol: serving.protocol });
       },
-    );
-    if (opts.streams) await registerDeviceStreamRoutes(scope, opts.streams);
-  });
+    },
+    upgradeHandler(server, (socket, req) => {
+      const a = admitted.get(req);
+      if (a === undefined) {
+        socket.close(4400, "not authenticated");
+        return;
+      }
+      void opts.gateway.accept(socket, a.credential, a.protocol, req.socket.localPort);
+    }),
+  );
+  if (opts.streams) await registerDeviceStreamRoutes(scope, opts.streams, server);
 }

@@ -28,8 +28,9 @@ import {
   WsEnd,
 } from "../../src/device-access/viewer.js";
 import { viewerThrottleOn } from "../../src/device-access/viewer-routes.js";
-import { registerDeviceConnectRoute } from "../../src/dial-in/routes.js";
+import { DEVICE_UPGRADE_ROUTES, registerDeviceConnectRoute } from "../../src/dial-in/routes.js";
 import { redactPath } from "../../src/http/error.filter.js";
+import { registerWebSocketScope } from "../../src/http/upgrades.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
@@ -630,6 +631,12 @@ describe("device stream viewer", () => {
         await onTaken?.();
         socket.close(4401, "invalid ticket");
       });
+      // as the app wires them: the upgrade scope first, the device routes outside it
+      await registerWebSocketScope(
+        app,
+        { maxPayload: 1024 * 1024, accepts: (url) => DEVICE_UPGRADE_ROUTES.has(url) },
+        async () => {},
+      );
       await registerDeviceConnectRoute(app, {
         gateway: { admit: async () => null, accept: async () => {} },
         maxFrameBytes: 1024 * 1024,

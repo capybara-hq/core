@@ -123,7 +123,19 @@ export type RpcHandler = (
 
 type RpcCloseCause = "transport" | "supervisor" | "grace" | "protocol" | "pressure";
 
+/**
+ * A peer's part in call leases (plan task 3.2b; a general capability, reused by 3.2e and 4.2a):
+ * `grant` may lease its outgoing calls beyond the unary ceiling and renews them (the kernel);
+ * `accept` honours the renewals of its incoming calls (the child). Without it, a lease is refused
+ * and a renewal is a protocol error, so a child can never extend anything.
+ */
+export type RpcLeaseRole = "grant" | "accept";
+
+/** The longest lease a granting peer gives, whatever a caller asks. */
+export const MAX_RPC_LEASE_MS = 24 * 60 * 60 * 1000;
+
 export interface IsolatedRpcOptions {
+  lease?: RpcLeaseRole;
   limits?: Partial<RpcLimits>;
   budget?: RpcBudget;
   requestBudget?: RpcBudget;
@@ -138,7 +150,20 @@ export interface IsolatedRpcOptions {
 
 export interface RpcCallOptions {
   signal?: AbortSignal;
+  /** The unary deadline; with `lease`, the length of each term (at most the unary ceiling). */
   timeoutMs?: number;
+  /**
+   * A leased call (granting peers only): it lives in terms of `timeoutMs`, renewed every half term
+   * while neither `signal` nor the peer ends it, and expires at `hardMs` from its start, which
+   * this peer enforces whatever the other does (at most {@link MAX_RPC_LEASE_MS}).
+   *
+   * The peer knows nothing of revocation, drain or grant epochs: a leased call ends early only
+   * through `signal`. A caller (3.2b's route invocations, 3.2e, 4.2a) must therefore pass a signal
+   * linked to the grant's signal, its `authoritySignal`, the lane's lifetime and drain, and the
+   * caller's own cancellation, and reserve the call as a stream in lane admission (it holds an
+   * in-flight slot for its whole life), as `IsolatedLanes.invoke` does for `Invocation.lease`.
+   */
+  lease?: { hardMs: number };
   /** Keep the call pending through cancellation until its handler exits or this grace expires. */
   cancelGraceMs?: number;
 }
@@ -157,6 +182,8 @@ export class IsolatedRpcPeer {
   private readonly budget: RpcBudget;
   private readonly outgoing = new Map<number, Pending>();
   private readonly incoming = new Map<number, AbortController>();
+  /** The deadline timer of each incoming request (reset by a renewal under `lease: "accept"`). */
+  private readonly incomingTimers = new Map<number, ReturnType<typeof setTimeout>>();
   private readonly header = Buffer.alloc(HEADER_BYTES);
   private headerLength = 0;
   private frameHeader: ReturnType<typeof readFrameHeader> | undefined;
@@ -200,7 +227,7 @@ export class IsolatedRpcPeer {
   async call(
     method: string,
     payload: unknown,
-    { signal, timeoutMs = this.limits.timeoutMs, cancelGraceMs }: RpcCallOptions = {},
+    { signal, timeoutMs = this.limits.timeoutMs, cancelGraceMs, lease }: RpcCallOptions = {},
   ): Promise<unknown> {
     if (this.failure) throw this.failure;
     if (signal?.aborted) throw new IsolatedRpcError("cancelled");
@@ -209,21 +236,46 @@ export class IsolatedRpcPeer {
       !isId(timeoutMs) ||
       timeoutMs > this.limits.timeoutMs ||
       (cancelGraceMs !== undefined &&
-        (!isId(cancelGraceMs) || cancelGraceMs > this.limits.timeoutMs))
+        (!isId(cancelGraceMs) || cancelGraceMs > this.limits.timeoutMs)) ||
+      (lease !== undefined &&
+        (this.options.lease !== "grant" || !isId(lease.hardMs) || lease.hardMs > MAX_RPC_LEASE_MS))
     ) {
       throw new IsolatedRpcError("invalid");
     }
     if (this.outgoing.size >= this.limits.inFlight) throw new IsolatedRpcError("overloaded");
     const id = ++this.lastSent;
     if (!isId(id)) throw new IsolatedRpcError("overloaded");
+    // a lease's first term never passes its hard limit
+    const term = lease ? Math.min(timeoutMs, lease.hardMs) : timeoutMs;
+    // the monotonic clock: a wall clock change neither lengthens nor shortens a lease
+    const hardAt = lease ? performance.now() + lease.hardMs : undefined;
     return new Promise((resolve, reject) => {
       const onAbort = () => this.cancelOutgoing(id, "cancelled", cancelGraceMs);
-      const timer = setTimeout(() => this.cancelOutgoing(id, "deadline", cancelGraceMs), timeoutMs);
+      const expire = () => this.cancelOutgoing(id, "deadline", cancelGraceMs);
+      let timer = setTimeout(expire, term);
+      let renewal: ReturnType<typeof setTimeout> | undefined;
+      // Renew every half term until the hard limit: each renewal resets both peers' deadline to
+      // the next term (the last one ends exactly at the hard limit), so the call expires there.
+      const renew = (current: number) => {
+        renewal = setTimeout(
+          () => {
+            if (!this.outgoing.has(id) || hardAt === undefined) return;
+            const next = Math.min(term, hardAt - performance.now());
+            if (next < 1) return;
+            clearTimeout(timer);
+            timer = setTimeout(expire, next);
+            this.writeOrClose({ v: VERSION, t: "renew", id, timeoutMs: next });
+            if (next === term) renew(next);
+          },
+          Math.max(1, Math.floor(current / 2)),
+        );
+      };
       const pending: Pending = {
         resolve,
         reject,
         cleanup: () => {
           clearTimeout(timer);
+          clearTimeout(renewal);
           clearTimeout(pending.graceTimer);
           signal?.removeEventListener("abort", onAbort);
         },
@@ -231,7 +283,15 @@ export class IsolatedRpcPeer {
       this.outgoing.set(id, pending);
       signal?.addEventListener("abort", onAbort, { once: true });
       try {
-        this.write({ v: VERSION, t: "request", id, method, payload: payload ?? null, timeoutMs });
+        this.write({
+          v: VERSION,
+          t: "request",
+          id,
+          method,
+          payload: payload ?? null,
+          timeoutMs: term,
+        });
+        if (lease && term < lease.hardMs) renew(term);
       } catch (error) {
         this.takeOutgoing(id)?.reject(safeError(error, "invalid"));
       }
@@ -254,6 +314,8 @@ export class IsolatedRpcPeer {
     this.outgoing.clear();
     for (const ctrl of this.incoming.values()) ctrl.abort(error);
     this.incoming.clear();
+    for (const timer of this.incomingTimers.values()) clearTimeout(timer);
+    this.incomingTimers.clear();
     this.input.destroy();
     this.output.destroy();
     try {
@@ -380,6 +442,21 @@ export class IsolatedRpcPeer {
         if (frame.id > this.lastReceived) throw new IsolatedRpcError("invalid");
         this.incoming.get(frame.id)?.abort(new IsolatedRpcError("cancelled"));
         return;
+      case "renew": {
+        // only a peer that accepts leases honours renewals; any other gets a protocol error
+        if (this.options.lease !== "accept" || frame.id > this.lastReceived) {
+          throw new IsolatedRpcError("invalid");
+        }
+        const ctrl = this.incoming.get(frame.id);
+        // a renewal racing the call's end is harmless
+        if (!ctrl || ctrl.signal.aborted) return;
+        clearTimeout(this.incomingTimers.get(frame.id));
+        this.incomingTimers.set(
+          frame.id,
+          setTimeout(() => ctrl.abort(new IsolatedRpcError("deadline")), frame.timeoutMs),
+        );
+        return;
+      }
       case "reply":
       case "error": {
         if (frame.id > this.lastSent) throw new IsolatedRpcError("invalid");
@@ -394,9 +471,15 @@ export class IsolatedRpcPeer {
 
   private async dispatch(frame: RpcRequest): Promise<void> {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(new IsolatedRpcError("deadline")), frame.timeoutMs);
+    this.incomingTimers.set(
+      frame.id,
+      setTimeout(() => ctrl.abort(new IsolatedRpcError("deadline")), frame.timeoutMs),
+    );
     // Every terminal frame acknowledges that the handler has exited.
-    const clear = () => clearTimeout(timer);
+    const clear = () => {
+      clearTimeout(this.incomingTimers.get(frame.id));
+      this.incomingTimers.delete(frame.id);
+    };
     ctrl.signal.addEventListener("abort", clear, { once: true });
     this.incoming.set(frame.id, ctrl);
     let terminal: RpcFrame;

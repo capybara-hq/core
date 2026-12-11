@@ -115,6 +115,7 @@ describe("the kernel's checks of a child's routes", () => {
   const declared = [
     { method: "GET", path: "/who", access: "public" },
     { method: "GET", path: "/events", access: "public", response: "stream" },
+    { method: "GET", path: "/live", access: "public", response: "websocket" },
   ] as const;
   it("accept a declared unary route bound once", () => {
     expect(
@@ -127,10 +128,25 @@ describe("the kernel's checks of a child's routes", () => {
     ).toHaveLength(1);
   });
 
-  it("refuse an undeclared route, a streamed one and a route bound twice", () => {
+  it("refuse an undeclared route, a streamed one, a socket and a route bound twice", () => {
+    // stream and websocket routes stay refused on the isolated path until its handles land
+    for (const [route, rule] of [
+      ["GET /events", "stream route not isolatable yet"],
+      ["GET /live", "websocket route not isolatable yet"],
+    ]) {
+      const rules: string[] = [];
+      expect(() =>
+        registeredCallbacks(
+          [{ kind: "http.route", id: "http:0", route }],
+          [],
+          { refused: (_descriptor, r) => rules.push(r) },
+          declared,
+        ),
+      ).toThrow();
+      expect(rules).toEqual([rule]);
+    }
     for (const list of [
       [{ kind: "http.route", id: "http:0", route: "GET /other" }],
-      [{ kind: "http.route", id: "http:0", route: "GET /events" }],
       [
         { kind: "http.route", id: "http:0", route: "GET /who" },
         { kind: "http.route", id: "http:1", route: "GET /who" },

@@ -325,8 +325,9 @@ export function registeredCallbacks(
     if (endpoint.kind === "http.route") {
       const declared = routes.find((r) => routeKey(r) === endpoint.route);
       if (!declared) throw refuse(label, "route not in permissions.http");
-      // a streamed response needs credit-framed bodies (plan task 3.2b)
-      if (declared.response === "stream") throw refuse(label, "streamed route not isolatable yet");
+      // a streamed response or a socket needs credit-framed bodies and handles (plan task 3.2b)
+      if (declared.response === "stream" || declared.response === "websocket")
+        throw refuse(label, `${declared.response} route not isolatable yet`);
       if (boundRoutes.has(endpoint.route)) throw refuse(label, "route bound twice");
       boundRoutes.add(endpoint.route);
     }

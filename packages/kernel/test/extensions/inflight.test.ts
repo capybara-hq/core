@@ -271,8 +271,14 @@ describe("内核侧消费方实时向注册表取", () => {
       expect(res.status).toBe(200);
       const reader = (res.body as ReadableStream<Uint8Array>).getReader();
       await reader.read();
+      // the kernel cuts the stream of a replaced or revoked instance (#1852 L5): it ends, or the
+      // connection is closed under it
       const ended = (async () => {
-        for (;;) if ((await reader.read()).done) return true;
+        try {
+          for (;;) if ((await reader.read()).done) return true;
+        } catch {
+          return true;
+        }
       })();
       // 包一层：async 函数直接返回 Promise 会被展开（open 就会一直等到流结束）
       return { ended };

@@ -674,6 +674,19 @@ otherwise.
   `next start` forward no `X-Forwarded-For` at all, so the kernel sees every client as `web`'s address
   and all clients share one login rate limit. If `api` is also reachable another way, use a list of
   trusted proxy addresses instead of a hop count, e.g. `CAPYBARA_HTTP__TRUST_PROXY='["10.0.0.0/8"]'`.
+  Extension routes count public callers by this same address, so a wrong `trustProxy` either
+  gives every client one shared quota (too few hops trusted) or lets a client pick its own address
+  with a forged `X-Forwarded-For` (an untrusted hop trusted).
+- **Extension route limits** (`extensionHost.routes`, platform-only and hot). Requests per minute
+  per route and caller are counted in Redis, so they hold across replicas. Open streams and
+  WebSockets are counted **per replica**: with `publicConcurrent: 4` and three `api` replicas, one
+  client may hold up to 12 open streams on a route. Lowering a limit does not cut open
+  connections; new ones count against the new value. A stream or socket ends at
+  `publicStreamSeconds` / `accountStreamSeconds` (or an embed token's expiry). When Redis is down
+  the request limits fail open, except isolated routes reached without an account, which answer
+  503. Refusals are counted in `capybara.extension.route.rejections`. WebSocket routes share the
+  server's one upgrade listener with the gateway role's device routes; a proxy in front of `api`
+  must pass `Upgrade` for `/plugins/` as it does for `/device/`.
 
 ### Disposing of irrecoverable usage reports
 

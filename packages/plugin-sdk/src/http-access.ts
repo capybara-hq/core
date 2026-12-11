@@ -20,8 +20,11 @@ export type HttpMethod = (typeof HTTP_METHODS)[number];
 /** How the kernel reads a request body: parsed `json` (the default with `schema.body`) or `raw` bytes. */
 export const HTTP_BODY_MODES = ["json", "raw"] as const;
 export type HttpBodyMode = (typeof HTTP_BODY_MODES)[number];
-/** `unary`: one bounded response; `stream`: a streamed body (SSE, chunked), in-process only for now. */
-export const HTTP_RESPONSE_MODES = ["unary", "stream"] as const;
+/**
+ * `unary`: one bounded response; `stream`: a streamed body (SSE, chunked); `websocket`: a GET that
+ * upgrades to a kernel-owned WebSocket (the handler gets a {@link RouteSocket}).
+ */
+export const HTTP_RESPONSE_MODES = ["unary", "stream", "websocket"] as const;
 export type HttpResponseMode = (typeof HTTP_RESPONSE_MODES)[number];
 
 /** The largest request body a route may accept (and the default). */
@@ -96,9 +99,25 @@ export interface HttpPermission {
   body?: HttpBodyMode;
   /** Request headers forwarded beyond {@link HTTP_DEFAULT_REQUEST_HEADERS}; never a privileged one. */
   headers?: string[];
-  /** Lower only: at most {@link HTTP_REQUEST_BYTES_MAX} / {@link HTTP_RESPONSE_BYTES_MAX}. */
-  limits?: { requestBytes?: number; responseBytes?: number };
-  /** `unary` (default) or `stream`. */
+  /**
+   * Lower only. Bytes: at most {@link HTTP_REQUEST_BYTES_MAX} / {@link HTTP_RESPONSE_BYTES_MAX}.
+   * The rest (plan task 3.2b) are capped by the deployment's `extensionHost.routes` ceilings (a
+   * higher declared value is logged at load, and the ceiling applies): `perMinute` (requests or
+   * upgrades per caller
+   * per route), `concurrent` (open streams or sockets per caller per route, per replica),
+   * `streamSeconds` (a stream's or socket's longest life), `messageBytes` and
+   * `messagesPerSecond` (WebSocket).
+   */
+  limits?: {
+    requestBytes?: number;
+    responseBytes?: number;
+    perMinute?: number;
+    concurrent?: number;
+    streamSeconds?: number;
+    messageBytes?: number;
+    messagesPerSecond?: number;
+  };
+  /** `unary` (default), `stream` or `websocket` (GET only). */
   response?: HttpResponseMode;
 }
 
@@ -127,6 +146,47 @@ export type RouteHandler = (
   caller: RouteCaller,
   input: RouteInput,
 ) => Promise<Response>;
+
+/** A WebSocket message: text, or binary bytes. */
+export type RouteSocketMessage = string | Uint8Array;
+
+/**
+ * The socket of a `websocket` route, owned by the kernel. The kernel enforces the route's
+ * `messageBytes` and `messagesPerSecond` both ways, pings the client and closes the socket at its
+ * longest life (`streamSeconds`, or an embed token's expiry), when the route stops being served or
+ * at shutdown. Close codes the kernel sends: 1009 (a message over `messageBytes`), 1008 (over
+ * `messagesPerSecond`, a client that does not read, or the route no longer served: revoked,
+ * replaced or withdrawn), 1001 (life over, shutdown), 1011 (the handler failed).
+ */
+export interface RouteSocket {
+  /** Sends a message; one over the route's `messageBytes` closes the socket (1009) instead. */
+  send(message: RouteSocketMessage): void;
+  /** Closes the socket: `code` 1000 (default) or 3000–4999. */
+  close(code?: number, reason?: string): void;
+  /** Called for each client message, in order. */
+  onMessage(listener: (message: RouteSocketMessage) => void): void;
+  /** Called once when the socket has closed, by either side. */
+  onClose(listener: (code: number, reason: string) => void): void;
+  /** Aborted when the socket closes. */
+  readonly signal: AbortSignal;
+}
+
+/**
+ * The handler of a `websocket` route: called once the kernel accepted the upgrade (the access,
+ * rate and concurrency checks ran before it), with the socket, the Web request, the verified
+ * caller and the validated input. The socket stays open until either side closes it.
+ */
+export type SocketHandler = (
+  socket: RouteSocket,
+  req: Request,
+  caller: RouteCaller,
+  input: RouteInput,
+) => void | Promise<void>;
+
+/** What `ctx.http.registerRouter` binds to a `websocket` route. */
+export interface RouteSocketHandler {
+  websocket: SocketHandler;
+}
 
 const PARAM_SEGMENT = /^:[A-Za-z_][A-Za-z0-9_]*$/;
 const STATIC_SEGMENT = /^[A-Za-z0-9._~-]*$/;
@@ -179,11 +239,25 @@ export function httpRouteProblems(routes: readonly HttpPermission[]): string[] {
       }
     }
     if (route.limits !== undefined) {
-      const { requestBytes, responseBytes, ...rest } = route.limits as Record<string, unknown>;
+      const {
+        requestBytes,
+        responseBytes,
+        perMinute,
+        concurrent,
+        streamSeconds,
+        messageBytes,
+        messagesPerSecond,
+        ...rest
+      } = route.limits as Record<string, unknown>;
       if (Object.keys(rest).length > 0) problems.push(`${label} limits has unknown fields`);
       for (const [name, value, max] of [
         ["requestBytes", requestBytes, HTTP_REQUEST_BYTES_MAX],
         ["responseBytes", responseBytes, HTTP_RESPONSE_BYTES_MAX],
+        ["perMinute", perMinute, 100_000],
+        ["concurrent", concurrent, 1_000],
+        ["streamSeconds", streamSeconds, 86_400],
+        ["messageBytes", messageBytes, HTTP_REQUEST_BYTES_MAX],
+        ["messagesPerSecond", messagesPerSecond, 1_000],
       ] as const) {
         if (
           value !== undefined &&
@@ -200,7 +274,10 @@ export function httpRouteProblems(routes: readonly HttpPermission[]): string[] {
       route.response !== undefined &&
       !(HTTP_RESPONSE_MODES as readonly string[]).includes(route.response)
     ) {
-      problems.push(`${label} response must be unary or stream`);
+      problems.push(`${label} response must be unary, stream or websocket`);
+    }
+    if (route.response === "websocket" && route.method !== "GET") {
+      problems.push(`${label} is a websocket route and must be a GET`);
     }
     if (route.schema !== undefined) {
       const schema = route.schema as Record<string, unknown>;

@@ -51,7 +51,7 @@ import { DialInStreams, isStreamFrame, STREAM_OPEN_TIMEOUT_MS } from "./streams.
 export const DEVICE_CLOSE = {
   /** The kernel is shutting down: reconnect (another gateway replica takes over). */
   shutdown: 1001,
-  /** A frame larger than `devices.dialIn.maxFrameBytes` (sent by `ws` itself). */
+  /** A frame larger than `devices.dialIn.maxFrameBytes` (sent by the route, `dial-in/routes.ts`). */
   tooBig: 1009,
   /** The kernel failed (e.g. the database): reconnect. */
   internal: 1011,

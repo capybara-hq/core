@@ -521,6 +521,7 @@
       "package_invalid": "扩展包不合法：",
       "route_unbound": "该扩展声明了这个路由，但没有提供处理。请联系扩展发布者更新扩展。",
       "bad_response": "该扩展返回的响应不被平台转发。请联系扩展发布者修复。",
+      "upgrade_required": "该扩展路由只接受 WebSocket 连接。",
       "no_extension": "该插件不含扩展，部署上没有可安装的扩展。请改为安装到平台目录。",
       "package_too_large": "扩展包超过大小上限。",
       "unavailable": "扩展当前不可用。",
