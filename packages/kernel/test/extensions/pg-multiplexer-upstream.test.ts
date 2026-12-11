@@ -28,6 +28,7 @@ import {
 // unbounded bytes (backpressure, batch caps, the batch timer), get a backend a cancel may still
 // hit, or leave an unsynced pipeline on a pooled backend; borrows queue per org in turn.
 const LOGIN = "extension_alpha";
+const MIB = 1024 * 1024;
 const DB = "capybara";
 const FIRST = "first-dedicated-password";
 const SECOND = "second-dedicated-password";
@@ -75,6 +76,8 @@ beforeEach(async () => {
     }),
     rls: "enforce",
     limits: () => limits,
+    // small lane and multiplexer budgets, so a few connections reach them
+    bufferLimits: { lane: 4 * MIB, multiplexer: 6 * MIB },
     onRefusal: (reason) => refusals.push(reason),
   });
   lane = await mux.openLane(randomUUID());
@@ -117,10 +120,10 @@ interface RawChild {
   send(bytes: Buffer): boolean;
 }
 
-async function rawChild(orgId = "org-a"): Promise<RawChild> {
+async function rawChild(orgId = "org-a", on: PgLaneSocket = lane): Promise<RawChild> {
   const controller = new AbortController();
   leases.push(controller);
-  const socket = createConnection(lane.socket);
+  const socket = createConnection(on.socket);
   raws.push(socket);
   socket.on("error", () => {});
   const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
@@ -145,7 +148,7 @@ async function rawChild(orgId = "org-a"): Promise<RawChild> {
   params.copy(startup, 8);
   socket.write(startup);
   await expect.poll(() => received.some((m) => m.type === "R")).toBe(true);
-  socket.write(frame("p", `${lane.lease({ orgId, signal: controller.signal })}\0`));
+  socket.write(frame("p", `${on.lease({ orgId, signal: controller.signal })}\0`));
   await expect.poll(() => received.some((m) => m.type === "Z")).toBe(true);
   return { socket, received, closed, send: (bytes) => socket.write(bytes) };
 }
@@ -401,4 +404,34 @@ it("serves waiting orgs in turn and refuses past an org's queue cap with an acti
   await Promise.all(waiting);
   // org-c is not starved behind org-b's queue: it comes second
   expect(preparedOrgs().slice(0, 4)).toEqual(["org-a", "org-b", "org-c", "org-b"]);
+});
+
+it("keeps the client input of many connections within the lane and multiplexer budgets, starving none", async () => {
+  limits.backendsPerLogin = 1;
+  const second = await mux.openLane(randomUUID());
+  const children = [
+    ...(await Promise.all([0, 1, 2].map(() => rawChild("org-a")))),
+    ...(await Promise.all([0, 1, 2].map(() => rawChild("org-b", second)))),
+  ];
+  let peak = 0;
+  let sampling = true;
+  const sampler = (async () => {
+    while (sampling) {
+      peak = Math.max(peak, mux.stats().bufferedBytes);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  })();
+  // six 2 MiB statements at once: 12 MiB against a 6 MiB multiplexer budget
+  const statements = children.map((_, i) => `select '${String(i).repeat(2 * MIB)}'`);
+  for (const [i, raw] of children.entries()) raw.send(frame("Q", `${statements[i]}\0`));
+  // every statement reaches the upstream and every child gets its answer
+  for (const raw of children) {
+    await expect.poll(() => raw.received.filter((m) => m.type === "Z").length).toBe(2);
+  }
+  sampling = false;
+  await sampler;
+  expect(fake.queries.filter((sql) => statements.includes(sql))).toHaveLength(6);
+  // the budget plus the one message still being read past it, and a socket chunk
+  expect(peak).toBeLessThanOrEqual(6 * MIB + 2 * MIB + 256 * 1024);
+  await expect.poll(() => mux.stats().bufferedBytes).toBe(0);
 });

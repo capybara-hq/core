@@ -249,7 +249,7 @@ export const CAPACITY_FIELDS = {
     max: 64,
     hot: true,
     description:
-      "PostgreSQL backends each replica keeps for one isolated extension login: its transactions share them (transaction pooling), and a revision draining during an upgrade shares them with its successor; size the login's connection limit to replicas × this value plus the in-process pool and 2",
+      "PostgreSQL backends each replica keeps for one isolated extension login: its transactions share them (transaction pooling), and a revision draining during an upgrade shares them with its successor; size the login's connection limit to replicas × this value plus the in-process pool and 3 (migration, relay, a credential rotation's probe)",
     presets: { dev: 2, standard: 4, large: 8 },
   },
   backendIdleMs: {

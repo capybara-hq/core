@@ -448,6 +448,10 @@ revision's first org lane), a transaction-mode pool in the style of PgBouncer:
   is closed, not pooled. A slot counts as free once its session ended. A transaction held beyond
   the login's statement timeout or idle in transaction beyond its idle timeout is cancelled by the
   multiplexer, which keeps the watchdog outside the child as the isolation design requires.
+- Client input held in the kernel is also bounded per lane (64 MiB) and per multiplexer
+  (256 MiB): past either, every connection of the lane (or the multiplexer) but the one assembling
+  the largest message stops reading until the total drains, so some message always completes and
+  no connection starves the others for longer than the watchdogs allow.
 - What one child connection holds in the kernel is bounded: past 1 MiB or 256 unhandled messages
   its socket pauses (backpressure) until half is handled; an extended-protocol batch past 1024
   messages or 16 MiB before its Sync, a batch not completed by Sync or Flush within the
@@ -462,7 +466,8 @@ revision's first org lane), a transaction-mode pool in the style of PgBouncer:
 Connection budget for the reference large deployment, assuming 8 plugins with database access:
 13 replicas × 8 logins × 8 = 832 backends at the ceiling. Most logins idle to 0 to 2 backends,
 so the steady state is about 150. Set each login's `CONNECTION LIMIT` to
-`replicas × backendsPerLogin + 2` (migration and relay). The deployment's `max_connections` is
+`replicas × backendsPerLogin + 3` (migration, relay and a credential rotation's recovery probe,
+which ends before the new login but may still be counted while its backend exits). The deployment's `max_connections` is
 then sized as the kernel pools (`db.poolMax` 10 per replica at `schema.ts:475`, plus role pools)
 plus that sum. A PgBouncer in front of PostgreSQL stays optional and transparent. Model
 providers and channels usually declare no database access and consume no backends.

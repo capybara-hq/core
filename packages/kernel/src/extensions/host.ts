@@ -2189,8 +2189,10 @@ export class ExtensionHost {
 
   /**
    * Warns once per replica when an extension login's connection limit cannot hold what this
-   * replica alone opens for it: the multiplexer's backends, the in-process pool and the migration
-   * and relay sessions (isolation capacity spec, "PostgreSQL"). The limit has to hold every
+   * replica alone opens for it: the multiplexer's backends, the in-process pool and three more
+   * sessions: the migration, the relay and a credential rotation's recovery probe (it ends before
+   * the multiplexer's new login, but PostgreSQL may still count it while its backend exits;
+   * isolation capacity spec, "PostgreSQL"). The limit has to hold every
    * replica's share: `replicas × backendsPerLogin` plus the rest. A revision draining during an
    * upgrade shares its login's backends with its successor (one budget per login and replica),
    * so an upgrade needs no more than that.
@@ -2199,7 +2201,7 @@ export class ExtensionHost {
     if (this.connectionBudgetWarned) return;
     const { db } = this.config.get();
     const backends = this.capacity().backendsPerLogin;
-    const needed = backends + db.extensionPoolMax + 2;
+    const needed = backends + db.extensionPoolMax + 3;
     if (needed <= db.extensionConnectionLimit) return;
     this.connectionBudgetWarned = true;
     this.log.warn(

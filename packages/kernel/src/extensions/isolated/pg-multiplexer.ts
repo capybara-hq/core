@@ -94,6 +94,8 @@ export interface PgMultiplexerOptions {
    * their own per replica.
    */
   budgets?: PgLoginBudgets;
+  /** Tests only: smaller {@link LANE_BUFFER_BYTES} and {@link MULTIPLEXER_BUFFER_BYTES}. */
+  bufferLimits?: { lane: number; multiplexer: number };
   signal?: AbortSignal;
 }
 
@@ -169,6 +171,15 @@ const PENDING_FRAMES = 256;
 /** One extended-protocol batch, up to its Sync or Flush: past either, the connection closes. */
 const MAX_BATCH_MESSAGES = 1024;
 const MAX_BATCH_BYTES = 16 * 1024 * 1024;
+/**
+ * Client input one lane, and one multiplexer, holds in the kernel in all (partial messages,
+ * unhandled messages, open batches). Past either, every connection of the lane (or the
+ * multiplexer) but one stops reading until the total is back under it; the one still reading is
+ * the one assembling the largest message, so some message always completes (pausing a connection
+ * on its own partial message would hold that message forever).
+ */
+const LANE_BUFFER_BYTES = 64 * 1024 * 1024;
+const MULTIPLEXER_BUFFER_BYTES = 256 * 1024 * 1024;
 /** Borrows waiting for a backend of one pool, in all and for one org. */
 const MAX_WAITERS = 128;
 const MAX_ORG_WAITERS = 32;
@@ -455,6 +466,77 @@ export class PgLoginBudgets {
 
 const PROCESS_BUDGETS = new PgLoginBudgets();
 
+/** Terminates a session and resolves once its socket closed (destroyed after {@link CANCEL_MS}). */
+function endSession(socket: Socket): Promise<void> {
+  return new Promise<void>((resolve) => {
+    if (socket.closed) return resolve();
+    const force = setTimeout(() => socket.destroy(), CANCEL_MS);
+    force.unref();
+    socket.once("close", () => {
+      clearTimeout(force);
+      resolve();
+    });
+    socket.end(message("X", Buffer.alloc(0)));
+  });
+}
+
+/**
+ * The client input the lanes of one multiplexer hold in the kernel, against
+ * {@link LANE_BUFFER_BYTES} and {@link MULTIPLEXER_BUFFER_BYTES}.
+ */
+class BufferBudget {
+  total = 0;
+  private readonly paused = new Set<ClientConnection>();
+
+  constructor(
+    private readonly lanes: ReadonlySet<Lane>,
+    private readonly limits: { lane: number; multiplexer: number },
+  ) {}
+
+  /** A connection of `lane` holds `delta` bytes more (or fewer). */
+  change(lane: Lane, delta: number): void {
+    lane.buffered += delta;
+    this.total += delta;
+    if (
+      this.paused.size > 0 ||
+      this.total > this.limits.multiplexer ||
+      lane.buffered > this.limits.lane
+    ) {
+      this.rebalance();
+    }
+  }
+
+  forget(client: ClientConnection): void {
+    this.paused.delete(client);
+  }
+
+  /** Over a budget, only the connection assembling the largest message keeps reading. */
+  private rebalance(): void {
+    const largest = (clients: Iterable<ClientConnection>) => {
+      let found: ClientConnection | undefined;
+      for (const client of clients) {
+        if (!found || client.assembling() > found.assembling()) found = client;
+      }
+      return found;
+    };
+    const over = this.total > this.limits.multiplexer;
+    const leader = over ? largest([...this.lanes].flatMap((lane) => [...lane.clients])) : undefined;
+    for (const lane of this.lanes) {
+      const laneOver = lane.buffered > this.limits.lane;
+      const laneLeader = !over && laneOver ? largest(lane.clients) : undefined;
+      for (const client of lane.clients) {
+        const reads = over ? client === leader : !laneOver || client === laneLeader;
+        if (reads) {
+          if (this.paused.delete(client)) client.resumeFor("budget");
+        } else if (!this.paused.has(client)) {
+          this.paused.add(client);
+          client.pauseFor("budget");
+        }
+      }
+    }
+  }
+}
+
 /** The backends of one login for one multiplexer on this replica. */
 class BackendPool {
   readonly backends = new Set<Backend>();
@@ -661,7 +743,9 @@ class BackendPool {
       const fresh = await options.credential.recover(first, async (candidate, probe) => {
         const tried = await attempt(candidate, probe);
         if (tried.kind === "ready") {
-          tried.socket.end(message("X", Buffer.alloc(0)));
+          // the probe's session ends before the real login starts: both stay in this create's
+          // budget slot, so a rotation needs no connection headroom
+          await endSession(tried.socket);
           return true;
         }
         if (tried.kind === "refused" && tried.code === INVALID_PASSWORD) return false;
@@ -952,6 +1036,8 @@ interface Frame {
 }
 
 /** One client connection of a lane, from its startup to its close. */
+type PauseReason = "pending" | "backend" | "budget";
+
 class ClientConnection {
   readonly fakeKey = Buffer.concat([randomBytes(4), randomBytes(4)]);
   private record: LeaseRecord | undefined;
@@ -968,7 +1054,9 @@ class ClientConnection {
   private pendingBytes = 0;
   private pendingFrames = 0;
   /** Why the socket is paused: it resumes when no reason is left. */
-  private readonly pauses = new Set<"pending" | "backend">();
+  private readonly pauses = new Set<PauseReason>();
+  /** The bytes last reported to the {@link BufferBudget}. */
+  private reported = 0;
   private closed = false;
   private readonly abort = new AbortController();
   private transactionTimer: NodeJS.Timeout | undefined;
@@ -979,6 +1067,7 @@ class ClientConnection {
     private readonly lane: Lane,
     private readonly pool: BackendPool,
     private readonly options: PgMultiplexerOptions,
+    private readonly budget: BufferBudget,
   ) {}
 
   get lease(): LeaseRecord | undefined {
@@ -1101,9 +1190,12 @@ class ClientConnection {
       return;
     }
     // backpressure: a client that writes faster than its messages are handled waits for them
+    // (a partial message is not counted here: pausing on it would hold it unfinished; the lane
+    // and multiplexer budget counts it, and leaves its largest one reading)
     if (this.pendingBytes > PENDING_BYTES || this.pendingFrames > PENDING_FRAMES) {
       this.pause("pending");
     }
+    this.account();
   }
 
   private handled(frame: Frame): void {
@@ -1112,14 +1204,37 @@ class ClientConnection {
     if (this.pendingBytes <= PENDING_BYTES / 2 && this.pendingFrames <= PENDING_FRAMES / 2) {
       this.resume("pending");
     }
+    this.account();
   }
 
-  private pause(reason: "pending" | "backend"): void {
+  /** The partial message this connection is receiving: its bytes so far. */
+  assembling(): number {
+    return this.reader.buffered;
+  }
+
+  pauseFor(reason: "budget"): void {
+    this.pause(reason);
+  }
+
+  resumeFor(reason: "budget"): void {
+    this.resume(reason);
+  }
+
+  /** Reports this connection's buffered bytes to the lane and multiplexer budget. */
+  private account(): void {
+    const now = this.closed ? 0 : this.buffered();
+    const delta = now - this.reported;
+    if (delta === 0) return;
+    this.reported = now;
+    this.budget.change(this.lane, delta);
+  }
+
+  private pause(reason: PauseReason): void {
     this.pauses.add(reason);
     this.socket.pause();
   }
 
-  private resume(reason: "pending" | "backend"): void {
+  private resume(reason: PauseReason): void {
     if (!this.pauses.delete(reason) || this.pauses.size > 0 || this.closed) return;
     this.socket.resume();
   }
@@ -1345,6 +1460,8 @@ class ClientConnection {
     this.endBatch();
     this.record?.clients.delete(this);
     this.lane.clients.delete(this);
+    this.budget.forget(this);
+    this.account();
     this.socket.end();
     this.socket.destroySoon?.();
     setTimeout(() => this.socket.destroy(), CANCEL_MS).unref();
@@ -1356,6 +1473,8 @@ class ClientConnection {
 class Lane {
   readonly leases = new LaneLeases();
   readonly clients = new Set<ClientConnection>();
+  /** Client input its connections hold in the kernel ({@link BufferBudget}). */
+  buffered = 0;
   private closing: Promise<void> | undefined;
 
   constructor(
@@ -1409,6 +1528,10 @@ export async function startPgMultiplexer(options: PgMultiplexerOptions): Promise
   const directory = await realpath(options.directory);
   const pool = new BackendPool(options);
   const lanes = new Set<Lane>();
+  const buffers = new BufferBudget(
+    lanes,
+    options.bufferLimits ?? { lane: LANE_BUFFER_BYTES, multiplexer: MULTIPLEXER_BUFFER_BYTES },
+  );
   let stopping: Promise<void> | undefined;
   const close = () => {
     stopping ??= (async () => {
@@ -1432,7 +1555,7 @@ export async function startPgMultiplexer(options: PgMultiplexerOptions): Promise
         client.destroy();
         return;
       }
-      const connection = new ClientConnection(client, lane, pool, options);
+      const connection = new ClientConnection(client, lane, pool, options, buffers);
       lane.clients.add(connection);
       connection.start();
     });
