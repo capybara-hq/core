@@ -79,6 +79,7 @@ export function invocationUsesConfig(callback: string): boolean {
     callback !== "directory.listMembers" &&
     callback !== "web-search.configured" &&
     callback !== "web-search.search" &&
+    callback !== "web-fetch.configured" &&
     callback !== "counter.configured" &&
     callback !== "identity-source.authorizeUrl" &&
     callback !== "identity-source.callback" &&
@@ -129,6 +130,7 @@ export type ChildCallback =
     }
   | { kind: "directory"; id: "directory"; configured: boolean }
   | { kind: "web-search"; id: "web-search"; configured: boolean }
+  | { kind: "web-fetch"; id: "web-fetch"; configured: boolean }
   | { kind: "file-preview"; id: "file-preview"; previewers: z.infer<typeof previewMetadata>[] }
   | {
       kind: "identity-source";

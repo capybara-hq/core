@@ -74,6 +74,7 @@ const ADMISSION_FLAGS = new Set([
   "pushProviderFixture",
   "httpRoutesFixture",
   "connectorFixture",
+  "webFetchFixture",
 ]);
 const HOSTNAME =
   /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i;
@@ -248,6 +249,7 @@ export function admissionPoints(flags: IsolationTestAdmission | undefined): stri
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
   if (flags?.httpRoutesFixture === true) points.push("permissions.http");
   if (flags?.connectorFixture === true) points.push("connector@1");
+  if (flags?.webFetchFixture === true) points.push("web-fetch@1");
   return points.length > 0 ? points : undefined;
 }
 

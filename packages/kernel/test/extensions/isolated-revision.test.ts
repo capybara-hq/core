@@ -14,8 +14,10 @@ import {
   secret,
   staticManifestOf,
   staticPermissionDeclarations,
+  ToolError,
   type ToolHandler,
   type ToolSpec,
+  type WebFetchProvider,
   type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
 import type { Redis } from "ioredis";
@@ -50,7 +52,7 @@ import type {
 } from "../../src/extensions/isolated/lanes.js";
 import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
-import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
+import { IsolatedRpcError, RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { ExternalIdentities } from "../../src/identity/external.js";
 import { LoginSourcesService } from "../../src/identity/login-sources.js";
 import type { SessionStepUp } from "../../src/identity/session-step-up.js";
@@ -163,8 +165,10 @@ async function fixture(
   let identitySource: IdentitySource | undefined;
   const logs: string[] = [];
   const effective = vi.fn(async () => ({ ok: true as const, config: { token: "config-sek" } }));
+  const draining = new AbortController();
   const ctx = {
     signal: new AbortController().signal,
+    draining: draining.signal,
     log: createLogger("info", { write: (line) => logs.push(line) }),
     ledger: { add: () => {} },
     tools: {
@@ -247,6 +251,8 @@ async function fixture(
     replace: () => {
       current = false;
     },
+    /** The instance begins to be disposed (`ctx.beginDispose`): its drain starts. */
+    drain: () => draining.abort(),
     tool: (meta = call) => handler?.({}, meta),
     registered: () => registered,
     effective,
@@ -1291,6 +1297,150 @@ it("dispatches isolated search with the caller's absolute deadline and suppresse
   } finally {
     await adapter.dispose();
   }
+});
+
+describe("isolated web fetch (3.2e)", () => {
+  const page = "héllo ".repeat(20_000);
+
+  it("leases the fetch in a stream slot, gives the provider the org's config and reads the page from the sink", async () => {
+    transport.register.mockResolvedValue([
+      { kind: "web-fetch", id: "web-fetch", configured: false },
+    ]);
+    transport.invoke.mockImplementationOnce(async (_id, args, scope) => {
+      const codec = scope.codec;
+      if (!codec) throw new Error("Fetch did not have a codec");
+      codec.bindLane({ ...codec.scope, lane: "test-lane" });
+      expect((args as unknown as () => unknown[])()).toEqual([
+        { url: "https://example.test/page", orgId: "org-a", maxChars: 400_000 },
+      ]);
+      // the provider reads its credentials from the org's effective config, like a tool
+      expect(scope.config).toEqual({ token: "fetch-sek" });
+      expect(scope.work).toBe("stream");
+      expect(scope.lease).toEqual({ hardMs: 610_000 });
+      // two phases: the lane start budget before the lane is ready, then the method limit (600 s)
+      // from the ready lane, capped by the caller's deadline, never by the 60 s unary ceiling
+      expect(codec.deadline).toBeLessThanOrEqual(performance.now() + 10_000);
+      codec.laneReady();
+      expect(codec.deadline).toBe(deadline);
+      const bytes = Buffer.from(page, "utf8");
+      for (let at = 0; at < bytes.byteLength; at += 64 * 1024)
+        codec.sink?.write(bytes.subarray(at, at + 64 * 1024));
+      return { finalUrl: "https://example.test/final", chars: [...page].length } as never;
+    });
+    const adapter = await fixture(["worker"]);
+    const signal = new AbortController().signal;
+    const deadline = performance.now() + 300_000;
+    toolCallDeadlines.set(signal, deadline);
+    try {
+      await adapter.setup();
+      const provider = adapter.providers.get("web-fetch@1") as WebFetchProvider;
+      await expect(
+        provider.fetch({
+          url: "https://example.test/page",
+          orgId: "org-a",
+          config: { token: "fetch-sek" },
+          signal,
+        }),
+      ).resolves.toEqual({ finalUrl: "https://example.test/final", markdown: page });
+      expect(transport.invoke).toHaveBeenCalledWith(
+        "web-fetch.fetch",
+        expect.any(Function),
+        expect.objectContaining({ orgId: "org-a", role: "worker" }),
+      );
+    } finally {
+      await adapter.dispose();
+    }
+  });
+
+  it("ends a leased fetch as soon as its revision starts to drain, a unary call only at its own end (L2)", async () => {
+    transport.register.mockResolvedValue([
+      { kind: "web-fetch", id: "web-fetch", configured: true },
+    ]);
+    const original = transport.invoke.getMockImplementation();
+    const started = { fetch: false, configured: false };
+    let finishConfigured: (() => void) | undefined;
+    transport.invoke.mockImplementation(async (id, _args, scope) => {
+      if (id === "web-fetch.configured") {
+        started.configured = true;
+        await new Promise<void>((resolve) => {
+          finishConfigured = resolve;
+        });
+        return true as never;
+      }
+      started.fetch = true;
+      // a slow provider: it answers only when its call is aborted
+      await new Promise<void>((_resolve, reject) =>
+        scope.signal?.addEventListener("abort", () => reject(scope.signal?.reason), {
+          once: true,
+        }),
+      );
+      return undefined as never;
+    });
+    const adapter = await fixture(["api", "worker"]);
+    try {
+      await adapter.setup();
+      const provider = adapter.providers.get("web-fetch@1") as WebFetchProvider;
+      const fetching = provider
+        .fetch({
+          url: "https://example.test/slow",
+          orgId: "org-a",
+          config: {},
+          signal: new AbortController().signal,
+        })
+        .catch((error: unknown) => error);
+      const probing = (
+        provider as unknown as { configured(config: unknown, p: unknown, orgId: string): unknown }
+      ).configured({}, undefined, "org-a");
+      await vi.waitFor(() => expect(started).toEqual({ fetch: true, configured: true }));
+      adapter.drain();
+      expect(await fetching).toBeInstanceOf(Error);
+      // the unary probe keeps the drain's time: it is not cut by the drain's start
+      finishConfigured?.();
+      await expect(probing).resolves.toBe(true);
+    } finally {
+      if (original) transport.invoke.mockImplementation(original);
+      await adapter.dispose();
+    }
+  });
+
+  it.each([
+    { child: "answers unavailable", outcome: () => ({ error: "unavailable" }) },
+    {
+      // the real tier: a provider that does not catch the refused request fails the invocation
+      child: "fails with the broker's refusal",
+      outcome: () => {
+        throw new IsolatedRpcError("refused");
+      },
+    },
+  ])(
+    "reports a fetch past its request bound as an actionable tool error when the child $child",
+    async ({ outcome }) => {
+      transport.register.mockResolvedValue([
+        { kind: "web-fetch", id: "web-fetch", configured: false },
+      ]);
+      transport.invoke.mockImplementationOnce(async (_id, _args, scope) => {
+        const codec = scope.codec;
+        if (!codec) throw new Error("Fetch did not have a codec");
+        for (let hop = 0; hop < 11; hop++) codec.takeNetFetch();
+        return outcome() as never;
+      });
+      const adapter = await fixture(["worker"]);
+      try {
+        await adapter.setup();
+        const provider = adapter.providers.get("web-fetch@1") as WebFetchProvider;
+        const fetching = provider.fetch({
+          url: "https://example.test/loop",
+          orgId: "org-a",
+          config: {},
+          signal: new AbortController().signal,
+        });
+        await expect(fetching).rejects.toBeInstanceOf(ToolError);
+        await expect(fetching).rejects.toThrow(/more than 10 network requests/);
+      } finally {
+        await adapter.dispose();
+      }
+    },
+  );
 });
 
 const authorizeVariants = {

@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "name": "isolation-web-fetch",
+  "version": "0.1.0",
+  "publisher": "Capybara",
+  "description": "Test fixture: a web fetch provider (web-fetch@1) reaching its pages through ctx.net, for the isolated plugin harness"
+}

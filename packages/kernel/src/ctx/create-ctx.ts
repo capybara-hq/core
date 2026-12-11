@@ -647,6 +647,12 @@ export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
    * 撤销第一步：停止取新的队列任务；`deadline`（epoch 毫秒）之后撤销队列 worker 时不再等进行中的任务。
    */
   beginDispose(deadline: number): Promise<void>;
+  /**
+   * Aborted when this instance begins to be disposed (an upgrade, a replacement or an unload
+   * drains it), before the drain. Leased isolated calls follow it (plan task 3.2e): unlike a unary
+   * call they would otherwise outlast the drain by minutes.
+   */
+  readonly draining: AbortSignal;
   /** 等本实例队列 worker 进行中的任务结束，最多等到 `deadline`（epoch 毫秒）。 */
   drainQueues(deadline: number): Promise<"drained" | "timeout">;
   /** 中止 `ctx.signal`（幂等）。 */
@@ -796,6 +802,7 @@ export function createExtensionContext(
   let drainDeadline: number | undefined;
   /** Set once this instance begins to be disposed (an upgrade or unload drains it). */
   let disposing = false;
+  const draining = new AbortController();
   const lock = createLock(deps.locks, name);
   const tag = (fields?: Record<string, unknown>) => ({ ...fields, plugin: name });
   let closing: Promise<void> | undefined;
@@ -2514,9 +2521,11 @@ export function createExtensionContext(
     setupChecks,
     serviceEventHandlers,
     ledger,
+    draining: draining.signal,
     async beginDispose(deadline) {
       drainDeadline = deadline;
       disposing = true;
+      draining.abort();
       await queue.pauseWorkers();
     },
     drainQueues: (deadline) => queue.drainWorkers(deadline),

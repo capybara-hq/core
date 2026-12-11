@@ -295,6 +295,8 @@ const BINARY_BROKER_METHODS: ReadonlySet<string> = new Set([
   // an isolated route's written response and binary socket messages (plan task 3.2b)
   "broker.http.write",
   "broker.http.ws.send",
+  // a codec invocation's result chunks (plan task 3.2e)
+  "broker.codec.write",
 ]);
 const CRASH_HISTORY_MS = 120_000;
 const CLEANUP_RETRY_MS = 250;
@@ -1127,7 +1129,9 @@ export class IsolatedLanes {
     // A codec owns the deadline of its call: before the lane its lane start budget (or, for a codec
     // built without one, its method limit), then the method limit from the ready lane (see below).
     const requestedDeadline = codec ? codec.deadline : scope.deadline;
-    const leased = scope.lease !== undefined && !codec;
+    // a leased invocation: a stream or socket route (3.2b), or a leased codec method (3.2e), whose
+    // codec deadline then bounds the lease (the WebFetch call's own deadline for web-fetch)
+    const leased = scope.lease !== undefined;
     const callCap =
       now +
       (leased ? Math.min(scope.lease?.hardMs ?? 0, MAX_RPC_LEASE_MS) : ISOLATED_CALL_TIMEOUT_MS);
@@ -1211,7 +1215,8 @@ export class IsolatedLanes {
         // prepare, the invocation) is inside the method limit, so no pre-lane time is banked.
         codec.laneReady();
         deadlineAt = Math.min(codec.deadline, callCap);
-        if (codec.deadline > deadlineAt) call.deadline(remainingCallMs(deadlineAt));
+        if (codec.deadline > deadlineAt)
+          call.deadline(leased ? leaseRemainingMs(deadlineAt) : remainingCallMs(deadlineAt));
       }
       const ingressUpdate = lane.prepareIngress(this.limits);
       if (ingressUpdate) await waitForLane(ingressUpdate, callSignal);

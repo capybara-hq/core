@@ -7,7 +7,7 @@ import {
   secret,
   secretReferenceKey,
 } from "@capybara-hq/plugin-sdk";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import {
@@ -130,6 +130,73 @@ it("refuses http calls outside a live HTTP route invocation (#1859 L1)", async (
   exchange.finish();
   await expect(broker("broker.http.read", [], routed, current.signal)).rejects.toMatchObject({
     code: "refused",
+  });
+});
+
+describe("codec invocations (3.2e)", () => {
+  const scope: CodecScope = {
+    invocation: "fetch",
+    lane: "lane",
+    role: "api",
+    mode: "org",
+    revision: "revision",
+    orgId: "org-a",
+  };
+  const codecOf = (options: { sinkBytes?: number; netFetchLimit?: number } = {}) =>
+    new CodecInvocation<unknown, unknown>(scope, {
+      parentDeadline: performance.now() + 60_000,
+      maxTimeoutMs: 60_000,
+      maxReferences: 1,
+      ...options,
+    });
+
+  it("writes result chunks only into a live invocation's sink", async () => {
+    const codec = codecOf({ sinkBytes: 8 });
+    const call = { ...org, codec };
+    await expect(
+      broker("broker.codec.write", [new Uint8Array([104, 105])], call, current.signal),
+    ).resolves.toBeNull();
+    // no sink, a second argument, or past the cap
+    await expect(
+      broker(
+        "broker.codec.write",
+        [new Uint8Array(1)],
+        { ...org, codec: codecOf() },
+        current.signal,
+      ),
+    ).rejects.toMatchObject({ code: "refused" });
+    await expect(
+      broker("broker.codec.write", [new Uint8Array(1), 1], call, current.signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    await expect(
+      broker("broker.codec.write", [new Uint8Array(7)], call, current.signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    // ended
+    codec.close();
+    await expect(
+      broker("broker.codec.write", [new Uint8Array(1)], call, current.signal),
+    ).rejects.toMatchObject({ code: "refused" });
+  });
+
+  it("refuses net.fetch past the invocation's bound and logs closed fields only", async () => {
+    network.mockResolvedValue(true);
+    const codec = codecOf({ netFetchLimit: 2 });
+    const call = { ...org, codec };
+    const fetch = (url: string) =>
+      broker("broker.net.fetch", [url, { method: "GET", headers: [] }], call, current.signal);
+    await fetch("https://example.test/1");
+    await fetch("https://example.test/2");
+    await expect(fetch("https://example.test/private-path-canary")).rejects.toMatchObject({
+      code: "refused",
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(codec.netFetchCount).toEqual({ count: 3, exceeded: true });
+    const warned = logs.find((line) => line.includes("network request bound"));
+    expect(warned).toContain('"hops":3');
+    expect(warned).toContain('"orgId":"org-a"');
+    expect(warned).toContain('"plugin":"isolated-fixture"');
+    expect(warned).not.toContain("example.test");
+    codec.close();
   });
 });
 

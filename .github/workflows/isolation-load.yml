@@ -67,6 +67,8 @@ on:
       - 'packages/testing/fixtures/extensions/isolation-file-preview/**'
       - 'packages/testing/fixtures/extensions/isolation-counter/**'
       - 'packages/testing/fixtures/extensions/isolation-identity/**'
+      - 'packages/testing/fixtures/extensions/isolation-http/**'
+      - 'packages/testing/fixtures/extensions/isolation-web-fetch/**'
       - 'packages/testing/test/isolation-points.container.test.ts'
       - 'packages/plugin-sdk/src/permission-catalog.ts'
       - 'packages/testing/src/replica-runner.ts'

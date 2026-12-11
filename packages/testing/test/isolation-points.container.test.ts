@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, type Server } from "node:https";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDb, ExtensionRegistry, kernelDb } from "@capybara-hq/kernel";
@@ -9,6 +11,7 @@ import type {
   Directory,
   FilePreviewArgs,
   FilePreviewProvider,
+  WebFetchProvider,
   WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
 import { afterAll, describe, expect, it } from "vitest";
@@ -20,11 +23,13 @@ import {
   isolatedCallBudget,
   LANE_COLD_START_BUDGET_MS,
 } from "../../kernel/src/extensions/isolated/cold-start.js";
+import { selfSigned } from "../../kernel/test/net/self-signed.js";
 import { type FakeExtensionName, fakeExtensionDir } from "../src/fixtures.js";
 import {
   executionTierOf,
   expectIsolated,
   type IsolatedTestKernel,
+  type IsolationSeamsInput,
   type IsolationStack,
   type IsolationTestAdmission,
   packPluginArchive,
@@ -79,6 +84,8 @@ async function withIsolatedPoint(
   use: (kernel: IsolatedTestKernel, orgId: string) => Promise<void>,
   /** The test seam's admission flags for the fixture (e.g. `httpRoutesFixture`). */
   flags?: IsolationTestAdmission,
+  /** The test seam's reviewed destinations sent to local fakes, and their CA. */
+  net?: IsolationSeamsInput["net"],
 ): Promise<void> {
   const work = await mkdtemp(join(tmpdir(), `isolation-points-${fixture}-`));
   dirs.push(work);
@@ -88,6 +95,7 @@ async function withIsolatedPoint(
     extensions: [archive.file],
     config: { roles: ["api", "worker"] },
     ...(flags && { admission: { [fixture]: flags } }),
+    ...(net && { net }),
   });
   try {
     await expectIsolated(kernel, fixture);
@@ -418,6 +426,67 @@ describe.skipIf(skip !== null)(
         },
         { httpRoutesFixture: true },
       );
+    });
+
+    it("web-fetch@1 (3.2e, test seam): each hop brokered and bounded, the page through the sink", async () => {
+      const host = "fetch.isolation.test";
+      const { cert, key } = selfSigned([host], ["127.0.0.1"]);
+      const seen: string[] = [];
+      const page = "a".repeat(300_000);
+      const fake: Server = createServer({ cert, key }, (req, res) => {
+        const path = req.url ?? "";
+        seen.push(path);
+        const loop = /^\/loop\/(\d+)$/.exec(path);
+        if (path === "/start") res.writeHead(302, { location: "/page" }).end();
+        else if (path === "/page") res.writeHead(200, { "content-type": "text/plain" }).end(page);
+        else if (loop) res.writeHead(302, { location: `/loop/${Number(loop[1]) + 1}` }).end();
+        // a hop to the metadata address: the broker refuses that request itself
+        else if (path === "/private")
+          res.writeHead(302, { location: "https://169.254.169.254/latest/meta-data" }).end();
+        else res.writeHead(404).end();
+      });
+      await new Promise<void>((resolve) => fake.listen(0, "127.0.0.1", resolve));
+      try {
+        const { port } = fake.address() as AddressInfo;
+        await withIsolatedPoint(
+          "isolation-web-fetch",
+          async (kernel, orgId) => {
+            const provider = provided<WebFetchProvider>(
+              kernel,
+              "isolation-web-fetch",
+              "web-fetch@1",
+            );
+            expectLaneStartBudget(kernel, "web-fetch", "isolation-web-fetch");
+            const fetch = (path: string) =>
+              provider.fetch({
+                url: `https://${host}${path}`,
+                config: {},
+                orgId,
+                signal: AbortSignal.timeout(60_000),
+              });
+            // a redirect on the same site, followed hop by hop; 300 KB arrive whole in chunks
+            const fetched = await fetch("/start");
+            expect(fetched.finalUrl).toBe(`https://${host}/page`);
+            expect(fetched.markdown).toBe(page);
+            expect(answeringProcess(fetched.title ?? "")).not.toBe(process.pid);
+            expect(seen).toEqual(["/start", "/page"]);
+            // a redirect loop stops at the bound of 10 requests, with an actionable error
+            seen.length = 0;
+            await expect(fetch("/loop/0")).rejects.toThrow(
+              /more than 10 network requests \(redirects included\)/,
+            );
+            expect(seen).toHaveLength(10);
+            // a hop to a closed address is refused by the broker: the provider fails
+            seen.length = 0;
+            await expect(fetch("/private")).rejects.toMatchObject({ kind: "unavailable" });
+            expect(seen).toEqual(["/private"]);
+          },
+          { webFetchFixture: true },
+          { hosts: { [`${host}:443`]: { address: "127.0.0.1", port } }, ca: cert },
+        );
+      } finally {
+        await new Promise<void>((resolve) => fake.close(() => resolve()));
+      }
     });
 
     it("identity-source@1: the first sign-in start answers from a cold deployment lane", async () => {

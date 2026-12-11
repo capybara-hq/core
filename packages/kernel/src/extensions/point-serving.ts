@@ -126,7 +126,10 @@ export class ExtensionPointServing {
       const startedAt = performance.now();
       try {
         ok =
-          (await (point === "directory" || point === "web-search" || point === "counter"
+          (await (point === "directory" ||
+          point === "web-search" ||
+          point === "web-fetch" ||
+          point === "counter"
             ? configured.call(impl, effective.config, undefined, orgId)
             : configured.call(impl, effective.config))) !== false;
       } catch (err) {

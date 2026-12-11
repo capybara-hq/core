@@ -109,6 +109,22 @@ Only truly read-only constants (such as regex tables or fixed lookup tables) are
   the forcing keys that need it and a reason, and the review shows that org scope cannot confine
   it. Before approving full access, review the extension as code that can do anything (source,
   publisher, migration SQL).
+- **Leased codec methods and result sinks** (plan task 3.2e, first used by `web-fetch@1`, behind
+  the isolation test seam `webFetchFixture` until 3.3a marks the point). A codec method is unary,
+  at most `CODEC_RPC_CEILING_MS` (60 s; the registry refuses more), unless it declares
+  `lease: true`. A leased call takes a stream slot and runs under an RPC lease the kernel renews:
+  first the lane start budget (10 s), then the method limit from the ready lane (`web-fetch.fetch`:
+  10 minutes), always capped by the caller's deadline (the WebFetch call's). It also ends as soon as its
+  revision starts to drain (`ctx.draining`, aborted in `beginDispose`), where a unary call keeps
+  the drain's time. A result larger than a
+  frame goes through the invocation's sink: the child sends `codec.write` chunks (at most 64 KiB,
+  within the sink's cap, never above `CODEC_SINK_MAX_BYTES`, 8 MiB) before it replies, and the
+  kernel takes the bytes with the reply. A fetch asks for `min(web.fetch.maxPageChars, 2,097,152)`
+  characters, so its sink is at most 8 MiB, one per stream slot. Each `net.fetch` of a
+  `web-fetch.fetch` invocation counts, every redirect hop included: the eleventh is refused, logged
+  with `plugin`, `orgId` and `hops` only (never the URL), and the call fails with an actionable
+  `ToolError`. The reply's `chars` is at most the `maxChars` asked for. `web-fetch.fetch` reads the org's effective config through its invocation, like a
+  tool. Credential placements cover only `directory.listMembers` and `web-search.search`.
 - Review only looks at the static manifest and migration SQL in the package and does not execute extension code; statements in a migration that write outside the extension's own schema, change permissions / roles, create functions / triggers or control transactions (`foreign_schema`), destructive statements (`destructive_migration`) and `DO` blocks (`dynamic_sql`) are listed as sensitive warnings (not rejected). **The digest of the warnings counts toward the revision review** (permission key `migration.warnings:<digest>`, Ruling P4): a new version whose permissions are unchanged but whose migration warnings changed (such as a newly added `GRANT`) also needs re-approval.
 - **Do not run `pnpm pack-plugin` on untrusted source**: packing uses esbuild, resolving against the extension's `node_modules` and bundling dependencies, and then `import`s the bundled entry module to generate the static manifest, so the extension's module top-level code executes on your machine.
 - Unpacking on the kernel side always goes through `extractExtensionPackage` (`packages/kernel/src/extensions/package.ts`, with the same path / type / entry count / unpacked size limits as `readExtensionPackage`; validate with the latter first); do not write your own `tar -x` or use a third-party unpacker.

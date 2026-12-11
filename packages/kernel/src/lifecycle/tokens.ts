@@ -40,6 +40,12 @@ export interface IsolationTestAdmission {
    * 3.2d): the adapter is exercised in tests only; real deployments keep connectors in process.
    */
   connectorFixture?: true;
+  /**
+   * `web-fetch@1` runs isolated through its codec (plan task 3.2e: a leased fetch, its result
+   * sink and its request bound) before the catalog marks the point isolatable (3.3a, after the
+   * plugin evidence). Tests only; nothing in production sets it.
+   */
+  webFetchFixture?: true;
 }
 
 /** One entry of the isolation test seam's `net.hosts` (see {@link KernelIsolationTestSeams}). */

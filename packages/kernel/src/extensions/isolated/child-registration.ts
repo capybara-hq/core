@@ -18,6 +18,7 @@ import {
   TRIGGER_SOURCE_EXTENSION_POINT,
   type TriggerSource,
   validateToolSpec,
+  type WebFetchProvider,
   type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
 import type { ChildConnectorSessions } from "./child-connector.js";
@@ -43,6 +44,7 @@ import {
 import { configuredReply, providerConfig } from "./codecs/provider-config.js";
 import { pushApps, pushChildAppsRequest, pushChildRequest } from "./codecs/push-provider.js";
 import { triggerLinkRequest, triggerVisibilityRequest } from "./codecs/trigger-source.js";
+import { fetchRequest, runFetch } from "./codecs/web-fetch.js";
 import { runSearch, searchRequest } from "./codecs/web-search.js";
 
 type Handler = (
@@ -66,7 +68,10 @@ export class ChildRegistrationLedger {
       handle: string,
       template: PushDeliveryTemplate,
     ) => Promise<PushDeliveryResponse>,
-    /** The `http.*` broker calls of an HTTP route invocation (plan task 3.2b). */
+    /**
+     * The current invocation's broker calls: an HTTP route's `http.*` (plan task 3.2b) and a codec
+     * result's `codec.write` (3.2e).
+     */
     private readonly httpBroker?: InvokeBroker,
     /** The lane's connector sessions: `connector@1` registers only where the child has them. */
     private readonly connectors?: ChildConnectorSessions,
@@ -281,6 +286,31 @@ export class ChildRegistrationLedger {
           ]);
           this.add(
             { kind: "web-search", id: "web-search", configured: handlers.length === 2 },
+            handlers,
+          );
+          return;
+        }
+        if (point === "web-fetch@1") {
+          const provider = impl as WebFetchProvider;
+          if (typeof provider?.fetch !== "function") throw new Error("Invalid web fetch provider");
+          const broker = this.httpBroker;
+          const handlers = this.configured("web-fetch", provider);
+          handlers.push([
+            "web-fetch.fetch",
+            ([value], signal, config) => {
+              const call = fetchRequest(value);
+              if (!broker) throw new Error("The isolated fetch result sink is unavailable");
+              return runFetch(
+                call,
+                () => provider.fetch({ url: call.url, orgId: call.orgId, config, signal }),
+                async (chunk) => {
+                  await broker("codec", "write", [], signal, chunk);
+                },
+              );
+            },
+          ]);
+          this.add(
+            { kind: "web-fetch", id: "web-fetch", configured: handlers.length === 2 },
             handlers,
           );
           return;

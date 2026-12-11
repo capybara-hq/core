@@ -1,0 +1,11 @@
+{
+  "name": "@capybara-hq/test-plugin-isolation-web-fetch",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Test fixture: a web fetch provider (web-fetch@1) reaching its pages through ctx.net, for the isolated plugin harness",
+  "license": "Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "@capybara-hq/plugin-sdk": "^0.1.0-rc.0"
+  }
+}

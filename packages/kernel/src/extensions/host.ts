@@ -4375,6 +4375,7 @@ export class ExtensionHost {
           },
           roles: this.config.get().roles,
           effective: (orgId) => this.effective.get(orgId, name),
+          webFetchMaxChars: () => this.config.get().web.fetch.maxPageChars,
           authorize,
           broker: {
             plugin: name,
