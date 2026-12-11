@@ -73,6 +73,10 @@ const spec = (files: Record<string, string> = { "main.js": "// service" }) => ({
   env: { FOO: "bar" },
 });
 
+/** The public hosts a service launch's rules allow (none for the open network). */
+const hostsOf = (r: MacWorkerRequest | undefined): string[] =>
+  !r || r.rules.publicNetwork === "open" ? [] : r.rules.publicNetwork.allowlist;
+
 it("ensure writes files and starts the service under the sandbox launcher", async () => {
   const { deviceDir, workspace, supervisor, echo } = await fixture();
   const res = await serveServiceOp(
@@ -658,7 +662,6 @@ async function macFixture(
   const launcher = macServiceLauncher({
     deviceId: "d",
     stateDir: f.root,
-    pythonPath: "/usr/bin/python3",
     runtimeHash: () => "hash",
     readOwnerCeiling: async () =>
       ceiling({ workspace: f.workspace }, denies(f.deviceDir), await net?.()),
@@ -710,15 +713,16 @@ it("ensure with a widened host list restarts the running service with the new gr
     );
   expect(await ensure(["a.example.com"])).toMatchObject({ ok: true, result: { state: "running" } });
   const first = f.requests[0];
-  expect(first?.grant).toMatchObject({
-    full: false,
-    hosts: ["a.example.com"],
-    writeRoots: [
-      join(f.deviceDir, "svc", "browser.browser"),
-      join(f.workspace, "downloads"),
-      join(f.deviceDir, "svc-install", "browser.browser"),
-    ],
+  expect(first?.rules).toEqual({
+    writeRoots: [],
+    privateHosts: [],
+    publicNetwork: { allowlist: ["a.example.com"] },
   });
+  expect(first?.service?.writeRoots).toEqual([
+    join(f.deviceDir, "svc", "browser.browser"),
+    join(f.workspace, "downloads"),
+    join(f.deviceDir, "svc-install", "browser.browser"),
+  ]);
   expect(first?.service?.unixSockets).toEqual([join(f.deviceDir, "svc", "browser.browser")]);
   // the same network again: kept as is
   await ensure(["a.example.com"]);
@@ -729,10 +733,7 @@ it("ensure with a widened host list restarts the running service with the new gr
     result: { state: "running" },
   });
   expect(f.requests).toHaveLength(2);
-  expect([...(f.requests[1]?.grant.hosts ?? [])].sort()).toEqual([
-    "a.example.com",
-    "b.example.com",
-  ]);
+  expect([...hostsOf(f.requests[1])].sort()).toEqual(["a.example.com", "b.example.com"]);
   const reply = await f.supervisor.request("browser.browser", bytes("x"), {
     timeoutMs: 5000,
     signal: signal(),
@@ -779,10 +780,7 @@ it("an owner ceiling narrowed while the service runs restarts it at the next ens
       signal(),
     );
   await ensure();
-  expect([...(f.requests[0]?.grant.hosts ?? [])].sort()).toEqual([
-    "a.example.com",
-    "b.example.com",
-  ]);
+  expect([...hostsOf(f.requests[0])].sort()).toEqual(["a.example.com", "b.example.com"]);
   // the same request, nothing changed: kept
   await ensure();
   expect(f.requests).toHaveLength(1);
@@ -790,7 +788,7 @@ it("an owner ceiling narrowed while the service runs restarts it at the next ens
   allowedDomains = ["a.example.com"];
   expect(await ensure()).toMatchObject({ ok: true, result: { state: "running" } });
   expect(f.requests).toHaveLength(2);
-  expect(f.requests[1]?.grant.hosts).toEqual(["a.example.com"]);
+  expect(hostsOf(f.requests[1])).toEqual(["a.example.com"]);
   await ensure();
   expect(f.requests).toHaveLength(2);
 });
@@ -1017,10 +1015,7 @@ it("a network change under a name-only ifRunning ensure restarts the launched sp
   const exec = (r: MacWorkerRequest | undefined) => (r?.kind === "exec" ? r.args : undefined);
   expect(exec(f.requests[1])?.command).toBe(exec(f.requests[0])?.command);
   expect(exec(f.requests[1])?.env?.FOO).toBe("bar");
-  expect([...(f.requests[1]?.grant.hosts ?? [])].sort()).toEqual([
-    "a.example.com",
-    "b.example.com",
-  ]);
+  expect([...hostsOf(f.requests[1])].sort()).toEqual(["a.example.com", "b.example.com"]);
   expect(await readFile(join(codeDir, "main.js"), "utf8")).toBe("// reviewed");
 });
 
@@ -1392,78 +1387,6 @@ it("restarts a running service when its loopback ports change, and keeps it when
   });
   await ensure([3999]);
   expect(echo.calls).toHaveLength(2);
-});
-
-it("drops loopback ports from the key while the owner ceiling forbids running outside the sandbox", async () => {
-  let outsideSandbox = false;
-  const f = await macFixture(undefined, () => ({
-    network: "allowlist",
-    allowedDomains: ["a.example.com"],
-    outsideSandbox,
-    revision: outsideSandbox ? "r2" : "r1",
-  }));
-  const ensure = (loopbackPorts: number[]) =>
-    serveServiceOp(
-      f.supervisor,
-      {
-        op: "service.ensure",
-        spec: spec(),
-        network: { kind: "allowlist", hosts: ["a.example.com"], loopbackPorts },
-      },
-      signal(),
-    );
-  expect(await ensure([3999])).toMatchObject({ ok: true, result: { state: "running" } });
-  // the owner's ceiling bounds the ports on the machine too: none reach the grant
-  expect(f.requests[0]?.grant).not.toHaveProperty("loopbackPorts");
-  // the same as no ports at all: kept, not restarted
-  await ensure([]);
-  expect(f.requests).toHaveLength(1);
-  // the owner allows running outside the sandbox: the requested ports take effect
-  outsideSandbox = true;
-  expect(await ensure([3999, 80])).toMatchObject({ ok: true, result: { state: "running" } });
-  expect(f.requests).toHaveLength(2);
-  expect(f.requests[1]?.grant.loopbackPorts).toEqual([80, 3999]);
-  await ensure([80, 3999]);
-  expect(f.requests).toHaveLength(2);
-  // a changed set restarts it with the new set, sent whole
-  expect(await ensure([80])).toMatchObject({ ok: true, result: { state: "running" } });
-  expect(f.requests).toHaveLength(3);
-  expect(f.requests[2]?.grant.loopbackPorts).toEqual([80]);
-});
-
-it("reconcile stops a service holding loopback ports once the owner ceiling forbids running outside the sandbox", async () => {
-  let outsideSandbox = true;
-  // the revision stays the same: the effective network key alone must stop it
-  const f = await macFixture(undefined, () => ({
-    network: "allowlist",
-    allowedDomains: ["a.example.com"],
-    outsideSandbox,
-    revision: "r1",
-  }));
-  const ensure = () =>
-    serveServiceOp(
-      f.supervisor,
-      {
-        op: "service.ensure",
-        spec: spec(),
-        network: { kind: "allowlist", hosts: ["a.example.com"], loopbackPorts: [3999] },
-      },
-      signal(),
-    );
-  expect(await ensure()).toMatchObject({ ok: true, result: { state: "running" } });
-  expect(f.requests[0]?.grant.loopbackPorts).toEqual([3999]);
-  // nothing changed: kept
-  await f.supervisor.reconcile(signal());
-  expect(f.supervisor.status("browser.browser").state).toBe("running");
-  // the owner turns running outside the sandbox off: the service stops at once
-  outsideSandbox = false;
-  await f.supervisor.reconcile(signal());
-  expect(f.supervisor.status("browser.browser").state).toBe("stopped");
-  expect(f.requests).toHaveLength(1);
-  // the next ensure starts it again without any port
-  expect(await ensure()).toMatchObject({ ok: true, result: { state: "running" } });
-  expect(f.requests).toHaveLength(2);
-  expect(f.requests[1]?.grant).not.toHaveProperty("loopbackPorts");
 });
 
 it.each(["workspace", "paths"])(

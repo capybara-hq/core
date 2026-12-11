@@ -1,55 +1,8 @@
 diff --git a/dist/sandbox/macos-sandbox-utils.js b/dist/sandbox/macos-sandbox-utils.js
-index 0e598b612d84d24b09ec2ab0d7ccc9b009c9457b..b55d895f34b4324c87b852cb99f899b9ae6b8e5e 100644
+index 0e598b6..d073f82 100644
 --- a/dist/sandbox/macos-sandbox-utils.js
 +++ b/dist/sandbox/macos-sandbox-utils.js
-@@ -220,6 +220,18 @@ function inBothSpellings(kind, entry) {
-             : { glob: false, path: canonical },
-     ];
- }
-+/**
-+ * capybara patch: the exact read allows, as given. Each must be an absolute, normalized path; it
-+ * becomes a `(literal …)` filter, so a directory's entries can be listed but nothing below it
-+ * is read, and a symbolic link can be followed or read but not its target.
-+ */
-+function exactReadAllows(paths) {
-+    for (const p of paths ?? []) {
-+        if (typeof p !== 'string' || !path.isAbsolute(p) || path.normalize(p) !== p || (p !== '/' && p.endsWith('/')) || p.includes('\0'))
-+            throw new Error(`An exact read allow must be an absolute, normalized path: ${p}`);
-+    }
-+    return [...new Set(paths ?? [])];
-+}
- function resolveReadConfig(config, writeRoots, 
- /**
-  * Read denies the library resolved itself — the masked credential files,
-@@ -244,6 +256,8 @@ libraryDenies) {
-         // the nested-deny re-emit matches by `path + '/'` prefix, which a
-         // preserved trailing slash would defeat ('<dir>//').
-         allows: callerEntries('allow', config.allowWithinDeny, config.literalAllowWithinDeny).flatMap(entry => inBothSpellings('allow', entry)),
-+        // capybara patch: exact read allows, each one vnode, never the subtree below it
-+        exactAllows: exactReadAllows(config.exactAllowWithinDeny),
-         writeRoots: [...writeRoots],
-     };
- }
-@@ -644,6 +658,9 @@ function generateReadRules(resolved, logTag) {
-     rules.push(...renderRule('deny', ['file-read*'], denyFilters, logTag));
-     // Re-allow specific paths within denied regions (allowWithinDeny takes precedence)
-     const allowFilters = new Set(resolved.allows.map(a => pathFilter(a)));
-+    // capybara patch: exact allows join the allow block, so the late denies still win over them
-+    for (const p of resolved.exactAllows ?? [])
-+        allowFilters.add(`(literal ${escapePath(p)})`);
-     rules.push(...renderRule('allow', ['file-read*'], allowFilters, logTag));
-     // Denies the allow block would otherwise win over (last-match-wins) land
-     // here, after it. Must stay ahead of the file-read-metadata allow below.
-@@ -745,12 +762,16 @@ function generateWriteRules(config, logTag, allowGitConfig, writeRoots) {
-         }
-     }
-     rules.push(...renderRule('deny', ['file-write-unlink', 'file-write-create'], moveFilters, logTag));
-+    // capybara patch: ordered raw regex rules, last, so each decides over everything before it
-+    for (const rule of config.regexRules ?? []) {
-+        rules.push(...renderRule(rule.action, rule.operations, new Set([`(regex ${escapePath(rule.regex)})`]), logTag));
-+    }
-     return rules;
- }
+@@ -750,7 +750,7 @@ function generateWriteRules(config, logTag, allowGitConfig, writeRoots) {
  /**
   * Generate complete sandbox profile
   */
@@ -58,7 +11,7 @@ index 0e598b612d84d24b09ec2ab0d7ccc9b009c9457b..b55d895f34b4324c87b852cb99f899b9
      const profile = [
          '(version 1)',
          `(deny default (with message "${logTag}"))`,
-@@ -813,6 +834,16 @@ function generateSandboxProfile({ readConfig, libraryDenyEntries, writeConfig, h
+@@ -813,6 +813,16 @@ function generateSandboxProfile({ readConfig, libraryDenyEntries, writeConfig, h
                      : `(allow mach-lookup (global-name ${escapePath(name)}))`),
              ]
              : []),
@@ -75,7 +28,7 @@ index 0e598b612d84d24b09ec2ab0d7ccc9b009c9457b..b55d895f34b4324c87b852cb99f899b9
          '',
          '; POSIX IPC - shared memory',
          '(allow ipc-posix-shm)',
-@@ -851,6 +882,8 @@ function generateSandboxProfile({ readConfig, libraryDenyEntries, writeConfig, h
+@@ -851,6 +861,8 @@ function generateSandboxProfile({ readConfig, libraryDenyEntries, writeConfig, h
          '  (sysctl-name "hw.logicalcpu")',
          '  (sysctl-name "hw.logicalcpu_max")',
          '  (sysctl-name "hw.machine")',
@@ -84,7 +37,7 @@ index 0e598b612d84d24b09ec2ab0d7ccc9b009c9457b..b55d895f34b4324c87b852cb99f899b9
          '  (sysctl-name "hw.memsize")',
          '  (sysctl-name "hw.ncpu")',
          '  (sysctl-name "hw.nperflevels")',
-@@ -1044,7 +1077,7 @@ function escapePath(pathStr) {
+@@ -1044,7 +1056,7 @@ function escapePath(pathStr) {
   * Wrap command with macOS sandbox
   */
  export function wrapCommandWithSandboxMacOS(params) {
@@ -93,7 +46,7 @@ index 0e598b612d84d24b09ec2ab0d7ccc9b009c9457b..b55d895f34b4324c87b852cb99f899b9
      // SBPL cannot redirect a read to different bytes, so whole-file masking
      // degrades to read-deny on macOS: the sandboxed process gets EPERM
      // instead of the sentinel. The DYLD interposer (a later step) lifts
-@@ -1097,6 +1130,7 @@ export function wrapCommandWithSandboxMacOS(params) {
+@@ -1097,6 +1109,7 @@ export function wrapCommandWithSandboxMacOS(params) {
          allowAllUnixSockets,
          allowLocalBinding,
          allowMachLookup,
@@ -102,7 +55,7 @@ index 0e598b612d84d24b09ec2ab0d7ccc9b009c9457b..b55d895f34b4324c87b852cb99f899b9
          allowGitConfig,
          enableWeakerNetworkIsolation,
 diff --git a/dist/sandbox/resolved-address-guard.js b/dist/sandbox/resolved-address-guard.js
-index 54970f754e71188fb6ab98971b39560b0b8f8724..cb7cf54887e0f2f1b3358ec7543dd523f61eacf1 100644
+index 54970f7..f691443 100644
 --- a/dist/sandbox/resolved-address-guard.js
 +++ b/dist/sandbox/resolved-address-guard.js
 @@ -25,6 +25,8 @@
@@ -307,7 +260,7 @@ index 54970f754e71188fb6ab98971b39560b0b8f8724..cb7cf54887e0f2f1b3358ec7543dd523
  export class ResolvedAddressDeniedError extends Error {
      /**
       * @param reason parenthetical for the violation line and the client, e.g.
-@@ -131,6 +319,35 @@ export function createResolvedAddressGuard(opts = {}) {
+@@ -131,6 +319,17 @@ export function createResolvedAddressGuard(opts = {}) {
          ['a listed address', buildRuleSet(opts.deniedResolvedAddresses ?? [])],
      ];
      const resolve = opts.resolve ?? dnsLookup;
@@ -319,31 +272,13 @@ index 54970f754e71188fb6ab98971b39560b0b8f8724..cb7cf54887e0f2f1b3358ec7543dd523
 +    const doh = opts.fakeIpDoh
 +        ? createDohResolver(opts.fakeIpDoh, opts.dohRequest ?? defaultDohRequest)
 +        : undefined;
-+    // capybara patch: `allowedLoopbackPorts` (strict mode only) names the loopback ports the proxy
-+    // dials for exactly the addresses 127.0.0.1 and ::1 and the name localhost, matched after the
-+    // runtime's host canonicalization (so `127.1` or `localhost.` are the same destinations). The
-+    // name is never resolved: it is dialed at 127.0.0.1, then ::1 (see `lookupFor`). Every other
-+    // loopback address, every other port, and a name whose DNS answer is loopback stay refused by
-+    // the rules above.
-+    const loopbackPorts = new Set(strict ? (opts.allowedLoopbackPorts ?? []) : []);
-+    /**
-+     * The first fixed address to dial for `hostname:port` under the loopback carve-out (`hostname`
-+     * canonical, as the proxy filter passes it), or undefined.
-+     */
-+    const loopbackCarveOut = (hostname, port) => {
-+        if (!loopbackPorts.has(port) || typeof hostname !== 'string')
-+            return undefined;
-+        const h = hostname.toLowerCase().replace(/^\[(.*)\]$/, '$1');
-+        if (h === '127.0.0.1' || h === 'localhost')
-+            return '127.0.0.1';
-+        if (h === '::1')
-+            return '::1';
-+        return undefined;
-+    };
++    // capybara patch: `allowResolved(hostname, address, port)` decides an address the rules below
++    // would refuse; never asked about a deny-listed literal or a link-local or metadata address
++    const allowResolved = typeof opts.allowResolved === 'function' ? opts.allowResolved : undefined;
      /** This host's addresses right now; a malformed entry from the seam is skipped. */
      const localSet = () => {
          const list = new BlockList();
-@@ -140,8 +357,8 @@ export function createResolvedAddressGuard(opts = {}) {
+@@ -140,8 +339,8 @@ export function createResolvedAddressGuard(opts = {}) {
          return list;
      };
      /** Why `hostname:port` may not use resolved `address`, or undefined if it may. */
@@ -354,7 +289,7 @@ index 54970f754e71188fb6ab98971b39560b0b8f8724..cb7cf54887e0f2f1b3358ec7543dd523
              return undefined;
          if (!isIP(address))
              return 'an unparsable address';
-@@ -157,9 +374,11 @@ export function createResolvedAddressGuard(opts = {}) {
+@@ -157,25 +356,57 @@ export function createResolvedAddressGuard(opts = {}) {
              (v4 !== undefined && inRuleSet(set, v4, port));
          if (denies(refused))
              return 'a deny-listed address';
@@ -368,27 +303,38 @@ index 54970f754e71188fb6ab98971b39560b0b8f8724..cb7cf54887e0f2f1b3358ec7543dd523
              return isLoopbackAddress(address) ? undefined : 'a non-loopback address';
          }
          const why = denied.find(([, set]) => denies(set))?.[0];
-@@ -171,11 +390,40 @@ export function createResolvedAddressGuard(opts = {}) {
-         return undefined;
+-        if (why)
+-            return why;
+-        if (addressInSet(local, address) ||
+-            (v4 !== undefined && addressInSet(local, v4)))
+-            return "one of this host's addresses";
+-        return undefined;
++        const refusal = why ??
++            (addressInSet(local, address) ||
++                (v4 !== undefined && addressInSet(local, v4))
++                ? "one of this host's addresses"
++                : undefined);
++        if (refusal === undefined)
++            return undefined;
++        // capybara patch: the embedder admits what it approved; metadata is checked first and never
++        // reaches the predicate
++        if (allowResolved &&
++            refusal !== 'a link-local address' &&
++            refusal !== 'a cloud metadata address') {
++            let admitted = false;
++            try {
++                admitted = allowResolved(hostname, address, port) === true;
++            }
++            catch (error) {
++                logForDebugging(`allowResolved failed for ${hostname}:${port}: ${error}`, { level: 'error' });
++            }
++            if (admitted)
++                return undefined;
++        }
++        return refusal;
      };
      const lookupFor = (port) => (hostname, options, callback) => {
 -        resolve(hostname, { ...options, all: true }, (err, addresses) => {
-+        // capybara patch: a carved-out loopback destination dials fixed addresses, unresolved. The
-+        // name localhost gets 127.0.0.1 then ::1 (net's autoSelectFamily moves on when the first
-+        // refuses, so a server bound to only one of them is reached); an IP literal never reaches
-+        // a lookup, so a literal grant stays that one address
-+        const fixed = loopbackCarveOut(hostname, port);
-+        if (fixed !== undefined) {
-+            const addresses = fixed === '::1'
-+                ? [{ address: '::1', family: 6 }]
-+                : isIP(hostname) ? [{ address: fixed, family: 4 }]
-+                    : [{ address: '127.0.0.1', family: 4 }, { address: '::1', family: 6 }];
-+            if (options.all)
-+                callback(null, addresses);
-+            else
-+                callback(null, addresses[0].address, addresses[0].family);
-+            return;
-+        }
 +        resolve(hostname, { ...options, all: true }, (err, answer) => {
              if (err) {
                  callback(err, []);
@@ -410,7 +356,7 @@ index 54970f754e71188fb6ab98971b39560b0b8f8724..cb7cf54887e0f2f1b3358ec7543dd523
              const local = localSet();
              const kept = [];
              const dropped = [];
-@@ -211,11 +459,16 @@ export function createResolvedAddressGuard(opts = {}) {
+@@ -211,10 +442,13 @@ export function createResolvedAddressGuard(opts = {}) {
                  callback(null, kept);
              else
                  callback(null, first.address, first.family);
@@ -423,17 +369,13 @@ index 54970f754e71188fb6ab98971b39560b0b8f8724..cb7cf54887e0f2f1b3358ec7543dd523
 +        // when it may be dialed (always undefined without `resolvedAddressStrict`)
 +        literalDenial: (address, port) => strict ? denial(address, address, port, localSet(), true) : undefined,
          lookupFor,
-+        // capybara patch: the address a granted loopback destination dials (see `allowedLoopbackPorts`)
-+        loopbackCarveOut,
      };
  }
- //# sourceMappingURL=resolved-address-guard.js.map
-\ No newline at end of file
 diff --git a/dist/sandbox/sandbox-config.js b/dist/sandbox/sandbox-config.js
-index 76b00b1dc82a2d42a451a9f58068cbbd5e68da75..660cdf604eff3251d6386493289b8ecd8875f099 100644
+index 76b00b1..6ace742 100644
 --- a/dist/sandbox/sandbox-config.js
 +++ b/dist/sandbox/sandbox-config.js
-@@ -608,6 +608,31 @@ export const NetworkConfigSchema = z.object({
+@@ -608,6 +608,28 @@ export const NetworkConfigSchema = z.object({
          'deniedDomains. A permitted name that resolves only into these is refused instead of dialed. A name may ' +
          'resolve to a denied address only if that IP literal (and port) is itself in allowedDomains. Not evaluated ' +
          'for connections routed through parentProxy (including one taken from HTTP_PROXY/HTTPS_PROXY) or mitmProxy (that hop resolves the name).'),
@@ -442,14 +384,11 @@ index 76b00b1dc82a2d42a451a9f58068cbbd5e68da75..660cdf604eff3251d6386493289b8ecd
 +        .boolean()
 +        .optional()
 +        .describe('If true, an IP-literal destination is judged by the resolved-address rules like a resolved name (the built-in classes, deniedResolvedAddresses, deniedDomains literals, this host\'s addresses), and localhost names get no loopback carve-out.'),
-+    // capybara patch: loopback ports granted to the sandbox in strict mode. "Exactly" is the address
-+    // after the runtime's host canonicalization (`127.1`, `localhost.` are the same destinations),
-+    // and localhost is dialed at 127.0.0.1, then ::1, never resolved
-+    allowedLoopbackPorts: z
-+        .array(z.number().int().min(1).max(65535))
-+        .max(32)
++    // capybara patch: the embedder's decision on an address the guard would refuse
++    allowResolved: z
++        .custom(val => typeof val === 'function', { message: 'allowResolved must be a function' })
 +        .optional()
-+        .describe('Strict mode only: loopback ports the proxy dials for exactly 127.0.0.1, ::1 and localhost'),
++        .describe('A predicate (hostname, address, port) => boolean the resolved-address guard asks about an address it would otherwise refuse (a closed class, deniedResolvedAddresses, this host\'s addresses); true admits it. Never asked about a link-local or cloud metadata address, nor a deniedDomains literal.'),
 +    // capybara patch: DNS-over-HTTPS for names a fake-IP resolver answered (198.18.0.0/15)
 +    fakeIpDoh: z
 +        .object({
@@ -465,7 +404,7 @@ index 76b00b1dc82a2d42a451a9f58068cbbd5e68da75..660cdf604eff3251d6386493289b8ecd
      allowUnixSockets: z
          .array(z.string())
          .optional()
-@@ -640,6 +665,18 @@ export const NetworkConfigSchema = z.object({
+@@ -640,6 +662,18 @@ export const NetworkConfigSchema = z.object({
      }))
          .optional()
          .describe('macOS only: Additional XPC/Mach service names to allow looking up. Supports trailing-wildcard prefix matching (e.g., "2BUA8C4S2C.com.1password.*"). Needed for tools like 1Password CLI, Playwright, or the iOS Simulator that communicate via XPC.'),
@@ -484,31 +423,8 @@ index 76b00b1dc82a2d42a451a9f58068cbbd5e68da75..660cdf604eff3251d6386493289b8ecd
      httpProxyPort: z
          .number()
          .int()
-@@ -832,6 +869,22 @@ export const FilesystemConfigSchema = z.object({
-         .boolean()
-         .optional()
-         .describe('Allow writes to .git/config files (default: false). Enables git remote URL updates while keeping .git/hooks protected.'),
-+    // capybara patch: exact read allows (macOS): absolute paths emitted as (literal …), never
-+    // (subpath …), for directories whose entries a command may list or links it may follow
-+    allowReadExact: z
-+        .array(z.string())
-+        .optional()
-+        .describe('macOS only: absolute paths re-allowed for reading as exactly that path, not its subtree'),
-+    // capybara patch: ordered raw SBPL regex write rules (macOS), emitted after every other
-+    // write rule so they decide last (Seatbelt is last-match-wins for the same operations)
-+    writeRegexRules: z
-+        .array(z.object({
-+        action: z.enum(['allow', 'deny']),
-+        operations: z.array(z.enum(['file-write*', 'file-write-unlink', 'file-write-create'])).min(1),
-+        regex: z.string().min(2),
-+    }))
-+        .optional()
-+        .describe('macOS only: ordered raw SBPL regex write rules applied after all other write rules'),
- });
- /**
-  * Configuration schema for ignoring specific sandbox violations
 diff --git a/dist/sandbox/sandbox-manager.js b/dist/sandbox/sandbox-manager.js
-index d475e55977bf54a2fe00a0c6aba38313761d55aa..bbee12d7ca8db022c33bf5ae7d8013a1f98693c9 100644
+index d475e55..ebd829c 100644
 --- a/dist/sandbox/sandbox-manager.js
 +++ b/dist/sandbox/sandbox-manager.js
 @@ -26,6 +26,8 @@ import { canonicalizeHost, isValidHost, redactUrl, resolveParentProxy, } from '.
@@ -520,18 +436,10 @@ index d475e55977bf54a2fe00a0c6aba38313761d55aa..bbee12d7ca8db022c33bf5ae7d8013a1
  import { dirname } from 'node:path';
  import { getJavaProxyAgentJarPathAsync } from './java-proxy-agent.js';
  import { getApplySeccompBinaryPathAsync } from './generate-seccomp-filter.js';
-@@ -522,6 +524,23 @@ async function filterNetworkRequest(port, host, sandboxAskCallback, encodedComma
+@@ -522,6 +524,15 @@ async function filterNetworkRequest(port, host, sandboxAskCallback, encodedComma
              return denied(deniedDomainReason(deniedDomain));
          }
      }
-+    // capybara patch: in strict mode a granted loopback port (`allowedLoopbackPorts`) admits exactly
-+    // the addresses 127.0.0.1 and ::1 and the name localhost after canonicalization, after the deny
-+    // list and before the literal check; the guard's lookup dials localhost at 127.0.0.1, then ::1,
-+    // without resolving it
-+    if (resolvedAddressGuard.loopbackCarveOut(canonicalHost, port) !== undefined) {
-+        logForDebugging(`Allowed granted loopback port: ${host}:${port}`);
-+        return true;
-+    }
 +    // capybara patch: in strict mode an IP-literal destination is judged by the resolved-address
 +    // rules (upstream judges only names there), so a literal reaches nothing a name could not
 +    const literalWhy = isIP(canonicalHost)
@@ -544,25 +452,7 @@ index d475e55977bf54a2fe00a0c6aba38313761d55aa..bbee12d7ca8db022c33bf5ae7d8013a1
      // Check allowed domains
      for (const allowedDomain of config.network.allowedDomains) {
          if (matchesDomainPatternWithPort(canonicalHost, port, allowedDomain)) {
-@@ -1493,6 +1512,8 @@ function getFsReadConfig() {
-         allowWithinDeny: allowPaths,
-         unlistableDenyDirs: [...unlistableDenyDirs],
-         ...literalReadLists(config.filesystem.denyRead, config.filesystem.allowRead),
-+        // capybara patch: exact read allows (macOS)
-+        exactAllowWithinDeny: config.filesystem.allowReadExact ?? [],
-     };
- }
- function getFsWriteConfig() {
-@@ -1516,6 +1537,8 @@ function getFsWriteConfig() {
-         allowOnly,
-         denyWithinAllow: denyPaths,
-         ...literalWriteLists(config.filesystem.allowWrite, config.filesystem.denyWrite),
-+        // capybara patch: ordered raw regex write rules (macOS)
-+        regexRules: config.filesystem.writeRegexRules ?? [],
-     };
- }
- /**
-@@ -1658,6 +1681,10 @@ function getAllowLocalBinding() {
+@@ -1658,6 +1669,10 @@ function getAllowLocalBinding() {
  function getAllowMachLookup() {
      return config?.network?.allowMachLookup;
  }
@@ -573,25 +463,7 @@ index d475e55977bf54a2fe00a0c6aba38313761d55aa..bbee12d7ca8db022c33bf5ae7d8013a1
  function getIgnoreViolations() {
      return config?.ignoreViolations;
  }
-@@ -1866,6 +1893,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
-                 config?.filesystem.denyWrite ??
-                 []),
-             ...literalWriteLists(customConfig?.filesystem?.allowWrite ?? config?.filesystem.allowWrite, customConfig?.filesystem?.denyWrite ?? config?.filesystem.denyWrite),
-+            // capybara patch: ordered raw regex write rules (macOS)
-+            regexRules: customConfig?.filesystem?.writeRegexRules ?? config?.filesystem.writeRegexRules ?? [],
-         };
-         // For a caller that never reads checkDependencies(), the CLI among them.
-         if (!ownInstallLogged) {
-@@ -1917,6 +1946,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
-             ...(ownAllowWithinDeny.length > 0 && { ownAllowWithinDeny }),
-             unlistableDenyDirs: [...unlistableDenyDirs],
-             ...literalReadLists(customConfig?.filesystem?.denyRead ?? config?.filesystem.denyRead, customConfig?.filesystem?.allowRead ?? config?.filesystem.allowRead),
-+            // capybara patch: exact read allows (macOS)
-+            exactAllowWithinDeny: customConfig?.filesystem?.allowReadExact ?? config?.filesystem.allowReadExact ?? [],
-         };
-     }
-     // Nothing below walks, and what it waits for is not this thread.
-@@ -1993,6 +2024,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
+@@ -1993,6 +2008,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
                  allowAllUnixSockets: getAllowAllUnixSockets(),
                  allowLocalBinding: getAllowLocalBinding(),
                  allowMachLookup: getAllowMachLookup(),

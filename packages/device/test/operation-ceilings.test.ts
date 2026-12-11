@@ -14,7 +14,7 @@ import {
   readStrictOwnerCeiling,
   readStrictOwnerCeilingSync,
 } from "../src/exec/operation-types.js";
-import { privateTempParentName } from "../src/exec/read-model.js";
+import { privateTempParentName } from "../src/exec/runtime-config.js";
 import { macUserTempDir, osRoots } from "../src/exec/shared.js";
 import {
   type Credential,

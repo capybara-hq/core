@@ -1,27 +1,20 @@
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import {
   DEVICE_SERVICE_MACH_CHROMIUM,
   DEVICE_SERVICE_MACH_ENV,
   type DeviceServiceNetwork,
   type ExecResult,
+  type OperationRules,
   type SandboxOperationScope,
   SandboxPermissionUnsupportedError,
   SandboxScopeDeniedError,
 } from "@capybara-hq/plugin-sdk";
-import {
-  checkRoots,
-  type DeviceOwnerCeiling,
-  type LocalOperationGrant,
-} from "../exec/operation-types.js";
+import { checkRoots, type DeviceOwnerCeiling } from "../exec/operation-types.js";
 import type { MacWorkerHandle, MacWorkerRequest } from "../exec/operation-worker.js";
 import { shellQuote } from "../exec/shared.js";
 import { effectiveEgress, type SandboxEgress } from "../policy.js";
-import {
-  loopbackKey,
-  type ServiceLaunch,
-  type ServiceLauncher,
-  type ServiceProcess,
-} from "./supervisor.js";
+import type { ServiceLaunch, ServiceLauncher, ServiceProcess } from "./supervisor.js";
 
 /**
  * The longest time limit a worker timer holds (Node's 32-bit timer): a service runs at most this
@@ -36,7 +29,6 @@ export interface MacServiceLauncherOptions {
   deviceId: string;
   /** This connection's state directory (where the worker stages its private source). */
   stateDir: string;
-  pythonPath: string;
   /** The bound generation's attested runtime hash; undefined while unbound. */
   runtimeHash: () => string | undefined;
   readOwnerCeiling: () => Promise<DeviceOwnerCeiling>;
@@ -51,9 +43,8 @@ export interface MacServiceLauncherOptions {
  * those, its read-only code directory, the workspace and the Node runtime's directory (all
  * checked against the owner's denies); the owner's denied read roots kept denied; the unix socket
  * in its state directory; and the device's network (the provider's limits) intersected with the
- * owner's ceiling as for an operation, no network when the provider sent none, plus the loopback
- * ports granted to the service while the owner's ceiling allows running outside the sandbox (a
- * command never gets them). It has no time
+ * owner's ceiling as for an operation, no public network when the provider sent none; loopback
+ * is open, as for every sandboxed command. It has no time
  * limit of its own beyond {@link SERVICE_TIME_LIMIT_MS} and is stopped by cancelling the worker,
  * which also ends it when this program ends (the worker stops on disconnect). The launch records
  * the ceiling revision its grant was built under, so an owner reconcile stops it once the
@@ -74,14 +65,6 @@ export function macServiceLauncher(o: MacServiceLauncherOptions): ServiceLaunche
           network,
         )
       : undefined;
-  /**
-   * The loopback ports a launch gets: the requested set only while the owner's ceiling allows
-   * running outside the sandbox (the ceiling bounds them on the machine too), none otherwise.
-   */
-  const loopbackPortsOf = (
-    ceiling: DeviceOwnerCeiling,
-    network: DeviceServiceNetwork | undefined,
-  ): readonly number[] => (ceiling.outsideSandbox ? (network?.loopbackPorts ?? []) : []);
   return {
     // the key of the effective egress, so a narrowed (or widened) owner ceiling restarts the
     // service at the next ensure, as a changed device network does
@@ -89,9 +72,8 @@ export function macServiceLauncher(o: MacServiceLauncherOptions): ServiceLaunche
       const ceiling = await o.readOwnerCeiling();
       const egress = egressOf(ceiling, network);
       if (!egress) return "none";
-      const loopback = loopbackKey(loopbackPortsOf(ceiling, network));
-      if (egress.kind === "open-public") return `open-public${loopback}`;
-      return `allowlist:${[...new Set(egress.hosts.map((h) => h.toLowerCase()))].sort().join(",")}${loopback}`;
+      if (egress.kind === "open-public") return "open-public";
+      return `allowlist:${[...new Set(egress.hosts.map((h) => h.toLowerCase()))].sort().join(",")}`;
     },
     async ceilingRevision() {
       return (await o.readOwnerCeiling()).revision;
@@ -115,18 +97,14 @@ export function macServiceLauncher(o: MacServiceLauncherOptions): ServiceLaunche
       const egress = egressOf(ceiling, req.network);
       const open = egress?.kind === "open-public";
       const hosts = egress?.kind === "allowlist" ? egress.hosts : [];
-      // ports apply only with a network at all (no network: the service gets none)
-      const loopbackPorts = egress ? loopbackPortsOf(ceiling, req.network) : [];
-      const grant: LocalOperationGrant = {
-        full: false,
-        ...(open && { openNetwork: true }),
-        readRoots: req.readRoots,
-        writeRoots: req.writeRoots,
-        hosts,
-        ...(loopbackPorts.length > 0 && { loopbackPorts: [...loopbackPorts] }),
-        deniedReadRoots: [...ceiling.restrictedDeniedReadRoots],
-        revision: ceiling.revision,
+      // the service's own roots are writable through `service.writeRoots` (trusted), so the rules
+      // carry none; no private host is ever approved for a service
+      const rules: OperationRules = {
+        writeRoots: [],
+        privateHosts: [],
+        publicNetwork: open ? "open" : { allowlist: [...hosts] },
       };
+      const denied = [...ceiling.restrictedDeniedReadRoots];
       const operationId = `service-${req.name}-${randomUUID()}`;
       // a service belongs to no conversation: the worker reads only the device id of this scope
       // (its temporary directory parent is not used, the service has its own)
@@ -140,22 +118,17 @@ export function macServiceLauncher(o: MacServiceLauncherOptions): ServiceLaunche
         profile: "request-approval",
         actor: { accountId: "device-service", conversationId: "device-service" },
         tag: operationId,
-        filesystem: { kind: "scoped", projectRoot: null, writeRoots: req.writeRoots },
-        network: open
-          ? { kind: "open-public" }
-          : hosts.length > 0
-            ? { kind: "allowlist", hosts }
-            : { kind: "none" },
+        rules,
       };
       let tail = "";
       const request: MacWorkerRequest = {
         kind: "exec",
         scope,
-        grant,
+        rules,
+        fixed: { denyRead: denied, protectedWrite: denied, home: homedir(), stateDir: o.stateDir },
         stateDir: o.stateDir,
-        pythonPath: o.pythonPath,
         runtimeHash,
-        service: { tmpDir: req.tmpDir, unixSockets: req.unixSockets },
+        service: { tmpDir: req.tmpDir, unixSockets: req.unixSockets, writeRoots: req.writeRoots },
         beforeLaunch: async () => {
           if (req.reach) {
             if ((await o.readOwnerCeiling()).revision !== ceiling.revision)

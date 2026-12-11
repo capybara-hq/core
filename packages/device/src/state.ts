@@ -18,7 +18,7 @@ import { homedir, uptime } from "node:os";
 import { basename, isAbsolute, join, normalize } from "node:path";
 import type { DeviceNetworkMode } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { DeviceMode } from "./args.js";
-import type { ProjectReach } from "./exec/read-model.js";
+import type { ProjectReach } from "./exec/operation-types.js";
 
 /** What `login` stores: how to reach the deployment and who this machine is there. */
 export interface Credential {

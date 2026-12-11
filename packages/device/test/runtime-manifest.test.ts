@@ -245,8 +245,6 @@ describe("installed closure", () => {
       "inline/linux-sandbox.py",
       "inline/mac-worker.mjs",
       "inline/native-files.py",
-      "inline/native-helper-container-prelude.py",
-      "inline/native-helper-prelude.py",
       "inline/output-spool-helper.py",
     ]);
   });
@@ -424,7 +422,7 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
           "  reset: async () => {},",
           "};",
           // the network patch's schema fields, which the worker checks for before it starts
-          "export const NetworkConfigSchema = { shape: { resolvedAddressStrict: {}, fakeIpDoh: {} } };",
+          "export const NetworkConfigSchema = { shape: { resolvedAddressStrict: {}, fakeIpDoh: {}, allowResolved: {} } };",
           "",
         ].join("\n"),
       );
@@ -445,10 +443,7 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
       bound = (await verifyInstalledRuntime(env, f.layout, { stageIn: state })).runtimeHash;
       const { startMacOperationWorker } = await import("../src/exec/operation-worker.js");
       const loadedFrom: string[] = [];
-      const configs: {
-        javaAgentJarPath?: string;
-        filesystem: { allowRead: unknown[]; allowReadExact: string[] };
-      }[] = [];
+      const configs: { javaAgentJarPath?: string }[] = [];
       const launch = (runtimeHash = bound) =>
         startMacOperationWorker(
           {
@@ -463,20 +458,12 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
               profile: "approve-for-me",
               actor: { accountId: "a", conversationId: "r" },
               tag: "fixture",
-              filesystem: { kind: "scoped", projectRoot: state, writeRoots: [] },
-              network: { kind: "none" },
+              rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
             },
             args: { command: "echo ok", cwd: state, timeoutMs: 8000, maxOutputBytes: 1000 },
-            grant: {
-              full: false,
-              readRoots: [state],
-              writeRoots: [],
-              hosts: [],
-              deniedReadRoots: [],
-              revision: "fixture",
-            },
+            rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+            fixed: { denyRead: [], protectedWrite: [], home: tmpdir(), stateDir: state },
             stateDir: state,
-            pythonPath: "/usr/bin/python3",
             runtimeHash,
             beforeLaunch: async () => {},
             onLaunch: async () => {},
@@ -500,7 +487,6 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
       );
       expect(await readFile(jar, "utf8")).toBe("PK jar");
       expect(configs[0]?.javaAgentJarPath).toBe(jar);
-      expect(configs[0]?.filesystem.allowReadExact).toContain(jar);
 
       // a launch for another binding's runtime is refused before fork
       const otherBinding = await launch("0".repeat(64));

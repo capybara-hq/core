@@ -43,8 +43,9 @@
  * any script it wrote; files that tools execute by convention without configuration (for example
  * `package.json` scripts) are not covered; a forged rebase or cherry-pick in progress is possible
  * (its state directories are writable for git's own use) and continuing it runs its `exec` lines.
- * The macOS worker expresses this policy as ordered Seatbelt regex rules
- * (`packages/device/src/exec/mac-write-policy.ts`).
+ * capybara-device applies the deny tables as sandbox-runtime write-deny globs
+ * (`packages/device/src/exec/runtime-config.ts`) and `isSandboxWriteDenied` to its in-process file
+ * operations; the globs do not express the gitdir allowlist or the `HEAD` rule.
  *
  * Constraints on consumers:
  *

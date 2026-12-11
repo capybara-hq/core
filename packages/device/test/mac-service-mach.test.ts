@@ -1,17 +1,17 @@
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExecResult } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   MAC_SERVICE_CHROMIUM_MACH_NAMES,
-  macNetworkConfig,
   macServiceMachRules,
   startMacOperationWorker,
 } from "../src/exec/operation-worker.js";
+import { runtimeConfig } from "../src/exec/runtime-config.js";
 import { removeTempParent, testDeviceId } from "./mac-temp-parent.js";
 import { sealWorkspaceRuntime } from "./runtime-seal.js";
 
@@ -49,6 +49,14 @@ for name in sys.argv[1:]:
 print("held", flush=True)
 sys.stdin.read()
 `;
+/** A sandboxed command's network configuration (no public network). */
+const baseNetwork = () =>
+  runtimeConfig(
+    { writeRoots: [], privateHosts: [], publicNetwork: { allowlist: [] } },
+    { denyRead: [], protectedWrite: [], home: "/Users/someone", stateDir: "/s" },
+    { tempDir: "/t" },
+  ).network as { allowMachLookup: string[] };
+
 /** BOOTSTRAP_NOT_PRIVILEGED: what Seatbelt answers a denied registration or lookup with. */
 const DENIED = 1100;
 
@@ -57,7 +65,7 @@ describe("Chromium's Mach services for device services", () => {
     expect(MAC_SERVICE_CHROMIUM_MACH_NAMES).toEqual([
       "com.google.chrome.for.testing.MachPortRendezvousServer.*",
     ]);
-    const base = macNetworkConfig({ hosts: [] }).network;
+    const base = baseNetwork();
     // an agent command's network config (shared with services) registers nothing
     expect(base).not.toHaveProperty("allowMachRegister");
     expect(macServiceMachRules(base)).toEqual({
@@ -70,7 +78,7 @@ describe("Chromium's Mach services for device services", () => {
     const { NetworkConfigSchema } = await import(
       pathToFileURL(join(srt, "dist/sandbox/sandbox-config.js")).href
     );
-    const rules = macServiceMachRules(macNetworkConfig({ hosts: [] }).network);
+    const rules = macServiceMachRules(baseNetwork());
     expect(
       NetworkConfigSchema.parse({ allowedDomains: [], deniedDomains: [], ...rules }),
     ).toMatchObject(rules);
@@ -110,7 +118,7 @@ describe("the rendered Seatbelt profile (every platform)", () => {
     ].map((m) => m[1]);
 
   it("a service launch gets exactly the rendezvous register and lookup rules", async () => {
-    const profile = await render(macServiceMachRules(macNetworkConfig({ hosts: [] }).network));
+    const profile = await render(macServiceMachRules(baseNetwork()));
     expect(rules(profile, "mach-register")).toEqual([
       "com.google.chrome.for.testing.MachPortRendezvousServer.",
     ]);
@@ -124,9 +132,7 @@ describe("the rendered Seatbelt profile (every platform)", () => {
   });
 
   it("an agent command gets no register rule and no Chromium lookup", async () => {
-    const profile = await render(
-      macNetworkConfig({ hosts: [] }).network as { allowMachLookup: string[] },
-    );
+    const profile = await render(baseNetwork());
     expect(profile).not.toMatch(/mach-register/);
     expect(profile).not.toMatch(/chrome\.for\.testing/);
   });
@@ -145,8 +151,15 @@ describe.runIf(darwin)("real Seatbelt: Chromium's Mach services", () => {
     if (root !== "") await rm(root, { recursive: true, force: true });
   });
 
-  /** Runs `command` restricted, as a device service launch (`service`) or an agent command. */
-  async function run(command: string, service: boolean): Promise<ExecResult> {
+  /**
+   * Runs `command` sandboxed, as a device service launch (`service`) or an agent command, with no
+   * public network and `denied` on the deny list.
+   */
+  async function run(
+    command: string,
+    service: boolean,
+    denied: string[] = [],
+  ): Promise<ExecResult> {
     const id = `mach-${Math.random().toString(36).slice(2, 10)}`;
     const state = join(root, id);
     const tmp = join(state, "tmp");
@@ -167,21 +180,17 @@ describe.runIf(darwin)("real Seatbelt: Chromium's Mach services", () => {
           profile: "request-approval",
           actor: { accountId: "device-service", conversationId: "device-service" },
           tag: id,
-          filesystem: { kind: "scoped", projectRoot: null, writeRoots: [state] },
-          network: { kind: "none" },
+          rules: { writeRoots: [], privateHosts: [], publicNetwork: { allowlist: [] } },
         },
-        grant: {
-          full: false,
-          readRoots: [state],
-          writeRoots: [state],
-          hosts: [],
-          deniedReadRoots: [],
-          revision: "fixture",
+        rules: {
+          writeRoots: service ? [] : [state],
+          privateHosts: [],
+          publicNetwork: { allowlist: [] },
         },
+        fixed: { denyRead: denied, protectedWrite: denied, home: homedir(), stateDir },
         stateDir,
-        pythonPath: "/usr/bin/python3",
         runtimeHash: workspace.runtimeHash,
-        ...(service ? { service: { tmpDir: tmp, unixSockets: [state] } } : {}),
+        ...(service ? { service: { tmpDir: tmp, unixSockets: [state], writeRoots: [state] } } : {}),
         beforeLaunch: async () => {},
         onLaunch: async () => {},
         onOutput: (b) => {
@@ -269,7 +278,7 @@ describe.runIf(darwin)("real Seatbelt: Chromium's Mach services", () => {
     for (const name of NAMES) expect(got[name]).toBe(DENIED);
   });
 
-  it("a device service's files and network stay confined as before", async () => {
+  it("a device service's files and network stay confined like a command's", async () => {
     const outside = join(root, `outside-${Date.now()}`);
     await mkdir(outside);
     await writeFile(join(outside, "secret"), "s");
@@ -283,7 +292,9 @@ describe.runIf(darwin)("real Seatbelt: Chromium's Mach services", () => {
       .map((c) => `if ${c} >/dev/null 2>&1; then echo OPEN; else echo refused; fi`)
       .join("; ");
     for (const service of [true, false]) {
-      const r = await run(`${command}; echo ok > $STATE/inside && cat $STATE/inside`, service);
+      const r = await run(`${command}; echo ok > $STATE/inside && cat $STATE/inside`, service, [
+        outside,
+      ]);
       expect(r.stdout.trim().split("\n")).toEqual([...checks.map(() => "refused"), "ok"]);
     }
   });

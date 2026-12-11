@@ -1,6 +1,6 @@
-import type { ChildProcess } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import {
@@ -19,20 +19,16 @@ import {
   type RecordedSession,
   reapLinuxSession,
 } from "./linux-runtime.js";
-import type { NativeHelperResult } from "./native-helper-client.js";
 import { networkBlocked } from "./network-denials.js";
 import { withCanonicalForms, within } from "./operation-types.js";
 import {
   createCancellationAttempt,
   type MacWorkerHandle,
   type MacWorkerRequest,
-  privateTempParent,
-  removePrivateTemp,
-  sweepPrivateTemps,
   type TrustedLaunchIdentity,
 } from "./operation-worker.js";
 import { onDisk, protectedChain } from "./protected-targets.js";
-import { privateTempParentName } from "./read-model.js";
+import { privateTempParent, privateTempParentName } from "./runtime-config.js";
 import { acquireSealedRuntime } from "./runtime-source.js";
 import {
   ENV_NAME_RE,
@@ -588,3 +584,75 @@ export function linuxOperationWorker(
     };
   };
 }
+
+/**
+ * Removes a private temporary directory without ever following a link: Python's `shutil.rmtree`
+ * on descriptors (openat / unlinkat relative to each opened directory, no-follow), refused unless
+ * the interpreter reports it resists symbolic link attacks, and only for a real directory of this
+ * user. A command that swaps an entry for a link while it runs cannot redirect the removal
+ * outside the directory. A missing directory is already removed.
+ */
+const REMOVE_PRIVATE_TEMP = String.raw`
+import os, shutil, stat, sys
+if not shutil.rmtree.avoids_symlink_attacks:
+    sys.exit("shutil.rmtree cannot avoid symbolic link attacks here")
+path = sys.argv[1]
+try:
+    info = os.lstat(path)
+except FileNotFoundError:
+    sys.exit(0)
+if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+    sys.exit("not a directory of this user: left in place")
+def gone_already(function, failed, exc_info):
+    # an entry another removal (a concurrent sweep) took first is no failure
+    if not issubclass(exc_info[0], FileNotFoundError):
+        raise exc_info[1]
+shutil.rmtree(path, onerror=gone_already)
+`;
+export async function removePrivateTemp(pythonPath: string, path: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(pythonPath, ["-I", "-c", REMOVE_PRIVATE_TEMP, path], {
+      stdio: ["ignore", "ignore", "pipe"],
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+    });
+    let stderr = "";
+    child.stderr?.on("data", (b: Buffer) => {
+      if (stderr.length < 1000) stderr += b.toString("utf8");
+    });
+    child.once("error", reject);
+    child.once("close", (code) =>
+      code === 0
+        ? resolve()
+        : reject(new Error(`Removing ${path} failed: ${stderr.trim().slice(-300) || code}`)),
+    );
+  });
+}
+/**
+ * Removes the private temporary directories (`op-<pid>-…`) in this device's own parent whose
+ * device process is gone (this process removes its own when each operation ends), each with
+ * {@link removePrivateTemp}. Nothing outside the parent is touched: another device's temps are
+ * its own. Best effort.
+ */
+export async function sweepPrivateTemps(parent: string, pythonPath: string): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(parent);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const pid = Number(/^op-(\d+)-[^/]+$/.exec(name)?.[1]);
+    if (!pid || pid === process.pid) continue;
+    try {
+      process.kill(pid, 0);
+      continue;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue;
+    }
+    // one entry that cannot be removed leaves only that scratch directory behind
+    await removePrivateTemp(pythonPath, join(parent, name)).catch(() => {});
+  }
+}
+
+/** The former native helper's result (this module goes with the Linux backend rewrite). */
+type NativeHelperResult = unknown;

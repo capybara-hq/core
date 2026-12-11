@@ -10,7 +10,6 @@ import { promisify } from "node:util";
 import { SANDBOX_RUNTIME_SOURCE } from "@capybara-hq/plugin-sdk";
 import type { HelperLauncher } from "./helper-launcher.js";
 import { LINUX_DEVICE_AGENT } from "./linux-agent.js";
-import { CONTAINER_PRELUDE, PRELUDE } from "./native-helper-client.js";
 import { WORKER } from "./operation-worker.js";
 import { OUTPUT_SPOOL_HELPER } from "./output-spool-helper.js";
 import {
@@ -180,7 +179,6 @@ const HELPER_MODULES = [
   "helper-launcher",
   "operation-supervisor",
   "operation-worker",
-  "native-helper-client",
   "output-spool",
   "output-spool-helper",
   "runtime-source",
@@ -204,8 +202,6 @@ export function installedLayout(): ManifestLayout {
     runtimePackages: ["@anthropic-ai/sandbox-runtime"],
     inline: {
       "inline/native-files.py": native.source,
-      "inline/native-helper-prelude.py": PRELUDE,
-      "inline/native-helper-container-prelude.py": CONTAINER_PRELUDE,
       "inline/output-spool-helper.py": OUTPUT_SPOOL_HELPER,
       "inline/mac-worker.mjs": WORKER,
       // the Linux backend stages these next to native-files.py (linux-runtime.ts)
