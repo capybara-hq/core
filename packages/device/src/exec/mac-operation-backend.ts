@@ -108,6 +108,8 @@ export type MacOperationBackend = Required<
   /** The owner lifecycle: graceful drain over what the supervisor owns (never a PID scan). */
   lifecycle: {
     beginDrain(): void;
+    /** Takes new admissions again after a drain the program does not end with. */
+    endDrain(): void;
     ownership(): SupervisorOwnership;
     settle(signal: AbortSignal): Promise<void>;
     /** Unsettled work of generations other than `generation` (default: this backend's). */
@@ -453,6 +455,7 @@ export async function createMacOperationBackend(
     },
     lifecycle: {
       beginDrain: () => supervisor.beginDrain(),
+      endDrain: () => supervisor.endDrain(),
       ownership: () => supervisor.ownership(),
       settle: (signal) => supervisor.settle(signal),
       stopOwned: (opts) => supervisor.stopOwned(opts),

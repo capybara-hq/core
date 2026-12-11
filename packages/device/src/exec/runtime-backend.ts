@@ -38,6 +38,12 @@ export interface RuntimeBackend {
 /** Trusted construction of a {@link RuntimeBackend}. */
 export interface RuntimeBackendOptions {
   fixed: FixedRules;
+  /**
+   * The owner's consent to a call outside the sandbox (`outsideSandboxGate`): awaited before any
+   * call with `rules.outsideSandbox` reaches the worker; it throws when the call may not run.
+   * Required, so no construction can run such a call ungated.
+   */
+  outsideSandbox: (scope: SandboxOperationScope) => Promise<void>;
   stateDir: string;
   /** The runtime hash the instance binding attested; sandboxed commands run only that runtime. */
   runtimeHash?: string;
@@ -106,7 +112,9 @@ export function createRuntimeBackend(options: RuntimeBackendOptions): RuntimeBac
             `Cannot run in ${args.cwd}: the path is on the device's deny list`,
           );
       }
-      if (!rules.outsideSandbox) {
+      // a call outside the sandbox runs only with the owner's consent on this machine
+      if (rules.outsideSandbox) await options.outsideSandbox(op.scope);
+      else {
         const { refused } = effectiveWriteRoots(rules, options.fixed);
         for (const r of refused)
           options.onDiagnostic?.(`Write root ${r.root} refused on this machine (${r.reason})`);

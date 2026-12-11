@@ -64,6 +64,7 @@ const diagnostics: string[] = [];
 /** A backend over the test's machine, with `over` set. */
 const backendWith = (over: Partial<RuntimeBackendOptions> = {}) =>
   createRuntimeBackend({
+    outsideSandbox: async () => {},
     fixed,
     stateDir: state,
     runtimeHash: seal.runtimeHash,
@@ -437,6 +438,7 @@ setInterval(() => {}, 1000);`,
     const homeState = join(root, `${name}-state`);
     await mkdir(homeState, { mode: 0o700 });
     const homeBackend = createRuntimeBackend({
+      outsideSandbox: async () => {},
       fixed: fixedRules({
         home: fakeHome,
         stateDir: join(fakeHome, "capybara-device"),

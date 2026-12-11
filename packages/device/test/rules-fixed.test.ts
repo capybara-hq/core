@@ -7,9 +7,11 @@ import { separateGitdirs, writeRuleParts } from "../src/exec/runtime-config.js";
 import { WritePolicy } from "../src/exec/write-vetting.js";
 import { assertMainThread } from "../src/files/ops.js";
 import {
+  coveredBy,
   fixedRules,
   gitIncludeTargets,
   MACHINE_PROTECTED_HOME_PATHS,
+  oldStateDirs,
   otherConnectionDirs,
 } from "../src/rules/fixed.js";
 import { effectiveWriteRoots, writeRootRefusal } from "../src/rules/write-roots.js";
@@ -333,5 +335,23 @@ describe("separate gitdirs", () => {
     writeFileSync(join(root, ".git"), "gitdir: ../meta/x.git\n");
     mkdirSync(join(scratch, "meta", "x.git"));
     expect(separateGitdirs(root)).toEqual([]);
+  });
+});
+
+describe("the state directory of earlier releases", () => {
+  it("stays on the deny list, also under XDG_CONFIG_HOME, whether or not it exists", () => {
+    expect(oldStateDirs("/Users/a", { XDG_CONFIG_HOME: "/x" })).toEqual([
+      "/Users/a/.config/capybara-device",
+      "/x/capybara-device",
+    ]);
+    expect(oldStateDirs("/Users/a", { XDG_CONFIG_HOME: "rel" })).toEqual([
+      "/Users/a/.config/capybara-device",
+    ]);
+    const f = synthetic();
+    expect(f.denyRead).toContain(`${home}/.config/capybara-device`);
+    expect(
+      coveredBy(`${home}/.config/capybara-device/connections/x/credential.json`, f.denyRead),
+    ).toBe(true);
+    expect(writeRootRefusal(`${home}/.config/capybara-device`, f)).toBe("denied");
   });
 });

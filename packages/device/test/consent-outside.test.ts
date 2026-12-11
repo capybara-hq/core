@@ -1,0 +1,122 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { SandboxOperationScope } from "@capybara-hq/plugin-sdk";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ConsentStore } from "../src/consent/consent-store.js";
+import type { DialogResult } from "../src/consent/dialog.js";
+import { DialogBudget } from "../src/consent/dialog-budget.js";
+import {
+  OUTSIDE_DIALOG_MARGIN_MS,
+  OutsideSandboxRefusedError,
+  outsideSandboxGate,
+} from "../src/consent/outside-sandbox.js";
+import { createRuntimeBackend } from "../src/exec/runtime-backend.js";
+
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "cap-outside-"));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+/** A dialog the test answers when it likes. */
+function heldDialog() {
+  let answer!: (r: DialogResult) => void;
+  const ask = vi.fn(
+    () =>
+      new Promise<DialogResult>((r) => {
+        answer = r;
+      }),
+  );
+  return { dialog: { ask }, answer: (r: DialogResult) => answer(r), ask };
+}
+
+describe("the outside-sandbox dialog is bounded by the call's admission deadline", () => {
+  it("an Allow after the deadline turns the switch on and refuses the call, to be retried", async () => {
+    let clock = 1_000;
+    const consent = new ConsentStore(dir);
+    const held = heldDialog();
+    const gate = outsideSandboxGate({
+      consent,
+      dialog: () => held.dialog,
+      budget: new DialogBudget(() => clock),
+      now: () => clock,
+    });
+    const call = gate({ admitBeforeMs: 1_000_000 });
+    await vi.waitFor(() => expect(held.ask).toHaveBeenCalled());
+    // the clock is past the deadline when the owner answers
+    clock = 1_000_000;
+    held.answer({ answer: "allow" });
+    const error = await call.catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OutsideSandboxRefusedError);
+    expect((error as Error).message).toBe(
+      "consent_needed: The owner allowed running outside the sandbox; retry the call.",
+    );
+    expect(consent.readFile().outsideSandbox).toBe("on");
+    // the retry runs without a dialog
+    await expect(gate({ admitBeforeMs: 2_000_000 })).resolves.toBeUndefined();
+    expect(held.ask).toHaveBeenCalledTimes(1);
+  });
+
+  it("no answer by the deadline refuses with timeout; the dialog stays open and its answer is kept", async () => {
+    const consent = new ConsentStore(dir);
+    const held = heldDialog();
+    const gate = outsideSandboxGate({
+      consent,
+      dialog: () => held.dialog,
+      budget: new DialogBudget(),
+    });
+    const admitBeforeMs = Date.now() + OUTSIDE_DIALOG_MARGIN_MS + 50;
+    const first = gate({ admitBeforeMs });
+    // a second call while the dialog is open waits for the same answer
+    const second = gate({ admitBeforeMs });
+    for (const call of [first, second]) {
+      const error = await call.catch((e: unknown) => e);
+      expect((error as OutsideSandboxRefusedError).reason).toBe("timeout");
+      expect((error as Error).message).toMatch(/^consent_needed: .*before the call's deadline/);
+    }
+    expect(held.ask).toHaveBeenCalledTimes(1);
+    expect(consent.readFile().outsideSandbox).toBe("off");
+    held.answer({ answer: "allow" });
+    await vi.waitFor(() => expect(consent.readFile().outsideSandbox).toBe("on"));
+  });
+
+  it("a deadline already past asks nothing", async () => {
+    const ask = vi.fn();
+    const gate = outsideSandboxGate({
+      consent: new ConsentStore(dir),
+      dialog: () => ({ ask }),
+      budget: new DialogBudget(),
+      now: () => 10_000,
+    });
+    await expect(gate({ admitBeforeMs: 10_000 + OUTSIDE_DIALOG_MARGIN_MS })).rejects.toThrow(
+      /^consent_needed:/,
+    );
+    expect(ask).not.toHaveBeenCalled();
+  });
+});
+
+describe("the runtime backend", () => {
+  it("an outside-sandbox call never reaches the worker without the consent gate", async () => {
+    const startWorker = vi.fn();
+    const backend = createRuntimeBackend({
+      fixed: { denyRead: [], protectedWrite: [], home: dir, stateDir: dir },
+      stateDir: dir,
+      outsideSandbox: async () => {
+        throw new OutsideSandboxRefusedError("never");
+      },
+      startWorker,
+    });
+    await expect(
+      backend.exec(
+        {
+          scope: { operationId: "o", deviceId: "d", admitBeforeMs: 1 } as SandboxOperationScope,
+          args: { command: "true", timeoutMs: 1000, maxOutputBytes: 10 },
+        },
+        { writeRoots: [], privateHosts: [], publicNetwork: "open", outsideSandbox: true },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/^outside_sandbox_refused:/);
+    expect(startWorker).not.toHaveBeenCalled();
+  });
+});

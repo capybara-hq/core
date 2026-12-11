@@ -83,6 +83,7 @@ async function run(
 ): Promise<ExecResult> {
   const project = await mkdtemp(join(root, "project-"));
   const backend = createRuntimeBackend({
+    outsideSandbox: async () => {},
     fixed: fixedFor(home),
     stateDir: state,
     runtimeHash: seal.runtimeHash,

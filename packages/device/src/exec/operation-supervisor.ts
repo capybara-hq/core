@@ -1185,6 +1185,14 @@ export class MacOperationSupervisor {
   beginDrain(): void {
     this.draining = true;
   }
+  /**
+   * Ends a drain that the deployment's stop began when the program goes on serving (the provider
+   * was turned off and the program reconnects): new admissions are taken again. A closed
+   * supervisor stays closed.
+   */
+  endDrain(): void {
+    if (!this.closed) this.draining = false;
+  }
   get isDraining(): boolean {
     return this.draining;
   }
