@@ -29,6 +29,7 @@ describe("checkReleaseMetadata", () => {
       ["packages/testing/src/isolation/runtime-image.ts", "release-image-tag"],
       ["packages/testing/isolation/extension-engine-proxy.haproxy.cfg", "release-copied-file"],
       ["packages/testing/src/isolation/stack.ts", "release-copied-file"],
+      ["apps/capybara/package.json", "release-kernel-pin"],
       ["packages/design/package.json", "release-private"],
       ["packages/no-files-homepage/package.json", "release-homepage"],
       ["packages/no-files-homepage/package.json", "release-files"],
@@ -37,6 +38,13 @@ describe("checkReleaseMetadata", () => {
       ["packages/no-repo/package.json", "release-repository"],
       ["packages/stale-notice/package.json", "release-notice"],
     ]);
+  });
+
+  it("requires apps/capybara and testing to pin the kernel at workspace:*", () => {
+    const f = checkReleaseMetadata(fixture("violations")).find(
+      (x) => x.rule === "release-kernel-pin",
+    );
+    expect(f?.message).toContain("found workspace:^");
   });
 
   it("says whether the NOTICE is missing or differs from the repository's", () => {

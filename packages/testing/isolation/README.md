@@ -51,6 +51,9 @@ await stack.stop();
     with compose's hardening (user 99, read-only root, no capabilities, no new privileges, 128 MiB,
     32 processes). It joins the internal network to reach the guard and publishes its port on
     `127.0.0.1` only (checked after the start); `engineUrl` is always `http://127.0.0.1:<port>`.
+    Publishing a port needs an ordinary (front) network, so HAProxy itself can reach out through
+    it; the guard is never on that network and cannot use HAProxy to reach out (HAProxy forwards
+    only its Engine API policy to the guard, and nothing from the guard outward).
     It waits until the Engine answers through both;
   - unless `postgres: false`, starts a PostgreSQL whose Unix socket the isolated lanes reach.
 - `startIsolatedTestKernel({ stack, extensions, admission?, net?, config?, redisUrl?, postgres?, log? })`
@@ -143,6 +146,10 @@ on it. Tests in one process may share a stack (each kernel gets its own database
 share a state directory.
 
 ## Limits
+
+- Creating a container on more than one network at once (HAProxy's internal and front networks)
+  needs Docker Engine 25 or later on the default daemon; an older Engine refuses it and the stack
+  fails to start (fail closed), never falling back to a wider network.
 
 - One in-process kernel per call; dual replicas and fence or revocation hooks are not here yet.
 - The runtime image is the core release's (the `apps/capybara` version at this package's release):

@@ -36,6 +36,7 @@ export function checkReleaseMetadata(root: string): Finding[] {
     ...checkImageVersions(root),
     ...checkImageTag(root),
     ...checkCopiedFiles(root),
+    ...checkKernelPins(root),
   ];
   const rootNotice = existsSync(join(root, "NOTICE"))
     ? readFileSync(join(root, "NOTICE"), "utf8")
@@ -159,6 +160,36 @@ export function checkCopiedFiles(root: string): Finding[] {
       finding(source, `${source} has no value matching ${re}: update COPIED_VALUES if it moved`);
     } else if (!existsSync(to) || !readFileSync(to, "utf8").includes(value)) {
       finding(copy, `${copy} must name ${value} as ${source} does`);
+    }
+  }
+  return out;
+}
+
+/**
+ * The packages whose kernel dependency must be the exact workspace version (`workspace:*`): the
+ * runtime image is tagged with `apps/capybara`'s version, and `@capybara-hq/testing/isolation`
+ * runs that image beside the kernel it depends on, so both must resolve to the kernel of the same
+ * release (a range would let an install pair a newer kernel with an older image).
+ */
+const EXACT_KERNEL_DEPENDENTS = ["apps/capybara", "packages/testing"];
+
+/** Each of {@link EXACT_KERNEL_DEPENDENTS} that exists depends on `@capybara-hq/kernel` at `workspace:*`. */
+export function checkKernelPins(root: string): Finding[] {
+  const out: Finding[] = [];
+  for (const dir of EXACT_KERNEL_DEPENDENTS) {
+    const file = join(root, dir, "package.json");
+    if (!existsSync(file)) continue;
+    const pkg = JSON.parse(readFileSync(file, "utf8")) as {
+      dependencies?: Record<string, string>;
+    };
+    const spec = pkg.dependencies?.["@capybara-hq/kernel"];
+    if (spec !== "workspace:*") {
+      out.push({
+        file,
+        line: 1,
+        rule: "release-kernel-pin",
+        message: `${dir} must depend on @capybara-hq/kernel at workspace:* (found ${spec ?? "none"}): the runtime image and the kernel ship from the same release`,
+      });
     }
   }
   return out;

@@ -265,6 +265,12 @@ async function grantIsolatedRevisions(
         ungranted.push({ plugin: name, realms: refused });
         continue;
       }
+      // as the CLI refuses: a review with keys the catalog does not know can never be confirmed
+      if (!display.execution.confirmable) {
+        throw new Error(
+          `${name} cannot be approved: permission keys the catalog does not know (${display.unknownKeys.join(", ")})`,
+        );
+      }
       if (display.missingPurposes.length > 0) {
         throw new Error(
           `${name} lacks purposes for ${display.missingPurposes.join(", ")}: it cannot be approved`,
