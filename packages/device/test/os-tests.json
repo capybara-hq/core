@@ -1,6 +1,7 @@
 [
   "background-output.test.ts",
   "exec-docker.test.ts",
+  "file-ops.test.ts",
   "helper-containers.test.ts",
   "linux-agent-network.test.ts",
   "linux-agent-pin.test.ts",
@@ -20,6 +21,7 @@
   "operation-supervisor.test.ts",
   "output-spool.test.ts",
   "permission-native-contract.test.ts",
+  "rules-fixed.test.ts",
   "runtime-manifest-pack.test.ts",
   "runtime-manifest.test.ts",
   "transfer-timing.test.ts"

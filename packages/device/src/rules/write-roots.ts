@@ -1,0 +1,55 @@
+/**
+ * Which write roots of an operation the machine admits (device model simplification design, §5.2
+ * and §6.1): the SDK's fixed refusals (`machineWriteRootRefusal`) plus what only the machine knows,
+ * its own state and the connection directories ({@link FixedRules}).
+ */
+
+import {
+  type MachineWriteRootRefusal,
+  machineWriteRootRefusal,
+  type OperationRules,
+} from "@capybara-hq/plugin-sdk";
+import { coveredBy, type FixedRules, resolveMachinePath } from "./fixed.js";
+
+/**
+ * Why the machine refuses `root` (absolute, normalized, links already resolved) as a write root,
+ * or null when it may be one: the SDK's fixed refusals, then `denied` for a root inside the deny
+ * list (this program's state, a connection's directories, a link target of a secret path) and
+ * `protected` for a root inside a protected write path.
+ */
+export function writeRootRefusal(root: string, f: FixedRules): null | MachineWriteRootRefusal {
+  const shared = machineWriteRootRefusal(root, f.home);
+  if (shared !== null) return shared;
+  if (coveredBy(root, f.denyRead)) return "denied";
+  if (coveredBy(root, f.protectedWrite)) return "protected";
+  return null;
+}
+
+/**
+ * The write roots an operation may use on this machine: each of `rules.writeRoots` resolved
+ * ({@link resolveMachinePath}) and kept unless {@link writeRootRefusal} refuses it. `"instance"`
+ * (a device without an owner) is refused as a whole on a machine with an owner.
+ */
+export function effectiveWriteRoots(
+  rules: OperationRules,
+  f: FixedRules,
+): { roots: string[]; refused: { root: string; reason: string }[] } {
+  if (rules.writeRoots === "instance")
+    return { roots: [], refused: [{ root: "instance", reason: "instance" }] };
+  const roots: string[] = [];
+  const refused: { root: string; reason: string }[] = [];
+  for (const root of rules.writeRoots) {
+    let resolved: string;
+    let reason: string | null;
+    try {
+      resolved = resolveMachinePath(root);
+      reason = writeRootRefusal(resolved, f);
+    } catch {
+      refused.push({ root, reason: "unresolvable" });
+      continue;
+    }
+    if (reason !== null) refused.push({ root, reason });
+    else if (!roots.includes(resolved)) roots.push(resolved);
+  }
+  return { roots, refused };
+}
