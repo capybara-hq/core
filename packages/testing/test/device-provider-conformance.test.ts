@@ -61,12 +61,14 @@ const privateHost = privateInterfaceAddress();
 const privateEcho = privateHost === undefined ? undefined : await listen(privateHost, "private");
 const root = await mkdtemp(join(tmpdir(), "device-provider-conformance-"));
 const restartRoot = await mkdtemp(join(tmpdir(), "device-provider-conformance-restart-"));
+const reapplyRoot = await mkdtemp(join(tmpdir(), "device-provider-conformance-reapply-"));
 
 afterAll(async () => {
   publicUpstream.server.close();
   privateEcho?.server.close();
   await rm(root, { recursive: true, force: true });
   await rm(restartRoot, { recursive: true, force: true });
+  await rm(reapplyRoot, { recursive: true, force: true });
 });
 
 const fakeOptions = {
@@ -249,7 +251,12 @@ const broken: { label: string; provider: () => DeviceProvider; fails: string[]; 
     {
       label: "keeps each command's network from its start",
       provider: () => createDeviceFakeV2({ ...fakeOptions, mutation: "freeze-command-network" }),
-      fails: ["a narrower allowlist applies to running background work"],
+      // the instance network is the latest rules, widening included: the restart case's positive
+      // control (a widening that must reach the running loop) catches it too
+      fails: [
+        "a narrower allowlist applies to running background work",
+        "public network is closed before any rules",
+      ],
     },
     {
       label: "opens the network of existing instances when made",
@@ -259,6 +266,17 @@ const broken: { label: string; provider: () => DeviceProvider; fails: string[]; 
           ...fakeOptions,
           root: restartRoot,
           mutation: "open-network-on-start",
+        }),
+      fails: ["public network is closed before any rules"],
+    },
+    {
+      label: "reapplies the network an instance was created with when made",
+      // its own root: making it rewrites every instance under the root
+      provider: () =>
+        createDeviceFakeV2({
+          ...fakeOptions,
+          root: reapplyRoot,
+          mutation: "reapply-create-network-on-start",
         }),
       fails: ["public network is closed before any rules"],
     },

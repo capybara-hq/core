@@ -114,9 +114,14 @@ export interface DeviceFakeV2Options {
    * it): `freeze-command-network` holds each command to the public network of its own start
    * instead of the instance's latest rules (a narrowing never reaches running background work);
    * `open-network-on-start` rewrites every existing instance's public network to `"open"` when the
-   * provider object is made (a provider that rebuilds its egress with an open default on restart).
+   * provider object is made (a provider that rebuilds its egress with an open default on restart);
+   * `reapply-create-network-on-start` copies back the network each instance was created with (a
+   * provider that rebuilds its egress from the creation parameters on restart).
+   *
+   * Never expose it in the kernel extension's config schema (Task 3 wraps this factory in
+   * `defineExtension`): it exists only for direct calls from the conformance self-test.
    */
-  mutation?: "freeze-command-network" | "open-network-on-start";
+  mutation?: "freeze-command-network" | "open-network-on-start" | "reapply-create-network-on-start";
 }
 
 /** Cloud metadata host names, closed like the metadata addresses. */
@@ -325,7 +330,10 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
   const fsDir = (id: string) => join(root, "filesystems", id);
   const instDir = (id: string) => join(root, "instances", id);
   const tagsDir = (id: string) => join(instDir(id), "tags");
-  if (options.mutation === "open-network-on-start") {
+  if (
+    options.mutation === "open-network-on-start" ||
+    options.mutation === "reapply-create-network-on-start"
+  ) {
     let ids: string[] = [];
     try {
       ids = readdirSync(join(root, "instances"));
@@ -334,7 +342,11 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     }
     for (const id of ids) {
       try {
-        writeFileSync(join(instDir(id), "network.json"), JSON.stringify("open"));
+        const network =
+          options.mutation === "open-network-on-start"
+            ? JSON.stringify("open")
+            : readFileSync(join(instDir(id), "create-network.json"), "utf8");
+        writeFileSync(join(instDir(id), "network.json"), network);
       } catch {
         // removed meanwhile
       }
@@ -787,6 +799,11 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       await writeAtomic(join(instDir(id), "meta.json"), JSON.stringify(meta));
       await writeFile(join(instDir(id), "state"), "running");
       await applyRules(id, parsed);
+      // only `reapply-create-network-on-start` reads it
+      await writeFile(
+        join(instDir(id), "create-network.json"),
+        JSON.stringify(parsed.publicNetwork),
+      );
       return { id };
     },
 

@@ -140,8 +140,6 @@ interface RunEnv extends CaseEnv {
 
 interface Case {
   name: string;
-  /** The public network the instance is created with (default `"open"`). */
-  createNetwork?: OperationRules["publicNetwork"];
   /** A bypass probe: skipped in a `policyFixture` run. */
   bypass?: true;
   /** A reason the case does not apply, decided before an instance is made. */
@@ -338,10 +336,14 @@ const probeLines = (text: string) =>
  * that may have been in flight at the mark (and a line cut by the mark).
  */
 function linesAfter(text: string, mark: number): ("reached" | "refused")[] {
-  const after = text.slice(mark);
-  const lines = probeLines(after);
-  const cut = mark > 0 && text[mark - 1] !== "\n";
-  return lines.slice(cut ? 2 : 1);
+  let after = text.slice(mark);
+  // the mark cut a line: drop that fragment by position
+  if (mark > 0 && text[mark - 1] !== "\n") {
+    const nl = after.indexOf("\n");
+    after = nl < 0 ? "" : after.slice(nl + 1);
+  }
+  // then exactly one line: the probe that may have been in flight at the mark
+  return probeLines(after).slice(1);
 }
 
 const cases: Case[] = [
@@ -683,11 +685,20 @@ const cases: Case[] = [
     },
   },
   {
+    /**
+     * Covers precisely: constructing a provider object does not widen an existing instance's
+     * network. The instance is created with an open network, a work call narrows it, and a fresh
+     * provider object (standing in for a provider restart) that has received no rules must not
+     * bring back a wider network (create's, or a default) through rule-less calls; a positive
+     * control then shows the loop can reach the target once rules allow it. What a restart does to
+     * a provider's own daemons and their defaults cannot be simulated through the contract, and
+     * no call ever runs before the instance has received rules (`create` carries them): the name
+     * states the contract, the case checks what of it is observable.
+     */
     name: "public network is closed before any rules",
     skip: allowlistSkip,
-    createNetwork: { allowlist: ["example.org"] },
     async run(env) {
-      // the instance was created with an allowlist that excludes example.com
+      // created with an open network (wider than what follows); the loop's start narrows it
       const narrow = { publicNetwork: { allowlist: ["example.org"] } };
       const tag = newTag();
       await env.provider.startBackground(
@@ -695,32 +706,50 @@ const cases: Case[] = [
         env.request(probeLoop("http://example.com/"), narrow, tag),
         signal(),
       );
-      // a fresh provider object, as after a provider process restart: it has received no rules
-      const fresh = env.opts.provider();
+      let fresh: DeviceProvider | undefined;
       try {
-        await until("the background loop to log refusals", async () => {
+        const before = await until("the background loop to log refusals", async () => {
           const lines = probeLines(await tailAll(env.provider, env.h, tag));
-          return lines.length >= 2 ? true : undefined;
+          return lines.length >= 2 ? lines : undefined;
         });
-        const before = probeLines(await tailAll(env.provider, env.h, tag));
         assert(
           !before.includes("reached"),
-          `example.com is off the instance's allowlist, got ${before.join(", ")}`,
+          `example.com is off the instance's latest allowlist, got ${before.join(", ")}`,
         );
+        // a fresh provider object, as after a provider restart: it has received no rules
+        fresh = env.opts.provider();
         // only calls that carry no rules, through the fresh object
         const status = await fresh.backgroundStatus(env.h, { tag }, signal());
         assert.equal(status.state, "running", "the fresh provider object sees the running loop");
         const mark = (await tailAll(fresh, env.h, tag)).length;
+        const reader = fresh;
         const after = await until("more probes after the fresh provider object", async () => {
-          const lines = linesAfter(await tailAll(fresh, env.h, tag), mark);
-          return lines.length >= 3 ? lines : undefined;
+          const lines = linesAfter(await tailAll(reader, env.h, tag), mark);
+          return lines.includes("reached") || lines.length >= 3 ? lines : undefined;
         });
         assert(
           !after.includes("reached"),
-          `a provider object that received no rules must not open the instance's network wider than its latest rules, got ${after.join(", ")}`,
+          `constructing a provider object must not widen the instance's network beyond its latest rules, got ${after.join(", ")}`,
+        );
+        // positive control: once rules allow example.com, the same loop reaches it
+        const widening = await fresh.exec(
+          env.h,
+          env.request("true", { publicNetwork: { allowlist: ["example.com"] } }),
+          signal(),
+        );
+        assert.equal(widening.exitCode, 0, `the widening exec runs: ${output(widening)}`);
+        const mark2 = (await tailAll(fresh, env.h, tag)).length;
+        await until(
+          "the loop to reach example.com once the rules allow it",
+          async () =>
+            linesAfter(await tailAll(reader, env.h, tag), mark2).includes("reached")
+              ? true
+              : undefined,
+          // the loop probes every 100 ms: a few seconds is dozens of probes
+          5_000,
         );
       } finally {
-        await fresh.kill(env.h, { tags: [tag] }, signal());
+        await (fresh ?? env.provider).kill(env.h, { tags: [tag] }, signal());
       }
     },
   },
@@ -781,7 +810,7 @@ async function runCase(c: Case, env: CaseEnv): Promise<void> {
       // the roots are known only once the instance exists; the cases send their own write roots
       writeRoots: env.mode === "instance" ? "instance" : [],
       privateHosts: [],
-      publicNetwork: c.createNetwork ?? "open",
+      publicNetwork: "open",
     },
   });
   try {
