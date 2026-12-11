@@ -1,21 +1,25 @@
-import { spawnSync } from "node:child_process";
-import { accessSync, constants, readFileSync } from "node:fs";
+import { execFile, spawnSync } from "node:child_process";
+import { accessSync, constants, existsSync, readFileSync } from "node:fs";
+import { chmod, lstat, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { release } from "node:os";
 import { delimiter, join } from "node:path";
+import { promisify } from "node:util";
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
-import { PASTA_FLAGS } from "./linux-netns.js";
-import { OVERLAY_PYTHON } from "./linux-overlay.js";
+import { ConnectionNetns, PASTA_FLAGS } from "./linux-netns.js";
+import { OVERLAY_PYTHON, overlayLauncher } from "./linux-overlay.js";
+import { overlayUpperProblem } from "./overlay-fs.js";
 
 /**
  * Whether the OS sandbox's dependencies are present here, and why not (`login` says what to
  * install). Loaded on demand: only `login` and `start` ask.
  *
  * On Linux (and WSL2) every sandboxed command runs in bubblewrap inside the connection's one
- * network namespace (`linux-netns.ts`), so besides sandbox-runtime's own needs (`bwrap`, `socat`)
- * this checks `pasta` (package `passt`, with the flags the namespace uses), `unshare` / `nsenter`
- * (util-linux), `ip` (iproute2), and that unprivileged user namespaces may bring an interface up.
- * Each command writes an overlay of its write roots (`linux-overlay.ts`): that needs Linux 5.11 or
- * later (overlay mounts in a user namespace) and `/usr/bin/python3` (the overlay lister).
+ * network namespace (`linux-netns.ts`), so besides sandbox-runtime's own needs (`bwrap`, `socat`,
+ * `rg`) this checks `pasta` (package `passt`, with the flags the namespace uses), `unshare` /
+ * `nsenter` (util-linux), `ip` (iproute2), and that unprivileged user namespaces may bring an
+ * interface up. Each command writes an overlay of its write roots (`linux-overlay.ts`): that needs
+ * Linux 5.11 or later (overlay mounts in a user namespace) and `/usr/bin/python3` (it mounts the
+ * overlay and lists it). Whether all of it works together is {@link linuxSandboxProbe}.
  */
 export function sandboxAvailability(
   probe: LinuxProbe = hostProbe,
@@ -25,7 +29,16 @@ export function sandboxAvailability(
   }
   const deps = SandboxManager.checkDependencies();
   const problems = [...deps.errors];
-  if (process.platform === "linux") problems.push(...linuxNamespaceProblems(probe));
+  if (process.platform === "linux") {
+    // the runtime's own lines for the programs checked below, said once, with their package
+    const own = new Set([
+      "bubblewrap (bwrap) not installed",
+      "socat not installed",
+      "ripgrep (rg) not found",
+    ]);
+    problems.splice(0, problems.length, ...problems.filter((p) => !own.has(p)));
+    problems.push(...linuxNamespaceProblems(probe));
+  }
   if (problems.length > 0) {
     const hint = process.platform === "linux" ? ` ${linuxInstallHint(probe.osRelease())}` : "";
     return {
@@ -105,6 +118,9 @@ const OVERLAY_KERNEL = [5, 11] as const;
 export function linuxNamespaceProblems(probe: LinuxProbe): string[] {
   const problems: string[] = [];
   for (const [bin, pkg] of [
+    ["bwrap", "bubblewrap"],
+    ["socat", "socat"],
+    ["rg", "ripgrep"],
     ["unshare", "util-linux"],
     ["nsenter", "util-linux"],
     ["ip", "iproute2"],
@@ -152,14 +168,142 @@ export function linuxInstallHint(osRelease: string): string {
   const ids = [field("ID"), ...field("ID_LIKE").split(/\s+/)].filter(Boolean);
   const has = (...names: string[]) => ids.some((id) => names.includes(id));
   if (has("debian", "ubuntu"))
-    return "Install them with: sudo apt install bubblewrap socat passt iproute2 util-linux python3";
+    return "Install them with: sudo apt install bubblewrap socat ripgrep passt iproute2 util-linux python3";
   if (has("fedora", "rhel", "centos"))
-    return "Install them with: sudo dnf install bubblewrap socat passt iproute util-linux python3";
+    return "Install them with: sudo dnf install bubblewrap socat ripgrep passt iproute util-linux python3";
   if (has("arch"))
-    return "Install them with: sudo pacman -S bubblewrap socat passt iproute2 util-linux python";
+    return "Install them with: sudo pacman -S bubblewrap socat ripgrep passt iproute2 util-linux python";
   if (has("opensuse", "suse", "sles", "opensuse-tumbleweed", "opensuse-leap"))
-    return "Install them with: sudo zypper install bubblewrap socat passt iproute2 util-linux python3";
+    return "Install them with: sudo zypper install bubblewrap socat ripgrep passt iproute2 util-linux python3";
   if (has("alpine"))
-    return "Install them with: sudo apk add bubblewrap socat passt iproute2 util-linux python3";
-  return "Install bubblewrap, socat, passt (pasta), iproute2, util-linux and python3 with your package manager.";
+    return "Install them with: sudo apk add bubblewrap socat ripgrep passt iproute2 util-linux python3";
+  return "Install bubblewrap, socat, ripgrep, passt (pasta), iproute2, util-linux and python3 with your package manager.";
+}
+
+const run = promisify(execFile);
+
+/** What {@link linuxSandboxProbe} needs (test seams for the programs and the probe's network). */
+export interface LinuxSandboxProbeOptions {
+  /** The machine directory (`~/.capybara/device`): where the overlays will live. */
+  stateDir: string;
+  pythonPath?: string;
+  bwrap?: string;
+  /** The AppArmor switch (default: read from /proc). */
+  sysctl?: (path: string) => string | undefined;
+}
+
+/** The bubblewrap arguments of the probe: the options every sandboxed command uses. */
+function probeBwrapArgs(lower: string, merged: string): string[] {
+  return [
+    "--new-session",
+    "--die-with-parent",
+    "--unshare-user",
+    "--disable-userns",
+    "--unshare-pid",
+    "--ro-bind",
+    "/",
+    "/",
+    "--bind",
+    merged,
+    lower,
+    "--dev",
+    "/dev",
+    "--proc",
+    "/proc",
+    "--",
+    "/bin/sh",
+    "-c",
+    'echo ok > "$1/probe"',
+    "sh",
+    lower,
+  ];
+}
+
+/** Removes a probe tree whose overlay work directory has mode 0. */
+async function removeProbeTree(dir: string): Promise<void> {
+  const open = async (path: string): Promise<void> => {
+    const info = await lstat(path).catch(() => undefined);
+    if (!info?.isDirectory()) return;
+    await chmod(path, 0o700).catch(() => {});
+    for (const name of await readdir(path).catch(() => [] as string[]))
+      await open(join(path, name));
+  };
+  await open(dir);
+  await rm(dir, { recursive: true, force: true });
+}
+
+/**
+ * Linux: runs one command the way every sandboxed command runs (login, once): the connection's
+ * network namespace (unshare, pasta, the egress check, the forwarder bridge), the device's own
+ * overlay mount in a user namespace (`userxattr`) on the file system of `stateDir`, and bubblewrap
+ * binding the mounted overlay with the options the runtime uses (`--unshare-user`,
+ * `--disable-userns`, `--unshare-pid`, `--proc`). The command writes a file through the overlay:
+ * the file must be in the upper directory and not on the machine. Each failure names its cause
+ * and the fix. Nothing it makes is left behind.
+ */
+export async function linuxSandboxProbe(
+  o: LinuxSandboxProbeOptions,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const fsProblem = overlayUpperProblem(o.stateDir);
+  if (fsProblem) return { ok: false, reason: fsProblem };
+  const sysctl = o.sysctl ?? hostProbe.sysctl;
+  const appArmor =
+    sysctl("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") === "1"
+      ? "; AppArmor restricts unprivileged user namespaces here: allow them with " +
+        "`sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`"
+      : "";
+  await mkdir(o.stateDir, { recursive: true, mode: 0o700 });
+  const dir = await mkdtemp(join(o.stateDir, ".sandbox-probe-"));
+  const [lower, upper, work, merged] = ["lower", "upper", "work", "merged"].map((n) =>
+    join(dir, n),
+  ) as [string, string, string, string];
+  const netns = new ConnectionNetns({ runDir: join(dir, "netns") });
+  try {
+    for (const d of [lower, upper, work, merged]) await mkdir(d, { mode: 0o700 });
+    try {
+      await netns.start();
+    } catch (e) {
+      return {
+        ok: false,
+        reason: `the connection's network namespace cannot start here: ${(e as Error).message}`,
+      };
+    }
+    const argv = netns.wrap([
+      ...overlayLauncher([{ lower, upper, work, merged }], o.pythonPath ?? OVERLAY_PYTHON),
+      o.bwrap ?? "bwrap",
+      ...probeBwrapArgs(lower, merged),
+    ]);
+    let said = "";
+    try {
+      await run(argv[0] as string, argv.slice(1), { timeout: 15_000 });
+    } catch (e) {
+      const err = e as { stderr?: string; message: string };
+      said = (err.stderr || err.message).trim().split("\n").filter(Boolean).pop() ?? "";
+    }
+    if (said.includes("could not mount the command overlay"))
+      return {
+        ok: false,
+        reason:
+          `mounting an overlay in a user namespace failed (${said}): it needs Linux 5.11 or later ` +
+          `and a file system for ${o.stateDir} that keeps user extended attributes (ext4, xfs, ` +
+          `btrfs; tmpfs from Linux 6.6)${appArmor}`,
+      };
+    if (said)
+      return {
+        ok: false,
+        reason:
+          `bubblewrap cannot run a command the way capybara-device runs it (${said}): it needs ` +
+          `bubblewrap 0.8 or later and unprivileged user namespaces${appArmor}`,
+      };
+    if (!existsSync(join(upper, "probe")) || existsSync(join(lower, "probe")))
+      return {
+        ok: false,
+        reason:
+          "a command's write did not go into its overlay; sandboxed commands cannot run safely here",
+      };
+    return { ok: true };
+  } finally {
+    await netns.stop().catch(() => {});
+    await removeProbeTree(dir).catch(() => {});
+  }
 }

@@ -1,6 +1,6 @@
-import { mkdirSync, readdirSync, realpathSync, rmSync, statfsSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import {
   FileSystemGoneError,
   type MachineConsent,
@@ -14,7 +14,7 @@ import {
 import type { DeviceFeature } from "@capybara-hq/plugin-sdk/device-protocol";
 import { RunningOperations } from "./activity.js";
 import { CommandLog } from "./command-log.js";
-import { listConnections, machineDirOfConnection } from "./connections.js";
+import { forwardSocketPathFor, listConnections, machineDirOfConnection } from "./connections.js";
 import { ConsentStore, newConsentEpoch } from "./consent/consent-store.js";
 import { type Dialog, pickDialog } from "./consent/dialog.js";
 import { DialogBudget } from "./consent/dialog-budget.js";
@@ -25,6 +25,7 @@ import { ConnectionNetns } from "./exec/linux-netns.js";
 import type { MacBackendDependencies, MacOperationBackend } from "./exec/mac-operation-backend.js";
 import type { MacSelfCheckInput } from "./exec/mac-self-check.js";
 import type { MacWorkerHandle, MacWorkerRequest } from "./exec/operation-worker.js";
+import { overlayUpperProblem } from "./exec/overlay-fs.js";
 import type { EnvironmentInputs, VerifiedRuntime } from "./exec/runtime-manifest.js";
 import { deviceSandboxHome, macUserTempDir, osRoots, RootGuard } from "./exec/shared.js";
 import { type FixedRules, fixedRules, otherConnectionDirs } from "./rules/fixed.js";
@@ -220,21 +221,16 @@ const closedConsent = (epoch: string): MachineConsent =>
     services: [],
   }) as MachineConsent;
 
-/** File systems an overlay upper directory cannot live on (overlayfs itself, NFS). */
-const NO_OVERLAY_UPPER: Readonly<Record<number, string>> = Object.freeze({
-  2035054128: "overlayfs",
-  26985: "NFS",
-});
-
-/** Why `dir` cannot hold the overlay upper directories of sandboxed commands, or undefined. */
-export function overlayUpperProblem(dir: string): string | undefined {
+/**
+ * The bridge socket of the connection directory `stateDir`'s network namespace (holder `pid`): in
+ * the machine's `run/` directory, short enough for a socket; in `stateDir` itself when it is not a
+ * connection directory (tests).
+ */
+function bridgeSocketPath(stateDir: string, pid: number): string {
   try {
-    const name = NO_OVERLAY_UPPER[statfsSync(dir).type];
-    return name
-      ? `the connection directory ${dir} is on ${name}, which cannot hold a command's overlay; move ~/.capybara to a local disk`
-      : undefined;
+    return forwardSocketPathFor(machineDirOfConnection(stateDir), basename(stateDir));
   } catch {
-    return undefined;
+    return join(stateDir, "netns", `forward-${pid}.sock`);
   }
 }
 
@@ -347,6 +343,8 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
             o.netns ??
             new ConnectionNetns({
               runDir: join(stateDir, "netns"),
+              // short: in the connection directory the path passed the socket limit
+              bridgeSocket: (pid) => bridgeSocketPath(stateDir, pid),
               ...(o.log && { onDiagnostic: o.log }),
             }),
           overlayDir: join(stateDir, "overlay"),

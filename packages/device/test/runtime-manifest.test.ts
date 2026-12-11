@@ -245,6 +245,7 @@ describe("installed closure", () => {
       "inline/native-files.py",
       "inline/output-spool-helper.py",
       "inline/overlay-lister.py",
+      "inline/overlay-mounter.py",
       "inline/overlay-remover.py",
     ]);
   });
@@ -293,6 +294,48 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
     expect(await sealedRuntimeEntry()).toBe(entry);
     await writeFile(f.dep, "module.exports = 2;\n");
     expect(await sealedRuntimeEntry()).toBe(entry);
+  });
+
+  // 0.1.0-rc.60: the packed tarball kept no execute bits (pnpm pack marks only `bin` entries), so
+  // the staged apply-seccomp was 0400 and every sandboxed Linux command exited 127. The build
+  // marks executables in the manifest from the files it copied with their modes; staging follows
+  // the manifest, never the installed mode, and the seal covers the staged mode.
+  it("stages a file the manifest marks executable as 0500, whatever its installed mode", async () => {
+    const f = await fixture();
+    const helper = join(f.rt, "vendor/helper.bin");
+    await chmod(helper, 0o755);
+    const { runtime } = await f.ship();
+    const marked = runtime.find((e) => e[0].endsWith("/vendor/helper.bin"));
+    expect(marked?.[3]).toBe(1);
+    expect(runtime.find((e) => e[0].endsWith("/dist/index.js"))).toHaveLength(3);
+    // installed as a packer leaves it: no execute bit anywhere
+    await chmod(helper, 0o644);
+    const state = await realpath(await mkdtemp(join(tmpdir(), "cap-seal-")));
+    dirs.push(state);
+    const verified = await verifyInstalledRuntime(env, f.layout, { stageIn: state });
+    expect(verified.runtimeHash).toBe(manifestHash("runtime", runtime));
+    bound = verified.runtimeHash;
+    const held = await acquireSealedRuntime(bound);
+    held.release();
+    const staged = held.stagedFile("vendor/helper.bin");
+    expect(staged).toBeDefined();
+    expect((await stat(staged as string)).mode & 0o777).toBe(0o500);
+    expect((await stat(held.entry)).mode & 0o777).toBe(0o400);
+    // a mode changed on the staged copy is a changed copy
+    await chmod(staged as string, 0o400);
+    await refused(/staged copy changed at .*vendor\/helper\.bin/)();
+  });
+
+  it("stages an unmarked file without its installed execute bit", async () => {
+    const f = await fixture();
+    await f.ship();
+    await chmod(join(f.rt, "dist/index.js"), 0o755);
+    const state = await realpath(await mkdtemp(join(tmpdir(), "cap-seal-")));
+    dirs.push(state);
+    bound = (await verifyInstalledRuntime(env, f.layout, { stageIn: state })).runtimeHash;
+    const held = await acquireSealedRuntime(bound);
+    held.release();
+    expect((await stat(held.entry)).mode & 0o777).toBe(0o400);
   });
 
   it("refuses the launch after a byte changed in the installed closure", async () => {

@@ -54,7 +54,9 @@ const pending = {
 
 beforeEach(async () => {
   seen = [];
-  home = mkdtempSync(join(tmpdir(), "device-login-"));
+  // short: login refuses a machine directory whose socket paths pass 103 bytes, and macOS's
+  // temporary directory alone is about 50
+  home = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "dl-"));
   out = [];
   err = [];
   sleeps = [];
@@ -411,6 +413,57 @@ describe("login", () => {
     tokenAnswers = [granted];
     expect(await run(["login", "--url", base])).toBe(0);
     expect(existsSync(join(dir, "skills"))).toBe(true);
+  });
+
+  it("refuses a machine directory whose socket paths would pass the limit, naming the fix", async () => {
+    // a home this long leaves no room for `run/<16 hex>.sock` within 103 bytes
+    const longHome = join(home, "h".repeat(Math.max(1, 80 - home.length)));
+    tokenAnswers = [granted];
+    const code = await runCli(["login", "--url", base, "--json"], {
+      ps: ourPs,
+      sandboxAvailable: () => sandbox,
+      env: runEnv,
+      home: longHome,
+      platform: "linux",
+      out: (l) => out.push(l),
+      err: (l) => err.push(l),
+      openBrowser: (u) => opened.push(u),
+      stdinIsTTY: false,
+    });
+    expect(code).toBe(1);
+    const last = out.map((l) => JSON.parse(l) as Record<string, unknown>).at(-1);
+    expect(last).toMatchObject({ event: "error", code: "machine_dir_unusable" });
+    expect(String(last?.message)).toMatch(
+      /longer than the 103 bytes a unix socket path may have .* bytes too long for it: run capybara-device as a user whose home directory has a shorter path/,
+    );
+    expect(String(last?.message)).not.toMatch(/XDG/);
+    // before the person was asked anything
+    expect(opened).toEqual([]);
+    expect(tokenAnswers).toHaveLength(1);
+  });
+
+  it("refuses a machine directory on overlayfs before asking anything", async () => {
+    tokenAnswers = [granted];
+    const code = await runCli(["login", "--url", base, "--json"], {
+      ps: ourPs,
+      sandboxAvailable: () => sandbox,
+      filesystemProblem: (dir) => `${dir} is on overlayfs; mount a volume at ~/.capybara`,
+      env: runEnv,
+      home,
+      platform: "linux",
+      out: (l) => out.push(l),
+      err: (l) => err.push(l),
+      openBrowser: (u) => opened.push(u),
+      stdinIsTTY: false,
+    });
+    expect(code).toBe(1);
+    expect(out.map((l) => JSON.parse(l) as Record<string, unknown>).at(-1)).toMatchObject({
+      event: "error",
+      code: "machine_dir_unusable",
+      message: expect.stringContaining("is on overlayfs; mount a volume at ~/.capybara"),
+    });
+    expect(opened).toEqual([]);
+    expect(existsSync(join(machineDir(), "connections"))).toBe(false);
   });
 
   it("says sandboxed work cannot run when the OS sandbox is unavailable, and what to do", async () => {

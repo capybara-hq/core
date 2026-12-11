@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { SANDBOX_RUNTIME_SOURCE } from "@capybara-hq/plugin-sdk";
 import type { HelperLauncher } from "./helper-launcher.js";
-import { OVERLAY_LISTER, OVERLAY_REMOVER } from "./linux-overlay.js";
+import { OVERLAY_LISTER, OVERLAY_MOUNTER, OVERLAY_REMOVER } from "./linux-overlay.js";
 import { WORKER } from "./operation-worker.js";
 import { OUTPUT_SPOOL_HELPER } from "./output-spool-helper.js";
 import {
@@ -26,7 +26,16 @@ import {
  * again, from locations it resolves itself, and attests only when they equal the shipped
  * manifest. Nothing here is ever taken from a wire request.
  */
-export type ManifestEntry = readonly [logicalName: string, byteLength: number, sha256: string];
+/**
+ * One file: its logical name, byte length and sha256; a runtime file that must be executable
+ * (the sandbox runtime's vendored `apply-seccomp` helpers) carries a fourth element, `1`. The
+ * mark comes from the build, where the files keep the modes their packages shipped: a packed
+ * tarball does not (`pnpm pack` marks only `bin` entries executable), so the device stages the
+ * verified copy with the mode the manifest names, never the installed file's.
+ */
+export type ManifestEntry =
+  | readonly [logicalName: string, byteLength: number, sha256: string]
+  | readonly [logicalName: string, byteLength: number, sha256: string, executable: 1];
 export const MANIFEST_FILE = "runtime-manifest.json";
 export interface ShippedManifest {
   version: 1;
@@ -43,8 +52,11 @@ const LOGICAL = /^[\x21-\x7e]+$/;
 function checkEntries(entries: readonly ManifestEntry[]): ManifestEntry[] {
   const seen = new Set<string>();
   for (const e of entries) {
-    if (!Array.isArray(e) || e.length !== 3) throw new RuntimeManifestError("Invalid entry arity");
+    if (!Array.isArray(e) || (e.length !== 3 && e.length !== 4))
+      throw new RuntimeManifestError("Invalid entry arity");
     const [name, size, hash] = e;
+    if (e.length === 4 && e[3] !== 1)
+      throw new RuntimeManifestError(`Invalid executable mark for ${name}`);
     if (
       typeof name !== "string" ||
       !LOGICAL.test(name) ||
@@ -198,6 +210,7 @@ export function installedLayout(): ManifestLayout {
       "inline/native-files.py": native.source,
       "inline/output-spool-helper.py": OUTPUT_SPOOL_HELPER,
       "inline/overlay-lister.py": OVERLAY_LISTER,
+      "inline/overlay-mounter.py": OVERLAY_MOUNTER,
       "inline/overlay-remover.py": OVERLAY_REMOVER,
       "inline/mac-worker.mjs": WORKER,
     },
@@ -387,7 +400,16 @@ interface Observed {
   /** The first runtime package's entry module, as `[package id, package-relative path]`. */
   entry?: { id: string; rel: string };
   stager?: ClosureStager;
+  /**
+   * The runtime files the shipped manifest marks executable: what the stager makes 0500. Absent
+   * (the build, which writes the manifest): the installed file's owner execute bit decides.
+   */
+  executables?: ReadonlySet<string>;
 }
+
+/** An entry without its executable mark: what the installed files are compared by. */
+const unmarked = (entries: readonly ManifestEntry[]): ManifestEntry[] =>
+  entries.map((e) => [e[0], e[1], e[2]] as const);
 
 /**
  * The installed runtime and helper entries for `layout`, hashed from the files on disk. Helper
@@ -531,14 +553,12 @@ async function enumerate(
       const name = logical(`node_modules/${id}`, root, file);
       const read = await readRegularFile(file);
       const { size, sha256: hash } = record(file, read.stat, read.bytes);
-      runtime.set(name, [name, size, hash]);
-      // staged from the very bytes just hashed
-      await seen.stager?.file(
-        id,
-        name.slice(`node_modules/${id}/`.length),
-        read.bytes,
-        (read.stat.mode & 0o100n) !== 0n,
-      );
+      const executable = seen.executables
+        ? seen.executables.has(name)
+        : (read.stat.mode & 0o100n) !== 0n;
+      runtime.set(name, executable ? [name, size, hash, 1] : [name, size, hash]);
+      // staged from the very bytes just hashed, with the mode the manifest names
+      await seen.stager?.file(id, name.slice(`node_modules/${id}/`.length), read.bytes, executable);
     }
     for (const dep of Object.keys(pkg.dependencies ?? {}))
       pending.push({ spec: dep, from: root, parent: id });
@@ -834,15 +854,20 @@ export async function verifyInstalledRuntime(
   if (options.stageIn) seen.stager = await ClosureStager.begin(options.stageIn);
   try {
     const shipped = await readShippedManifest(await realpath(layout.packageRoot));
+    seen.executables = new Set(shipped.runtime.filter((e) => e[3] === 1).map((e) => e[0]));
     const installed = await enumerate(layout, seen);
-    for (const kind of ["runtime", "helpers"] as const)
-      if (canonicalManifest(kind, shipped[kind]) !== canonicalManifest(kind, installed[kind]))
+    // the bytes decide; the installed modes are the packer's (the manifest names the modes)
+    for (const kind of ["runtime", "helpers"] as const) {
+      const want = unmarked(shipped[kind]);
+      const got = unmarked(installed[kind]);
+      if (canonicalManifest(kind, want) !== canonicalManifest(kind, got))
         throw new RuntimeManifestError(
-          `Installed ${kind} differ from the shipped manifest (${firstDifference(shipped[kind], installed[kind])}); reinstall capybara-device`,
+          `Installed ${kind} differ from the shipped manifest (${firstDifference(want, got)}); reinstall capybara-device`,
         );
+    }
     const verified = {
-      runtimeHash: manifestHash("runtime", installed.runtime),
-      helperHash: manifestHash("helpers", installed.helpers),
+      runtimeHash: manifestHash("runtime", shipped.runtime),
+      helperHash: manifestHash("helpers", shipped.helpers),
       imageFingerprint: environmentHash(await collectEnvironment(environment)),
     };
     if (seen.stager) {

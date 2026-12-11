@@ -4,9 +4,14 @@
  * reaches the machine before that, so a planted `.git`, hook or startup file is never visible to
  * the person's own tools, whatever the command does with modes, names or timing.
  *
- * - **Mounts.** For each write root, one upper and one work directory of the device's (under the
- *   connection's overlay directory, mode 0700, outside every write root); bubblewrap mounts the
- *   overlay in the command's namespace (lower: the root). The command sees its own writes at once.
+ * - **Mounts.** For each write root, one upper, one work and one merged directory of the device's
+ *   (under the connection's overlay directory, mode 0700, outside every write root). The device
+ *   mounts the overlays itself ({@link OVERLAY_MOUNTER}): in a user and mount namespace of the
+ *   command's own, created after the command joined the connection's network namespace and before
+ *   bubblewrap runs; bubblewrap only binds each merged directory over its root. So bubblewrap
+ *   needs no overlay support (0.9 works; `--overlay` came in 0.11). The mounts live only in that
+ *   namespace: never on the host or another command, and gone when the command's last process
+ *   ends. The command sees its own writes at once.
  * - **Merge.** When the command ends; for a background command also every
  *   {@link OVERLAY_MERGE_INTERVAL_MS} while it runs (never two merges at once) and once more when
  *   it stops. Only the upper directory is walked: files and links are copied, a whiteout (char
@@ -306,6 +311,94 @@ export function ignoresCase(root: string): boolean {
 }
 
 /**
+ * Mounts a command's overlays, then runs the rest of its command line (bubblewrap) with them
+ * (argv: per write root its lower, upper, work and merged directories, then `--`, then the
+ * command). It runs after the command joined the connection's network namespace (nsenter):
+ *
+ * - a new user namespace (the caller's uid and gid mapped to themselves) and mount namespace,
+ *   whose mounts are made private first, so nothing mounted here reaches the host or another
+ *   command, and nothing is left to unmount: the namespace ends with the command's last process;
+ * - each overlay is mounted on its merged directory with `userxattr` (the only form a user
+ *   namespace may mount, Linux 5.11 and later; it is also what makes the markers the lister reads
+ *   unforgeable, see {@link OVERLAY_LISTER}). Every directory is named by a descriptor opened in
+ *   this namespace without following a final link (`/proc/self/fd/N`), so no path needs escaping
+ *   for the mount options and a link swapped in is never mounted through;
+ * - a merged directory whose device did not change (nothing mounted there) fails the launch;
+ * - then exec: the capabilities of the new namespace end there (the uid is not 0 in it), so
+ *   bubblewrap starts unprivileged, as it requires.
+ *
+ * Any failure exits 125 before the command runs, with one line on stderr: a write root is never
+ * bound without its overlay.
+ */
+export const OVERLAY_MOUNTER = `
+import ctypes, os, sys
+CLONE_NEWNS = 0x00020000
+CLONE_NEWUSER = 0x10000000
+MS_REC = 0x4000
+MS_PRIVATE = 1 << 18
+def die(what, err):
+    sys.stderr.write("capybara-device could not mount the command overlay (%s): %s\\n" % (what, os.strerror(err)))
+    sys.exit(125)
+args = sys.argv[1:]
+try:
+    sep = args.index("--")
+except ValueError:
+    die("no command", 22)
+spec, cmd = args[:sep], args[sep + 1:]
+if not cmd or len(spec) % 4:
+    die("bad arguments", 22)
+libc = ctypes.CDLL(None, use_errno=True)
+libc.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_char_p]
+uid, gid = os.getuid(), os.getgid()
+if libc.unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0:
+    die("user namespace", ctypes.get_errno())
+try:
+    for name, text in (("setgroups", "deny"), ("uid_map", "%d %d 1" % (uid, uid)), ("gid_map", "%d %d 1" % (gid, gid))):
+        with open("/proc/self/" + name, "w") as f:
+            f.write(text)
+except OSError as e:
+    die("user namespace map", e.errno)
+if libc.mount(None, b"/", None, MS_REC | MS_PRIVATE, None) != 0:
+    die("private mounts", ctypes.get_errno())
+for i in range(0, len(spec), 4):
+    lower, upper, work, merged = spec[i:i + 4]
+    try:
+        fds = [os.open(p, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW) for p in (lower, upper, work, merged)]
+        before = os.fstat(fds[3]).st_dev
+    except OSError as e:
+        die(merged, e.errno)
+    data = "lowerdir=/proc/self/fd/%d,upperdir=/proc/self/fd/%d,workdir=/proc/self/fd/%d,userxattr" % tuple(fds[:3])
+    if libc.mount(b"overlay", ("/proc/self/fd/%d" % fds[3]).encode(), b"overlay", 0, data.encode()) != 0:
+        die(lower, ctypes.get_errno())
+    try:
+        if os.stat(merged).st_dev == before:
+            die(merged, 2)
+    except OSError as e:
+        die(merged, e.errno)
+    for fd in fds:
+        os.close(fd)
+try:
+    os.execvp(cmd[0], cmd)
+except OSError as e:
+    die(cmd[0], e.errno)
+`;
+
+/** The words that run {@link OVERLAY_MOUNTER} for `mounts` before the rest of a command line. */
+export function overlayLauncher(
+  mounts: readonly { lower: string; upper: string; work: string; merged: string }[],
+  pythonPath: string = OVERLAY_PYTHON,
+): string[] {
+  return [
+    pythonPath,
+    "-I",
+    "-c",
+    OVERLAY_MOUNTER,
+    ...mounts.flatMap((m) => [m.lower, m.upper, m.work, m.merged]),
+    "--",
+  ];
+}
+
+/**
  * Removes a device-owned tree (argv: its path) of any depth: iteratively, by descriptor, giving
  * each directory owner rights back first (the command may have taken them), never following a
  * link. The overlay's own `work/work` directory is mode 0 too.
@@ -353,6 +446,8 @@ interface RootState {
   root: string;
   upper: string;
   work: string;
+  /** Where the overlay is mounted (its merged directory), in the command's namespace only. */
+  mountPoint: string;
   policy: WritePolicy;
   anyCase: boolean;
   /** The upper entries handled, by signature: unchanged ones are skipped. */
@@ -469,7 +564,8 @@ export class CommandOverlay {
         const base = join(dir, String(i));
         const upper = join(base, "upper");
         const work = join(base, "work");
-        for (const d of [base, upper, work]) await mkdir(d, { mode: 0o700 });
+        const mountPoint = join(base, "merged");
+        for (const d of [base, upper, work, mountPoint]) await mkdir(d, { mode: 0o700 });
         const cached = options.caseFolding?.get(root);
         const anyCase = cached ?? ignoresCase(root);
         if (cached === undefined) options.caseFolding?.set(root, anyCase);
@@ -477,6 +573,7 @@ export class CommandOverlay {
           root,
           upper,
           work,
+          mountPoint,
           policy: new WritePolicy(options.writable, options.fixed, anyCase),
           anyCase,
           seen: new Map(),
@@ -495,9 +592,22 @@ export class CommandOverlay {
     return new CommandOverlay(dir, states, options);
   }
 
-  /** The runtime's `filesystem.linuxOverlays`. */
-  get mounts(): { path: string; upper: string; work: string }[] {
-    return this.states.map((s) => ({ path: s.root, upper: s.upper, work: s.work }));
+  /** The runtime's `filesystem.linuxOverlays`: each root, bound from its mounted overlay. */
+  get mounts(): { path: string; merged: string }[] {
+    return this.states.map((s) => ({ path: s.root, merged: s.mountPoint }));
+  }
+
+  /** The runtime's `filesystem.linuxOverlayLauncher`: mounts every overlay, then runs bwrap. */
+  get launcher(): string[] {
+    return overlayLauncher(
+      this.states.map((s) => ({
+        lower: s.root,
+        upper: s.upper,
+        work: s.work,
+        merged: s.mountPoint,
+      })),
+      this.options.pythonPath,
+    );
   }
 
   /** The command is about to start: what changes on the machine from now on is the person's. */

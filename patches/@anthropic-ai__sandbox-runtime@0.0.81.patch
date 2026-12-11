@@ -1,5 +1,5 @@
 diff --git a/dist/sandbox/linux-sandbox-utils.js b/dist/sandbox/linux-sandbox-utils.js
-index b3acba671fe6356ad5d9e187ca13753f345f931b..45359c7c0f80d06d3c31c17c38ce62d222b7c370 100644
+index b3acba671fe6356ad5d9e187ca13753f345f931b..5c9e1b38cac47af88906ccf108e8d61f849fce65 100644
 --- a/dist/sandbox/linux-sandbox-utils.js
 +++ b/dist/sandbox/linux-sandbox-utils.js
 @@ -818,7 +818,8 @@ export class WorkingDirectoryChanged extends Error {
@@ -103,16 +103,17 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..45359c7c0f80d06d3c31c17c38ce62d2
      ];
      // apply-seccomp runs after socat so socat can still create Unix sockets.
      if (applySeccompPrefix) {
-@@ -2011,9 +2053,23 @@ async function generateFilesystemArgs(readConfig, writeConfig, maskedFileBinds,
+@@ -2011,9 +2053,24 @@ async function generateFilesystemArgs(readConfig, writeConfig, maskedFileBinds,
                  logForDebugging(`[Sandbox Linux] Skipping write path that could not be resolved: ${normalizedPath}`);
                  continue;
              }
 -            args.push('--bind', normalizedPath, normalizedPath);
-+            // capybara patch: a write root the embedder vets writes the command's own overlay
-+            // (lower: the root; upper and work: the embedder's directories), never the root itself
++            // capybara patch: a write root the embedder vets is the command's own overlay, mounted
++            // by the embedder's launcher at `merged` before bwrap starts (lower: the root), and
++            // bound here in place of the root itself
 +            const overlay = (writeConfig.overlays || []).find(o => o.path === normalizedPath);
 +            if (overlay !== undefined) {
-+                args.push('--overlay-src', normalizedPath, '--overlay', overlay.upper, overlay.work, normalizedPath);
++                args.push('--bind', overlay.merged, normalizedPath);
 +            }
 +            else {
 +                args.push('--bind', normalizedPath, normalizedPath);
@@ -128,7 +129,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..45359c7c0f80d06d3c31c17c38ce62d2
          ancestorPinInsertAt = isAllowedWriteRoot('/')
              ? args.length
              : beneathAllowBinds;
-@@ -2851,7 +2907,7 @@ async function generateFilesystemArgs(readConfig, writeConfig, maskedFileBinds,
+@@ -2851,7 +2908,7 @@ async function generateFilesystemArgs(readConfig, writeConfig, maskedFileBinds,
   * inheritable sets.
   */
  export async function wrapCommandWithSandboxLinux(params) {
@@ -137,7 +138,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..45359c7c0f80d06d3c31c17c38ce62d2
      // bubblewrap takes no patterns, so every path here is a name. The literal
      // lists are folded into the lists they belong to, once, so that nothing
      // below can read a list and miss them; a pattern in `allowOnly` that is no
-@@ -2889,6 +2945,16 @@ export async function wrapCommandWithSandboxLinux(params) {
+@@ -2889,6 +2946,25 @@ export async function wrapCommandWithSandboxLinux(params) {
      // tag from a single key the same way.
      const attributionKey = encodeSandboxedCommand(attributionKeyFor(command, commandId));
      const bwrapArgs = ['--new-session', '--die-with-parent'];
@@ -150,11 +151,20 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..45359c7c0f80d06d3c31c17c38ce62d2
 +    const launcher = networkNamespacePid !== undefined
 +        ? ['nsenter', '--preserve-credentials', '--user', '--net', '-t', String(networkNamespacePid), '--']
 +        : [];
++    // capybara patch: write roots mounted as overlays need the embedder's launcher, which mounts
++    // them (inside the namespace joined above) and then runs bwrap
++    const overlayLauncher = params.writeConfig?.overlayLauncher ?? [];
++    if ((params.writeConfig?.overlays || []).length > 0) {
++        if (!Array.isArray(overlayLauncher) || overlayLauncher.length === 0) {
++            throw new Error('Write roots mounted as overlays need linuxOverlayLauncher');
++        }
++        launcher.push(...overlayLauncher);
++    }
 +    const relayHost = networkNamespacePid !== undefined ? relayAddress() : undefined;
      let applySeccompPrefix;
      try {
          // ========== SECCOMP FILTER (Unix Socket Blocking) ==========
-@@ -2961,7 +3027,9 @@ export async function wrapCommandWithSandboxLinux(params) {
+@@ -2961,7 +3037,9 @@ export async function wrapCommandWithSandboxLinux(params) {
          if (needsNetworkRestriction) {
              // Always unshare network namespace to isolate network access
              // This removes all network interfaces, effectively blocking all network
@@ -165,7 +175,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..45359c7c0f80d06d3c31c17c38ce62d2
              // If proxy sockets are provided, bind them into the sandbox to allow
              // filtered network access through the proxy. If not provided, network
              // is completely blocked (empty allowedDomains = block all)
-@@ -2988,7 +3056,7 @@ export async function wrapCommandWithSandboxLinux(params) {
+@@ -2988,7 +3066,7 @@ export async function wrapCommandWithSandboxLinux(params) {
                  // which forwards to the Unix socket that bridges to the host's proxy server
                  const proxyEnv = generateProxyEnvVars(3128, // Internal HTTP listener port
                  1080, // Internal SOCKS listener port
@@ -174,7 +184,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..45359c7c0f80d06d3c31c17c38ce62d2
                  bwrapArgs.push(...proxyEnv.flatMap((env) => {
                      const firstEq = env.indexOf('=');
                      const key = env.slice(0, firstEq);
-@@ -3106,7 +3174,7 @@ export async function wrapCommandWithSandboxLinux(params) {
+@@ -3106,7 +3184,7 @@ export async function wrapCommandWithSandboxLinux(params) {
          // so socat starts before seccomp is applied. Otherwise invoke apply-seccomp
          // directly if we have a binary.
          if (needsNetworkRestriction && httpSocketPath && socksSocketPath) {
@@ -183,7 +193,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..45359c7c0f80d06d3c31c17c38ce62d2
              bwrapArgs.push(sandboxCommand);
          }
          else if (applySeccompPrefix) {
-@@ -3116,7 +3184,7 @@ export async function wrapCommandWithSandboxLinux(params) {
+@@ -3116,7 +3194,7 @@ export async function wrapCommandWithSandboxLinux(params) {
          else {
              bwrapArgs.push(command);
          }
@@ -579,7 +589,7 @@ index 54970f754e71188fb6ab98971b39560b0b8f8724..f69144351e5c8dc090cc20cd182bbc76
      };
  }
 diff --git a/dist/sandbox/sandbox-config.js b/dist/sandbox/sandbox-config.js
-index 76b00b1dc82a2d42a451a9f58068cbbd5e68da75..c06797ddfac2504abda49944adafe3b5a98f5664 100644
+index 76b00b1dc82a2d42a451a9f58068cbbd5e68da75..18c2e192ac1c416c79e9ac3e7b666b132d4764e2 100644
 --- a/dist/sandbox/sandbox-config.js
 +++ b/dist/sandbox/sandbox-config.js
 @@ -608,6 +608,35 @@ export const NetworkConfigSchema = z.object({
@@ -637,7 +647,7 @@ index 76b00b1dc82a2d42a451a9f58068cbbd5e68da75..c06797ddfac2504abda49944adafe3b5
      httpProxyPort: z
          .number()
          .int()
-@@ -832,6 +873,28 @@ export const FilesystemConfigSchema = z.object({
+@@ -832,6 +873,32 @@ export const FilesystemConfigSchema = z.object({
          .boolean()
          .optional()
          .describe('Allow writes to .git/config files (default: false). Enables git remote URL updates while keeping .git/hooks protected.'),
@@ -652,22 +662,26 @@ index 76b00b1dc82a2d42a451a9f58068cbbd5e68da75..c06797ddfac2504abda49944adafe3b5
 +    }))
 +        .optional()
 +        .describe('macOS only: ordered raw SBPL regex write rules applied after all other write rules'),
-+    // capybara patch: write roots bubblewrap mounts as an overlay instead of binding them
-+    // writable: the command writes `upper` (with `work`, both the embedder's), the root is the
-+    // lower layer, and the embedder merges what it vets back into the root
++    // capybara patch: write roots bound from an overlay the embedder mounted instead of binding
++    // them writable: `linuxOverlayLauncher` (run after joining the network namespace, before
++    // bwrap) mounts each overlay at `merged` with the root as its lower layer, bwrap binds
++    // `merged` over the root, and the embedder merges what it vets back into the root
 +    linuxOverlays: z
 +        .array(z.object({
 +        path: z.string().startsWith('/'),
-+        upper: z.string().startsWith('/'),
-+        work: z.string().startsWith('/'),
++        merged: z.string().startsWith('/'),
 +    }))
 +        .optional()
-+        .describe('Linux only: allowWrite paths mounted as overlays (lower: the path; upper and work: given)'),
++        .describe('Linux only: allowWrite paths bound from the overlay the launcher mounted at merged'),
++    linuxOverlayLauncher: z
++        .array(z.string())
++        .optional()
++        .describe('Linux only: the words that mount linuxOverlays and then run the rest of the command line (bwrap)'),
  });
  /**
   * Configuration schema for ignoring specific sandbox violations
 diff --git a/dist/sandbox/sandbox-manager.js b/dist/sandbox/sandbox-manager.js
-index d475e55977bf54a2fe00a0c6aba38313761d55aa..eb1d4b58b8630571ab3d165f142bf639cae30891 100644
+index d475e55977bf54a2fe00a0c6aba38313761d55aa..7afeac096d5175174c2a5b6c764d2ff9d2d7c533 100644
 --- a/dist/sandbox/sandbox-manager.js
 +++ b/dist/sandbox/sandbox-manager.js
 @@ -26,6 +26,8 @@ import { canonicalizeHost, isValidHost, redactUrl, resolveParentProxy, } from '.
@@ -695,7 +709,7 @@ index d475e55977bf54a2fe00a0c6aba38313761d55aa..eb1d4b58b8630571ab3d165f142bf639
      // Check allowed domains
      for (const allowedDomain of config.network.allowedDomains) {
          if (matchesDomainPatternWithPort(canonicalHost, port, allowedDomain)) {
-@@ -1516,6 +1527,10 @@ function getFsWriteConfig() {
+@@ -1516,6 +1527,11 @@ function getFsWriteConfig() {
          allowOnly,
          denyWithinAllow: denyPaths,
          ...literalWriteLists(config.filesystem.allowWrite, config.filesystem.denyWrite),
@@ -703,10 +717,11 @@ index d475e55977bf54a2fe00a0c6aba38313761d55aa..eb1d4b58b8630571ab3d165f142bf639
 +        regexRules: config.filesystem.writeRegexRules ?? [],
 +        // capybara patch: write roots mounted as overlays (Linux)
 +        overlays: config.filesystem.linuxOverlays ?? [],
++        overlayLauncher: config.filesystem.linuxOverlayLauncher ?? [],
      };
  }
  /**
-@@ -1658,6 +1673,10 @@ function getAllowLocalBinding() {
+@@ -1658,6 +1674,10 @@ function getAllowLocalBinding() {
  function getAllowMachLookup() {
      return config?.network?.allowMachLookup;
  }
@@ -717,7 +732,7 @@ index d475e55977bf54a2fe00a0c6aba38313761d55aa..eb1d4b58b8630571ab3d165f142bf639
  function getIgnoreViolations() {
      return config?.ignoreViolations;
  }
-@@ -1866,6 +1885,10 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
+@@ -1866,6 +1886,11 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
                  config?.filesystem.denyWrite ??
                  []),
              ...literalWriteLists(customConfig?.filesystem?.allowWrite ?? config?.filesystem.allowWrite, customConfig?.filesystem?.denyWrite ?? config?.filesystem.denyWrite),
@@ -725,10 +740,11 @@ index d475e55977bf54a2fe00a0c6aba38313761d55aa..eb1d4b58b8630571ab3d165f142bf639
 +            regexRules: customConfig?.filesystem?.writeRegexRules ?? config?.filesystem.writeRegexRules ?? [],
 +            // capybara patch: write roots mounted as overlays (Linux)
 +            overlays: customConfig?.filesystem?.linuxOverlays ?? config?.filesystem.linuxOverlays ?? [],
++            overlayLauncher: customConfig?.filesystem?.linuxOverlayLauncher ?? config?.filesystem.linuxOverlayLauncher ?? [],
          };
          // For a caller that never reads checkDependencies(), the CLI among them.
          if (!ownInstallLogged) {
-@@ -1993,6 +2016,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
+@@ -1993,6 +2018,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
                  allowAllUnixSockets: getAllowAllUnixSockets(),
                  allowLocalBinding: getAllowLocalBinding(),
                  allowMachLookup: getAllowMachLookup(),
@@ -737,7 +753,7 @@ index d475e55977bf54a2fe00a0c6aba38313761d55aa..eb1d4b58b8630571ab3d165f142bf639
                  ignoreViolations: getIgnoreViolations(),
                  allowPty,
                  allowGitConfig: getAllowGitConfig(),
-@@ -2040,6 +2065,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
+@@ -2040,6 +2067,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
                  bwrapPath: config?.bwrapPath,
                  socatPath: config?.socatPath,
                  observeSocketPath: linuxMonitor?.observeSocketPath,

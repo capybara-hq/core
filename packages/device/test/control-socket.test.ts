@@ -17,7 +17,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { RunningOperation } from "../src/activity.js";
-import { connectionDir, controlSocketPathFor } from "../src/connections.js";
+import {
+  connectionDir,
+  controlSocketPathFor,
+  forwardSocketPathFor,
+  longestSocketPath,
+} from "../src/connections.js";
 import { queryControl } from "../src/control/client.js";
 import {
   CONTROL_PATH_MAX_BYTES,
@@ -180,7 +185,24 @@ describe("control socket: where and with which permissions", () => {
     expect(Buffer.byteLength(controlSocketPath(base))).toBeGreaterThan(103);
     const server = await serve(base);
     expect(server).toEqual({ unavailable: expect.stringContaining("103 bytes") });
+    // the fix named is a shorter home: no setting moves ~/.capybara/device (no XDG advice)
+    const reason = (server as { unavailable: string }).unavailable;
+    expect(reason).toMatch(/home directory has a shorter path/);
+    expect(reason).not.toMatch(/XDG/);
     expect(existsSync(controlSocketPath(base))).toBe(false);
+  });
+
+  it("socket names have a fixed length, whatever the device id; the control socket is the longest", () => {
+    const longest = "a".repeat(128);
+    expect(controlSocketPathFor(m, longest).length).toBe(controlSocketPathFor(m, "e1").length);
+    expect(forwardSocketPathFor(m, longest).length).toBe(forwardSocketPathFor(m, "e1").length);
+    expect(forwardSocketPathFor(m, longest).length).toBeLessThan(
+      controlSocketPathFor(m, longest).length,
+    );
+    expect(longestSocketPath(m).length).toBe(controlSocketPathFor(m, longest).length);
+    // a home up to 60 bytes fits: `/.capybara/device/run/<16 hex>.sock` is 43 more
+    const home60 = `/${"h".repeat(59)}`;
+    expect(Buffer.byteLength(longestSocketPath(join(home60, ".capybara/device")))).toBe(103);
   });
 
   it("close removes the socket file", async () => {

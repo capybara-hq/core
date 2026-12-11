@@ -1,5 +1,9 @@
 import { basename } from "node:path";
-import { controlSocketPathFor, machineDirOfConnection } from "../connections.js";
+import {
+  controlSocketPathFor,
+  machineDirOfConnection,
+  SOCKET_PATH_MAX_BYTES,
+} from "../connections.js";
 
 /**
  * The local control socket of a running `capybara-device` connection (JSON lines over a unix
@@ -8,7 +12,7 @@ import { controlSocketPathFor, machineDirOfConnection } from "../connections.js"
  */
 
 /** The longest socket path this program binds: macOS `sun_path` holds 104 bytes with its NUL. */
-export const CONTROL_PATH_MAX_BYTES = 103;
+export const CONTROL_PATH_MAX_BYTES = SOCKET_PATH_MAX_BYTES;
 
 /** The longest line a peer may send; a longer one ends that connection. */
 export const CONTROL_LINE_MAX_BYTES = 64 * 1024;

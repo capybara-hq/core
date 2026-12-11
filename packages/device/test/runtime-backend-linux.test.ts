@@ -1,5 +1,13 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, symlinkSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statfsSync,
+  symlinkSync,
+} from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, get, type Server } from "node:http";
 import {
@@ -22,8 +30,14 @@ import { ConnectionNetns } from "../src/exec/linux-netns.js";
 import { CONFLICT_MARK, OVERLAY_MAX_BYTES } from "../src/exec/linux-overlay.js";
 import { boundSocketPaths } from "../src/exec/linux-service-sockets.js";
 import { startMacOperationWorker } from "../src/exec/operation-worker.js";
+import { overlayUpperProblem } from "../src/exec/overlay-fs.js";
 import { SANDBOX_NO_PROXY } from "../src/exec/runtime-config.js";
-import { linuxNamespaceProblems, sandboxAvailability } from "../src/exec/sandbox-check.js";
+import {
+  linuxInstallHint,
+  linuxNamespaceProblems,
+  linuxSandboxProbe,
+  sandboxAvailability,
+} from "../src/exec/sandbox-check.js";
 import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
 import {
   createRuntimeBackend,
@@ -76,13 +90,16 @@ const backendWith = (over: Partial<RuntimeBackendOptions> = {}) =>
 
 beforeAll(async () => {
   if (!ready) return;
-  Object.assign(seal, await sealWorkspaceRuntime());
   root = await realpath(await mkdtemp(join(tmpdir(), "cap-rt-linux-")));
   project = join(root, "project");
   home = join(root, "home");
   denied = join(root, "denied");
   state = join(root, "state");
   for (const d of [project, home, denied, state]) await mkdir(d, { mode: 0o700 });
+  // staged inside the state directory every command is denied, as the program stages it: the
+  // runtime runs its seccomp helper from there inside the sandbox (hidden, every command exited
+  // 127 in 0.1.0-rc.60)
+  Object.assign(seal, await sealWorkspaceRuntime(state));
   await writeFile(join(denied, "secret"), "top-secret");
   fixed = fixedRules({
     home,
@@ -227,6 +244,58 @@ describe("Linux dependency check", () => {
     expect(problems).toMatch(/\/usr\/bin\/python3 not installed/);
     expect(linuxNamespaceProblems(probe({ kernel: "5.11.0" }))).toEqual([]);
   });
+  it("names bubblewrap, socat and ripgrep with their packages, and the hints install them", () => {
+    const problems = linuxNamespaceProblems(
+      probe({ "which:bwrap": "", "which:socat": "", "which:rg": "" }),
+    ).join("\n");
+    expect(problems).toMatch(/bwrap not installed \(bubblewrap\)/);
+    expect(problems).toMatch(/socat not installed \(socat\)/);
+    expect(problems).toMatch(/rg not installed \(ripgrep\)/);
+    for (const os of ["ID=ubuntu", "ID=fedora", "ID=arch", "ID=debian"])
+      expect(linuxInstallHint(os)).toMatch(/ ripgrep /);
+    expect(linuxInstallHint("ID=ubuntu")).toMatch(/^Install them with: sudo apt install /);
+    expect(linuxInstallHint("ID=fedora")).toMatch(/sudo dnf install /);
+    expect(linuxInstallHint("ID=arch")).toMatch(/sudo pacman -S /);
+  });
+  it("refuses a state directory on overlayfs or NFS, naming the fix", () => {
+    const on = (type: number) => overlayUpperProblem("/home/u/.capybara/device", () => ({ type }));
+    expect(on(0x794c7630)).toMatch(
+      /\/home\/u\/\.capybara\/device is on overlayfs, .*mount a volume or bind mount at ~\/\.capybara/,
+    );
+    expect(on(0x6969)).toMatch(/is on NFS/);
+    expect(on(0xef53)).toBeUndefined();
+  });
+});
+
+// login's probe: one command the way every sandboxed command runs (the connection's namespace,
+// the device's own overlay mount, bubblewrap binding it). It must pass on bubblewrap 0.9 (Ubuntu
+// 24.04), which has no --overlay.
+describe.runIf(ready)("Linux login probe", () => {
+  it("writes through the device's overlay into its upper directory, and leaves nothing", async () => {
+    const stateDir = join(root, "probe-state");
+    await mkdir(stateDir, { mode: 0o700 });
+    expect(await linuxSandboxProbe({ stateDir })).toEqual({ ok: true });
+    expect(readdirSync(stateDir)).toEqual([]);
+  });
+  it("names the bubblewrap that cannot run as the device runs it", async () => {
+    const stateDir = join(root, "probe-state-bwrap");
+    await mkdir(stateDir, { mode: 0o700 });
+    const r = await linuxSandboxProbe({ stateDir, bwrap: "/bin/false" });
+    expect(r).toMatchObject({ ok: false });
+    expect(!r.ok && r.reason).toMatch(/bubblewrap cannot run a command the way/);
+  });
+  it.runIf(statfsSync("/").type === 0x794c7630)(
+    "refuses a state directory on overlayfs (a container's root)",
+    async () => {
+      const stateDir = await mkdtemp("/var/tmp/cap-probe-");
+      try {
+        const r = await linuxSandboxProbe({ stateDir });
+        expect(!r.ok && r.reason).toMatch(/is on overlayfs, .*mount a volume or bind mount/);
+      } finally {
+        await rm(stateDir, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe("Linux protection helpers", () => {

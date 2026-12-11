@@ -25,6 +25,8 @@ import {
   DEVICE_ID_PATTERN,
   ensureMachineFile,
   listConnections,
+  longestSocketPath,
+  socketPathProblem,
 } from "../connections.js";
 import { ConsentStore } from "../consent/consent-store.js";
 import {
@@ -33,6 +35,7 @@ import {
   consentLanguage,
   LOGIN_QUESTION,
 } from "../consent/texts.js";
+import { overlayUpperProblem } from "../exec/overlay-fs.js";
 import { STAGED_RUNTIME_DIR } from "../exec/runtime-source.js";
 import { SANDBOX_INSTALL_HINT } from "../exec/sandbox-messages.js";
 import { prepareDeviceDir } from "../exec/shared.js";
@@ -51,15 +54,40 @@ import {
   writeCredential,
 } from "../state.js";
 
-/** The OS sandbox check `login` uses (default: the runtime's, loaded on demand). */
-export type SandboxCheck = () => { ok: true } | { ok: false; reason: string };
+type SandboxResult = { ok: true } | { ok: false; reason: string };
+
+/**
+ * The OS sandbox check `login` uses (default: the runtime's dependency check, then on Linux one
+ * command run the way every sandboxed command runs, loaded on demand).
+ */
+export type SandboxCheck = () => SandboxResult | Promise<SandboxResult>;
 
 async function checkSandbox(
   check: SandboxCheck | undefined,
-): Promise<{ ok: true } | { ok: false; reason: string }> {
+  machineDir: string,
+  platform: NodeJS.Platform,
+): Promise<SandboxResult> {
   if (check !== undefined) return check();
-  const { sandboxAvailability } = await import("../exec/sandbox-check.js");
-  return sandboxAvailability();
+  const { sandboxAvailability, linuxSandboxProbe } = await import("../exec/sandbox-check.js");
+  const available = sandboxAvailability();
+  if (!available.ok || platform !== "linux") return available;
+  return linuxSandboxProbe({ stateDir: machineDir });
+}
+
+/**
+ * What keeps this machine directory from serving at all, found before the person approves
+ * anything: a socket path over the limit (there is no setting that moves `~/.capybara/device`),
+ * and on Linux a file system that cannot hold the overlays of sandboxed commands.
+ */
+function machineDirProblem(
+  machineDir: string,
+  platform: NodeJS.Platform,
+  filesystemProblem: (dir: string) => string | undefined,
+): string | undefined {
+  return (
+    socketPathProblem(longestSocketPath(machineDir)) ??
+    (platform === "linux" ? filesystemProblem(machineDir) : undefined)
+  );
 }
 
 /** The line `login` prints when sandboxed work cannot run here (no OS sandbox). */
@@ -84,6 +112,11 @@ export interface LoginDeps {
   hostname?: string;
   /** Whether the OS sandbox can run here (default: the runtime's check); injectable for tests. */
   sandboxAvailable?: SandboxCheck;
+  /**
+   * Linux: why the machine directory cannot hold the overlays of sandboxed commands (default:
+   * its file system type, `overlayUpperProblem`); injectable for tests.
+   */
+  filesystemProblem?: (dir: string) => string | undefined;
   /** Asks one question on the terminal; absent when standard input is not one. */
   ask?: (question: string) => Promise<string>;
   /** Reads one line of standard input, undefined at its end: the `--json` answer. */
@@ -300,6 +333,15 @@ export async function login(
       1,
     );
   }
+  {
+    const problem = machineDirProblem(
+      deps.machineDir,
+      platform,
+      deps.filesystemProblem ?? overlayUpperProblem,
+    );
+    if (problem !== undefined)
+      return fail("machine_dir_unusable", `Cannot use ${deps.machineDir}: ${problem}.`, 1);
+  }
 
   try {
     const auth = await authorize(fetchFn, baseUrl, {
@@ -394,7 +436,7 @@ export async function login(
           }
         /** Why sandboxed work cannot run here: the OS sandbox is missing. */
         let noSandbox: string | undefined;
-        const available = await checkSandbox(deps.sandboxAvailable);
+        const available = await checkSandbox(deps.sandboxAvailable, deps.machineDir, platform);
         if (!available.ok) noSandbox = available.reason;
         // the consent text says what the deployment can do here; the question is asked once per
         // connection (a connection that already has its consent keeps it)

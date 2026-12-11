@@ -18,6 +18,7 @@
  */
 import { constants } from "node:fs";
 import {
+  chmod,
   copyFile,
   lstat,
   mkdir,
@@ -160,6 +161,8 @@ async function copyPackage(placed: Placed, target: string, workspace: boolean): 
     } else if (info.isFile()) {
       await mkdir(dirname(to), { recursive: true });
       await copyFile(from, to, constants.COPYFILE_EXCL);
+      // the mode too (the manifest records the execute bits from these copies)
+      await chmod(to, info.mode & 0o777);
     }
   };
   if (!workspace) {
@@ -259,6 +262,30 @@ export async function bundleRuntime(packageRoot: string): Promise<number> {
   return tree.size;
 }
 
+/** The sandbox runtime's vendored helpers that run as programs: one per architecture. */
+export const EXECUTABLE_HELPERS =
+  /^node_modules\/@anthropic-ai\/sandbox-runtime@[^/]+\/vendor\/seccomp\/(x64|arm64)\/apply-seccomp$/;
+
+/**
+ * The manifest must mark the seccomp helper of both architectures executable: the device stages
+ * the runtime with the modes the manifest names (the packed tarball keeps none: `pnpm pack` marks
+ * only `bin` entries executable), and an unmarked helper made every sandboxed Linux command exit
+ * 127 (0.1.0-rc.60). The marks come from the files `bundleRuntime` copied with their modes.
+ */
+export function assertExecutableHelpers(
+  runtime: readonly (readonly [string, number, string, 1?])[],
+): void {
+  const found = runtime.filter((e) => EXECUTABLE_HELPERS.test(e[0]));
+  const arches = new Set(found.map((e) => EXECUTABLE_HELPERS.exec(e[0])?.[1]));
+  if (!arches.has("x64") || !arches.has("arm64"))
+    throw new Error("The bundled sandbox runtime has no apply-seccomp helper for x64 and arm64");
+  const plain = found.filter((e) => e[3] !== 1).map((e) => e[0]);
+  if (plain.length > 0)
+    throw new Error(
+      `The bundled sandbox runtime lost the execute bit of ${plain.join(", ")}; run pnpm install again`,
+    );
+}
+
 export async function generateRuntimeManifest(packageRoot: string): Promise<string> {
   await bundleRuntime(packageRoot);
   const emitted = (await import(
@@ -266,6 +293,7 @@ export async function generateRuntimeManifest(packageRoot: string): Promise<stri
   )) as typeof import("../src/exec/runtime-manifest.js");
   const layoutOf = { ...emitted.installedLayout(), packageRoot };
   const { runtime, helpers } = await emitted.enumerateInstalled(layoutOf);
+  assertExecutableHelpers(runtime);
   const out = join(packageRoot, "dist", emitted.MANIFEST_FILE);
   await writeFile(out, `${JSON.stringify({ version: 1, runtime, helpers })}\n`, { mode: 0o644 });
   return out;

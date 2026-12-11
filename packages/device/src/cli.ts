@@ -46,6 +46,8 @@ export interface CliEnv {
   stdinIsTTY?: boolean;
   /** Whether the OS sandbox can run here, for `login` (default: the runtime's check). */
   sandboxAvailable?: () => { ok: true } | { ok: false; reason: string };
+  /** Linux: why the machine directory cannot hold command overlays, for `login` (a test seam). */
+  filesystemProblem?: (dir: string) => string | undefined;
   /** Asks one question on the terminal and resolves the answer (default: node:readline). */
   ask?: (question: string) => Promise<string>;
   /** Reads one line of standard input, for `login --json`'s answer (default: node:readline). */
@@ -182,6 +184,7 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
         ...(io.sleep && { sleep: io.sleep }),
         ...(io.openBrowser && { openBrowser: io.openBrowser }),
         ...(io.sandboxAvailable && { sandboxAvailable: io.sandboxAvailable }),
+        ...(io.filesystemProblem && { filesystemProblem: io.filesystemProblem }),
         ...((io.stdinIsTTY ?? process.stdin.isTTY === true) && { ask: io.ask ?? askOnTerminal }),
         ...(io.readLine && { readLine: io.readLine }),
         lang: consentLanguage({ env: io.env ?? process.env, platform }),

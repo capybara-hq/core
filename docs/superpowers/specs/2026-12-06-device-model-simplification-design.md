@@ -354,8 +354,13 @@ phase:
 
 **Sandbox runtime.** All sandboxing goes through `@anthropic-ai/sandbox-runtime` **(decided)**:
 Seatbelt on macOS, bubblewrap on Linux and WSL2. Native Windows is refused at `login` and `start`
-with a message pointing to WSL2 **(decided)**. On Linux, `login` checks for `bwrap`, `socat`, `pasta` and `python3`, and for Linux ≥ 5.11, and
-says how to install or upgrade them.
+with a message pointing to WSL2 **(decided)**. On Linux, `login` checks for `bwrap`, `socat`, `pasta`, `python3` and ripgrep (`rg`, which
+the runtime uses), and for Linux ≥ 5.11, and says how to install or upgrade them (apt, dnf, pacman, zypper, apk). It then runs one
+command the way every sandboxed command runs (the connection's namespace, the device's overlay mount, bubblewrap with the runtime's
+options), so unprivileged user namespaces, AppArmor's `kernel.apparmor_restrict_unprivileged_userns` and the overlay are proven,
+not inferred from versions. It refuses `~/.capybara/device` on overlayfs or NFS (a container's root: put a volume or bind mount at
+`~/.capybara`) and a home whose path leaves no room for the program's unix sockets (103 bytes; nothing moves `~/.capybara/device`)
+(core#1556 acceptance, 2026-12-12).
 
 Our own sandbox code is deleted:
 
@@ -1192,6 +1197,16 @@ plans can cite them:
   - Requirements: Linux ≥ 5.11 (unprivileged overlay) and `python3`, which reads the overlay
     markers. Under `userxattr`, the kernel escapes markers a sandboxed process sets itself, so only
     genuine ones count.
+  - The device mounts the overlay itself, not bubblewrap (amended 2026-12-12, core#1556
+    acceptance): bubblewrap's `--overlay` exists only from 0.11, and Ubuntu 24.04 LTS ships 0.9,
+    Debian 12 0.8; users are not asked to upgrade it. After `nsenter` joins the connection's
+    namespace, a small Python launcher creates a user and mount namespace of the command's own
+    (mounts private), mounts each overlay with `userxattr` on a device-owned `merged` directory,
+    and execs bubblewrap, which only binds `merged` over the root. The mounts never reach the host
+    or another command and end with the command's last process; a failed mount stops the launch
+    before any bind. The vetting and merge are unchanged. The staged runtime's helpers that run
+    inside the sandbox (`apply-seccomp`, the JVM proxy agent) are re-allowed for reading by exact
+    path, and staged executable from the runtime manifest's mark, never the installed mode.
   - Costs: other sandboxed commands see a command's writes only after a merge, and setuid bits and
     a new repository's `.git` are not merged.
 - **The home itself is refused as a write root; `MachineFiles` refuses new `.git` nodes
