@@ -1,223 +1,160 @@
-import { lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
-import { withPolicyLock, writePrivate } from "../state.js";
+import { SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
+import type { ConsentStore } from "../consent/consent-store.js";
+import type { Dialog, DialogAnswer } from "../consent/dialog.js";
+import type { PromptsQueue } from "../consent/prompts-queue.js";
+import type { DialogQuestion, DialogService } from "../consent/texts.js";
 
-/** The consent file's name in a connection's directory (`<machineDir>/connections/<deviceId>`). */
-export const HOST_CONSENT_FILE = "host-services.json";
+export { SERVICE_DIGEST_RE as HOST_DIGEST_RE } from "../consent/consent-store.js";
 
-/** The SDK's files digest (`deviceServiceFilesDigest`): `sha256:` and 64 lowercase hex. */
-export const HOST_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
-
-/** A host service the owner allowed on this machine, bound to the digest of its files. */
-export interface HostConsentAllowed {
-  /** `<extension>.<service>`, the device service id. */
-  key: string;
-  digest: string;
-  /** ISO 8601. */
-  allowedAt: string;
-}
-
-/** A host service a start asked for and the owner has not allowed (yet) with these files. */
-export interface HostConsentPending {
-  key: string;
-  digest: string;
-  /** ISO 8601: when a start last asked. */
-  seenAt: string;
-}
-
-export interface HostConsentFile {
-  version: 1;
-  allowed: HostConsentAllowed[];
-  pending: HostConsentPending[];
-}
-
-/** The consent file cannot be trusted or read; every check fails closed. */
-export class HostConsentFileError extends Error {
-  constructor(file: string, why: string) {
-    super(`Cannot use ${file}: ${why}; remove it and allow the host services again`);
-    this.name = "HostConsentFileError";
-  }
-}
-
-/** `allow` found nothing to allow, or another digest than the one shown. */
-export class HostConsentNotPendingError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "HostConsentNotPendingError";
-  }
-}
-
-const empty = (): HostConsentFile => ({ version: 1, allowed: [], pending: [] });
-
-const isIso = (v: unknown): v is string => typeof v === "string" && !Number.isNaN(Date.parse(v));
+/** Why a host start is refused for consent (`consent_needed`'s `reason`). */
+export type HostConsentReason = "never" | "not-now" | "timeout" | "changed" | "revoked";
 
 /**
- * The owner's on-machine consent to host device services (local agents spec, call 3): which
- * `<extension>.<service>` may run outside the device sandbox, each bound to the digest of the files
- * the owner allowed. A start whose files have another digest is not allowed: it is noted as
- * pending, and the owner allows that pending digest with `capybara-device services allow`.
- *
- * The file lives in the connection's directory (`<machineDir>/connections/<deviceId>/
- * host-services.json`, 0600): consent is per device registration, so another connection on the
- * same machine needs its own. Sandboxed work can neither read nor write that directory. The file is
- * read fresh on every check (the CLI and the running program are different processes) and every
- * read-modify-write runs under the connection's policy lock. A file that is not a private regular file of this user, or not in the format,
- * allows nothing.
+ * A host service the owner has not allowed on this machine with these files (`consent_needed`):
+ * `reason` says why, `prompt` names the question a headless machine queued for `capybara-device
+ * prompts allow <id>`.
  */
-export class HostConsentStore {
-  readonly file: string;
+export class HostConsentNeededError extends Error {
+  constructor(
+    readonly key: string,
+    readonly digest: string,
+    readonly reason: HostConsentReason,
+    readonly prompt?: string,
+  ) {
+    super(hostConsentMessage(key, digest, reason, prompt));
+    this.name = "HostConsentNeededError";
+  }
+}
+
+function hostConsentMessage(
+  key: string,
+  digest: string,
+  reason: HostConsentReason,
+  prompt: string | undefined,
+): string {
+  const head = `The host service ${key} is not allowed on this machine with these files (${digest})`;
+  if (reason === "never")
+    return `${head}: its owner chose not to be asked again; on the machine run capybara-device services enable`;
+  if (prompt !== undefined)
+    return `${head}: the machine has no display, so the question waits there; run capybara-device prompts allow ${prompt}`;
+  if (reason === "timeout")
+    return `${head}: nobody answered the dialog on the machine in time; try again when its owner is there`;
+  if (reason === "changed")
+    return `${head}: the owner allowed other files of it; send the allowed files or start it again to ask`;
+  if (reason === "revoked")
+    return `${head}: its owner turned host services off or revoked it on the machine; start it again to ask`;
+  return `${head}: its owner answered Not now in the dialog on the machine`;
+}
+
+const reasonOf = (a: DialogAnswer): HostConsentReason =>
+  a === "never" ? "never" : a === "timeout" ? "timeout" : "not-now";
+
+/**
+ * The host-service view of the machine consent (device model spec §6.1, local agents spec Part 1):
+ * admission of a host start with its dialogs, and whether a running one still holds. It depends
+ * only on the consent's `hostServices` switch and the per-service approvals.
+ */
+export class HostConsent {
+  /** One dialog at a time: a second request waits, then reads what the first one's answer set. */
+  private dialogs: Promise<unknown> = Promise.resolve();
 
   constructor(
-    private readonly dir: string,
-    private readonly now: () => Date = () => new Date(),
-  ) {
-    this.file = join(dir, HOST_CONSENT_FILE);
-  }
+    readonly store: ConsentStore,
+    private readonly o: { dialog?: () => Dialog | undefined; queue?: PromptsQueue } = {},
+  ) {}
 
-  /** Whether `key` is allowed with exactly `digest`; false on any doubt (fail closed). */
-  isAllowed(key: string, digest: string | undefined): boolean {
-    if (digest === undefined) return false;
-    try {
-      return this.read().allowed.some((a) => a.key === key && a.digest === digest);
-    } catch {
-      return false;
-    }
-  }
-
-  /** Records that a start of `key` asked for `digest` (one pending digest per key, the latest). */
-  notePending(key: string, digest: string): void {
-    checkKey(key);
-    checkDigest(digest);
-    this.update((f) => {
-      if (f.allowed.some((a) => a.key === key && a.digest === digest)) return undefined;
-      if (f.pending.some((p) => p.key === key && p.digest === digest)) return undefined;
-      return {
-        ...f,
-        pending: [
-          ...f.pending.filter((p) => p.key !== key),
-          { key, digest, seenAt: this.now().toISOString() },
-        ],
-      };
-    });
+  /** Whether `id` may run with the files of `digest` now (false on any doubt). */
+  holds(id: string, digest: string | undefined): boolean {
+    return this.store.holds(id, digest);
   }
 
   /**
-   * Allows the pending digest of `key` (replacing an earlier consent of the key) and returns it.
-   * `digest`, when given, must be the pending one (the digest the owner was shown).
+   * Admits a host start of `service` (its id and the digest of its files), in order:
+   * `hostServices` never refuses without a dialog; off shows the combined dialog; then the
+   * per-service approval of exactly this digest, asked again (worded "updated") for another
+   * digest; a headless machine refuses naming the queued prompt. Allow writes the consent, Don't
+   * ask again sets `hostServices` to never, Not now and no answer refuse.
+   * Throws {@link HostConsentNeededError}, or `SandboxScopeDeniedError` on a consent file it
+   * cannot trust.
    */
-  allow(key: string, digest?: string): HostConsentAllowed {
-    checkKey(key);
-    let allowed: HostConsentAllowed | undefined;
-    this.update((f) => {
-      const pending = f.pending.find((p) => p.key === key);
-      if (!pending)
-        throw new HostConsentNotPendingError(
-          `Nothing waits for consent for ${key}: start it from Capybara first, then allow it here`,
-        );
-      if (digest !== undefined && pending.digest !== digest)
-        throw new HostConsentNotPendingError(
-          `The files of ${key} changed meanwhile (now ${pending.digest}); run the command again`,
-        );
-      allowed = { key, digest: pending.digest, allowedAt: this.now().toISOString() };
-      return {
-        version: 1,
-        allowed: [...f.allowed.filter((a) => a.key !== key), allowed],
-        pending: f.pending.filter((p) => p.key !== key),
-      };
-    });
-    return allowed as HostConsentAllowed;
+  async admit(service: DialogService): Promise<void> {
+    if (this.decided(service)) return;
+    const run = this.dialogs.then(() => this.ask(service));
+    this.dialogs = run.catch(() => {});
+    await run;
   }
 
-  /** Removes every consent and pending entry of `key`; true when it was allowed. */
-  revoke(key: string): boolean {
-    checkKey(key);
-    let was = false;
-    this.update((f) => {
-      was = f.allowed.some((a) => a.key === key);
-      if (!was && !f.pending.some((p) => p.key === key)) return undefined;
-      return {
-        version: 1,
-        allowed: f.allowed.filter((a) => a.key !== key),
-        pending: f.pending.filter((p) => p.key !== key),
-      };
-    });
-    return was;
+  /** True when admitted without a question; throws when refused without one. */
+  private decided(service: DialogService): boolean {
+    const c = this.readConsent();
+    if (c.hostServices === "never")
+      throw new HostConsentNeededError(service.id, service.digest, "never");
+    return (
+      c.hostServices === "on" &&
+      c.services.some((s) => s.id === service.id && s.digest === service.digest)
+    );
   }
 
-  /** The allowed and pending entries; throws {@link HostConsentFileError} on a file it cannot trust. */
-  list(): HostConsentFile {
-    return this.read();
-  }
-
-  /** The pending entry of `key`, if any. */
-  pending(key: string): HostConsentPending | undefined {
-    return this.read().pending.find((p) => p.key === key);
-  }
-
-  private update(fn: (f: HostConsentFile) => HostConsentFile | undefined): void {
-    withPolicyLock(this.dir, () => {
-      const next = fn(this.read());
-      if (next) writePrivate(this.file, `${JSON.stringify(next, null, 2)}\n`);
-    });
-  }
-
-  private read(): HostConsentFile {
-    let st: ReturnType<typeof lstatSync>;
-    try {
-      st = lstatSync(this.file);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty();
-      throw error;
+  private async ask(service: DialogService): Promise<void> {
+    // read again: the dialog before this one may have answered it
+    if (this.decided(service)) return;
+    const c = this.readConsent();
+    const q: DialogQuestion =
+      c.hostServices === "off"
+        ? { kind: "host-services", service }
+        : {
+            kind: "service",
+            service,
+            updated: c.services.some((s) => s.id === service.id),
+          };
+    const dialog = this.o.dialog?.();
+    if (!dialog) throw new HostConsentNeededError(service.id, service.digest, "not-now");
+    const { answer, prompt } = await dialog.ask(q);
+    if (answer === "allow") {
+      if (q.kind === "host-services") this.store.set("hostServices", "on");
+      this.store.allowService(service.id, service.digest);
+      return;
     }
-    if (!st.isFile()) throw new HostConsentFileError(this.file, "it is not a regular file");
-    const uid = process.getuid?.();
-    if (uid !== undefined && st.uid !== uid)
-      throw new HostConsentFileError(this.file, `it belongs to another user (uid ${st.uid})`);
-    if ((st.mode & 0o077) !== 0)
-      throw new HostConsentFileError(this.file, "other users can read or write it");
-    let raw: unknown;
-    try {
-      raw = JSON.parse(readFileSync(this.file, "utf8"));
-    } catch (error) {
-      throw new HostConsentFileError(this.file, `it is not JSON (${(error as Error).message})`);
-    }
-    return parseConsentFile(raw, this.file);
+    if (answer === "never") this.store.set("hostServices", "never");
+    throw new HostConsentNeededError(service.id, service.digest, reasonOf(answer), prompt);
   }
-}
 
-function parseConsentFile(raw: unknown, file: string): HostConsentFile {
-  const bad = (why: string) => new HostConsentFileError(file, why);
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw bad("not an object");
-  const o = raw as Record<string, unknown>;
-  if (o.version !== 1) throw bad(`format version ${JSON.stringify(o.version)} is not 1`);
-  if (!Array.isArray(o.allowed) || !Array.isArray(o.pending))
-    throw bad("allowed and pending must be arrays");
-  const entry = (e: unknown, at: "allowedAt" | "seenAt") => {
-    if (typeof e !== "object" || e === null) throw bad("an entry is not an object");
-    const r = e as Record<string, unknown>;
-    if (
-      typeof r.key !== "string" ||
-      !DEVICE_SERVICE_ID_RE.test(r.key) ||
-      typeof r.digest !== "string" ||
-      !HOST_DIGEST_RE.test(r.digest) ||
-      !isIso(r[at])
-    )
-      throw bad("an entry is malformed");
-    return { key: r.key, digest: r.digest, [at]: r[at] as string };
-  };
-  return {
-    version: 1,
-    allowed: o.allowed.map((e) => entry(e, "allowedAt") as unknown as HostConsentAllowed),
-    pending: o.pending.map((e) => entry(e, "seenAt") as unknown as HostConsentPending),
-  };
-}
+  /**
+   * Why the consent does not hold for `id` with `digest`, for a refusal without a dialog: never,
+   * another digest approved (changed), or no approval or host services off (revoked).
+   */
+  refusal(id: string, digest: string): HostConsentReason {
+    let c: ReturnType<ConsentStore["read"]>;
+    try {
+      c = this.store.read();
+    } catch {
+      return "revoked";
+    }
+    if (c.hostServices === "never") return "never";
+    const approved = c.services.find((s) => s.id === id);
+    return c.hostServices === "on" && approved && approved.digest !== digest
+      ? "changed"
+      : "revoked";
+  }
 
-function checkKey(key: string): void {
-  if (!DEVICE_SERVICE_ID_RE.test(key))
-    throw new Error(`Invalid host service ${JSON.stringify(key)}: use <extension>.<service>`);
-}
+  /**
+   * The consent to one host service for `service.consent`: whether it is approved (with any files)
+   * while host services are on, and the digest a queued prompt waits with.
+   */
+  status(id: string): { allowed: boolean; pendingDigest?: string } {
+    const c = this.readConsent();
+    const pending = this.o.queue?.pendingDigest(id);
+    return {
+      allowed: c.hostServices === "on" && c.services.some((s) => s.id === id),
+      ...(pending !== undefined && { pendingDigest: pending }),
+    };
+  }
 
-function checkDigest(digest: string): void {
-  if (!HOST_DIGEST_RE.test(digest)) throw new Error(`Invalid files digest ${digest}`);
+  private readConsent() {
+    try {
+      return this.store.read();
+    } catch (error) {
+      throw new SandboxScopeDeniedError((error as Error).message);
+    }
+  }
 }

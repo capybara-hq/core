@@ -6,6 +6,7 @@ import { keepAwakeCommand } from "./commands/keep-awake.js";
 import { login } from "./commands/login.js";
 import { logout } from "./commands/logout.js";
 import { policyCommand } from "./commands/policy.js";
+import { promptsCommand } from "./commands/prompts.js";
 import { serviceCommand } from "./commands/service.js";
 import { servicesCommand } from "./commands/services.js";
 import { start } from "./commands/start.js";
@@ -20,6 +21,7 @@ import {
   resolveConnection,
   unreadableConnections,
 } from "./connections.js";
+import { consentLanguage } from "./consent/texts.js";
 import type { HostProbes } from "./docker-host.js";
 import { stamped } from "./log-timestamp.js";
 import type { ProcessLookup } from "./pid.js";
@@ -53,6 +55,8 @@ export interface CliEnv {
   hostProbes?: HostProbes;
   /** Asks one question on the terminal and resolves the answer (default: node:readline). */
   ask?: (question: string) => Promise<string>;
+  /** Reads one line of standard input, for `login --json`'s answer (default: node:readline). */
+  readLine?: () => Promise<string | undefined>;
   /** Test seam for `ceiling set`: runs between its read and its locked write. */
   beforeCeilingWrite?: () => void;
 }
@@ -218,6 +222,9 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
         ...(io.openBrowser && { openBrowser: io.openBrowser }),
         ...(io.sandboxAvailable && { sandboxAvailable: io.sandboxAvailable }),
         ...(io.hostProbes && { hostProbes: io.hostProbes }),
+        ...((io.stdinIsTTY ?? process.stdin.isTTY === true) && { ask: io.ask ?? askOnTerminal }),
+        ...(io.readLine && { readLine: io.readLine }),
+        lang: consentLanguage({ env: io.env ?? process.env, platform }),
       });
     case "logout": {
       let conn: { stateDir: string; deviceId: string };
@@ -356,11 +363,17 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
       // consent is per device registration: the connection's own file
       const dir = connected()?.stateDir;
       if (dir === undefined) return 1;
-      return servicesCommand(cmd, {
+      return servicesCommand(cmd, { stateDir: dir, out, err });
+    }
+    case "prompts": {
+      // the questions a headless machine queued, per connection
+      const dir = connected()?.stateDir;
+      if (dir === undefined) return 1;
+      return promptsCommand(cmd, {
         stateDir: dir,
         out,
         err,
-        ...((io.stdinIsTTY ?? process.stdin.isTTY === true) && { ask: io.ask ?? askOnTerminal }),
+        lang: consentLanguage({ env: io.env ?? process.env, platform }),
       });
     }
     case "service": {

@@ -1,0 +1,263 @@
+import { spawn as nodeSpawn } from "node:child_process";
+import { accessSync, constants } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
+import type { PromptsQueue } from "./prompts-queue.js";
+import {
+  type ConsentLanguage,
+  consentLanguage,
+  DIALOG_BUTTONS,
+  DIALOG_TITLE,
+  type DialogButtons,
+  type DialogQuestion,
+  dialogMessage,
+} from "./texts.js";
+
+/** How long a dialog waits for the owner before it answers `timeout`. */
+export const DIALOG_TIMEOUT_MS = 90_000;
+
+export type DialogAnswer = "allow" | "not-now" | "never" | "timeout";
+
+/** A dialog's answer; a headless machine's `timeout` names the queued prompt. */
+export interface DialogResult {
+  answer: DialogAnswer;
+  /** The id of the prompt queued for `capybara-device prompts` (a headless machine). */
+  prompt?: string;
+}
+
+/**
+ * A consent question shown to the machine's owner in their session (device model spec §6.1),
+ * never in the web or a terminal: the program runs in the background under launchd or systemd.
+ */
+export interface Dialog {
+  ask(q: DialogQuestion): Promise<DialogResult>;
+}
+
+/** The part of a child process a dialog uses. */
+export interface DialogChild {
+  stdout: NodeJS.ReadableStream | null;
+  once(event: "exit", cb: (code: number | null) => void): unknown;
+  once(event: "error", cb: (error: Error) => void): unknown;
+  kill(signal?: NodeJS.Signals): boolean;
+}
+
+/** Starts a dialog program with its arguments as argv (never through a shell). */
+export type DialogSpawn = (command: string, args: string[]) => DialogChild;
+
+const defaultSpawn: DialogSpawn = (command, args) =>
+  nodeSpawn(command, args, { stdio: ["ignore", "pipe", "ignore"], shell: false });
+
+type ChildOutcome =
+  | { kind: "exit"; code: number | null; stdout: string }
+  | { kind: "timeout" }
+  | { kind: "error" };
+
+/** Runs one dialog program, killed after `timeoutMs`. */
+function runChild(
+  spawn: DialogSpawn,
+  command: string,
+  args: string[],
+  timeoutMs: number,
+): Promise<ChildOutcome> {
+  return new Promise((resolve) => {
+    let child: DialogChild;
+    try {
+      child = spawn(command, args);
+    } catch {
+      resolve({ kind: "error" });
+      return;
+    }
+    let stdout = "";
+    let done = false;
+    const finish = (o: ChildOutcome) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(o);
+    };
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish({ kind: "timeout" });
+    }, timeoutMs);
+    child.stdout?.on("data", (d: Buffer | string) => {
+      if (stdout.length < 4096) stdout += d.toString();
+    });
+    child.once("error", () => finish({ kind: "error" }));
+    child.once("exit", (code) => finish({ kind: "exit", code, stdout }));
+  });
+}
+
+/** What {@link CommandDialog} runs, and how it reads the answer (`failed`: the dialog could not show). */
+interface DialogProgram {
+  command: string;
+  args(message: string, buttons: DialogButtons, timeoutMs: number): string[];
+  answer(code: number | null, stdout: string, buttons: DialogButtons): DialogAnswer | "failed";
+}
+
+/**
+ * A dialog shown by a system program. Every value goes in as its own argv entry: never into a
+ * script's text, never through a shell, never as markup. When the program cannot show the dialog
+ * (missing, no session to show it in), the question goes to `fallback` (the prompts queue).
+ */
+export class CommandDialog implements Dialog {
+  constructor(
+    private readonly program: DialogProgram,
+    private readonly o: {
+      lang: ConsentLanguage;
+      fallback: Dialog;
+      spawn?: DialogSpawn;
+      timeoutMs?: number;
+    },
+  ) {}
+
+  async ask(q: DialogQuestion): Promise<DialogResult> {
+    const buttons = DIALOG_BUTTONS[this.o.lang];
+    const timeoutMs = this.o.timeoutMs ?? DIALOG_TIMEOUT_MS;
+    const args = this.program.args(dialogMessage(q, this.o.lang), buttons, timeoutMs);
+    const outcome = await runChild(
+      this.o.spawn ?? defaultSpawn,
+      this.program.command,
+      args,
+      timeoutMs,
+    );
+    if (outcome.kind === "timeout") return { answer: "timeout" };
+    const answer =
+      outcome.kind === "exit"
+        ? this.program.answer(outcome.code, outcome.stdout.trim(), buttons)
+        : "failed";
+    return answer === "failed" ? this.o.fallback.ask(q) : { answer };
+  }
+}
+
+/** The answer osascript prints when the dialog gave up; no button label can be it. */
+const GAVE_UP = "capybara:gave-up";
+
+/**
+ * The AppleScript of the macOS dialog. It holds no value: the message, title, buttons and timeout
+ * come in as `argv`. The default button is Not now.
+ */
+export const OSASCRIPT_LINES: readonly string[] = [
+  "on run argv",
+  "set r to display dialog (item 1 of argv) with title (item 2 of argv) buttons {item 3 of argv, item 4 of argv, item 5 of argv} default button 2 giving up after ((item 6 of argv) as integer)",
+  `if gave up of r then return "${GAVE_UP}"`,
+  "return button returned of r",
+  "end run",
+];
+
+export const osascriptProgram: DialogProgram = {
+  command: "/usr/bin/osascript",
+  args: (message, b, timeoutMs) => [
+    ...OSASCRIPT_LINES.flatMap((line) => ["-e", line]),
+    message,
+    DIALOG_TITLE,
+    b.never,
+    b.notNow,
+    b.allow,
+    String(Math.max(1, Math.floor(timeoutMs / 1000))),
+  ],
+  answer: (code, out, b) => {
+    if (code !== 0) return "failed";
+    if (out === GAVE_UP) return "timeout";
+    if (out === b.allow) return "allow";
+    if (out === b.never) return "never";
+    if (out === b.notNow) return "not-now";
+    return "failed";
+  },
+};
+
+export const zenityProgram: DialogProgram = {
+  command: "zenity",
+  args: (message, b, timeoutMs) => [
+    "--question",
+    "--no-markup",
+    "--default-cancel",
+    `--title=${DIALOG_TITLE}`,
+    `--text=${message}`,
+    `--ok-label=${b.allow}`,
+    `--cancel-label=${b.notNow}`,
+    `--extra-button=${b.never}`,
+    `--timeout=${Math.max(1, Math.floor(timeoutMs / 1000))}`,
+  ],
+  // 0 OK, 1 Cancel or the extra button (its label on stdout), 5 the timeout
+  answer: (code, out, b) => {
+    if (code === 0) return "allow";
+    if (code === 1) return out === b.never ? "never" : "not-now";
+    if (code === 5) return "timeout";
+    return "failed";
+  },
+};
+
+/** Escapes text for Qt rich text: kdialog guesses markup, so the message is always rich text. */
+const qtText = (s: string) =>
+  `<qt>${s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")}</qt>`;
+
+export const kdialogProgram: DialogProgram = {
+  command: "kdialog",
+  args: (message, b) => [
+    `--title=${DIALOG_TITLE}`,
+    `--yes-label=${b.allow}`,
+    `--no-label=${b.never}`,
+    `--cancel-label=${b.notNow}`,
+    "--yesnocancel",
+    qtText(message),
+  ],
+  // 0 yes, 1 no, 2 cancel
+  answer: (code) =>
+    code === 0 ? "allow" : code === 1 ? "never" : code === 2 ? "not-now" : "failed",
+};
+
+/**
+ * A machine without a display session: the question is queued for `capybara-device prompts
+ * allow|deny <id>` and answered `timeout` at once, naming the prompt.
+ */
+export class HeadlessDialog implements Dialog {
+  constructor(private readonly queue: PromptsQueue) {}
+
+  async ask(q: DialogQuestion): Promise<DialogResult> {
+    return { answer: "timeout", prompt: this.queue.enqueue(q) };
+  }
+}
+
+/** Whether `name` is an executable on `PATH`. */
+export function onPath(name: string, env: Record<string, string | undefined>): boolean {
+  for (const dir of (env.PATH ?? "").split(delimiter)) {
+    if (dir === "" || !isAbsolute(dir)) continue;
+    try {
+      accessSync(join(dir, name), constants.X_OK);
+      return true;
+    } catch {
+      // not here
+    }
+  }
+  return false;
+}
+
+/**
+ * The dialog of this machine: `osascript` on macOS; on Linux with a display session (`DISPLAY` or
+ * `WAYLAND_DISPLAY`) `zenity`, else `kdialog`; otherwise (or when the program cannot show it)
+ * the prompts queue ({@link HeadlessDialog}).
+ */
+export function pickDialog(o: {
+  queue: PromptsQueue;
+  platform?: NodeJS.Platform;
+  env?: Record<string, string | undefined>;
+  lang?: ConsentLanguage;
+  spawn?: DialogSpawn;
+  which?: (name: string) => boolean;
+  timeoutMs?: number;
+}): Dialog {
+  const platform = o.platform ?? process.platform;
+  const env = o.env ?? process.env;
+  const headless = new HeadlessDialog(o.queue);
+  const opts = () => ({
+    lang: o.lang ?? consentLanguage({ env, platform }),
+    fallback: headless,
+    ...(o.spawn && { spawn: o.spawn }),
+    ...(o.timeoutMs !== undefined && { timeoutMs: o.timeoutMs }),
+  });
+  if (platform === "darwin") return new CommandDialog(osascriptProgram, opts());
+  if (platform !== "linux" || !(env.DISPLAY || env.WAYLAND_DISPLAY)) return headless;
+  const which = o.which ?? ((name: string) => onPath(name, env));
+  if (which("zenity")) return new CommandDialog(zenityProgram, opts());
+  if (which("kdialog")) return new CommandDialog(kdialogProgram, opts());
+  return headless;
+}

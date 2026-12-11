@@ -18,9 +18,14 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli.js";
 import { connectionDir } from "../src/connections.js";
+import { CONSENT_FILE, ConsentStore } from "../src/consent/consent-store.js";
+import type { Dialog, DialogAnswer } from "../src/consent/dialog.js";
+import { HeadlessDialog } from "../src/consent/dialog.js";
+import { PromptsQueue } from "../src/consent/prompts-queue.js";
+import type { DialogQuestion } from "../src/consent/texts.js";
 import { checkRoots, readStrictOwnerCeilingSync } from "../src/exec/operation-types.js";
 import { deviceSandboxHome, osRoots } from "../src/exec/shared.js";
-import { HOST_CONSENT_FILE, HostConsentStore } from "../src/services/host-consent.js";
+import { HostConsent } from "../src/services/host-consent.js";
 import type { ServiceEventMessage } from "../src/services/host-events.js";
 import {
   hostServiceLauncher,
@@ -58,8 +63,10 @@ async function fixture(
     /** Another connection's directory to read the consent from. */
     consentDir?: string;
     installCache?: InstallCache;
-    /** The owner's outside-sandbox ceiling, read live (default: no ceiling applies). */
-    hostAllowed?: () => boolean;
+    /** The answers the fake dialog gives, in order (then Not now). */
+    answers?: DialogAnswer[];
+    /** Another dialog (default: the fake one answering {@link answers}). */
+    dialog?: (queue: PromptsQueue) => Dialog;
     /** The first wait of the host event resend timer. */
     eventResendMs?: number;
   } = {},
@@ -74,14 +81,23 @@ async function fixture(
   await mkdir(connDir, { recursive: true, mode: 0o700 });
   const sandboxed = echoLauncher();
   const host = echoLauncher();
-  const consent = new HostConsentStore(o.consentDir ?? connDir);
+  const consent = new ConsentStore(o.consentDir ?? connDir);
+  const queue = new PromptsQueue(o.consentDir ?? connDir);
+  // the fake dialog records what it is asked and answers from the list
+  const asked: DialogQuestion[] = [];
+  const answers = o.answers ?? [];
+  const dialog: Dialog = o.dialog?.(queue) ?? {
+    ask: async (q) => {
+      asked.push(q);
+      return { answer: answers.shift() ?? "not-now" };
+    },
+  };
   const supervisor = new ServiceSupervisor({
     deviceDir,
     workspace,
     launcher: () => sandboxed.launcher,
     hostLauncher: () => o.hostLauncher ?? host.launcher,
-    hostConsent: consent,
-    ...(o.hostAllowed && { hostAllowed: o.hostAllowed }),
+    hostConsent: new HostConsent(consent, { dialog: () => dialog, queue }),
     ...(o.installCache && { installCache: o.installCache }),
     ...(o.pollMs !== undefined && { hostConsentPollMs: o.pollMs }),
     ...(o.watch !== undefined && { hostConsentWatch: o.watch }),
@@ -89,7 +105,13 @@ async function fixture(
     ...(o.eventResendMs !== undefined && { eventResendMs: o.eventResendMs }),
   });
   cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
-  return { root, deviceDir, connDir, supervisor, sandboxed, host, consent };
+  return { root, deviceDir, connDir, supervisor, sandboxed, host, consent, queue, asked, answers };
+}
+
+/** The owner turns host services on and approves `f` of the service (as a dialog's Allow does). */
+function allow(consent: ConsentStore, f: Record<string, string> = files()) {
+  consent.set("hostServices", "on");
+  consent.allowService(KEY, digestOf(f));
 }
 
 const files = (main = "// agents v1") => ({ "main.js": main });
@@ -113,19 +135,20 @@ it("starts a host spec only after consent", async () => {
   const { deviceDir, supervisor, sandboxed, host, consent } = await fixture();
   const digest = digestOf(files());
   const refused = await serveServiceOp(supervisor, hostEnsure(), signal());
-  expect(refused).toMatchObject({ ok: false, error: { kind: "consent_needed", key: KEY, digest } });
-  expect((refused as { error: { message: string } }).error.message).toContain(
-    `capybara-device services allow ${KEY}`,
-  );
+  // the owner answered Not now in the dialog
+  expect(refused).toMatchObject({
+    ok: false,
+    error: { kind: "consent_needed", key: KEY, digest, reason: "not-now" },
+  });
   // nothing started, nothing written
   expect(host.calls).toHaveLength(0);
   await expect(stat(join(deviceDir, "svc-files", KEY, "main.js"))).rejects.toThrow();
   expect(await serveServiceOp(supervisor, { op: "service.consent", name: KEY }, signal())).toEqual({
     ok: true,
-    result: { allowed: false, pendingDigest: digest },
+    result: { allowed: false },
   });
 
-  expect(consent.allow(KEY)).toMatchObject({ key: KEY, digest });
+  allow(consent);
   const started = await serveServiceOp(supervisor, hostEnsure(), signal());
   expect(started).toMatchObject({
     ok: true,
@@ -151,24 +174,36 @@ it("starts a host spec only after consent", async () => {
   expect(host.calls).toHaveLength(1);
 });
 
-it("asks again when the files digest changes", async () => {
-  const { supervisor, host, consent } = await fixture();
-  await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.allow(KEY);
+it("digest change asks with updated", async () => {
+  const { supervisor, host, consent, asked } = await fixture();
+  allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
   const v2 = files("// agents v2");
   const refused = await serveServiceOp(supervisor, hostEnsure(v2), signal());
   expect(refused).toMatchObject({
     ok: false,
-    error: { kind: "consent_needed", key: KEY, digest: digestOf(v2) },
+    error: { kind: "consent_needed", key: KEY, digest: digestOf(v2), reason: "not-now" },
   });
+  // asked once, for this service only, worded as an update of the new files
+  expect(asked).toEqual([
+    {
+      kind: "service",
+      updated: true,
+      service: expect.objectContaining({
+        id: KEY,
+        plugin: "ext",
+        name: "agents",
+        digest: digestOf(v2),
+      }),
+    },
+  ]);
   // the allowed version keeps running until the new one is allowed
   expect(host.stopped).toBe(0);
   expect(supervisor.status(KEY)).toMatchObject({
     state: "running",
     filesDigest: digestOf(files()),
   });
-  consent.allow(KEY);
+  allow(consent, v2);
   expect(await serveServiceOp(supervisor, hostEnsure(v2), signal())).toMatchObject({
     ok: true,
     result: { state: "running", filesDigest: digestOf(v2) },
@@ -178,8 +213,7 @@ it("asks again when the files digest changes", async () => {
 
 it("a host start on stored files checks the files on disk, not the digest it was sent", async () => {
   const { deviceDir, supervisor, host, consent } = await fixture();
-  await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.allow(KEY);
+  allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
   await supervisor.stop(KEY, signal());
   // the stored files changed after the allowed start (something wrote the code directory)
@@ -203,8 +237,7 @@ it("a host start on stored files checks the files on disk, not the digest it was
 
 it("keeps host services across stopAll({ includeHost: false }) and stops them with true", async () => {
   const { supervisor, consent } = await fixture();
-  await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.allow(KEY);
+  allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
   await serveServiceOp(
     supervisor,
@@ -231,10 +264,9 @@ it("keeps host services across stopAll({ includeHost: false }) and stops them wi
 it("revoke stops a running host service", async () => {
   // the reconcile and connection checks alone (the consent watch is covered below)
   const { supervisor, host, consent } = await fixture({ watch: false });
+  allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.allow(KEY);
-  await serveServiceOp(supervisor, hostEnsure(), signal());
-  expect(consent.revoke(KEY)).toBe(true);
+  expect(consent.revokeService(KEY)).toBe(true);
   // the owner reconcile (the program's periodic policy check) stops it
   await supervisor.reconcile(signal());
   expect(supervisor.status(KEY).state).toBe("stopped");
@@ -245,74 +277,193 @@ it("revoke stops a running host service", async () => {
   });
 
   // a request after a revoke never reaches it, even before the next reconcile
-  consent.allow(KEY);
+  allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.revoke(KEY);
+  consent.revokeService(KEY);
   await expect(
     supervisor.request(KEY, bytes("x"), { timeoutMs: 5000, signal: signal() }),
-  ).rejects.toThrow(/services allow ext\.agents/);
+  ).rejects.toThrow(/ext\.agents is not allowed on this machine/);
   expect(supervisor.status(KEY).state).toBe("stopped");
 });
 
-it("turning the owner's outside-sandbox ceiling off stops host services and refuses starts", async () => {
-  let outside = true;
-  const { supervisor, host, consent } = await fixture({ watch: false, hostAllowed: () => outside });
-  await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.allow(KEY);
+it("turning host services off stops host services and asks again on the next start", async () => {
+  const { supervisor, host, consent, asked } = await fixture({ watch: false });
+  allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
   expect(supervisor.status(KEY).state).toBe("running");
-  outside = false;
+  consent.set("hostServices", "off");
   // the owner reconcile (the program's periodic policy check) stops it
   await supervisor.reconcile(signal());
   expect(supervisor.status(KEY).state).toBe("stopped");
   expect(host.stopped).toBe(1);
-  // the consent stands, but no host start while the ceiling says no
-  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({ ok: false });
+  // the approval stands, but a start while off asks the combined question first
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
+    ok: false,
+    error: { kind: "consent_needed", reason: "not-now" },
+  });
+  expect(asked.map((q) => q.kind)).toEqual(["host-services"]);
   expect(host.calls).toHaveLength(1);
-  outside = true;
+  consent.set("hostServices", "on");
   expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
     ok: true,
     result: { state: "running" },
   });
 });
 
-it("turning outside-sandbox off stops host services while disconnected", async () => {
-  let outside = true;
+it("turning host services off stops host services while disconnected", async () => {
   // the consent watch alone (no connection, so no owner reconcile)
-  const { supervisor, host, consent } = await fixture({ pollMs: 50, hostAllowed: () => outside });
-  await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.allow(KEY);
+  const { supervisor, host, consent } = await fixture({ pollMs: 50 });
+  allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
   expect(supervisor.status(KEY).state).toBe("running");
-  outside = false;
+  consent.set("hostServices", "never");
   // a request in the moment before the watch stops it never reaches the process
   await expect(
     supervisor.request(KEY, bytes("x"), { timeoutMs: 5000, signal: signal() }),
-  ).rejects.toThrow(/outside the sandbox off/);
+  ).rejects.toThrow(/not to be asked again/);
   expect(supervisor.status(KEY).state).toBe("stopped");
   // and the watch stops one with no request at all
-  outside = true;
+  consent.set("hostServices", "on");
   await serveServiceOp(supervisor, hostEnsure(), signal());
   expect(supervisor.status(KEY).state).toBe("running");
-  outside = false;
+  consent.set("hostServices", "off");
   await vi.waitFor(() => expect(supervisor.status(KEY).state).toBe("stopped"), {
     timeout: 5000,
   });
   expect(host.stopped).toBe(2);
 });
 
+it("never state refuses without a dialog", async () => {
+  const { supervisor, host, consent, asked } = await fixture({ answers: ["allow"] });
+  allow(consent);
+  consent.set("hostServices", "never");
+  const res = await serveServiceOp(supervisor, hostEnsure(), signal());
+  expect(res).toMatchObject({
+    ok: false,
+    error: { kind: "consent_needed", key: KEY, reason: "never" },
+  });
+  expect((res as { error: { message: string } }).error.message).toContain(
+    "capybara-device services enable",
+  );
+  expect(asked).toEqual([]);
+  expect(host.calls).toHaveLength(0);
+});
+
+it("off shows the combined dialog once and Allow sets on plus the service", async () => {
+  const { supervisor, host, consent, asked } = await fixture({ answers: ["allow"] });
+  expect(consent.read()).toMatchObject({ hostServices: "off", services: [] });
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
+    ok: true,
+    result: { state: "running", filesDigest: digestOf(files()) },
+  });
+  expect(asked).toEqual([
+    {
+      kind: "host-services",
+      service: {
+        id: KEY,
+        plugin: "ext",
+        name: "agents",
+        program: expect.stringMatching(/svc-files\/ext\.agents\/main\.js$/),
+        digest: digestOf(files()),
+      },
+    },
+  ]);
+  expect(consent.read()).toMatchObject({
+    hostServices: "on",
+    services: [{ id: KEY, digest: digestOf(files()) }],
+  });
+  // a later start of the same files asks nothing
+  await supervisor.stop(KEY, signal());
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  expect(asked).toHaveLength(1);
+  expect(host.calls).toHaveLength(2);
+});
+
+it("Don't ask again sets never; concurrent requests share one dialog", async () => {
+  const { supervisor, consent, asked } = await fixture({ answers: ["never"] });
+  const [a, b] = await Promise.all([
+    serveServiceOp(supervisor, hostEnsure(), signal()),
+    serveServiceOp(
+      supervisor,
+      { ...hostEnsure(), spec: { ...hostEnsure().spec, name: "ext.other" } },
+      signal(),
+    ),
+  ]);
+  expect(a).toMatchObject({ ok: false, error: { reason: "never" } });
+  expect(b).toMatchObject({ ok: false, error: { reason: "never" } });
+  expect(asked).toHaveLength(1);
+  expect(consent.read().hostServices).toBe("never");
+});
+
+it("prompts allow admits exactly the queued digest", async () => {
+  const { connDir, supervisor, host, queue } = await fixture({
+    dialog: (q) => new HeadlessDialog(q),
+  });
+  const refused = await serveServiceOp(supervisor, hostEnsure(), signal());
+  const prompt = (refused as { error: { prompt?: string } }).error.prompt as string;
+  expect(refused).toMatchObject({
+    ok: false,
+    error: {
+      kind: "consent_needed",
+      reason: "timeout",
+      prompt: expect.stringMatching(/^[0-9a-f]{8}$/),
+    },
+  });
+  expect((refused as { error: { message: string } }).error.message).toContain(
+    `capybara-device prompts allow ${prompt}`,
+  );
+  // the same question asked again keeps its prompt
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
+    error: { prompt },
+  });
+  expect(queue.list()).toHaveLength(1);
+  expect(await serveServiceOp(supervisor, { op: "service.consent", name: KEY }, signal())).toEqual({
+    ok: true,
+    result: { allowed: false, pendingDigest: digestOf(files()) },
+  });
+  // the owner answers on the machine
+  const lines: string[] = [];
+  const { promptsCommand } = await import("../src/commands/prompts.js");
+  expect(
+    await promptsCommand(
+      { command: "prompts", action: "allow", id: prompt },
+      { stateDir: connDir, out: (l) => lines.push(l), err: (l) => lines.push(l) },
+    ),
+  ).toBe(0);
+  expect(queue.list()).toEqual([]);
+  expect(new ConsentStore(connDir).read()).toMatchObject({
+    hostServices: "on",
+    services: [{ id: KEY, digest: digestOf(files()) }],
+  });
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
+    ok: true,
+    result: { state: "running" },
+  });
+  // other files are not admitted by it: they queue a new question
+  await supervisor.stop(KEY, signal());
+  const v2 = files("// agents v2");
+  expect(await serveServiceOp(supervisor, hostEnsure(v2), signal())).toMatchObject({
+    ok: false,
+    error: { reason: "timeout" },
+  });
+  expect(queue.list()).toMatchObject([
+    { kind: "service", updated: true, service: { id: KEY, digest: digestOf(v2) } },
+  ]);
+  expect(host.calls).toHaveLength(1);
+});
+
 it("consent survives a supervisor restart", async () => {
   const first = await fixture();
-  await serveServiceOp(first.supervisor, hostEnsure(), signal());
-  first.consent.allow(KEY);
+  allow(first.consent);
   await first.supervisor.stopAll({ includeHost: true, signal: signal() });
-  const file = JSON.parse(await readFile(join(first.connDir, HOST_CONSENT_FILE), "utf8"));
+  const file = JSON.parse(await readFile(join(first.connDir, CONSENT_FILE), "utf8"));
   expect(file).toMatchObject({
     version: 1,
-    allowed: [{ key: KEY, digest: digestOf(files()) }],
-    pending: [],
+    hostServices: "on",
+    services: [{ id: KEY, digest: digestOf(files()) }],
+    revision: 2,
   });
-  expect((await stat(join(first.connDir, HOST_CONSENT_FILE))).mode & 0o777).toBe(0o600);
+  expect((await stat(join(first.connDir, CONSENT_FILE))).mode & 0o777).toBe(0o600);
   const second = await fixture({ root: first.root });
   expect(await serveServiceOp(second.supervisor, hostEnsure(), signal())).toMatchObject({
     ok: true,
@@ -322,14 +473,13 @@ it("consent survives a supervisor restart", async () => {
 
 it("a consent file other users can write allows nothing", async () => {
   const { connDir, supervisor, consent } = await fixture();
-  await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.allow(KEY);
+  allow(consent);
   const { chmod } = await import("node:fs/promises");
-  await chmod(join(connDir, HOST_CONSENT_FILE), 0o666);
-  expect(consent.isAllowed(KEY, digestOf(files()))).toBe(false);
+  await chmod(join(connDir, CONSENT_FILE), 0o666);
+  expect(consent.holds(KEY, digestOf(files()))).toBe(false);
   expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
     ok: false,
-    error: { kind: "consent_needed" },
+    error: { kind: "denied" },
   });
 });
 
@@ -361,8 +511,7 @@ net.createServer((c) => {
 process.on("SIGTERM", () => process.exit(0));
 `;
   const f = { "main.cjs": main };
-  await serveServiceOp(supervisor, hostEnsure(f), signal());
-  consent.allow(KEY);
+  allow(consent, f);
   expect(await serveServiceOp(supervisor, hostEnsure(f), signal())).toMatchObject({
     ok: true,
     result: { state: "running" },
@@ -391,10 +540,9 @@ it("parses the login shell's env -0 output after the marker", () => {
 it("revoke stops a running host service while disconnected", async () => {
   // no reconcile runs (no connection): the consent watch's poll alone stops it
   const { supervisor, host, consent } = await fixture({ pollMs: 20 });
+  allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.allow(KEY);
-  await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.revoke(KEY);
+  consent.revokeService(KEY);
   await supervisor.exited(KEY);
   expect(supervisor.status(KEY).state).toBe("stopped");
   expect(host.stopped).toBe(1);
@@ -403,10 +551,9 @@ it("revoke stops a running host service while disconnected", async () => {
 it("the consent file's change notification alone stops a revoked host service", async () => {
   // a poll that never comes during the test: the directory watch decides
   const { supervisor, host, consent } = await fixture({ pollMs: 3_600_000 });
+  allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.allow(KEY);
-  await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.revoke(KEY);
+  consent.revokeService(KEY);
   await supervisor.exited(KEY);
   expect(host.stopped).toBe(1);
 });
@@ -448,44 +595,39 @@ async function machineWithConnections(ids: string[]) {
   return { dirs, cli, lines, errors };
 }
 
-it("services allow shows the digest and asks; list and revoke report the consent", async () => {
+it("services list, enable, revoke and revoke --all change the consent", async () => {
   const { dirs, cli, lines } = await machineWithConnections(["dev-a"]);
-  const store = new HostConsentStore(dirs["dev-a"] as string);
+  const store = new ConsentStore(dirs["dev-a"] as string);
   const digest = digestOf(files());
-  // nothing asked yet: nothing to allow
-  expect(await cli(["services", "allow", KEY], { tty: true, answer: "y" })).toBe(1);
-  store.notePending(KEY, digest);
-  // not a terminal and no --yes: refused
-  expect(await cli(["services", "allow", KEY])).toBe(2);
-  expect(store.isAllowed(KEY, digest)).toBe(false);
-  // a no at the prompt changes nothing
-  expect(await cli(["services", "allow", KEY], { tty: true, answer: "n" })).toBe(1);
-  expect(store.isAllowed(KEY, digest)).toBe(false);
-  lines.length = 0;
-  expect(await cli(["services", "allow", KEY], { tty: true, answer: "y" })).toBe(0);
-  expect(lines).toEqual(
-    expect.arrayContaining(["Extension: ext", "Service: agents", `Files digest: ${digest}`]),
-  );
-  expect(store.isAllowed(KEY, digest)).toBe(true);
+  expect(await cli(["services", "list"])).toBe(0);
+  expect(lines.join("\n")).toContain("Host services: off");
+  expect(lines.join("\n")).toContain("Approved services: none");
+  expect(await cli(["services", "enable"])).toBe(0);
+  expect(store.read().hostServices).toBe("on");
+  store.allowService(KEY, digest);
+  store.allowService("ext.other", digest);
   lines.length = 0;
   expect(await cli(["services", "list"])).toBe(0);
+  expect(lines.join("\n")).toContain("Host services: on");
   expect(lines.join("\n")).toContain(`${KEY}  ${digest}`);
   expect(await cli(["services", "revoke", KEY])).toBe(0);
-  expect(store.isAllowed(KEY, digest)).toBe(false);
+  expect(store.holds(KEY, digest)).toBe(false);
+  expect(store.holds("ext.other", digest)).toBe(true);
+  expect(await cli(["services", "revoke", "--all"])).toBe(0);
+  expect(store.read()).toMatchObject({ hostServices: "off", services: [] });
 });
 
 it("consent for one connection does not allow another", async () => {
   const { dirs, cli } = await machineWithConnections(["dev-a", "dev-b"]);
-  const a = new HostConsentStore(dirs["dev-a"] as string);
-  const b = new HostConsentStore(dirs["dev-b"] as string);
+  const a = new ConsentStore(dirs["dev-a"] as string);
+  const b = new ConsentStore(dirs["dev-b"] as string);
   const digest = digestOf(files());
-  a.notePending(KEY, digest);
-  b.notePending(KEY, digest);
   // with two connections the command needs one named, like every per-connection command
-  expect(await cli(["services", "allow", KEY, "--yes"])).toBe(1);
-  expect(await cli(["services", "allow", KEY, "--yes", "-c", "dev-a"])).toBe(0);
-  expect(a.isAllowed(KEY, digest)).toBe(true);
-  expect(b.isAllowed(KEY, digest)).toBe(false);
+  expect(await cli(["services", "enable"])).toBe(1);
+  expect(await cli(["services", "enable", "-c", "dev-a"])).toBe(0);
+  a.allowService(KEY, digest);
+  expect(a.holds(KEY, digest)).toBe(true);
+  expect(b.holds(KEY, digest)).toBe(false);
   // dev-b's program, reading its own consent, still refuses the start
   const { supervisor } = await fixture({ consentDir: dirs["dev-b"] as string });
   expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
@@ -496,8 +638,7 @@ it("consent for one connection does not allow another", async () => {
 
 it("a host ensure with NODE_OPTIONS in env is refused or ignored", async () => {
   const { supervisor, host, consent } = await fixture();
-  await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.allow(KEY);
+  allow(consent);
   // allowed files, but env that would make node load other code: refused before anything runs
   const ensure = hostEnsure();
   for (const env of [
@@ -538,8 +679,7 @@ it("a host service never reads the shared install cache", async () => {
     installCache: cache,
   });
   const f = { "main.js": "// agents", [DEVICE_SERVICE_INSTALL_KEY_FILE]: "chromium-1255\n" };
-  await serveServiceOp(supervisor, hostEnsure(f), signal());
-  consent.allow(KEY);
+  allow(consent, f);
   expect(await serveServiceOp(supervisor, hostEnsure(f), signal())).toMatchObject({
     ok: true,
     result: { state: "running", stateDir: join(deviceDir, "svc-host", KEY) },
@@ -669,7 +809,7 @@ it("the per-connection consent file is outside every sandbox write root the devi
     ...DEFAULT_POLICY,
     ownerCeiling: { outsideSandbox: true, network: "open", projectReach: "machine" },
   });
-  const consentFile = new HostConsentStore(stateDir).file;
+  const consentFile = new ConsentStore(stateDir).file;
   const ceiling = readStrictOwnerCeilingSync({
     stateDir,
     stateRoot,
@@ -956,9 +1096,7 @@ it("relays frames and resends unacknowledged ones after reconnect", async () => 
     sent.push(m);
     return true;
   });
-  // the first ensure notes the files as waiting for consent; the owner allows them
-  await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.allow(KEY);
+  allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
   const socketPath = host.calls[0]?.env[DEVICE_SERVICE_EVENT_SOCKET_ENV] as string;
   expect(socketPath).toBeDefined();
@@ -1024,8 +1162,7 @@ it("relays frames and resends unacknowledged ones after reconnect", async () => 
 /** A host service with events on, a sink recording what it is sent, and fake timers. */
 async function eventsOn() {
   const { supervisor, host, consent } = await fixture({ eventResendMs: 50, watch: false });
-  await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.allow(KEY);
+  allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
   const conn = createConnection(host.calls[0]?.env[DEVICE_SERVICE_EVENT_SOCKET_ENV] as string);
   cleanups.push(async () => {

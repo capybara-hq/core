@@ -1,6 +1,7 @@
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
 import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
 import type { DeviceNetworkMode } from "@capybara-hq/plugin-sdk/device-protocol";
+import { PROMPT_ID_RE } from "./consent/prompts-queue.js";
 import type { ProjectReach } from "./exec/read-model.js";
 import { isKeepAwakeMode, type KeepAwakeMode } from "./state.js";
 
@@ -70,17 +71,20 @@ export type Command =
       json?: true;
     }
   /** Host device services: the owner's consent for one connection (device registration). */
-  | { command: "services"; action: "list"; connection?: string }
+  | { command: "services"; action: "list" | "enable"; connection?: string }
   | {
       command: "services";
-      action: "allow";
-      connection?: string;
+      action: "revoke";
       /** `<extension>.<service>`. */
       key: string;
-      /** `--yes`: allows without asking. */
-      yes?: true;
+      all?: undefined;
+      connection?: string;
     }
-  | { command: "services"; action: "revoke"; key: string; connection?: string }
+  /** `services revoke --all`: host services off, every approval removed. */
+  | { command: "services"; action: "revoke"; all: true; connection?: string }
+  /** The questions a headless machine queued for its owner. */
+  | { command: "prompts"; action: "list"; connection?: string }
+  | { command: "prompts"; action: "allow" | "deny"; id: string; connection?: string }
   | { command: "help" };
 
 export const USAGE = `Usage:
@@ -129,13 +133,18 @@ export const USAGE = `Usage:
                                   Report whether the login service is loaded, what is running,
                                   and whether it is older than the installed program
   capybara-device services list [-c <connection>]
-                                  Show the host services allowed for the connection and the ones
-                                  waiting for consent
-  capybara-device services allow <extension>.<service> [--yes] [-c <connection>]
-                                  Let a host service run outside the sandbox as you, with the
-                                  files it asked with; asks unless --yes
-  capybara-device services revoke <extension>.<service> [-c <connection>]
-                                  Stop allowing a host service; a running one stops`;
+                                  Show whether trusted platform plugins may run programs here as
+                                  you, and the host services approved for the connection
+  capybara-device services enable [-c <connection>]
+                                  Let trusted platform plugins ask to run programs here as you
+                                  (each service still asks in a dialog the first time)
+  capybara-device services revoke <extension>.<service> | --all [-c <connection>]
+                                  Remove a host service's approval, or turn host services off and
+                                  remove every approval; what runs stops
+  capybara-device prompts list [-c <connection>]
+                                  Show the questions waiting on this machine (no display to ask in)
+  capybara-device prompts allow|deny <id> [-c <connection>]
+                                  Answer a waiting question; allow records exactly what it names`;
 
 /** Thrown for a bad command line; the message is shown with the usage. */
 export class UsageError extends Error {}
@@ -347,32 +356,44 @@ export function parseCommandLine(argv: string[]): Command {
     }
     case "services": {
       const { values, positionals } = parse(rest, {
-        yes: { type: "boolean", short: "y" },
+        all: { type: "boolean" },
         ...CONNECTION_OPTION,
       });
       const connection = connectionOf(values.connection);
       const usage =
-        "usage: services list | services allow <extension>.<service> [--yes] | services revoke <extension>.<service>";
+        "usage: services list | services enable | services revoke <extension>.<service> | services revoke --all";
       const [action, key, ...extra] = positionals;
       if (extra.length > 0) throw new UsageError(usage);
-      if (action === "list" && key === undefined && values.yes !== true)
-        return { command: "services", action: "list", ...connection };
-      if ((action === "allow" || action === "revoke") && key !== undefined) {
+      if ((action === "list" || action === "enable") && key === undefined && values.all !== true)
+        return { command: "services", action, ...connection };
+      if (action === "revoke") {
+        if (values.all === true) {
+          if (key !== undefined) throw new UsageError(usage);
+          return { command: "services", action: "revoke", all: true, ...connection };
+        }
+        if (key === undefined) throw new UsageError(usage);
         if (!DEVICE_SERVICE_ID_RE.test(key))
           throw new UsageError(
             `${JSON.stringify(key)} is not a host service: name it <extension>.<service>. ${usage}`,
           );
-        if (action === "revoke") {
-          if (values.yes === true) throw new UsageError(usage);
-          return { command: "services", action: "revoke", key, ...connection };
-        }
-        return {
-          command: "services",
-          action: "allow",
-          key,
-          ...(values.yes === true && { yes: true as const }),
-          ...connection,
-        };
+        return { command: "services", action: "revoke", key, ...connection };
+      }
+      throw new UsageError(usage);
+    }
+    case "prompts": {
+      const { values, positionals } = parse(rest, { ...CONNECTION_OPTION });
+      const connection = connectionOf(values.connection);
+      const usage = "usage: prompts list | prompts allow <id> | prompts deny <id>";
+      const [action, id, ...extra] = positionals;
+      if (extra.length > 0) throw new UsageError(usage);
+      if (action === "list" && id === undefined)
+        return { command: "prompts", action: "list", ...connection };
+      if ((action === "allow" || action === "deny") && id !== undefined) {
+        if (!PROMPT_ID_RE.test(id))
+          throw new UsageError(
+            `${JSON.stringify(id)} is not a prompt id (see prompts list). ${usage}`,
+          );
+        return { command: "prompts", action, id, ...connection };
       }
       throw new UsageError(usage);
     }
