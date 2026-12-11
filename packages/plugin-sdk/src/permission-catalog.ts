@@ -591,11 +591,24 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
   });
 
 /**
- * Extension points whose provider and consumer contracts run isolated. A point is marked here
- * only by its mark task, on runtime evidence (extension permission model plan, "Isolatable is
- * marked per point"); until then its {@link PROVIDER_CONTRACTS} forcing key applies.
+ * Each isolatable extension point with the {@link PERMISSION_CATALOG_VERSION} that marked it. A
+ * point is marked here only by its mark task, on runtime evidence (extension permission model
+ * plan, "Isolatable is marked per point"); until then its {@link PROVIDER_CONTRACTS} forcing key
+ * applies. The kernel retires a marked point's forcing key from live grants only once every live
+ * replica runs at least that catalog version, so a replica still on an older catalog never finds
+ * the key it forces gone.
  */
-export const ISOLATED_EXTENSION_POINTS: readonly string[] = Object.freeze(["trigger-source@1"]);
+export const ISOLATED_SINCE: Readonly<Record<string, number>> = Object.freeze({
+  "trigger-source@1": 2,
+});
+
+/**
+ * Extension points whose provider and consumer contracts run isolated: the keys of
+ * {@link ISOLATED_SINCE}.
+ */
+export const ISOLATED_EXTENSION_POINTS: readonly string[] = Object.freeze(
+  Object.keys(ISOLATED_SINCE),
+);
 
 /**
  * Whether the kernel provides the isolated client realm (the remote-rendering bridge, plan phase

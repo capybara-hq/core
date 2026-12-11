@@ -3188,6 +3188,9 @@ export const ISOLATED_CLIENT_REALM_AVAILABLE = false;
 export const ISOLATED_EXTENSION_POINTS: readonly string[];
 
 // @public
+export const ISOLATED_SINCE: Readonly<Record<string, number>>;
+
+// @public
 export function isPermissionProfile(value: unknown): value is PermissionProfile;
 
 // @public

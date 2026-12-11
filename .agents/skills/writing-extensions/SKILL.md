@@ -154,7 +154,10 @@ Spec: [extension permission model](../../../docs/superpowers/specs/2026-12-04-ex
   access is its `execution.full-access:<realm>` key) or the whole grant; a revoked or retired
   revision comes back only through a new review. The revocation is written, audited and bumps the
   grant epoch, and every replica's lease enforces it within five seconds (see below).
-  `host.no-isolation` is retired from live grants once the supervisor stays ready.
+  `host.no-isolation` is retired from live grants once the supervisor stays ready; a point's
+  forcing keys (`execution.provider.unsupported:<point>`, a consumer's declaration key) once the
+  catalog marks it (`ISOLATED_SINCE`) and every live replica reports that catalog version
+  (`extension_replica_isolation.catalog_version`; fail closed while any does not).
 - **Reading the state:** `GET /api/v1/admin/extension-permissions` (decisions: `granted`,
   `partially_revoked`, `missing_grant`, `awaiting_acknowledgement`, `scope_exceeds_grant`,
   `realm_uncovered`, `missing_purposes`, `unknown_digest`, `unreadable`; grants; per-replica
