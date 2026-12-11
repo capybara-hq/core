@@ -315,6 +315,7 @@
       "rate_limited": "尝试次数过多，请稍后再试。",
       "account_disabled": "账号已停用。",
       "required": "请先登录。",
+      "embed_ticket": "该凭据是嵌入票据，只能用于对应扩展自己的页面。",
       "token_expired": "登录已过期，请重新登录。",
       "session_revoked": "会话已失效，请重新登录。",
       "refresh_invalid": "登录已失效，请重新登录。",
@@ -3905,7 +3906,26 @@
         "foreign_schema": "越出扩展自己 schema 的语句（内核表、权限 / 角色、函数 / 触发器或事务控制）"
       },
       "at": "{file} 第 {line} 行",
-      "clientTotal": "共 {files} 个文件，{size}"
+      "clientTotal": "共 {files} 个文件，{size}",
+      "routeSurfaces": "由这些嵌入页面调用：{surfaces}",
+      "routeResponse": {
+        "stream": "流式响应",
+        "websocket": "WebSocket 连接",
+        "unary": "普通响应"
+      },
+      "routeHeaders": "额外请求头：{headers}",
+      "routeLimits": "限额：{limits}",
+      "routeLimit": {
+        "requestBytes": "请求体不超过 {value}",
+        "responseBytes": "响应不超过 {value}",
+        "perMinute": "每个调用方每分钟 {value} 次",
+        "concurrent": "每个调用方同时 {value} 个",
+        "streamSeconds": "最长保持 {value} 秒",
+        "messageBytes": "单条消息不超过 {value}",
+        "messagesPerSecond": "每秒 {value} 条消息"
+      },
+      "routeResponseChangedMark": "已变更",
+      "routeResponseChanged": "响应方式与已批准版本不同：{from} → {to}"
     },
     "description": "本组织已安装的插件带来的扩展。组织级配置（例如本组织自己的 API Key）在这里填；更多扩展在插件页启用。",
     "platformHint": "平台为所有组织启用 · 组织不能停用",
@@ -4275,7 +4295,6 @@
         "cost": "成本（估算）",
         "params": "参数",
         "tools": "工具",
-
         "started": "开始"
       },
       "tool": {
@@ -5641,7 +5660,10 @@
       "noMatch": "没有匹配的组织。"
     },
     "settings": {
-      "loginMethodsMoved": { "title": "登录方式已迁移", "link": "打开登录方式" },
+      "loginMethodsMoved": {
+        "title": "登录方式已迁移",
+        "link": "打开登录方式"
+      },
       "allowedProfiles": {
         "title": "允许的权限配置",
         "description": "设置组织可向成员开放的权限配置。"

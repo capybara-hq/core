@@ -4,7 +4,7 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { EmbedTokens } from "../../src/ui/embed-token.js";
+import { EmbedTickets } from "../../src/ui/embed-tickets.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -232,8 +232,8 @@ describe("platform UI routes", () => {
     expect(claims).not.toHaveProperty("orgId");
 
     // the same claims re-signed for an org contribution: null
-    const tokens = k.app.get(EmbedTokens);
-    const { exp: _exp, ...rest } = claims as Parameters<EmbedTokens["issue"]>[0] & { exp: number };
+    const tokens = k.app.get(EmbedTickets);
+    const { exp: _exp, ...rest } = claims as Parameters<EmbedTickets["issue"]>[0] & { exp: number };
     const forged = tokens.issue({ ...rest, contribution: "page-embed" }).token;
     expect((await verify(forged)).statusCode).toBe(401);
 
@@ -287,7 +287,7 @@ describe("platform UI routes", () => {
   it("an org token never verifies for a platform page", async () => {
     await enableExtensions(raw, orgId, "ui-slots");
     try {
-      const tokens = k.app.get(EmbedTokens);
+      const tokens = k.app.get(EmbedTickets);
       const org = {
         plugin: "ui-slots",
         scope: "org" as const,

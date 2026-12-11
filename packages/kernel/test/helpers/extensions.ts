@@ -1,5 +1,7 @@
 // biome-ignore-all lint/suspicious/noExplicitAny: test handles over an untyped Kysely
+
 import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
+import { KernelConfigSchema } from "../../src/config/schema.js";
 /**
  * The extensions providers over a test's own pool and Redis, for tests that host extensions
  * without a running kernel (unit tests that need a few providers). The host takes the same
@@ -30,9 +32,16 @@ import type { LockService } from "../../src/infra/lock/lock.service.js";
 import type { KernelLogger } from "../../src/log.js";
 import { OrgNetworkAllowances } from "../../src/orgs/network-allowances.service.js";
 import type { StorageService } from "../../src/storage/storage.service.js";
-import { EmbedTokens } from "../../src/ui/embed-token.js";
+import { EmbedTickets } from "../../src/ui/embed-tickets.js";
 import { NO_OUTBOX } from "./database.js";
 import { handlesFor, orgLockFor } from "./identity.js";
+
+/** `extensionHost.routes` as the schema fills it (a parsed config always has it). */
+const ROUTE_DEFAULTS = KernelConfigSchema.parse({
+  db: { url: "postgres://u:p@127.0.0.1:1/db" },
+  redis: { url: "redis://127.0.0.1:1" },
+  masterKey: Buffer.alloc(32, 7).toString("base64"),
+}).extensionHost.routes;
 
 /** The hand-wired host's options, mapped onto the config the provider reads. */
 export interface TestHostOptions {
@@ -99,6 +108,8 @@ export function testHost(
         drainSeconds: (opts.drainMs?.() ?? 30_000) / 1000,
         disposeTimeoutSeconds: (opts.disposeTimeoutMs?.() ?? 10_000) / 1000,
         reloadSetupTimeoutSeconds: (opts.reloadSetupTimeoutMs?.() ?? 60_000) / 1000,
+        // the schema's own defaults, as a parsed config always has them
+        routes: ROUTE_DEFAULTS,
       },
       hooks: { timeoutMs: opts.hookTimeoutMs?.() ?? 5_000 },
       net: { allowInsecureLoopback: false, noProxy: [] },
@@ -142,7 +153,7 @@ export function testHost(
     deps.redis,
     deps.busSubscriber,
     deps.keyring,
-    new EmbedTokens(deps.keyring),
+    new EmbedTickets(deps.keyring),
     // no share liveness in a hand-built host: share embed tokens never verify
     undefined as never,
     deps.locks as never,

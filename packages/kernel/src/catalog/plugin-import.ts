@@ -36,7 +36,7 @@ import { ApiError } from "../errors.js";
 import { refuseTokenGrantConfirmation } from "../extensions/ack-token.js";
 import { ExtensionAdminOps, type InstallView } from "../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../extensions/admin-view.js";
-import { approvedInstallKeys } from "../extensions/approved-permissions.js";
+import { approvedInstallKeys, approvedRouteResponses } from "../extensions/approved-permissions.js";
 import { ExtensionBlobs } from "../extensions/blobs.js";
 import type { LoadedBootstrapManifest } from "../extensions/bootstrap-extra.js";
 import { ExtensionInstalls } from "../extensions/installs.js";
@@ -2453,7 +2453,11 @@ export class PluginImport {
       await approvedInstallKeys(this.db, name),
       set,
     );
-    const permissions = permissionGroups(set);
+    const permissions = permissionGroups(
+      set,
+      undefined,
+      await approvedRouteResponses(this.db, name),
+    );
     const client = reviewPackageClient(pkg);
     return {
       name,

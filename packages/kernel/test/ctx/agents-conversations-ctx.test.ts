@@ -23,7 +23,7 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { PluginReadsService } from "../../src/plugin-reads/plugin-reads.service.js";
-import { EmbedTokens } from "../../src/ui/embed-token.js";
+import { EmbedTickets } from "../../src/ui/embed-tickets.js";
 
 /**
  * ctx.agents / ctx.conversations / ctx.people (collaboration spec; plugin full pages spec §8):
@@ -173,7 +173,7 @@ beforeAll(async () => {
     busSubscriber: sub,
     redisUrl: rd.url,
     keyring: createKeyring(Buffer.alloc(32, 1), []),
-    embedTokens: new EmbedTokens(createKeyring(Buffer.alloc(32, 1), [])),
+    embedTokens: new EmbedTickets(createKeyring(Buffer.alloc(32, 1), [])),
     hooks: undefined,
     shares: undefined,
     runWorkers: false,

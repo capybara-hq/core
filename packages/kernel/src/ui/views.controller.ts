@@ -10,7 +10,7 @@ import { SessionService } from "../identity/sessions.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
-import { EMBED_TOKEN_TTL_SECONDS, EmbedTokens } from "./embed-token.js";
+import { EMBED_TICKET_TTL_SECONDS, EmbedTickets } from "./embed-tickets.js";
 import {
   ActionBody,
   ContributionParams,
@@ -97,7 +97,7 @@ export class UiController {
     @Inject(OrgUiStreams) private readonly streams: OrgUiStreams,
     @Inject(SessionService) private readonly sessions: SessionService,
     @Inject(ApiTokenService) private readonly tokens: ApiTokenService,
-    @Inject(EmbedTokens) private readonly embeds: EmbedTokens,
+    @Inject(EmbedTickets) private readonly embeds: EmbedTickets,
   ) {}
 
   @Get("contributions")
@@ -259,7 +259,7 @@ export class UiController {
       src: embedSrc(target.plugin, target.path),
       expiresAt: expiresAt.toISOString(),
       // 网页按收到的时刻加上它安排续期，不比较浏览器时钟与 expiresAt
-      expiresIn: EMBED_TOKEN_TTL_SECONDS,
+      expiresIn: EMBED_TICKET_TTL_SECONDS,
     };
   }
 

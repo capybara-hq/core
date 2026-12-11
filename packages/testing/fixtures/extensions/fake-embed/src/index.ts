@@ -31,13 +31,35 @@ const SCRIPT = `(function () {
   var started = false;
   document.addEventListener("DOMContentLoaded", function () { document.body.dataset.ready = "1"; });
   function show(text) { document.getElementById("status").textContent = text; }
+  // the current ticket, and who waits for the next one after a token-expired report
+  var current;
+  var waiting = [];
+  // a request with the ticket; on a 401 it reports the ticket expired and retries once with the
+  // next one the host sends (a ticket from before a kernel upgrade, plan task 3.2c)
+  function call(path, retried) {
+    return fetch(path, { headers: { authorization: "Bearer " + current }, credentials: "omit" })
+      .then(function (res) {
+        if (res.status !== 401 || retried) return res;
+        return new Promise(function (resolve) {
+          waiting.push(resolve);
+          window.parent.postMessage({ protocol: PROTOCOL, type: "token-expired" }, "*");
+        }).then(function () { return call(path, true); });
+      });
+  }
   window.addEventListener("message", function (e) {
     if (e.source !== window.parent) return;
     var m = e.data;
-    if (!m || typeof m !== "object" || m.protocol !== PROTOCOL || m.type !== "init") return;
+    if (!m || typeof m !== "object" || m.protocol !== PROTOCOL) return;
+    if (m.type === "token" && typeof m.token === "string") {
+      current = m.token;
+      waiting.splice(0).forEach(function (resolve) { resolve(); });
+      return;
+    }
+    if (m.type !== "init") return;
     if (started || typeof m.token !== "string") return;
     started = true;
-    fetch("claims", { headers: { authorization: "Bearer " + m.token }, credentials: "omit" })
+    current = m.token;
+    call("claims", false)
       .then(function (res) {
         if (!res.ok) throw new Error("error " + res.status);
         return res.json();
@@ -45,7 +67,7 @@ const SCRIPT = `(function () {
       .then(function (c) {
         show(c.contribution + " " + c.orgId);
         window.parent.postMessage({ protocol: PROTOCOL, type: "toast", text: "fake-embed ready" }, "*");
-        listen(m.token);
+        listen(current);
       })
       .catch(function (err) { show(String(err.message)); });
   });
@@ -121,9 +143,20 @@ export default defineExtension({
           { method: "GET", path: "/ui/panel", access: "public" },
           { method: "GET", path: "/ui/panel-conv", access: "public" },
           { method: "GET", path: "/ui/panel.js", access: "public" },
-          { method: "GET", path: "/ui/claims", access: "embed" },
-          { method: "POST", path: "/ui/events", access: "embed" },
-          { method: "GET", path: "/ui/events", access: "embed", response: "stream" },
+          { method: "GET", path: "/ui/claims", access: "embed", surfaces: ["panel", "panel-conv"] },
+          {
+            method: "POST",
+            path: "/ui/events",
+            access: "embed",
+            surfaces: ["panel", "panel-conv"],
+          },
+          {
+            method: "GET",
+            path: "/ui/events",
+            access: "embed",
+            response: "stream",
+            surfaces: ["panel", "panel-conv"],
+          },
         ],
         purpose: {
           en: "Serve test embed assets and exchange scoped events over token-checked routes.",

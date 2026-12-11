@@ -9,6 +9,7 @@ import {
   type ExtensionManifest,
   HOOK_MOUNT_POINTS,
   HTTP_ACCESS,
+  type HttpPermission,
   lintPermissionPurposes,
   PERMISSION_DECLARATION_KEYS,
   PERMISSION_FAMILIES,
@@ -201,12 +202,29 @@ describe("diffPermissions", () => {
   });
 
   it("changing a route's access is a new item: the old key goes, the new key needs approval", async () => {
+    // an embed page `page` whose data route `/ui/data` changes access
+    const withPage = (data: HttpPermission) =>
+      mf({
+        ui: [
+          {
+            id: "page",
+            title: { zh: "页", en: "Page" },
+            slot: "org.page",
+            kind: "embed",
+            path: "/ui/page",
+          },
+        ],
+        permissions: {
+          http: [{ method: "GET", path: "/ui/page", access: "public" }, data],
+          ui: { embeds: ["page"] },
+        },
+      });
     const pub = await computePermissionSet(
-      mf({ permissions: { http: [{ method: "GET", path: "/ui/data", access: "public" }] } }),
+      withPage({ method: "GET", path: "/ui/data", access: "public" }),
       dir,
     );
     const emb = await computePermissionSet(
-      mf({ permissions: { http: [{ method: "GET", path: "/ui/data", access: "embed" }] } }),
+      withPage({ method: "GET", path: "/ui/data", access: "embed", surfaces: ["page"] }),
       dir,
     );
     expect(diffPermissions(pub, emb)).toEqual({

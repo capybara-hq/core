@@ -8,6 +8,7 @@ import {
 } from "../device-access/viewer-routes.js";
 import { errorBody } from "../errors.js";
 import { UpgradeServer, upgradeHandler } from "../http/upgrades.js";
+import { isEmbedTicket } from "../ui/embed-tickets.js";
 import type { DialInAdmission } from "./gateway.js";
 
 /** The device connection route (environments spec §13.4). */
@@ -104,7 +105,9 @@ export async function registerDeviceConnectRoute(
     {
       preValidation: async (req, reply) => {
         const cred = bearer(req);
-        const admission = cred === "" ? null : await opts.gateway.admit(cred);
+        // an embed ticket is refused by its type before any lookup (plan task 3.2c)
+        const admission =
+          cred === "" || isEmbedTicket(cred) ? null : await opts.gateway.admit(cred);
         if (admission === null) {
           return reply
             .code(401)

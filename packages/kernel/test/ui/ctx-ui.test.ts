@@ -18,7 +18,7 @@ import { createDb } from "../../src/db/pool.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
-import { EmbedTokens } from "../../src/ui/embed-token.js";
+import { EmbedTickets } from "../../src/ui/embed-tickets.js";
 import { orgUiTopic } from "../../src/ui/registry.js";
 import { waitFor } from "../helpers/runs.js";
 
@@ -47,7 +47,7 @@ beforeAll(async () => {
     busSubscriber: sub,
     redisUrl: rd.url,
     keyring: createKeyring(Buffer.alloc(32, 1), []),
-    embedTokens: new EmbedTokens(createKeyring(Buffer.alloc(32, 1), [])),
+    embedTokens: new EmbedTickets(createKeyring(Buffer.alloc(32, 1), [])),
     hooks: undefined,
     shares: undefined,
     runWorkers: false,
@@ -315,7 +315,7 @@ describe("ctx.ui.invalidate", () => {
     over: { plugin?: string; contribution?: string; role?: "member" | "guest" } = {},
     ring = deps.keyring,
   ) =>
-    new EmbedTokens(ring).issue({
+    new EmbedTickets(ring).issue({
       plugin: over.plugin ?? "ui-test",
       scope: "org",
       orgId: c.orgId,
@@ -337,6 +337,17 @@ describe("ctx.ui.invalidate", () => {
     await ctx.close();
   });
 
+  it("verifyEmbedToken with surfaces: only a ticket minted for one of them (plan task 3.2c)", async () => {
+    const ctx = createExtensionContext(deps, mf(), {});
+    const c = await seed();
+    const board = issue(c);
+    expect(await ctx.ui.verifyEmbedToken(board, { surfaces: ["board"] })).not.toBeNull();
+    expect(await ctx.ui.verifyEmbedToken(board, { surfaces: ["other", "board"] })).not.toBeNull();
+    expect(await ctx.ui.verifyEmbedToken(board, { surfaces: ["other"] })).toBeNull();
+    expect(await ctx.ui.verifyEmbedToken(board, { surfaces: [] })).toBeNull();
+    await ctx.close();
+  });
+
   it("refuses org and platform embed tokens issued before the account's cutoff", async () => {
     const ctx = createExtensionContext(deps, mf(), {});
     const { orgId, accountId } = await seed();
@@ -345,7 +356,7 @@ describe("ctx.ui.invalidate", () => {
     await sql`UPDATE capybara.accounts SET is_super_admin = true
       WHERE id = ${accountId}`.execute(deps.db);
     const tokens = (issuedAt: number) => {
-      const signer = new EmbedTokens(deps.keyring, () => issuedAt);
+      const signer = new EmbedTickets(deps.keyring, () => issuedAt);
       return [
         signer.issue({
           plugin: "ui-test",

@@ -85,7 +85,7 @@ describe("/plugin-ui/[...path] 代理", () => {
       new Request(url("/plugin-ui/example-board/cards?x=1"), {
         headers: {
           cookie: "cap_at=secret; other=1",
-          authorization: "Bearer emb.tok-1_x",
+          authorization: "Bearer cap_emb_emb.tok-1_x",
           accept: "application/json",
           "x-capybara-csrf": "1",
           "x-custom": "nope",
@@ -99,7 +99,7 @@ describe("/plugin-ui/[...path] 代理", () => {
     expect(s.method).toBe("GET");
     expect(s.url).toBe("/plugins/example-board/ui/cards?x=1");
     expect(s.headers.cookie).toBeUndefined();
-    expect(s.headers.authorization).toBe("Bearer emb.tok-1_x");
+    expect(s.headers.authorization).toBe("Bearer cap_emb_emb.tok-1_x");
     expect(s.headers.accept).toBe("application/json");
     expect(s.headers["x-capybara-csrf"]).toBeUndefined();
     expect(s.headers["x-custom"]).toBeUndefined();
@@ -110,7 +110,7 @@ describe("/plugin-ui/[...path] 代理", () => {
     const res = await POST(
       new Request(url("/plugin-ui/example-board/cards/abc"), {
         method: "POST",
-        headers: { "content-type": "application/json", authorization: "Bearer a.b" },
+        headers: { "content-type": "application/json", authorization: "Bearer cap_emb_a.b" },
         body: '{"status":"done"}',
       }),
     );
@@ -319,9 +319,26 @@ describe("/plugin-ui 代理（修复第 1 轮）", () => {
     }
   });
 
-  it("Authorization 只转发嵌入令牌形状的 Bearer；Basic、cap_pat_ / cap_svc_ 令牌不转发", async () => {
+  it("forwards Authorization only for an embed ticket (cap_emb_); Basic, API tokens and the pre-ticket shape never (plan task 3.2c)", async () => {
     for (const [auth, forwarded] of [
-      ["Bearer eyJwbHVnaW4iOiJ4In0.c2lnbmF0dXJl", true],
+      ["Bearer cap_emb_eyJwbHVnaW4iOiJ4In0.c2lnbmF0dXJl", true],
+      // a skill file's ticket with a 512-character Chinese path: its claims part is ~2.5 KB (#1856 L2)
+      [
+        `Bearer cap_emb_${Buffer.from(
+          JSON.stringify({
+            v: 1,
+            plugin: "file-preview",
+            scope: "org",
+            skillFile: { skillId: "s", version: 1, path: "文".repeat(512) },
+          }),
+        ).toString("base64url")}.${"m".repeat(43)}`,
+        true,
+      ],
+      // past the kernel's own ticket limit
+      [`Bearer cap_emb_${"a".repeat(8141)}.${"m".repeat(43)}`, false],
+      // the pre-3.2c token shape, without the prefix
+      ["Bearer eyJwbHVnaW4iOiJ4In0.c2lnbmF0dXJl", false],
+      ["Bearer cap_emb_nodot", false],
       ["Basic YWRtaW46cHc=", false],
       ["Bearer cap_pat_abcdef", false],
       ["Bearer cap_svc_abcdef", false],
@@ -371,10 +388,10 @@ describe("/plugin-ui 代理（修复第 2 轮）：缓存策略只能是私有�
       withCache(cc);
       const res = await GET(
         new Request(url("/plugin-ui/example-board/cards"), {
-          headers: { authorization: "Bearer eyJwIjoxfQ.c2ln" },
+          headers: { authorization: "Bearer cap_emb_eyJwIjoxfQ.c2ln" },
         }),
       );
-      expect(seen.at(-1)?.headers.authorization).toBe("Bearer eyJwIjoxfQ.c2ln");
+      expect(seen.at(-1)?.headers.authorization).toBe("Bearer cap_emb_eyJwIjoxfQ.c2ln");
       expect(res.headers.get("cache-control"), cc).toBe("no-store");
     }
   });

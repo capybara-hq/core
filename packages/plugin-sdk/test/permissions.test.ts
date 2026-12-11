@@ -153,7 +153,36 @@ describe("validatePermissions", () => {
       expect(errs({ method: "GET", path: "/data", access: "embed" })).toContain(
         'permissions.http embed route "GET /data" must be under /ui/',
       );
-      expect(errs({ method: "GET", path: "/ui/data", access: "embed" })).toEqual([]);
+      expect(errs({ method: "GET", path: "/ui/data", access: "embed", surfaces: ["s"] })).toEqual(
+        [],
+      );
+    });
+    it("requires surfaces on an embed route and refuses them elsewhere (plan task 3.2c)", () => {
+      const need = /is an embed route and must list the embed contributions/;
+      expect(errs({ method: "GET", path: "/ui/data", access: "embed" }).join()).toMatch(need);
+      expect(
+        errs({ method: "GET", path: "/ui/data", access: "embed", surfaces: [] }).join(),
+      ).toMatch(need);
+      expect(
+        errs({ method: "GET", path: "/ui/data", access: "embed", surfaces: ["a", "a"] }).join(),
+      ).toMatch(need);
+      expect(
+        errs({
+          method: "GET",
+          path: "/ui/data",
+          access: "embed",
+          surfaces: Array.from({ length: 17 }, (_, i) => `s${i}`),
+        }).join(),
+      ).toMatch(need);
+      expect(
+        errs({ method: "GET", path: "/ui/data", access: "embed", surfaces: [1] }).join(),
+      ).toMatch(need);
+      expect(errs({ method: "GET", path: "/x", access: "public", surfaces: ["s"] }).join()).toMatch(
+        /declares surfaces, which only an embed route may/,
+      );
+      expect(errs({ method: "GET", path: "/x", access: "member", surfaces: ["s"] }).join()).toMatch(
+        /declares surfaces/,
+      );
     });
     it("keeps :orgId out of member and admin paths", () => {
       expect(errs({ method: "GET", path: "/orgs/:orgId/x", access: "member" })).toContain(
@@ -195,7 +224,7 @@ describe("validatePermissions", () => {
         validatePermissions("p", {
           http: [
             { method: "GET", path: "/a", access: "public" },
-            { method: "GET", path: "/ui/b", access: "embed" },
+            { method: "GET", path: "/ui/b", access: "embed", surfaces: ["s"] },
             { method: "GET", path: "/c", access: "member" },
             { method: "POST", path: "/c", access: "admin" },
           ],

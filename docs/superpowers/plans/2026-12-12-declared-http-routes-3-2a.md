@@ -57,7 +57,12 @@ runs in-process with full access: HTTP is **not isolatable today**.
 
 `permissions.http` entries gain fields. The approval key stays
 `permissions.http.<access>:<METHOD> <path>`. `schema`, `body`, `headers`, `limits` and `response`
-are part of the reviewed manifest and its review hash, so changing them needs a new approval.
+are bound to the revision (the package's sha256), enforced by the kernel and shown in the review
+beside the route, but they do not require an approval of their own: they are not part of the
+permission key or the review hash. Only a route's method, path and access are, so changing its
+access is a new key that needs review. (Corrected in 3.2c, coordinator decision B, 2026-12-12; an
+earlier version of this note said these fields were in the review hash, which the implementation
+never did.)
 
 ```ts
 interface HttpPermission {

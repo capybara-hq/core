@@ -23,7 +23,7 @@ import type { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
-import { EmbedTokens } from "../../src/ui/embed-token.js";
+import { EmbedTickets } from "../../src/ui/embed-tickets.js";
 import {
   declaredFixtureFacts,
   grantDeclaredRevision,
@@ -269,7 +269,7 @@ describe("M4 第三段验收（双副本）", () => {
       busSubscriber: sub,
       redisUrl: rdc.url,
       keyring: createKeyring(Buffer.alloc(32, 9), []),
-      embedTokens: new EmbedTokens(createKeyring(Buffer.alloc(32, 9), [])),
+      embedTokens: new EmbedTickets(createKeyring(Buffer.alloc(32, 9), [])),
       hooks: undefined,
       shares: undefined,
       runWorkers: false,
@@ -371,7 +371,7 @@ describe("M4 第三段验收（双副本）", () => {
       for (const path of ["/api/v1/me", `${base}/ui/contributions`, `${base}/agents`]) {
         const r = await at(i, "GET", path, undefined, { bearer: page.token });
         expect(r.status, `${path} on replica ${i}`).toBe(401);
-        expect(errCode(r)).toBe("auth.required");
+        expect(errCode(r)).toBe("auth.embed_ticket");
       }
     }
 

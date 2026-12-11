@@ -740,6 +740,32 @@ const UI_EMBED_PREFIX = "/ui/";
  * the rest of the extension loads.
  * Assumes `permissions` passed {@link validatePermissions}.
  */
+/**
+ * The `surfaces` of `access: "embed"` routes against the manifest's contributions (plan task
+ * 3.2c): each id must be a `kind: "embed"` contribution of this manifest. Assumes the routes passed
+ * {@link validatePermissions}.
+ */
+export function embedSurfaceProblems(ui: unknown, permissions: unknown): string[] {
+  const http = isObj(permissions) && Array.isArray(permissions.http) ? permissions.http : [];
+  const embeds = new Set(
+    (Array.isArray(ui) ? ui : [])
+      .filter((c): c is Record<string, unknown> => isObj(c) && c.kind === "embed")
+      .map((c) => c.id),
+  );
+  const problems: string[] = [];
+  for (const route of http) {
+    if (!isObj(route) || route.access !== "embed" || !Array.isArray(route.surfaces)) continue;
+    for (const surface of route.surfaces) {
+      if (!embeds.has(surface)) {
+        problems.push(
+          `permissions.http route "${String(route.method)} ${String(route.path)}" surface "${String(surface)}" is not an embed contribution of this extension`,
+        );
+      }
+    }
+  }
+  return problems;
+}
+
 export function validateUiContributions(ui: unknown, permissions: unknown): string[] {
   const normalized = normalizePermissionDeclarations(permissions).permissions;
   const perms = isObj(normalized) ? normalized : {};

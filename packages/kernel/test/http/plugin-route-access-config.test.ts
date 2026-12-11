@@ -51,7 +51,7 @@ const route: Route = {
   method: "GET",
   path: "/plugins/p/ui/data",
   access: "embed",
-  declaration: { method: "GET", path: "/ui/data", access: "embed" },
+  declaration: { method: "GET", path: "/ui/data", access: "embed", surfaces: ["page"] },
   handler: async () => new Response(null),
   verifyEmbed: async () => ({
     plugin: "p",
@@ -64,7 +64,10 @@ const route: Route = {
   }),
 };
 
-const req = { headers: { authorization: "Bearer embed.token" }, query: {} } as FastifyRequest;
+const req = {
+  headers: { authorization: "Bearer cap_emb_embed.token" },
+  query: {},
+} as FastifyRequest;
 const reply = {} as FastifyReply;
 
 const refusal = async (config: EffectiveConfig) => {

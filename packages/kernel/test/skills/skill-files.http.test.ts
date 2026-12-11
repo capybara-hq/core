@@ -579,11 +579,14 @@ const previewersUrl = (id: string, path: string, q = "") =>
 const previewUrl = (id: string, previewer: string, path: string, q = "") =>
   `/api/v1/orgs/${orgId}/skills/${id}/files/previews/preview-fake/${previewer}?path=${encodeURIComponent(path)}&locale=zh${q}`;
 const tokenUrl = () => `/api/v1/orgs/${orgId}/ui/embeds/preview-fake/docx-embed/token`;
-const claimsOf = (token: string) =>
-  JSON.parse(Buffer.from(token.split(".")[0] as string, "base64url").toString("utf8")) as Record<
-    string,
-    unknown
-  >;
+/** A ticket's signed claims (`cap_emb_<claims>.<mac>`), without its format field `v`. */
+const claimsOf = (token: string) => {
+  const { v, ...claims } = JSON.parse(
+    Buffer.from(token.slice("cap_emb_".length).split(".")[0] ?? "", "base64url").toString("utf8"),
+  ) as Record<string, unknown>;
+  expect(v).toBe(1);
+  return claims;
+};
 
 async function enablePreviewFake(): Promise<void> {
   const r = await owner({

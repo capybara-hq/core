@@ -22,7 +22,7 @@ import {
 } from "../../src/extensions/permission-set.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
-import { EmbedTokens } from "../../src/ui/embed-token.js";
+import { EmbedTickets } from "../../src/ui/embed-tickets.js";
 import { waitFor } from "../helpers/runs.js";
 
 // ctx.setup.check (setup guides v2 §10.2, the T7 review's T10 requirements): only during setup,
@@ -53,7 +53,7 @@ beforeAll(async () => {
     busSubscriber: sub,
     redisUrl: rd.url,
     keyring: createKeyring(Buffer.alloc(32, 1), []),
-    embedTokens: new EmbedTokens(createKeyring(Buffer.alloc(32, 1), [])),
+    embedTokens: new EmbedTickets(createKeyring(Buffer.alloc(32, 1), [])),
     hooks: undefined,
     shares: undefined,
     runWorkers: false,

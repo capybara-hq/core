@@ -372,7 +372,9 @@ describe("file-preview@1", () => {
     const { token, src } = ok.json() as { token: string; src: string };
     expect(src).toBe("/plugin-ui/preview-fake/docx");
     const claims = JSON.parse(
-      Buffer.from(token.split(".")[0] as string, "base64url").toString("utf8"),
+      Buffer.from(token.slice("cap_emb_".length).split(".")[0] as string, "base64url").toString(
+        "utf8",
+      ),
     ) as Record<string, unknown>;
     expect(claims).toMatchObject({
       contribution: "docx-embed",
@@ -464,7 +466,7 @@ describe("file-preview@1 for library files", () => {
     expect(ok.statusCode, ok.body).toBe(200);
     const claims = JSON.parse(
       Buffer.from(
-        (ok.json() as { token: string }).token.split(".")[0] as string,
+        (ok.json() as { token: string }).token.slice("cap_emb_".length).split(".")[0] as string,
         "base64url",
       ).toString("utf8"),
     ) as Record<string, unknown>;

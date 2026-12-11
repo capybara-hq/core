@@ -413,11 +413,36 @@ describe("清单校验：ui 贡献与 permissions 交叉核对", () => {
       defineExtension(m([{ method: "GET", path: "/ui/board", access: "member" }])),
     ).toThrow(msg);
     expect(() =>
-      defineExtension(m([{ method: "GET", path: "/ui/board", access: "embed" }])),
+      defineExtension(
+        m([{ method: "GET", path: "/ui/board", access: "embed", surfaces: ["board"] }]),
+      ),
     ).toThrow(msg);
     expect(() =>
       defineExtension(m([{ method: "GET", path: "/ui/board", access: "public" }])),
     ).not.toThrow();
+  });
+  it("embed route surfaces name only this manifest's embed contributions (plan task 3.2c)", () => {
+    const m = (surfaces: string[]) =>
+      base({
+        ui: [
+          { id: "board", title, slot: "org.page", kind: "embed", path: "/ui/board" },
+          { id: "tasks", title, slot: "conversation.panel", kind: "view" },
+        ],
+        permissions: {
+          http: [
+            { method: "GET", path: "/ui/board", access: "public" },
+            { method: "GET", path: "/ui/cards", access: "embed", surfaces },
+          ],
+          ui: { embeds: ["board"], views: ["tasks"] },
+        },
+      });
+    expect(() => defineExtension(m(["board"]))).not.toThrow();
+    // a view, an id that does not exist here, and another plugin's contribution
+    for (const bad of ["tasks", "nope", "other-plugin:board"]) {
+      expect(() => defineExtension(m(["board", bad])), bad).toThrow(
+        `surface "${bad}" is not an embed contribution of this extension`,
+      );
+    }
   });
   it("贡献本身的形状", () => {
     const errs = (ui: unknown, perms: unknown = { ui: { views: ["a"] } }) =>

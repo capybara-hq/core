@@ -23,7 +23,7 @@ import {
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
-import { EmbedTokens } from "../../src/ui/embed-token.js";
+import { EmbedTickets } from "../../src/ui/embed-tickets.js";
 import {
   declaredFixtureFacts,
   grantDeclaredRevision,
@@ -240,7 +240,7 @@ describe("ExtensionHost.load: an upgrade adding a view or an embed, and a rollba
       busSubscriber: sub,
       redisUrl: rd.url,
       keyring: createKeyring(Buffer.alloc(32, 1), []),
-      embedTokens: new EmbedTokens(createKeyring(Buffer.alloc(32, 1), [])),
+      embedTokens: new EmbedTickets(createKeyring(Buffer.alloc(32, 1), [])),
       hooks: undefined,
       shares: undefined,
       runWorkers: false,

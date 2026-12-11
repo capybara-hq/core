@@ -28,7 +28,7 @@ import {
   PROVENANCE_TIMEOUT_MS,
   type ProvenanceResult,
 } from "../packages/provenance.js";
-import { approvedInstallKeys } from "./approved-permissions.js";
+import { approvedInstallKeys, approvedRouteResponses } from "./approved-permissions.js";
 import { ExtensionBlobs } from "./blobs.js";
 import {
   mergeDeploymentConfig,
@@ -311,7 +311,11 @@ export class ExtensionInstalls implements OnModuleDestroy {
       sha256: pkg.sha256,
       name: m.name,
       version: m.version,
-      permissions: permissionGroups(set),
+      permissions: permissionGroups(
+        set,
+        undefined,
+        await approvedRouteResponses(this.db.db, m.name),
+      ),
       added,
       addedItems: permissionKeyItems(added),
       removed,

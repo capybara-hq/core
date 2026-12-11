@@ -122,6 +122,7 @@
   "extensions/revision-review.test.ts",
   "extensions/revocation-leases.test.ts",
   "extensions/route-limits.test.ts",
+  "extensions/route-review-continuity.test.ts",
   "extensions/routes-policy.test.ts",
   "extensions/secret-wrappers.test.ts",
   "extensions/sync.test.ts",
@@ -268,6 +269,6 @@
   "tools/web-url.test.ts",
   "ui/arrangement.test.ts",
   "ui/builtin-display.test.ts",
-  "ui/embed-token.test.ts",
+  "ui/embed-tickets.test.ts",
   "ui/ui-stream.test.ts"
 ]

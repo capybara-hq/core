@@ -47,7 +47,7 @@ import {
 import { SETUP_CHECK_TIMEOUT } from "./setup/setup-checks.service.js";
 import { TOOL_PIPELINE_HOOKS, type ToolPipelineHooks } from "./tools/pipeline.js";
 import { TOOL_WATCH_TIMINGS, type ToolWatchTimings } from "./tools/tool-watch-queue.js";
-import { EMBED_TOKEN_CLOCK } from "./ui/embed-token.js";
+import { EMBED_TICKET_CLOCK } from "./ui/embed-tickets.js";
 
 /**
  * The value each seam token takes. Every token is an optional provider the kernel itself never
@@ -62,7 +62,7 @@ import { EMBED_TOKEN_CLOCK } from "./ui/embed-token.js";
  *   `SANDBOX_LEASE_TIMINGS`, `CHANNEL_WEBHOOK_TIMINGS`, `SETUP_CHECK_TIMEOUT`,
  *   `PRESENCE_INTERVAL_MS`: shorter timings;
  * - `ADMIN_USAGE_TIMINGS`: the usage aggregate's statement timeout and clock;
- * - `EMBED_TOKEN_CLOCK`: the clock embed tokens are issued and checked with;
+ * - `EMBED_TICKET_CLOCK`: the clock embed tokens are issued and checked with;
  * - `HTML_TOKEN_CLOCK`: the clock HTML document tokens are issued and checked with;
  * - `RUN_CONTEXT_CLOCK`: the clock run start reads the run context's date from, and the
  *   `CurrentTime` builtin the time;
@@ -106,7 +106,7 @@ interface KernelSeams {
   [SETUP_CHECK_TIMEOUT]: number;
   [PRESENCE_INTERVAL_MS]: number;
   [ADMIN_USAGE_TIMINGS]: Partial<AdminUsageTimings>;
-  [EMBED_TOKEN_CLOCK]: () => number;
+  [EMBED_TICKET_CLOCK]: () => number;
   [HTML_TOKEN_CLOCK]: () => number;
   [RUN_CONTEXT_CLOCK]: () => number;
   [GIT_IDENTITY_API_BASE]: GitIdentityApiBase;
@@ -152,7 +152,7 @@ const SEAM_TOKENS = [
   SETUP_CHECK_TIMEOUT,
   PRESENCE_INTERVAL_MS,
   ADMIN_USAGE_TIMINGS,
-  EMBED_TOKEN_CLOCK,
+  EMBED_TICKET_CLOCK,
   HTML_TOKEN_CLOCK,
   RUN_CONTEXT_CLOCK,
   GIT_IDENTITY_API_BASE,

@@ -1883,6 +1883,9 @@ export type ElicitationResponse = {
 };
 
 // @public
+export const EMBED_EXPIRED_MIN_MS = 30000;
+
+// @public
 export const EMBED_PROTOCOL = "capybara-embed/1";
 
 // @public
@@ -1915,6 +1918,15 @@ export type EmbedChildMessage =
     protocol: typeof EMBED_PROTOCOL;
     type: "panel-mode";
     full: boolean;
+}
+/**
+* The page's ticket was refused (a route answered 401, e.g. a ticket from before a kernel
+* upgrade): the host mints a new one at once and sends it as `token` (at most once per
+* {@link EMBED_EXPIRED_MIN_MS}); the page retries its request once with it.
+*/
+| {
+    protocol: typeof EMBED_PROTOCOL;
+    type: "token-expired";
 };
 
 // @public
@@ -2020,6 +2032,9 @@ export interface EmbedResult {
     };
     vectors: number[][];
 }
+
+// @public
+export function embedSurfaceProblems(ui: unknown, permissions: unknown): string[];
 
 // @public
 export function encodeConversationDeleted(conversationId: string): Uint8Array;
@@ -2176,7 +2191,9 @@ export interface ExtensionContext {
             conversationId?: string;
             contribution: string;
         }): Promise<void>;
-        verifyEmbedToken(token: string): Promise<EmbedClaims | null>;
+        verifyEmbedToken(token: string, opts?: {
+            surfaces?: readonly string[];
+        }): Promise<EmbedClaims | null>;
     };
 }
 
@@ -2947,6 +2964,9 @@ export const HTTP_RESPONSE_BYTES_MAX: number;
 export const HTTP_RESPONSE_MODES: readonly ["unary", "stream", "websocket"];
 
 // @public
+export const HTTP_SURFACES_MAX = 16;
+
+// @public
 export type HttpAccess = (typeof HTTP_ACCESS)[number];
 
 // @public
@@ -2973,6 +2993,7 @@ export interface HttpPermission {
     path: string;
     response?: HttpResponseMode;
     schema?: HttpRouteSchema;
+    surfaces?: string[];
 }
 
 // @public

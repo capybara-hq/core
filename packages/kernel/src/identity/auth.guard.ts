@@ -4,6 +4,7 @@ import type { FastifyRequest } from "fastify";
 import { ApiError } from "../errors.js";
 import { bindRequestScope } from "../infra/database/org-scope.js";
 import { ORG_ACTION_KEY } from "../orgs/org.guard.js";
+import { isEmbedTicket } from "../ui/embed-tickets.js";
 import { type Account, AccountsService } from "./accounts.js";
 import { ApiTokenService } from "./api-tokens.js";
 import { ACCESS_COOKIE } from "./cookies.js";
@@ -22,6 +23,14 @@ export const CSRF_HEADER = "x-capybara-csrf";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const BEARER_RE = /^Bearer\s+(\S+)$/i;
+
+/** 401 `auth.embed_ticket`: an embed ticket where an API credential is expected. */
+export function embedTicketRefused(): ApiError {
+  return new ApiError(
+    "auth.embed_ticket",
+    "An embed ticket is only valid on the extension's own routes, never on the kernel API",
+  );
+}
 
 /** 凭据解析的结果；`cookie` 为 true 表示经 Cookie 认证（需要 CSRF 检查）。 */
 type Resolved = { principal: Principal; cookie: boolean } | undefined;
@@ -42,7 +51,8 @@ function requireCsrf(req: FastifyRequest): void {
 /**
  * The API token of an `Authorization: Bearer` header as a principal: a service token, or a
  * personal token with its account read live (disabled -> `auth.account_disabled`). Undefined
- * without a Bearer header; an unknown token or a missing account -> `auth.required`. Shared by
+ * without a Bearer header; an embed ticket (`cap_emb_`) -> `auth.embed_ticket`, before any
+ * lookup; an unknown token or a missing account -> `auth.required`. Shared by
  * {@link resolvePrincipal} and {@link authenticatePersonalToken}.
  */
 async function resolveBearer(
@@ -51,6 +61,9 @@ async function resolveBearer(
 ): Promise<Principal | undefined> {
   const bearer = BEARER_RE.exec(req.headers.authorization ?? "")?.[1];
   if (bearer === undefined) return undefined;
+  // an embed ticket is refused by its type, valid or not, before any lookup: it carries no API
+  // authority (plan task 3.2c)
+  if (isEmbedTicket(bearer)) throw embedTicketRefused();
   // looked up by token hash before any org is known: personal tokens have no org (RLS spec §9.4)
   const rec = await s.tokens.authenticate(bearer);
   if (!rec) throw new ApiError("auth.required", "Authentication required");

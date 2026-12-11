@@ -82,8 +82,10 @@ export interface HttpRouteSchema {
 }
 
 /**
- * One entry of `permissions.http`: the route the kernel serves and checks. Every field is part of
- * the reviewed manifest.
+ * One entry of `permissions.http`: the route the kernel serves and checks. Its permission key (and
+ * so approval) is `permissions.http.<access>:<METHOD> <path>`: changing `access` needs a review.
+ * The other fields are bound to the revision, enforced by the kernel and shown in the review, but
+ * require no approval of their own.
  */
 export interface HttpPermission {
   method: HttpMethod;
@@ -119,7 +121,17 @@ export interface HttpPermission {
   };
   /** `unary` (default), `stream` or `websocket` (GET only). */
   response?: HttpResponseMode;
+  /**
+   * Required on `access: "embed"` routes, refused on every other (plan task 3.2c): the ids of this
+   * manifest's `kind: "embed"` contributions whose pages call the route, at most
+   * {@link HTTP_SURFACES_MAX}. The kernel accepts an embed ticket here only when it was minted
+   * for one of them.
+   */
+  surfaces?: string[];
 }
+
+/** The most embed surfaces one route may name. */
+export const HTTP_SURFACES_MAX = 16;
 
 /** A route's handler ID: exactly `METHOD path` as declared. */
 export function routeKey(route: Pick<HttpPermission, "method" | "path">): string {
@@ -199,6 +211,7 @@ const ROUTE_KEYS = new Set([
   "headers",
   "limits",
   "response",
+  "surfaces",
 ]);
 
 /**
@@ -278,6 +291,24 @@ export function httpRouteProblems(routes: readonly HttpPermission[]): string[] {
     }
     if (route.response === "websocket" && route.method !== "GET") {
       problems.push(`${label} is a websocket route and must be a GET`);
+    }
+    // which embed surfaces may call it (plan task 3.2c); `embedSurfaceProblems` checks the ids
+    // against the manifest's contributions
+    if (route.access === "embed") {
+      const surfaces = route.surfaces as unknown;
+      if (
+        !Array.isArray(surfaces) ||
+        surfaces.length === 0 ||
+        surfaces.length > HTTP_SURFACES_MAX ||
+        surfaces.some((s) => typeof s !== "string" || s === "" || s.length > 100) ||
+        new Set(surfaces).size !== surfaces.length
+      ) {
+        problems.push(
+          `${label} is an embed route and must list the embed contributions that call it in surfaces (1 to ${HTTP_SURFACES_MAX} distinct ids)`,
+        );
+      }
+    } else if (route.surfaces !== undefined) {
+      problems.push(`${label} declares surfaces, which only an embed route may`);
     }
     if (route.schema !== undefined) {
       const schema = route.schema as Record<string, unknown>;

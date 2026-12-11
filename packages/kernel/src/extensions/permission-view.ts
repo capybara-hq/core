@@ -3,6 +3,7 @@ import {
   CREDENTIAL_PLACEMENT_KEY_PREFIXES,
   type CredentialDestination,
   credentialPlacementKey,
+  type HttpAccess,
   IDENTITY_EXCHANGE_KEY_PREFIX,
   type IdentityPolicy,
   identityExchangeKey,
@@ -41,6 +42,7 @@ import {
   PERSONAL_CREDENTIALS_KEY,
   type PermissionSet,
   permissionKeys,
+  type RouteFacts,
   TRIGGERS_KEY_PREFIX,
   UI_COMPONENT_KEY_PREFIX,
   WARNINGS_KEY_PREFIX,
@@ -188,7 +190,19 @@ export interface PermissionItem {
    * (`identityPolicy.mapping.emailVerifiedRequireAny`), shown so the reviewer sees what they approve.
    */
   emailVerifiedRequireAny?: EmailVerifiedRule;
+  /**
+   * On a route entry (plan task 3.2c): its access and the facts the kernel enforces besides it
+   * (surfaces, response mode, extra request headers, limits). Bound to the revision, shown so the
+   * reviewer sees them; they do not change the route's permission key.
+   */
+  route?: { access: HttpAccess } & RouteFacts & {
+      /** Its response mode differs from the approved revision's (`from`), highlighted in reviews. */
+      responseChanged?: { from: string };
+    };
 }
+
+/** The groups whose items are routes. */
+const ROUTE_CATEGORIES: ReadonlySet<string> = new Set(["http", "publicRoutes", "embedRoutes"]);
 
 type EmailVerifiedRule = NonNullable<IdentityPolicy["mapping"]["emailVerifiedRequireAny"]>;
 
@@ -395,6 +409,11 @@ const destinationLabel = (destination: CredentialDestination) =>
 export function permissionGroups(
   set: PermissionSet,
   servingGrantKeys?: ReadonlySet<string>,
+  /**
+   * The approved revision's response mode per route permission key ({@link approvedRouteResponses}):
+   * a route of this set with the same key and another mode carries `responseChanged`.
+   */
+  approvedResponses?: ReadonlyMap<string, string>,
 ): PermissionGroup[] {
   const p = set.permissions;
   const ui = p.ui;
@@ -530,6 +549,21 @@ export function permissionGroups(
     { category: "fullAccess", items: p.fullAccess?.rawEgress ? [RAW_EGRESS_ITEM] : [] },
   ];
   const rawEgressPurpose = p.fullAccess?.rawEgress.purpose;
+  // each route item's facts (plan task 3.2c): shown beside the route, never part of its key
+  const routes = new Map(
+    p.http.map(({ method, path, access, ...facts }) => {
+      const before = approvedResponses?.get(`permissions.http.${access}:${method} ${path}`);
+      const now = facts.response ?? "unary";
+      return [
+        routeItem({ method, path, access }),
+        {
+          access,
+          ...facts,
+          ...(before !== undefined && before !== now && { responseChanged: { from: before } }),
+        },
+      ];
+    }),
+  );
   const aliasPurposes = new Map((p.net?.privateEndpoints ?? []).map((e) => [e.alias, e.purpose]));
   return groups
     .filter((g) => g.items.length > 0)
@@ -563,6 +597,8 @@ export function permissionGroups(
             ...(servingGrantKeys && { granted: servingGrantKeys.has(scopedSecret.key) }),
           };
         }
+        const route = ROUTE_CATEGORIES.has(g.category) ? routes.get(i) : undefined;
+        if (route) return { ...item, route };
         const aliasPurpose = g.category === "privateEndpoints" ? aliasPurposes.get(i) : undefined;
         return g.category === "fullAccess" && rawEgressPurpose
           ? { ...item, purpose: rawEgressPurpose }

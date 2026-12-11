@@ -15,6 +15,7 @@ import {
 } from "./permission-declarations.js";
 import {
   type ExtensionPermissions,
+  embedSurfaceProblems,
   validatePermissions,
   validateUiContributions,
 } from "./permissions.js";
@@ -173,7 +174,10 @@ export function defineExtension(input: ExtensionDefinition): ExtensionManifest {
   // structural ui problems only; slot resolution never fails the extension (UI slots spec §3.2)
   const normalized = normalizePermissionDeclarations(m.permissions);
   const permissions = normalized.permissions as ExtensionPermissions | undefined;
-  const uiErrs = validateUiContributions(m.ui, permissions);
+  const uiErrs = [
+    ...validateUiContributions(m.ui, permissions),
+    ...embedSurfaceProblems(m.ui, permissions),
+  ];
   if (uiErrs.length > 0) fail(`invalid ui: ${uiErrs.join("; ")}`);
   const migrations = typeof m.migrations === "string" ? m.migrations : m.migrations?.path;
   if (m.migrations !== undefined && typeof m.migrations !== "string") {

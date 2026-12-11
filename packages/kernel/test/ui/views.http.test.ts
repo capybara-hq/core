@@ -549,7 +549,7 @@ describe("插件视图接口", () => {
     const issued = await other(pageCalls[2]);
     const claims = JSON.parse(
       Buffer.from(
-        (issued.json() as { token: string }).token.split(".")[0] ?? "",
+        (issued.json() as { token: string }).token.slice("cap_emb_".length).split(".")[0] ?? "",
         "base64url",
       ).toString("utf8"),
     ) as Record<string, unknown>;
