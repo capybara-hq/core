@@ -35,7 +35,7 @@ function deviceLeaves(tree: Tree, path: string[] = []): { path: string; text: st
 describe("device strings", () => {
   it("scans the known device keys, so it cannot pass by scanning nothing", () => {
     for (const tree of [en, zh]) {
-      const paths = deviceLeaves(tree as Tree).map((l) => l.path);
+      const paths = deviceLeaves(tree as unknown as Tree).map((l) => l.path);
       for (const known of [
         "errors.device.files_lost",
         "chat.deviceOffline",
@@ -55,10 +55,10 @@ describe("device strings", () => {
 
   it('no "local"/"cloud" wording in device strings', () => {
     const found = [
-      ...deviceLeaves(en as Tree)
+      ...deviceLeaves(en as unknown as Tree)
         .filter((l) => EN.test(l.text))
         .map((l) => `en ${l.path}`),
-      ...deviceLeaves(zh as Tree)
+      ...deviceLeaves(zh as unknown as Tree)
         .filter((l) => ZH.test(l.text))
         .map((l) => `zh ${l.path}`),
     ];
