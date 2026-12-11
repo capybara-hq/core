@@ -2323,7 +2323,7 @@
         "groupNetwork": "网络",
         "groupPrograms": "程序",
         "line": "{rule}：{value}",
-        "consent": "所有者连接这台电脑时，已在电脑上同意了这些规则。",
+        "consent": "所有者在电脑上同意了这些规则；主机服务在每个服务第一次启动时由所有者在电脑上允许。",
         "read": "读文件",
         "readValue": "整台电脑，禁止名单除外（密钥、凭据和设备程序自己的状态）",
         "writeProject": "写文件（有项目）",
@@ -2331,7 +2331,7 @@
         "writeFree": "写文件（无项目）",
         "writeFreeValue": "{dir}、工作区和临时目录",
         "extraDir": "其他目录",
-        "extraDirValue": "在会话里询问，只对这个会话有效",
+        "extraDirValue": "在会话里询问，只对这个会话有效（最长 24 小时）",
         "protected": "受保护的路径",
         "protectedValue": "Shell 启动文件、~/.ssh、git 钩子和配置：沙箱里永远不可写",
         "internet": "公共互联网",
@@ -2343,7 +2343,7 @@
         "metadata": "元数据地址",
         "metadataValue": "始终关闭",
         "outside": "在沙箱外运行",
-        "outsideValue": "每次调用在会话里询问",
+        "outsideValue": "默认关闭，所有者在电脑的首次使用对话框里打开后，每次调用在会话里询问",
         "services": "主机服务",
         "servicesValue": "关闭，除非所有者在电脑上允许"
       }
