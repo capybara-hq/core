@@ -168,6 +168,8 @@ export interface PipelineTestDeps {
   registry: Pick<ToolRegistry, "forAgent" | "findEnabledConnector" | "handler"> &
     Partial<Pick<ToolRegistry, "watcher" | "silentRefusal">>;
   credentials: Pick<Credentials, "injection" | "onUnauthorized">;
+  /** The registry the pipeline's connector references come from (default: a fresh one). */
+  connectorReferences?: ConnectorReferences;
   breaker: Pick<Breaker, "check" | "failure" | "success">;
   outputs: Pick<ToolOutputs, "save" | "load">;
   approvals: Pick<
@@ -338,6 +340,6 @@ export function pipelineFor(d: PipelineTestDeps): ToolPipeline {
     undefined,
     d.replicas,
     // connector calls get one-use credential references, as in the kernel
-    new ConnectorReferences(),
+    d.connectorReferences ?? new ConnectorReferences(),
   );
 }

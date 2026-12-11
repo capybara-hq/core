@@ -4,6 +4,7 @@ import {
   type Connector,
   type ConnectorOpenArgs,
   type ContentBlock,
+  credentialOrigin,
   type ToolCallContext,
   ToolError,
   type ToolHandler,
@@ -42,6 +43,7 @@ import type { Breaker } from "../../src/tools/breaker.js";
 import { notLoadedText, toolSearchTool } from "../../src/tools/builtins/tool-search.js";
 import { callScopeOf, whileDeviceStarting } from "../../src/tools/call-scope.js";
 import { ConnectorDisabled } from "../../src/tools/connector-disabled.js";
+import { ConnectorReferences } from "../../src/tools/connector-references.js";
 import { type ConnectorAuth, CredentialMissing } from "../../src/tools/credentials.js";
 import type { ToolOutputs } from "../../src/tools/outputs.js";
 import {
@@ -179,7 +181,8 @@ let lastOpen: ConnectorOpenArgs | undefined;
 let toolsChanged: [string, string][] = [];
 const testConnector: Connector = {
   kind: "test",
-  endpointSchema: z.object({}),
+  // `url` (when set) is where its credential may go: the refresh cases below use one
+  endpointSchema: z.object({ url: credentialOrigin(z.url()).optional() }),
   async open(args) {
     conn.opened++;
     lastOpen = args;
@@ -213,6 +216,32 @@ let decidePolicy: DecidePolicy | undefined;
 let afterExecute: ((runId: string, callId: string) => Promise<void>) | undefined;
 /** Plugin hooks given to the pipeline (a fake registry). */
 let pluginHooks: HookRunner | undefined;
+/** The credential the test connection authenticates with; undefined = nothing. */
+let credential: { headers: Record<string, string> } | undefined;
+/** The pipeline's connector references (a test claims one as the kernel's request path would). */
+let references = new ConnectorReferences();
+const API = "https://api.docs.example";
+
+/**
+ * What a connector's request does on the kernel's request path when the remote answers 401: it
+ * claims a reference `auth()` gave it for the endpoint and the kernel observes the 401. Only then
+ * does `onUnauthorized` refresh (once per call).
+ */
+async function refusedWith401(): Promise<void> {
+  const { secretRef } = (await lastOpen?.auth()) ?? {};
+  if (secretRef === undefined) throw new Error("the connection has no credential reference");
+  references
+    .claim({ plugin: "test-connector", orgId: seed.orgId, ref: secretRef, url: `${API}/read` })
+    .observe?.(401);
+}
+
+/** The test connection authenticates with a bearer whose origin is its endpoint's `url`. */
+async function withCredential(): Promise<void> {
+  credential = { headers: { Authorization: "Bearer test-token" } };
+  await sql`UPDATE capybara.connectors SET endpoint = ${JSON.stringify({ url: API })}::jsonb
+    WHERE id = ${connectorId}`.execute(raw);
+}
+
 /** Runs at the credential boundary (the initial read or the refresh after a 401); may throw. */
 let credentialHook:
   | ((at: "injection" | "refresh", orgId: string, connectorId: string) => Promise<void>)
@@ -246,7 +275,7 @@ function pipeline(
     credentials: {
       async injection(orgId: string, connectorId: string, auth: ConnectorAuth) {
         await credentialHook?.("injection", orgId, connectorId);
-        if (auth.type === "none") return { headers: {} };
+        if (auth.type === "none") return credential ?? { headers: {} };
         throw new CredentialMissing(connectorId, auth.ownership);
       },
       async onUnauthorized(orgId: string, connectorId: string) {
@@ -269,6 +298,7 @@ function pipeline(
     ...(effective !== undefined && { effective }),
     ...(switches !== undefined && { switches }),
     ...(replicas !== undefined && { replicas }),
+    connectorReferences: references,
   };
   return pipelineFor(deps);
 }
@@ -307,6 +337,8 @@ beforeEach(async () => {
   afterExecute = undefined;
   pluginHooks = undefined;
   credentialHook = undefined;
+  credential = undefined;
+  references = new ConnectorReferences();
   effective = undefined;
   switches = undefined;
   unavailable = [];
@@ -1658,11 +1690,13 @@ describe("ToolPipeline.runStep", () => {
   });
 
   it("a connector disabled during the refresh after a 401 is a tool error and leaves the breaker alone", async () => {
+    await withCredential();
     credentialHook = async (at) => {
       if (at === "refresh") throw new ConnectorDisabled();
     };
     connCall = async () => {
       // a connector retries once after 401 and lets the refresh error through
+      await refusedWith401();
       await lastOpen?.onUnauthorized?.();
       throw new Error("unreachable");
     };
@@ -1685,10 +1719,12 @@ describe("ToolPipeline.runStep", () => {
   ])(
     "a disabled connector stays a tool error when the connector reports the refresh failure %s",
     async (_how, wrap) => {
+      await withCredential();
       credentialHook = async (at) => {
         if (at === "refresh") throw new ConnectorDisabled();
       };
       connCall = async () => {
+        await refusedWith401();
         try {
           await lastOpen?.onUnauthorized?.();
         } catch (e) {
